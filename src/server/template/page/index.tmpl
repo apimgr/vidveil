@@ -4,21 +4,22 @@
 <head>
     {{template "public/head" .}}
 </head>
-<body>
+<body{{toastDataAttrs}}>
     <a href="#main-content" class="skip-link">{{ t "a11y.skip_to_main" }}</a>
     <a href="#navigation" class="skip-link">{{ t "a11y.skip_to_nav" }}</a>
     {{template "public/site-banner" .}}
     {{template "public/header" .}}
-    <main class="home" id="main-content" role="main">
+    <main class="page-home" id="main-content" role="main">
         <div class="home-hero">
-            <h1 class="page-title">{{.Title}}</h1>
-            <p class="tagline">{{.Description}}</p>
+            <h1 class="page-title home-title">{{.Title}}</h1>
+            <p class="tagline home-description">{{.Description}}</p>
 
             {{/* Large search form - consistent with nav search styling */}}
             <form action="{{ path "/search" }}" method="get" class="search-form search-form--large" role="search" aria-label="{{ t "a11y.video_search" }}" data-action="search-submit">
                 <label for="search-input" class="visually-hidden">{{ t "a11y.search_query" }}</label>
                 <div class="search-wrapper">
                     <input type="text"
+                           class="search-input"
                            id="search-input"
                            name="q"
                            placeholder="{{ t "search.placeholder" }}"
@@ -44,13 +45,13 @@
                 {{template "public/filters" (dict "ShowEngines" true "Compact" false)}}
             </form>
 
-            <p class="bang-hint">{{ t "search.bang_prefix" }} <code>!ph</code> PornHub, <code>!xv</code> XVideos, <code>!xh</code> xHamster, <code>!rt</code> RedTube</p>
+            <p class="bang-hint">{{ t "search.bang_prefix" }} <code class="bang-code">!ph</code> PornHub, <code class="bang-code">!xv</code> XVideos, <code class="bang-code">!xh</code> xHamster, <code class="bang-code">!rt</code> RedTube</p>
         </div>
 
         <div id="search-history" class="search-history" role="region" aria-label="{{ t "a11y.recent_searches" }}"></div>
 
         <div class="engine-stats" role="contentinfo" aria-label="{{ t "a11y.service_stats" }}">
-            <span class="stat"><strong>{{.EngineCount}}</strong> {{ t "home.engines" }}</span>
+            <span class="stat"><strong class="stat-value">{{.EngineCount}}</strong> {{ t "home.engines" }}</span>
             <span class="divider" aria-hidden="true">|</span>
             <span class="stat">{{ t "home.no_tracking" }}</span>
             <span class="divider" aria-hidden="true">|</span>

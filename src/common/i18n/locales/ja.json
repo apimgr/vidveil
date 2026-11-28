@@ -784,6 +784,7 @@
   "offline.heading": "オフラインです",
   "offline.message": "インターネット接続が失われているようです。オンラインに戻るまで一部の機能が利用できない場合があります。",
   "offline.retry": "接続を再試行",
+  "offline.reload": "再読み込み",
   "offline.title": "オフライン",
   "owner_tokens.confirm_revoke": "失効を確認",
   "owner_tokens.continue_favorites": "お気に入りに戻る",

@@ -167,6 +167,17 @@ func TestParseCLIGlobalFlagsSupportsEqualsSyntax(t *testing.T) {
 	}
 }
 
+func TestParseCLIGlobalFlagsDefersLeadingVersionFlag(t *testing.T) {
+	versionFlagRequested = false
+	remainingArgs := ParseCLIGlobalFlags([]string{"--version", "search", "example"})
+	if !versionFlagRequested {
+		t.Fatal("leading --version did not request version output")
+	}
+	if len(remainingArgs) != 0 {
+		t.Fatalf("remaining arguments = %q, want none after leading --version", remainingArgs)
+	}
+}
+
 func TestParseCLIGlobalFlagsSupportsGlobalFlagsAfterCommand(t *testing.T) {
 	cliConfigFilePath = ""
 	serverAddressFlag = ""

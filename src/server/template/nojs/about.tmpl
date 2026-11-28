@@ -4,7 +4,7 @@
 <head>
     {{template "public/head" .}}
 </head>
-<body>
+<body{{toastDataAttrs}}>
     {{ trackingNoScript }}
     <a href="#main-content" class="skip-link">{{ t "a11y.skip_to_main" }}</a>
     <a href="#navigation" class="skip-link">{{ t "a11y.skip_to_nav" }}</a>

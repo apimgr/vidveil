@@ -4,52 +4,46 @@
 package handler
 
 import (
+	"context"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/go-chi/chi/v5"
 )
 
-func TestReportsCSP_LegacyReport_Returns204(t *testing.T) {
-	h := NewServerHandler(nil)
-	body := `{"csp-report":{"document-uri":"https://x/y?token=secret","violated-directive":"script-src","blocked-uri":"https://evil/x"}}`
-	req := httptest.NewRequest("POST", "/api/v1/server/reports/csp", strings.NewReader(body))
-	req.Header.Set("Content-Type", "application/csp-report")
-	rr := httptest.NewRecorder()
-
-	h.ReportsCSP(rr, req)
-
-	if rr.Code != 204 {
-		t.Fatalf("status = %d, want 204", rr.Code)
+func TestReportsUsesCanonicalNameRoute(t *testing.T) {
+	tests := []struct {
+		name        string
+		body        string
+		contentType string
+		wantStatus  int
+	}{
+		{name: "csp", body: `{"csp-report":{"document-uri":"https://x/y?token=secret","violated-directive":"script-src","blocked-uri":"https://evil/x"}}`, contentType: "application/csp-report", wantStatus: http.StatusNoContent},
+		{name: "nel", body: `[{"type":"network-error","url":"https://x/y?sid=abc","body":{"phase":"connection","type":"tcp.reset"}}]`, contentType: "application/reports+json", wantStatus: http.StatusNoContent},
+		{name: "default", body: "{not json", contentType: "application/reports+json", wantStatus: http.StatusNoContent},
+		{name: "unknown", body: "{}", contentType: "application/reports+json", wantStatus: http.StatusNotFound},
 	}
-	if rr.Body.Len() != 0 {
-		t.Fatalf("body must be empty (no user content echoed), got %q", rr.Body.String())
-	}
-}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			h := NewServerHandler(nil)
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/server/reports/"+test.name, strings.NewReader(test.body))
+			req.Header.Set("Content-Type", test.contentType)
+			routeContext := chi.NewRouteContext()
+			routeContext.URLParams.Add("name", test.name)
+			req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, routeContext))
+			rr := httptest.NewRecorder()
 
-func TestReportsNEL_ReportsJSON_Returns204(t *testing.T) {
-	h := NewServerHandler(nil)
-	body := `[{"type":"network-error","url":"https://x/y?sid=abc","body":{"phase":"connection","type":"tcp.reset"}}]`
-	req := httptest.NewRequest("POST", "/api/v1/server/reports/nel", strings.NewReader(body))
-	req.Header.Set("Content-Type", "application/reports+json")
-	rr := httptest.NewRecorder()
+			h.Reports(rr, req)
 
-	h.ReportsNEL(rr, req)
-
-	if rr.Code != 204 {
-		t.Fatalf("status = %d, want 204", rr.Code)
-	}
-}
-
-func TestReportsDefault_MalformedBody_Returns204(t *testing.T) {
-	h := NewServerHandler(nil)
-	req := httptest.NewRequest("POST", "/api/v1/server/reports/default", strings.NewReader("{not json"))
-	req.Header.Set("Content-Type", "application/reports+json")
-	rr := httptest.NewRecorder()
-
-	h.ReportsDefault(rr, req)
-
-	if rr.Code != 204 {
-		t.Fatalf("status = %d, want 204", rr.Code)
+			if rr.Code != test.wantStatus {
+				t.Fatalf("status = %d, want %d", rr.Code, test.wantStatus)
+			}
+			if test.name == "csp" && rr.Body.Len() != 0 {
+				t.Fatalf("body must be empty (no user content echoed), got %q", rr.Body.String())
+			}
+		})
 	}
 }
 

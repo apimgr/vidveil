@@ -11,6 +11,8 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+
+	"github.com/go-chi/chi/v5"
 )
 
 // maxReportBodyBytes bounds each report POST so a hostile client cannot flood
@@ -18,25 +20,19 @@ import (
 // leaves generous headroom while capping abuse.
 const maxReportBodyBytes = 64 * 1024
 
-// ReportsDefault handles POST {api_version}/server/reports/default — the Reporting API
-// (modern Reporting-Endpoints + legacy Report-To) batch endpoint. Browsers post
-// an array of reports (CSP, deprecation, intervention, crash) as
-// application/reports+json.
-func (h *ServerHandler) ReportsDefault(w http.ResponseWriter, r *http.Request) {
-	h.ingestReport(w, r, "security.report")
-}
-
-// ReportsNEL handles POST {api_version}/server/reports/nel — Network Error Logging.
-// Browsers post application/reports+json describing TLS/DNS/TCP/HTTP failures.
-func (h *ServerHandler) ReportsNEL(w http.ResponseWriter, r *http.Request) {
-	h.ingestReport(w, r, "security.nel_report")
-}
-
-// ReportsCSP handles POST {api_version}/server/reports/csp — Content-Security-Policy
-// violation reports. Accepts both the legacy application/csp-report shape and
-// the modern application/reports+json shape.
-func (h *ServerHandler) ReportsCSP(w http.ResponseWriter, r *http.Request) {
-	h.ingestReport(w, r, "security.csp_violation")
+// Reports accepts the documented machine-only report intake route and limits
+// report names to the browser groups emitted by the server.
+func (h *ServerHandler) Reports(w http.ResponseWriter, r *http.Request) {
+	switch chi.URLParam(r, "name") {
+	case "default":
+		h.ingestReport(w, r, "security.report")
+	case "nel":
+		h.ingestReport(w, r, "security.nel_report")
+	case "csp":
+		h.ingestReport(w, r, "security.csp_violation")
+	default:
+		http.NotFound(w, r)
+	}
 }
 
 // ingestReport reads a bounded browser report body, records a sanitized summary

@@ -115,6 +115,99 @@ func ensureGeneratedConfigSecrets(configDir string, cfg *AppConfig) error {
 	}
 	return nil
 }
+
+// StageEncryptionKey writes an inactive encryption key to secrets.yml.new.
+// The staged document preserves all existing secret values and is durable
+// before the caller stores the wrapped previous key in the database.
+func StageEncryptionKey(configDir, key string, version int) error {
+	if len(key) != 64 {
+		return fmt.Errorf("staged encryption key must contain 32 bytes")
+	}
+	stagedPath := filepath.Join(configDir, "secrets.yml.new")
+	if _, err := os.Lstat(stagedPath); err == nil {
+		return fmt.Errorf("staged encryption key file already exists")
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("inspect staged encryption key file: %w", err)
+	}
+	secretsPath := filepath.Join(configDir, "secrets.yml")
+	secrets := make(map[string]interface{})
+	if data, err := os.ReadFile(secretsPath); err == nil {
+		secrets, err = decodeConfigMap(data)
+		if err != nil {
+			return fmt.Errorf("parse secrets.yml: %w", err)
+		}
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("read secrets.yml: %w", err)
+	}
+	setPathValue(secrets, key, "server", "security", "encryption_key")
+	setPathValue(secrets, version, "server", "security", "encryption_key_version")
+	data, err := marshalYAML(secrets)
+	if err != nil {
+		return fmt.Errorf("encode staged secrets.yml: %w", err)
+	}
+	if err := atomicConfigWrite(stagedPath, data); err != nil {
+		return fmt.Errorf("write staged secrets.yml: %w", err)
+	}
+	return syncConfigDirectory(configDir)
+}
+
+// LoadStagedEncryptionKey returns the key and version from a staged secrets file.
+func LoadStagedEncryptionKey(configDir string) (string, int, bool, error) {
+	path := filepath.Join(configDir, "secrets.yml.new")
+	info, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		return "", 0, false, nil
+	}
+	if err != nil {
+		return "", 0, false, fmt.Errorf("inspect staged secrets.yml: %w", err)
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm() != 0600 {
+		return "", 0, false, fmt.Errorf("staged secrets.yml must be a regular 0600 file")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", 0, false, fmt.Errorf("read staged secrets.yml: %w", err)
+	}
+	secrets, err := decodeConfigMap(data)
+	if err != nil {
+		return "", 0, false, fmt.Errorf("parse staged secrets.yml: %w", err)
+	}
+	value, ok := pathValue(secrets, "server", "security", "encryption_key")
+	key, keyOK := value.(string)
+	versionValue, versionOK := pathValue(secrets, "server", "security", "encryption_key_version")
+	version, versionIntOK := versionValue.(int)
+	if !ok || !keyOK || len(key) != 64 || !versionOK || !versionIntOK || version < 1 {
+		return "", 0, false, fmt.Errorf("staged secrets.yml has an invalid encryption key")
+	}
+	return key, version, true, nil
+}
+
+// InstallStagedEncryptionKey atomically activates secrets.yml.new.
+func InstallStagedEncryptionKey(configDir string) error {
+	stagedPath := filepath.Join(configDir, "secrets.yml.new")
+	if _, _, exists, err := LoadStagedEncryptionKey(configDir); err != nil {
+		return err
+	} else if !exists {
+		return fmt.Errorf("staged secrets.yml does not exist")
+	}
+	if err := os.Rename(stagedPath, filepath.Join(configDir, "secrets.yml")); err != nil {
+		return fmt.Errorf("activate staged secrets.yml: %w", err)
+	}
+	return syncConfigDirectory(configDir)
+}
+
+func syncConfigDirectory(configDir string) error {
+	dir, err := os.Open(configDir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = dir.Close() }()
+	if err := dir.Sync(); err != nil {
+		return err
+	}
+	return nil
+}
+
 func newBearerToken(prefix string) (string, error) {
 	var token strings.Builder
 	token.Grow(36)

@@ -22,7 +22,7 @@
             <p><strong>{{ t "contact.review_email" }}</strong>: {{index .FormValues "email"}}</p>
             <p><strong>{{ t "contact.review_type" }}</strong>: {{ t "contact.security_type" }}</p>
             <p><strong>{{ t "contact.label_subject" }}</strong>: {{index .FormValues "subject"}}</p>
-            <form method="POST" action="{{ path "/server/contact" }}?security_id={{.SecurityID}}">
+            <form class="contact-review-form" method="POST" action="{{ path "/server/contact" }}?security_id={{.SecurityID}}">
                 {{if .CSRFToken}}<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">{{end}}
                 <input type="hidden" name="form_token" value="{{.ContactFormToken}}">
                 {{range $key, $value := .FormValues}}{{if and (ne $key "form_token") (ne $key "step") (ne $key "type")}}<input type="hidden" name="{{$key}}" value="{{$value}}">{{end}}{{end}}
@@ -183,7 +183,7 @@
             <p class="contact-review-email">{{index .FormValues "email"}}</p>
             <p><strong>{{ t "contact.review_type" }}</strong>: {{index .FormValues "type"}}</p>
             <p><strong>{{ t "contact.label_subject" }}</strong>: {{index .FormValues "subject"}}</p>
-            <form method="POST" action="{{ path "/server/contact" }}">
+            <form class="contact-review-form" method="POST" action="{{ path "/server/contact" }}">
                 {{if .CSRFToken}}<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">{{end}}
                 <input type="hidden" name="form_token" value="{{.ContactFormToken}}">
                 {{range $key, $value := .FormValues}}{{if and (ne $key "form_token") (ne $key "step")}}<input type="hidden" name="{{$key}}" value="{{$value}}">{{end}}{{end}}

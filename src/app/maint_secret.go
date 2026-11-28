@@ -109,7 +109,7 @@ func rotateInstallationSecret(configDir, dataDir string) error {
 }
 
 func rotateEncryptionKey(configDir, dataDir string) error {
-	cfg, path, err := config.LoadAppConfig(configDir, dataDir)
+	cfg, _, err := config.LoadAppConfig(configDir, dataDir)
 	if err != nil {
 		return fmt.Errorf("load configuration: %w", err)
 	}
@@ -155,6 +155,13 @@ func rotateEncryptionKey(configDir, dataDir string) error {
 		return err
 	}
 	newKey := hex.EncodeToString(newBytes)
+	newVersion := cfg.Server.Security.EncryptionKeyVersion + 1
+	if newVersion < 1 {
+		newVersion = 1
+	}
+	if err := config.StageEncryptionKey(configDir, newKey, newVersion); err != nil {
+		return fmt.Errorf("stage rotated encryption key: %w", err)
+	}
 	if err := db.Write(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `UPDATE api_tokens SET token_prefix = token_prefix WHERE id = ''`); err != nil {
 			return err
@@ -164,13 +171,9 @@ func rotateEncryptionKey(configDir, dataDir string) error {
 		return fmt.Errorf("persist wrapped previous encryption key: %w", err)
 	}
 	cfg.Server.Security.EncryptionKey = newKey
-	if cfg.Server.Security.EncryptionKeyVersion < 1 {
-		cfg.Server.Security.EncryptionKeyVersion = 1
-	} else {
-		cfg.Server.Security.EncryptionKeyVersion++
-	}
-	if err := config.SaveAppConfig(cfg, path); err != nil {
-		return fmt.Errorf("save rotated encryption key; staged recovery state retained: %w", err)
+	cfg.Server.Security.EncryptionKeyVersion = newVersion
+	if err := config.InstallStagedEncryptionKey(configDir); err != nil {
+		return fmt.Errorf("activate rotated encryption key; staged recovery state retained: %w", err)
 	}
 	if err := completeEncryptionKeyRotation(ctx, db, newKey, old); err != nil {
 		return fmt.Errorf("rotation key saved; eager re-encryption will resume at startup: %w", err)
@@ -184,6 +187,48 @@ func rotateEncryptionKey(configDir, dataDir string) error {
 		return err
 	}
 	return nil
+}
+
+// recoverStagedEncryptionKey resumes an interrupted rotation from the durable
+// secrets.yml.new file before normal key recovery and re-encryption run.
+func recoverStagedEncryptionKey(ctx context.Context, db *database.AppDatabase, configDir, currentKey string) (string, int, bool, error) {
+	newKey, version, exists, err := config.LoadStagedEncryptionKey(configDir)
+	if err != nil || !exists {
+		return currentKey, 0, false, err
+	}
+	if newKey == currentKey {
+		if err := config.InstallStagedEncryptionKey(configDir); err != nil {
+			return "", 0, false, err
+		}
+		return currentKey, version, false, nil
+	}
+	existsPrevious, err := secret.PreviousEncryptionKeyExists(ctx, db)
+	if err != nil {
+		return "", 0, false, err
+	}
+	if !existsPrevious {
+		if err := db.Write(ctx, func(tx *sql.Tx) error {
+			return secret.StorePreviousEncryptionKey(ctx, tx, currentKey, newKey, time.Now().UTC().Add(30*24*time.Hour))
+		}); err != nil {
+			return "", 0, false, fmt.Errorf("resume wrapped previous encryption-key write: %w", err)
+		}
+	} else {
+		previous, valid, err := secret.LoadPreviousEncryptionKey(ctx, db, newKey, time.Now().UTC())
+		if err == nil && valid && previous != currentKey {
+			return "", 0, false, fmt.Errorf("staged encryption key does not match persisted rotation state")
+		}
+		if err != nil || !valid {
+			if err := db.Write(ctx, func(tx *sql.Tx) error {
+				return secret.StorePreviousEncryptionKey(ctx, tx, currentKey, newKey, time.Now().UTC().Add(30*24*time.Hour))
+			}); err != nil {
+				return "", 0, false, fmt.Errorf("resume incomplete wrapped previous encryption-key write: %w", err)
+			}
+		}
+	}
+	if err := config.InstallStagedEncryptionKey(configDir); err != nil {
+		return "", 0, false, err
+	}
+	return newKey, version, true, nil
 }
 
 // completeEncryptionKeyRotation eagerly rewrites any AES data still readable

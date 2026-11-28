@@ -70,6 +70,14 @@ server:
     expose: true
   i2p:
     expose: true
+  rate_limit:
+    read:
+      requests: 5000
+      window: 60
+    health:
+      requests: 5000
+      window: 60
+    global_burst: 10000
 EOF
 DOCKER_GO_CACHE="${GO_CACHE:-${HOME}/go/pkg/mod}"
 DOCKER_GO_BUILD="${GO_BUILD:-${HOME}/.cache/go-build/${DOCKER_PROJECT_NAME}}"
@@ -608,7 +616,6 @@ __test_endpoint GET "/server/about" "200" "About page (per PART 14: /server/*)"
 __test_endpoint GET "/server/privacy" "200" "Privacy page"
 __test_endpoint GET "/server/contact" "200" "Contact page"
 __test_endpoint GET "/server/help" "200" "Help page"
-__test_endpoint GET "/offline.html" "200" "Offline page"
 
 # Step 12: Test SSE streaming
 __info "Testing SSE streaming endpoint..."

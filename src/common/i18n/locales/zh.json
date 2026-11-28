@@ -784,6 +784,7 @@
   "offline.heading": "您已离线",
   "offline.message": "您似乎已断开互联网连接。在恢复连接之前，某些功能可能无法使用。",
   "offline.retry": "重试连接",
+  "offline.reload": "重新加载",
   "offline.title": "离线",
   "owner_tokens.confirm_revoke": "确认撤销",
   "owner_tokens.continue_favorites": "继续查看收藏",

@@ -12,7 +12,7 @@
      Uses HTML5 details/summary for native collapse/expand */}}
 <details class="filters-panel{{if .Compact}} filters-panel--compact{{end}}" id="filters-panel">
     <summary class="filters-toggle" id="filters-toggle">
-        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <svg class="icon" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"></polygon>
         </svg>
         <span class="filters-toggle-text">{{ t "filter.filters" }}</span>
@@ -67,17 +67,17 @@
                 <details class="source-filter-wrapper" id="source-filter-wrapper">
                     <summary class="source-filter-toggle" id="source-filter-toggle">
                         <span id="source-filter-label">{{ t "filter.all_sources" }}</span>
-                        <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                        <svg class="icon" xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
                     </summary>
                     <div class="source-filter-dropdown" id="source-filter-list" role="group" aria-label="{{ t "a11y.source_filter_options" }}">
                         <label class="source-option source-option--special">
                             <input type="checkbox" id="filter-preview-first" name="preview_first" value="1"{{if .PreviewFirst}} checked{{end}} data-action="preview-first">
                             <input type="hidden" name="preview_first" value="0">
-                            <span>{{ t "filter.preview_first" }}</span>
+                            <span class="source-option-label">{{ t "filter.preview_first" }}</span>
                         </label>
                         <label class="source-option">
                             <input type="checkbox" id="source-all" checked data-action="toggle-all-sources">
-                            <span>{{ t "filter.all_sources" }}</span>
+                            <span class="source-option-label">{{ t "filter.all_sources" }}</span>
                         </label>
                         <div class="source-options" id="source-options">
                             {{/* Source checkboxes (name="engines", value=source) populated

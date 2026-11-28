@@ -108,7 +108,29 @@ func (sm *SchemaManager) EnsureSchema() error {
 	if err := sm.ensureAuditMirrorColumns(ctx); err != nil {
 		return err
 	}
+	if err := sm.ensureSecurityThanksColumns(ctx); err != nil {
+		return err
+	}
 
+	return nil
+}
+
+func (sm *SchemaManager) ensureSecurityThanksColumns(ctx context.Context) error {
+	columns, err := sm.tableColumns(ctx, "security_thanks")
+	if err != nil {
+		return fmt.Errorf("inspect security thanks schema: %w", err)
+	}
+	for name, definition := range map[string]string{
+		"handle":  `TEXT`,
+		"visible": `BOOLEAN NOT NULL DEFAULT TRUE`,
+	} {
+		if columns[name] {
+			continue
+		}
+		if err := sm.writeExec(ctx, `ALTER TABLE security_thanks ADD COLUMN "`+name+`" `+definition); err != nil {
+			return fmt.Errorf("add security thanks column %s: %w", name, err)
+		}
+	}
 	return nil
 }
 
@@ -380,6 +402,22 @@ func (sm *SchemaManager) getTablesDDL() []string {
 // getSQLiteDDL returns SQLite/libsql DDL
 func (sm *SchemaManager) getSQLiteDDL() []string {
 	return []string{
+		`CREATE TABLE IF NOT EXISTS rate_limit_counters (
+			identity TEXT NOT NULL,
+			class TEXT NOT NULL,
+			occurred_at INTEGER NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_rate_limit_counters_window ON rate_limit_counters(identity, class, occurred_at)`,
+		`CREATE INDEX IF NOT EXISTS idx_rate_limit_counters_global ON rate_limit_counters(identity, occurred_at)`,
+		`CREATE TABLE IF NOT EXISTS ip_blocks (
+			ip TEXT PRIMARY KEY,
+			reason TEXT NOT NULL,
+			blocked_at INTEGER NOT NULL,
+			expires_at INTEGER NOT NULL,
+			offense_count INTEGER NOT NULL DEFAULT 1,
+			auto_blocked INTEGER NOT NULL DEFAULT 1
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_ip_blocks_expires_at ON ip_blocks(expires_at)`,
 		// Audit log table for tracking actions
 		`CREATE TABLE IF NOT EXISTS audit_log (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -514,6 +552,8 @@ func (sm *SchemaManager) getSQLiteDDL() []string {
 		`CREATE TABLE IF NOT EXISTS security_thanks (
 			tracking_id VARCHAR(32) PRIMARY KEY,
 			credit VARCHAR(120) NOT NULL,
+			handle VARCHAR(120),
+			visible BOOLEAN NOT NULL DEFAULT TRUE,
 			severity VARCHAR(16) NOT NULL,
 			disclosed_on DATE NOT NULL
 		)`,

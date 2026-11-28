@@ -45,7 +45,7 @@ func PrintServerStartupBanner(info ServerBannerInfo) {
 	emojis := terminal.EmojiEnabled() && (info.ForceColor == nil || *info.ForceColor)
 	if !emojis {
 		fmt.Printf("%s v%s\n%s: %s\n", info.AppName, info.Version, i18n.Translate(info.Lang, "cli.running_in_mode_label"), info.AppMode)
-		printDetails(info, false)
+		printURLs(info.URLs, false)
 		fmt.Println()
 		return
 	}
@@ -59,14 +59,8 @@ func PrintServerStartupBanner(info ServerBannerInfo) {
 		printDetails(info, true)
 	case 1:
 		fmt.Printf("%s %s %s\n", info.AppName, info.Version, compactAddress(info.URLs))
-		if info.SetupToken != "" {
-			fmt.Printf("Setup token: %s\n", info.SetupToken)
-		}
 	default:
 		fmt.Printf("%s %s\n", info.AppName, compactAddress(info.URLs))
-		if info.SetupToken != "" {
-			fmt.Printf("Setup token: %s\n", info.SetupToken)
-		}
 	}
 	if color {
 		fmt.Print("\033[0m")
@@ -74,13 +68,21 @@ func PrintServerStartupBanner(info ServerBannerInfo) {
 }
 
 func printDetails(info ServerBannerInfo, icons bool) {
-	for _, address := range info.URLs {
+	printURLs(info.URLs, icons)
+	printExtras(info, icons)
+}
+
+func printURLs(urls []string, icons bool) {
+	for _, address := range urls {
 		if icons {
 			fmt.Printf("📡 Listening on %s\n", address)
 		} else {
 			fmt.Printf("Listening on %s\n", address)
 		}
 	}
+}
+
+func printExtras(info ServerBannerInfo, icons bool) {
 	if info.OnionAddress != "" {
 		prefix := "Tor: "
 		if icons {

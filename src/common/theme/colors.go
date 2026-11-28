@@ -3,48 +3,68 @@
 // See AI.md PART 7 for specification
 package theme
 
-// ColorPalette defines the color scheme for the application
-type ColorPalette struct {
-	Background, Foreground             string
-	Primary, Secondary, Accent         string
-	Success, Warning, Error, Info      string
-	Surface, SurfaceAlt, Border, Muted string
+// ThemePalette defines the shared semantic color roles used by web, CLI, and TUI themes.
+type ThemePalette struct {
+	Background string `json:"background"`
+	Foreground string `json:"foreground"`
+	Primary    string `json:"primary"`
+	Secondary  string `json:"secondary"`
+	Accent     string `json:"accent"`
+	Success    string `json:"success"`
+	Warning    string `json:"warning"`
+	Error      string `json:"error"`
+	Info       string `json:"info"`
+	Surface    string `json:"surface"`
+	SurfaceAlt string `json:"surface_alt"`
+	Border     string `json:"border"`
+	Muted      string `json:"muted"`
 }
 
+// ColorPalette is retained for callers that use the original palette name.
+type ColorPalette = ThemePalette
+
 var (
-	// Dark is the default dark color palette (Dracula inspired)
-	// Values match AI.md PART 16 "Themes" ThemePaletteDark exactly.
-	Dark = ColorPalette{
+	// ThemePaletteDark is the default dark color palette.
+	ThemePaletteDark = ThemePalette{
 		Background: "#282a36", Foreground: "#f8f8f2",
 		Primary: "#bd93f9", Secondary: "#50fa7b", Accent: "#ff79c6",
 		Success: "#50fa7b", Warning: "#ffb86c", Error: "#ff5555", Info: "#8be9fd",
-		Surface: "#2b2d3a", SurfaceAlt: "#21222c", Border: "#44475a", Muted: "#6272a4",
+		Surface: "#2b2d3a", SurfaceAlt: "#21222c", Border: "#44475a", Muted: "#939fcc",
 	}
 
-	// Light is the light color palette (GitHub Light inspired)
-	// Values match AI.md PART 16 "Themes" ThemePaletteLight exactly.
-	Light = ColorPalette{
+	// ThemePaletteLight is the light color palette.
+	ThemePaletteLight = ThemePalette{
 		Background: "#ffffff", Foreground: "#1f2328",
 		Primary: "#0969da", Secondary: "#1a7f37", Accent: "#8250df",
 		Success: "#1a7f37", Warning: "#9a6700", Error: "#d1242f", Info: "#0969da",
-		Surface: "#f6f8fa", SurfaceAlt: "#eff2f5", Border: "#d1d9e0", Muted: "#59636e",
+		Surface: "#ffffff", SurfaceAlt: "#f6f8fa", Border: "#d1d9e0", Muted: "#59636e",
 	}
+
+	// Deprecated: use ThemePaletteDark.
+	Dark = ThemePaletteDark
+
+	// Deprecated: use ThemePaletteLight.
+	Light = ThemePaletteLight
 )
 
-// GetColorPalette returns the appropriate palette based on mode
-// Supported modes: "dark", "light", "auto"
-func GetColorPalette(mode string) ColorPalette {
+// GetThemePalette returns the canonical palette for the requested theme mode.
+func GetThemePalette(mode string) ThemePalette {
 	switch mode {
 	case "light":
-		return Light
+		return ThemePaletteLight
 	case "auto":
 		if DetectSystemDark() {
-			return Dark
+			return ThemePaletteDark
 		}
-		return Light
+		return ThemePaletteLight
 	default:
-		return Dark
+		return ThemePaletteDark
 	}
+}
+
+// GetColorPalette preserves the original API while returning the canonical palette.
+func GetColorPalette(mode string) ColorPalette {
+	return GetThemePalette(mode)
 }
 
 // GetColorPaletteName returns the name of the palette based on mode

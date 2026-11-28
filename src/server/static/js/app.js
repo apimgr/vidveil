@@ -13,6 +13,7 @@ function setTheme(theme) {
     // Cookie is the authoritative preference — server reads it to render <html class="theme-X">
     // with no init JS and no FOUC (AI.md PART 16: "Store preference in the theme cookie")
     document.cookie = 'theme=' + encodeURIComponent(theme) + '; path=/; max-age=31536000; SameSite=Lax' + (window.location.protocol === 'https:' ? '; Secure' : '');
+    notifyOfflineContext();
 
     // Update meta theme-color for mobile browsers
     updateMetaThemeColor(theme);
@@ -622,13 +623,18 @@ async function fetchAPI(endpoint, options = {}) {
                 ...options.headers
             }
         };
-        const response = await fetch(`/api${endpoint}`, requestOptions);
+        let response = await fetch(`/api${endpoint}`, requestOptions);
 
         if (!response.ok) {
             if (/^\/v1\/favorites(?:\/|$)/.test(endpoint) && (response.status === 401 || response.status === 403)) {
                 try { window.localStorage.removeItem('vidveil_owner_token_ab5213f6'); } catch (e) { /* Cookie-authorized forms remain available. */ }
+                if (ownerHeaders.Authorization) {
+                    var cookieHeaders = { ...requestOptions.headers };
+                    delete cookieHeaders.Authorization;
+                    response = await fetch(`/api${endpoint}`, { ...requestOptions, headers: cookieHeaders });
+                }
             }
-            throw new Error(`API error: ${response.status}`);
+            if (!response.ok) throw new Error(`API error: ${response.status}`);
         }
 
         const payload = await response.json();
@@ -718,10 +724,15 @@ document.addEventListener('DOMContentLoaded', async function() {
 // Shared UI Helpers - AI.md PART 16
 // ============================================================================
 
-// Toast notification system per AI.md PART 16: max 5 stacked, auto-dismiss
-// Success 3s / Info 3s / Warning 5s, Error never auto-dismisses,
+// Toast notification system per AI.md PART 16: max 5 stacked, configured auto-dismiss
+// durations come from server-rendered body data attributes; Error never auto-dismisses,
 // pause-on-hover, Escape dismisses the topmost toast.
-var TOAST_DISMISS_MS = { success: 3000, info: 3000, warning: 5000, error: 0 };
+var toastData = document.body.dataset;
+var toastDuration = Number.parseInt(toastData.toastDuration, 10);
+var toastWarningDuration = Number.parseInt(toastData.toastWarningDuration, 10);
+if (!Number.isFinite(toastDuration) || toastDuration < 0) toastDuration = 3;
+if (!Number.isFinite(toastWarningDuration) || toastWarningDuration < 0) toastWarningDuration = 5;
+var TOAST_DISMISS_MS = { success: toastDuration * 1000, info: toastDuration * 1000, warning: toastWarningDuration * 1000, error: 0 };
 var TOAST_ICONS = { success: '✓', error: '✗', warning: '⚠', info: 'ℹ' };
 var toastCounter = 0;
 
@@ -767,11 +778,10 @@ function showToast(message, type) {
     if (dismissMs > 0) {
         var progress = document.createElement('div');
         progress.className = 'toast-progress';
-        progress.style.animationDuration = dismissMs + 'ms';
         toast.appendChild(progress);
     }
     container.appendChild(toast);
-    setTimeout(function() { toast.classList.add('show'); }, 10);
+    setTimeout(function() { toast.classList.add('is-active'); }, 10);
     // Clicking anywhere on the toast dismisses it per AI.md PART 16
     toast.addEventListener('click', function() { dismissToast(toast); });
     if (dismissMs > 0) {
@@ -789,7 +799,7 @@ function showToast(message, type) {
 function dismissToast(toast) {
     if (typeof toast === 'string') toast = document.getElementById(toast);
     if (!toast) return;
-    toast.classList.remove('show');
+    toast.classList.remove('is-active');
     setTimeout(function() { toast.remove(); }, 300);
 }
 
@@ -1430,7 +1440,7 @@ function handleDownloadClick(event, downloadUrl) {
         });
         history = deduped;
 
-        var html = '<div class="history-header"><span>Recent Searches</span><button type="button" data-action="home-clear-history" class="history-clear" aria-label="Clear search history">Clear</button></div>';
+        var html = '<div class="history-header"><span class="history-label">Recent Searches</span><button type="button" data-action="home-clear-history" class="history-clear" aria-label="Clear search history">Clear</button></div>';
         html += '<div class="history-items">';
 
         history.slice(0, 8).forEach(function(item) {
@@ -2244,12 +2254,12 @@ function handleDownloadClick(event, downloadUrl) {
                 if (videoFailed) return;
                 hoverTimeout = setTimeout(function() {
                     if (videoFailed) return;
-                    video.classList.add('preview-active');
-                    staticImg.classList.add('preview-active');
+                    video.classList.add('is-previewing');
+                    staticImg.classList.add('is-previewing');
                     video.play().catch(function() {
                         videoFailed = true;
-                        video.classList.remove('preview-active');
-                        staticImg.classList.remove('preview-active');
+                        video.classList.remove('is-previewing');
+                        staticImg.classList.remove('is-previewing');
                         video.style.display = 'none';
                         container.removeAttribute('data-preview');
                     });
@@ -2259,8 +2269,8 @@ function handleDownloadClick(event, downloadUrl) {
 
             container.addEventListener('mouseleave', function() {
                 clearTimeout(hoverTimeout);
-                video.classList.remove('preview-active');
-                staticImg.classList.remove('preview-active');
+                video.classList.remove('is-previewing');
+                staticImg.classList.remove('is-previewing');
                 video.pause();
                 video.currentTime = 0;
                 isPlaying = false;
@@ -2286,13 +2296,13 @@ function handleDownloadClick(event, downloadUrl) {
                     didSwipe = true;
                     e.preventDefault();
                     if (!isPlaying && !videoFailed) {
-                        video.classList.add('preview-active');
-                        staticImg.classList.add('preview-active');
+                        video.classList.add('is-previewing');
+                        staticImg.classList.add('is-previewing');
                         if (swipeHint) swipeHint.classList.add('hidden');
                         video.play().catch(function() {
                             videoFailed = true;
-                            video.classList.remove('preview-active');
-                            staticImg.classList.remove('preview-active');
+                            video.classList.remove('is-previewing');
+                            staticImg.classList.remove('is-previewing');
                             video.style.display = 'none';
                             container.removeAttribute('data-preview');
                             if (swipeHint) swipeHint.style.display = 'none';
@@ -2302,8 +2312,8 @@ function handleDownloadClick(event, downloadUrl) {
                         // Auto-stop after 8 seconds
                         setTimeout(function() {
                             if (isPlaying) {
-                                video.classList.remove('preview-active');
-                                staticImg.classList.remove('preview-active');
+                                video.classList.remove('is-previewing');
+                                staticImg.classList.remove('is-previewing');
                                 video.pause();
                                 video.currentTime = 0;
                                 isPlaying = false;
@@ -2315,8 +2325,8 @@ function handleDownloadClick(event, downloadUrl) {
                 else if (deltaX < -50 && deltaY < 50 && isPlaying) {
                     didSwipe = true;
                     e.preventDefault();
-                    video.classList.remove('preview-active');
-                    staticImg.classList.remove('preview-active');
+                    video.classList.remove('is-previewing');
+                    staticImg.classList.remove('is-previewing');
                     video.pause();
                     video.currentTime = 0;
                     isPlaying = false;
@@ -2335,8 +2345,8 @@ function handleDownloadClick(event, downloadUrl) {
                 if (isPlaying) {
                     e.preventDefault();
                     e.stopPropagation();
-                    video.classList.remove('preview-active');
-                    staticImg.classList.remove('preview-active');
+                    video.classList.remove('is-previewing');
+                    staticImg.classList.remove('is-previewing');
                     video.pause();
                     video.currentTime = 0;
                     isPlaying = false;
@@ -3030,6 +3040,56 @@ var serviceWorkerUpdateAccepted = false;
 var serviceWorkerReloading = false;
 var serviceWorkerReloadTimer = null;
 
+function readOfflineCookie(name) {
+    var prefix = name + '=';
+    var item = document.cookie.split(';').map(function(value) { return value.trim(); }).find(function(value) {
+        return value.indexOf(prefix) === 0;
+    });
+    if (!item) return '';
+    try {
+        return decodeURIComponent(item.slice(prefix.length));
+    } catch (e) {
+        return item.slice(prefix.length);
+    }
+}
+
+function offlineContext() {
+    return {
+        theme: readOfflineCookie('theme') || 'auto',
+        lang: readOfflineCookie('lang'),
+        consent: readOfflineCookie('cookie_consent')
+    };
+}
+
+function notifyOfflineContext(worker) {
+    if (!('serviceWorker' in navigator)) return;
+    var target = worker || navigator.serviceWorker.controller;
+    if (!target) return;
+    target.postMessage({ type: 'SET_OFFLINE_CONTEXT', context: offlineContext() });
+}
+
+function storeOfflineStrings() {
+    if (!('caches' in window)) return;
+    var translations = getAppI18n();
+    if (!translations.offlineTitle || !translations.offlineHeading ||
+        !translations.offlineMessage || !translations.offlineReload) return;
+    var strings = {
+        lang: document.documentElement.lang || 'en',
+        dir: document.documentElement.dir || 'ltr',
+        title: translations.offlineTitle,
+        heading: translations.offlineHeading,
+        message: translations.offlineMessage,
+        reload: translations.offlineReload
+    };
+    var request = new Request(new URL('/offline-strings.json', window.location.origin).href, { method: 'GET' });
+    var response = new Response(JSON.stringify(strings), {
+        headers: { 'Content-Type': 'application/json; charset=utf-8' }
+    });
+    caches.open('vidveil-offline-strings').then(function(cache) {
+        return cache.put(request, response);
+    }).catch(function() {});
+}
+
 function reloadAfterServiceWorkerUpdate() {
     if (serviceWorkerReloading) { return; }
     serviceWorkerReloading = true;
@@ -3042,13 +3102,21 @@ function reloadAfterServiceWorkerUpdate() {
 
 if ('serviceWorker' in navigator) {
     navigator.serviceWorker.addEventListener('controllerchange', function() {
+        notifyOfflineContext();
         if (serviceWorkerUpdateAccepted) {
             reloadAfterServiceWorkerUpdate();
         }
     });
     navigator.serviceWorker.register('/sw.js', { scope: '/' })
+        .then(function(registration) {
+            notifyOfflineContext(registration.active);
+        })
         .catch(function() {});
+    navigator.serviceWorker.ready.then(function(registration) {
+        notifyOfflineContext(registration.active);
+    }).catch(function() {});
 }
+storeOfflineStrings();
 
 // Offline / online indicator (AI.md PART 16)
 window.addEventListener('online', function() {
@@ -3699,6 +3767,7 @@ document.addEventListener('error', function(e) {
     function saveAndApplyConsent(consent) {
         document.cookie = 'cookie_consent=' + encodeURIComponent(JSON.stringify(consent)) +
             '; path=/; max-age=31536000; SameSite=Lax';
+        notifyOfflineContext();
         var banner = document.getElementById('cookie-consent');
         if (banner) banner.remove();
         applyConsent(consent);
@@ -3707,6 +3776,7 @@ document.addEventListener('error', function(e) {
         if (!consent.preferences) {
             document.cookie = 'theme=; path=/; max-age=0; SameSite=Lax';
             document.cookie = 'lang=; path=/; max-age=0; SameSite=Lax';
+            notifyOfflineContext();
         }
     }
     window.saveAndApplyConsent = saveAndApplyConsent;

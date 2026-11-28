@@ -161,6 +161,48 @@ The service must limit the risk of correlating visitors with searches, leaking v
 - `DELETE /api/{api_version}/favorites`: Bearer owner token required; clears the authenticated owner's favorites.
 - `POST /api/{api_version}/favorites/import`: Bearer owner token required; accepts an exported favorites array or an object containing a `favorites` array and imports valid entries for that owner.
 - `GET /api/{api_version}/status`: Operator Bearer token required; returns maintenance status, operator diagnostics, and recovery instructions.
-- `POST /api/{api_version}/server/reports/default`: No authentication; accepts browser default-error reports with per-IP rate limiting.
-- `POST /api/{api_version}/server/reports/nel`: No authentication; accepts Network Error Logging reports with per-IP rate limiting.
-- `POST /api/{api_version}/server/reports/csp`: No authentication; accepts Content Security Policy violation reports with per-IP rate limiting.
+- `POST /api/{api_version}/server/reports/{name}`: No authentication; accepts `csp`, `nel`, or `default` browser report payloads with per-IP rate limiting and returns 204.
+
+### UI components
+
+| Component | Block and elements | Variants | States |
+|-----------|--------------------|----------|--------|
+| Search form and discovery | `.search-container`, `.search-form`, `.search-input`, `.search-btn`, `.search-button`, `.search-wrapper`, `.search-header`, `.search-term`, `.searching`, `.bang-code`, `.bang-hint`, `.bang-indicator`, `.bang-name`, `.autocomplete-dropdown`, `.autocomplete-icon`, `.autocomplete-icon--performer`, `.autocomplete-item`, `.search-history`, `.history-clear`, `.history-header`, `.history-item`, `.history-items`, `.history-link`, `.history-remove`, `.history-time`, `.related-searches`, `.related-icon`, `.related-label`, `.related-show-more`, `.related-tag`, `.related-tag--hidden`, `.related-tag--visible`, `.related-tags`, `.related-tags--expanded`, `.source`, `.source-filter-dropdown`, `.source-filter-toggle`, `.source-filter-wrapper`, `.source-option`, `.source-option--special`, `.source-options` | `.search-btn--compact`, `.search-form--compact`, `.search-form--inline`, `.search-form--large`, `.search-input--compact`, `.search-wrapper--compact` | `.active`, `.collapsed`, `.hidden`, `.loading`, `.searching`, `.show`, `.visible` |
+| Search filters | `.filters`, `.filters-content`, `.filters-grid`, `.filters-panel`, `.filters-toggle`, `.filter-count`, `.filter-group`, `.filter-group--sources`, `.filter-label`, `.filter-select` | `.filters-panel--compact` | `.collapsed`, `[open]` |
+| Search results and video cards | `.results`, `.results-grid`, `.results-meta`, `.result-card`, `.result-count`, `.result-info`, `.result-meta`, `.result-source`, `.result-thumbnail`, `.result-title`, `.video-card`, `.video-grid`, `.video-info`, `.video-title`, `.video-meta`, `.video-source`, `.duration`, `.quality-badge`, `.thumb-container`, `.thumb-preview`, `.thumb-static`, `.thumbs-large`, `.thumbs-small`, `.swipe-hint`, `.no-results`, `.no-more-results`, `.load-more-indicator`, `.infinite-scroll-sentinel`, `.pagination`, `.pagination-container`, `.pagination-link`, `.stat-value` | `.video-card-fav-btn` | `.active`, `.favorited`, `.loading`, `.visible` |
+| Recent search label | `.history-header`, `.history-label` | none | none |
+| Favorites | `.favorite-btn`, `.favorite-remove-form`, `.favorite-toggle-form`, `.favorites-actions`, `.favorites-count`, `.favorites-empty`, `.favorites-empty-hint`, `.favorites-import-input`, `.favorites-nojs`, `.favorites-page`, `.favorites-toolbar` | `.video-card-fav-btn--active` | `.favorited`, `.hidden` |
+| Engine status and capabilities | `.engine-actions`, `.engine-action`, `.engine-list`, `.engine-stats`, `.engine-tiers`, `.engine-tiers-info`, `.engine-toggle`, `.stat`, `.stat-item`, `.stat-label`, `.stat-value`, `.tier`, `.tier-description`, `.tier-engines`, `.tier-expand`, `.tier-group`, `.tier-header`, `.tier-info`, `.tier-title`, `.tier-toggle`, `.checks-grid`, `.checks-table`, `.check-item`, `.check-name`, `.check-status`, `.node-list`, `.info-grid`, `.info-row` | none | `.active`, `.collapsed`, `.disabled`, `.loading`, `.selected` |
+| Health and status panels | `.health-footer`, `.health-header`, `.health-meta`, `.health-section`, `.health-status`, `.status-bar`, `.status-card`, `.status-degraded`, `.status-disabled`, `.status-healthy`, `.status-icon`, `.status-starting`, `.status-unhealthy`, `.warning-banner`, `.warning-icon` | none | `.active`, `.loading` |
+| Forms and validation | `.checkbox`, `.field-error`, `.field-hint`, `.field-success`, `.form-actions`, `.form-group--buttons`, `.form-input`, `.form-label`, `.form-select`, `.preferences-form`, `.radio`, `.select`, `.textarea` | none | `.error`, `.success`, `.hidden`, `.disabled` |
+| Buttons and feedback | `.alert-error`, `.alert-info`, `.alert-success`, `.alert-warning`, `.badge-danger`, `.badge-primary`, `.badge-success`, `.btn-file`, `.btn-full`, `.btn-loading`, `.btn-no`, `.btn-spinner`, `.btn-yes`, `.divider`, `.download-link`, `.error-actions`, `.inline-form` | none | `.active`, `.loading`, `.disabled` |
+| Menus, dialogs and overlays | `.card`, `.card-body`, `.card-footer`, `.card-header`, `.card-link`, `.dropdown-arrow`, `.dropdown-divider`, `.dropdown-footer`, `.dropdown-header`, `.modal-backdrop`, `.modal-close`, `.modal-content`, `.modal-dialog`, `.modal-footer`, `.modal-header`, `.modal-title`, `.nav-overlay`, `.nav-panel`, `.nav-panel-close`, `.nav-panel-link`, `.nav-toggle`, `.invite-box`, `.invite-container`, `.invite-title`, `.nav-collapsed`, `.preferences-reset-popover` | none | `.active`, `.collapsed`, `.modal-open`, `[open]` |
+| Notifications and updates | `.auto-refresh`, `.bell-button`, `.bell-icon`, `.notification`, `.notification-content`, `.notification-dot`, `.notification-dropdown`, `.notification-error`, `.notification-icon`, `.notification-info`, `.notification-item`, `.notification-list`, `.notification-message`, `.notification-slide-out`, `.notification-success`, `.notification-time`, `.notification-title`, `.offline-banner`, `.toast-error`, `.toast-info`, `.toast-success`, `.toast-warning`, `.update-banner` | none | `.active`, `.hidden`, `.unread` |
+| Contact, setup and owner-token details | `.contact-review`, `.contact-review-email`, `.owner-token-value`, `.password-strength`, `.password-strength-bar`, `.setup-card`, `.setup-container`, `.setup-header`, `.preference-export-value`, `.logo-preview`, `.logout`, `.username`, `.user-icon`, `.profile-button`, `.profile-dropdown`, `.header-action`, `.header-link`, `.site-brand-logo`, `.mark-all-read`, `.theme-toggle`, `.icon-dark`, `.icon-light`, `.icon-auto`, `.slider`, `.grid-comfortable`, `.grid-compact` | none | `.hidden`, `.loading`, `.show` |
+| Content and page features | `.age-buttons`, `.age-gate`, `.age-gate-box`, `.centered-page-body`, `.content`, `.content-page`, `.error-code`, `.error-message`, `.error-page`, `.error-title`, `.feature-grid`, `.feature-icon`, `.feature-item`, `.feature-name`, `.feature-starting`, `.home-hero`, `.home-title`, `.home-description`, `.initial-loading`, `.inline-links`, `.legal`, `.maintenance`, `.maintenance-page`, `.mcp-endpoint`, `.meta`, `.project-description`, `.search-page`, `.tagline`, `.page-header` | none | `.initial-loading`, `.loading` |
+| Shared content blocks | `.api-endpoints`, `.api-endpoint`, `.code-block-multi`, `.code-content`, `.code-header`, `.code-input`, `.code-lang`, `.copy-failed`, `.copy-helper-input`, `.list-plain`, `.list-styled`, `.list-styled-spaced`, `.section-description`, `.table`, `.sr-only` | none | `.copied`, `.copy-failed` |
+| Search form control group | `.search-form`, `.search-wrapper`, `.search-input`, `.search-btn` | `.search-form--large`, `.search-form--compact`, `.search-form--inline`, `.search-btn--compact` | `:focus`, `:active`, `:disabled` |
+| Filter group | `.filter-group`, `.filter-label`, `.filter-select` | `.filter-group--sources` | `:focus`, `[aria-expanded]` |
+| Health section | `.health-section`, `.health-section-title`, `.health-section-subtitle`, `.health-status` | none | none |
+| Information grid | `.info-grid`, `.info-label`, `.info-value` | none | none |
+| Statistics grid | `.stats-grid`, `.stat-item`, `.stat-label`, `.stat-value` | none | none |
+| Engine check table | `.checks-table`, `.check-name`, `.check-status` | none | none |
+| Engine feature list | `.feature-list`, `.feature-enabled`, `.feature-disabled` | none | none |
+| Engine node list | `.node-list`, `.node-list-item`, `.node-list-address` | none | none |
+| Form field group | `.form-group`, `.form-group-label`, `.form-input`, `.form-select`, `.form-group-help`, `.form-group-error` | `.form-group--error`, `.form-group--success` | `:focus`, `:user-invalid`, `[aria-invalid]` |
+| Radio and checkbox controls | `.radio`, `.checkbox`, `.check-box`, `.check-label` | none | `:checked`, `:disabled`, `:focus-visible` |
+| Application footer | `.site-footer`, `.site-footer-link`, `.site-footer-nav`, `.site-footer-branding`, `.site-footer-build`, `.site-footer-separator`, `.site-footer-version`, `.footer-onion`, `.footer-i2p` | none | none |
+| Pagination controls | `.pagination`, `.pagination-container`, `.pagination-link`, `.pagination-current` | none | `[aria-current]`, `:disabled` |
+| Video options menu | `.card-menu-container`, `.card-menu`, `.card-menu-item` | none | `[open]`, `:hover`, `:focus-visible` |
+| Search suggestion type | `.suggestion-type`, `.suggestion-type--performer` | `--performer` | none |
+| Large spinner | `.spinner`, `.spinner--lg` | `--lg` | none |
+| Age gate description | `.age-gate-description` | none | none |
+| Initial search loading message | `.initial-loading-message` | none | none |
+| Contact review form | `.contact-review-form` | none | none |
+| Favorites empty state | `.favorites-empty-title` | none | none |
+| Filter option label | `.source-option-label` | none | none |
+| Data table row | `.data-table-row` | none | `:hover` |
+| Card heading | `.card-title`, `.card-subtitle` | none | none |
+| Information code value | `.info-code` | none | none |
+| Plain list item | `.list-plain-item` | none | `:last-child` |
+| Maintenance page content | `.maintenance-title`, `.maintenance-message` | none | none |

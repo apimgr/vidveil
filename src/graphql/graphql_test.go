@@ -162,14 +162,33 @@ func TestThemeUsesSharedPaletteAndClasses(t *testing.T) {
 	if got := ThemeClass(request); got != "theme-auto" {
 		t.Fatalf("ThemeClass() = %q, want theme-auto", got)
 	}
-	if got := Palette(DetectTheme(request)); got != sharedtheme.Dark {
+	if got := Palette(DetectTheme(request)); got != sharedtheme.ThemePaletteDark {
 		t.Errorf("auto palette = %+v, want shared dark palette", got)
 	}
 	request.AddCookie(&http.Cookie{Name: "theme", Value: "light"})
 	if got := ThemeClass(request); got != "theme-light" {
 		t.Errorf("ThemeClass(light) = %q", got)
 	}
-	if got := Palette(DetectTheme(request)); got != sharedtheme.Light {
+	if got := Palette(DetectTheme(request)); got != sharedtheme.ThemePaletteLight {
 		t.Errorf("light palette = %+v, want shared light palette", got)
+	}
+}
+
+func TestStylesheetUsesBothSharedPalettes(t *testing.T) {
+	css := Stylesheet()
+	for _, want := range []string{
+		".graphiql-container.theme-dark", ".graphiql-container.theme-light",
+		sharedtheme.ThemePaletteDark.Background,
+		sharedtheme.ThemePaletteDark.SurfaceAlt,
+		sharedtheme.ThemePaletteDark.Border,
+		sharedtheme.ThemePaletteDark.Success,
+		sharedtheme.ThemePaletteLight.Background,
+		sharedtheme.ThemePaletteLight.SurfaceAlt,
+		sharedtheme.ThemePaletteLight.Border,
+		sharedtheme.ThemePaletteLight.Success,
+	} {
+		if !strings.Contains(css, want) {
+			t.Errorf("Stylesheet() missing %q", want)
+		}
 	}
 }

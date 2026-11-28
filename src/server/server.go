@@ -9,7 +9,6 @@ import (
 	"crypto/tls"
 	"embed"
 	"fmt"
-	"html/template"
 	"io/fs"
 	"log"
 	"net"
@@ -31,6 +30,7 @@ import (
 	"github.com/apimgr/vidveil/src/common/i18n"
 	"github.com/apimgr/vidveil/src/common/netutil"
 	"github.com/apimgr/vidveil/src/common/outsan"
+	sharedtheme "github.com/apimgr/vidveil/src/common/theme"
 	"github.com/apimgr/vidveil/src/common/version"
 	"github.com/apimgr/vidveil/src/config"
 	"github.com/apimgr/vidveil/src/graphql"
@@ -46,6 +46,7 @@ import (
 	"github.com/apimgr/vidveil/src/server/service/email"
 	"github.com/apimgr/vidveil/src/server/service/engine"
 	"github.com/apimgr/vidveil/src/server/service/health"
+	"github.com/apimgr/vidveil/src/server/service/ipblock"
 	"github.com/apimgr/vidveil/src/server/service/logging"
 	"github.com/apimgr/vidveil/src/server/service/maintenance"
 	svcmetrics "github.com/apimgr/vidveil/src/server/service/metric"
@@ -98,6 +99,7 @@ type Server struct {
 	apiRoutes          *apiroute.Registry
 	srv                *http.Server
 	rateLimiter        *ratelimit.RateLimiter
+	windowLimiter      *ratelimit.WindowLimiter
 	tokenActionLimiter *ratelimit.RateLimiter
 	searchHandler      *handler.SearchHandler
 	metrics            *handler.ServerMetrics
@@ -119,7 +121,11 @@ type Server struct {
 	// geoip for country blocking middleware per AI.md PART 19
 	geoIPBlocker GeoIPBlocker
 	// blocklist for IP/domain blocklist middleware per AI.md PART 11
-	ipBlocklist IPBlocklistChecker
+	ipBlocklist    IPBlocklistChecker
+	ipBlocks       *ipblock.Service
+	floodMu        sync.Mutex
+	floodRequests  map[string][]floodRequestRecord
+	floodTriggered map[string]time.Time
 	// tlsProvider supplies TLS config + ACME handler for HTTPS serving per AI.md PART 15
 	tlsProvider         TLSProvider
 	operatorTokenHashMu sync.RWMutex
@@ -129,6 +135,11 @@ type Server struct {
 	tokenRevealMu       sync.Mutex
 	tokenReveals        map[string]tokenRevealFlash
 	secretsMgr          *secret.Manager
+}
+
+type floodRequestRecord struct {
+	at    time.Time
+	class string
 }
 
 type tokenRevealFlash struct {
@@ -204,13 +215,39 @@ func NewServer(appConfig *config.AppConfig, configDir, dataDir string, engineMgr
 		scheduler:          sched,
 		logger:             logger,
 		router:             chi.NewRouter(),
+		floodRequests:      make(map[string][]floodRequestRecord),
+		floodTriggered:     make(map[string]time.Time),
 		metrics:            handler.NewMetrics(appConfig, engineMgr),
 		rateLimiter:        limiter,
-		tokenActionLimiter: ratelimit.NewRateLimiter(true, 5, 15*60),
+		tokenActionLimiter: ratelimit.NewRateLimiter(true, 10, 15*60),
 	}
 	if migrationMgr != nil && migrationMgr.GetAppDatabase() != nil {
 		s.secretsMgr = secret.NewManager(migrationMgr.GetAppDatabase())
 	}
+	var counterDB *database.AppDatabase
+	if migrationMgr != nil {
+		counterDB = migrationMgr.GetAppDatabase()
+	}
+	s.windowLimiter = ratelimit.NewWindowLimiter(counterDB, appConfig.Server.RateLimit, appConfig.Server.Cache, func(r *http.Request) (string, string) {
+		clientIP := urlvar.ResolveClientIP(r)
+		identity := clientIP
+		if urlvar.IsTorRequest(r) {
+			identity = "tor:" + urlvar.TorClientLabel(r)
+			clientIP = identity
+		}
+		if token, ok := bearerToken(strings.TrimSpace(r.Header.Get("Authorization"))); ok {
+			if s.matchesOperatorToken(token) {
+				identity = "token:" + token
+			} else if s.tokenManager != nil {
+				if _, err := s.tokenManager.ValidateOnly(r.Context(), token); err == nil {
+					identity = "token:" + token
+				}
+			}
+		}
+		return identity, clientIP
+	})
+	s.windowLimiter.SetLogger(logger)
+	s.tokenActionLimiter.SetAllowFunc(func(identity string) bool { return s.windowLimiter.AllowStrict(identity) })
 	s.brandingImages = branding.NewImageCache(dataDir, branding.ImageSources{
 		Logo:    appConfig.Server.Branding.Logo,
 		Favicon: appConfig.Server.Branding.Favicon,
@@ -452,6 +489,43 @@ func (s *Server) APIRoutes() []apiroute.Route {
 	return s.apiRoutes.Routes()
 }
 
+func (s *Server) serveGeneratedStylesheet(w http.ResponseWriter, r *http.Request) {
+	var content []byte
+	var etag string
+	switch r.URL.Path {
+	case "/static/css/runtime.css":
+		if s.appConfig == nil {
+			http.NotFound(w, r)
+			return
+		}
+		generated := sharedtheme.GenerateRuntimeStylesheet(sharedtheme.RuntimeCSSConfig{
+			ToastDurationSeconds:        s.appConfig.Server.Notifications.WebUI.Duration,
+			ToastWarningDurationSeconds: s.appConfig.Server.Notifications.WebUI.WarningDuration,
+			Accent:                      s.appConfig.Web.UI.Accent,
+		}, version.AssetStamp())
+		content, etag = generated.Content, generated.ETag
+	case "/static/css/swagger-theme.css":
+		content = []byte(swagger.Stylesheet())
+	case "/static/css/graphql-theme.css":
+		content = []byte(graphql.Stylesheet())
+	default:
+		http.NotFound(w, r)
+		return
+	}
+	if etag == "" {
+		digest := sha256.Sum256(content)
+		etag = fmt.Sprintf("\"%x\"", digest[:])
+	}
+	if r.Header.Get("If-None-Match") == etag {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	w.Header().Set("Content-Type", "text/css; charset=utf-8")
+	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	w.Header().Set("ETag", etag)
+	_, _ = w.Write(content)
+}
+
 func (s *Server) serveBrandingAsset(w http.ResponseWriter, r *http.Request) {
 	if s.brandingImages == nil {
 		http.NotFound(w, r)
@@ -577,6 +651,9 @@ func (s *Server) SetBlocklistService(b IPBlocklistChecker) {
 	s.ipBlocklist = b
 }
 
+// SetIPBlockService configures permanent and persisted temporary IP blocks.
+func (s *Server) SetIPBlockService(service *ipblock.Service) { s.ipBlocks = service }
+
 // setupMiddleware configures middleware
 func (s *Server) setupMiddleware() {
 	// Middleware execution order per AI.md PART 5 / PART 16 spec (first Use = first to execute):
@@ -659,11 +736,17 @@ func (s *Server) setupMiddleware() {
 
 	// Rate limiting per AI.md PART 12 — allowlisted IPs bypass rate limiting
 	s.router.Use(func(next http.Handler) http.Handler {
-		inner := s.rateLimiter.Middleware(next)
+		inner := s.windowLimiter.Middleware(next)
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if isAllowlisted(r) || mcpserver.IsInternalDispatch(r.Context()) {
 				next.ServeHTTP(w, r)
 				return
+			}
+			if s.recordFloodRequest(r) {
+				if s.handleRequestFlood(r) {
+					handler.SendNegotiatedError(w, r, handler.CodeForbidden, i18n.Translate(i18n.DetectLocale(r), "error.ip_blocked"))
+					return
+				}
 			}
 			inner.ServeHTTP(w, r)
 		})
@@ -1184,6 +1267,7 @@ func extensionStripMiddleware(next http.Handler) http.Handler {
 // setupRoutes configures all routes
 func (s *Server) setupRoutes() {
 	h := handler.NewSearchHandler(s.appConfig, s.engineMgr)
+	h.SetRateLimitCacheFallback(s.windowLimiter.Fallback)
 	if s.migrationMgr != nil {
 		manager, err := apitoken.NewManager(s.migrationMgr.GetAppDatabase(), s.appConfig.Server.Security.EncryptionKey)
 		if err != nil {
@@ -1251,6 +1335,9 @@ func (s *Server) setupRoutes() {
 
 	// Static files (no age verification needed)
 	staticFS, _ := fs.Sub(embeddedFS, "static")
+	s.router.Get("/static/css/runtime.css", s.serveGeneratedStylesheet)
+	s.router.Get("/static/css/swagger-theme.css", s.serveGeneratedStylesheet)
+	s.router.Get("/static/css/graphql-theme.css", s.serveGeneratedStylesheet)
 	s.router.Handle("/static/*", http.StripPrefix("/static/", http.FileServer(http.FS(staticFS))))
 	s.router.Get("/branding/{asset}", s.serveBrandingAsset)
 
@@ -1326,42 +1413,6 @@ func (s *Server) setupRoutes() {
 		w.Header().Set("ETag", `"`+version.AssetStamp()+`"`)
 		_, _ = w.Write(data)
 	})
-	s.router.Get("/offline.html", func(w http.ResponseWriter, r *http.Request) {
-		data, err := embeddedFS.ReadFile("static/offline.html")
-		if err != nil {
-			http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.not_found"), http.StatusNotFound)
-			return
-		}
-		// Per AI.md PART 30: <html lang dir> must never be hardcoded — execute as template.
-		// The "t" FuncMap entry is required here too — offline.html's strings are
-		// translation keys, not hardcoded English, per AI.md PART 30 i18n rules.
-		lang := i18n.DetectLocale(r)
-		tmpl, err := template.New("offline").Funcs(template.FuncMap{
-			"t": func(key string) string {
-				return i18n.Translate(lang, key)
-			},
-		}).Parse(string(data))
-		if err != nil {
-			writeGuaranteedError(w, r, http.StatusInternalServerError)
-			return
-		}
-		// Buffer the render so a mid-execute failure never leaks a partial
-		// body — errors caught before any bytes reach the client, per AI.md
-		// PART 16 "Error Pages" guaranteed-response fallback.
-		var buf bytes.Buffer
-		if err := tmpl.Execute(&buf, map[string]string{
-			"Lang": lang,
-			"Dir":  i18n.Direction(lang),
-		}); err != nil {
-			log.Printf("offline.html template: execute: %v", err)
-			writeGuaranteedError(w, r, http.StatusInternalServerError)
-			return
-		}
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Header().Set("Cache-Control", "no-cache")
-		_, _ = w.Write(buf.Bytes())
-	})
-
 	// Debug endpoints (PART 6: only when --debug flag or DEBUG=true)
 	s.registerDebugRoutes(s.router)
 
@@ -1485,9 +1536,9 @@ func (s *Server) setupRoutes() {
 		r.Get("/", func(w http.ResponseWriter, req *http.Request) {
 			http.Redirect(w, req, "/server/about", http.StatusMovedPermanently)
 		})
-		r.Get("/about", server.AboutPage)
+		r.Get("/about", withPublicOfflineCache(server.AboutPage))
 		r.Get("/privacy", server.PrivacyPage)
-		r.Get("/dpo", server.DPOPage)
+		r.Get("/dpo", withPublicOfflineCache(server.DPOPage))
 		r.Get("/tracking.js", server.TrackingJavaScript)
 		r.Get("/contact", server.ContactPage)
 		r.Post("/contact", server.ContactPage)
@@ -1495,11 +1546,11 @@ func (s *Server) setupRoutes() {
 		r.Post("/consent", server.ConsentSubmit)
 		// CCPA "Do Not Sell" opt-out toggle on /server/privacy (AI.md PART 12)
 		r.Post("/ccpa", server.CCPASubmit)
-		r.Get("/help", server.HelpPage)
-		r.Get("/help/mcp", server.HelpMCPPage)
-		r.Get("/terms", server.TermsPage)
-		r.Get("/security", server.SecurityPage)
-		r.Get("/security/policy", server.SecurityPolicyPage)
+		r.Get("/help", withPublicOfflineCache(server.HelpPage))
+		r.Get("/help/mcp", withPublicOfflineCache(server.HelpMCPPage))
+		r.Get("/terms", withPublicOfflineCache(server.TermsPage))
+		r.Get("/security", withPublicOfflineCache(server.SecurityPage))
+		r.Get("/security/policy", withPublicOfflineCache(server.SecurityPolicyPage))
 		r.Get("/security/thanks", server.SecurityThanksPage)
 		r.Get("/security/report/{tracking_id}", server.SecurityReportStatusPage)
 	})
@@ -1544,7 +1595,7 @@ func (s *Server) setupRoutes() {
 		"getServerHelp": server.APIHelp, "getServerHelpMCP": server.APIHelpMCP,
 		"getServerTerms": server.APITerms, "getServerSecurity": server.APISecurity,
 		"getServerSecurityPolicy": server.APISecurityPolicy, "getServerSecurityThanks": server.APISecurityThanks,
-		"submitDefaultReport": server.ReportsDefault, "submitNetworkErrorReport": server.ReportsNEL, "submitCSPReport": server.ReportsCSP,
+		"submitBrowserReport": server.Reports,
 		"proxyThumbnail": h.ProxyThumbnail, "proxyVideo": h.ProxyVideo,
 		"downloadCLIBinary": func(w http.ResponseWriter, r *http.Request) {
 			if s.appConfig.CLI.BinaryDownload.RequireAuth {
@@ -2069,6 +2120,9 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	if s.tokenActionLimiter != nil {
 		s.tokenActionLimiter.Stop()
 	}
+	if s.windowLimiter != nil {
+		s.windowLimiter.Stop()
+	}
 	if s.metrics != nil {
 		if flushErr := s.metrics.Close(); flushErr != nil && err == nil {
 			err = fmt.Errorf("persist health request statistics: %w", flushErr)
@@ -2184,17 +2238,138 @@ func (s *Server) blocklistMiddleware(next http.Handler) http.Handler {
 			return
 		}
 		checker := s.ipBlocklist
+		ip := extractClientIP(r)
+		if s.ipBlocks != nil && s.ipBlocks.IsBlocked(ip) {
+			handler.SendNegotiatedError(w, r, handler.CodeForbidden, i18n.Translate(i18n.DetectLocale(r), "error.ip_blocked"))
+			return
+		}
 		if checker == nil || !s.appConfig.Server.Security.Blocklists.Enabled {
 			next.ServeHTTP(w, r)
 			return
 		}
-		ip := extractClientIP(r)
 		if ip != "" && checker.IsBlocked(ip) {
 			handler.SendNegotiatedError(w, r, handler.CodeForbidden, i18n.Translate(i18n.DetectLocale(r), "error.ip_blocked"))
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+func requestFloodClass(r *http.Request) string {
+	p := strings.ToLower(strings.TrimSuffix(r.URL.Path, ".txt"))
+	if strings.HasSuffix(p, "/healthz") || strings.HasSuffix(p, "/health") || p == "/healthz" {
+		return "health"
+	}
+	if r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodPatch || r.Method == http.MethodDelete {
+		return "write"
+	}
+	return "read"
+}
+
+func (s *Server) recordFloodRequest(r *http.Request) bool {
+	if isAllowlisted(r) || mcpserver.IsInternalDispatch(r.Context()) {
+		return false
+	}
+	ip := extractClientIP(r)
+	if ip == "" || s.ipBlocks == nil {
+		return false
+	}
+	cfg := s.appConfig.Server.Security.AbuseDetection
+	window, err := time.ParseDuration(cfg.RequestFlood.Window)
+	if err != nil || window <= 0 {
+		window = time.Minute
+	}
+	multiplier := cfg.RequestFlood.Multiplier
+	if multiplier <= 0 {
+		multiplier = 10
+	}
+	class := requestFloodClass(r)
+	now := time.Now()
+	s.floodMu.Lock()
+	requests := s.floodRequests[ip]
+	cutoff := now.Add(-window)
+	kept := requests[:0]
+	counts := map[string]int{}
+	for _, item := range requests {
+		if item.at.After(cutoff) {
+			kept = append(kept, item)
+			counts[item.class]++
+		}
+	}
+	kept = append(kept, floodRequestRecord{at: now, class: class})
+	counts[class]++
+	s.floodRequests[ip] = kept
+	if triggered, ok := s.floodTriggered[ip]; ok && triggered.After(cutoff) {
+		s.floodMu.Unlock()
+		return false
+	}
+	for key, at := range s.floodTriggered {
+		if !at.After(cutoff) {
+			delete(s.floodTriggered, key)
+		}
+	}
+	for key, items := range s.floodRequests {
+		if len(items) == 0 || items[len(items)-1].at.Before(cutoff) {
+			delete(s.floodRequests, key)
+		}
+	}
+	globalBurst := s.appConfig.Server.RateLimit.GlobalBurst
+	if globalBurst <= 0 {
+		globalBurst = 240
+	}
+	limits := map[string]int{"read": s.appConfig.Server.RateLimit.Read.Requests, "write": s.appConfig.Server.RateLimit.Write.Requests, "health": s.appConfig.Server.RateLimit.Health.Requests}
+	defaults := map[string]int{"read": 120, "write": 10, "health": 120}
+	for name := range limits {
+		if limits[name] <= 0 {
+			limits[name] = defaults[name]
+		}
+	}
+	detected := len(kept) > multiplier*globalBurst
+	if counts[class] > multiplier*limits[class] {
+		detected = true
+	}
+	if detected {
+		s.floodTriggered[ip] = now
+	}
+	s.floodMu.Unlock()
+	return detected
+}
+
+func (s *Server) handleRequestFlood(r *http.Request) bool {
+	ip := extractClientIP(r)
+	cfg := s.appConfig.Server.Security.AbuseDetection
+	duration, err := time.ParseDuration(cfg.RequestFlood.BlockDuration)
+	if err != nil || duration <= 0 {
+		duration = time.Hour
+	}
+	blocked := false
+	if cfg.AutoBlockIP {
+		if err := s.ipBlocks.AddTemporary(r.Context(), ip, "request flood", duration, 1); err != nil {
+			if s.logger != nil {
+				s.logger.Warn("automatic IP block failed", map[string]interface{}{"error": err.Error()})
+			}
+		} else {
+			blocked = true
+		}
+	}
+	details := map[string]interface{}{"ip": ip, "path": r.URL.Path, "class": requestFloodClass(r), "window": cfg.RequestFlood.Window, "multiplier": cfg.RequestFlood.Multiplier}
+	if s.logger != nil {
+		s.logger.Audit("abuse.request_flood", "", "ip", ip, "success", details)
+	}
+	if cfg.AutoAlert && s.emailService != nil {
+		to := s.appConfig.Server.Contact.Security.Email
+		if to == "" {
+			to = s.appConfig.Server.Contact.Admin.Email
+		}
+		if to != "" {
+			go func() {
+				if err := s.emailService.Send("security_alert", to, map[string]string{"event": "Request flood blocked", "ip": ip, "details": fmt.Sprintf("Class %s exceeded %dx its limit within %s", details["class"], cfg.RequestFlood.Multiplier, cfg.RequestFlood.Window)}); err != nil && s.logger != nil {
+					s.logger.Warn("request flood alert email failed", map[string]interface{}{"error": err.Error()})
+				}
+			}()
+		}
+	}
+	return blocked
 }
 
 // geoIPMiddleware enforces country blocking per server.geoip.deny_countries /

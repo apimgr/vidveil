@@ -3,12 +3,16 @@ package server
 
 import (
 	"expvar"
+	"fmt"
+	"html/template"
 	"net/http"
 	"net/http/pprof"
 	"runtime"
+	"strings"
 
 	"github.com/apimgr/vidveil/src/mode"
 	"github.com/apimgr/vidveil/src/server/handler"
+	"github.com/apimgr/vidveil/src/server/service/urlvar"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -45,9 +49,73 @@ func (s *Server) registerDebugRoutes(r chi.Router) {
 		r.Get("/scheduler", s.handleDebugScheduler)
 		r.Get("/memory", s.handleDebugMemory)
 		r.Get("/goroutines", s.handleDebugGoroutines)
+		r.Get("/error500", s.handleDebugError500)
+		r.Get("/components", s.handleDebugComponents)
 		r.Get("/engines", s.handleDebugEngines)
 		r.Get("/engine/{name}", s.handleDebugEngine)
 	})
+}
+
+type debugGalleryView struct {
+	Prefix      string
+	Theme       string
+	Dir         string
+	Frame       bool
+	ButtonSizes []string
+	InputSizes  []string
+	Frames      []debugGalleryFrame
+}
+
+type debugGalleryFrame struct {
+	Theme string
+	Dir   string
+	URL   string
+}
+
+func (s *Server) handleDebugError500(w http.ResponseWriter, r *http.Request) {
+	if s.searchHandler == nil {
+		handler.SendNegotiatedError(w, r, handler.CodeServerError, handler.MsgServerError)
+		return
+	}
+	s.searchHandler.InternalErrorHandler(w, r)
+}
+
+func (s *Server) handleDebugComponents(w http.ResponseWriter, r *http.Request) {
+	prefix := strings.TrimRight(urlvar.GetPathPrefix(r), "/")
+	theme := r.URL.Query().Get("theme")
+	if theme != "light" && theme != "auto" {
+		theme = "dark"
+	}
+	direction := r.URL.Query().Get("dir")
+	if direction != "rtl" {
+		direction = "ltr"
+	}
+	view := debugGalleryView{
+		Prefix:      prefix,
+		Theme:       theme,
+		Dir:         direction,
+		Frame:       r.URL.Query().Get("gallery") == "1",
+		ButtonSizes: []string{"sm", "lg", "xl"},
+		InputSizes:  []string{"sm", "lg"},
+	}
+	for _, frameTheme := range []string{"dark", "light"} {
+		for _, frameDirection := range []string{"ltr", "rtl"} {
+			view.Frames = append(view.Frames, debugGalleryFrame{
+				Theme: frameTheme,
+				Dir:   frameDirection,
+				URL:   fmt.Sprintf("%s/debug/components?gallery=1&theme=%s&dir=%s", prefix, frameTheme, frameDirection),
+			})
+		}
+	}
+	tmpl, err := template.ParseFS(embeddedFS, "template/debug/components.tmpl")
+	if err != nil {
+		http.Error(w, "Component gallery is unavailable", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if err := tmpl.ExecuteTemplate(w, "components", view); err != nil {
+		return
+	}
 }
 
 func (s *Server) handleDebugConfig(w http.ResponseWriter, r *http.Request) {

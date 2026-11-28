@@ -676,6 +676,9 @@ func (h *SearchHandler) renderResponseStatus(w http.ResponseWriter, r *http.Requ
 		if data["ConsentPreferencesText"] == nil {
 			data["ConsentPreferencesText"] = privacy.Consent.PreferencesText
 		}
+		if data["ConsentShowPreferences"] == nil {
+			data["ConsentShowPreferences"] = privacy.Consent.ShowPreferences
+		}
 		if data["ConsentDataSold"] == nil {
 			data["ConsentDataSold"] = privacy.Data.Sold
 		}

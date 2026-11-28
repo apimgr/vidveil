@@ -95,6 +95,19 @@ func (h *SearchHandler) ownerID(w http.ResponseWriter, r *http.Request, create b
 	return ownerID, raw
 }
 
+// apiOwnerID keeps bearer authentication for API clients while allowing the
+// same-origin browser enhancement to use the HttpOnly owner cookie that also
+// powers server-rendered favorites pages.
+func (h *SearchHandler) apiOwnerID(w http.ResponseWriter, r *http.Request, create bool) (string, string) {
+	if strings.HasPrefix(strings.TrimSpace(r.Header.Get("Authorization")), "Bearer ") {
+		return h.ownerID(w, r, create, true)
+	}
+	if r.Header.Get("Sec-Fetch-Site") == "same-origin" {
+		return h.ownerID(w, r, create, false)
+	}
+	return h.ownerID(w, r, create, true)
+}
+
 func (h *SearchHandler) ownerWriteScopeAllowed(w http.ResponseWriter, r *http.Request) bool {
 	header := strings.TrimSpace(r.Header.Get("Authorization"))
 	if !strings.HasPrefix(header, "Bearer ") || h.tokenManager == nil {
@@ -517,7 +530,7 @@ func decodeFavoriteImport(reader io.Reader) ([]importFavoriteEntry, error) {
 
 // FavoritesAPIList handles GET /api/{api_version}/favorites.
 func (h *SearchHandler) FavoritesAPIList(w http.ResponseWriter, r *http.Request) {
-	ownerID, _ := h.ownerID(w, r, false, true)
+	ownerID, _ := h.apiOwnerID(w, r, false)
 	if ownerID == "" {
 		sendFavoriteBearerFailure(w, r)
 		return
@@ -544,7 +557,7 @@ func (h *SearchHandler) FavoritesAPIAdd(w http.ResponseWriter, r *http.Request) 
 		SendError(w, "VALIDATION_FAILED", "url and title are required")
 		return
 	}
-	ownerID, raw := h.ownerID(w, r, true, true)
+	ownerID, raw := h.apiOwnerID(w, r, true)
 	if ownerID == "" {
 		if ownerIdentityFailureCode(r) == "UNAUTHORIZED" {
 			sendFavoriteBearerFailure(w, r)
@@ -574,7 +587,7 @@ func (h *SearchHandler) FavoritesAPIRemove(w http.ResponseWriter, r *http.Reques
 		SendError(w, "BAD_REQUEST", "invalid id")
 		return
 	}
-	ownerID, _ := h.ownerID(w, r, false, true)
+	ownerID, _ := h.apiOwnerID(w, r, false)
 	if ownerID == "" {
 		sendFavoriteBearerFailure(w, r)
 		return
@@ -591,7 +604,7 @@ func (h *SearchHandler) FavoritesAPIClear(w http.ResponseWriter, r *http.Request
 	if !h.ownerWriteScopeAllowed(w, r) {
 		return
 	}
-	ownerID, _ := h.ownerID(w, r, false, true)
+	ownerID, _ := h.apiOwnerID(w, r, false)
 	if ownerID == "" {
 		sendFavoriteBearerFailure(w, r)
 		return

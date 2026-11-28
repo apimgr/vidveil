@@ -603,7 +603,7 @@ func TestMaintenanceModeMiddleware_PWAAssetsPassThrough(t *testing.T) {
 	handler := h.MaintenanceModeMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
-	for _, path := range []string{"/sw.js", "/manifest.json", "/offline.html"} {
+	for _, path := range []string{"/sw.js", "/manifest.json"} {
 		t.Run(path, func(t *testing.T) {
 			rr := httptest.NewRecorder()
 			handler.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, path, nil))

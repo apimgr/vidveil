@@ -784,6 +784,7 @@
   "offline.heading": "You're Offline",
   "offline.message": "It looks like you've lost your internet connection. Some features may be unavailable until you're back online.",
   "offline.retry": "Retry Connection",
+  "offline.reload": "Reload",
   "offline.title": "Offline",
   "owner_tokens.confirm_revoke": "Confirm revoke",
   "owner_tokens.continue_favorites": "Continue to favorites",

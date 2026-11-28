@@ -24,6 +24,7 @@ import (
 	"github.com/apimgr/vidveil/src/common/authpad"
 	"github.com/apimgr/vidveil/src/common/i18n"
 	"github.com/apimgr/vidveil/src/common/markdown"
+	"github.com/apimgr/vidveil/src/common/theme"
 	"github.com/apimgr/vidveil/src/common/version"
 	"github.com/apimgr/vidveil/src/config"
 	"github.com/apimgr/vidveil/src/notify"
@@ -140,12 +141,32 @@ func (h *ServerHandler) SetNotifyDispatcher(d *notify.Dispatcher) {
 func serverDocsStylesheets(r *http.Request) []string {
 	switch r.URL.Path {
 	case "/server/docs/swagger":
-		return []string{"/static/vendor/swagger-ui/swagger-ui.css", "/static/css/swagger.css"}
+		return []string{"/static/vendor/swagger-ui/swagger-ui.css", "/static/css/swagger-theme.css"}
 	case "/server/docs/graphql":
-		return []string{"/static/vendor/graphiql/graphiql.min.css", "/static/css/graphql.css"}
+		return []string{"/static/vendor/graphiql/graphiql.min.css", "/static/css/graphql-theme.css"}
 	default:
 		return nil
 	}
+}
+
+func runtimeStylesheetURL(r *http.Request, cfg *config.AppConfig) string {
+	if cfg == nil {
+		return templatePath(r, "/static/css/runtime.css?v="+version.AssetStamp())
+	}
+	generated := theme.GenerateRuntimeStylesheet(theme.RuntimeCSSConfig{
+		ToastDurationSeconds:        cfg.Server.Notifications.WebUI.Duration,
+		ToastWarningDurationSeconds: cfg.Server.Notifications.WebUI.WarningDuration,
+		Accent:                      cfg.Web.UI.Accent,
+	}, version.AssetStamp())
+	return templatePath(r, "/static/css/runtime.css?v="+generated.Stamp)
+}
+
+func toastDataAttributes(cfg *config.AppConfig) template.HTML {
+	if cfg == nil {
+		return ` data-toast-duration="3" data-toast-warning-duration="5" data-toast-position="top-right"`
+	}
+	webui := cfg.Server.Notifications.WebUI
+	return template.HTML(fmt.Sprintf(` data-toast-duration="%d" data-toast-warning-duration="%d" data-toast-position="%s"`, webui.Duration, webui.WarningDuration, template.HTMLEscapeString(webui.Position)))
 }
 
 // renderServerTemplate renders a server page template with common data
@@ -217,6 +238,8 @@ func (h *ServerHandler) renderServerTemplate(w http.ResponseWriter, r *http.Requ
 			return templatePath(r, value)
 		},
 		"docsStylesheets":           func() []string { return serverDocsStylesheets(r) },
+		"runtimeStylesheet":         func() string { return runtimeStylesheetURL(r, h.appConfig) },
+		"toastDataAttrs":            func() template.HTML { return toastDataAttributes(h.appConfig) },
 		"operatorHTML":              func(name string) template.HTML { return operatorHTML(r, name) },
 		"operatorContentConfigured": func(name string) bool { return operatorContentConfigured(r, name) },
 		// asset appends the version-busting stamp per AI.md PART 9:
@@ -339,6 +362,7 @@ func (h *ServerHandler) renderServerTemplate(w http.ResponseWriter, r *http.Requ
 		"ConsentDeclineText":     h.appConfig.Server.Privacy.Consent.Buttons.Decline,
 		"ConsentAcceptText":      h.appConfig.Server.Privacy.Consent.Buttons.Accept,
 		"ConsentPreferencesText": h.appConfig.Server.Privacy.Consent.PreferencesText,
+		"ConsentShowPreferences": h.appConfig.Server.Privacy.Consent.ShowPreferences,
 		"ConsentDataSold":        h.appConfig.Server.Privacy.Data.Sold,
 		// CurrentPath backs the return_to hidden field on the zero-JS
 		// consent/theme/announcement-dismiss forms in footer/header partials
@@ -1202,8 +1226,9 @@ func (h *ServerHandler) SecurityPolicyPage(w http.ResponseWriter, r *http.Reques
 // into credit on disclosed reports, per AI.md PART 11 "Public Pages".
 func (h *ServerHandler) SecurityThanksPage(w http.ResponseWriter, r *http.Request) {
 	type credit struct {
-		Name string
-		Year string
+		Name     string
+		Year     string
+		Severity string
 	}
 	var credits []credit
 	if h.db != nil {
@@ -1216,7 +1241,7 @@ func (h *ServerHandler) SecurityThanksPage(w http.ResponseWriter, r *http.Reques
 				if len(year) >= 4 {
 					year = year[:4]
 				}
-				credits = append(credits, credit{Name: entry.Credit, Year: year})
+				credits = append(credits, credit{Name: entry.Credit, Year: year, Severity: entry.Severity})
 			}
 		}
 	}
@@ -1286,6 +1311,9 @@ func (h *ServerHandler) APISecurityThanks(w http.ResponseWriter, r *http.Request
 			"date":     entry.DisclosedOn,
 			"severity": entry.Severity,
 		})
+		if entry.Handle != "" {
+			data[len(data)-1]["handle"] = entry.Handle
+		}
 	}
 	WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"entries": data}})
 }

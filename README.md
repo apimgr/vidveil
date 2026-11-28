@@ -37,6 +37,7 @@ https://x.scour.li
 | **8 Languages** | English, Arabic, German, Spanish, French, Italian, Japanese, and Chinese |
 | **AI Integration** | OpenAPI-generated MCP tools and configurable `llms.txt` discovery |
 | **Content Restriction** | Geographic warnings/blocks for regions with adult content laws |
+| **Traffic Protection** | Configurable request limits, trusted IP allowlists, permanent CIDR blocks, and persistent temporary blocks for request floods |
 | **Operator Management** | Configure through `server.yml`, area files, `secrets.yml`, and the CLI; create, verify, and restore encrypted or unencrypted backups with the maintenance CLI ([backup guide](docs/admin-guide/backup.md)) |
 | **Single Binary** | No external dependencies, embedded assets |
 | **Docker Ready** | Alpine-based container with tini |
@@ -48,10 +49,8 @@ https://x.scour.li
 ### Docker (Recommended)
 
 ```bash
-CONTAINER_NAME="vidveil-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)"
 docker run -d \
-  --rm \
-  --name "$CONTAINER_NAME" \
+  --name vidveil \
   -p 172.17.0.1:64580:80 \
   -v ./volumes/config:/config:z \
   -v ./volumes/data:/data:z \

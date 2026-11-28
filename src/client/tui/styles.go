@@ -64,7 +64,7 @@ func TUIStylesFromPalette(p theme.ColorPalette) TUIStyles {
 // literal hex palette is used as an opt-in enhancement.
 func DefaultTUIStyles() TUIStyles {
 	if theme.SupportsTrueColor() {
-		return TUIStylesFromPalette(theme.Dark)
+		return TUIStylesFromPalette(theme.ThemePaletteDark)
 	}
 	return StylesFromTerminalPalette(theme.TerminalPaletteDark)
 }
@@ -74,7 +74,7 @@ func DefaultTUIStyles() TUIStyles {
 // palette is used as an opt-in enhancement.
 func LightTUIStyles() TUIStyles {
 	if theme.SupportsTrueColor() {
-		return TUIStylesFromPalette(theme.Light)
+		return TUIStylesFromPalette(theme.ThemePaletteLight)
 	}
 	return StylesFromTerminalPalette(theme.TerminalPaletteLight)
 }

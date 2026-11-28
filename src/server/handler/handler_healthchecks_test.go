@@ -66,7 +66,7 @@ func TestCheckDatabase_NilHandle_OK(t *testing.T) {
 }
 
 // checkCache reports only the core check values allowed by PART 13.
-func TestCheckCache_ReportsFallbackAsError(t *testing.T) {
+func TestCheckCache_ReportsFallbackAsHealthy(t *testing.T) {
 	h := &SearchHandler{}
 	if got := h.checkCache(); got != "ok" {
 		t.Errorf("checkCache(nil) = %q, want ok", got)
@@ -76,8 +76,32 @@ func TestCheckCache_ReportsFallbackAsError(t *testing.T) {
 		t.Errorf("checkCache(initialized) = %q, want ok", got)
 	}
 	h2.cacheDegraded = true
-	if got := h2.checkCache(); got != health.StatusError {
-		t.Errorf("checkCache(external backend fallback) = %q, want error", got)
+	h2.SetRateLimitCacheFallback(func() bool { return true })
+	if got := h2.checkCache(); got != health.StatusOK {
+		t.Errorf("checkCache(external backend fallback) = %q, want ok", got)
+	}
+}
+
+func TestHealthCheckReportsCacheFallbackWithoutDegradingHealth(t *testing.T) {
+	h := newHealthyHealthHandler(t)
+	h.cacheDegraded = true
+	h.SetRateLimitCacheFallback(func() bool { return true })
+	request := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	request.Header.Set("Accept", "application/json")
+	response := httptest.NewRecorder()
+	h.HealthCheck(response, request)
+	var body struct {
+		Status   string `json:"status"`
+		Features struct {
+			Cache CacheInfo `json:"cache"`
+		} `json:"features"`
+		Checks ChecksInfo `json:"checks"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode health response: %v", err)
+	}
+	if body.Status != "healthy" || body.Checks.Cache != health.StatusOK || !body.Features.Cache.Fallback {
+		t.Fatalf("health fallback status=%q cache=%q fallback=%t", body.Status, body.Checks.Cache, body.Features.Cache.Fallback)
 	}
 }
 

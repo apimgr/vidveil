@@ -784,6 +784,7 @@
   "offline.heading": "Du bist offline",
   "offline.message": "Es sieht so aus, als hättest du die Internetverbindung verloren. Einige Funktionen sind möglicherweise nicht verfügbar, bis du wieder online bist.",
   "offline.retry": "Verbindung erneut versuchen",
+  "offline.reload": "Neu laden",
   "offline.title": "Nicht erreichbar",
   "owner_tokens.confirm_revoke": "Widerruf bestätigen",
   "owner_tokens.continue_favorites": "Zu den Favoriten",

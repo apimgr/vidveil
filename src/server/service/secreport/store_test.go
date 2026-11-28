@@ -63,7 +63,7 @@ func setupTestDB(t *testing.T) *sql.DB {
 		updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
 		closed_at TIMESTAMP
 	);
-	CREATE TABLE security_thanks (tracking_id VARCHAR(32) PRIMARY KEY, credit VARCHAR(120) NOT NULL, severity VARCHAR(16) NOT NULL, disclosed_on DATE NOT NULL)`)
+	CREATE TABLE security_thanks (tracking_id VARCHAR(32) PRIMARY KEY, credit VARCHAR(120) NOT NULL, handle VARCHAR(120), visible BOOLEAN NOT NULL DEFAULT TRUE, severity VARCHAR(16) NOT NULL, disclosed_on DATE NOT NULL)`)
 	if err != nil {
 		t.Fatalf("create table: %v", err)
 	}
@@ -248,6 +248,23 @@ func TestDisclosureCreatesPersistentThanksAndForwardOnlyLifecycle(t *testing.T) 
 	entries, err = ListThanks(ctx, reportTestStore(db))
 	if err != nil || len(entries) != 1 {
 		t.Fatalf("thanks entry did not survive report retention: %#v, %v", entries, err)
+	}
+}
+
+func TestListThanksFiltersHiddenEntriesAndReturnsHandle(t *testing.T) {
+	db := setupTestDB(t)
+	ctx := context.Background()
+	if _, err := db.ExecContext(ctx, `INSERT INTO security_thanks (tracking_id, credit, handle, visible, severity, disclosed_on) VALUES
+		('visible', 'Researcher', 'researcher-handle', TRUE, 'high', '2026-11-27'),
+		('hidden', 'Hidden Researcher', NULL, FALSE, 'low', '2026-11-28')`); err != nil {
+		t.Fatalf("insert security thanks fixtures: %v", err)
+	}
+	entries, err := ListThanks(ctx, reportTestStore(db))
+	if err != nil {
+		t.Fatalf("ListThanks: %v", err)
+	}
+	if len(entries) != 1 || entries[0].Credit != "Researcher" || entries[0].Handle != "researcher-handle" {
+		t.Fatalf("ListThanks = %#v, want only visible entry with handle", entries)
 	}
 }
 

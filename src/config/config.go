@@ -511,11 +511,13 @@ type PrivacyContentConfig struct {
 // ConsentConfig holds the cookie-consent banner text per AI.md PART 12
 // "Cookie Consent Banner → Implementation" table (server.privacy.consent.*)
 type ConsentConfig struct {
-	Message         string               `yaml:"message"`
-	MessageIfSold   string               `yaml:"message_if_sold"`
-	Policy          ConsentPolicyConfig  `yaml:"policy"`
-	Buttons         ConsentButtonsConfig `yaml:"buttons"`
-	PreferencesText string               `yaml:"preferences_text"`
+	ShowUntilAcknowledged bool                 `yaml:"show_until_acknowledged"`
+	Message               string               `yaml:"message"`
+	MessageIfSold         string               `yaml:"message_if_sold"`
+	Policy                ConsentPolicyConfig  `yaml:"policy"`
+	Buttons               ConsentButtonsConfig `yaml:"buttons"`
+	ShowPreferences       bool                 `yaml:"show_preferences"`
+	PreferencesText       string               `yaml:"preferences_text"`
 }
 
 // ConsentPolicyConfig holds the privacy-policy link shown in the consent banner
@@ -736,9 +738,17 @@ type EmailNotificationsConfig struct {
 
 // NotificationsConfig holds notification settings per AI.md PART 17
 type NotificationsConfig struct {
+	WebUI         WebUINotificationsConfig `yaml:"webui"`
 	Email         EmailNotificationsConfig `yaml:"email"`
 	DatabaseError DatabaseErrorConfig      `yaml:"database_error"`
 	DiskLow       DiskLowConfig            `yaml:"disk_low"`
+}
+
+// WebUINotificationsConfig controls visitor-facing toast placement and timing.
+type WebUINotificationsConfig struct {
+	Position        string `yaml:"position"`
+	Duration        int    `yaml:"duration"`
+	WarningDuration int    `yaml:"warning_duration"`
 }
 
 // DatabaseErrorConfig controls the database connection failure trigger.
@@ -1138,6 +1148,17 @@ type AppLogConfig struct {
 
 // RateLimitConfig holds rate limiting settings
 type RateLimitConfig struct {
+	Requests     int                  `yaml:"requests"`
+	Window       int                  `yaml:"window"`
+	Read         RateLimitClassConfig `yaml:"read"`
+	Write        RateLimitClassConfig `yaml:"write"`
+	Health       RateLimitClassConfig `yaml:"health"`
+	Strict       RateLimitClassConfig `yaml:"strict"`
+	AuthFailures RateLimitClassConfig `yaml:"auth_failures"`
+	GlobalBurst  int                  `yaml:"global_burst"`
+}
+
+type RateLimitClassConfig struct {
 	Requests int `yaml:"requests"`
 	Window   int `yaml:"window"`
 }
@@ -1221,13 +1242,33 @@ type AllowlistEntry struct {
 	Description string `yaml:"description" json:"description"`
 }
 
+// BlockedIPEntry is a permanent IP/CIDR block configured by the operator.
+type BlockedIPEntry struct {
+	CIDR        string `yaml:"cidr" json:"cidr"`
+	Description string `yaml:"description,omitempty" json:"description,omitempty"`
+}
+
+type RequestFloodConfig struct {
+	Multiplier    int    `yaml:"multiplier"`
+	Window        string `yaml:"window"`
+	BlockDuration string `yaml:"block_duration"`
+}
+
+type AbuseDetectionConfig struct {
+	RequestFlood RequestFloodConfig `yaml:"request_flood"`
+	AutoBlockIP  bool               `yaml:"auto_block_ip"`
+	AutoAlert    bool               `yaml:"auto_alert"`
+}
+
 // SecurityConfig holds security-related settings per PART 11
 type SecurityConfig struct {
-	Dir        string                `yaml:"dir"`
-	Allowlist  []AllowlistEntry      `yaml:"allowlist"`
-	Blocklists BlocklistsConfig      `yaml:"blocklists"`
-	CVE        CVEConfig             `yaml:"cve"`
-	Reports    SecurityReportsConfig `yaml:"reports"`
+	Dir            string                `yaml:"dir"`
+	Allowlist      []AllowlistEntry      `yaml:"allowlist"`
+	BlockedIPs     []BlockedIPEntry      `yaml:"blocked_ips"`
+	AbuseDetection AbuseDetectionConfig  `yaml:"abuse_detection"`
+	Blocklists     BlocklistsConfig      `yaml:"blocklists"`
+	CVE            CVEConfig             `yaml:"cve"`
+	Reports        SecurityReportsConfig `yaml:"reports"`
 	// EncryptionKey is the canonical 32-byte AES-256-GCM at-rest key (hex-encoded).
 	// Per AI.md PART 11 "Cryptographic Keys": auto-generated on first run and
 	// persisted in secrets.yml; used for ALL at-rest encryption of sensitive
@@ -1519,7 +1560,8 @@ type LLMSConfig struct {
 
 // UIConfig holds UI settings
 type UIConfig struct {
-	Theme string `yaml:"theme"`
+	Theme  string `yaml:"theme"`
+	Accent string `yaml:"accent"`
 }
 
 // AnnouncementsConfig holds announcement settings per AI.md PART 16/25 "Announcements".
@@ -2019,8 +2061,9 @@ func DefaultAppConfig() *AppConfig {
 			Tokens: TokensConfig{MaxLinked: 25, CookieMaxAge: "1y", IdlePurgeDays: 0},
 			Token:  defaultBearerToken(),
 			Security: SecurityConfig{
-				EncryptionKey: generateToken(32),
-				Reports:       SecurityReportsConfig{RetentionDays: 365},
+				EncryptionKey:  generateToken(32),
+				Reports:        SecurityReportsConfig{RetentionDays: 365},
+				AbuseDetection: AbuseDetectionConfig{RequestFlood: RequestFloodConfig{Multiplier: 10, Window: "60s", BlockDuration: "1h"}, AutoBlockIP: true, AutoAlert: true},
 			},
 			Branding: ServerBrandingConfig{
 				Title:           "Vidveil",
@@ -2057,6 +2100,7 @@ func DefaultAppConfig() *AppConfig {
 				},
 			},
 			Notifications: NotificationsConfig{
+				WebUI: WebUINotificationsConfig{Position: "top-right", Duration: 3, WarningDuration: 5},
 				DatabaseError: DatabaseErrorConfig{
 					Enabled: true, Failures: 3, Repeat: "24h",
 				},
@@ -2198,8 +2242,14 @@ func DefaultAppConfig() *AppConfig {
 				},
 			},
 			RateLimit: RateLimitConfig{
-				Requests: 500,
-				Window:   60,
+				Requests:     500,
+				Window:       60,
+				Read:         RateLimitClassConfig{Requests: 120, Window: 60},
+				Write:        RateLimitClassConfig{Requests: 10, Window: 60},
+				Health:       RateLimitClassConfig{Requests: 120, Window: 60},
+				Strict:       RateLimitClassConfig{Requests: 10, Window: 900},
+				AuthFailures: RateLimitClassConfig{Requests: 5, Window: 900},
+				GlobalBurst:  240,
 			},
 			Limits: LimitsConfig{
 				MaxBodySize:  "10MB",
@@ -2332,11 +2382,14 @@ func DefaultAppConfig() *AppConfig {
 			},
 			// Privacy/cookie-consent banner text per AI.md PART 12.
 			// Data.Sold defaults false (VidVeil per IDEA.md does not sell data);
-			// MessageIfSold is left empty since GetConsentMessage() only uses it
-			// when Data.Sold is true.
+			// MessageIfSold supplies the AI.md-required disclosure when an operator
+			// enables the data-sold setting.
 			Privacy: PrivacyConfig{
 				Consent: ConsentConfig{
-					Message: "This site uses essential cookies and, with your consent, preference and analytics cookies. You can change your choice at any time.",
+					ShowUntilAcknowledged: true,
+					ShowPreferences:       true,
+					Message:               "This site uses essential cookies and, with your consent, preference and analytics cookies. You can change your choice at any time.",
+					MessageIfSold:         "This site uses essential cookies and, with your consent, preference and analytics cookies. Your data may be shared with or sold to third parties as described in our Privacy Policy.",
 					Policy: ConsentPolicyConfig{
 						URL:  "/server/privacy",
 						Text: "Privacy Policy",
@@ -2345,7 +2398,7 @@ func DefaultAppConfig() *AppConfig {
 						Decline: "Decline",
 						Accept:  "Accept",
 					},
-					PreferencesText: "Cookie Preferences",
+					PreferencesText: "Manage Preferences",
 				},
 				Data: PrivacyDataConfig{
 					Sold:           false,
@@ -2577,6 +2630,9 @@ func LoadAppConfig(configDir, dataDir string) (*AppConfig, string, error) {
 		fmt.Fprintf(os.Stderr, "Warning: failed to parse %s (%v), using default configuration\n", configPath, err)
 		cfg = DefaultAppConfig()
 		clearGeneratedSecretDefaults(cfg)
+	}
+	if err := validateCacheConnection(cfg); err != nil {
+		return nil, "", err
 	}
 	cfg.LegacyAppSecrets = legacySecrets
 	if cfg.Server.Backup.EncryptionPassword == "********" {
@@ -2991,10 +3047,25 @@ func collectYAMLOverrides(base, overlay *yaml.Node, prefix string, output *[]str
 // Rule: If config setting is invalid, warn and replace with default. Never fail startup.
 func validateConfig(cfg *AppConfig) {
 	defaults := DefaultAppConfig()
+	validateWebUINotifications(&cfg.Server.Notifications.WebUI, defaults.Server.Notifications.WebUI)
+	accent := strings.TrimSpace(cfg.Web.UI.Accent)
+	if accent != "" && !regexp.MustCompile(`^#[0-9A-Fa-f]{6}$`).MatchString(accent) {
+		fmt.Fprintln(os.Stderr, "Warning: invalid web.ui.accent; using the built-in theme accent")
+		accent = ""
+	}
+	cfg.Web.UI.Accent = accent
+	if !cfg.Server.Privacy.Consent.ShowUntilAcknowledged {
+		fmt.Fprintln(os.Stderr, "Warning: server.privacy.consent.show_until_acknowledged must remain true; resetting to true")
+		cfg.Server.Privacy.Consent.ShowUntilAcknowledged = true
+	}
+	if cfg.Server.Privacy.Consent.PreferencesText == "" {
+		cfg.Server.Privacy.Consent.PreferencesText = defaults.Server.Privacy.Consent.PreferencesText
+	}
 	validateTorConfig(&cfg.Server.Tor, defaults.Server.Tor)
 	validateI2PConfig(&cfg.Server.I2P, defaults.Server.I2P)
 	validateUpdateChannel(&cfg.Server.Update, defaults.Server.Update)
 	validatePGPKeyservers(cfg)
+	validateIPSecurityConfig(&cfg.Server.Security)
 	if err := ValidateTracking(&cfg.Server.Tracking); err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: invalid tracking configuration: %v; analytics disabled\n", err)
 		cfg.Server.Tracking = defaults.Server.Tracking
@@ -3054,6 +3125,31 @@ func validateConfig(cfg *AppConfig) {
 		fmt.Fprintf(os.Stderr, "Warning: invalid rate_limit.window %d, using default 60\n", cfg.Server.RateLimit.Window)
 		cfg.Server.RateLimit.Window = 60
 	}
+	for name, pair := range map[string]*RateLimitClassConfig{"read": &cfg.Server.RateLimit.Read, "write": &cfg.Server.RateLimit.Write, "health": &cfg.Server.RateLimit.Health, "strict": &cfg.Server.RateLimit.Strict, "auth_failures": &cfg.Server.RateLimit.AuthFailures} {
+		fallback := defaults.Server.RateLimit.Read
+		switch name {
+		case "write":
+			fallback = defaults.Server.RateLimit.Write
+		case "health":
+			fallback = defaults.Server.RateLimit.Health
+		case "strict":
+			fallback = defaults.Server.RateLimit.Strict
+		case "auth_failures":
+			fallback = defaults.Server.RateLimit.AuthFailures
+		}
+		if pair.Requests <= 0 {
+			fmt.Fprintf(os.Stderr, "Warning: invalid rate_limit.%s.requests, using default %d\n", name, fallback.Requests)
+			pair.Requests = fallback.Requests
+		}
+		if pair.Window <= 0 {
+			fmt.Fprintf(os.Stderr, "Warning: invalid rate_limit.%s.window, using default %d\n", name, fallback.Window)
+			pair.Window = fallback.Window
+		}
+	}
+	if cfg.Server.RateLimit.GlobalBurst <= 0 {
+		fmt.Fprintf(os.Stderr, "Warning: invalid rate_limit.global_burst, using default %d\n", defaults.Server.RateLimit.GlobalBurst)
+		cfg.Server.RateLimit.GlobalBurst = defaults.Server.RateLimit.GlobalBurst
+	}
 
 	// Validate rate limit requests (must be positive)
 	if cfg.Server.RateLimit.Requests < 0 {
@@ -3105,6 +3201,96 @@ func validateConfig(cfg *AppConfig) {
 	}
 	validateMaintenanceConfig(&cfg.Server.Maintenance, defaults.Server.Maintenance)
 	validateRestoreConfig(&cfg.Server.Restore, defaults.Server.Restore)
+}
+
+func validateWebUINotifications(cfg *WebUINotificationsConfig, defaults WebUINotificationsConfig) {
+	cfg.Position = strings.ToLower(strings.TrimSpace(cfg.Position))
+	switch cfg.Position {
+	case "top-right", "top-left", "bottom-right", "bottom-left":
+	default:
+		fmt.Fprintf(os.Stderr, "Warning: invalid server.notifications.webui.position %q; using %s\n", cfg.Position, defaults.Position)
+		cfg.Position = defaults.Position
+	}
+	if cfg.Duration < 0 {
+		fmt.Fprintf(os.Stderr, "Warning: invalid server.notifications.webui.duration %d; using %d\n", cfg.Duration, defaults.Duration)
+		cfg.Duration = defaults.Duration
+	}
+	if cfg.WarningDuration < 0 {
+		fmt.Fprintf(os.Stderr, "Warning: invalid server.notifications.webui.warning_duration %d; using %d\n", cfg.WarningDuration, defaults.WarningDuration)
+		cfg.WarningDuration = defaults.WarningDuration
+	}
+}
+
+func validateIPSecurityConfig(cfg *SecurityConfig) {
+	if cfg.AbuseDetection.RequestFlood.Multiplier <= 0 {
+		fmt.Fprintln(os.Stderr, "Warning: invalid server.security.abuse_detection.request_flood.multiplier; using default 10")
+		cfg.AbuseDetection.RequestFlood.Multiplier = 10
+	}
+	if duration, err := time.ParseDuration(cfg.AbuseDetection.RequestFlood.Window); err != nil || duration <= 0 {
+		fmt.Fprintln(os.Stderr, "Warning: invalid server.security.abuse_detection.request_flood.window; using default 60s")
+		cfg.AbuseDetection.RequestFlood.Window = "60s"
+	}
+	if duration, err := time.ParseDuration(cfg.AbuseDetection.RequestFlood.BlockDuration); err != nil || duration <= 0 {
+		fmt.Fprintln(os.Stderr, "Warning: invalid server.security.abuse_detection.request_flood.block_duration; using default 1h")
+		cfg.AbuseDetection.RequestFlood.BlockDuration = "1h"
+	}
+	for i := range cfg.Allowlist {
+		cidr, err := normalizeIPCIDR(cfg.Allowlist[i].CIDR)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Warning: server.security.allowlist[%d].cidr invalid; entry skipped\n", i)
+			cfg.Allowlist[i].CIDR = ""
+			continue
+		}
+		cfg.Allowlist[i].CIDR = cidr
+	}
+	allow := cfg.Allowlist[:0]
+	for _, entry := range cfg.Allowlist {
+		if entry.CIDR != "" {
+			allow = append(allow, entry)
+		}
+	}
+	cfg.Allowlist = allow
+	for i := range cfg.BlockedIPs {
+		cidr, err := normalizeIPCIDR(cfg.BlockedIPs[i].CIDR)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Warning: server.security.blocked_ips[%d].cidr invalid; entry skipped\n", i)
+			cfg.BlockedIPs[i].CIDR = ""
+			continue
+		}
+		cfg.BlockedIPs[i].CIDR = cidr
+	}
+	blocked := cfg.BlockedIPs[:0]
+	for _, entry := range cfg.BlockedIPs {
+		if entry.CIDR != "" {
+			blocked = append(blocked, entry)
+		}
+	}
+	cfg.BlockedIPs = blocked
+}
+
+func normalizeIPCIDR(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if ip := net.ParseIP(raw); ip != nil {
+		bits := 128
+		if ip.To4() != nil {
+			bits = 32
+		}
+		return fmt.Sprintf("%s/%d", ip.String(), bits), nil
+	}
+	ip, network, err := net.ParseCIDR(raw)
+	if err != nil {
+		return "", err
+	}
+	bits, _ := network.Mask.Size()
+	return fmt.Sprintf("%s/%d", ip.String(), bits), nil
+}
+
+func validateCacheConnection(cfg *AppConfig) error {
+	cache := cfg.Server.Cache
+	if cache.URL != "" && (cache.Host != "" || cache.Port != 0 || cache.Username != "" || cache.Password != "") {
+		return fmt.Errorf("server.cache.url cannot be combined with server.cache.host, port, username, or password")
+	}
+	return nil
 }
 
 func validatePGPKeyservers(cfg *AppConfig) {

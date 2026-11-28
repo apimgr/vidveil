@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -24,38 +25,60 @@ import (
 
 const ownerTokenRevealCookie = "vidveil_token_reveal_once"
 
-func (s *Server) ownerTokenPrincipal(w http.ResponseWriter, r *http.Request) (apitoken.Principal, bool) {
+func (s *Server) ownerTokenPrincipal(w http.ResponseWriter, r *http.Request, actionSensitive ...bool) (apitoken.Principal, bool) {
 	w.Header().Set("Cache-Control", "no-store")
 	path := r.URL.Path
 	sensitive := strings.HasSuffix(path, "/reveal") || strings.HasSuffix(path, "/rotate") || strings.HasSuffix(path, "/restore") || (r.Method == http.MethodDelete && strings.HasSuffix(path, "/tokens/primary"))
-	if sensitive && s.tokenActionLimiter != nil && !s.tokenActionLimiter.Allow(urlvar.ResolveClientIP(r)) {
-		w.Header().Set("Retry-After", "900")
-		handler.SendError(w, "RATE_LIMITED", "Too many token actions; try again later")
-		return apitoken.Principal{}, false
-	}
+	if len(actionSensitive) > 0 { sensitive = sensitive || actionSensitive[0] }
+	strictIdentity := "ip:" + urlvar.ResolveClientIP(r)
 	header := r.Header.Get("Authorization")
 	token, bearer := bearerToken(strings.TrimSpace(header))
 	if !bearer {
+		if sensitive && !s.allowStrictTokenAction(w, strictIdentity) { return apitoken.Principal{}, false }
 		handler.SetBearerChallenge(w, "")
 		handler.SendError(w, "UNAUTHORIZED", "Authentication required")
 		return apitoken.Principal{}, false
 	}
 	if s.tokenManager == nil {
+		if sensitive && !s.allowStrictTokenAction(w, strictIdentity) { return apitoken.Principal{}, false }
 		handler.SendError(w, "SERVER_ERROR", "Token management is unavailable")
 		return apitoken.Principal{}, false
 	}
 	principal, err := s.tokenManager.Authenticate(r.Context(), token)
 	if err != nil {
+		if sensitive && !s.allowStrictTokenAction(w, strictIdentity) { return apitoken.Principal{}, false }
 		handler.SetBearerChallenge(w, "invalid_token")
 		handler.SendError(w, "UNAUTHORIZED", "Invalid token")
 		return apitoken.Principal{}, false
 	}
+	if sensitive && !s.allowStrictTokenAction(w, "owner:"+principal.OwnerID) { return apitoken.Principal{}, false }
 	if principal.Kind != "primary" {
 		handler.SetBearerChallenge(w, "insufficient_scope")
 		handler.SendError(w, "FORBIDDEN", "Token management requires the primary token")
 		return apitoken.Principal{}, false
 	}
 	return principal, true
+}
+
+func (s *Server) allowStrictTokenAction(w http.ResponseWriter, identity string) bool {
+	if s.tokenActionLimiter == nil || s.tokenActionLimiter.Allow(identity) {
+		return true
+	}
+	retryAfter := 900
+	if s.windowLimiter != nil {
+		retryAfter = s.windowLimiter.StrictRetryAfter(identity)
+	}
+	writeStrictRateLimitResponse(w, retryAfter)
+	return false
+}
+
+func writeStrictRateLimitResponse(w http.ResponseWriter, retryAfter int) {
+	if retryAfter < 1 { retryAfter = 1 }
+	w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusTooManyRequests)
+	_, _ = w.Write([]byte("{\"ok\":false,\"error\":\"RATE_LIMITED\",\"message\":\"Too many requests\"}\n"))
 }
 
 const ownerTokenCookieName = apitoken.OwnerCookieName
@@ -78,22 +101,20 @@ func (s *Server) ownerTokenCookieMiddleware(next http.Handler) http.Handler {
 
 func (s *Server) ownerTokenWebPrincipal(w http.ResponseWriter, r *http.Request, sensitive bool) (apitoken.Principal, bool) {
 	w.Header().Set("Cache-Control", "no-store")
-	if sensitive && s.tokenActionLimiter != nil && !s.tokenActionLimiter.Allow(urlvar.ResolveClientIP(r)) {
-		w.Header().Set("Retry-After", "900")
-		http.Error(w, "Too many token actions; try again later", http.StatusTooManyRequests)
-		return apitoken.Principal{}, false
-	}
 	cookie, err := r.Cookie(apitoken.OwnerCookieName)
 	if err != nil || s.tokenManager == nil {
+		if sensitive && !s.allowStrictTokenAction(w, "ip:"+urlvar.ResolveClientIP(r)) { return apitoken.Principal{}, false }
 		http.Error(w, "A primary owner token is required", http.StatusForbidden)
 		return apitoken.Principal{}, false
 	}
 	principal, err := s.tokenManager.Authenticate(r.Context(), cookie.Value)
 	if err != nil || principal.Kind != "primary" {
+		if sensitive && !s.allowStrictTokenAction(w, "ip:"+urlvar.ResolveClientIP(r)) { return apitoken.Principal{}, false }
 		http.SetCookie(w, &http.Cookie{Name: apitoken.OwnerCookieName, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: true, SameSite: http.SameSiteStrictMode})
 		http.Error(w, "A primary owner token is required", http.StatusForbidden)
 		return apitoken.Principal{}, false
 	}
+	if sensitive && !s.allowStrictTokenAction(w, "owner:"+principal.OwnerID) { return apitoken.Principal{}, false }
 	return principal, true
 }
 
@@ -237,7 +258,7 @@ func (s *Server) ownerTokenWebRevokePrimary(w http.ResponseWriter, r *http.Reque
 }
 
 func (s *Server) ownerTokenWebCreateLinked(w http.ResponseWriter, r *http.Request) {
-	principal, ok := s.ownerTokenWebPrincipal(w, r, false)
+	principal, ok := s.ownerTokenWebPrincipal(w, r, true)
 	if !ok {
 		return
 	}
@@ -354,11 +375,7 @@ func (s *Server) ownerTokenRestore(w http.ResponseWriter, r *http.Request) {
 		handler.SendError(w, "SERVER_ERROR", "Token management is unavailable")
 		return
 	}
-	if s.tokenActionLimiter != nil && !s.tokenActionLimiter.Allow(urlvar.ResolveClientIP(r)) {
-		w.Header().Set("Retry-After", "900")
-		handler.SendError(w, "RATE_LIMITED", "Too many token actions; try again later")
-		return
-	}
+	if !s.allowStrictTokenAction(w, "ip:"+urlvar.ResolveClientIP(r)) { return }
 	if err := r.ParseForm(); err != nil {
 		handler.SendError(w, "BAD_REQUEST", "Invalid token form")
 		return
@@ -376,11 +393,7 @@ func (s *Server) ownerTokenRestore(w http.ResponseWriter, r *http.Request) {
 // ownerTokenWebIssuePrimary creates the visitor's first anonymous identity.
 func (s *Server) ownerTokenWebIssuePrimary(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	if s.tokenActionLimiter != nil && !s.tokenActionLimiter.Allow(urlvar.ResolveClientIP(r)) {
-		w.Header().Set("Retry-After", "900")
-		handler.SendError(w, "RATE_LIMITED", "Too many token actions")
-		return
-	}
+	if !s.allowStrictTokenAction(w, "ip:"+urlvar.ResolveClientIP(r)) { return }
 	if s.tokenManager == nil {
 		handler.SendError(w, "SERVER_ERROR", "Token management is unavailable")
 		return
@@ -484,11 +497,7 @@ func (s *Server) linkedTokenJSON(ctx context.Context, primary apitoken.Principal
 // caller does not already hold a valid operator or owner credential.
 func (s *Server) ownerTokensAPIIssuePrimary(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	if s.tokenActionLimiter != nil && !s.tokenActionLimiter.Allow(urlvar.ResolveClientIP(r)) {
-		w.Header().Set("Retry-After", "900")
-		handler.SendError(w, "RATE_LIMITED", "Too many token actions")
-		return
-	}
+	if !s.allowStrictTokenAction(w, "ip:"+urlvar.ResolveClientIP(r)) { return }
 
 	if raw, ok := bearerToken(strings.TrimSpace(r.Header.Get("Authorization"))); ok {
 		if s.matchesOperatorToken(raw) {
@@ -521,7 +530,7 @@ func (s *Server) ownerTokensAPIIssuePrimary(w http.ResponseWriter, r *http.Reque
 }
 
 func (s *Server) ownerTokensAPICreate(w http.ResponseWriter, r *http.Request) {
-	principal, ok := s.ownerTokenPrincipal(w, r)
+	principal, ok := s.ownerTokenPrincipal(w, r, true)
 	if !ok {
 		return
 	}
@@ -582,7 +591,7 @@ func (s *Server) ownerTokensAPICreate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) ownerTokensAPIRevealPrimary(w http.ResponseWriter, r *http.Request) {
-	principal, ok := s.ownerTokenPrincipal(w, r)
+	principal, ok := s.ownerTokenPrincipal(w, r, true)
 	if !ok {
 		return
 	}
@@ -596,7 +605,7 @@ func (s *Server) ownerTokensAPIRevealPrimary(w http.ResponseWriter, r *http.Requ
 }
 
 func (s *Server) ownerTokensAPIRotatePrimary(w http.ResponseWriter, r *http.Request) {
-	principal, ok := s.ownerTokenPrincipal(w, r)
+	principal, ok := s.ownerTokenPrincipal(w, r, true)
 	if !ok {
 		return
 	}
@@ -610,7 +619,7 @@ func (s *Server) ownerTokensAPIRotatePrimary(w http.ResponseWriter, r *http.Requ
 }
 
 func (s *Server) ownerTokensAPIRevokePrimary(w http.ResponseWriter, r *http.Request) {
-	principal, ok := s.ownerTokenPrincipal(w, r)
+	principal, ok := s.ownerTokenPrincipal(w, r, true)
 	if !ok {
 		return
 	}
@@ -642,7 +651,7 @@ func (s *Server) ownerTokensAPIRevokePrimary(w http.ResponseWriter, r *http.Requ
 }
 
 func (s *Server) ownerTokensAPIRevealLinked(w http.ResponseWriter, r *http.Request) {
-	principal, id, ok := s.ownerTokenRequestID(w, r)
+	principal, id, ok := s.ownerTokenRequestID(w, r, true)
 	if !ok {
 		return
 	}
@@ -662,7 +671,7 @@ func (s *Server) ownerTokensAPIRevealLinked(w http.ResponseWriter, r *http.Reque
 }
 
 func (s *Server) ownerTokensAPIRotateLinked(w http.ResponseWriter, r *http.Request) {
-	principal, id, ok := s.ownerTokenRequestID(w, r)
+	principal, id, ok := s.ownerTokenRequestID(w, r, true)
 	if !ok {
 		return
 	}
@@ -774,8 +783,8 @@ func (s *Server) ownerTokensAPIRevokeLinked(w http.ResponseWriter, r *http.Reque
 	handler.SendOK(w, map[string]string{"id": id, "status": "revoked"})
 }
 
-func (s *Server) ownerTokenRequestID(w http.ResponseWriter, r *http.Request) (apitoken.Principal, string, bool) {
-	principal, ok := s.ownerTokenPrincipal(w, r)
+func (s *Server) ownerTokenRequestID(w http.ResponseWriter, r *http.Request, actionSensitive ...bool) (apitoken.Principal, string, bool) {
+	principal, ok := s.ownerTokenPrincipal(w, r, actionSensitive...)
 	if !ok {
 		return apitoken.Principal{}, "", false
 	}

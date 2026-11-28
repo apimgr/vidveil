@@ -36,7 +36,7 @@ func TestCompactAddress(t *testing.T) {
 	}
 }
 
-func TestPrintServerStartupBannerIncludesResolvedDetails(t *testing.T) {
+func TestPrintServerStartupBannerPlainLayoutOmitsExtras(t *testing.T) {
 	t.Setenv("TERM", "dumb")
 	t.Setenv("NO_COLOR", "1")
 	t.Setenv("COLUMNS", "80")
@@ -69,9 +69,14 @@ func TestPrintServerStartupBannerIncludesResolvedDetails(t *testing.T) {
 	if err := read.Close(); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"Listening on https://vidveil.example", "Tor: http://example.onion", "I2P: http://example.b32.i2p", "SMTP: mail.example:25", "Server started on November 26", "Setup token: adm_once"} {
+	for _, want := range []string{"VidVeil v1.2.3", "production", "https://vidveil.example"} {
 		if !strings.Contains(string(output), want) {
 			t.Errorf("banner output %q does not contain %q", output, want)
+		}
+	}
+	for _, forbidden := range []string{"example.onion", "example.b32.i2p", "mail.example:25", "November 26", "adm_once"} {
+		if strings.Contains(string(output), forbidden) {
+			t.Errorf("plain banner output %q contains extra %q", output, forbidden)
 		}
 	}
 }

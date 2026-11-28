@@ -32,8 +32,8 @@ CONTAINER_CANDIDATES=()
 mkdir -p "${TMPDIR:-/tmp}/${PROJECT_ORG}"
 INCUS_TEMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/${PROJECT_ORG}/${INTERNAL_NAME}-XXXXXX")"
 BIN_DIR="${BINDIR:-${INCUS_TEMP_DIR}/binaries}"
-INCUS_GO_CACHE="${GO_CACHE:-${HOME}/go/pkg/mod}"
-INCUS_GO_BUILD="${GO_BUILD:-${HOME}/.cache/go-build/${PROJECT_NAME}}"
+INCUS_GO_CACHE="${INCUS_TEMP_DIR}/go/pkg/mod"
+INCUS_GO_BUILD="${INCUS_TEMP_DIR}/go/build"
 INCUS_BUILD_NAME="${CONTAINER_PREFIX}-build"
 mkdir -p "${INCUS_GO_CACHE}" "${INCUS_GO_BUILD}"
 
@@ -90,21 +90,36 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-# make build begins with clean, so never let its default target overwrite project binaries.
+# Refuse to overwrite a caller-provided build directory.
 if [ -n "${BINDIR:-}" ] && { [ -e "${BIN_DIR}" ] || [ -L "${BIN_DIR}" ]; }; then
   echo "ERROR: refusing to replace existing BINDIR ${BIN_DIR}" >&2
   exit 73
 fi
 
-if [ ! -f "${PROJECT_ROOT}/Makefile" ]; then
-  echo "ERROR: tests/incus.sh requires the project's Makefile build target" >&2
-  exit 69
-fi
-echo "Building with make build..."
-make -C "$PROJECT_ROOT" build \
-  BINDIR="$BIN_DIR" RELDIR="$INCUS_TEMP_DIR/releases" \
-  GO_CACHE="$INCUS_GO_CACHE" GO_BUILD="$INCUS_GO_BUILD" \
-  _GO_OPTS="timeout -k 30 3600 docker run --rm --name ${INCUS_BUILD_NAME} --memory=4g --cpus=2 -v ${PROJECT_ROOT}:/app -v ${INCUS_GO_CACHE}:/usr/local/share/go/pkg/mod -v ${INCUS_GO_BUILD}:/usr/local/share/go/cache -v ${INCUS_TEMP_DIR}:${INCUS_TEMP_DIR} -w /app -e CGO_ENABLED=0 -e GOFLAGS=-buildvcs=false"
+VERSION="${VERSION:-$(tr -d '[:space:]' <release.txt 2>/dev/null || true)}"
+if [ -z "$VERSION" ]; then VERSION="$(git rev-parse --short=7 HEAD)"; fi
+COMMIT_ID="$(git rev-parse --short=7 HEAD)"
+BUILD_EPOCH="$(date -u +%s)"
+OFFICIAL_SITE="${OFFICIAL_SITE:-}"
+if [ -z "$OFFICIAL_SITE" ] && [ -f site.txt ]; then OFFICIAL_SITE="$(cat site.txt)"; fi
+mkdir -p "$BIN_DIR"
+echo "Building host debug binaries in casjaysdev/go:latest..."
+# ShellCheck does not expand variables that are evaluated inside the toolchain container.
+# shellcheck disable=SC2016
+timeout -k 30 3600 docker run --rm --name "$INCUS_BUILD_NAME" --no-healthcheck \
+  --memory=4g --cpus=2 \
+  -v "$PROJECT_ROOT:/app" \
+  -v "$BIN_DIR:/app/.incus-bin" \
+  -v "$INCUS_GO_CACHE:/usr/local/share/go/pkg/mod" \
+  -v "$INCUS_GO_BUILD:/usr/local/share/go/cache" \
+  -w /app -e CGO_ENABLED=0 -e GOFLAGS=-buildvcs=false \
+  -e VERSION="$VERSION" -e COMMIT_ID="$COMMIT_ID" \
+  -e BUILD_EPOCH="$BUILD_EPOCH" -e OFFICIAL_SITE="$OFFICIAL_SITE" \
+  casjaysdev/go:latest sh -c 'set -eu; go mod download; go generate ./src/swagger; \
+    DEBUG_LDFLAGS="-X main.Version=$VERSION -X main.CommitID=$COMMIT_ID -X main.BuildEpoch=$BUILD_EPOCH -X main.OfficialSite=$OFFICIAL_SITE"; \
+    DEBUG_CLI_LDFLAGS="-X main.ProjectName=vidveil -X main.Version=$VERSION -X main.CommitID=$COMMIT_ID -X main.BuildEpoch=$BUILD_EPOCH -X main.OfficialSite=$OFFICIAL_SITE"; \
+    go build -buildvcs=false -gcflags "all=-N -l" -ldflags "$DEBUG_LDFLAGS" -o /app/.incus-bin/vidveil ./src; \
+    go build -buildvcs=false -gcflags "all=-N -l" -ldflags "$DEBUG_CLI_LDFLAGS" -o /app/.incus-bin/vidveil-cli ./src/client'
 
 REMOTE_LIB=$(
   cat <<'REMOTE_LIB_EOF'

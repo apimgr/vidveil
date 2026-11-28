@@ -19,15 +19,15 @@ func NewRedTubeParser() *RedTubeParser {
 
 // ItemSelector returns the CSS selector for video items
 func (p *RedTubeParser) ItemSelector() string {
-	return "li.videoblock_list, li.thumbnail-card, li.videoblock-default, li.video-box"
+	return "li.videoblock_list, li.thumbnail-card, li.videoblock-default, li.video-box, ul.videos_grid > li[id]"
 }
 
 // Parse extracts video data from a selection
 func (p *RedTubeParser) Parse(s *goquery.Selection) *VideoItem {
 	item := &VideoItem{}
 
-	// Title is in a.video-title-text (not the thumbnail link)
-	titleElem := s.Find("a.video-title-text, a.tm_video_title")
+	// RedTube has used both linked title text and non-link .tm_video_title nodes.
+	titleElem := s.Find(".video-title-text, .tm_video_title").First()
 	item.Title = ExtractAttr(titleElem, "title")
 	if item.Title == "" {
 		item.Title = CleanText(titleElem.Text())
@@ -46,20 +46,43 @@ func (p *RedTubeParser) Parse(s *goquery.Selection) *VideoItem {
 	if href == "" {
 		return nil
 	}
-	if !strings.HasPrefix(href, "http") {
-		href = p.BaseURL + href
-	}
-	item.URL = href
+	item.URL = MakeAbsoluteURL(href, p.BaseURL)
 
-	// Thumbnail from img.js_thumbImageTag or similar
+	// RedTube now lazy-loads many search thumbnails from <source srcset>.
+	source := s.Find(".video_thumb_image source, picture source").First()
 	img := s.Find("img.js_thumbImageTag, img.thumb, img").First()
-	item.Thumbnail = ExtractAttr(img, "data-src", "data-srcset", "src")
-	if item.Thumbnail != "" && !strings.HasPrefix(item.Thumbnail, "http") && !strings.HasPrefix(item.Thumbnail, "data:") {
-		item.Thumbnail = "https:" + item.Thumbnail
+	item.Thumbnail = firstSrcsetURL(ExtractAttr(source, "data-srcset", "srcset"))
+	if item.Thumbnail == "" {
+		item.Thumbnail = ExtractAttr(source, "data-src", "src")
+	}
+	if item.Thumbnail == "" {
+		item.Thumbnail = ExtractAttr(img, "data-src", "data-original", "data-thumb", "src")
+	}
+	if item.Thumbnail == "" {
+		item.Thumbnail = firstSrcsetURL(ExtractAttr(img, "data-srcset", "srcset"))
+	}
+	if item.Thumbnail != "" && !strings.HasPrefix(item.Thumbnail, "data:") {
+		item.Thumbnail = MakeAbsoluteURL(item.Thumbnail, p.BaseURL)
 	}
 
-	// Get video preview URL from data-mediabook attribute (same as PornHub)
-	item.PreviewURL = ExtractAttr(img, "data-mediabook")
+	// RedTube markup has used both image and anchor attributes for previews.
+	previewNodes := []*goquery.Selection{
+		img,
+		source,
+		s.Find(".video_thumb_image").First(),
+		s.Find("a.video_link, a.tm_video_link").First(),
+		titleElem,
+		s,
+	}
+	for _, node := range previewNodes {
+		item.PreviewURL = ExtractAttr(node, "data-mediabook", "data-preview", "data-trailer")
+		if item.PreviewURL != "" {
+			break
+		}
+	}
+	if item.PreviewURL != "" {
+		item.PreviewURL = MakeAbsoluteURL(item.PreviewURL, p.BaseURL)
+	}
 
 	// Try to extract download URL from data attributes (if available in search results)
 	item.DownloadURL = ExtractAttr(img, "data-video-url", "data-download", "data-mp4")
@@ -67,9 +90,7 @@ func (p *RedTubeParser) Parse(s *goquery.Selection) *VideoItem {
 		item.DownloadURL = ExtractAttr(s, "data-video-url", "data-download")
 	}
 	if item.DownloadURL != "" {
-		if !strings.HasPrefix(item.DownloadURL, "http") {
-			item.DownloadURL = "https:" + item.DownloadURL
-		}
+		item.DownloadURL = MakeAbsoluteURL(item.DownloadURL, p.BaseURL)
 	}
 
 	// Duration in .video-properties or .tm_video_duration
@@ -93,4 +114,16 @@ func (p *RedTubeParser) Parse(s *goquery.Selection) *VideoItem {
 	item.Uploader = ExtractUploader(s, ".uploader a", ".video-uploader a", "a[href*='/pornstar/']", "a[href*='/channels/']")
 
 	return item
+}
+
+func firstSrcsetURL(srcset string) string {
+	if srcset == "" {
+		return ""
+	}
+	candidate := strings.TrimSpace(strings.SplitN(srcset, ",", 2)[0])
+	fields := strings.Fields(candidate)
+	if len(fields) == 0 {
+		return ""
+	}
+	return fields[0]
 }

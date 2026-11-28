@@ -257,8 +257,11 @@ func TestAPISecurityThanksReturnsEmptyAndOrderedRows(t *testing.T) {
 	if response.Code != http.StatusOK || !empty.OK || empty.Data.Entries == nil || len(empty.Data.Entries) != 0 {
 		t.Fatalf("empty thanks response = %d %#v", response.Code, empty)
 	}
-	if _, err := h.db.Exec(`INSERT INTO security_thanks (tracking_id, credit, severity, disclosed_on) VALUES (?, ?, ?, ?)`, "sec_0123456789abcdef", "Researcher", "high", "2026-10-15"); err != nil {
+	if _, err := h.db.Exec(`INSERT INTO security_thanks (tracking_id, credit, handle, severity, disclosed_on) VALUES (?, ?, ?, ?, ?)`, "sec_0123456789abcdef", "Researcher", "researcher-handle", "high", "2026-10-15"); err != nil {
 		t.Fatalf("insert thanks fixture: %v", err)
+	}
+	if _, err := h.db.Exec(`INSERT INTO security_thanks (tracking_id, credit, severity, disclosed_on, visible) VALUES (?, ?, ?, ?, FALSE)`, "sec_abcdef0123456789", "Hidden Researcher", "low", "2026-10-16"); err != nil {
+		t.Fatalf("insert hidden thanks fixture: %v", err)
 	}
 	response = httptest.NewRecorder()
 	h.APISecurityThanks(response, httptest.NewRequest(http.MethodGet, "/api/v1/server/security/thanks", nil))
@@ -270,7 +273,7 @@ func TestAPISecurityThanksReturnsEmptyAndOrderedRows(t *testing.T) {
 	if err := json.Unmarshal(response.Body.Bytes(), &populated); err != nil {
 		t.Fatalf("decode populated thanks response: %v", err)
 	}
-	if response.Code != http.StatusOK || len(populated.Data.Entries) != 1 || populated.Data.Entries[0]["credit"] != "Researcher" || populated.Data.Entries[0]["date"] != "2026-10-15" || populated.Data.Entries[0]["severity"] != "high" {
+	if response.Code != http.StatusOK || len(populated.Data.Entries) != 1 || populated.Data.Entries[0]["credit"] != "Researcher" || populated.Data.Entries[0]["handle"] != "researcher-handle" || populated.Data.Entries[0]["date"] != "2026-10-15" || populated.Data.Entries[0]["severity"] != "high" {
 		t.Fatalf("populated thanks response = %d %#v", response.Code, populated)
 	}
 }

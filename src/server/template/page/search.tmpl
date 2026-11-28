@@ -4,12 +4,12 @@
 <head>
     {{template "public/head" .}}
 </head>
-<body class="search-page">
+<body class="search-page"{{toastDataAttrs}}>
     <a href="#main-content" class="skip-link">{{ t "a11y.skip_to_main" }}</a>
     <a href="#navigation" class="skip-link">{{ t "a11y.skip_to_nav" }}</a>
     {{template "public/site-banner" .}}
     {{template "public/header" .}}
-    <main class="results" id="main-content" role="main" aria-label="{{ t "a11y.search_results" }}">
+    <main class="page-search results" id="main-content" role="main" aria-label="{{ t "a11y.search_results" }}">
         {{/* Search header with inline search and collapsible filters */}}
         <div class="search-header" id="search-header">
             <h1 class="page-title">{{ t "search.results" }}</h1>
@@ -21,7 +21,7 @@
                            value="{{.Query}}"
                            placeholder="{{ t "a11y.refine_search" }}..."
                            autocomplete="off"
-                           class="search-input--compact"
+                           class="search-input search-input--compact"
                            aria-label="{{ t "a11y.search_query" }}"
                            aria-autocomplete="list"
                            aria-controls="autocomplete-dropdown-results">
@@ -30,7 +30,7 @@
                          role="listbox"
                          aria-label="{{ t "a11y.search_suggestions" }}"
                          hidden></div>
-                    <button type="submit" class="search-btn--compact" aria-label="{{ t "search.button" }}">
+                    <button type="submit" class="search-btn search-btn--compact" aria-label="{{ t "search.button" }}">
                         <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                             <circle cx="11" cy="11" r="8"></circle>
                             <path d="m21 21-4.35-4.35"></path>
@@ -44,8 +44,8 @@
         {{/* Hidden by default: the server already rendered results below, so the
              spinner only appears if JS later fetches more (infinite scroll). */}}
         <div class="initial-loading hidden" id="initial-loading" role="status" aria-live="polite">
-            <div class="spinner large" aria-hidden="true"></div>
-            <p id="loading-text">{{ t "search.connecting_engines" }}</p>
+            <div class="spinner spinner--lg" aria-hidden="true"></div>
+            <p class="initial-loading-message" id="loading-text">{{ t "search.connecting_engines" }}</p>
         </div>
         <p class="meta" id="search-meta" data-query="{{.Query}}" data-search-session="{{.SearchSessionID}}" data-total-results="{{.TotalResults}}" data-page="{{.Page}}" data-has-more="{{.HasMore}}" data-preferences-applied="true" data-filter-duration="{{.FilterDuration}}" data-filter-quality="{{.FilterQuality}}" data-filter-sort="{{.FilterSort}}" data-preview-first="{{.PreviewFirst}}" aria-live="polite"><span id="result-count">{{ count .TotalResults }}</span> {{ t "search.results_word" }} <span id="search-time-container">{{ tf "search.results_duration" "duration" .SearchTime }}</span></p>
 
@@ -69,8 +69,8 @@
         {{end}}
 
         <div class="status-bar hidden" id="status-bar">
-            <span id="status-text">{{ t "search.connecting" }}</span>
-            <span id="engine-status"></span>
+            <span id="status-text" class="status-text">{{ t "search.connecting" }}</span>
+            <span id="engine-status" class="status"></span>
         </div>
 
         {{if .SpellSuggestion}}
@@ -101,8 +101,8 @@
             {{range .Results}}
             {{$isFav := index $favs .URL}}
             <div class="video-card" role="listitem" data-source="{{.Source}}">
-                <a href="{{.URL}}" {{if $.OpenNewTab}}target="_blank" {{end}}rel="noopener noreferrer nofollow" aria-label="{{.Title}} - {{.Duration}} - {{.Source}}">
-                    {{if .Thumbnail}}<img src="{{ path $.APIBase }}/proxy/thumbnails?url={{urlquery .Thumbnail}}" alt="{{tf "a11y.thumbnail_for" "title" .Title}}" loading="lazy">{{else}}<img src="{{ path "/static/images/placeholder.svg" }}" alt="{{tf "a11y.thumbnail_for" "title" .Title}}" loading="lazy">{{end}}
+                <a class="card-link" href="{{.URL}}" {{if $.OpenNewTab}}target="_blank" {{end}}rel="noopener noreferrer nofollow" aria-label="{{.Title}} - {{.Duration}} - {{.Source}}">
+                    {{if .Thumbnail}}<img class="thumb-static" src="{{ path $.APIBase }}/proxy/thumbnails?url={{urlquery .Thumbnail}}" alt="{{tf "a11y.thumbnail_for" "title" .Title}}" loading="lazy">{{else}}<img class="thumb-static" src="{{ path "/static/images/placeholder.svg" }}" alt="{{tf "a11y.thumbnail_for" "title" .Title}}" loading="lazy">{{end}}
                     <div class="video-info">
                         <h2 class="video-title">{{.Title}}</h2>
                         <p class="video-meta">
@@ -145,10 +145,10 @@
         {{if or (gt .Page 1) .HasMore}}
         <nav class="pagination-container" id="pagination-container" aria-label="{{ t "a11y.pagination" }}">
             {{if gt .Page 1}}
-            <a href="{{.PrevURL}}" class="btn btn--secondary pagination-prev" id="pagination-prev-link" rel="prev">{{ t "search.prev_page" }}</a>
+            <a href="{{.PrevURL}}" class="btn btn--secondary pagination-link pagination-prev" id="pagination-prev-link" rel="prev">{{ t "search.prev_page" }}</a>
             {{end}}
             {{if .HasMore}}
-            <a href="{{.NextURL}}" class="btn btn--secondary pagination-next" id="pagination-next-link" rel="next">{{ t "search.next_page" }}</a>
+            <a href="{{.NextURL}}" class="btn btn--secondary pagination-link pagination-next" id="pagination-next-link" rel="next">{{ t "search.next_page" }}</a>
             {{end}}
         </nav>
         {{end}}

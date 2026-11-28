@@ -154,9 +154,6 @@ test_accept "/server/docs/swagger" "text/html" "/server/docs/swagger" "browser"
 test_accept "/server/docs/swagger" "text/plain" "/server/docs/swagger"
 test_accept "/server/docs/graphql" "text/html" "/server/docs/graphql" "browser"
 test_accept "/server/docs/graphql" "text/plain" "/server/docs/graphql"
-test_accept "/offline.html" "text/html" "/offline.html"
-test_accept "/offline.html" "text/plain" "/offline.html"
-
 echo
 
 # ---------------------------------------------------------------------------

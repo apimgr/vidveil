@@ -75,6 +75,7 @@
 {{- end}}
 
 <link rel="stylesheet" href="{{ asset "/static/css/common.css" }}">
+<link rel="stylesheet" href="{{ runtimeStylesheet }}">
 <link rel="stylesheet" href="{{ asset "/static/css/components.css" }}">
 <link rel="stylesheet" href="{{ asset "/static/css/public.css" }}">
 <link rel="manifest" href="{{ asset "/manifest.json" }}">
@@ -129,7 +130,10 @@
     "searchEnginesCount": "{{ t "search.engines_count" }}",
     "searchMinimumDuration": "{{ t "search.minimum_duration" }}",
     "searchStreaming": "{{ t "search.streaming" }}",
+    "offlineTitle": "{{ t "offline.title" }}",
+    "offlineHeading": "{{ t "offline.heading" }}",
     "offlineMessage": "{{ t "offline.message" }}",
+    "offlineReload": "{{ t "offline.reload" }}",
     "updateAvailable": "{{ t "pwa.update_available" }}",
     "updateNow": "{{ t "pwa.update_now" }}",
     "later": "{{ t "action.later" }}"

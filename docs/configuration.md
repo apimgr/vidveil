@@ -297,6 +297,11 @@ challenge.
 | `DATABASE_DRIVER` | First-run database driver when `DATABASE_URL` is unset (`sqlite` or `libsql`) |
 | `DATABASE_URL` | First-run database connection string; scheme selects the driver, saved to config (credential-bearing URLs go in `secrets.yml`) and ignored after initialization |
 | `CACHE_URL` | First-run cache connection string (`valkey://` or `redis://`); saved to config (credential-bearing URLs go in `secrets.yml`) and ignored after initialization |
+
+For `server.cache`, configure either `url` or the individual `host`/`port`/
+`username`/`password` fields. A URL combined with any individual connection
+field is rejected during startup. Clear the individual fields when switching
+an existing configuration to a URL.
 | `I2P_ENABLED` | Set the I2P eepsite state, subject to the documented CLI and configuration precedence |
 
 SMTP environment variables override the corresponding email settings when
@@ -412,6 +417,10 @@ server:
     general:
       email: ""
   notifications:
+    webui:
+      position: top-right
+      duration: 3
+      warning_duration: 5
     email:
       smtp:
         host: ""
@@ -586,6 +595,16 @@ server:
   rate_limit:
     requests: 500
     window: 60
+    read:
+      requests: 120
+      window: 60
+    write:
+      requests: 10
+      window: 60
+    health:
+      requests: 120
+      window: 60
+    global_burst: 240
   limits:
     max_body_size: 10MB
     read_timeout: 30s
@@ -674,6 +693,14 @@ server:
   security:
     dir: ""
     allowlist: []
+    blocked_ips: []
+    abuse_detection:
+      request_flood:
+        multiplier: 10
+        window: 60s
+        block_duration: 1h
+      auto_block_ip: true
+      auto_alert: true
     blocklists:
       enabled: false
       sources: []
@@ -782,15 +809,17 @@ server:
     url: ""
   privacy:
     consent:
+      show_until_acknowledged: true
       message: This site uses essential cookies and, with your consent, preference and analytics cookies. You can change your choice at any time.
-      message_if_sold: ""
+      message_if_sold: This site uses essential cookies and, with your consent, preference and analytics cookies. Your data may be shared with or sold to third parties as described in our Privacy Policy.
       policy:
         url: /server/privacy
         text: Privacy Policy
       buttons:
         decline: Decline
         accept: Accept
-      preferences_text: Cookie Preferences
+      show_preferences: true
+      preferences_text: Manage Preferences
     data:
       sold: false
       stored_on_server: true
@@ -825,6 +854,8 @@ server:
 web:
   ui:
     theme: dark
+    # Brand color as #RRGGBB; invalid values are ignored and low contrast is adjusted per theme.
+    accent: ""
   announcements:
     enabled: true
     messages: []

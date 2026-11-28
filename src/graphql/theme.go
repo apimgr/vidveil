@@ -2,6 +2,7 @@
 package graphql
 
 import (
+	"fmt"
 	"net/http"
 
 	sharedtheme "github.com/apimgr/vidveil/src/common/theme"
@@ -33,9 +34,25 @@ func ThemeClass(r *http.Request) string {
 // Palette returns the shared source-of-truth palette used by the CSS theme.
 // Auto starts from dark; common.css applies the light palette through the
 // prefers-color-scheme media query when the visitor's system requests it.
-func Palette(name string) sharedtheme.ColorPalette {
+func Palette(name string) sharedtheme.ThemePalette {
 	if name == "light" {
-		return sharedtheme.Light
+		return sharedtheme.ThemePaletteLight
 	}
-	return sharedtheme.Dark
+	return sharedtheme.ThemePaletteDark
+}
+
+// Stylesheet returns the generated third-party theme overrides. Palette values
+// come exclusively from the shared project palette.
+func Stylesheet() string {
+	return stylesheetFor(sharedtheme.ThemePaletteDark, "dark") + stylesheetFor(sharedtheme.ThemePaletteLight, "light")
+}
+
+func stylesheetFor(p sharedtheme.ThemePalette, name string) string {
+	return fmt.Sprintf(`.graphiql-container.theme-%[1]s { background: %[2]s; color: %[3]s; }
+.graphiql-container.theme-%[1]s .CodeMirror { background: %[2]s; color: %[3]s; }
+.graphiql-container.theme-%[1]s .CodeMirror-gutters { background: %[4]s; border-inline-end: 1px solid %[5]s; }
+.graphiql-container.theme-%[1]s .result-window { background: %[2]s; }
+.graphiql-container.theme-%[1]s .execute-button { background: %[6]s; color: %[2]s; }
+.graphiql-container.theme-%[1]s .toolbar-button { background: %[4]s; color: %[3]s; border: 1px solid %[5]s; }
+`, name, p.Background, p.Foreground, p.SurfaceAlt, p.Border, p.Success)
 }

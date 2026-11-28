@@ -36,6 +36,8 @@ func seedFirstRunEnvironment(cfg *AppConfig) {
 
 	if cacheURL := os.Getenv("CACHE_URL"); cacheURL != "" {
 		cfg.Server.Cache.URL = cacheURL
+		cfg.Server.Cache.Host = ""
+		cfg.Server.Cache.Port = 0
 		if cacheType := cacheTypeForURL(cacheURL); cacheType != "" {
 			cfg.Server.Cache.Type = cacheType
 		}

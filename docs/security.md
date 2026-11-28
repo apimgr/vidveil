@@ -33,6 +33,7 @@ internal IPs, query strings, or stack traces.
 | `GET https://x.scour.li/api/v1/server/healthz`        | Same data, JSON by default; `Accept: text/plain` or `.txt` returns text. |
 | `GET https://x.scour.li/.well-known/security.txt`     | Machine-readable security contact metadata.   |
 | `GET https://x.scour.li/.well-known/pgp-key.asc`       | Public reporting key, when configured.         |
+| `GET https://x.scour.li/.well-known/llms.txt`           | Generated API and agent discovery information. |
 | `GET https://x.scour.li/server/security`               | Security contacts and reporting guidance.     |
 
 ## Operator Diagnostics
@@ -98,9 +99,11 @@ disclosure: fix, advisory, release notes, version bump.
 | Validation       | All inbound paths run through `SafePath` / path-traversal middleware. |
 | CSRF             | Tokens on every state-changing form.                               |
 | Headers          | CSP, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`. |
-| Rate limiting    | Per-IP and per-endpoint, configurable in `server.yml`.             |
+| Rate limiting    | Per-IP and per-endpoint class, configurable in `server.yml`; trusted allowlisted IPs bypass it. |
 | Country blocking | `deny_countries` / `allow_countries` via GeoIP (PART 19).          |
 | Blocklists       | Domain and IP blocklists, refreshed by the internal scheduler.     |
+| IP blocks        | Permanent CIDR blocks from config and persistent one-hour automatic blocks; allowlisted CIDRs take precedence. |
+| Flood detection  | A 10× per-class or global burst in a 60-second window automatically blocks the source for one hour, records an audit event, and sends an email alert when enabled. |
 | Argon2id         | Password hashing and backup archive key derivation. Backup passwords stored in `secrets.yml` use AES-256-GCM encryption at rest. |
 | Tor              | Auto-enabled hidden service when `tor` is present.                 |
 | Logging          | Structured logs; secrets and tokens are never logged plaintext.    |
@@ -120,9 +123,20 @@ When operating VidVeil, follow this minimum baseline:
 - Keep the operator token in `secrets.yml` private and use it only for
   operator-protected API and maintenance actions.
 - Enable rate limiting (defaults are sane; tighten for high-risk surfaces).
+- Review `server.security.allowlist`, `server.security.blocked_ips`, and
+  `server.security.abuse_detection` for the deployment network. Allowlisted
+  sources bypass rate limits, GeoIP restrictions, and IP blocks.
 - Configure GeoIP / blocklist updates (defaults run via the internal
   scheduler).
 - Subscribe to release notifications on the GitHub repo so you see security
   releases promptly.
 
 For full operator detail, see [`admin-guide/security.md`](admin-guide/security.md).
+
+## Well-known namespace
+
+VidVeil defines `/.well-known/security.txt`, `/.well-known/llms.txt`, and
+`/.well-known/pgp-key.asc` while a security keypair is available. The agent
+discovery document also has the `/llms.txt` alias. Other `/.well-known/*`
+paths return `404`; feature-gated entries such as WebFinger, OpenID Provider
+Metadata, and mobile-app association files are not enabled by this project.

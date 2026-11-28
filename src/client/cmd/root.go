@@ -32,6 +32,7 @@ var (
 	BuildDate    = "unknown"
 	OfficialSite = ""
 	BinaryName   = "vidveil-cli"
+	versionFlagRequested bool
 )
 
 // CLIServerConfig holds the persisted server configuration.
@@ -268,6 +269,10 @@ func ExecuteCLI() error {
 	if err := checkCLIUpdateBeforeRequests(startupDisplayEnv.IsTerminal); err != nil {
 		return err
 	}
+	if versionFlagRequested {
+		PrintCLIVersionInfo()
+		return nil
+	}
 	startCLIBackgroundDiscovery()
 
 	// Per AI.md PART 32: Automatic Mode Detection using display.DetectDisplayEnv()
@@ -461,6 +466,7 @@ func closeCLILogging() {
 // Note: -h/--help and -v/--version only trigger exit if they appear BEFORE any command
 func ParseCLIGlobalFlags(args []string) []string {
 	updateConsentProvided = false
+	versionFlagRequested = false
 	var remaining []string
 	commandSeen := false
 	i := 0
@@ -593,8 +599,8 @@ func ParseCLIGlobalFlags(args []string) []string {
 			i++
 		case "-v", "--version":
 			if !commandSeen {
-				PrintCLIVersionInfo()
-				os.Exit(0)
+				versionFlagRequested = true
+				return remaining
 			}
 			remaining = append(remaining, args[i])
 			i++

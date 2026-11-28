@@ -102,7 +102,7 @@ func TestThemeClassAndPaletteUseSharedThemeTokens(t *testing.T) {
 	if got := ThemeClass(request); got != "theme-auto" {
 		t.Fatalf("ThemeClass without preference = %q, want theme-auto", got)
 	}
-	if got := Palette(DetectTheme(request)); got != sharedtheme.Dark {
+	if got := Palette(DetectTheme(request)); got != sharedtheme.ThemePaletteDark {
 		t.Errorf("auto theme palette = %+v, want the shared dark default", got)
 	}
 
@@ -110,8 +110,27 @@ func TestThemeClassAndPaletteUseSharedThemeTokens(t *testing.T) {
 	if got := ThemeClass(request); got != "theme-light" {
 		t.Errorf("ThemeClass with light cookie = %q, want theme-light", got)
 	}
-	if got := Palette(DetectTheme(request)); got != sharedtheme.Light {
+	if got := Palette(DetectTheme(request)); got != sharedtheme.ThemePaletteLight {
 		t.Errorf("light theme palette = %+v, want the shared light palette", got)
+	}
+}
+
+func TestStylesheetUsesBothSharedPalettes(t *testing.T) {
+	css := Stylesheet()
+	for _, want := range []string{
+		".swagger-ui.theme-dark", ".swagger-ui.theme-light",
+		sharedtheme.ThemePaletteDark.Background,
+		sharedtheme.ThemePaletteDark.Info,
+		sharedtheme.ThemePaletteDark.Success,
+		sharedtheme.ThemePaletteDark.Warning,
+		sharedtheme.ThemePaletteDark.Error,
+		sharedtheme.ThemePaletteLight.Background,
+		sharedtheme.ThemePaletteLight.Primary,
+		"color-mix(in srgb",
+	} {
+		if !strings.Contains(css, want) {
+			t.Errorf("Stylesheet() missing %q", want)
+		}
 	}
 }
 
@@ -211,7 +230,7 @@ func TestGenerateSpecDocumentsImplementedAPIOperations(t *testing.T) {
 		"get /api/v1/stats":                          "getServerStats",
 		"get /api/v1/version":                        "getServerVersion",
 		"post /api/v1/server/contact":                "submitServerContact",
-		"post /api/v1/server/reports/default":        "submitDefaultReport",
+		"post /api/v1/server/reports/{name}":         "submitBrowserReport",
 		"get /api/v1/server/preferences/sync":        "exportPreferences",
 		"get /api/v1/server/preferences/sync/import": "importPreferences",
 		"get /api/v1/proxy/thumbnails":               "proxyThumbnail",

@@ -132,6 +132,7 @@ type RateLimiter struct {
 	stop    sync.Once
 	// Logger for security events per AI.md PART 11
 	logger *logging.AppLogger
+	allowFunc func(string) bool
 }
 
 type clientInfo struct {
@@ -180,8 +181,22 @@ func (l *RateLimiter) SetLogger(logger *logging.AppLogger) {
 	l.logger = logger
 }
 
+// SetAllowFunc delegates checks to the durable project limiter while keeping
+// the legacy Allow API used by token-management handlers and tests.
+func (l *RateLimiter) SetAllowFunc(allow func(string) bool) {
+	l.mu.Lock()
+	l.allowFunc = allow
+	l.mu.Unlock()
+}
+
 // Allow checks if a request from the given IP should be allowed
 func (l *RateLimiter) Allow(ip string) bool {
+	l.mu.RLock()
+	allow := l.allowFunc
+	l.mu.RUnlock()
+	if allow != nil {
+		return allow(ip)
+	}
 	if !l.enabled {
 		return true
 	}

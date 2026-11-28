@@ -12,3 +12,41 @@ When using the public deployment, the base URL is `https://x.scour.li`.
 - [REST API](api/rest.md) — endpoints, request/response formats, status codes
 - [GraphQL](api/graphql.md) — schema and query examples
 - [Authentication](api/authentication.md) — public access, owner tokens, and operator authorization
+
+## Canonical routes
+
+Canonical API routes use `/api/v1/`. The main public search and discovery
+routes are:
+
+| Route | Methods | Purpose |
+|---|---|---|
+| `/api/v1/search` | GET | Search enabled engines; supports JSON, text, and SSE responses. |
+| `/api/v1/search/batch` | POST | Run a batch of searches. |
+| `/api/v1/bangs` and `/api/v1/bangs/autocomplete` | GET | List available bang shortcuts and autocomplete them. |
+| `/api/v1/engines`, `/api/v1/engines/{name}`, `/api/v1/engines/health` | GET | Discover engines and availability. |
+| `/api/v1/stats` | GET | Public aggregate service statistics. |
+| `/api/v1/server/healthz` | GET | Public server health; JSON by default, text by negotiation or `.txt`. |
+| `/api/v1/server/swagger` | GET | OpenAPI document. |
+| `/api/v1/server/graphql` | GET, POST | Query-only GraphQL endpoint. |
+| `/api/v1/server/mcp` | POST | MCP Streamable HTTP endpoint. |
+
+The REST guide documents the remaining server, owner-token, preferences,
+favorites, metrics, and discovery routes, including authentication scopes.
+
+## Direct aliases and discovery
+
+These unversioned paths are direct aliases to their canonical handlers; they do
+not redirect:
+
+| Alias | Canonical route |
+|---|---|
+| `/api/swagger` | `/api/v1/server/swagger` |
+| `/api/graphql` | `/api/v1/server/graphql` |
+| `/api/mcp` and `/mcp` | `/api/v1/server/mcp` |
+| `/api/healthz` | `/api/v1/server/healthz` |
+| `/api/metrics/{service}` and `/metrics/{service}` | `/api/v1/server/metrics/{service}` |
+| `/api/autodiscover` | Unversioned client discovery endpoint. |
+
+Public interactive API documentation is available at `/server/docs/swagger`
+and `/server/docs/graphql`. The HTML server health page is `/server/healthz`.
+Agent discovery is published at `/.well-known/llms.txt` and `/llms.txt`.

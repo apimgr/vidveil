@@ -1,54 +1,70 @@
 # Translating VidVeil
 
-VidVeil stores translations in `src/common/i18n/locales/`; all binaries embed the
-same locale files. English (`en.json`) is the source for the message keys and
-English text. Keep keys unchanged and translate values only.
+VidVeil translations live in `src/common/i18n/locales/`. The English locale
+`en.json` is the source for message keys and English text; translators change
+values only. The server and CLI embed the same locale files.
 
 ## Supported languages
 
-The embedded locales currently support English, Arabic, German, Spanish,
-French, Italian, Japanese, and Chinese. Locale files are the runtime source for
-available languages.
+The current embedded locales are English (`en`), Arabic (`ar`), German (`de`),
+Spanish (`es`), French (`fr`), Italian (`it`), Japanese (`ja`), and Chinese
+(`zh`). This count matches the locale files and the language registry. Arabic
+uses right-to-left layout. A language is supported only when its complete
+locale file and registry entry are included in the build.
 
-## Translation rules
+## Translation workflow
 
-- Translate every human-readable string. Keep product names, protocol names,
-  technical identifiers, code, filenames, configuration keys, URLs, and literal
-  values such as `dark` and `auto` unchanged.
-- Use consistent formal address and concise, natural wording for each language.
-- Preserve every named placeholder exactly, including braces and spelling. For
-  example, `{name}` remains `{name}`.
-- Keep the same message keys as `en.json`, with no empty or extra values. Use
-  UTF-8 JSON, two-space indentation, and no trailing commas.
-- Use whole sentences rather than fragments that depend on concatenation. Keep
-  HTML out of translation values; templates provide the markup.
-- Follow the language's punctuation and typography conventions. Long strings
-  must remain readable at 320, 768, and 1280 pixel viewport widths; check RTL
-  layouts in their mirrored direction.
+- AI translation is expected when the assistant can produce reliable, natural
+  text in the language; human translators can refine it at any time. When a
+  language is outside the assistant's ability, wait for a human translation
+  rather than shipping a guess.
+- Keep the same message keys and key order as `en.json`. Translate values, not
+  keys. Use UTF-8 JSON, two-space indentation, and no comments or trailing
+  commas.
+- Preserve every named placeholder exactly, including its braces and spelling.
+  Its position may change to fit the language.
+- Provide the CLDR plural categories required by the language. English, German,
+  Spanish, and French use `one` and `other`; Italian also uses `many` for the
+  documented million multiples; Arabic uses `zero`, `one`, `two`, `few`,
+  `many`, and `other`.
+- Write complete, natural phrases; avoid fragments that depend on concatenation.
+  Use a consistent formal register and the language's punctuation conventions.
+- Keep HTML out of translation values. Templates supply markup.
 
 ## VidVeil terminology
 
 | English term | Guidance |
 | --- | --- |
-| token | Keep `token`; do not translate it as a coin or token-shaped object |
-| favorites | Translate as the user's saved favorites; do not call them pastes or posts |
-| owner | Anonymous owner of private favorites, not an account holder |
-| linked token | A separately revocable token for an API or MCP client |
-| rotate / revoke | Keep the meanings distinct: replace a token / invalidate a token |
-| MCP, API, Tor, JSON | Keep the protocol and technology names unchanged |
+| token | Keep `token`; do not translate it as a coin or token-shaped object. |
+| favorites | The user's saved favorites; do not call them pastes or posts. |
+| owner | The anonymous owner of private favorites, not an account holder. |
+| linked token | A separately revocable token for an API or MCP client. |
+| rotate / revoke | Keep the meanings distinct: replace a token / invalidate a token. |
+| MCP, API, Tor, JSON | Keep protocol and technology names unchanged. |
+
+Keep product and brand names, protocol names, code, filenames, configuration
+keys, URLs, and literal values such as `dark` and `auto` unchanged. The DB-IP
+attribution link text is also fixed by its license requirement.
 
 ## Adding or updating a language
 
-1. Add a complete locale file whose message keys match `en.json`.
-2. Use the language's native name and correct text direction wherever language
-   metadata is represented.
-3. Keep every placeholder and translation key in parity with English.
-4. Update documentation and the locale integrity tests when adding a language.
-5. Run `make test`; this includes the locale key and placeholder checks.
-6. Review representative pages in the language at mobile, tablet, and desktop
-   widths. Check RTL layout when applicable.
+For an existing language, update that locale file only. Keep all keys,
+placeholders, and plural categories in parity with English. For a new language:
 
-AI and machine translations are a starting point. Use idiomatic wording and
-consistent terminology; human translators can refine translations in later
-changes. Do not add translator credits unless the translator has chosen to be
-credited.
+1. Add a complete locale file named for its lowercase language code.
+2. Add its language-registry entry with native name, direction, and CLDR plural
+   categories, and add the code to the configured available-language list.
+3. Update the supported-language list here and the language count/list in the
+   README in the same change. The count must match the locale files.
+4. Check that long translations wrap at 320, 768, and 1280 px. Review right-to-
+   left layout where applicable. Scripts not covered by the system font stack
+   also need an appropriate font-stack entry and wrapping review.
+5. Run `make test` to check key parity, placeholders, and plural categories.
+
+## Review and credits
+
+Maintainers review placeholder and plural parity, terminology, and layout.
+Native-speaker review is welcome but is not required to merge. Translators may
+choose a name or handle for credit in the locale file's `meta.translators`;
+maintainers then update this guide and the README when the translation is
+merged. No credit is added without the translator's choice.

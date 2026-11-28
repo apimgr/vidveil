@@ -45,6 +45,7 @@ import (
 	"github.com/apimgr/vidveil/src/server/service/engine"
 	"github.com/apimgr/vidveil/src/server/service/geoip"
 	"github.com/apimgr/vidveil/src/server/service/health"
+	"github.com/apimgr/vidveil/src/server/service/ipblock"
 	"github.com/apimgr/vidveil/src/server/service/i2p"
 	"github.com/apimgr/vidveil/src/server/service/logging"
 	"github.com/apimgr/vidveil/src/server/service/maintenance"
@@ -89,6 +90,14 @@ func buildEpoch() int64 {
 		return 0
 	}
 	return epoch
+}
+
+func appendConfiguredBaseURL(displayURL, baseURL string) string {
+	baseURL = strings.TrimSpace(baseURL)
+	if baseURL == "" || baseURL == "/" {
+		return displayURL
+	}
+	return strings.TrimRight(displayURL, "/") + "/" + strings.Trim(baseURL, "/")
 }
 
 func probeDataDirectoryWrite(dataDir string) error {
@@ -918,11 +927,21 @@ func run(ctx context.Context) error {
 		fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Failed to migrate legacy previous encryption key: %v\n", err)
 		requestExit(1)
 	}
+	stagedEncryptionKey, stagedEncryptionKeyVersion, stagedEncryptionRotation, err := recoverStagedEncryptionKey(keyRecoveryCtx, store, paths.Config, appConfig.Server.Security.EncryptionKey)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Failed to recover staged encryption key: %v\n", err)
+		requestExit(1)
+	}
+	if stagedEncryptionRotation {
+		appConfig.Server.Security.EncryptionKey = stagedEncryptionKey
+		appConfig.Server.Security.EncryptionKeyVersion = stagedEncryptionKeyVersion
+	}
 	pendingKey, pending, err := secret.LoadPendingEncryptionKey(keyRecoveryCtx, store, appConfig.Server.Security.EncryptionKey, time.Now().UTC())
 	if err != nil {
 		fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Failed to recover staged encryption key: %v\n", err)
 		requestExit(1)
 	}
+	pending = pending || stagedEncryptionRotation
 	if pending && pendingKey != appConfig.Server.Security.EncryptionKey {
 		appConfig.Server.Security.EncryptionKey = pendingKey
 		if err := config.SaveAppConfig(appConfig, configPath); err != nil {
@@ -1036,6 +1055,8 @@ func run(ctx context.Context) error {
 	if err := blocklistSvc.Initialize(); err != nil {
 		fmt.Fprintf(os.Stderr, terminal.WarningIcon()+" Blocklist service initialization failed: %v\n", err)
 	}
+	ipBlockSvc, err := ipblock.New(context.Background(), migrationMgr.GetAppDatabase(), appConfig.Server.Security.Allowlist, appConfig.Server.Security.BlockedIPs)
+	if err != nil { return fmt.Errorf("initialize IP block service: %w", err) }
 
 	// CVE service (PART 11)
 	cveSvc := cve.NewCVEService(appConfig)
@@ -1159,6 +1180,7 @@ func run(ctx context.Context) error {
 			}
 			return nil
 		},
+		IPBlockCleanup: func(ctx context.Context) error { return ipBlockSvc.CleanupExpired(ctx) },
 		LogRotation: func(ctx context.Context) error {
 			// Log rotation per AI.md PART 18: trigger log file reopen/rotation
 			logger.Reopen()
@@ -1319,6 +1341,7 @@ func run(ctx context.Context) error {
 
 	// Set blocklist service for IP/domain blocklist middleware per AI.md PART 11
 	srv.SetBlocklistService(blocklistSvc)
+	srv.SetIPBlockService(ipBlockSvc)
 
 	// Wire SSL manager for HTTPS serving and ACME challenges per AI.md PART 15
 	srv.SetSSLManager(sslSvc)
@@ -1348,6 +1371,9 @@ func run(ctx context.Context) error {
 	torStartAttempted := false
 	configWatcher.OnReload(func(newCfg *config.AppConfig) {
 		applySchedulerConfig(sched, newCfg, logger)
+		if err := ipBlockSvc.SetConfig(newCfg.Server.Security.Allowlist, newCfg.Server.Security.BlockedIPs); err != nil {
+			logger.Warn("IP block config reload could not release allowlisted blocks", map[string]interface{}{"error": err.Error()})
+		}
 		smtpConfigMu.Lock()
 		reloadedSMTPHost, reloadedSMTPPort, reloadedSMTPMode, smtpWarnings := email.ResolveSMTPSettings(newCfg.Server.Notifications.Email.SMTP.Host, newCfg.Server.Notifications.Email.SMTP.Port, newCfg.Server.Notifications.Email.SMTP.TLS)
 		for _, warning := range smtpWarnings {
@@ -1627,6 +1653,7 @@ func run(ctx context.Context) error {
 		if primaryPort == "80" || primaryPort == "443" {
 			displayURL = proto + "://" + config.GetDisplayHost(appConfig)
 		}
+		displayURL = appendConfiguredBaseURL(displayURL, appConfig.Server.BaseURL)
 
 		// Print responsive startup banner per AI.md PART 7
 		var forceColor *bool

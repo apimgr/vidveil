@@ -198,7 +198,7 @@ func TestLightTUIStyles_NoPanic(t *testing.T) {
 
 // TestTUIStylesFromPalette_DarkPalette verifies palette-based styles are non-zero.
 func TestTUIStylesFromPalette_DarkPalette(t *testing.T) {
-	s := TUIStylesFromPalette(theme.Dark)
+	s := TUIStylesFromPalette(theme.ThemePaletteDark)
 	if s.Base.GetBackground() == s.Title.GetBackground() && s.Error.GetForeground() == s.Success.GetForeground() {
 		t.Log("TUIStylesFromPalette returned styles (field equality check is style-dependent)")
 	}

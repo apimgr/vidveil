@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"database/sql"
+	"os"
 	"github.com/apimgr/vidveil/src/common/dbstore"
 	"path/filepath"
 	"strings"
@@ -133,6 +134,51 @@ func TestRotateEncryptionKeyReencryptsAllAtRestData(t *testing.T) {
 	previousKey, valid, err := secret.LoadPreviousEncryptionKey(context.Background(), mgr.GetAppDatabase(), newKey, time.Now().UTC())
 	if err != nil || !valid || previousKey != oldKey {
 		t.Fatal("rotation did not preserve previous encryption key for the grace period")
+	}
+	if _, err := os.Stat(filepath.Join(configDir, "secrets.yml.new")); !os.IsNotExist(err) {
+		t.Fatalf("staged secrets file remains after completed rotation: %v", err)
+	}
+}
+
+func TestRecoverStagedEncryptionKeyPersistsPreviousBeforeActivation(t *testing.T) {
+	base := t.TempDir()
+	configDir := filepath.Join(base, "config")
+	dataDir := filepath.Join(base, "data")
+	cfg, _, err := config.LoadAppConfig(configDir, dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldKey := cfg.Server.Security.EncryptionKey
+	newKey := strings.Repeat("c", 64)
+	if err := config.StageEncryptionKey(configDir, newKey, cfg.Server.Security.EncryptionKeyVersion+1); err != nil {
+		t.Fatal(err)
+	}
+	mgr, err := openSecretDB(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = mgr.Close() }()
+	ctx := context.Background()
+	gotKey, version, recovered, err := recoverStagedEncryptionKey(ctx, mgr.GetAppDatabase(), configDir, oldKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !recovered || gotKey != newKey || version != cfg.Server.Security.EncryptionKeyVersion+1 {
+		t.Fatalf("recoverStagedEncryptionKey() = (%q, %d, %v), want staged key, next version, recovered", gotKey, version, recovered)
+	}
+	previousKey, valid, err := secret.LoadPreviousEncryptionKey(ctx, mgr.GetAppDatabase(), newKey, time.Now().UTC())
+	if err != nil || !valid || previousKey != oldKey {
+		t.Fatalf("recovered previous key = (%q, %v, %v), want original key", previousKey, valid, err)
+	}
+	if _, err := os.Stat(filepath.Join(configDir, "secrets.yml.new")); !os.IsNotExist(err) {
+		t.Fatalf("staged secrets file remains after recovery: %v", err)
+	}
+	updated, _, err := config.LoadAppConfig(configDir, dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.Server.Security.EncryptionKey != newKey {
+		t.Fatal("recovered encryption key was not installed in secrets.yml")
 	}
 }
 

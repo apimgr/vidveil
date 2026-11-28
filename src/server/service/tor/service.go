@@ -85,6 +85,7 @@ type TorService struct {
 	// Process monitoring per PART 31
 	monitorCtx    context.Context
 	monitorCancel context.CancelFunc
+	restartCancel context.CancelFunc
 }
 
 // TorServiceConfig holds Tor service configuration per AI.md PART 31
@@ -448,37 +449,78 @@ func (s *TorService) monitorProcess() {
 
 			// Check if Tor is still responsive via control connection
 			if _, err := controlConn.GetInfo("version"); err != nil {
-				s.logger.Warn("Tor process unresponsive, restarting...", map[string]interface{}{"error": err.Error()})
-
-				// Attempt restart
+				s.logger.Warn("Tor control connection lost, restarting", map[string]interface{}{"error": err.Error()})
 				s.mu.Lock()
 				serverPort := s.serverPort
+				restartCtx, restartCancel := context.WithCancel(context.Background())
+				s.restartCancel = restartCancel
 				s.mu.Unlock()
-
-				if err := s.Stop(); err != nil {
-					s.logger.Warn("Error stopping Tor during restart", map[string]interface{}{"error": err.Error()})
-				}
-
-				// Restart in background to avoid blocking monitor
-				go func() {
-					ctx := context.Background()
-					if err := s.Start(ctx, serverPort); err != nil {
-						s.logger.Warn("Failed to restart Tor", map[string]interface{}{"error": err.Error()})
-					} else {
-						s.logger.Info("Tor restarted successfully", nil)
-					}
-				}()
-				// Exit this monitor, new one will be started
+				go s.restartAfterControlLoss(restartCtx, serverPort)
 				return
 			}
 		}
 	}
 }
 
-// Stop shuts down the Tor service
-func (s *TorService) Stop() error {
+var torControlRestartDelays = [...]time.Duration{5 * time.Second, 15 * time.Second, 45 * time.Second}
+
+// restartAfterControlLoss retries a lost Tor control connection with the
+// bounded delays required by PART 31. A successful Start creates the next
+// monitor; after three failed starts the service remains unavailable until a
+// separate restart trigger or server restart.
+func (s *TorService) restartAfterControlLoss(ctx context.Context, serverPort int) {
+	if err := s.stop(true); err != nil {
+		s.logger.Warn("Error stopping Tor after control connection loss", map[string]interface{}{"error": err.Error()})
+	}
+
+	for attempt, delay := range torControlRestartDelays {
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			if !timer.Stop() {
+				<-timer.C
+			}
+			s.clearRestartCancel()
+			return
+		case <-timer.C:
+		}
+
+		if err := s.Start(ctx, serverPort); err == nil {
+			s.clearRestartCancel()
+			s.logger.Info("Tor restarted successfully", map[string]interface{}{"attempt": attempt + 1})
+			return
+		} else {
+			s.logger.Warn("Failed to restart Tor", map[string]interface{}{"attempt": attempt + 1, "error": err.Error()})
+		}
+	}
+
+	s.mu.Lock()
+	s.status = TorServiceStatusDisconnected
+	s.mu.Unlock()
+	s.clearRestartCancel()
+}
+
+func (s *TorService) clearRestartCancel() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.restartCancel != nil {
+		s.restartCancel()
+		s.restartCancel = nil
+	}
+}
+
+// Stop shuts down the Tor service
+func (s *TorService) Stop() error {
+	return s.stop(false)
+}
+
+func (s *TorService) stop(preserveRestart bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !preserveRestart && s.restartCancel != nil {
+		s.restartCancel()
+		s.restartCancel = nil
+	}
 
 	// Cancel process monitoring per PART 31
 	if s.monitorCancel != nil {

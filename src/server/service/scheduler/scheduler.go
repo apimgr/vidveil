@@ -1189,7 +1189,7 @@ func (s *Scheduler) DisableTask(taskID string) error {
 
 func criticalSchedulerTask(taskID string) bool {
 	switch taskID {
-	case "ssl_renewal", "security_cleanup", "keyserver_retry", "token_cleanup",
+	case "ssl_renewal", "security_cleanup", "keyserver_retry", "token_cleanup", "ip_block_cleanup",
 		"log_rotation", "healthcheck_self", "tor_health", "i2p_health":
 		return true
 	default:
@@ -1342,6 +1342,8 @@ type BuiltinTaskFuncs struct {
 	CVEUpdate TaskFunc
 	// token.cleanup - Every 15 minutes, remove expired tokens
 	TokenCleanup TaskFunc
+	// IP block cleanup - Every minute, release expired temporary blocks.
+	IPBlockCleanup TaskFunc
 	// log.rotation - Daily, rotate and compress logs
 	LogRotation TaskFunc
 	// backup_daily - Daily at 02:00, full backup + daily incremental (enabled by default)
@@ -1415,6 +1417,11 @@ func (s *Scheduler) RegisterBuiltinTasks(funcs BuiltinTaskFuncs) error {
 	if err := register("token_cleanup", "Token Cleanup",
 		"Remove expired API tokens and reset tokens",
 		"@every 15m", funcs.TokenCleanup); err != nil {
+		return err
+	}
+	if err := register("ip_block_cleanup", "IP Block Cleanup",
+		"Lift temporary IP blocks whose duration has expired",
+		"@every 1m", funcs.IPBlockCleanup); err != nil {
 		return err
 	}
 

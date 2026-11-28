@@ -15,7 +15,7 @@
         {{if .Credits}}
         <ul>
             {{range .Credits}}
-            <li>{{.Name}} ({{.Year}})</li>
+            <li>{{.Name}} ({{.Year}}) — {{.Severity}}</li>
             {{end}}
         </ul>
         {{else}}

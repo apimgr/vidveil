@@ -75,6 +75,7 @@ type ContactDetails struct {
 // ThanksEntry is the public, contact-free hall-of-fame row.
 type ThanksEntry struct {
 	Credit      string `json:"credit"`
+	Handle      string `json:"handle,omitempty"`
 	Severity    string `json:"severity"`
 	DisclosedOn string `json:"date"`
 }
@@ -262,16 +263,20 @@ func GetReportStatus(ctx context.Context, db Store, trackingID, token string) (*
 func ListThanks(ctx context.Context, db Store) ([]ThanksEntry, error) {
 	entries := make([]ThanksEntry, 0)
 	err := db.Read(ctx, func(readCtx context.Context, readDB dbstore.Reader) error {
-		rows, err := readDB.QueryContext(readCtx, `SELECT credit, severity, disclosed_on FROM security_thanks ORDER BY disclosed_on DESC, tracking_id DESC`)
+		rows, err := readDB.QueryContext(readCtx, `SELECT credit, handle, severity, disclosed_on FROM security_thanks WHERE visible = TRUE ORDER BY disclosed_on DESC, tracking_id DESC`)
 		if err != nil {
 			return fmt.Errorf("query security thanks: %w", err)
 		}
 		defer func() { _ = rows.Close() }()
 		for rows.Next() {
 			var entry ThanksEntry
+			var handle sql.NullString
 			var disclosedOn sql.NullTime
-			if err := rows.Scan(&entry.Credit, &entry.Severity, &disclosedOn); err != nil {
+			if err := rows.Scan(&entry.Credit, &handle, &entry.Severity, &disclosedOn); err != nil {
 				return fmt.Errorf("scan security thanks entry: %w", err)
+			}
+			if handle.Valid {
+				entry.Handle = handle.String
 			}
 			if disclosedOn.Valid {
 				entry.DisclosedOn = disclosedOn.Time.UTC().Format("2006-01-02")
@@ -511,6 +516,7 @@ func UpdateReport(ctx context.Context, db Store, trackingID string, update Updat
 		}
 		if oldStatus != StatusDisclosed && newStatus == StatusDisclosed && creditPref != "no" {
 			credit := ""
+			var handle any
 			switch creditPref {
 			case "anon":
 				var anonymousCount int
@@ -523,10 +529,13 @@ func UpdateReport(ctx context.Context, db Store, trackingID string, update Updat
 				if !creditName.Valid || strings.TrimSpace(credit) == "" {
 					return fmt.Errorf("security report credit name is missing")
 				}
+				if creditPref == "handle" {
+					handle = credit
+				}
 			default:
 				return fmt.Errorf("invalid security report credit preference %q", creditPref)
 			}
-			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO security_thanks (tracking_id, credit, severity, disclosed_on) VALUES (?, ?, ?, ?)`, trackingID, credit, severity, now.UTC().Format("2006-01-02")); err != nil {
+			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO security_thanks (tracking_id, credit, handle, severity, disclosed_on) VALUES (?, ?, ?, ?, ?)`, trackingID, credit, handle, severity, now.UTC().Format("2006-01-02")); err != nil {
 				return fmt.Errorf("add security thanks entry: %w", err)
 			}
 		}

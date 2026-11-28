@@ -38,6 +38,7 @@ import (
 	"github.com/apimgr/vidveil/src/common/apiroute"
 	humanformat "github.com/apimgr/vidveil/src/common/format"
 	"github.com/apimgr/vidveil/src/common/i18n"
+	"github.com/apimgr/vidveil/src/common/markdown"
 	"github.com/apimgr/vidveil/src/common/sanitize"
 	"github.com/apimgr/vidveil/src/common/theme"
 	"github.com/apimgr/vidveil/src/common/version"
@@ -187,9 +188,9 @@ func (h *SearchHandler) getRequestTheme(r *http.Request) string {
 // prefers-color-scheme is applied client-side once JS runs).
 func getThemeColor(themeName string) string {
 	if themeName == "light" {
-		return theme.Light.Background
+		return theme.ThemePaletteLight.Background
 	}
-	return theme.Dark.Background
+	return theme.ThemePaletteDark.Background
 }
 
 // nextTheme returns the next mode in the cycle: dark -> light -> auto -> dark,
@@ -308,6 +309,7 @@ type SearchHandler struct {
 	engineMgr         *engine.EngineManager
 	searchCache       cache.SearchResultCache
 	cacheDegraded     bool
+	rateLimitFallback func() bool
 	metrics           *ServerMetrics
 	torSvc            TorStatusChecker
 	i2pSvc            I2PStatusChecker
@@ -605,18 +607,29 @@ func (h *SearchHandler) registeredHealthStats() []health.StatResult {
 }
 
 func (h *SearchHandler) probeCache() string {
-	if h.cacheDegraded {
+	rateLimitFallback := h.rateLimitFallback != nil && h.rateLimitFallback()
+	if h.cacheDegraded && !rateLimitFallback {
 		return health.StatusError
 	}
-	if h.searchCache == nil {
+	if h.cacheDegraded || h.searchCache == nil {
 		return health.StatusOK
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	if err := h.searchCache.Check(ctx); err != nil {
+	if err := h.searchCache.Check(ctx); err != nil && !rateLimitFallback {
 		return health.StatusError
 	}
 	return health.StatusOK
+}
+
+func (h *SearchHandler) cacheFallback() bool {
+	return h.cacheDegraded || (h.rateLimitFallback != nil && h.rateLimitFallback())
+}
+
+// SetRateLimitCacheFallback wires the live rate-limit backend fallback state
+// into cache health and the public feature flag.
+func (h *SearchHandler) SetRateLimitCacheFallback(fallback func() bool) {
+	h.rateLimitFallback = fallback
 }
 
 // SetOwnerTokenManager wires anonymous resource ownership to API tokens.
@@ -861,7 +874,7 @@ func (h *SearchHandler) MaintenanceModeMiddleware(next http.Handler) http.Handle
 			path == "/version" || path == apiBase+"/version" ||
 			strings.HasPrefix(path, "/static/") ||
 			strings.HasPrefix(path, "/branding/") ||
-			path == "/sw.js" || path == "/manifest.json" || path == "/offline.html" {
+			path == "/sw.js" || path == "/manifest.json" {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -923,10 +936,10 @@ func (h *SearchHandler) MaintenanceModeMiddleware(next http.Handler) http.Handle
 </head>
 <body class="maintenance-page">
     <div class="maintenance">
-			<h1>%s</h1>
-	    <p>%s</p>
-	            <p>%s</p>
-        <p>%s</p>
+		<h1 class="maintenance-title">%s</h1>
+	    <p class="maintenance-message">%s</p>
+	            <p class="maintenance-message">%s</p>
+	        <p class="maintenance-message">%s</p>
     </div>
 </body>
 
@@ -945,7 +958,7 @@ func (h *SearchHandler) AgeVerifyMiddleware(next http.Handler) http.Handler {
 		path := r.URL.Path
 		if strings.HasPrefix(path, "/static/") || strings.HasPrefix(path, "/branding/") ||
 			strings.HasPrefix(path, "/api/") ||
-			path == "/sw.js" || path == "/manifest.json" || path == "/offline.html" ||
+			path == "/sw.js" || path == "/manifest.json" ||
 			path == "/healthz" ||
 			path == "/robots.txt" ||
 			path == "/llms.txt" ||
@@ -1080,7 +1093,7 @@ func (h *SearchHandler) ContentRestrictionMiddleware(next http.Handler) http.Han
 		path := r.URL.Path
 		if strings.HasPrefix(path, "/static/") || strings.HasPrefix(path, "/branding/") ||
 			strings.HasPrefix(path, "/api/") ||
-			path == "/sw.js" || path == "/manifest.json" || path == "/offline.html" ||
+			path == "/sw.js" || path == "/manifest.json" ||
 			path == "/healthz" ||
 			path == "/robots.txt" ||
 			path == "/llms.txt" ||
@@ -1573,6 +1586,7 @@ func (h *SearchHandler) preferencePageData(w http.ResponseWriter, r *http.Reques
 		// of always landing on /server/preferences. See safeReturnPath.
 		"ReturnTo":  safeReturnPath(r.Referer(), r),
 		"CancelURL": preferenceRedirect(r),
+		"ActiveNav": "preferences",
 	}
 }
 
@@ -2469,9 +2483,14 @@ type BuildInfo struct {
 // FeaturesInfo lists PUBLIC-safe feature flags only per AI.md PART 13.
 // /metrics is internal-only (PART 20) and must NOT appear here.
 type FeaturesInfo struct {
-	Tor   TorInfo `json:"tor"`
-	I2P   I2PInfo `json:"i2p"`
-	GeoIP bool    `json:"geoip"`
+	Tor   TorInfo   `json:"tor"`
+	I2P   I2PInfo   `json:"i2p"`
+	Cache CacheInfo `json:"cache"`
+	GeoIP bool      `json:"geoip"`
+}
+
+type CacheInfo struct {
+	Fallback bool `json:"fallback"`
 }
 
 // TorInfo is the Tor hidden-service block of FeaturesInfo per AI.md PART 31.
@@ -2962,6 +2981,7 @@ func (h *SearchHandler) HealthCheck(w http.ResponseWriter, r *http.Request) {
 					Hostname: h.i2pAddress(),
 					Provider: h.i2pProvider(),
 				},
+				Cache: CacheInfo{Fallback: h.cacheFallback()},
 				GeoIP: h.appConfig != nil && h.appConfig.Server.GeoIP.Enabled,
 			},
 			Checks: ChecksInfo{
@@ -3077,6 +3097,7 @@ type HealthzHTMLData struct {
 	ConsentDeclineText     string
 	ConsentAcceptText      string
 	ConsentPreferencesText string
+	ConsentShowPreferences bool
 	ConsentDataSold        bool
 
 	// Project info (PART 16 branding)
@@ -3233,6 +3254,7 @@ func (h *SearchHandler) renderHealthzHTML(w http.ResponseWriter, r *http.Request
 		ConsentDeclineText:     h.appConfig.Server.Privacy.Consent.Buttons.Decline,
 		ConsentAcceptText:      h.appConfig.Server.Privacy.Consent.Buttons.Accept,
 		ConsentPreferencesText: h.appConfig.Server.Privacy.Consent.PreferencesText,
+		ConsentShowPreferences: h.appConfig.Server.Privacy.Consent.ShowPreferences,
 		ConsentDataSold:        h.appConfig.Server.Privacy.Data.Sold,
 
 		// Project info (populated from branding config below)
@@ -3447,6 +3469,8 @@ func (h *SearchHandler) renderHealthzHTML(w http.ResponseWriter, r *http.Request
 			return templatePath(r, value)
 		},
 		"docsStylesheets":           func() []string { return serverDocsStylesheets(r) },
+		"runtimeStylesheet":         func() string { return runtimeStylesheetURL(r, h.appConfig) },
+		"toastDataAttrs":            func() template.HTML { return toastDataAttributes(h.appConfig) },
 		"operatorHTML":              func(name string) template.HTML { return operatorHTML(r, name) },
 		"operatorContentConfigured": func(name string) bool { return operatorContentConfigured(r, name) },
 		"safeHTML": func(s string) template.HTML {
@@ -4871,6 +4895,7 @@ func (h *SearchHandler) APIHealthCheck(w http.ResponseWriter, r *http.Request) {
 				Hostname: h.i2pAddress(),
 				Provider: h.i2pProvider(),
 			},
+			Cache: CacheInfo{Fallback: h.cacheFallback()},
 			GeoIP: h.appConfig != nil && h.appConfig.Server.GeoIP.Enabled,
 		},
 		Checks: ChecksInfo{
@@ -5276,12 +5301,21 @@ func (h *SearchHandler) renderTemplate(w http.ResponseWriter, r *http.Request, n
 			return templatePath(r, value)
 		},
 		"docsStylesheets":           func() []string { return serverDocsStylesheets(r) },
+		"runtimeStylesheet":         func() string { return runtimeStylesheetURL(r, h.appConfig) },
+		"toastDataAttrs":            func() template.HTML { return toastDataAttributes(h.appConfig) },
 		"operatorHTML":              func(name string) template.HTML { return operatorHTML(r, name) },
 		"operatorContentConfigured": func(name string) bool { return operatorContentConfigured(r, name) },
 		// safeHTML sanitizes s through the strict PART 16 allowlist
 		// policy and marks the result safe for template rendering.
 		"safeHTML": func(s string) template.HTML {
 			return sanitize.HTML(s)
+		},
+		"markdownToHTML": func(source string) template.HTML {
+			rendered := markdown.ToHTML(source)
+			if urlvar.IsTorRequest(r) {
+				return template.HTML(stripExternalAnchorLinks(string(rendered)))
+			}
+			return rendered
 		},
 		// asset appends the version-busting stamp per AI.md PART 9:
 		// {{ asset "/static/css/app.css" }} → /static/css/app.css?v={version}-{commit}

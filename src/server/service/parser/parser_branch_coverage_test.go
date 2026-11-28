@@ -540,6 +540,58 @@ func TestRedTubeParse_PreviewURLAmpersandReplaced(t *testing.T) {
 	}
 }
 
+func TestRedTubeParse_PreviewOnAnchorAndProtocolRelativeMedia(t *testing.T) {
+	p := NewRedTubeParser()
+	html := `<li class="videoblock_list">
+		<a class="video_link" href="/video/68" data-mediabook="//cdn.redtube.com/preview.mp4"><img class="js_thumbImageTag" data-srcset="//cdn.redtube.com/thumb.jpg 1x, //cdn.redtube.com/thumb@2x.jpg 2x"></a>
+		<a class="video-title-text" href="/video/68">Anchor Preview</a>
+	</li>`
+	item := p.Parse(newDoc(html).Find("li.videoblock_list"))
+	if item == nil {
+		t.Fatal("expected non-nil item")
+	}
+	if item.URL != "https://www.redtube.com/video/68" {
+		t.Errorf("URL = %q", item.URL)
+	}
+	if item.Thumbnail != "https://cdn.redtube.com/thumb.jpg" {
+		t.Errorf("Thumbnail = %q", item.Thumbnail)
+	}
+	if item.PreviewURL != "https://cdn.redtube.com/preview.mp4" {
+		t.Errorf("PreviewURL = %q", item.PreviewURL)
+	}
+}
+
+func TestRedTubeParse_CurrentGridMarkupUsesSourceSet(t *testing.T) {
+	p := NewRedTubeParser()
+	html := `<ul class="videos_grid"><li id="video_123" data-video-id="123">
+		<a class="video_link" href="/123" data-mediabook="//cdn.redtube.com/preview.mp4">
+			<picture class="video_thumb_image"><source data-srcset="https://ei.phncdn.com/thumb.jpg 1x, https://ei.phncdn.com/thumb@2x.jpg 2x"></picture>
+		</a>
+		<span class="tm_video_title">Current Grid Video</span>
+	</li></ul>`
+	doc := newDoc(html)
+	items := doc.Find(p.ItemSelector())
+	if items.Length() != 1 {
+		t.Fatalf("ItemSelector matched %d current-grid results, want 1", items.Length())
+	}
+	item := p.Parse(items.First())
+	if item == nil {
+		t.Fatal("expected current-grid result to parse")
+	}
+	if item.Title != "Current Grid Video" {
+		t.Errorf("Title = %q", item.Title)
+	}
+	if item.URL != "https://www.redtube.com/123" {
+		t.Errorf("URL = %q", item.URL)
+	}
+	if item.Thumbnail != "https://ei.phncdn.com/thumb.jpg" {
+		t.Errorf("Thumbnail = %q", item.Thumbnail)
+	}
+	if item.PreviewURL != "https://cdn.redtube.com/preview.mp4" {
+		t.Errorf("PreviewURL = %q", item.PreviewURL)
+	}
+}
+
 // data-video-url present on img → DownloadURL populated and &amp; replaced.
 // Covers redtube.go:72-76.
 func TestRedTubeParse_DownloadURL_AmpersandAndPrefix(t *testing.T) {

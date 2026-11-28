@@ -138,3 +138,57 @@ func TestReadScopedLinkedTokenCannotWriteFavorites(t *testing.T) {
 		t.Fatalf("read-scoped mutation response = %d %q", response.Code, response.Body.String())
 	}
 }
+
+func TestSameOriginFavoritesAPIUsesOwnerCookie(t *testing.T) {
+	schema, err := database.NewSchemaManager(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = schema.Close() }()
+	if err := schema.EnsureSchema(); err != nil {
+		t.Fatal(err)
+	}
+	manager, err := apitoken.NewManager(schema.GetAppDatabase(), strings.Repeat("ab", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newAPITestHandler()
+	h.SetDatabase(schema.GetAppDatabase())
+	h.SetOwnerTokenManager(manager)
+
+	add := httptest.NewRequest(http.MethodPost, "/api/v1/favorites", strings.NewReader(`{"url":"https://example.test/video","title":"Saved video"}`))
+	add.Header.Set("Sec-Fetch-Site", "same-origin")
+	add.Header.Set("Content-Type", "application/json")
+	added := httptest.NewRecorder()
+	h.FavoritesAPIAdd(added, add)
+	if added.Code != http.StatusOK {
+		t.Fatalf("same-origin add = %d %q", added.Code, added.Body.String())
+	}
+	var ownerCookie *http.Cookie
+	for _, cookie := range added.Result().Cookies() {
+		if cookie.Name == apitoken.OwnerCookieName {
+			ownerCookie = cookie
+		}
+	}
+	if ownerCookie == nil {
+		t.Fatal("same-origin add did not set the server-readable owner cookie")
+	}
+
+	list := httptest.NewRequest(http.MethodGet, "/api/v1/favorites", nil)
+	list.Header.Set("Sec-Fetch-Site", "same-origin")
+	list.AddCookie(ownerCookie)
+	listed := httptest.NewRecorder()
+	h.FavoritesAPIList(listed, list)
+	if listed.Code != http.StatusOK || !strings.Contains(listed.Body.String(), "Saved video") {
+		t.Fatalf("same-origin list = %d %q", listed.Code, listed.Body.String())
+	}
+
+	page := httptest.NewRequest(http.MethodGet, "/favorites", nil)
+	page.Header.Set("Accept", "application/json")
+	page.AddCookie(ownerCookie)
+	pageResult := httptest.NewRecorder()
+	h.FavoritesPage(pageResult, page)
+	if pageResult.Code != http.StatusOK || !strings.Contains(pageResult.Body.String(), "Saved video") {
+		t.Fatalf("server-rendered owner list = %d %q", pageResult.Code, pageResult.Body.String())
+	}
+}

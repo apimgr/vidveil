@@ -29,6 +29,9 @@ func TestPreferencesPageRendersPreferencesHubAndNativeActions(t *testing.T) {
 		if !strings.Contains(body, `name="consent_form" value="1"`) || !strings.Contains(body, `name="consent_analytics"`) {
 			t.Errorf("PreferencesPage(%q) omitted consent controls", userAgent)
 		}
+		if strings.Contains(body, `id="cookie-consent"`) {
+			t.Errorf("PreferencesPage(%q) rendered the duplicate consent banner", userAgent)
+		}
 		if !strings.Contains(body, `popovertarget="`) || !strings.Contains(body, `value="reset"`) || !strings.Contains(body, `href="/"`) {
 			t.Errorf("PreferencesPage(%q) omitted native reset or Cancel controls", userAgent)
 		}

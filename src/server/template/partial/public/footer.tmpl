@@ -1,53 +1,53 @@
 {{define "public/footer"}}
 {{/* AI.md PART 16: Footer contains the standard pages, API docs, language link, project attribution and version. */}}
-<footer class="footer" role="contentinfo">
+<footer class="site-footer" role="contentinfo">
     {{/* Onion address - shown only if Tor is enabled, running, and published (AI.md PART 16) */}}
     {{ if and .TorEnabled .TorRunning .OnionAddress }}
     <p class="footer-onion">
-        <a href="{{ path "/server/help" }}#tor-access" aria-label="{{ t "footer.tor_support_label" }}">&#129365;</a>
+        <a class="site-footer-link" href="{{ path "/server/help" }}#tor-access" aria-label="{{ t "footer.tor_support_label" }}">&#129365;</a>
         <code class="onion-address">{{.OnionAddress}}</code>
         <button type="button" class="copy-btn" data-copy="{{.OnionAddress}}" aria-live="polite" aria-label="{{ t "footer.copy_onion_label" }}">&#128203;</button>
     </p>
     {{ end }}
     {{ if and .I2PEnabled .I2PRunning .I2PAddress }}
     <p class="footer-i2p">
-        <a href="{{ path "/server/help" }}#i2p-access" aria-label="{{ t "footer.i2p_support_label" }}">&#128279;</a>
+        <a class="site-footer-link" href="{{ path "/server/help" }}#i2p-access" aria-label="{{ t "footer.i2p_support_label" }}">&#128279;</a>
         <code class="i2p-address">{{.I2PAddress}}</code>
         <button type="button" class="copy-btn" data-copy="{{.I2PAddress}}" aria-live="polite" aria-label="{{ t "footer.copy_i2p_label" }}">&#128203;</button>
     </p>
     {{ end }}
 
     {{/* Standard page links per spec - /server/* prefix per AI.md PART 14 Route Scopes */}}
-    <p>
-        <a href="{{ path "/server/about" }}">{{ t "nav.about" }}</a>
-        <span>&#8226;</span>
-        <a href="{{ path "/server/privacy" }}">{{ t "nav.privacy" }}</a>
-        <span>&#8226;</span>
-        <a href="{{ path "/server/terms" }}">{{ t "terms.title" }}</a>
-        <span>&#8226;</span>
-        <a href="{{ path "/server/help" }}">{{ t "nav.help" }}</a>
-        <span>&#8226;</span>
-        <a href="{{ path "/server/docs/swagger" }}">{{ t "help.api_access" }}</a>
-        <span>&#8226;</span>
-        <a href="{{ path "/server/preferences" }}">{{ t "prefs.title" }}</a>
-        <span>&#8226;</span>
-        <a href="{{ path "/server/preferences" }}#language">{{.LanguageName}}</a>
+    <p class="site-footer-nav">
+        <a class="site-footer-link" href="{{ path "/server/about" }}">{{ t "nav.about" }}</a>
+        <span class="site-footer-separator">&#8226;</span>
+        <a class="site-footer-link" href="{{ path "/server/privacy" }}">{{ t "nav.privacy" }}</a>
+        <span class="site-footer-separator">&#8226;</span>
+        <a class="site-footer-link" href="{{ path "/server/terms" }}">{{ t "terms.title" }}</a>
+        <span class="site-footer-separator">&#8226;</span>
+        <a class="site-footer-link" href="{{ path "/server/help" }}">{{ t "nav.help" }}</a>
+        <span class="site-footer-separator">&#8226;</span>
+        <a class="site-footer-link" href="{{ path "/server/docs/swagger" }}">{{ t "help.api_access" }}</a>
+        <span class="site-footer-separator">&#8226;</span>
+        <a class="site-footer-link" href="{{ path "/server/preferences" }}">{{ t "prefs.title" }}</a>
+        <span class="site-footer-separator">&#8226;</span>
+        <a class="site-footer-link" href="{{ path "/server/preferences" }}#language">{{.LanguageName}}</a>
     </p>
 
     {{/* The operator footer replaces only the default branding block. */}}
     {{ if operatorContentConfigured "footer" }}
         {{ operatorHTML "footer" }}
     {{ else }}
-        <p>
-            <a href="https://github.com/apimgr/vidveil" target="_blank">{{ t "footer.made_with" }}</a> &#10084;&#65039;
-            <span>&#8226;</span>
-            <span>{{.Version}}</span>
+        <p class="site-footer-branding">
+            <a class="site-footer-link" href="https://github.com/apimgr/vidveil" target="_blank">{{ t "footer.made_with" }}</a> &#10084;&#65039;
+            <span class="site-footer-separator">&#8226;</span>
+            <span class="site-footer-version">{{.Version}}</span>
         </p>
     {{ end }}
 
     {{/* Build stamp */}}
-    <p>
-        <a href="{{ path "/server/healthz" }}">{{ tf "footer.last_update" "date" .BuildDateTime }}</a>
+    <p class="site-footer-build">
+        <a class="site-footer-link" href="{{ path "/server/healthz" }}">{{ tf "footer.last_update" "date" .BuildDateTime }}</a>
     </p>
 </footer>
 
@@ -57,13 +57,16 @@
 {{/* Cookie Consent Banner per AI.md PART 12 - server-rendered (visible) only
      when no valid cookie_consent cookie exists; forms work with zero JS and
      app.js only intercepts the submits to skip the reload */}}
-{{ if not .HasConsentCookie }}
+{{ if and (not .HasConsentCookie) (ne .ActiveNav "preferences") }}
 <div id="cookie-consent" class="cookie-banner" data-sold="{{.ConsentDataSold}}">
     <div class="cookie-banner-content">
         <span class="cookie-message">
             {{.ConsentMessage}} -
             {{if .TorRequest}}{{.ConsentPolicyURL}}{{else}}<a href="{{.ConsentPolicyURL}}" class="policy-link">{{.ConsentPolicyText}}</a>{{end}}
         </span>
+        {{ if .ConsentShowPreferences }}
+        <a class="cookie-preferences" href="{{ path "/server/preferences" }}">{{.ConsentPreferencesText}}</a>
+        {{ end }}
         <div class="cookie-buttons">
             <form method="post" action="{{ path "/server/consent" }}">
                 {{ if .CSRFToken }}<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">{{ end }}

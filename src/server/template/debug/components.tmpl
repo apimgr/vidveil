@@ -1,0 +1,221 @@
+{{define "components"}}
+{{if .Frame}}
+<!doctype html>
+<html lang="en" dir="{{.Dir}}" class="theme-{{.Theme}}" data-theme="{{.Theme}}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>VidVeil component gallery</title>
+  <link rel="stylesheet" href="{{.Prefix}}/static/css/common.css">
+  <link rel="stylesheet" href="{{.Prefix}}/static/css/components.css">
+</head>
+<body>
+  <main class="container" id="main-content">
+    <h1>Component state gallery</h1>
+    <p>Theme: {{.Theme}} · Direction: {{.Dir}}</p>
+
+    <section aria-labelledby="button-gallery">
+      <h2 id="button-gallery">Button</h2>
+      <p>Each size includes the primary, secondary, danger, ghost, and icon variants. Hover and active states are interactive; focus each enabled control with the keyboard.</p>
+      {{range $size := .ButtonSizes}}
+      <section aria-labelledby="button-{{$size}}">
+        <h3 id="button-{{$size}}">Size {{$size}}</h3>
+        <div class="cluster">
+          <button class="btn btn-primary btn-{{$size}}">Default</button>
+          <button class="btn btn-secondary btn-{{$size}}">Secondary</button>
+          <button class="btn btn-danger btn-{{$size}}">Danger</button>
+          <button class="btn btn-ghost btn-{{$size}}">Ghost</button>
+          <button class="btn btn-icon btn-{{$size}}" aria-label="Icon button">★</button>
+          <button class="btn btn-primary btn-{{$size}}" disabled>Disabled</button>
+          <button class="btn btn-primary btn-{{$size}}" aria-busy="true">Loading <span class="spinner" aria-hidden="true"></span></button>
+          <button class="btn btn-primary btn-{{$size}}" aria-pressed="true">Pressed</button>
+        </div>
+      </section>
+      {{end}}
+    </section>
+
+    <section aria-labelledby="link-gallery">
+      <h2 id="link-gallery">Link</h2>
+      <p><a href="#link-gallery">Default and hover link</a> · <a href="#link-gallery" aria-current="page">Current page</a></p>
+    </section>
+
+    <section aria-labelledby="input-gallery">
+      <h2 id="input-gallery">Input, select, textarea, and form group</h2>
+      <p>Controls are hoverable and keyboard-focusable. Each size demonstrates the default, invalid, disabled, and read-only states.</p>
+      {{range $size := .InputSizes}}
+      <fieldset>
+        <legend>Size {{$size}}</legend>
+        <div class="form-group">
+          <label for="gallery-input-{{$size}}">Default input</label>
+          <input class="input input-{{$size}}" id="gallery-input-{{$size}}" value="Default">
+        </div>
+        <div class="form-group">
+          <label for="gallery-select-{{$size}}">Default select</label>
+          <select class="input input-{{$size}}" id="gallery-select-{{$size}}"><option>Selected option</option><option>Second option</option></select>
+        </div>
+        <div class="form-group">
+          <label for="gallery-textarea-{{$size}}">Default textarea</label>
+          <textarea class="input input-{{$size}}" id="gallery-textarea-{{$size}}" rows="2">Editable text</textarea>
+        </div>
+        <div class="form-group">
+          <label for="gallery-invalid-{{$size}}">Invalid input</label>
+          <input class="input input-{{$size}}" id="gallery-invalid-{{$size}}" aria-invalid="true" aria-describedby="gallery-invalid-message-{{$size}}" value="Invalid value">
+          <p class="form-group-error" id="gallery-invalid-message-{{$size}}">This field is invalid.</p>
+        </div>
+        <div class="form-group">
+          <label for="gallery-invalid-select-{{$size}}">Invalid select</label>
+          <select class="input input-{{$size}}" id="gallery-invalid-select-{{$size}}" aria-invalid="true" aria-describedby="gallery-invalid-select-message-{{$size}}"><option>Invalid selection</option></select>
+          <p class="form-group-error" id="gallery-invalid-select-message-{{$size}}">Choose a valid option.</p>
+        </div>
+        <div class="form-group">
+          <label for="gallery-invalid-textarea-{{$size}}">Invalid textarea</label>
+          <textarea class="input input-{{$size}}" id="gallery-invalid-textarea-{{$size}}" aria-invalid="true" aria-describedby="gallery-invalid-textarea-message-{{$size}}" rows="2">Invalid value</textarea>
+          <p class="form-group-error" id="gallery-invalid-textarea-message-{{$size}}">This field is invalid.</p>
+        </div>
+        <div class="form-group">
+          <label for="gallery-disabled-{{$size}}">Disabled input</label>
+          <input class="input input-{{$size}}" id="gallery-disabled-{{$size}}" disabled value="Disabled value">
+        </div>
+        <div class="form-group">
+          <label for="gallery-disabled-select-{{$size}}">Disabled select</label>
+          <select class="input input-{{$size}}" id="gallery-disabled-select-{{$size}}" disabled><option>Disabled selection</option></select>
+        </div>
+        <div class="form-group">
+          <label for="gallery-disabled-textarea-{{$size}}">Disabled textarea</label>
+          <textarea class="input input-{{$size}}" id="gallery-disabled-textarea-{{$size}}" disabled rows="2">Disabled value</textarea>
+        </div>
+        <div class="form-group">
+          <label for="gallery-readonly-{{$size}}">Read-only input</label>
+          <input class="input input-{{$size}}" id="gallery-readonly-{{$size}}" readonly value="Read-only value">
+        </div>
+        <div class="form-group">
+          <label for="gallery-readonly-select-{{$size}}">Read-only select</label>
+          <select class="input input-{{$size}}" id="gallery-readonly-select-{{$size}}" aria-readonly="true"><option>Read-only selection</option></select>
+        </div>
+        <div class="form-group">
+          <label for="gallery-readonly-textarea-{{$size}}">Read-only textarea</label>
+          <textarea class="input input-{{$size}}" id="gallery-readonly-textarea-{{$size}}" readonly rows="2">Read-only value</textarea>
+        </div>
+      </fieldset>
+      {{end}}
+    </section>
+
+    <section aria-labelledby="toggle-gallery">
+      <h2 id="toggle-gallery">Toggle, checkbox, and radio</h2>
+      <fieldset>
+        <legend>Toggle states and sizes</legend>
+        <label class="toggle"><input type="checkbox"><span class="slider"></span><span class="toggle-label">Off</span></label>
+        <label class="toggle"><input type="checkbox" checked><span class="slider"></span><span class="toggle-label">On</span></label>
+        <label class="toggle"><input type="checkbox" disabled><span class="slider"></span><span class="toggle-label">Off disabled</span></label>
+        <label class="toggle"><input type="checkbox" checked disabled><span class="slider"></span><span class="toggle-label">On disabled</span></label>
+        <label class="toggle toggle-sm"><input type="checkbox"><span class="slider"></span><span class="toggle-label">Small</span></label>
+        <label class="toggle toggle-lg"><input type="checkbox" checked><span class="slider"></span><span class="toggle-label">Large</span></label>
+      </fieldset>
+      <fieldset>
+        <legend>Checkbox states</legend>
+        <label class="check"><input type="checkbox"><span class="check-box"></span><span class="check-label">Off</span></label>
+        <label class="check"><input type="checkbox" checked><span class="check-box"></span><span class="check-label">On</span></label>
+        <label class="check"><input type="checkbox" checked disabled><span class="check-box"></span><span class="check-label">Disabled</span></label>
+        <label class="check"><input type="checkbox" aria-checked="mixed"><span class="check-box"></span><span class="check-label">Indeterminate</span></label>
+      </fieldset>
+      <fieldset>
+        <legend>Radio states</legend>
+        <label class="check"><input type="radio" name="gallery-radio"><span class="check-box"></span><span class="check-label">Off</span></label>
+        <label class="check"><input type="radio" name="gallery-radio" checked><span class="check-box"></span><span class="check-label">On</span></label>
+        <label class="check"><input type="radio" name="gallery-radio-disabled" checked disabled><span class="check-box"></span><span class="check-label">Disabled</span></label>
+      </fieldset>
+    </section>
+
+    <section aria-labelledby="tile-gallery">
+      <h2 id="tile-gallery">Tile picker</h2>
+      <div class="cluster">
+        <button class="tile tile-sm" aria-checked="false"><span class="tile-icon">◻</span><span class="tile-label">Default</span></button>
+        <button class="tile" aria-checked="true"><span class="tile-icon">✓</span><span class="tile-label">Selected</span></button>
+        <button class="tile tile-lg" aria-checked="false"><span class="tile-icon">◻</span><span class="tile-label">Large</span></button>
+        <button class="tile tile-xl" aria-checked="false"><span class="tile-icon">◻</span><span class="tile-label">Extra large</span></button>
+        <button class="tile" disabled><span class="tile-icon">◻</span><span class="tile-label">Disabled</span></button>
+      </div>
+    </section>
+
+    <section aria-labelledby="badge-gallery">
+      <h2 id="badge-gallery">Badge and status</h2>
+      <div class="cluster">
+        <span class="badge badge-ok">✓ OK</span>
+        <span class="badge badge-warning">! Warning</span>
+        <span class="badge badge-error">× Error</span>
+        <span class="badge badge-info">i Info</span>
+        <span class="badge badge-neutral">Neutral</span>
+        <span class="badge badge-production">Production</span>
+        <span class="badge badge-development">Development</span>
+        <span class="badge badge-sm">Small</span>
+        <span class="badge badge-lg">Large</span>
+      </div>
+      <div class="status-banner status-healthy" role="status"><span class="status-icon" aria-hidden="true">✓</span><span class="status-text">OK</span></div>
+      <div class="status-banner status-degraded" role="status"><span class="status-icon" aria-hidden="true">!</span><span class="status-text">Warning</span></div>
+      <div class="status-banner status-unhealthy" role="alert"><span class="status-icon" aria-hidden="true">×</span><span class="status-text">Error</span></div>
+      <div class="status-banner" role="status"><span class="status-icon" aria-hidden="true">i</span><span class="status-text">Info · Neutral</span></div>
+    </section>
+
+    <section aria-labelledby="alert-gallery">
+      <h2 id="alert-gallery">Alert and toast</h2>
+      <div class="alert alert-info" role="status"><strong class="alert-title">Info</strong> Informational alert.</div>
+      <div class="alert alert-success" role="status"><strong class="alert-title">Success</strong> Successful alert.</div>
+      <div class="alert alert-warning" role="alert"><strong class="alert-title">Warning</strong> Warning alert.</div>
+      <div class="alert alert-error" role="alert"><strong class="alert-title">Error</strong> Error alert.</div>
+      <div class="toast-container" aria-label="Toast examples">
+        <div class="toast toast-success" role="status"><span class="toast-icon" aria-hidden="true">✓</span><span class="toast-message">Success toast</span><span class="toast-progress" aria-hidden="true"></span><button class="toast-close" aria-label="Close toast">×</button></div>
+        <div class="toast toast-info" role="status"><span class="toast-icon" aria-hidden="true">i</span><span class="toast-message">Info toast</span><span class="toast-progress" aria-hidden="true"></span><button class="toast-close" aria-label="Close toast">×</button></div>
+        <div class="toast toast-warning" role="alert"><span class="toast-icon" aria-hidden="true">!</span><span class="toast-message">Warning toast</span><span class="toast-progress" aria-hidden="true"></span><button class="toast-close" aria-label="Close toast">×</button></div>
+        <div class="toast toast-error" role="alert"><span class="toast-icon" aria-hidden="true">×</span><span class="toast-message">Error toast</span><span class="toast-progress" aria-hidden="true"></span><button class="toast-close" aria-label="Close toast">×</button></div>
+      </div>
+    </section>
+
+    <section aria-labelledby="table-gallery">
+      <h2 id="table-gallery">Table</h2>
+      <div class="table-wrapper"><table class="data-table data-table-sm"><caption>Empty state</caption><thead><tr><th scope="col">Name</th><th scope="col">Status</th></tr></thead><tbody><tr><td colspan="2">No rows.</td></tr></tbody></table></div>
+      <div class="table-wrapper"><table class="data-table data-table-sm"><caption>One row</caption><thead><tr><th scope="col" aria-sort="ascending">Name</th><th scope="col">Status</th></tr></thead><tbody><tr><td>Example</td><td>OK</td></tr></tbody></table></div>
+      <div class="table-wrapper"><table class="data-table data-table-sm"><caption>Many rows (scroll within the wrapper)</caption><thead><tr><th scope="col">Name</th><th scope="col">Status</th></tr></thead><tbody><tr><td>First</td><td>OK</td></tr><tr><td>Second</td><td>Warning</td></tr><tr><td>Third</td><td>Error</td></tr></tbody></table></div>
+    </section>
+
+    <section aria-labelledby="modal-gallery">
+      <h2 id="modal-gallery">Modal and popover</h2>
+      <dialog open aria-labelledby="gallery-modal-title" aria-modal="true"><header class="modal-header"><h3 class="modal-title" id="gallery-modal-title">Open modal</h3><form method="dialog"><button class="modal-close" aria-label="Close">×</button></form></header><div class="modal-body"><p>Open state, focusable controls, and dialog content.</p><button class="btn btn-primary">Primary action</button></div><footer class="modal-footer"><form method="dialog"><button class="btn btn-secondary">Cancel</button></form></footer></dialog>
+      <details open class="modal" data-state="closing"><summary>Closing state</summary><div class="modal-body">The native dialog close transition is represented here for visual review.</div></details>
+      <button class="btn btn-secondary" popovertarget="gallery-popover">Open popover</button>
+      <div id="gallery-popover" class="modal" popover><div class="modal-body">Native popover, opened by the button above.</div></div>
+    </section>
+
+    <section aria-labelledby="hub-gallery">
+      <h2 id="hub-gallery">Hub entry</h2>
+      <ul class="hub-list">
+        <li class="hub-item"><a class="hub-link" href="#hub-gallery"><span class="hub-title">Default hub entry</span><span class="hub-desc">Hover or keyboard-focus this entry.</span></a></li>
+      </ul>
+    </section>
+  </main>
+</body>
+</html>
+{{else}}
+<!doctype html>
+<html lang="en" dir="ltr" class="theme-dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>VidVeil component gallery</title>
+  <link rel="stylesheet" href="{{.Prefix}}/static/css/common.css">
+  <link rel="stylesheet" href="{{.Prefix}}/static/css/components.css">
+</head>
+<body>
+  <main class="container" id="main-content">
+    <h1>Component gallery</h1>
+    <p>Review the shared components in light and dark themes, with left-to-right and right-to-left direction.</p>
+    {{range .Frames}}
+    <section data-theme="{{.Theme}}" dir="{{.Dir}}" aria-label="{{.Theme}} theme, {{.Dir}} direction">
+      <h2>{{.Theme}} theme · {{.Dir}}</h2>
+      <iframe src="{{.URL}}" title="{{.Theme}} theme, {{.Dir}} component states" width="100%" height="900" loading="lazy"></iframe>
+    </section>
+    {{end}}
+  </main>
+</body>
+</html>
+{{end}}
+{{end}}

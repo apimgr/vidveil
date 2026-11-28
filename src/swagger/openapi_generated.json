@@ -3703,13 +3703,29 @@
         "x-listed": true
       }
     },
-    "/api/v1/server/reports/csp": {
+    "/api/v1/server/reports/{name}": {
       "post": {
-        "description": "Submit a content security policy report payload for security monitoring.",
-        "operationId": "submitCSPReport",
+        "description": "Submit a CSP, network error, or default browser report.",
+        "operationId": "submitBrowserReport",
+        "parameters": [
+          {
+            "description": "Browser report category: csp, nel or default",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "enum": [
+                "csp",
+                "nel",
+                "default"
+              ],
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
-            "application/json": {
+            "application/reports+json": {
               "schema": {
                 "properties": {},
                 "required": null,
@@ -3732,73 +3748,7 @@
             "description": "Successful response"
           }
         },
-        "summary": "Submit a content security policy report",
-        "x-listed": true
-      }
-    },
-    "/api/v1/server/reports/default": {
-      "post": {
-        "description": "Submit a browser security report payload for security monitoring.",
-        "operationId": "submitDefaultReport",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "properties": {},
-                "required": null,
-                "type": "object"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {},
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Successful response"
-          }
-        },
-        "summary": "Submit a browser default error report",
-        "x-listed": true
-      }
-    },
-    "/api/v1/server/reports/nel": {
-      "post": {
-        "description": "Submit a network error report payload for security monitoring.",
-        "operationId": "submitNetworkErrorReport",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "properties": {},
-                "required": null,
-                "type": "object"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {},
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Successful response"
-          }
-        },
-        "summary": "Submit a network error report",
+        "summary": "Submit a browser report",
         "x-listed": true
       }
     },

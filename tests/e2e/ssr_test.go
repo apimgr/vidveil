@@ -527,7 +527,6 @@ func TestSSRWellKnownAndRootFiles(t *testing.T) {
 		"/sitemap.xml",
 		"/manifest.json",
 		"/humans.txt",
-		"/offline.html",
 		"/.well-known/security.txt",
 	} {
 		resp, _ := get(t, client, path, map[string]string{"Accept": "*/*"})

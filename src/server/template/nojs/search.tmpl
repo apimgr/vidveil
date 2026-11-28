@@ -4,7 +4,7 @@
 <head>
     {{template "public/head" .}}
 </head>
-<body>
+<body{{toastDataAttrs}}>
     {{ trackingNoScript }}
     <a href="#main-content" class="skip-link">{{ t "a11y.skip_to_main" }}</a>
     <a href="#navigation" class="skip-link">{{ t "a11y.skip_to_nav" }}</a>
@@ -75,8 +75,8 @@
             {{range .Results}}
             {{$isFav := index $favs .URL}}
             <div class="video-card" role="listitem">
-                <a href="{{.URL}}" {{if $.OpenNewTab}}target="_blank" {{end}}rel="noopener noreferrer" aria-label="{{.Title}} - {{.Duration}} - {{.Source}}">
-                    {{if .Thumbnail}}<img src="{{ path $.APIBase }}/proxy/thumbnails?url={{urlquery .Thumbnail}}" alt="{{tf "a11y.thumbnail_for" "title" .Title}}" loading="lazy">{{else}}<img src="{{ path "/static/images/placeholder.svg" }}" alt="{{tf "a11y.thumbnail_for" "title" .Title}}" loading="lazy">{{end}}
+                <a class="card-link" href="{{.URL}}" {{if $.OpenNewTab}}target="_blank" {{end}}rel="noopener noreferrer" aria-label="{{.Title}} - {{.Duration}} - {{.Source}}">
+                    {{if .Thumbnail}}<img class="thumb-static" src="{{ path $.APIBase }}/proxy/thumbnails?url={{urlquery .Thumbnail}}" alt="{{tf "a11y.thumbnail_for" "title" .Title}}" loading="lazy">{{else}}<img class="thumb-static" src="{{ path "/static/images/placeholder.svg" }}" alt="{{tf "a11y.thumbnail_for" "title" .Title}}" loading="lazy">{{end}}
                     <div class="video-info">
                         <h3 class="video-title">{{.Title}}</h3>
                         <p class="video-meta">
@@ -108,7 +108,7 @@
                 <input type="hidden" name="page" value="{{.PrevPage}}">
                 {{if .Duration}}<input type="hidden" name="duration" value="{{.Duration}}">{{end}}
                 {{if .Sort}}<input type="hidden" name="sort" value="{{.Sort}}">{{end}}
-                <button type="submit">{{ t "search.prev_page" }}</button>
+                <button type="submit" class="pagination-link">{{ t "search.prev_page" }}</button>
             </form>
             {{end}}
             {{if .HasMore}}
@@ -117,7 +117,7 @@
                 <input type="hidden" name="page" value="{{.NextPage}}">
                 {{if .Duration}}<input type="hidden" name="duration" value="{{.Duration}}">{{end}}
                 {{if .Sort}}<input type="hidden" name="sort" value="{{.Sort}}">{{end}}
-                <button type="submit">{{ t "search.next_page" }}</button>
+                <button type="submit" class="pagination-link">{{ t "search.next_page" }}</button>
             </form>
             {{end}}
         </nav>

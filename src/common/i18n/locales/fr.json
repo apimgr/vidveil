@@ -784,6 +784,7 @@
   "offline.heading": "Vous êtes hors ligne",
   "offline.message": "Il semble que vous ayez perdu votre connexion internet. Certaines fonctionnalités peuvent être indisponibles jusqu'à ce que vous soyez de nouveau en ligne.",
   "offline.retry": "Réessayer la connexion",
+  "offline.reload": "Recharger",
   "offline.title": "Hors ligne",
   "owner_tokens.confirm_revoke": "Confirmer la révocation",
   "owner_tokens.continue_favorites": "Continuer vers les favoris",

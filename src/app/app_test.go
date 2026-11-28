@@ -73,6 +73,23 @@ func TestApplySchedulerConfig(t *testing.T) {
 	}
 }
 
+func TestAppendConfiguredBaseURL(t *testing.T) {
+	for _, test := range []struct {
+		name, displayURL, baseURL, want string
+	}{
+		{name: "root", displayURL: "https://vidveil.example", baseURL: "/", want: "https://vidveil.example"},
+		{name: "empty", displayURL: "https://vidveil.example", want: "https://vidveil.example"},
+		{name: "prefix", displayURL: "https://vidveil.example", baseURL: "/watch/", want: "https://vidveil.example/watch"},
+		{name: "prefix without slash", displayURL: "https://vidveil.example/", baseURL: "watch", want: "https://vidveil.example/watch"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := appendConfiguredBaseURL(test.displayURL, test.baseURL); got != test.want {
+				t.Fatalf("appendConfiguredBaseURL(%q, %q) = %q, want %q", test.displayURL, test.baseURL, got, test.want)
+			}
+		})
+	}
+}
+
 func TestRunServesAndShutsDownWithContext(t *testing.T) {
 	root := t.TempDir()
 	configDir := filepath.Join(root, "config")

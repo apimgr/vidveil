@@ -18,6 +18,7 @@
 
 ## KEY RULES
 - Server is `{project_name}`; the required client is `{project_name}-cli`.
+- Local Go binaries and release outputs belong under `$PROJECT_TMP_DIR/go/bin/` and `$PROJECT_TMP_DIR/go/release/`, outside the source checkout.
 - See PART 8 for the non-negotiable server command interface and PART 32 for client/TUI/GUI behavior.
 - For clients with bare search terms, recognized commands take precedence; unmatched first words remain search input and `-- <term>` forces a command-like term to be searched.
 

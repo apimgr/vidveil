@@ -3,9 +3,9 @@
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
 ## CRITICAL - NEVER DO
-- Add incompatible or copyleft dependencies without an explicit project exception; do not omit required third-party license attribution.
+- Add code dependencies blocked by the default license scanner without the documented IDEA.md exception and compatibility review; attribution alone is not permission.
 - Hardcode project names, organizations, host-specific values, or runtime paths.
-- Put runtime data, generated binaries, Docker files, or compose files in forbidden locations.
+- Put runtime data or generated binaries in the checkout, or Docker files/compose files in forbidden locations.
 - Use `github.com/mattn/go-sqlite3`; the Go SQLite driver is `modernc.org/sqlite`.
 
 ## CRITICAL - ALWAYS DO
@@ -14,11 +14,13 @@
 - Use lowercase, snake_case Go filenames and singular package directories, honoring documented exceptions.
 - Support Linux, macOS, Windows, and FreeBSD on amd64 and arm64.
 - Keep LICENSE.md dependency and embedded-data provenance current.
+- Keep generated local binaries and release outputs outside the checkout under `$PROJECT_TMP_DIR/go/{bin,release}/`.
 
 ## KEY RULES
 - `AI.md` describes implementation; `IDEA.md` describes product intent; preserve this boundary.
 - Root runtime `config/`, `data/`, `logs/`, temp/output directories, `.env` files, and a root Dockerfile/compose file are forbidden.
 - Persistent server runtime state is stored in the database area's `server_state` table; it is not a schema-version table.
 - Platform paths and privilege behavior must follow PART 4 for the target OS.
+- Resolve project temp data under `${TMPDIR:-$HOME/.local/tmp}/{project_org}/{internal_name}/`; use `runs/{run-id}/` for disposable work.
 
 For complete details, see AI.md PART 2, 3, 4.

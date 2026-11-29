@@ -2,7 +2,7 @@
 
 VidVeil is a Go server with the companion `vidveil-cli`. Use Docker and the
 repository Makefile for builds and Go commands; do not run Go tools or project
-binaries directly on the development host. CI uses explicit commands and does
+binaries directly on the local machine. CI uses explicit commands and does
 not invoke Makefile targets.
 
 ## Prerequisites
@@ -18,7 +18,11 @@ make build     # Build server and CLI for all eight OS/architecture targets
 make test      # Run lint/security checks, Go tests with coverage, and basic integration checks
 make docker    # Build and check the local container image
 ```
-`make build` writes the eight platform binaries to `binaries/`. Use
+`make build` writes the eight platform binaries to
+`${TMPDIR:-$HOME/.local/tmp}/apimgr/vidveil/go/bin/`. Build, test, and E2E
+commands share the `go/mod` module cache and `go/build` build cache under that
+stable project temp root. Disposable test data and coverage output live under
+unique `runs/` children and are removed when each run ends. Use
 `./tests/run_tests.sh` for the Docker-only basic integration tier. Run
 `./tests/incus.sh [systemd|openrc|all]` when checking full service integration.
 The browser suite `./tests/e2e.sh` is on demand for frontend changes, beta
@@ -27,8 +31,8 @@ testing, and release review; it is not part of `make test`.
 ## Run locally for development
 
 `make build` creates debug binaries for all supported platforms under
-`binaries/`. Run the server inside a disposable container or through the
-project's integration scripts; do not execute the binary on the host.
+`${TMPDIR:-$HOME/.local/tmp}/apimgr/vidveil/go/bin/`. Run the server inside a disposable container or through the
+project's integration scripts; do not execute the binary on the local machine.
 Configuration, database, cache, and log paths are described in the
 [configuration guide](configuration.md).
 

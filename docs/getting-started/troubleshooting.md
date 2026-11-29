@@ -60,6 +60,9 @@ Common issues and their solutions.
    ```
 
 3. **Run migrations:**
+   Run this on your machine yourself; an AI assistant must not execute machine
+   service lifecycle commands.
+
    ```bash
    # Migrations run automatically on startup
    systemctl restart vidveil
@@ -231,6 +234,9 @@ troubleshooting, see the [configuration guide](../configuration.md) and
    - Lower cache max entries
 
 3. **Restart server:**
+   Run this on your machine yourself; an AI assistant must not execute machine
+   service lifecycle commands.
+
    ```bash
    systemctl restart vidveil
    ```
@@ -400,16 +406,17 @@ Run Go tools in the Docker toolchain container. To inspect a saved CPU profile
 from the current directory:
 
 ```bash
-GO_CACHE="${GO_CACHE:-${HOME}/go/pkg/mod}"
-GO_BUILD="${GO_BUILD:-${HOME}/.cache/go-build/vidveil}"
+PROJECT_TMP_DIR="${TMPDIR:-${HOME}/.local/tmp}/apimgr/vidveil"
+GO_CACHE="${GO_CACHE:-${PROJECT_TMP_DIR}/go/mod}"
+GO_BUILD="${GO_BUILD:-${PROJECT_TMP_DIR}/go/build}"
 mkdir -p "$GO_CACHE" "$GO_BUILD"
 timeout -k 30 3600 docker run --rm --no-healthcheck \
   --name "vidveil-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" \
   --memory=4g --cpus=2 --cpu-shares=256 \
   -v "$PWD:/app:ro" \
-  -v "$GO_CACHE:/usr/local/share/go/pkg/mod" \
-  -v "$GO_BUILD:/usr/local/share/go/cache" \
-  -w /app casjaysdev/go:latest go tool pprof -top cpu.prof
+  -v "$PROJECT_TMP_DIR:$PROJECT_TMP_DIR" \
+  -w /app -e GOMODCACHE="$GO_CACHE" \
+  -e GOCACHE="$GO_BUILD" casjaysdev/go:latest go tool pprof -top cpu.prof
 ```
 
 ---

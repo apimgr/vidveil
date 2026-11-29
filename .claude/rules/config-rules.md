@@ -20,6 +20,7 @@
 - Runtime detection and configuration override precedence are defined in PARTS 5, 6, and 12; follow those sections for each setting.
 - Debug pprof/expvar behavior is restricted to the debug mode and exposure rules in PART 6.
 - No `.env` file may be required for runtime behavior.
+- Keep the frozen `internal_name` stable; project temp paths and persistent runtime paths derive from the canonical project identity, not a random run suffix.
 - Persistent runtime state such as owner-cookie migration deadlines belongs in the `server_state` database table, not configuration.
 
 For complete details, see AI.md PART 5, 6, 12.

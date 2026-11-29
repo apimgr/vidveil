@@ -70,17 +70,18 @@ server:
     cookie_max_age: 1y
     idle_purge_days: 0
 web:
-  api_contact: ""
   llms:
-    enabled: true
     include_endpoints: true
     include_schemas: false
-    custom_sections: []
+    custom_sections:
+      - title: Integration
+        content: "Use the documented API for integrations."
 ```
 
 MCP is available at `/api/{api_version}/server/mcp`, `/api/mcp`, and `/mcp`.
 The discovery file is available at `/.well-known/llms.txt` and `/llms.txt`.
-`web.api_contact` and `web.security.contact` populate the contact section.
+`server.contact.general.email` and `server.contact.security.email` populate
+the corresponding lines in the discovery file when set.
 `web.reports.rate_limit_per_minute` and `web.reports.rate_limit_per_ip_burst`
 set simultaneous per-IP weighted-window ceilings for browser Reporting API
 requests across all report types. Their defaults are 60 per minute and 10 per
@@ -304,6 +305,31 @@ challenge.
 | `CACHE_URL` | First-run cache connection string (`valkey://` or `redis://`); saved to config (credential-bearing URLs go in `secrets.yml`) and ignored after initialization |
 | `I2P_ENABLED` | Set the I2P eepsite state, subject to the documented CLI and configuration precedence |
 
+For a remote `libsql` database, the optional SQLite read cache is configured
+under `server.database.cache`. It is disabled by default. When enabled, it uses
+`{data_dir}/db/cache.db`, synchronizes every `30s`, and treats rows older than
+`1h` as stale. `offline_mode` defaults to `true` when the cache is enabled;
+the cache remains read-only and never stores `app_secrets`, audit rows, or
+per-request counters. Tables with `updated_at` use a stored watermark to fetch
+changed rows; tables without it are read in full on each sync. Every sync
+reconciles remote deletions in one local transaction. The remote database
+remains authoritative for writes. A committed write refreshes the cache before
+the next read; if refresh fails, cached rows are cleared so stale values cannot
+be served. Cache files are derived data and are rebuilt after remote restore.
+
+```yaml
+server:
+  database:
+    driver: libsql
+    url: ${DATABASE_URL}
+    cache:
+      enabled: true
+      path: "{data_dir}/db/cache.db"
+      sync_interval: 30s
+      offline_mode: true
+      max_age: 1h
+```
+
 For `server.cache`, configure either `url` or the individual `host`/`port`/
 `username`/`password` fields. A URL combined with any individual connection
 field is rejected during startup. Clear the individual fields when switching
@@ -314,7 +340,7 @@ non-empty, as explicitly documented by the startup contract:
 
 | Variable | Description |
 |---|---|
-| `SMTP_HOST` | SMTP server host |
+| `SMTP_HOST` | SMTP server name or address |
 | `SMTP_PORT` | SMTP server port; invalid or non-positive values log a warning and fall back to the configured port, or 587 if unset |
 | `SMTP_USERNAME` | SMTP authentication username |
 | `SMTP_PASSWORD` | SMTP authentication password |
@@ -643,14 +669,14 @@ server:
     http_only: true
     same_site: strict
   database:
-    driver: file
-    sqlite:
-      dir: ""
-      server_db: server.db
-      journal_mode: WAL
-      busy_timeout: 5000
-    url: ""
+    driver: sqlite
+    url: "{data_dir}/db/server.db"
     token: ""
+    cache:
+      enabled: false
+      path: "{data_dir}/db/cache.db"
+      sync_interval: 30s
+      max_age: 1h
   cache:
     type: memory
     url: ""
@@ -668,16 +694,10 @@ server:
     ttl: 30
   geoip:
     enabled: true
-    dir: "{data_dir}/security/geoip"
     update: weekly
-    country_mode: none
     deny_countries: []
     allow_countries: []
     presets: {}
-    databases:
-      asn: true
-      country: true
-      city: true
     content_restriction:
       mode: warn
       restricted_countries: []
@@ -872,9 +892,6 @@ web:
     deny:
       - /search
       - /api/
-    ai_bots:
-      default: allow
-      bots: {}
   security:
     contact: security@1b3383a9067e
     expires: ""
@@ -906,13 +923,12 @@ web:
       - /api/v1/webhooks/*
   footer:
     custom_html: ""
-  honor_dnt: false
+  headers:
+    honor_dnt: false
   llms:
-    enabled: true
     include_endpoints: true
     include_schemas: false
     custom_sections: []
-  api_contact: api@1b3383a9067e
 search:
   default_engines: []
   concurrent_requests: 10

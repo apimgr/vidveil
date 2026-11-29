@@ -98,7 +98,7 @@ disclosure: fix, advisory, release notes, version bump.
 | TLS              | TLS 1.2 minimum; auto-detected Let's Encrypt cert paths.           |
 | Validation       | All inbound paths run through `SafePath` / path-traversal middleware. |
 | CSRF             | Tokens on every state-changing form.                               |
-| Headers          | CSP, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`. |
+| Headers          | CSP, `X-Frame-Options: SAMEORIGIN`, `X-Content-Type-Options: nosniff`, and `Referrer-Policy: strict-origin-when-cross-origin`. Sensitive one-shot report-status pages use `no-referrer`. |
 | Rate limiting    | Per-IP and per-endpoint class, configurable in `server.yml`; trusted allowlisted IPs bypass it. |
 | Country blocking | `deny_countries` / `allow_countries` via GeoIP (PART 19).          |
 | Blocklists       | Domain and IP blocklists, refreshed by the internal scheduler.     |

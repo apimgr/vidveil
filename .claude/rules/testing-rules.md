@@ -10,11 +10,13 @@
 - Ship untranslated user-visible strings or inaccessible/keyboard-inoperable UI.
 
 ## CRITICAL - ALWAYS DO
-- Put temporary data under `/tmp/{project_org}/{internal_name}-XXXXXX`, use named/limited containers, and clean only task-created artifacts.
+- Put project-owned temporary data under `${TMPDIR:-$HOME/.local/tmp}/{project_org}/{internal_name}/runs/{run-id}/`, use owner-only permissions where it may contain private data, and clean only the exact saved run path.
+- Reuse the same project Go module and build caches for build, test, E2E, and CI; never make test-specific or build-specific cache copies.
 - Cover unit behavior, content negotiation, rendered pages with and without JavaScript, integration paths, and required edge/failure cases.
 - Enforce the 60% coverage target and follow the exact Docker/Incus tier split in PART 28.
 - Keep MkDocs, ReadTheDocs, API/config/security/integration docs, and required theme files current.
 - Use the prescribed translation keys/locales, build-time i18n validation, RTL behavior, and WCAG accessibility checks.
+- Prune stale run directories only after confirming no process or container is using them; keep generated outputs under language-specific paths outside the checkout.
 - Localized date/time formatting uses the request's configured server timezone, except Tor requests use UTC; code without a request receives an explicit IANA zone.
 
 ## KEY RULES

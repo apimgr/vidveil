@@ -56,10 +56,15 @@ make build
 ```
 
 Debug server and CLI binaries for all 8 supported OS/architecture pairs are
-written to `binaries/`. For local production artifacts and checksums, run
-`make release`; it does not tag or publish a release.
+written to `$PROJECT_TMP_DIR/go/bin/`, where
+`PROJECT_TMP_DIR=${TMPDIR:-$HOME/.local/tmp}/apimgr/vidveil`. For local
+production artifacts and checksums, run `make release`; they are written to
+`$PROJECT_TMP_DIR/go/release/`. This does not tag or publish a release.
 
 ## Service Installation
+
+The service-install examples below are operator actions on the target machine,
+not commands for AI to run during development.
 
 ### Linux (systemd)
 

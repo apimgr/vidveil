@@ -326,8 +326,10 @@ GET https://x.scour.li/.well-known/llms.txt
 GET https://x.scour.li/llms.txt
 ```
 
-Configure it with `web.llms.enabled`, `include_endpoints`, `include_schemas`,
-and `custom_sections`. Its endpoint list comes from the OpenAPI document and
+The discovery file is always served and has no enable switch. Configure its
+generated endpoint and schema details with `web.llms.include_endpoints` and
+`web.llms.include_schemas`; append validated `{title, content}` sections with
+`web.llms.custom_sections`. Its endpoint list comes from route definitions and
 does not advertise metrics or operator-only operations.
 
 ## API Documentation

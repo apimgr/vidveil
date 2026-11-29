@@ -19,5 +19,6 @@
 - Server owns validation, rendering, formatting, and business logic. JavaScript is limited to browser-only enhancements.
 - Follow the page, theme, CSP, responsive breakpoint, form, and no-JS requirements in PART 16.
 - Include the specified 640px small+ and 1280px large-desktop+ responsive breakpoints.
+- Verify layouts at the required narrow mobile widths without using global horizontal clipping to hide overflow.
 
 For complete details, see AI.md PART 16.

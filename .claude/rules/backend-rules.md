@@ -23,5 +23,6 @@
 - Persistent non-secret owner-cookie migration deadlines belong in `server_state`; rate-limit identities are HMAC-SHA-256 values, never raw IPs or token prefixes.
 - Metrics bearer tokens are required by default; `allow_unauthenticated` is allowed only behind a trusted internal firewall.
 - Frontend CSRF uses the owner-bound signed double-submit token contract; never replace it with server-side sessions or an unbound token.
+- Runtime update downloads and other disposable project work use unique children of `$PROJECT_TMP_DIR/runs/`; never use bare OS temp paths or cache copies per run.
 
 For complete details, see AI.md PART 9, 10, 11, 31.

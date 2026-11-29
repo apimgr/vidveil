@@ -16,21 +16,19 @@ VidVeil is a server-rendered Go web application with a companion CLI client.
 vidveil/
 ├── src/
 │   ├── main.go
+│   ├── app/
 │   ├── client/
 │   ├── common/
 │   ├── config/
 │   ├── graphql/
 │   ├── mode/
-│   ├── path/
-│   ├── scheduler/
+│   ├── paths/
 │   ├── server/
-│   ├── service/
-│   ├── ssl/
+│   ├── specgen/
 │   └── swagger/
 ├── docker/
 ├── docs/
 ├── tests/
-├── binaries/
 ├── AI.md
 ├── README.md
 ├── Makefile
@@ -48,4 +46,6 @@ vidveil/
 
 - Go compilation is run through Docker-backed Makefile targets
 - Runtime container assets live under `docker/`
-- Cross-platform binaries are produced into `binaries/`
+- Cross-platform binaries are produced under
+  `${TMPDIR:-$HOME/.local/tmp}/apimgr/vidveil/go/bin/`; release artifacts use
+  the matching `go/release/` directory under the same project temp root.

@@ -14,6 +14,7 @@
 - Make feature configuration and failure handling match the documented defaults and operator controls.
 - Bound background work, retry/backoff, data retention, and resource use as specified.
 - Preserve the last usable GeoIP data on refresh failures and report health accurately.
+- GeoIP presets ship empty and contain only operator-authored country codes; never bundle or auto-apply a regulatory list.
 - Test restore/update failure paths and preserve recoverable state on errors.
 
 ## KEY RULES

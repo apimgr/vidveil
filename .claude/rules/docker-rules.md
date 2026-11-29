@@ -14,6 +14,7 @@
 - Run via `tini` and the prescribed entrypoint; preserve signal forwarding and health behavior.
 - Keep SQLite files under `/data/db/sqlite/` and apply the specified internal/external port, timezone, and environment defaults.
 - Maintain production, development, and AI test compose variants with the exact isolation and path rules.
+- Bind the canonical project Go cache paths into toolchain containers; keep test volumes and disposable compose files beneath `$PROJECT_TMP_DIR/runs/{run-id}/`.
 
 ## KEY RULES
 - Tor and I2P container detection/defaults are defined in PART 26 and PART 31.

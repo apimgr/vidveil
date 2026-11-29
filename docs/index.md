@@ -17,7 +17,7 @@ docker run -d \
   ghcr.io/apimgr/vidveil:latest
 ```
 
-Open `http://172.17.0.1:64580` from the host. If that address is not available
+Open `http://172.17.0.1:64580` from your machine. If that address is not available
 in your environment, publish the container on an address reachable from your
 browser.
 

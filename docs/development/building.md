@@ -22,7 +22,7 @@ make test
 # Create local production artifacts and checksums (does not tag or publish)
 make release
 
-# Build and check the host-platform container image locally
+# Build and check the local-platform container image locally
 make docker
 
 # Remove binaries and release artifacts, or list supported targets
@@ -62,8 +62,16 @@ work, before a release, or for beta testing. It is not part of `make test` or
 the commit gate. It covers three tiers: server-rendered HTML, a browser with
 JavaScript disabled, and a full browser with JavaScript enabled.
 
+Build, unit-test, integration-test, and E2E commands share the per-project Go
+caches at `$PROJECT_TMP_DIR/go/mod/` and `$PROJECT_TMP_DIR/go/build/`, where
+`PROJECT_TMP_DIR=${TMPDIR:-$HOME/.local/tmp}/apimgr/vidveil`. Local binaries
+are written to `$PROJECT_TMP_DIR/go/bin/`; release artifacts go to
+`$PROJECT_TMP_DIR/go/release/`. Disposable test data, coverage, logs, and E2E
+artifacts use unique `$PROJECT_TMP_DIR/runs/{run-id}/` directories and are
+removed when each run ends.
+
 ## Output Locations
 
-- `make build` writes debug server and CLI binaries for all 8 supported OS/architecture pairs to `./binaries/`
-- `make release` writes local production artifacts and checksums; it does not tag or publish a release
+- `make build` writes debug server and CLI binaries for all 8 supported OS/architecture pairs to `$PROJECT_TMP_DIR/go/bin/`
+- `make release` writes local production artifacts and checksums to `$PROJECT_TMP_DIR/go/release/`; it does not tag or publish a release
 - Docker assets live under `docker/`

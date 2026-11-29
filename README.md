@@ -371,10 +371,14 @@ subcommand details.
 make build          # Debug server and CLI binaries for all 8 OS/architecture pairs
 make test           # Run lint, vulnerability, unit, coverage, and binary checks
 make release        # Create local production artifacts and checksums; no tag or publish
-make docker         # Build and check the host-platform image locally
+make docker         # Build and check the local-platform image locally
 make clean          # Remove binaries and release artifacts
 make help           # List the supported targets
 ```
+
+Build binaries are written under
+`${TMPDIR:-$HOME/.local/tmp}/apimgr/vidveil/go/bin/`; release artifacts use
+the matching `go/release/` directory under the same project temp root.
 
 ### Test
 

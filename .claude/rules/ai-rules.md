@@ -7,6 +7,7 @@
 - Modify AI.md, skip its relevant PART, or use existing code as the authority over the spec.
 - Add unspecified features, placeholder content, stubs, partial implementations, or TODO comments in production code.
 - Run Go tools or project binaries directly on the host; use the project’s Docker/Makefile workflow.
+- Put project-owned temporary files in the stable `${TMPDIR:-$HOME/.local/tmp}/{project_org}/{internal_name}/` root, never bare `/tmp`.
 - Weaken mandatory requirements because a feature is a product non-goal.
 
 ## CRITICAL - ALWAYS DO
@@ -14,6 +15,7 @@
 - Resolve project values from IDEA.md and runtime commands; never invent them.
 - Make complete changes, update IDEA.md when product features change, and keep README, docs, API specs, and implementation synchronized.
 - Verify behavior with the project’s required tests, linters, and real post-push CI.
+- Reuse the same canonical project Go caches in build, test, E2E, and CI; keep generated outputs and run data in their prescribed temp paths.
 - Follow the task lifecycle and final compliance checklist in AI.md PART 0.
 
 ## KEY RULES
@@ -21,5 +23,6 @@
 - Do one coherent task at a time; check requirements every 3–5 changes and do not report completion while required checks remain pending.
 - Treat spec contradictions as template issues; do not silently “improve” the spec.
 - Re-read the live AI.md after it changes during a task; rule summaries never override it.
+- Clean only the saved run directory; prune stale runs only after checking for active processes or containers.
 
 For complete details, see AI.md PART 0, 1.

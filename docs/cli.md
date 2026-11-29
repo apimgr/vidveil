@@ -263,6 +263,35 @@ vidveil-cli favorites clear --yes
 `clear` requires `--yes` to confirm deletion of every favorite belonging to the
 configured token.
 
+When the first favorite creates an anonymous owner, the server issues a primary
+owner token. The CLI saves it to `auth.token` in the selected profile, or to the
+configured token file when one is selected, and does not print it. The TUI and
+GUI use the same secure storage behavior.
+
+### api
+
+Use `api request` to access any REST route, including routes that do not have a
+dedicated command. The path must be server-relative and begin with `/api/`.
+Configured bearer credentials are sent to that API route. JSON request bodies
+can be passed directly or read from a file; non-JSON bodies are rejected.
+
+```bash
+vidveil-cli api request GET /api/v1/stats
+vidveil-cli api request GET '/api/v1/engines/health'
+vidveil-cli api request POST /api/v1/search/batch --data-file requests.json
+vidveil-cli api request GET '/api/v1/proxy/thumbnails?url=https%3A%2F%2Fexample.test%2Fimage.jpg' > image.jpg
+```
+
+Methods are `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, and `DELETE`. Successful
+JSON responses are written to stdout with `owner_token` and `linked_token`
+values redacted. A newly issued primary owner token is saved securely. Binary
+responses are streamed to stdout. Error responses use the CLI error path.
+For a route that creates, reveals, or rotates a linked token, pass
+`--token-output-file FILE`; the token is written there with owner-only
+permissions and is never printed. Its parent directory must also be private.
+The TUI and GUI API request screens provide private token-file and binary
+output fields. Binary responses require an output path in those screens.
+
 ### login
 
 Save the server address and API token for future CLI use.
@@ -466,7 +495,7 @@ view for each command:
 - `probe`: engine and query inputs with verbose capability and field details
 - `login`: server URL and masked token inputs, saved through the CLI config/token files
 
-Health and favorites commands are available in standard command mode.
+Health, favorites, and direct API requests are available in standard command mode.
 
 ### TUI Keyboard Shortcuts
 

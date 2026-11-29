@@ -66,13 +66,11 @@ These are the well-defined entry points clients can integrate against.
 
 ### GraphQL
 
-- POST `/api/v1/server/graphql` (also `/api/graphql` alias); the versioned route
-  also accepts query-only GET requests with `query`, `variables`, and
-  `operationName` parameters.
-- Read queries cover search, engine discovery/status, server information,
-  preferences, preference synchronization/token reads, and owner-scoped
-  favorites. Favorites and token queries retain their REST bearer-token scopes;
-  cookie-backed preference queries use the incoming request cookies.
+- POST `/api/v1/server/graphql` (also `/api/graphql` alias); both routes accept
+  query-only GET requests with `query`, `variables`, and `operationName` parameters.
+- GraphQL exposes public read data only and requires no authentication.
+  Owner, operator, token-gated, and cookie-bound preference reads remain
+  REST-only.
 - The read-only `POST /api/v1/search/batch` operation is exposed as the
   `searchBatch` query. `openAPI` returns the served, runtime-filtered OpenAPI
   document. Security overview, policy, and acknowledgments reads mirror their
@@ -88,7 +86,7 @@ These are the well-defined entry points clients can integrate against.
 - Spec served at `/api/v1/server/swagger`.
 - Swagger UI at `/server/docs/swagger`.
 
-The interactive documentation tools are self-hosted from pinned files under
+The interactive documentation tools are served from pinned local files under
 `src/server/static/vendor/`; their small startup scripts are the documented
 `src/server/static/js/docs-{tool}.js` exception to the shared application
 bundle. Swagger UI is version 5.36.0. GraphiQL is version 2.4.7 and uses

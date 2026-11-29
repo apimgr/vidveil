@@ -9,7 +9,7 @@
         <p class="page-lead">{{ t "contact.report_disclaimer" }}</p>
     </header>
     <section class="section-card" aria-labelledby="contact-card-title">
-        <h2 id="contact-card-title">{{if .SecurityMode}}{{ t "contact.security_report_title" }}{{else if .ContactType}}{{if eq .ContactType "abuse"}}{{ t "contact.report_abuse" }}{{else if eq .ContactType "dmca"}}{{ t "contact.send_dmca_notice" }}{{else}}{{ t "contact.make_privacy_request" }}{{end}}{{else}}{{ t "contact.choose_report_type" }}{{end}}</h2>
+        <h2 class="section-card-title" id="contact-card-title">{{if .SecurityMode}}{{ t "contact.security_report_title" }}{{else if .ContactType}}{{if eq .ContactType "abuse"}}{{ t "contact.report_abuse" }}{{else if eq .ContactType "dmca"}}{{ t "contact.send_dmca_notice" }}{{else}}{{ t "contact.make_privacy_request" }}{{end}}{{else}}{{ t "contact.choose_report_type" }}{{end}}</h2>
         {{if .Message}}
         <div class="alert alert-{{.MessageType}}" role="status">{{.Message}}</div>
         {{end}}

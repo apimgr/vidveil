@@ -31,6 +31,14 @@ type apiError struct {
 	Message string `json:"message"`
 }
 
+type graphQLRequestError struct {
+	Errors []graphQLRequestErrorItem `json:"errors"`
+}
+
+type graphQLRequestErrorItem struct {
+	Message string `json:"message"`
+}
+
 // Handle accepts standard GraphQL GET and POST requests. All parsing, validation,
 // operation selection, and execution are delegated to the executable schema.
 func (h *Handler) Handle(w http.ResponseWriter, r *http.Request) {
@@ -45,13 +53,13 @@ func (h *Handler) Handle(w http.ResponseWriter, r *http.Request) {
 
 	req, err := readRequest(r)
 	if err != nil {
-		writeAPIError(w, http.StatusBadRequest, "BAD_REQUEST", err.Error())
+		writeGraphQLRequestError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	if strings.TrimSpace(req.Query) == "" && r.Method == http.MethodGet {
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		w.WriteHeader(http.StatusOK)
-		_, _ = io.WriteString(w, "GraphQL endpoint. Supply a query parameter, for example ?query={%20health%20{%20status%20}%20}.\n")
+		w.Header().Set("Content-Type", "application/graphql-response+json")
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		_, _ = io.WriteString(w, `{"errors":[{"message":"Missing required query parameter: query"}]}`+"\n")
 		return
 	}
 
@@ -135,6 +143,15 @@ func writeAPIError(w http.ResponseWriter, status int, code, message string) {
 		return
 	}
 	_, _ = w.Write(append(body, '\n'))
+}
+
+func writeGraphQLRequestError(w http.ResponseWriter, status int, message string) {
+	w.Header().Set("Content-Type", "application/graphql-response+json")
+	w.WriteHeader(status)
+	body, err := json.Marshal(graphQLRequestError{Errors: []graphQLRequestErrorItem{{Message: message}}})
+	if err == nil {
+		_, _ = w.Write(append(body, '\n'))
+	}
 }
 
 // decodeObject rejects JSON null, arrays and scalars for GraphQL variables.

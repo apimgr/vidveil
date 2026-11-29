@@ -7,6 +7,7 @@ protected API endpoints.
 ## Detailed Pages
 
 - [Configuration](configuration.md) — server configuration and environment variables
-- [CLI reference](cli.md) — service, maintenance, backup, restore, and update commands
+- [Server CLI commands](admin-guide/server.md#server-cli) — server options, service, maintenance, scheduler, and update commands
+- [Client CLI reference](cli.md) — search client commands and configuration
 - [API reference](api/rest.md) — public and operator-protected API endpoints
 - [Security](security.md) — public endpoints and operator security guidance

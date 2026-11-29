@@ -32,3 +32,21 @@ func TestValidateProjectRemovalPathRejectsSymlinkParent(t *testing.T) {
 		t.Fatal("validateProjectRemovalPath accepted a target through a symlinked parent")
 	}
 }
+
+func TestIsVarRunAlias(t *testing.T) {
+	tests := []struct {
+		probe    string
+		resolved string
+		want     bool
+	}{
+		{probe: "/var/run", resolved: "/run", want: true},
+		{probe: "/var/run/apimgr/vidveil", resolved: "/run/apimgr/vidveil", want: true},
+		{probe: "/var/run/apimgr/vidveil", resolved: "/tmp/vidveil", want: false},
+		{probe: "/tmp/var/run/vidveil", resolved: "/run/vidveil", want: false},
+	}
+	for _, test := range tests {
+		if got := isVarRunAlias(test.probe, test.resolved); got != test.want {
+			t.Errorf("isVarRunAlias(%q, %q) = %t, want %t", test.probe, test.resolved, got, test.want)
+		}
+	}
+}

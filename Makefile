@@ -149,7 +149,7 @@ release:
 	@tar --exclude='.git' --exclude='.github' --exclude='.gitea' \
 		--exclude='binaries' --exclude='releases' --exclude='*.tar.gz' \
 		-czf $(RELDIR)/$(PROJECT_NAME)-$(VERSION)-source.tar.gz .
-	@cd $(RELDIR) && FILES="$$(ls)" && sha256sum $$FILES > sha256.txt && sha512sum $$FILES > sha512.txt
+	@cd $(RELDIR) && FILES="$$(ls -1 | LC_ALL=C sort | sed '/^sha256\.txt$$/d; /^sha512\.txt$$/d')" && sha256sum $$FILES > sha256.txt && sha512sum $$FILES > sha512.txt
 	@echo "Release build complete: $(RELDIR)/"
 
 # =============================================================================

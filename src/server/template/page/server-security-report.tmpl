@@ -11,7 +11,7 @@
         </header>
 
         <section class="section-card" aria-labelledby="security-report-details-heading">
-        <h2 id="security-report-details-heading">{{ t "security.report_tracking_id" }}</h2>
+        <h2 class="section-card-title" id="security-report-details-heading">{{ t "security.report_tracking_id" }}</h2>
         <p><code>{{.TrackingID}}</code></p>
         <p><strong>{{ t "security.report_status" }}</strong> {{.Status}}</p>
         <p><strong>{{ t "security.report_submitted" }}</strong> {{.CreatedAt}}</p>
@@ -19,11 +19,10 @@
 
         {{if .MaintainerComments}}
         <section class="section-card" aria-labelledby="security-report-comments-heading">
-        <h2 id="security-report-comments-heading">{{ t "security.report_maintainer_comments" }}</h2>
+        <h2 class="section-card-title" id="security-report-comments-heading">{{ t "security.report_maintainer_comments" }}</h2>
         <p>{{.MaintainerComments}}</p>
         </section>
         {{end}}
 
-        <p><a href="{{ path "/server/security" }}">{{ t "security.back_to_security" }}</a></p>
 </div>
 {{end}}

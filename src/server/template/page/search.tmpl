@@ -38,7 +38,7 @@
                     </button>
                 </div>
             </form>
-            {{template "public/filters" (dict "ShowEngines" false "Compact" true "SelfForm" true "Query" .Query "FilterDuration" .FilterDuration "FilterQuality" .FilterQuality "FilterSort" .FilterSort "PreviewFirst" .PreviewFirst)}}
+            {{template "public/filters" (dict "ShowEngines" false "Compact" true "SelfForm" true "Query" .Query "FilterDuration" .FilterDuration "FilterQuality" .FilterQuality "FilterSort" .FilterSort "PreviewFirst" .PreviewFirst "Sources" .Sources "AllSourcesSelected" .AllSourcesSelected)}}
         </div>
 
         {{/* Hidden by default: the server already rendered results below, so the

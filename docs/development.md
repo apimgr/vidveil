@@ -14,23 +14,21 @@ not invoke Makefile targets.
 ## Build and test
 
 ```bash
-make dev       # Quick server and CLI build in an OS temporary directory
-make local     # Build server and CLI for the local platform into binaries/
 make build     # Build server and CLI for all eight OS/architecture targets
 make test      # Run lint/security checks, Go tests with coverage, and basic integration checks
 make docker    # Build and check the local container image
 ```
-
-Use `./tests/run_tests.sh` for the Docker-only basic integration tier. Run
+`make build` writes the eight platform binaries to `binaries/`. Use
+`./tests/run_tests.sh` for the Docker-only basic integration tier. Run
 `./tests/incus.sh [systemd|openrc|all]` when checking full service integration.
 The browser suite `./tests/e2e.sh` is on demand for frontend changes, beta
 testing, and release review; it is not part of `make test`.
 
 ## Run locally for development
 
-`make dev` creates an isolated build directory under the OS temporary
-directory. Run the resulting server inside a disposable container or through
-the project's integration scripts; do not execute the binary on the host.
+`make build` creates debug binaries for all supported platforms under
+`binaries/`. Run the server inside a disposable container or through the
+project's integration scripts; do not execute the binary on the host.
 Configuration, database, cache, and log paths are described in the
 [configuration guide](configuration.md).
 

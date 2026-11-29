@@ -65,7 +65,7 @@ func TestCsrfBypassBackendAPI(t *testing.T) {
 }
 
 func TestCSRFMiddlewareLeavesAPIOutsideCSRF(t *testing.T) {
-	h := newCSRFMiddleware(config.CSRFConfig{Enabled: true, CookieName: "csrf_token", HeaderName: "X-CSRF-Token"}, nil)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	h := newCSRFMiddleware(config.CSRFConfig{Enabled: true}, nil, nil)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	req := httptest.NewRequest("POST", "/api/v1/server/preferences", nil)

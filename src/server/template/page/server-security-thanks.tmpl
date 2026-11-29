@@ -11,7 +11,7 @@
         </header>
 
         <section class="section-card" aria-labelledby="security-thanks-heading">
-        <h2 id="security-thanks-heading">{{ t "security.more_info_title" }}</h2>
+        <h2 class="section-card-title" id="security-thanks-heading">{{ t "security.more_info_title" }}</h2>
         {{if .Credits}}
         <ul>
             {{range .Credits}}
@@ -23,6 +23,5 @@
         {{end}}
         </section>
 
-        <p><a href="{{ path "/server/security" }}">{{ t "security.back_to_security" }}</a></p>
 </div>
 {{end}}

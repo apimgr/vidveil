@@ -35,8 +35,11 @@ interactive password is required.
 Scheduled daily backups create a full archive and, when a previous full is
 available with the same encryption password, one cumulative daily incremental.
 Hourly incrementals are disabled by default. Restoring an incremental applies
-it over its referenced full archive and removes paths listed as deleted.
-Retention protects the referenced full while its incremental remains.
+it over its referenced full archive and removes paths listed as deleted. Daily
+and hourly incrementals each keep one rolling file and do not use count
+retention slots. Retention protects every existing incremental and its own
+referenced full, so the daily and hourly restore sets may protect different
+full archives.
 
 `backup test` does not replace live configuration or data. It verifies the
 archive checksum and manifest, checks the SQLite database, and confirms that
@@ -54,6 +57,11 @@ application secrets are applied only when the remote `app_secrets` table has
 no rows; live secrets and PGP key material remain authoritative for a populated
 remote database.
 
-Retention is configured in `server.yml` under `server.backup.retention`. The defaults keep one daily backup
-and disable weekly, monthly, and yearly retention. See the
+Retention is configured in `server.yml` under `server.backup.retention`. The
+defaults keep one daily full backup and disable weekly, monthly, and yearly
+retention. `max_total_size` is a size target applied after count retention: all
+archives, including incrementals and their bases, count toward it; pruning
+deletes the oldest unprotected full/manual archives first. If the protected
+restore sets alone exceed the target, VidVeil keeps them and logs
+`backup.cap_exceeded_protected_restore_set`. See the
 [configuration guide](../configuration.md) and [CLI reference](../cli.md).

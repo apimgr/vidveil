@@ -4,6 +4,7 @@
 
 {{define "content"}}
 <div class="container container-md">
+    <article class="privacy-policy">
     <header class="page-header">
         <h1 class="page-title">{{ t "privacy.title" }}</h1>
         <p class="page-lead">{{ tf "privacy.summary_body" "app_name" .AppName }}</p>
@@ -11,13 +12,13 @@
 
     {{if .GPCHonored}}
     <section class="section-card" aria-labelledby="privacy-gpc">
-        <h2 id="privacy-gpc">{{ t "privacy.gpc_title" }}</h2>
+        <h2 class="section-card-title" id="privacy-gpc">{{ t "privacy.gpc_title" }}</h2>
         <p role="status">{{ t "privacy.gpc_desc" }}</p>
     </section>
     {{end}}
 
     <section class="section-card" aria-labelledby="privacy-summary">
-        <h2 id="privacy-summary">{{ t "privacy.summary" }}</h2>
+        <h2 class="section-card-title" id="privacy-summary">{{ t "privacy.summary" }}</h2>
         <p>{{ tf "privacy.last_updated" "date" .BuildDateTime }}</p>
         <ul>
             {{if .Privacy.Data.StoredOnServer}}
@@ -34,7 +35,7 @@
     </section>
 
     <section class="section-card" aria-labelledby="privacy-collection">
-        <h2 id="privacy-collection">{{ t "privacy.not_collect" }}</h2>
+        <h2 class="section-card-title" id="privacy-collection">{{ t "privacy.not_collect" }}</h2>
         <ul>
             <li>{{ t "privacy.not_collect_accounts" }}</li>
             <li>{{ t "privacy.not_collect_track" }}</li>
@@ -46,7 +47,7 @@
     </section>
 
     <section class="section-card" aria-labelledby="privacy-browser-storage">
-        <h2 id="privacy-browser-storage">{{ t "privacy.browser_only" }}</h2>
+        <h2 class="section-card-title" id="privacy-browser-storage">{{ t "privacy.browser_only" }}</h2>
         <p>{{ t "privacy.browser_only_intro" }}</p>
         <ul><li><code>vidveil_history</code> — {{ t "privacy.storage_history" }}</li></ul>
         <p>{{ t "privacy.browser_only_manage" }} <a href="{{ path "/server/preferences" }}">{{ t "privacy.preferences_link" }}</a> {{ t "privacy.browser_only_erase" }}</p>
@@ -55,7 +56,7 @@
     </section>
 
     <section class="section-card" aria-labelledby="privacy-cookies">
-        <h2 id="privacy-cookies">{{ t "privacy.cookies" }}</h2>
+        <h2 class="section-card-title" id="privacy-cookies">{{ t "privacy.cookies" }}</h2>
         <p>{{ tf "privacy.cookies_intro" "app_name" .AppName }}</p>
         <ul>
             <li><strong>{{ t "privacy.cookie_age" }}</strong> — {{ t "privacy.cookie_age_desc" }}</li>
@@ -81,25 +82,25 @@
 
     {{with .Privacy.Content.DataCollection}}
     <section class="section-card" aria-labelledby="privacy-data-collection">
-        <h2 id="privacy-data-collection">{{ t "privacy.data_collection" }}</h2>
+        <h2 class="section-card-title" id="privacy-data-collection">{{ t "privacy.data_collection" }}</h2>
         {{ . | markdownToHTML }}
     </section>
     {{end}}
     {{with .Privacy.GetDataUsageContent}}
     <section class="section-card" aria-labelledby="privacy-data-usage">
-        <h2 id="privacy-data-usage">{{ t "privacy.data_usage" }}</h2>
+        <h2 class="section-card-title" id="privacy-data-usage">{{ t "privacy.data_usage" }}</h2>
         {{ . | markdownToHTML }}
     </section>
     {{end}}
     {{with .Privacy.Content.DataSecurity}}
     <section class="section-card" aria-labelledby="privacy-data-security">
-        <h2 id="privacy-data-security">{{ t "privacy.data_security" }}</h2>
+        <h2 class="section-card-title" id="privacy-data-security">{{ t "privacy.data_security" }}</h2>
         {{ . | markdownToHTML }}
     </section>
     {{end}}
 
     <section class="section-card" aria-labelledby="privacy-sharing">
-        <h2 id="privacy-sharing">{{ t "privacy.sharing" }}</h2>
+        <h2 class="section-card-title" id="privacy-sharing">{{ t "privacy.sharing" }}</h2>
         {{if .Privacy.Data.StoredOnServer}}<p>{{ t "privacy.summary_stored_desc" }}</p>{{end}}
         {{if .Privacy.Data.Sharing}}
         <ul>{{range .Privacy.Data.Sharing}}<li><strong>{{ .Condition }}:</strong> {{ .When }} — {{ .Data }}</li>{{end}}</ul>
@@ -111,11 +112,11 @@
     </section>
 
     <section class="section-card" aria-labelledby="privacy-retention">
-        <h2 id="privacy-retention">{{ t "privacy.retention" }}</h2>
+        <h2 class="section-card-title" id="privacy-retention">{{ t "privacy.retention" }}</h2>
         <p>{{ tf "privacy.retention_period" "period" .Privacy.Retention.Period }}</p>
     </section>
     <section class="section-card" aria-labelledby="privacy-rights">
-        <h2 id="privacy-rights">{{ t "privacy.your_rights" }}</h2>
+        <h2 class="section-card-title" id="privacy-rights">{{ t "privacy.your_rights" }}</h2>
         <ul>
             {{if .Privacy.Retention.ExportAvailable}}<li>{{ t "privacy.rights_export" }}</li>{{end}}
             {{if .Privacy.Retention.DeletionAvailable}}<li>{{ t "privacy.rights_deletion" }}</li><li>{{ t "privacy.rights_correction" }}</li>{{end}}
@@ -123,24 +124,24 @@
         </ul>
     </section>
     <section class="section-card" aria-labelledby="privacy-thumbnail-proxy">
-        <h2 id="privacy-thumbnail-proxy">{{ t "privacy.thumbnail_proxy" }}</h2>
+        <h2 class="section-card-title" id="privacy-thumbnail-proxy">{{ t "privacy.thumbnail_proxy" }}</h2>
         <p>{{ t "privacy.thumbnail_proxy_body" }}</p>
     </section>
     <section class="section-card" aria-labelledby="privacy-tor-access">
-        <h2 id="privacy-tor-access">{{ t "privacy.tor_access" }}</h2>
+        <h2 class="section-card-title" id="privacy-tor-access">{{ t "privacy.tor_access" }}</h2>
         <p>{{if .TorOnionAddr}}{{ tf "privacy.tor_access_reachable" "onion_address" .TorOnionAddr }}{{else}}{{ tf "privacy.tor_access_auto" "app_name" .AppName }}{{end}} {{ t "privacy.tor_access_geo" }}</p>
     </section>
     <section class="section-card" aria-labelledby="privacy-geo-restriction">
-        <h2 id="privacy-geo-restriction">{{ t "privacy.geo_restriction" }}</h2>
+        <h2 class="section-card-title" id="privacy-geo-restriction">{{ t "privacy.geo_restriction" }}</h2>
         <p>{{ t "privacy.geo_restriction_body" }}</p>
     </section>
     <section class="section-card" aria-labelledby="privacy-server-logs">
-        <h2 id="privacy-server-logs">{{ t "privacy.server_logs" }}</h2>
+        <h2 class="section-card-title" id="privacy-server-logs">{{ t "privacy.server_logs" }}</h2>
         <p>{{ tf "privacy.server_logs_body" "app_name" .AppName }}</p>
     </section>
 
     <section class="section-card" aria-labelledby="privacy-third-parties">
-        <h2 id="privacy-third-parties">{{ t "privacy.third_parties" }}</h2>
+        <h2 class="section-card-title" id="privacy-third-parties">{{ t "privacy.third_parties" }}</h2>
         <p>{{ tf "privacy.third_parties_body" "app_name" .AppName }}</p>
         {{if .Privacy.ThirdParty.Services}}
         <div class="table-wrapper">
@@ -156,7 +157,7 @@
 
     {{if .Privacy.Data.Sold}}
     <section class="section-card" id="ccpa-opt-out" aria-labelledby="privacy-ccpa">
-        <h2 id="privacy-ccpa">{{ t "privacy.ccpa_title" }}</h2>
+        <h2 class="section-card-title" id="privacy-ccpa">{{ t "privacy.ccpa_title" }}</h2>
         <p>{{ t "privacy.ccpa_body" }}</p>
         {{if .CCPAOptedOut}}
         <p role="status">{{ t "privacy.ccpa_status_opted_out" }}</p>
@@ -176,7 +177,7 @@
     {{end}}
 
     <section class="section-card" aria-labelledby="privacy-contact">
-        <h2 id="privacy-contact">{{ t "privacy.dpo" }}</h2>
+        <h2 class="section-card-title" id="privacy-contact">{{ t "privacy.dpo" }}</h2>
         {{if .DPOEmail}}
         <p>{{if .DPOName}}{{ .DPOName }} — {{end}}<a href="mailto:{{ .DPOEmail }}">{{ .DPOEmail }}</a></p>
         {{else}}
@@ -186,5 +187,6 @@
         <h3>{{ t "privacy.questions" }}</h3>
         <p>{{ t "privacy.questions_prefix" }} <a href="{{ path "/server/security" }}">{{ t "security.title" }}</a>.</p>
     </section>
+    </article>
 </div>
 {{end}}

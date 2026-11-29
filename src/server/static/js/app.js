@@ -1633,6 +1633,15 @@ function handleDownloadClick(event, downloadUrl) {
         currentPage = Number.isInteger(initialPage) && initialPage > 0 ? initialPage : 1;
         hasMoreResults = searchMeta.dataset.hasMore === 'true';
 
+        var sourceCheckboxes = Array.from(document.querySelectorAll('#source-options input[type="checkbox"][name="engines"]'));
+        var selectedSources = sourceCheckboxes.filter(function(checkbox) { return checkbox.checked; }).map(function(checkbox) { return checkbox.value; });
+        var allSourcesCheckbox = document.getElementById('source-all');
+        if (sourceCheckboxes.length > 0 && selectedSources.length === 0 && allSourcesCheckbox && !allSourcesCheckbox.checked) {
+            searchCurrentSourceFilters = new Set(['__none__']);
+        } else if (sourceCheckboxes.length > 0 && selectedSources.length < sourceCheckboxes.length) {
+            searchCurrentSourceFilters = new Set(selectedSources);
+        }
+
         // Initialize autocomplete for results page search
         setupAutocomplete('results-search-input', 'autocomplete-dropdown-results');
 
@@ -2384,6 +2393,10 @@ function handleDownloadClick(event, downloadUrl) {
     function addSourceCheckbox(source, displayName) {
         var sourceOptions = document.getElementById('source-options');
         if (!sourceOptions) return;
+        var existing = sourceOptions.querySelectorAll('input[type="checkbox"][name="engines"]');
+        for (var i = 0; i < existing.length; i++) {
+            if (existing[i].value === source) return;
+        }
         var label = document.createElement('label');
         label.className = 'source-option';
         // name="engines" matches the server's <select>/checkbox parsing
@@ -2423,8 +2436,10 @@ function handleDownloadClick(event, downloadUrl) {
         // Update label
         var label = document.getElementById('source-filter-label');
         if (label) {
-            if (allChecked || selectedSources.length === 0) {
+            if (allChecked) {
                 label.textContent = getAppI18n().searchAllSources;
+            } else if (selectedSources.length === 0) {
+                label.textContent = getAppI18n().searchNoSourcesSelected;
             } else if (selectedSources.length === 1) {
                 label.textContent = selectedSources[0];
             } else {
@@ -2432,8 +2447,7 @@ function handleDownloadClick(event, downloadUrl) {
             }
         }
 
-        // Empty set = query all engines again
-        searchCurrentSourceFilters = allChecked ? new Set() : new Set(selectedSources);
+        searchCurrentSourceFilters = allChecked ? new Set() : new Set(selectedSources.length ? selectedSources : ['__none__']);
         updateFilterCount();
         refetchSearchResults();
     }
@@ -2462,7 +2476,13 @@ function handleDownloadClick(event, downloadUrl) {
         if (searchCurrentQualityFilter) params.set('quality', searchCurrentQualityFilter); else params.delete('quality');
         if (searchCurrentSort) params.set('sort', searchCurrentSort); else params.delete('sort');
         params.delete('engines');
-        if (searchCurrentSourceFilters.size > 0) {
+        var allSourcesCheckbox = document.getElementById('source-all');
+        if (allSourcesCheckbox && allSourcesCheckbox.checked) {
+            params.append('engines', '__all__');
+            document.querySelectorAll('#source-options input[type="checkbox"][name="engines"]:checked').forEach(function(checkbox) {
+                params.append('engines', checkbox.value);
+            });
+        } else if (searchCurrentSourceFilters.size > 0) {
             searchCurrentSourceFilters.forEach(function(s) { params.append('engines', s); });
         }
         params.set('preview_first', searchPreviewFirst ? '1' : '0');

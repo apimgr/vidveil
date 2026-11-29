@@ -131,7 +131,7 @@ type RateLimiter struct {
 	doneCh  chan struct{}
 	stop    sync.Once
 	// Logger for security events per AI.md PART 11
-	logger *logging.AppLogger
+	logger    *logging.AppLogger
 	allowFunc func(string) bool
 }
 

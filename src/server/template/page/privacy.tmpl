@@ -13,16 +13,16 @@
         <h1 class="page-title">{{ t "privacy.title" }}</h1>
         {{if .GPCHonored}}
         <section class="section-card gpc-notice" role="status">
-            <h2>{{ t "privacy.gpc_title" }}</h2>
+            <h2 class="section-card-title">{{ t "privacy.gpc_title" }}</h2>
             <p>{{ t "privacy.gpc_desc" }}</p>
         </section>
         {{end}}
         <section class="section-card">
-            <h2>{{ t "privacy.commitment" }}</h2>
+            <h2 class="section-card-title">{{ t "privacy.commitment" }}</h2>
             <p>{{ t "privacy.commitment_desc" }}</p>
         </section>
         <section class="section-card">
-            <h2>{{ t "privacy.not_collect" }}</h2>
+            <h2 class="section-card-title">{{ t "privacy.not_collect" }}</h2>
             <ul>
                 <li>{{ t "privacy.no_search_logs" }}</li>
                 <li>{{ t "privacy.no_accounts" }}</li>
@@ -32,11 +32,11 @@
             </ul>
         </section>
         <section class="section-card">
-            <h2>{{ t "privacy.server_logs" }}</h2>
+            <h2 class="section-card-title">{{ t "privacy.server_logs" }}</h2>
             <p>{{ tf "privacy.server_logs_body" "app_name" .AppName }}</p>
         </section>
         <section class="section-card">
-            <h2>{{ t "privacy.what_store" }}</h2>
+            <h2 class="section-card-title">{{ t "privacy.what_store" }}</h2>
             <p>{{ t "privacy.store_desc" }}</p>
         </section>
         <section>

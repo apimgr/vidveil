@@ -425,7 +425,15 @@ func openLibSQL(cfg DatabaseConfig) (*sql.DB, error) {
 		}
 	}
 
-	return sql.Open("libsql", url)
+	base, err := sql.Open("libsql", "")
+	if err != nil {
+		return nil, fmt.Errorf("open libsql driver: %w", err)
+	}
+	driver := base.Driver()
+	if err := base.Close(); err != nil {
+		return nil, fmt.Errorf("close libsql driver handle: %w", err)
+	}
+	return sql.OpenDB(mappedLibSQLConnector{driver: driver, url: url}), nil
 }
 
 // Driver returns the database driver type
@@ -585,10 +593,13 @@ func (d *AppDatabase) Stats() sql.DBStats {
 	return stats
 }
 
-// TranslateQuery translates a query for the specific database driver.
-// SQLite and libsql share the same dialect; queries pass through unchanged.
+// TranslateQuery translates logical table and index names for the selected driver.
+// SQLite keeps the logical names; libsql applies the srv_ prefix.
 func (d *AppDatabase) TranslateQuery(query string) string {
-	return query
+	if d == nil {
+		return query
+	}
+	return translateDatabaseQuery(query, d.driver)
 }
 
 // TableExists checks if a table exists in the database.
@@ -597,7 +608,7 @@ func (d *AppDatabase) TableExists(tableName string) (bool, error) {
 	query := "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?"
 
 	var exists int
-	row := d.QueryRow(query, tableName)
+	row := d.QueryRow(query, mapDatabaseName(tableName, d.driver))
 	err := row.Scan(&exists)
 	return exists > 0, err
 }

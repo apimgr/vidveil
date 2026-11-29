@@ -18,6 +18,7 @@
 ## KEY RULES
 - `AI.md` describes implementation; `IDEA.md` describes product intent; preserve this boundary.
 - Root runtime `config/`, `data/`, `logs/`, temp/output directories, `.env` files, and a root Dockerfile/compose file are forbidden.
+- Persistent server runtime state is stored in the database area's `server_state` table; it is not a schema-version table.
 - Platform paths and privilege behavior must follow PART 4 for the target OS.
 
 For complete details, see AI.md PART 2, 3, 4.

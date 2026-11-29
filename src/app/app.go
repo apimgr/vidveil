@@ -45,8 +45,8 @@ import (
 	"github.com/apimgr/vidveil/src/server/service/engine"
 	"github.com/apimgr/vidveil/src/server/service/geoip"
 	"github.com/apimgr/vidveil/src/server/service/health"
-	"github.com/apimgr/vidveil/src/server/service/ipblock"
 	"github.com/apimgr/vidveil/src/server/service/i2p"
+	"github.com/apimgr/vidveil/src/server/service/ipblock"
 	"github.com/apimgr/vidveil/src/server/service/logging"
 	"github.com/apimgr/vidveil/src/server/service/maintenance"
 	svcmetrics "github.com/apimgr/vidveil/src/server/service/metric"
@@ -169,6 +169,11 @@ func applySchedulerConfig(sched *scheduler.Scheduler, appConfig *config.AppConfi
 				logger.Warn("invalid configured scheduler retry policy", map[string]interface{}{"task_id": id, "error": err.Error()})
 			}
 			continue
+		}
+		if err := sched.SetTaskTimeout(id, taskConfig.Timeout); err != nil {
+			if !strings.Contains(err.Error(), "task not found:") {
+				logger.Warn("invalid configured scheduler task timeout", map[string]interface{}{"task_id": id, "timeout": taskConfig.Timeout, "error": err.Error()})
+			}
 		}
 		enabled := taskConfig.Enabled
 		switch id {
@@ -1056,7 +1061,9 @@ func run(ctx context.Context) error {
 		fmt.Fprintf(os.Stderr, terminal.WarningIcon()+" Blocklist service initialization failed: %v\n", err)
 	}
 	ipBlockSvc, err := ipblock.New(context.Background(), migrationMgr.GetAppDatabase(), appConfig.Server.Security.Allowlist, appConfig.Server.Security.BlockedIPs)
-	if err != nil { return fmt.Errorf("initialize IP block service: %w", err) }
+	if err != nil {
+		return fmt.Errorf("initialize IP block service: %w", err)
+	}
 
 	// CVE service (PART 11)
 	cveSvc := cve.NewCVEService(appConfig)
@@ -1313,6 +1320,9 @@ func run(ctx context.Context) error {
 	// Create server with migration manager, scheduler, and logger per AI.md PART 11
 	srv := server.NewServer(appConfig, configDir, dataDir, engineMgr, migrationMgr, sched, logger)
 	applySchedulerConfig(sched, appConfig, logger)
+	if err := sched.RecoverInterruptedTasks(); err != nil {
+		logger.Warn("scheduler startup recovery failed", map[string]interface{}{"error": err.Error()})
+	}
 	if len(sub) >= 2 && sub[0] == "--maintenance" && sub[1] == "scheduler" {
 		requestExit(handleSchedulerCommand(sched, sub[2:], appConfig, configPath, logger))
 	}
@@ -1663,7 +1673,7 @@ func run(ctx context.Context) error {
 		}
 		onionAddress, i2pAddress := waitForOverlayAddresses(torSvc, i2pSvc, torStartupComplete, i2pStartupComplete)
 		setupToken := ""
-		if appConfig.GeneratedServerToken && os.Getenv("VIDVEIL_SERVER_TOKEN") == "" && os.Getenv("VIDVEIL_TOKEN") == "" {
+		if appConfig.GeneratedServerToken {
 			setupToken = appConfig.Server.Token
 		}
 		serverbanner.PrintServerStartupBanner(serverbanner.ServerBannerInfo{
@@ -1942,9 +1952,7 @@ func checkStatus() int {
 	// Try to load config to check if initialized
 	statusConfig, _, err := config.LoadAppConfig("", "")
 	if err != nil {
-		fmt.Println("Server Status: Not initialized")
-		fmt.Printf("  Config dir: %s\n", appPaths.Config)
-		return 1
+		return reportStatusFailure(fmt.Sprintf("server is not initialized (config dir: %s)", appPaths.Config))
 	}
 
 	// Resolve the effective port the same way the running server does
@@ -1964,18 +1972,21 @@ func checkStatus() int {
 	addr := net.JoinHostPort("127.0.0.1", statusPort)
 	conn, err := net.DialTimeout("tcp", addr, 2*time.Second)
 	if err != nil {
-		fmt.Println("Server Status: Stopped")
-		fmt.Printf("  Port: %s\n", statusPort)
-		return 1
+		return reportStatusFailure(fmt.Sprintf("server is stopped on port %s", statusPort))
 	}
 	_ = conn.Close()
 
 	// Server is listening - query /server/healthz for mode, uptime, and Tor status
-	health := queryHealthz("", "")
+	health := queryHealthz(addr)
 	if health == nil {
-		fmt.Println("Server Status: Starting")
-		fmt.Printf("  Port: %s\n", statusPort)
-		return 1
+		return reportStatusFailure(fmt.Sprintf("server health endpoint is unavailable on port %s", statusPort))
+	}
+	if !strings.EqualFold(strings.TrimSpace(health.Status), "healthy") {
+		status := strings.TrimSpace(health.Status)
+		if status == "" {
+			status = "unknown"
+		}
+		return reportStatusFailure(fmt.Sprintf("server health is %s", status))
 	}
 
 	fmt.Println("Server Status: Running")
@@ -2008,6 +2019,12 @@ func checkStatus() int {
 		fmt.Println("\nI2P Eepsite: Error")
 	}
 	return 0
+}
+
+func reportStatusFailure(reason string) int {
+	name := filepath.Base(os.Args[0])
+	fmt.Fprintf(os.Stderr, "%s: %s\n", name, reason)
+	return 1
 }
 
 // handleShellCommand handles --shell completions and --shell init per PART 8

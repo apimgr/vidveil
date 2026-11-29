@@ -104,6 +104,55 @@ func TestRequestEngineNamesQueryOverridesSavedSelection(t *testing.T) {
 	}
 }
 
+func TestRequestEngineNamesHiddenNoneSentinelPreservesSelectedSources(t *testing.T) {
+	req := httptest.NewRequest("GET", "/search?q=test&engines=__none__&engines=beta", nil)
+	got := requestEngineNames(req, nil, []model.EngineInfo{{Name: "alpha"}, {Name: "beta"}})
+	if !reflect.DeepEqual(got, []string{"beta"}) {
+		t.Fatalf("requestEngineNames() = %v, want [beta]", got)
+	}
+}
+
+func TestRequestEngineNamesAllSourcesCheckbox(t *testing.T) {
+	engines := []model.EngineInfo{
+		{Name: "alpha", Enabled: true, Available: true},
+		{Name: "beta", Enabled: true, Available: true},
+	}
+	all := httptest.NewRequest("GET", "/search?q=test&engines=__none__&engines=__all__&engines=alpha&engines=beta", nil)
+	if got := requestEngineNames(all, nil, engines); got != nil {
+		t.Fatalf("all-source selection = %v, want nil (all available engines)", got)
+	}
+	partial := httptest.NewRequest("GET", "/search?q=test&engines=__none__&engines=__all__&engines=beta", nil)
+	if got := requestEngineNames(partial, nil, engines); !reflect.DeepEqual(got, []string{"beta"}) {
+		t.Fatalf("partial source selection = %v, want [beta]", got)
+	}
+}
+
+func TestSearchSourceOptionsReflectRequestAndDefaultSelection(t *testing.T) {
+	engines := []model.EngineInfo{
+		{Name: "alpha", DisplayName: "Alpha", Enabled: true, Available: true, Tier: 1},
+		{Name: "beta", DisplayName: "Beta", Enabled: true, Available: true, Tier: 2},
+		{Name: "disabled", DisplayName: "Disabled", Enabled: false, Available: false, Tier: 1},
+	}
+
+	defaultRequest := httptest.NewRequest("GET", "/search?q=test", nil)
+	options, allSelected := searchSourceOptions(defaultRequest, nil, engines)
+	if !allSelected || len(options) != 2 || !options[0].Selected || !options[1].Selected {
+		t.Fatalf("default source options = (%+v, %v), want both enabled sources selected", options, allSelected)
+	}
+
+	selectedRequest := httptest.NewRequest("GET", "/search?q=test&engines=beta", nil)
+	options, allSelected = searchSourceOptions(selectedRequest, nil, engines)
+	if allSelected || options[0].Selected || !options[1].Selected {
+		t.Fatalf("filtered source options = (%+v, %v), want only beta selected", options, allSelected)
+	}
+
+	noneRequest := httptest.NewRequest("GET", "/search?q=test&engines=__none__", nil)
+	options, allSelected = searchSourceOptions(noneRequest, nil, engines)
+	if allSelected || options[0].Selected || options[1].Selected {
+		t.Fatalf("empty source options = (%+v, %v), want none selected", options, allSelected)
+	}
+}
+
 func TestRequestEngineNamesBangOverridesSavedSelection(t *testing.T) {
 	engines := []model.EngineInfo{{Name: "alpha"}, {Name: "beta"}}
 	req := httptest.NewRequest("GET", "/api/v1/search?q=test", nil)

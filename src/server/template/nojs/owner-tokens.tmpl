@@ -21,7 +21,7 @@
         {{if .TokensEnabled}}
         <div>
                 <section class="section-card" id="primary" data-token-card aria-labelledby="primary-token-heading">
-                    <h2 id="primary-token-heading">{{ t "owner_tokens.primary_token" }}</h2>
+                    <h2 class="section-card-title" id="primary-token-heading">{{ t "owner_tokens.primary_token" }}</h2>
                     <p><span class="badge badge-success">{{ t "owner_tokens.status_active" }}</span></p>
                     <p><code class="copy-value" data-owner-token-value>{{if .PrimaryToken.Revealed}}{{.PrimaryToken.Revealed}}{{else}}{{.PrimaryToken.TokenPrefix}}••••••••••••••••••••••••{{.PrimaryToken.Suffix}}{{end}}</code></p>
                     <p>{{ t "owner_tokens.primary_help" }}</p>
@@ -47,7 +47,7 @@
                     </div>
                 </section>
                 <section class="section-card" aria-labelledby="create-linked-token-heading">
-                    <h2 id="create-linked-token-heading">{{ t "owner_tokens.create_linked" }}</h2>
+                    <h2 class="section-card-title" id="create-linked-token-heading">{{ t "owner_tokens.create_linked" }}</h2>
                     <form method="post" action="{{$.PathPrefix}}/server/preferences/tokens" >
                         {{if .CSRFToken}}<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">{{end}}
                         <div >
@@ -80,7 +80,7 @@
                     </form>
                 </section>
                 <section class="section-card" aria-labelledby="owner-browser-heading">
-                    <h2 id="owner-browser-heading">{{ t "owner_tokens.this_browser" }}</h2>
+                    <h2 class="section-card-title" id="owner-browser-heading">{{ t "owner_tokens.this_browser" }}</h2>
                     <p>{{ t "owner_tokens.saved_browser" }}</p>
                     <p>{{ t "owner_tokens.forget_note" }}</p>
                     <details >
@@ -92,7 +92,7 @@
                     </details>
                 </section>
                 <section class="section-card" aria-labelledby="revoke-owner-heading">
-                    <h2 id="revoke-owner-heading">{{ t "owner_tokens.revoke_primary_title" }}</h2>
+                    <h2 class="section-card-title" id="revoke-owner-heading">{{ t "owner_tokens.revoke_primary_title" }}</h2>
                     <p>{{tf "owner_tokens.revoke_primary_summary" "tokens" .LinkedTokenCount "resources" .ResourceCount}}</p>
                     <details>
                         <summary class="btn btn-danger">{{ t "owner_tokens.revoke_primary" }}</summary>
@@ -106,7 +106,7 @@
                     </details>
                 </section>
             <section class="section-card" aria-labelledby="linked-token-heading">
-                <h2 id="linked-token-heading">{{ t "owner_tokens.linked_tokens" }} ({{len .LinkedTokens}})</h2>
+                <h2 class="section-card-title" id="linked-token-heading">{{ t "owner_tokens.linked_tokens" }} ({{len .LinkedTokens}})</h2>
                 {{if .LinkedTokens}}
                 <div>
                     {{range .LinkedTokens}}
@@ -167,7 +167,7 @@
         </div>
         {{else}}
         <section class="section-card" aria-labelledby="create-owner-token-heading">
-            <h2 id="create-owner-token-heading">{{ t "owner_tokens.create_token" }}</h2>
+            <h2 class="section-card-title" id="create-owner-token-heading">{{ t "owner_tokens.create_token" }}</h2>
             <p>{{ t "owner_tokens.created_description" }}</p>
             <form method="post" action="{{.PathPrefix}}/server/preferences/token/create">
                 {{if .CSRFToken}}<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">{{end}}
@@ -175,11 +175,11 @@
             </form>
         </section>
         <section class="section-card" aria-labelledby="restore-token-heading">
-            <h2 id="restore-token-heading">{{ t "owner_tokens.restore_identity" }}</h2>
+            <h2 class="section-card-title" id="restore-token-heading">{{ t "owner_tokens.restore_identity" }}</h2>
             <form method="post" action="{{.PathPrefix}}/server/preferences/token/restore" >
                 {{if .CSRFToken}}<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">{{end}}
-                <label for="">{{ t "owner_tokens.primary_token" }}</label>
-                <input id="" name="token" type="password" autocomplete="off" placeholder="{{ t "owner_tokens.paste_hint" }}" required>
+                <label for="owner-token-restore">{{ t "owner_tokens.primary_token" }}</label>
+                <input id="owner-token-restore" name="token" type="password" autocomplete="off" placeholder="{{ t "owner_tokens.paste_hint" }}" required>
                 <button type="submit" class="btn btn-primary">{{ t "owner_tokens.restore_identity" }}</button>
             </form>
         </section>

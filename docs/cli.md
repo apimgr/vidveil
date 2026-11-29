@@ -36,6 +36,10 @@ vidveil-cli "search term"
 vidveil-cli search "amateur"
 ```
 
+Recognized command names take precedence over bare search terms. An unmatched
+first word is treated as search input; use `-- <term>` when the search term
+itself matches a command name, for example `vidveil-cli -- engines`.
+
 ## Automatic Mode Detection
 
 The CLI automatically selects the appropriate interface:
@@ -63,21 +67,20 @@ graphics loader. BSD uses the TUI/CLI build.
 | `--token <token>` | API token for authentication |
 | `--token-file <path>` | Read token from file |
 | `--output <format>` | Output format: `json`, `yaml`, `csv`, `table`, `plain` (default: `table`) |
-| `--color <mode>` | Color output: `always`, `never`, `auto` |
+| `--color <mode>` | Color output: `auto` (default), `yes`, or `no` |
 | `--timeout <seconds>` | Request timeout (default: 30) |
 | `--debug` | Enable debug output |
 | `--lang <code>` | Language tag (e.g. `en`, `de-DE`) sent as the `Accept-Language` request header. Values containing anything other than letters, digits, `-`, or `_` are ignored |
-| `--update [check|yes|branch <stable|beta|devel>]` | Check for updates, install the latest update, or select the release channel. With no subcommand, performs `yes`. |
+| `--update [check|yes]` | Check for or install the CLI update published by the configured server. With no subcommand, performs `yes`. |
 | `-h, --help` | Show help |
 | `-v, --version` | Show version |
 
-`--update check` checks for a release without installing it. `--update yes`
-downloads and installs the latest eligible release, then restarts the service.
-`--update branch <stable|beta|devel>` changes the configured update channel.
-The aliases `daily`, `rolling`, `dev`, and `development` are accepted and
-stored as `devel`.
-The equivalent maintenance command is `--maintenance update [check|yes|branch
-<stable|beta|devel>]`.
+`--update check` checks for an update without installing it. `--update yes`
+downloads the matching CLI binary from the configured server, verifies its
+SHA-256 checksum, replaces the installed binary, and re-executes it. The CLI
+follows the update channel served by its configured server; it has no
+client-side channel setting. `--update branch` is a server-binary operation
+and is rejected by the CLI.
 
 With a configured server, the CLI checks for updates before normal commands.
 Interactive runs ask before installing; non-interactive runs install silently
@@ -91,8 +94,12 @@ The CLI config file supports:
 update:
   auto: false
   check_interval: per_invocation
-  channel: stable
 ```
+
+The server selects the update channel and publishes available CLI versions
+through `/api/autodiscover`. The server distributes operator-provisioned
+release files from `/api/v1/cli/binaries/{filename}`; it does not download or
+build CLI binaries itself.
 
 ## Environment Variables
 

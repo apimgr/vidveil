@@ -18,5 +18,6 @@
 ## KEY RULES
 - Keep the service account’s home and data directories aligned with the resolved platform-specific paths.
 - Service management must degrade safely when the target manager is unavailable.
+- Handlers and health checks must receive the resolved OS-specific data path, including when operators use default paths.
 
 For complete details, see AI.md PART 23, 24.

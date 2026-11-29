@@ -103,6 +103,7 @@ func TestErrorCodeToHTTP_AllBranches(t *testing.T) {
 		{CodeAccountLocked, 403},
 		{CodeNotFound, 404},
 		{CodeMethodNotAllowed, 405},
+		{CodeUnsupportedMediaType, 415},
 		{CodeConflict, 409},
 		{CodeRateLimited, 429},
 		{CodeMaintenance, 503},

@@ -9,6 +9,7 @@ package app
 
 import (
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"os"
@@ -244,6 +245,49 @@ func TestTorStatus_ServerRunning(t *testing.T) {
 	}
 	if !strings.Contains(out, "Connected") || !strings.Contains(out, "running123.onion") {
 		t.Errorf("torStatus: missing live status/address, got %q", out)
+	}
+}
+
+func TestCheckStatusExitAndStreams(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		statusCode int
+		health     string
+		wantExit   int
+		wantStdout string
+		wantStderr string
+	}{
+		{name: "healthy", statusCode: http.StatusOK, health: "healthy", wantExit: 0, wantStdout: "Server Status: Running"},
+		{name: "degraded", statusCode: http.StatusOK, health: "degraded", wantExit: 1, wantStderr: "server health is degraded"},
+		{name: "unhealthy", statusCode: http.StatusServiceUnavailable, health: "unhealthy", wantExit: 1, wantStderr: "server health is unhealthy"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			mux := http.NewServeMux()
+			mux.HandleFunc("/server/healthz", func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(test.statusCode)
+				_, _ = fmt.Fprintf(w, `{"status":%q,"mode":"production","uptime":"1m","features":{"tor":{"status":"disabled"},"i2p":{"status":"disabled"}}}`, test.health)
+			})
+			configDir, dataDir := startFakeControlServer(t, mux)
+			t.Setenv("CONFIG_DIR", configDir)
+			t.Setenv("DATA_DIR", dataDir)
+			t.Setenv("PORT", "")
+
+			var exitCode int
+			var stdout, stderr string
+			stdout = captureStdout(func() {
+				stderr = captureStderr(func() { exitCode = checkStatus() })
+			})
+			if exitCode != test.wantExit {
+				t.Fatalf("checkStatus exit = %d, want %d (stderr: %q)", exitCode, test.wantExit, stderr)
+			}
+			if !strings.Contains(stdout, test.wantStdout) {
+				t.Errorf("checkStatus stdout = %q, want substring %q", stdout, test.wantStdout)
+			}
+			if !strings.Contains(stderr, test.wantStderr) {
+				t.Errorf("checkStatus stderr = %q, want substring %q", stderr, test.wantStderr)
+			}
+		})
 	}
 }
 

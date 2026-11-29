@@ -15,7 +15,7 @@
                 <p class="page-lead">{{.Message}}</p>
             </header>
             <section class="section-card" aria-labelledby="error-code">
-                <h2 id="error-code">{{.Code}}</h2>
+                <h2 class="section-card-title" id="error-code">{{.Code}}</h2>
                 <a href="{{ path "/" }}" class="btn btn-primary">{{ t "error.go_home" }}</a>
                 <button type="button" class="btn btn-secondary" data-action="back" data-js-only hidden>{{ t "error.go_back" }}</button>
             </section>

@@ -292,13 +292,10 @@ func (c *APIClient) Autodiscover() (*AutodiscoverResponse, error) {
 	return c.AutodiscoverChannel("")
 }
 
-// AutodiscoverChannel gets server bootstrap and CLI release metadata for a
-// validated update channel.
-func (c *APIClient) AutodiscoverChannel(channel string) (*AutodiscoverResponse, error) {
+// AutodiscoverChannel is retained for source compatibility; update channels
+// are selected by the server and are never sent by the client.
+func (c *APIClient) AutodiscoverChannel(_ string) (*AutodiscoverResponse, error) {
 	endpoint := fmt.Sprintf("%s/api/autodiscover", c.baseURL)
-	if channel != "" {
-		endpoint += "?channel=" + url.QueryEscape(channel)
-	}
 
 	var envelope struct {
 		Data json.RawMessage `json:"data"`

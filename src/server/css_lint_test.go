@@ -44,7 +44,7 @@ var sharedCSSClasses = map[string]bool{
 	"modal-actions": true, "modal-body": true, "nav-checkbox": true,
 	"nav-close": true, "nav-link": true, "nav-links": true,
 	"nav-overlay": true, "nav-panel": true, "nav-toggle": true,
-	"page-header": true, "policy-link": true, "section-card": true,
+	"page-header": true, "policy-link": true, "section-card": true, "section-card-title": true,
 	"section-card--flush": true, "site-banner": true,
 	"site-banner-close": true, "site-banner-dismiss": true,
 	"site-banner-error": true, "site-banner-icon": true,

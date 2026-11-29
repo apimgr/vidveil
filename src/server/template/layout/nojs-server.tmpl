@@ -5,7 +5,40 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="referrer" content="no-referrer">
-    <title>{{.Title}}</title>
+    <meta name="theme-color" content="{{.ThemeColor}}">
+    {{- if .BrandingDescription}}<meta name="description" content="{{.BrandingDescription}}">
+    {{- else}}<meta name="description" content="{{ t "app.description" }}">
+    {{- end}}
+    {{- if .SEOKeywords}}<meta name="keywords" content="{{.SEOKeywords}}">
+    {{- end}}
+    {{- if .SEOAuthor}}<meta name="author" content="{{.SEOAuthor}}">
+    {{- end}}
+    <meta name="robots" content="{{if .Robots}}{{.Robots}}{{else}}noindex,nofollow{{end}}">
+    {{- if .CanonicalURL}}<link rel="canonical" href="{{.CanonicalURL}}">
+    {{- end}}
+    {{- range $name, $content := .SEOMetaTags}}<meta name="{{$name}}" content="{{$content}}">
+    {{- end}}
+    <title>{{.Title}}{{if .BrandingTagline}}{{.TitleSeparator}}{{.BrandingTagline}}{{end}}</title>
+    {{- if .SEOOpenGraphEnabled}}
+    <meta property="og:type" content="{{.SEOOpenGraphType}}">
+    <meta property="og:title" content="{{.Title}}">
+    {{- if .BrandingDescription}}<meta property="og:description" content="{{.BrandingDescription}}">
+    {{- else}}<meta property="og:description" content="{{ t "app.description" }}">
+    {{- end}}
+    {{- if .SEOOGImage}}<meta property="og:image" content="{{.SEOOGImage}}">{{- end}}
+    {{- if .CanonicalURL}}<meta property="og:url" content="{{.CanonicalURL}}">{{- end}}
+    {{- if .SEOOpenGraphSiteName}}<meta property="og:site_name" content="{{.SEOOpenGraphSiteName}}">{{- end}}
+    {{- end}}
+    {{- if .SEOTwitterEnabled}}
+    <meta name="twitter:card" content="{{.SEOTwitterCard}}">
+    <meta name="twitter:title" content="{{.Title}}">
+    {{- if .BrandingDescription}}<meta name="twitter:description" content="{{.BrandingDescription}}">
+    {{- else}}<meta name="twitter:description" content="{{ t "app.description" }}">
+    {{- end}}
+    {{- if .SEOOGImage}}<meta name="twitter:image" content="{{.SEOOGImage}}">{{- end}}
+    {{- if .SEOTwitterHandle}}<meta name="twitter:site" content="{{.SEOTwitterHandle}}">{{- end}}
+    {{- if .SEOTwitterCreator}}<meta name="twitter:creator" content="{{.SEOTwitterCreator}}">{{- end}}
+    {{- end}}
     {{range docsStylesheets}}<link rel="stylesheet" href="{{asset .}}">
     {{end}}
     <link rel="stylesheet" href="{{ asset "/static/css/common.css" }}">

@@ -18,5 +18,7 @@
 ## KEY RULES
 - CI version sources, LDFLAGS, triggers, and generated text expansion are provider-specific; use the exact PART 27 contract.
 - Publish checksums, SBOM, release notes, and attestations where supported.
+- Filter markdown-only/documentation-only branch events while retaining weekly full-history security scans and scheduled/tag-triggered work.
+- Build the `:devel` container only in the Docker pipeline; standalone devel workflows publish rolling platform-binary artifacts.
 
 For complete details, see AI.md PART 27.

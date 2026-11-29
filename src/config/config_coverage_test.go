@@ -227,17 +227,13 @@ func TestValidateConfig_InvalidMode(t *testing.T) {
 	}
 }
 
-// TestValidateConfig_NegativeRateLimit verifies negative rate limit window is reset.
-func TestValidateConfig_NegativeRateLimit(t *testing.T) {
+// TestValidateConfig_InvalidRateLimitWindow verifies windows outside 1..86400 seconds reset.
+func TestValidateConfig_InvalidRateLimitWindow(t *testing.T) {
 	cfg := DefaultAppConfig()
-	cfg.Server.RateLimit.Window = -10
-	cfg.Server.RateLimit.Requests = -5
+	cfg.Server.RateLimit.Read.Window = 86401
 	validateConfig(cfg)
-	if cfg.Server.RateLimit.Window < 0 {
-		t.Error("validateConfig: negative rate_limit.window should be fixed")
-	}
-	if cfg.Server.RateLimit.Requests < 0 {
-		t.Error("validateConfig: negative rate_limit.requests should be fixed")
+	if cfg.Server.RateLimit.Read.Window != DefaultAppConfig().Server.RateLimit.Read.Window {
+		t.Error("validateConfig: rate_limit.read.window above 86400 should be reset")
 	}
 }
 

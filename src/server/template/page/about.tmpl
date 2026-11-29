@@ -12,11 +12,11 @@
     <main class="page-about container container-lg" id="main-content" role="main">
         <h1 class="page-title">{{ t "about.title" }}</h1>
         <section class="section-card">
-            <h2>{{ t "about.what_is" }}</h2>
+            <h2 class="section-card-title">{{ t "about.what_is" }}</h2>
             <p>{{ t "about.description" }}</p>
         </section>
         <section class="section-card">
-            <h2>{{ t "about.features" }}</h2>
+            <h2 class="section-card-title">{{ t "about.features" }}</h2>
             <ul>
                 <li>{{ t "about.feature_engines" }}</li>
                 <li>{{ t "about.feature_tor" }}</li>
@@ -30,7 +30,7 @@
             </ul>
         </section>
         <section class="section-card">
-            <h2>{{ t "about.api" }}</h2>
+            <h2 class="section-card-title">{{ t "about.api" }}</h2>
             <p>{{ t "about.api_desc" }}</p>
             <div class="api-endpoints">
                 <code class="api-endpoint">GET {{.APIBase}}/search?q={query}&amp;page={page}</code>
@@ -41,7 +41,7 @@
             <p><a href="{{ path "/server/docs/swagger" }}">{{ t "about.api_docs" }}</a></p>
         </section>
         <section class="section-card">
-            <h2>{{ t "about.selfhost" }}</h2>
+            <h2 class="section-card-title">{{ t "about.selfhost" }}</h2>
             <p>{{ t "about.selfhost_desc" }}</p>
             <pre class="code-block"><code># Direct run
 ./vidveil --port 64893
@@ -50,7 +50,7 @@
 docker run -p 64580:80 ghcr.io/apimgr/vidveil</code></pre>
         </section>
         <section class="section-card">
-            <h2>{{ t "about.legal" }}</h2>
+            <h2 class="section-card-title">{{ t "about.legal" }}</h2>
             <p>{{ t "about.legal_desc" }}</p>
             <p>{{ t "about.age_requirement" }}</p>
         </section>

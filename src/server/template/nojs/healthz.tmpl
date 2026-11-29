@@ -15,7 +15,7 @@
                 <p class="page-lead">{{.ProjectTagline}} {{.ProjectDescription}}</p>
             </header>
             <section class="section-card" aria-labelledby="health-status-title">
-                <h2 id="health-status-title">{{ t "healthz.system_health" }}</h2>
+                <h2 class="section-card-title" id="health-status-title">{{ t "healthz.system_health" }}</h2>
                 <div class="status-banner status-{{.StatusClass}}" role="status" aria-live="polite">{{.StatusIcon}} {{.StatusText}}</div>
                 {{if .Maintenance}}
                 <h3>{{ t "healthz.maintenance_title" }}</h3>
@@ -29,15 +29,15 @@
                 {{end}}
             </section>
             <section class="section-card" aria-labelledby="health-version-title">
-                <h2 id="health-version-title">{{ t "healthz.version_title" }}</h2>
+                <h2 class="section-card-title" id="health-version-title">{{ t "healthz.version_title" }}</h2>
                 <dl><dt>{{ t "healthz.version_label" }}</dt><dd><code>{{.Version}}</code></dd><dt>{{ t "healthz.go_version_label" }}</dt><dd><code>{{.GoVersion}}</code></dd><dt>{{ t "healthz.build_label" }}</dt><dd><code>{{.BuildCommit}}</code> ({{.BuildDate}})</dd></dl>
             </section>
             <section class="section-card" aria-labelledby="health-runtime-title">
-                <h2 id="health-runtime-title">{{ t "healthz.runtime_title" }}</h2>
+                <h2 class="section-card-title" id="health-runtime-title">{{ t "healthz.runtime_title" }}</h2>
                 <dl><dt>{{ t "healthz.uptime_label" }}</dt><dd>{{.Uptime}}</dd><dt>{{ t "healthz.mode_label" }}</dt><dd><span class="badge badge-{{.Mode}}">{{.ModeDisplay}}</span></dd></dl>
             </section>
             <section class="section-card" aria-labelledby="health-features-title">
-                <h2 id="health-features-title">{{ t "healthz.features_title" }}</h2>
+                <h2 class="section-card-title" id="health-features-title">{{ t "healthz.features_title" }}</h2>
                 <ul>
                     <li>{{ t "healthz.tor_label" }}: <span class="badge status-{{if eq .Features.TorStatus "unavailable"}}degraded{{else if eq .Features.TorStatus "disabled"}}disabled{{else}}ok{{end}}">{{.Features.TorStatus}}</span>{{if .Features.TorOnionAddr}} — <code>{{.Features.TorOnionAddr}}</code>{{end}}</li>
                     <li>{{ t "healthz.i2p_label" }}: <span class="badge status-{{if eq .Features.I2PStatus "unavailable"}}degraded{{else if eq .Features.I2PStatus "disabled"}}disabled{{else}}ok{{end}}">{{.Features.I2PStatus}}</span>{{if .Features.I2PAddress}} — <code>{{.Features.I2PAddress}}</code>{{end}}</li>
@@ -45,7 +45,7 @@
                 </ul>
             </section>
             <section class="section-card" aria-labelledby="health-checks-title">
-                <h2 id="health-checks-title">{{ t "healthz.component_status_title" }}</h2>
+                <h2 class="section-card-title" id="health-checks-title">{{ t "healthz.component_status_title" }}</h2>
                 <dl>
                     <dt>{{ t "healthz.database_label" }}</dt><dd><span class="badge status-{{.Checks.Database}}">{{.Checks.DatabaseText}}</span></dd>
                     <dt>{{ t "healthz.cache_label" }}</dt><dd><span class="badge status-{{.Checks.Cache}}">{{.Checks.CacheText}}</span></dd>
@@ -57,11 +57,11 @@
                 </dl>
             </section>
             <section class="section-card" aria-labelledby="health-statistics-title">
-                <h2 id="health-statistics-title">{{ t "healthz.statistics_title" }}</h2>
+                <h2 class="section-card-title" id="health-statistics-title">{{ t "healthz.statistics_title" }}</h2>
                 <dl><dt>{{ t "healthz.requests_total_label" }}</dt><dd>{{.Stats.RequestsTotal}}</dd><dt>{{ t "healthz.requests_24h_label" }}</dt><dd>{{.Stats.Requests24h}}</dd><dt>{{ t "healthz.active_connections_label" }}</dt><dd>{{.Stats.ActiveConnections}}</dd>{{range .Stats.Registered}}<dt>{{.Label}}</dt><dd>{{.Value}}</dd>{{end}}</dl>
             </section>
             <section class="section-card" aria-labelledby="health-checked-title">
-                <h2 id="health-checked-title">{{ t "healthz.last_checked" }}</h2>
+                <h2 class="section-card-title" id="health-checked-title">{{ t "healthz.last_checked" }}</h2>
                 <p><time datetime="{{.Timestamp}}">{{.TimestampDisplay}}</time></p>
             </section>
         </div>

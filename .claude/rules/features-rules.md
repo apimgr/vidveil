@@ -19,5 +19,8 @@
 ## KEY RULES
 - Backup archive encryption and backup-password storage are separate contracts; read PART 21 before changing either.
 - Scheduled tasks, update status, and public metrics must respect their data-classification and privacy rules.
+- `log_rotation` is evaluated at 00:00 UTC regardless of the configured scheduler timezone.
+- Scheduler task config has only `enabled`, `schedule`, `retry_on_fail`, `retry_delay`, and `timeout`; the default timeout is 1h and the DB lock lease is twice that timeout, with a 10m minimum. CLI and server runs share the atomic lock.
+- `max_total_size` is a target after count retention: count every file, preserve both rolling incrementals and each incremental's full base, and warn if protected restore sets alone exceed the target.
 
 For complete details, see AI.md PART 17–22.

@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -280,11 +281,11 @@ func TestApplyRetentionWithOptions_WeeklyMonthlyYearly_NoPanic(t *testing.T) {
 
 	// Jan 1 = yearly candidate, 1st of month = monthly, Sunday = weekly
 	files := []fileSpec{
-		{"backup_jan1.tar.gz", time.Date(2024, 1, 1, 10, 0, 0, 0, time.UTC)},
-		{"backup_feb1.tar.gz", time.Date(2024, 2, 1, 10, 0, 0, 0, time.UTC)},
-		{"backup_sunday.tar.gz", time.Date(2024, 2, 4, 10, 0, 0, 0, time.UTC)},  // Sunday
-		{"backup_recent.tar.gz", time.Date(2024, 3, 15, 10, 0, 0, 0, time.UTC)}, // Regular daily
-		{"backup_old.tar.gz", time.Date(2024, 1, 15, 10, 0, 0, 0, time.UTC)},    // Old
+		{"vidveil_backup_2024-01-01.tar.gz", time.Date(2024, 1, 1, 10, 0, 0, 0, time.UTC)},
+		{"vidveil_backup_2024-02-01.tar.gz", time.Date(2024, 2, 1, 10, 0, 0, 0, time.UTC)},
+		{"vidveil_backup_2024-02-04.tar.gz", time.Date(2024, 2, 4, 10, 0, 0, 0, time.UTC)},  // Sunday
+		{"vidveil_backup_2024-03-15.tar.gz", time.Date(2024, 3, 15, 10, 0, 0, 0, time.UTC)}, // Regular daily
+		{"vidveil_backup_2024-01-15.tar.gz", time.Date(2024, 1, 15, 10, 0, 0, 0, time.UTC)}, // Old
 	}
 
 	for _, f := range files {
@@ -316,7 +317,7 @@ func TestApplyRetentionWithOptions_MaxBackupsZero_DefaultsToOne(t *testing.T) {
 	m, tmp := newMaintMgrWithTempDirs(t)
 
 	for i := 0; i < 3; i++ {
-		path := filepath.Join(tmp, "backup", fmt.Sprintf("backup_%d.tar.gz", i))
+		path := filepath.Join(tmp, "backup", fmt.Sprintf("vidveil_backup_%d.tar.gz", i))
 		if err := os.WriteFile(path, []byte("data"), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -516,6 +517,36 @@ func TestParseSizeString_Percentage(t *testing.T) {
 	}
 }
 
+func TestApplyRetentionWithOptions_IncrementalsDoNotUseCountSlots(t *testing.T) {
+	m, _ := newMaintMgrWithTempDirs(t)
+	write := func(name string, age time.Duration) {
+		path := filepath.Join(m.paths.Backup, name)
+		if err := os.WriteFile(path, []byte("backup"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		modified := time.Now().Add(-age)
+		if err := os.Chtimes(path, modified, modified); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("vidveil_backup_old.tar.gz", 3*time.Hour)
+	write("vidveil-daily.tar.gz", 2*time.Hour)
+	write("vidveil-hourly.tar.gz", time.Hour)
+	write("vidveil_backup_latest.tar.gz", 30*time.Minute)
+
+	if err := m.applyRetentionWithOptions(1, 0, 0, 0, ""); err != nil {
+		t.Fatalf("applyRetentionWithOptions: %v", err)
+	}
+	for _, name := range []string{"vidveil_backup_latest.tar.gz", "vidveil-daily.tar.gz", "vidveil-hourly.tar.gz"} {
+		if _, err := os.Stat(filepath.Join(m.paths.Backup, name)); err != nil {
+			t.Errorf("retained backup %q missing: %v", name, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(m.paths.Backup, "vidveil_backup_old.tar.gz")); !os.IsNotExist(err) {
+		t.Errorf("old full backup still exists, stat error = %v", err)
+	}
+}
+
 // ── enforceMaxTotalSize ───────────────────────────────────────────────────────
 
 // TestEnforceMaxTotalSize_Disabled verifies an empty cap is a no-op.
@@ -543,8 +574,8 @@ func TestEnforceMaxTotalSize_DeletesOldestNonProtected(t *testing.T) {
 		}
 	}
 
-	write("vidveil-daily_old.tar.gz", 100, 5*time.Hour)
-	write("vidveil-hourly_old.tar.gz", 100, 4*time.Hour)
+	write("vidveil-daily.tar.gz", 100, 5*time.Hour)
+	write("vidveil-hourly.tar.gz", 100, 4*time.Hour)
 	write("vidveil_backup_old1.tar.gz", 100, 3*time.Hour)
 	write("vidveil_backup_old2.tar.gz", 100, 2*time.Hour)
 	write("vidveil_backup_newer.tar.gz", 100, 1*time.Hour)
@@ -565,10 +596,10 @@ func TestEnforceMaxTotalSize_DeletesOldestNonProtected(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(m.paths.Backup, "vidveil_backup_newer.tar.gz")); err != nil {
 		t.Error("expected newest non-protected backup to be preserved once under the cap")
 	}
-	if _, err := os.Stat(filepath.Join(m.paths.Backup, "vidveil-daily_old.tar.gz")); err != nil {
+	if _, err := os.Stat(filepath.Join(m.paths.Backup, "vidveil-daily.tar.gz")); err != nil {
 		t.Error("expected vidveil-daily backup to be preserved")
 	}
-	if _, err := os.Stat(filepath.Join(m.paths.Backup, "vidveil-hourly_old.tar.gz")); err != nil {
+	if _, err := os.Stat(filepath.Join(m.paths.Backup, "vidveil-hourly.tar.gz")); err != nil {
 		t.Error("expected vidveil-hourly backup to be preserved")
 	}
 }
@@ -579,6 +610,47 @@ func TestEnforceMaxTotalSize_InvalidSize(t *testing.T) {
 	m, _ := newMaintMgrWithTempDirs(t)
 	if err := m.enforceMaxTotalSize("not-a-size"); err == nil {
 		t.Error("enforceMaxTotalSize(\"not-a-size\"): expected error, got nil")
+	}
+}
+
+func TestEnforceMaxTotalSize_LogsProtectedRestoreSetOverTarget(t *testing.T) {
+	m, _ := newMaintMgrWithTempDirs(t)
+	protected := make(map[string]bool)
+	for _, name := range []string{"vidveil-daily.tar.gz", "vidveil-hourly.tar.gz", "vidveil_backup_base.tar.gz"} {
+		if err := os.WriteFile(filepath.Join(m.paths.Backup, name), make([]byte, 100), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	protected["vidveil_backup_base.tar.gz"] = true
+
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	previousStdout := os.Stdout
+	os.Stdout = writer
+	t.Cleanup(func() {
+		os.Stdout = previousStdout
+		_ = writer.Close()
+		_ = reader.Close()
+	})
+	if err := m.enforceMaxTotalSize("1", protected); err != nil {
+		t.Fatal(err)
+	}
+	_ = writer.Close()
+	os.Stdout = previousStdout
+	output, err := io.ReadAll(reader)
+	_ = reader.Close()
+	if err != nil {
+		t.Fatalf("read warning output: %v", err)
+	}
+	if !strings.Contains(string(output), "WARN backup.cap_exceeded_protected_restore_set") {
+		t.Fatalf("warning output = %q, want protected restore set warning", output)
+	}
+	for _, name := range []string{"vidveil-daily.tar.gz", "vidveil-hourly.tar.gz", "vidveil_backup_base.tar.gz"} {
+		if _, err := os.Stat(filepath.Join(m.paths.Backup, name)); err != nil {
+			t.Errorf("protected restore file %q missing: %v", name, err)
+		}
 	}
 }
 

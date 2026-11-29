@@ -41,6 +41,14 @@ func TestPreferencesPageRendersPreferencesHubAndNativeActions(t *testing.T) {
 		if !strings.Contains(body, `href="/server/preferences/tokens"`) || strings.Contains(body, `action="/server/preferences/token/reveal"`) || strings.Contains(body, `action="/server/preferences/token/restore"`) {
 			t.Errorf("PreferencesPage(%q) did not keep token management on its own page", userAgent)
 		}
+		if got := strings.Count(body, `id="preferences-form"`); got != 1 {
+			t.Errorf("PreferencesPage(%q) has %d preferences forms, want exactly one", userAgent, got)
+		}
+		for _, forbidden := range []string{`id="favorites-heading"`, `favorites-import-form`, `favorites-clear-form`, `href="/favorites/export"`, `data-action="export-history"`, `data-action="import-history"`} {
+			if strings.Contains(body, forbidden) {
+				t.Errorf("PreferencesPage(%q) contains action %q that belongs outside this page", userAgent, forbidden)
+			}
+		}
 	}
 }
 

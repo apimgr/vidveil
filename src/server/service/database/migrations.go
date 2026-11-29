@@ -197,10 +197,7 @@ func (sm *SchemaManager) ensureAuditMirrorColumns(ctx context.Context) error {
 }
 
 func (sm *SchemaManager) auditTableName() string {
-	if normalizeDriver(sm.driver) == DriverLibSQL {
-		return "srv_audit_log"
-	}
-	return "audit_log"
+	return mapDatabaseName("audit_log", sm.driver)
 }
 
 func (sm *SchemaManager) InsertAuditMirror(ctx context.Context, entry logging.AuditEntry) error {
@@ -390,11 +387,8 @@ func apiTokenColumns(ctx context.Context, db *sql.DB) (map[string]bool, string, 
 // SQLite and libsql share the same DDL dialect per AI.md PART 10.
 func (sm *SchemaManager) getTablesDDL() []string {
 	statements := sm.getSQLiteDDL()
-	if normalizeDriver(sm.driver) == DriverLibSQL {
-		for index := range statements {
-			statements[index] = strings.ReplaceAll(statements[index], "audit_log", "srv_audit_log")
-			statements[index] = strings.ReplaceAll(statements[index], "idx_audit_", "srv_idx_audit_")
-		}
+	for index := range statements {
+		statements[index] = translateDatabaseQuery(statements[index], sm.driver)
 	}
 	return statements
 }
@@ -402,13 +396,15 @@ func (sm *SchemaManager) getTablesDDL() []string {
 // getSQLiteDDL returns SQLite/libsql DDL
 func (sm *SchemaManager) getSQLiteDDL() []string {
 	return []string{
-		`CREATE TABLE IF NOT EXISTS rate_limit_counters (
-			identity TEXT NOT NULL,
-			class TEXT NOT NULL,
-			occurred_at INTEGER NOT NULL
+		`CREATE TABLE IF NOT EXISTS rate_limits (
+			key TEXT PRIMARY KEY,
+			count INTEGER NOT NULL DEFAULT 1,
+			prev_count INTEGER NOT NULL DEFAULT 0,
+			window_start INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
+			updated_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now'))
 		)`,
-		`CREATE INDEX IF NOT EXISTS idx_rate_limit_counters_window ON rate_limit_counters(identity, class, occurred_at)`,
-		`CREATE INDEX IF NOT EXISTS idx_rate_limit_counters_global ON rate_limit_counters(identity, occurred_at)`,
+		`CREATE INDEX IF NOT EXISTS idx_rate_limits_window ON rate_limits(window_start)`,
+		`DROP TABLE IF EXISTS rate_limit_counters`,
 		`CREATE TABLE IF NOT EXISTS ip_blocks (
 			ip TEXT PRIMARY KEY,
 			reason TEXT NOT NULL,
@@ -435,6 +431,11 @@ func (sm *SchemaManager) getSQLiteDDL() []string {
 		`CREATE INDEX IF NOT EXISTS idx_audit_category ON audit_log(category)`,
 		`CREATE INDEX IF NOT EXISTS idx_audit_actor_ip ON audit_log(actor_ip)`,
 		`CREATE INDEX IF NOT EXISTS idx_audit_target ON audit_log(target_type, target_id)`,
+		`CREATE TABLE IF NOT EXISTS server_state (
+			key TEXT PRIMARY KEY,
+			value TEXT NOT NULL,
+			updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+		)`,
 
 		// Settings table for runtime config
 		`CREATE TABLE IF NOT EXISTS settings (
@@ -456,7 +457,9 @@ func (sm *SchemaManager) getSQLiteDDL() []string {
 			last_error TEXT,
 			next_run INTEGER,
 			run_count INTEGER NOT NULL DEFAULT 0,
-			fail_count INTEGER NOT NULL DEFAULT 0
+			fail_count INTEGER NOT NULL DEFAULT 0,
+			locked_by TEXT,
+			locked_at INTEGER
 		)`,
 
 		// Scheduler execution history per AI.md PART 10 / PART 18.
@@ -709,7 +712,7 @@ func (sm *SchemaManager) ensureSchedulerColumns(ctx context.Context) error {
 			"name": "TEXT NOT NULL DEFAULT ''", "enabled": "INTEGER NOT NULL DEFAULT 1",
 			"schedule": "TEXT NOT NULL DEFAULT ''", "last_run": "INTEGER", "last_status": "TEXT",
 			"last_error": "TEXT", "next_run": "INTEGER", "run_count": "INTEGER NOT NULL DEFAULT 0",
-			"fail_count": "INTEGER NOT NULL DEFAULT 0",
+			"fail_count": "INTEGER NOT NULL DEFAULT 0", "locked_by": "TEXT", "locked_at": "INTEGER",
 		},
 		"scheduler_history": {
 			"started_at": "INTEGER NOT NULL DEFAULT 0", "finished_at": "INTEGER", "status": "TEXT NOT NULL DEFAULT 'failed'",
@@ -884,7 +887,7 @@ func (sm *SchemaManager) tableExists(ctx context.Context, tableName string) (boo
 	query := "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?"
 
 	var count int
-	err := sm.db.QueryRowContext(ctx, query, tableName).Scan(&count)
+	err := sm.db.QueryRowContext(ctx, query, mapDatabaseName(tableName, sm.driver)).Scan(&count)
 	return count > 0, err
 }
 

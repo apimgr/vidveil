@@ -122,7 +122,8 @@ When operating VidVeil, follow this minimum baseline:
 - Configure `server.fqdn` to your real domain so emitted links match.
 - Keep the operator token in `secrets.yml` private and use it only for
   operator-protected API and maintenance actions.
-- Enable rate limiting (defaults are sane; tighten for high-risk surfaces).
+- Keep the always-on rate limits at their documented defaults or tune the
+  endpoint-class limits for the deployment's traffic pattern.
 - Review `server.security.allowlist`, `server.security.blocked_ips`, and
   `server.security.abuse_detection` for the deployment network. Allowlisted
   sources bypass rate limits, GeoIP restrictions, and IP blocks.

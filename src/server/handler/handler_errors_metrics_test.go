@@ -863,10 +863,10 @@ func TestLlmsTxt_ServesDiscoveryFile(t *testing.T) {
 	}
 }
 
-func TestLlmsTxt_RateLimitShownWhenEnabled(t *testing.T) {
+func TestLlmsTxt_UsesConfiguredReadRateLimit(t *testing.T) {
 	cfg := createTestConfig()
-	cfg.Server.RateLimit.Requests = 60
-	cfg.Server.RateLimit.Window = 60
+	cfg.Server.RateLimit.Read.Requests = 60
+	cfg.Server.RateLimit.Read.Window = 60
 	h := NewSearchHandler(cfg, nil)
 
 	rr := httptest.NewRecorder()

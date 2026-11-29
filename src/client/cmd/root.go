@@ -26,12 +26,12 @@ import (
 
 // Build info (set by main.go)
 var (
-	ProjectName  = "vidveil"
-	Version      = "dev"
-	CommitID     = "unknown"
-	BuildDate    = "unknown"
-	OfficialSite = ""
-	BinaryName   = "vidveil-cli"
+	ProjectName          = "vidveil"
+	Version              = "dev"
+	CommitID             = "unknown"
+	BuildDate            = "unknown"
+	OfficialSite         = ""
+	BinaryName           = "vidveil-cli"
 	versionFlagRequested bool
 )
 
@@ -212,7 +212,6 @@ type CLIConfig struct {
 type CLIUpdateConfig struct {
 	Auto          bool   `yaml:"auto"`
 	CheckInterval string `yaml:"check_interval"`
-	Channel       string `yaml:"channel"`
 }
 
 // Global flags per AI.md PART 32
@@ -359,6 +358,9 @@ func ExecuteCLI() error {
 		// Non-interactive CLI mode: show help.
 		printCLIHelpMessage()
 		return nil
+	}
+	if args[0] == "--" {
+		return RunSearchCommand(args[1:])
 	}
 
 	// Route to command
@@ -604,6 +606,9 @@ func ParseCLIGlobalFlags(args []string) []string {
 			}
 			remaining = append(remaining, args[i])
 			i++
+		case "--":
+			remaining = append(remaining, args[i:]...)
+			return remaining
 		default:
 			remaining = append(remaining, args[i])
 			// First non-flag argument is a command
@@ -670,7 +675,6 @@ func LoadCLIConfigFromFile() error {
 	cliConfig.TUI.Unicode = true
 	cliConfig.Debug = false
 	cliConfig.Update.CheckInterval = "per_invocation"
-	cliConfig.Update.Channel = "stable"
 
 	// Determine config path per AI.md PART 32
 	// Uses paths module for OS-specific resolution
@@ -1042,11 +1046,6 @@ func writeCLIConfigFile(fileCLIConfig CLIConfig, configFilePath string) error {
 	}
 	if fileCLIConfig.Update.CheckInterval == "" {
 		fileCLIConfig.Update.CheckInterval = "per_invocation"
-	}
-	if channel, valid := config.NormalizeUpdateChannel(fileCLIConfig.Update.Channel); valid {
-		fileCLIConfig.Update.Channel = channel
-	} else {
-		fileCLIConfig.Update.Channel = "stable"
 	}
 	if fileCLIConfig.Auth.Token == "" {
 		if fileCLIConfig.Token != "" {

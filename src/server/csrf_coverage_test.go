@@ -6,6 +6,7 @@ package server
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -24,69 +25,62 @@ func (failingCSRFReader) Read([]byte) (int, error) { return 0, errors.New("rando
 func csrfTestConfig() config.CSRFConfig {
 	return config.CSRFConfig{
 		Enabled:     true,
-		TokenLength: 32,
-		CookieName:  "csrf_token",
-		HeaderName:  "X-CSRF-Token",
 		Secure:      "auto",
 		ExemptPaths: []string{"/api/v1/webhooks/*"},
 	}
 }
 
-// TestCsrfGenToken covers both the positive-length and non-positive (default 32)
-// branches and verifies the output is valid hex of the expected byte length.
-func TestCsrfGenToken(t *testing.T) {
-	tok := csrfGenToken(16)
-	if len(tok) != 32 { // 16 bytes -> 32 hex chars
-		t.Errorf("len(csrfGenToken(16)) = %d, want 32", len(tok))
+func csrfTestSecretManager(t *testing.T) *secret.Manager {
+	t.Helper()
+	schema, err := database.NewSchemaManager(":memory:")
+	if err != nil {
+		t.Fatal(err)
 	}
-	def := csrfGenToken(0)
-	if len(def) != 64 { // defaults to 32 bytes -> 64 hex chars
-		t.Errorf("len(csrfGenToken(0)) = %d, want 64 (default 32 bytes)", len(def))
+	t.Cleanup(func() { _ = schema.Close() })
+	if err := schema.EnsureSchema(); err != nil {
+		t.Fatal(err)
 	}
-	neg := csrfGenToken(-5)
-	if len(neg) != 64 {
-		t.Errorf("len(csrfGenToken(-5)) = %d, want 64", len(neg))
+	manager := secret.NewManager(schema.GetAppDatabase())
+	if err := manager.EnsureSecrets(context.Background()); err != nil {
+		t.Fatal(err)
 	}
+	return manager
 }
 
-func TestCsrfGenTokenFailsClosedWhenRandomSourceFails(t *testing.T) {
-	if token := csrfGenTokenFrom(failingCSRFReader{}, 16); token != "" {
-		t.Fatalf("token = %q, want empty token when randomness fails", token)
+func TestCSRFSignedTokenHasCanonicalEncodingAndOwnerBinding(t *testing.T) {
+	key := []byte(strings.Repeat("k", 32))
+	token := csrfSignedTokenFrom(strings.NewReader(strings.Repeat("x", 32)), key, "owner-a")
+	if len(token) != 86 || !csrfCanonicalToken(token) || !csrfSignedTokenValid(token, key, "owner-a") {
+		t.Fatalf("signed token is not a valid canonical 86-character token")
 	}
-
-	called := false
-	handler := newCSRFMiddleware(csrfTestConfig(), nil)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		called = true
-	}))
-	post := httptest.NewRequest(http.MethodPost, "/", nil)
-	post.AddCookie(&http.Cookie{Name: "csrf_token", Value: ""})
-	post.Header.Set("X-CSRF-Token", "")
-	blocked := httptest.NewRecorder()
-	handler.ServeHTTP(blocked, post)
-	if called || blocked.Code != http.StatusForbidden {
-		t.Fatalf("protected request called=%v status=%d, want called=false status=%d", called, blocked.Code, http.StatusForbidden)
+	if csrfSignedTokenValid(token, key, "owner-b") || csrfSignedTokenValid(token, []byte(strings.Repeat("z", 32)), "owner-a") {
+		t.Fatal("signed CSRF token validated outside its key and owner context")
+	}
+	data, _ := base64.RawURLEncoding.DecodeString(token)
+	if len(data) != 64 {
+		t.Fatalf("decoded token length = %d, want 64", len(data))
 	}
 }
 
 func TestCSRFSignedTokenValidatesOnlyWithSigningSecret(t *testing.T) {
 	key := []byte(strings.Repeat("k", 32))
-	token := csrfSignedTokenFrom(strings.NewReader(strings.Repeat("x", 32)), 16, key)
-	if token == "" || !csrfSignedTokenValid(token, key) {
+	token := csrfSignedTokenFrom(strings.NewReader(strings.Repeat("x", 32)), key, "")
+	if token == "" || !csrfSignedTokenValid(token, key, "") {
 		t.Fatalf("signed CSRF token did not validate with its signing key")
 	}
-	if csrfSignedTokenValid(token, []byte(strings.Repeat("z", 32))) {
+	if csrfSignedTokenValid(token, []byte(strings.Repeat("z", 32)), "") {
 		t.Fatal("signed CSRF token validated with a different key")
 	}
-	if csrfSignedTokenValid(token+"x", key) {
+	if csrfSignedTokenValid(token+"x", key, "") {
 		t.Fatal("tampered CSRF token validated")
 	}
 }
 
 func TestCSRFSignedTokenFailsClosed(t *testing.T) {
-	if token := csrfSignedTokenFrom(failingCSRFReader{}, 16, []byte("key")); token != "" {
+	if token := csrfSignedTokenFrom(failingCSRFReader{}, []byte("key"), ""); token != "" {
 		t.Fatalf("signed token = %q, want empty token when randomness fails", token)
 	}
-	if token := csrfSignedTokenFrom(strings.NewReader(strings.Repeat("x", 32)), 16, nil); token != "" {
+	if token := csrfSignedTokenFrom(strings.NewReader(strings.Repeat("x", 32)), nil, ""); token != "" {
 		t.Fatalf("signed token = %q, want empty token without a key", token)
 	}
 }
@@ -115,7 +109,7 @@ func TestCSRFMiddlewareSignsAndReissuesTokensAfterSecretRotation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !csrfSignedTokenValid(cookie.Value, key) {
+	if !csrfSignedTokenValid(cookie.Value, key, "") {
 		t.Fatal("middleware issued a CSRF token not signed by csrf_token_secret")
 	}
 
@@ -140,7 +134,7 @@ func TestCSRFMiddlewareSignsAndReissuesTokensAfterSecretRotation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if newCookie.Value == cookie.Value || !csrfSignedTokenValid(newCookie.Value, newKey) {
+	if newCookie.Value == cookie.Value || !csrfSignedTokenValid(newCookie.Value, newKey, "") {
 		t.Fatal("GET did not replace the revoked CSRF cookie with a token signed by the current secret")
 	}
 }
@@ -221,7 +215,7 @@ func TestCsrfBypass(t *testing.T) {
 // TestCsrfMiddleware_SafeMethodSetsCookie verifies a GET request passes through
 // and receives a fresh CSRF cookie.
 func TestCsrfMiddleware_SafeMethodSetsCookie(t *testing.T) {
-	mw := newCSRFMiddleware(csrfTestConfig(), nil)
+	mw := newCSRFMiddleware(csrfTestConfig(), nil, csrfTestSecretManager(t))
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	})
@@ -240,7 +234,7 @@ func TestCsrfMiddleware_SafeMethodSetsCookie(t *testing.T) {
 // TestCsrfMiddleware_PostTokenAbsentDenied verifies an authenticated POST with no
 // CSRF cookie is denied with 403.
 func TestCsrfMiddleware_PostTokenAbsentDenied(t *testing.T) {
-	mw := newCSRFMiddleware(csrfTestConfig(), nil)
+	mw := newCSRFMiddleware(csrfTestConfig(), nil, csrfTestSecretManager(t))
 	called := false
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { called = true })
 	r := httptest.NewRequest(http.MethodPost, "/settings", nil)
@@ -258,7 +252,7 @@ func TestCsrfMiddleware_PostTokenAbsentDenied(t *testing.T) {
 // TestCsrfMiddleware_PostTokenMismatchDenied verifies a submitted token that does
 // not match the cookie is denied.
 func TestCsrfMiddleware_PostTokenMismatchDenied(t *testing.T) {
-	mw := newCSRFMiddleware(csrfTestConfig(), nil)
+	mw := newCSRFMiddleware(csrfTestConfig(), nil, csrfTestSecretManager(t))
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})
 	r := httptest.NewRequest(http.MethodPost, "/settings", nil)
 	r.AddCookie(&http.Cookie{Name: "csrf_token", Value: "cookievalue"})
@@ -274,15 +268,21 @@ func TestCsrfMiddleware_PostTokenMismatchDenied(t *testing.T) {
 // TestCsrfMiddleware_PostTokenMatchAllowed verifies a matching header token passes
 // validation and reaches the next handler.
 func TestCsrfMiddleware_PostTokenMatchAllowed(t *testing.T) {
-	mw := newCSRFMiddleware(csrfTestConfig(), nil)
+	manager := csrfTestSecretManager(t)
+	mw := newCSRFMiddleware(csrfTestConfig(), nil, manager)
 	called := false
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		called = true
 		w.WriteHeader(http.StatusNoContent)
 	})
 	r := httptest.NewRequest(http.MethodPost, "/settings", nil)
-	r.AddCookie(&http.Cookie{Name: "csrf_token", Value: "matchme"})
-	r.Header.Set("X-CSRF-Token", "matchme")
+	key, err := manager.Get(context.Background(), secret.CSRFTokenSecret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := csrfSignedTokenFrom(strings.NewReader(strings.Repeat("x", 32)), key, "")
+	r.AddCookie(&http.Cookie{Name: csrfTokenCookieName, Value: token})
+	r.Header.Set(csrfTokenHeaderName, token)
 	w := httptest.NewRecorder()
 	mw(next).ServeHTTP(w, r)
 
@@ -297,13 +297,19 @@ func TestCsrfMiddleware_PostTokenMatchAllowed(t *testing.T) {
 // TestCsrfMiddleware_PostTokenMatchViaForm verifies the form-field fallback path
 // (no header, token supplied as a form value).
 func TestCsrfMiddleware_PostTokenMatchViaForm(t *testing.T) {
-	mw := newCSRFMiddleware(csrfTestConfig(), nil)
+	manager := csrfTestSecretManager(t)
+	mw := newCSRFMiddleware(csrfTestConfig(), nil, manager)
 	called := false
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { called = true })
-	body := strings.NewReader("csrf_token=formtoken")
+	key, err := manager.Get(context.Background(), secret.CSRFTokenSecret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := csrfSignedTokenFrom(strings.NewReader(strings.Repeat("x", 32)), key, "")
+	body := strings.NewReader("csrf_token=" + token)
 	r := httptest.NewRequest(http.MethodPost, "/settings", body)
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	r.AddCookie(&http.Cookie{Name: "csrf_token", Value: "formtoken"})
+	r.AddCookie(&http.Cookie{Name: csrfTokenCookieName, Value: token})
 	w := httptest.NewRecorder()
 	mw(next).ServeHTTP(w, r)
 

@@ -14,9 +14,11 @@
 - Follow server startup order, graceful shutdown, PID handling, directory validation, output-stream, and exit-code contracts.
 - Support NO_COLOR and the specified CLI display/mode selection and resize behavior.
 - Keep runtime update sources, checksum verification, and replacement behavior aligned with AI.md.
+- `--status` exits `0` only for healthy and `1` for degraded or unhealthy; the client warns only when server/client major versions differ.
 
 ## KEY RULES
 - Server is `{project_name}`; the required client is `{project_name}-cli`.
 - See PART 8 for the non-negotiable server command interface and PART 32 for client/TUI/GUI behavior.
+- For clients with bare search terms, recognized commands take precedence; unmatched first words remain search input and `-- <term>` forces a command-like term to be searched.
 
 For complete details, see AI.md PART 7, 8, 32.

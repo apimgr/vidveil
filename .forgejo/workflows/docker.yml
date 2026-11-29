@@ -3,6 +3,10 @@ name: Docker Build
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - '.claude/**'
     tags:
       - 'v*'
       - '*.*.*'

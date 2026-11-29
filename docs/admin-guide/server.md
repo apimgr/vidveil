@@ -3,7 +3,41 @@
 VidVeil has no server settings page. Configure the server in `server.yml` and
 restart or reload the service as supported by the setting. See the
 [configuration guide](../configuration.md) for keys, defaults, and environment
-variable precedence, and the [CLI reference](../cli.md) for service commands.
+variable precedence. The companion [client CLI reference](../cli.md) covers the
+separate `vidveil-cli` binary.
+
+## Server CLI
+
+The `vidveil` server binary also provides service, maintenance, scheduler,
+update, and Tor commands. Run `vidveil --help` for the complete current option
+list and `vidveil <command> help` for a command's detailed usage.
+
+```text
+vidveil [options]
+
+Common options:
+  --help, --version, --status
+  --mode <production|development|debug>
+  --config <dir> --data <dir> --cache <dir> --log <dir> --backup <dir>
+  --pid <file> --address <addr> --port <port> --baseurl <path>
+  --daemon --debug --i2p --color <auto|yes|no> --lang <code>
+  --shell <completions|init|help>
+  --service <command>
+  --maintenance <command>
+  --maintenance scheduler <list|show|run|enable|disable|history>
+  --update [check|yes|branch <stable|beta|devel>]
+  tor <command>
+```
+
+Service installation and management use `vidveil --service <command>`.
+Maintenance operations use `vidveil --maintenance <command>`; task schedules
+and task enablement are managed with the scheduler subcommands. Commands that
+change server state require the operator token or root authorization as
+specified by the command's help.
+
+`vidveil --status` prints the server, Tor, and I2P status when the server is
+healthy and exits with status `0`. A stopped, starting, degraded, or unhealthy
+server writes the reason to stderr and exits with status `1`.
 
 MCP is always enabled at `/api/{api_version}/server/mcp`, `/api/mcp`, and
 `/mcp`. Every MCP request requires a valid API Bearer token, including calls to

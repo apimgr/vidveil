@@ -20,6 +20,9 @@ func TestDefaultAppConfig(t *testing.T) {
 	if cfg.CLI.BinaryDownload.Dir != "{data_dir}/cli" || cfg.CLI.BinaryDownload.RequireAuth {
 		t.Errorf("CLI binary download defaults = %+v, want local data directory and public downloads", cfg.CLI.BinaryDownload)
 	}
+	if cfg.Web.Reports.RateLimitPerMinute != 60 || cfg.Web.Reports.RateLimitPerIPBurst != 10 {
+		t.Errorf("browser report limits = %+v, want 60 per minute and 10 per 10 seconds", cfg.Web.Reports)
+	}
 
 	// Check server defaults
 	if cfg.Server.Mode != "production" {
@@ -69,6 +72,23 @@ func TestDefaultAppConfig(t *testing.T) {
 	}
 	if cfg.Server.Pages.Contact.Antispam.MaxLinks != 10 || cfg.Server.Pages.Contact.Antispam.ReviewMinSeconds != 2 || cfg.Server.Pages.Contact.Antispam.ReviewMaxSeconds != 900 {
 		t.Errorf("contact antispam defaults = %+v, want max_links 10 and review window 2..900 seconds", cfg.Server.Pages.Contact.Antispam)
+	}
+}
+
+func TestWebReportRateLimitConfig(t *testing.T) {
+	cfg := DefaultAppConfig()
+	if err := yaml.Unmarshal([]byte("web:\n  reports:\n    rate_limit_per_minute: 45\n    rate_limit_per_ip_burst: 7\n"), cfg); err != nil {
+		t.Fatal(err)
+	}
+	validateConfig(cfg)
+	if cfg.Web.Reports.RateLimitPerMinute != 45 || cfg.Web.Reports.RateLimitPerIPBurst != 7 {
+		t.Fatalf("configured browser report limits = %+v, want 45 and 7", cfg.Web.Reports)
+	}
+
+	cfg.Web.Reports = WebReportsConfig{}
+	validateConfig(cfg)
+	if cfg.Web.Reports.RateLimitPerMinute != 60 || cfg.Web.Reports.RateLimitPerIPBurst != 10 {
+		t.Fatalf("invalid browser report limits = %+v, want defaults 60 and 10", cfg.Web.Reports)
 	}
 }
 

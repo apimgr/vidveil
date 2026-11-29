@@ -14,6 +14,7 @@ import (
 	"io/fs"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -23,7 +24,6 @@ import (
 
 	"github.com/apimgr/vidveil/src/client/api"
 	paths "github.com/apimgr/vidveil/src/client/paths"
-	"github.com/apimgr/vidveil/src/config"
 )
 
 // CLIUpdateValidBranches enumerates branches per AI.md PART 22.
@@ -79,12 +79,8 @@ type CLIUpdateInfo struct {
 // RunCLIUpdateCommand handles --update [check|yes|branch <name>|--help] per AI.md PART 32.
 func RunCLIUpdateCommand(args []string) error {
 	cmd := "yes"
-	var arg string
 	if len(args) > 0 {
 		cmd = args[0]
-		if len(args) > 1 {
-			arg = args[1]
-		}
 	}
 
 	switch cmd {
@@ -96,7 +92,7 @@ func RunCLIUpdateCommand(args []string) error {
 	case "yes", "":
 		return runCLIUpdateApply()
 	case "branch":
-		return runCLIUpdateBranch(arg)
+		return fmt.Errorf("update channels are selected by the server and cannot be set by the CLI")
 	default:
 		fmt.Fprintf(os.Stderr, "unknown update command: %s\n", cmd)
 		printCLIUpdateHelp()
@@ -110,14 +106,7 @@ func printCLIUpdateHelp() {
   %s --update              Check and perform in-place update with re-exec
   %s --update yes          Same as --update (default)
   %s --update check        Check for updates without installing
-  %s --update branch NAME  Set update branch (stable, beta, devel)
-
-Update Branches:
-  stable (default)  Release builds (v*, *.*.*)
-  beta              Pre-release builds (*-beta)
-  devel             Rolling development builds
-  daily, rolling, dev, development  Aliases for devel
-`, BinaryName, BinaryName, BinaryName, BinaryName)
+`, BinaryName, BinaryName, BinaryName)
 }
 
 func runCLIUpdateCheck() error {
@@ -231,53 +220,21 @@ func logCLIUpdateCompletionIfRestarted() {
 }
 
 func runCLIUpdateBranch(branch string) error {
-	canonical, valid := config.NormalizeUpdateChannel(branch)
-	if strings.TrimSpace(branch) == "" || !valid {
-		return fmt.Errorf("invalid branch: %q (valid: stable, beta, devel)", branch)
-	}
-	if err := SetCLIUpdateBranch(canonical); err != nil {
-		return err
-	}
-	fmt.Printf("Update branch set to: %s\n", canonical)
-	return nil
+	return fmt.Errorf("update channels are selected by the server and cannot be set by the CLI")
 }
 
-// SetCLIUpdateBranch persists the selected channel in cli.yml.
+// SetCLIUpdateBranch rejects client-side channel configuration.
 func SetCLIUpdateBranch(branch string) error {
-	canonical, valid := config.NormalizeUpdateChannel(branch)
-	if !valid {
-		return fmt.Errorf("invalid update channel: %q", branch)
-	}
-	if cliConfig == nil {
-		if err := LoadCLIConfigFromFile(); err != nil {
-			return fmt.Errorf("loading CLI config: %w", err)
-		}
-	}
-	cliConfig.Update.Channel = canonical
-	if err := writeCLIConfigFile(*cliConfig, getCLIConfigFilePath()); err != nil {
-		return fmt.Errorf("saving update channel: %w", err)
-	}
-	return nil
+	return fmt.Errorf("update channels are selected by the server and cannot be set by the CLI: %q", branch)
 }
 
 // GetCLIUpdateBranch returns the configured update channel (defaulting to stable).
 func GetCLIUpdateBranch() string {
-	if cliConfig == nil {
-		if err := LoadCLIConfigFromFile(); err != nil {
-			return "stable"
-		}
-	}
-	branch := strings.TrimSpace(cliConfig.Update.Channel)
-	canonical, valid := config.NormalizeUpdateChannel(branch)
-	if !valid {
-		return "stable"
-	}
-	return canonical
+	return "stable"
 }
 
 // CheckCLIUpdate reads release metadata from the configured server's autodiscover API.
 func CheckCLIUpdate() (*CLIUpdateInfo, error) {
-	branch := GetCLIUpdateBranch()
 	client := apiClient
 	if client == nil {
 		serverAddress := ""
@@ -299,7 +256,7 @@ func CheckCLIUpdate() (*CLIUpdateInfo, error) {
 		}
 		client = api.NewAPIClient(serverAddress, token, 30, "v1")
 	}
-	discovery, err := client.AutodiscoverChannel(branch)
+	discovery, err := client.Autodiscover()
 	if err != nil {
 		return nil, fmt.Errorf("discovering CLI update: %w", err)
 	}
@@ -316,11 +273,11 @@ func CheckCLIUpdate() (*CLIUpdateInfo, error) {
 		}, nil
 	}
 	if !ok || versionInfo.Version == "" {
-		return nil, fmt.Errorf("server has no CLI release for %s on channel %s", platform, branch)
+		return nil, fmt.Errorf("server has no CLI release for %s", platform)
 	}
 	currentVersion := strings.TrimPrefix(Version, "v")
 	latestVersion := strings.TrimPrefix(versionInfo.Version, "v")
-	filename := BinaryName + "-" + platform
+	filename := paths.InternalName() + "-cli-" + platform
 	if runtime.GOOS == "windows" {
 		filename += ".exe"
 	}
@@ -328,9 +285,9 @@ func CheckCLIUpdate() (*CLIUpdateInfo, error) {
 	info := &CLIUpdateInfo{
 		CurrentVersion:  currentVersion,
 		LatestVersion:   latestVersion,
-		UpdateAvailable: isCLIUpdateNewer(branch, latestVersion, currentVersion),
+		UpdateAvailable: compareCLIVersions(latestVersion, currentVersion) > 0,
 		ReleaseURL:      baseURL,
-		DownloadURL:     baseURL + "/cli/binaries/" + strings.TrimSuffix(filename, ".exe") + "?channel=" + branch,
+		DownloadURL:     client.GetAPIBaseURL() + "/cli/binaries/" + url.PathEscape(filename),
 		AssetName:       filename,
 		Checksum:        strings.ToLower(versionInfo.SHA256),
 	}
@@ -377,7 +334,7 @@ func checkCLIUpdateBeforeRequests(interactive bool) error {
 	if apiClient == nil || cliConfig == nil || strings.TrimSpace(cliConfig.Server.Address) == "" {
 		return nil
 	}
-	discovery, err := apiClient.AutodiscoverChannel(GetCLIUpdateBranch())
+	discovery, err := apiClient.Autodiscover()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "warning: CLI update check failed: %v\n", err)
 		return nil
@@ -394,7 +351,7 @@ func checkCLIUpdateBeforeRequests(interactive bool) error {
 	}
 	currentVersion := strings.TrimPrefix(Version, "v")
 	latestVersion := strings.TrimPrefix(versionInfo.Version, "v")
-	if !isCLIUpdateNewer(GetCLIUpdateBranch(), latestVersion, currentVersion) {
+	if compareCLIVersions(latestVersion, currentVersion) <= 0 {
 		return nil
 	}
 
@@ -410,16 +367,6 @@ func checkCLIUpdateBeforeRequests(interactive bool) error {
 	}
 	fmt.Fprintf(os.Stderr, "CLI update %s is available; run '%s --update yes' to install it\n", latestVersion, BinaryName)
 	return nil
-}
-
-// Daily builds use commit IDs as versions, which have no chronological order.
-// Any different published commit on the rolling devel channel is an update.
-func isCLIUpdateNewer(channel, latestVersion, currentVersion string) bool {
-	channel, _ = config.NormalizeUpdateChannel(channel)
-	if channel == "devel" {
-		return latestVersion != currentVersion
-	}
-	return compareCLIVersions(latestVersion, currentVersion) > 0
 }
 
 func cliReleaseBinaryName() string {
@@ -563,7 +510,7 @@ func downloadCLIBinaryContext(ctx context.Context, downloadURL string, tokenValu
 		return "", fmt.Errorf("creating download request: %w", err)
 	}
 	request.Header.Set("Accept", "application/octet-stream")
-	request.Header.Set("User-Agent", BinaryName+"/"+Version)
+	request.Header.Set("User-Agent", paths.InternalName()+"-cli/"+Version)
 	if len(tokenValues) > 0 && strings.TrimSpace(tokenValues[0]) != "" {
 		request.Header.Set("Authorization", "Bearer "+strings.TrimSpace(tokenValues[0]))
 	}
@@ -584,14 +531,14 @@ func downloadCLIBinaryContext(ctx context.Context, downloadURL string, tokenValu
 	if err != nil {
 		return "", fmt.Errorf("creating temp dir: %w", err)
 	}
-	tmpFile, err := os.CreateTemp(tmpDir, "update-*")
+	tmpPath := filepath.Join(tmpDir, "cli.update.tmp")
+	tmpFile, err := os.OpenFile(tmpPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		if cleanupErr := os.Remove(tmpDir); cleanupErr != nil && !os.IsNotExist(cleanupErr) {
 			err = errors.Join(err, fmt.Errorf("remove temp directory: %w", cleanupErr))
 		}
 		return "", fmt.Errorf("creating temp file: %w", err)
 	}
-	tmpPath := tmpFile.Name()
 	if _, err := io.Copy(tmpFile, resp.Body); err != nil {
 		closeErr := tmpFile.Close()
 		return "", fmt.Errorf("writing temp file: %w", errors.Join(err, closeErr, removeCLIUpdateTemp(tmpPath)))

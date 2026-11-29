@@ -98,7 +98,6 @@ type Server struct {
 	router             *chi.Mux
 	apiRoutes          *apiroute.Registry
 	srv                *http.Server
-	rateLimiter        *ratelimit.RateLimiter
 	windowLimiter      *ratelimit.WindowLimiter
 	tokenActionLimiter *ratelimit.RateLimiter
 	searchHandler      *handler.SearchHandler
@@ -197,15 +196,6 @@ func NewServer(appConfig *config.AppConfig, configDir, dataDir string, engineMgr
 	// Set templates filesystem for handlers
 	handler.SetTemplatesFS(embeddedFS)
 
-	// Create rate limiter per PART 12
-	limiter := ratelimit.NewRateLimiter(
-		true,
-		appConfig.Server.RateLimit.Requests,
-		appConfig.Server.RateLimit.Window,
-	)
-	// Set logger for security event logging per AI.md PART 11
-	limiter.SetLogger(logger)
-
 	s := &Server{
 		appConfig:          appConfig,
 		configDir:          configDir,
@@ -218,7 +208,6 @@ func NewServer(appConfig *config.AppConfig, configDir, dataDir string, engineMgr
 		floodRequests:      make(map[string][]floodRequestRecord),
 		floodTriggered:     make(map[string]time.Time),
 		metrics:            handler.NewMetrics(appConfig, engineMgr),
-		rateLimiter:        limiter,
 		tokenActionLimiter: ratelimit.NewRateLimiter(true, 10, 15*60),
 	}
 	if migrationMgr != nil && migrationMgr.GetAppDatabase() != nil {
@@ -246,9 +235,10 @@ func NewServer(appConfig *config.AppConfig, configDir, dataDir string, engineMgr
 		}
 		return identity, clientIP
 	})
+	s.windowLimiter.SetReportLimits(appConfig.Web.Reports.RateLimitPerMinute, appConfig.Web.Reports.RateLimitPerIPBurst)
 	s.windowLimiter.SetLogger(logger)
 	s.tokenActionLimiter.SetAllowFunc(func(identity string) bool { return s.windowLimiter.AllowStrict(identity) })
-	s.brandingImages = branding.NewImageCache(dataDir, branding.ImageSources{
+	s.brandingImages = branding.NewImageCache(config.GetAppPaths(configDir, dataDir).Data, branding.ImageSources{
 		Logo:    appConfig.Server.Branding.Logo,
 		Favicon: appConfig.Server.Branding.Favicon,
 		OGImage: appConfig.Server.SEO.OGImage,
@@ -1290,7 +1280,7 @@ func (s *Server) setupRoutes() {
 	// Store handler reference for later service injection
 	s.searchHandler = h
 	// Set data directory for thumbnail disk cache
-	h.SetDataDir(s.dataDir)
+	h.SetDataDir(config.GetAppPaths(s.configDir, s.dataDir).Data)
 
 	// Secrets manager backs the {security_id} rotating token (AI.md PART 11
 	// "Security Reports") for both the security.txt Contact: line and the
@@ -1596,7 +1586,7 @@ func (s *Server) setupRoutes() {
 		"getServerTerms": server.APITerms, "getServerSecurity": server.APISecurity,
 		"getServerSecurityPolicy": server.APISecurityPolicy, "getServerSecurityThanks": server.APISecurityThanks,
 		"submitBrowserReport": server.Reports,
-		"proxyThumbnail": h.ProxyThumbnail, "proxyVideo": h.ProxyVideo,
+		"proxyThumbnail":      h.ProxyThumbnail, "proxyVideo": h.ProxyVideo,
 		"downloadCLIBinary": func(w http.ResponseWriter, r *http.Request) {
 			if s.appConfig.CLI.BinaryDownload.RequireAuth {
 				s.requireOperatorToken(http.HandlerFunc(h.CLIBinaryDownload)).ServeHTTP(w, r)
@@ -1646,6 +1636,26 @@ func (s *Server) setupRoutes() {
 
 	// Custom 404 handler per AI.md PART 14
 	s.router.NotFound(h.NotFoundHandler)
+	s.router.MethodNotAllowed(func(w http.ResponseWriter, r *http.Request) {
+		methods := make([]string, 0, 4)
+		for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodHead, http.MethodOptions} {
+			if s.router.Match(chi.NewRouteContext(), method, r.URL.Path) {
+				methods = append(methods, method)
+			}
+		}
+		if len(methods) > 0 {
+			w.Header().Set("Allow", strings.Join(methods, ", "))
+		}
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			if strings.Contains(r.URL.Path, "/server/reports/") {
+				handler.SendError(w, handler.CodeMethodNotAllowed, handler.MsgMethodNotAllowed)
+				return
+			}
+			handler.SendNegotiatedError(w, r, handler.CodeMethodNotAllowed, handler.MsgMethodNotAllowed)
+			return
+		}
+		h.RenderErrorPage(w, r, http.StatusMethodNotAllowed, "Method Not Allowed", handler.MsgMethodNotAllowed)
+	})
 	server.SetPathMatcher(func(path string) bool {
 		for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodHead} {
 			if s.router.Match(chi.NewRouteContext(), method, path) {
@@ -2113,9 +2123,6 @@ func (s *Server) Shutdown(ctx context.Context) error {
 				err = ctx.Err()
 			}
 		}
-	}
-	if s.rateLimiter != nil {
-		s.rateLimiter.Stop()
 	}
 	if s.tokenActionLimiter != nil {
 		s.tokenActionLimiter.Stop()

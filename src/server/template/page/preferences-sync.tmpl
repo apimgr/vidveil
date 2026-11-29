@@ -17,7 +17,7 @@
             <p class="page-lead">{{ t "prefs.sync_desc" }}</p>
         </header>
         <section class="section-card" aria-labelledby="sync-export-heading">
-            <h2 id="sync-export-heading">{{ t "prefs.sync_export" }}</h2>
+            <h2 class="section-card-title" id="sync-export-heading">{{ t "prefs.sync_export" }}</h2>
             <div class="form-group">
                 <label for="sync-url">{{ t "prefs.sync_url_label" }}</label>
                 <input class="form-input copy-value" type="text" id="sync-url" readonly value="{{.PreferenceExportURL}}">
@@ -30,7 +30,7 @@
             </div>
         </section>
         <section class="section-card" aria-labelledby="sync-import-heading">
-            <h2 id="sync-import-heading">{{ t "prefs.sync_import" }}</h2>
+            <h2 class="section-card-title" id="sync-import-heading">{{ t "prefs.sync_import" }}</h2>
             <form method="post" action="{{ path "/server/preferences/sync" }}">
                 <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
                 <div class="form-group">

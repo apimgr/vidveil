@@ -168,7 +168,7 @@ type BackupOptions struct {
 	KeepMonthly int
 	// KeepYearly is yearly backups (Jan 1st) to keep (0 = disabled)
 	KeepYearly int
-	// MaxTotalSize is a hard cap on total backup directory size per AI.md PART 21.
+	// MaxTotalSize is a target for total backup directory size per AI.md PART 21.
 	// Accepts a percentage ("10%") or absolute size ("50G", "50GB"); "" or "0" disables the cap.
 	MaxTotalSize string
 	// ComplianceMode mirrors server.compliance.IsEnabled() per AI.md PART 21
@@ -1709,7 +1709,7 @@ func (m *MaintenanceManager) applyRetention(maxBackups int) error {
 }
 
 // applyRetentionWithOptions removes old backups per AI.md PART 21 retention policy
-// Priority order: yearly > monthly > weekly > daily, followed by a max_total_size hard cap.
+// Priority order: yearly > monthly > weekly > daily, followed by max_total_size pruning.
 func (m *MaintenanceManager) applyRetentionWithOptions(maxBackups, keepWeekly, keepMonthly, keepYearly int, maxTotalSize string) error {
 	if maxBackups <= 0 {
 		// Default per PART 21
@@ -1720,6 +1720,14 @@ func (m *MaintenanceManager) applyRetentionWithOptions(maxBackups, keepWeekly, k
 	if err != nil {
 		return err
 	}
+	allBackups := backups
+	countBackups := make([]BackupInfo, 0, len(backups))
+	for _, backup := range backups {
+		if !isRollingIncremental(backup.Filename) {
+			countBackups = append(countBackups, backup)
+		}
+	}
+	backups = countBackups
 
 	// Sort by modified time, newest first
 	sort.Slice(backups, func(i, j int) bool {
@@ -1789,12 +1797,12 @@ func (m *MaintenanceManager) applyRetentionWithOptions(maxBackups, keepWeekly, k
 	}
 
 	// Delete backups not marked for keeping
-	protectedBases := protectedBackupBases(backups)
+	protectedBases := protectedBackupBases(allBackups)
 	var deleted []string
 	for i, b := range backups {
 		if _, ok := keep[i]; !ok {
 			// Skip incremental files (vidveil-daily.tar.gz, vidveil-hourly.tar.gz)
-			if strings.HasPrefix(b.Filename, "vidveil-daily") || strings.HasPrefix(b.Filename, "vidveil-hourly") {
+			if isRollingIncremental(b.Filename) {
 				continue
 			}
 			if protectedBases[b.Filename] {
@@ -1816,8 +1824,7 @@ func (m *MaintenanceManager) applyRetentionWithOptions(maxBackups, keepWeekly, k
 		})
 	}
 
-	// Enforce max_total_size hard cap per AI.md PART 21: delete oldest-first (never the
-	// vidveil-daily/vidveil-hourly incrementals) until the backup dir is back under the cap.
+	// Prune unprotected full/manual archives toward the max_total_size target.
 	if err := m.enforceMaxTotalSize(maxTotalSize, protectedBases); err != nil {
 		fmt.Printf("Warning: failed to enforce max_total_size: %v\n", err)
 	}
@@ -1825,10 +1832,23 @@ func (m *MaintenanceManager) applyRetentionWithOptions(maxBackups, keepWeekly, k
 	return nil
 }
 
+func isRollingIncremental(filename string) bool {
+	return filename == projectpath.ProjectName+"-daily.tar.gz" || filename == projectpath.ProjectName+"-daily.tar.gz.enc" ||
+		filename == projectpath.ProjectName+"-hourly.tar.gz" || filename == projectpath.ProjectName+"-hourly.tar.gz.enc"
+}
+
+func isManagedBackupArchive(filename string) bool {
+	if isRollingIncremental(filename) {
+		return true
+	}
+	return strings.HasPrefix(filename, projectpath.ProjectName+"_backup_") &&
+		(strings.HasSuffix(filename, ".tar.gz") || strings.HasSuffix(filename, ".tar.gz.enc"))
+}
+
 func protectedBackupBases(backups []BackupInfo) map[string]bool {
 	protected := make(map[string]bool)
 	for _, backup := range backups {
-		if !strings.HasPrefix(backup.Filename, "vidveil-daily") && !strings.HasPrefix(backup.Filename, "vidveil-hourly") {
+		if !isRollingIncremental(backup.Filename) {
 			continue
 		}
 		data, err := os.ReadFile(backup.Path)
@@ -1907,8 +1927,7 @@ func (m *MaintenanceManager) parseSizeString(s, path string) (bytesLimit uint64,
 	return n, true, nil
 }
 
-// enforceMaxTotalSize deletes oldest backups (never vidveil-daily/vidveil-hourly incrementals)
-// until the backup directory's total size is under the max_total_size cap.
+// enforceMaxTotalSize deletes oldest unprotected full/manual backups toward the configured target.
 func (m *MaintenanceManager) enforceMaxTotalSize(maxTotalSize string, protectedArgs ...map[string]bool) error {
 	protected := map[string]bool{}
 	if len(protectedArgs) > 0 && protectedArgs[0] != nil {
@@ -1945,7 +1964,7 @@ func (m *MaintenanceManager) enforceMaxTotalSize(maxTotalSize string, protectedA
 		if uint64(total) <= limit {
 			break
 		}
-		if strings.HasPrefix(b.Filename, "vidveil-daily") || strings.HasPrefix(b.Filename, "vidveil-hourly") {
+		if isRollingIncremental(b.Filename) {
 			continue
 		}
 		if protected[b.Filename] {
@@ -1955,16 +1974,34 @@ func (m *MaintenanceManager) enforceMaxTotalSize(maxTotalSize string, protectedA
 			fmt.Printf("Warning: failed to delete old backup %s: %v\n", b.Filename, err)
 			continue
 		}
-		fmt.Printf("Deleted old backup (max_total_size cap): %s\n", b.Filename)
+		fmt.Printf("Deleted old backup (max_total_size target): %s\n", b.Filename)
 		deleted = append(deleted, b.Filename)
 		total -= b.Size
 	}
 	if len(deleted) > 0 {
 		m.audit("backup.retention_cleanup", "success", map[string]interface{}{
 			"deleted_files": deleted,
-			"reason":        "max_total_size_cap",
+			"reason":        "max_total_size_target",
 			"remaining":     len(backups) - len(deleted),
 		})
+	}
+	remaining, err := m.ListBackups()
+	if err != nil {
+		return err
+	}
+	var protectedSize int64
+	for _, backup := range remaining {
+		if isRollingIncremental(backup.Filename) || protected[backup.Filename] {
+			protectedSize += backup.Size
+		}
+	}
+	if uint64(protectedSize) > limit {
+		fields := map[string]interface{}{"protected_bytes": protectedSize, "target_bytes": limit}
+		if m.logger != nil {
+			m.logger.Warn("backup.cap_exceeded_protected_restore_set", fields)
+		} else {
+			fmt.Printf("WARN backup.cap_exceeded_protected_restore_set: protected_bytes=%d target_bytes=%d\n", protectedSize, limit)
+		}
 	}
 
 	return nil
@@ -3401,8 +3438,9 @@ func (m *MaintenanceManager) ListBackups() ([]BackupInfo, error) {
 			continue
 		}
 
-		// Only include .tar.gz and .tar.gz.enc files per AI.md PART 21
-		if !strings.HasSuffix(file.Name(), ".tar.gz") && !strings.HasSuffix(file.Name(), ".tar.gz.enc") {
+		// Retention and default selection manage only archives created under the
+		// application's PART 21 naming patterns.
+		if !isManagedBackupArchive(file.Name()) {
 			continue
 		}
 

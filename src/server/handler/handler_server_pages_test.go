@@ -192,6 +192,9 @@ func TestServerHandler_ServerPagesRenderWithoutJavaScript(t *testing.T) {
 		{name: "security policy", path: "/server/security/policy", h: h.SecurityPolicyPage},
 		{name: "security thanks", path: "/server/security/thanks", h: h.SecurityThanksPage},
 	}
+	cardSections := regexp.MustCompile(`(?s)<section\b[^>]*class="[^"]*\bsection-card\b[^"]*"[^>]*>(.*?)</section>`)
+	cardHeadings := regexp.MustCompile(`<h2\b([^>]*)>`)
+	cardTitleClass := regexp.MustCompile(`(?:^|\s)class="[^"]*\bsection-card-title\b[^"]*"`)
 	for _, page := range pages {
 		t.Run(page.name, func(t *testing.T) {
 			req := httptest.NewRequest(http.MethodGet, page.path, nil)
@@ -204,6 +207,16 @@ func TestServerHandler_ServerPagesRenderWithoutJavaScript(t *testing.T) {
 			body := response.Body.String()
 			if !strings.Contains(body, `href="#main-content"`) || !strings.Contains(body, `href="#navigation"`) || strings.Contains(body, "/static/js/app.js") {
 				t.Errorf("text-browser page is missing skip links or loaded JavaScript: %s", body)
+			}
+			if !strings.Contains(body, `name="description"`) || !strings.Contains(body, `rel="canonical"`) {
+				t.Errorf("text-browser page is missing the standard SEO metadata: %s", body)
+			}
+			for _, card := range cardSections.FindAllStringSubmatch(body, -1) {
+				for _, heading := range cardHeadings.FindAllStringSubmatch(card[1], -1) {
+					if !cardTitleClass.MatchString(heading[1]) {
+						t.Errorf("text-browser section card heading is missing the required title class: %s", heading[0])
+					}
+				}
 			}
 		})
 	}
@@ -306,6 +319,9 @@ func TestOwnerTokensPage_TextBrowserUsesStandaloneNoJSTemplate(t *testing.T) {
 	if !strings.Contains(response.Body.String(), "<form") {
 		t.Errorf("owner token text-browser page did not render its script-free no-JS content: %s", response.Body.String())
 	}
+	if !strings.Contains(response.Body.String(), `for="owner-token-restore"`) || !strings.Contains(response.Body.String(), `id="owner-token-restore"`) {
+		t.Errorf("owner token text-browser page did not associate the restore-token label with its input: %s", response.Body.String())
+	}
 }
 
 func TestServerHandler_DPOPage_FallsBackToGeneralContact(t *testing.T) {
@@ -348,10 +364,22 @@ func TestServerHandler_PrivacyPage_Returns200(t *testing.T) {
 	setRealTemplatesFS(t)
 	h := newServerHandler(t)
 	req := httptest.NewRequest(http.MethodGet, "/server/privacy", nil)
+	req.Header.Set("Accept", "text/html")
 	rr := httptest.NewRecorder()
 	h.PrivacyPage(rr, req)
 	if rr.Code != http.StatusOK {
 		t.Errorf("PrivacyPage: status=%d want 200; body=%s", rr.Code, rr.Body.String())
+	}
+	if !strings.Contains(rr.Body.String(), `<article class="privacy-policy">`) {
+		t.Errorf("PrivacyPage: expected the policy content to use the semantic article wrapper; body=%s", rr.Body.String())
+	}
+	textBrowser := httptest.NewRequest(http.MethodGet, "/server/privacy", nil)
+	textBrowser.Header.Set("Accept", "text/html")
+	textBrowser.Header.Set("User-Agent", "Lynx/2.9.0")
+	noJS := httptest.NewRecorder()
+	h.PrivacyPage(noJS, textBrowser)
+	if noJS.Code != http.StatusOK || !strings.Contains(noJS.Body.String(), `<article class="privacy-policy">`) || strings.Contains(noJS.Body.String(), "/static/js/app.js") {
+		t.Errorf("PrivacyPage text-browser variant does not preserve the complete no-JS policy page: status=%d body=%s", noJS.Code, noJS.Body.String())
 	}
 }
 

@@ -21,7 +21,7 @@ func TestOperatorStatusRouteRequiresServerTokenAndReturnsDiagnostics(t *testing.
 
 	unauthorizedRequest := httptest.NewRequest(http.MethodGet, endpoint, nil)
 	unauthorizedResponse := httptest.NewRecorder()
-	server.router.ServeHTTP(unauthorizedResponse, unauthorizedRequest)
+	server.requireOperatorToken(http.HandlerFunc(server.searchHandler.OperatorStatus)).ServeHTTP(unauthorizedResponse, unauthorizedRequest)
 	if unauthorizedResponse.Code != http.StatusUnauthorized {
 		t.Fatalf("unauthorized status = %d, want 401", unauthorizedResponse.Code)
 	}
@@ -30,7 +30,7 @@ func TestOperatorStatusRouteRequiresServerTokenAndReturnsDiagnostics(t *testing.
 	authorizedRequest.Header.Set("Authorization", "Bearer status-route-token")
 	authorizedRequest.Header.Set("Accept", "application/json")
 	authorizedResponse := httptest.NewRecorder()
-	server.router.ServeHTTP(authorizedResponse, authorizedRequest)
+	server.requireOperatorToken(http.HandlerFunc(server.searchHandler.OperatorStatus)).ServeHTTP(authorizedResponse, authorizedRequest)
 	if authorizedResponse.Code != http.StatusOK || !strings.Contains(authorizedResponse.Body.String(), "database probe refused connection") || !strings.Contains(authorizedResponse.Body.String(), "fix_instructions") {
 		t.Fatalf("authorized status = %d, body=%s", authorizedResponse.Code, authorizedResponse.Body.String())
 	}

@@ -294,15 +294,15 @@ func (sm *ServiceManager) removeProjectDataAndAccount(removeAccount bool) error 
 			if err := exec.Command("userdel", sm.user).Run(); err != nil {
 				return fmt.Errorf("remove service user %q: %w", sm.user, err)
 			}
-			if err := exec.Command("groupdel", sm.group).Run(); err != nil {
-				return fmt.Errorf("remove service group %q: %w", sm.group, err)
+			if err := removeLinuxServiceGroup(sm.group, "groupdel"); err != nil {
+				return err
 			}
 		} else {
 			if err := exec.Command("deluser", sm.user).Run(); err != nil {
 				return fmt.Errorf("remove service user %q: %w", sm.user, err)
 			}
-			if err := exec.Command("delgroup", sm.group).Run(); err != nil {
-				return fmt.Errorf("remove service group %q: %w", sm.group, err)
+			if err := removeLinuxServiceGroup(sm.group, "delgroup"); err != nil {
+				return err
 			}
 		}
 	case "darwin":
@@ -319,6 +319,19 @@ func (sm *ServiceManager) removeProjectDataAndAccount(removeAccount bool) error 
 		if err := exec.Command("pw", "groupdel", "-n", sm.group).Run(); err != nil {
 			return fmt.Errorf("remove service group %q: %w", sm.group, err)
 		}
+	}
+	return nil
+}
+
+func removeLinuxServiceGroup(groupName, commandName string) error {
+	if _, err := user.LookupGroup(groupName); err != nil {
+		if _, unknown := err.(user.UnknownGroupError); unknown {
+			return nil
+		}
+		return fmt.Errorf("look up service group %q before removal: %w", groupName, err)
+	}
+	if err := exec.Command(commandName, groupName).Run(); err != nil {
+		return fmt.Errorf("remove service group %q: %w", groupName, err)
 	}
 	return nil
 }
@@ -368,7 +381,7 @@ func validateProjectRemovalPath(target, homeDir string) error {
 			if err != nil {
 				return fmt.Errorf("resolve cleanup path %q: %w", probe, err)
 			}
-			isRuntimeDirectoryAlias := probe == "/var/run" && filepath.Clean(resolved) == "/run"
+			isRuntimeDirectoryAlias := isVarRunAlias(probe, resolved)
 			if filepath.Clean(resolved) != filepath.Clean(probe) && !isRuntimeDirectoryAlias {
 				return fmt.Errorf("refusing cleanup through symlinked path %q", probe)
 			}
@@ -396,6 +409,18 @@ func validateProjectRemovalPath(target, homeDir string) error {
 		}
 	}
 	return nil
+}
+
+func isVarRunAlias(probe, resolved string) bool {
+	probe = filepath.Clean(probe)
+	resolved = filepath.Clean(resolved)
+	if probe == "/var/run" {
+		return resolved == "/run"
+	}
+	if strings.HasPrefix(probe, "/var/run/") {
+		return resolved == filepath.Join("/run", strings.TrimPrefix(probe, "/var/run/"))
+	}
+	return false
 }
 
 func removeIfExists(path string) error {

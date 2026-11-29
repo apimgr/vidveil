@@ -882,6 +882,20 @@ func TestSetTimezone(t *testing.T) {
 	}
 }
 
+func TestLogRotationScheduleUsesUTC(t *testing.T) {
+	s := NewScheduler()
+	if err := s.SetTimezone("Asia/Tokyo"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RegisterTask("log_rotation", "Log Rotation", "test", "0 0 * * *", noop); err != nil {
+		t.Fatal(err)
+	}
+	next := s.tasks["log_rotation"].NextRun
+	if next.Location() != time.UTC || next.Hour() != 0 || next.Minute() != 0 {
+		t.Fatalf("log rotation next run = %s (%s), want midnight UTC", next, next.Location())
+	}
+}
+
 func TestSetRetryPolicy(t *testing.T) {
 	s := NewScheduler()
 	if err := s.RegisterTask("retryable", "Retryable", "test", "@hourly", noop); err != nil {
@@ -895,6 +909,25 @@ func TestSetRetryPolicy(t *testing.T) {
 	}
 	if err := s.SetRetryPolicy("retryable", true, "0s"); err == nil {
 		t.Fatal("SetRetryPolicy accepted a non-positive delay")
+	}
+}
+
+func TestSetTaskTimeout(t *testing.T) {
+	s := NewScheduler()
+	if err := s.RegisterTask("timeout-task", "Timeout", "test", "@hourly", noop); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.tasks["timeout-task"].timeout; got != time.Hour {
+		t.Fatalf("default task timeout = %s, want 1h", got)
+	}
+	if err := s.SetTaskTimeout("timeout-task", "2m"); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.tasks["timeout-task"].timeout; got != 2*time.Minute {
+		t.Fatalf("configured task timeout = %s, want 2m", got)
+	}
+	if err := s.SetTaskTimeout("timeout-task", "0s"); err == nil {
+		t.Fatal("SetTaskTimeout accepted zero")
 	}
 }
 

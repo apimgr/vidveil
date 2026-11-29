@@ -18,5 +18,6 @@
 ## KEY RULES
 - Local Makefile version precedence and CI version derivation differ; follow the defined precedence exactly.
 - `make test` is the local quality gate and must include every check required by PART 25 and PART 28.
+- Documentation-only changes still require the applicable strict documentation build.
 
 For complete details, see AI.md PART 25.

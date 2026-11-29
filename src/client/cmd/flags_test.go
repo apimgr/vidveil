@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -164,6 +165,22 @@ func TestParseCLIGlobalFlagsSupportsEqualsSyntax(t *testing.T) {
 	}
 	if len(remainingArgs) != 2 || remainingArgs[0] != "search" || remainingArgs[1] != "demo" {
 		t.Fatalf("remaining args = %#v, want [search demo]", remainingArgs)
+	}
+}
+
+func TestParseCLIGlobalFlagsPreservesSearchSeparator(t *testing.T) {
+	for _, args := range [][]string{
+		{"--", "search"},
+		{"--output", "json", "--", "engines", "--all"},
+	} {
+		remaining := ParseCLIGlobalFlags(args)
+		separatorIndex := slices.Index(remaining, "--")
+		if separatorIndex < 0 {
+			t.Fatalf("ParseCLIGlobalFlags(%q) = %q, missing search separator", args, remaining)
+		}
+		if separatorIndex+1 >= len(remaining) {
+			t.Fatalf("ParseCLIGlobalFlags(%q) = %q, missing search term", args, remaining)
+		}
 	}
 }
 

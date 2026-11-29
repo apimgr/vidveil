@@ -18,5 +18,6 @@
 ## KEY RULES
 - Tor and I2P container detection/defaults are defined in PART 26 and PART 31.
 - Build-time assets and runtime data have different lifecycles and must not be mixed.
+- Documentation-only branch events do not rebuild branch images; the `:devel` container is produced by the Docker workflow's dedicated job.
 
 For complete details, see AI.md PART 26.

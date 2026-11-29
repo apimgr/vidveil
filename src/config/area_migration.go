@@ -612,10 +612,7 @@ func sanitizeSchedulerTasks(root map[string]interface{}) bool {
 			changed = true
 			continue
 		}
-		allowed := map[string]bool{"enabled": true, "schedule": true, "retry_on_fail": true, "retry_delay": true}
-		if name == "backup" {
-			allowed["retention"] = true
-		}
+		allowed := map[string]bool{"enabled": true, "schedule": true, "retry_on_fail": true, "retry_delay": true, "timeout": true}
 		for key := range settings {
 			if !allowed[key] {
 				delete(settings, key)
@@ -623,11 +620,6 @@ func sanitizeSchedulerTasks(root map[string]interface{}) bool {
 			}
 		}
 		if defaultTask, exists := DefaultAppConfig().Server.Schedule.Tasks[name]; exists {
-			defaultTask.Verify = false
-			defaultTask.RestartOnFail = false
-			if name != "backup" {
-				defaultTask.Retention = nil
-			}
 			encoded, err := marshalYAML(settings)
 			if err == nil {
 				configured := defaultTask

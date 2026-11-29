@@ -21,7 +21,7 @@
             {{if .ReturnTo}}<input type="hidden" name="redirect" value="{{.ReturnTo}}">{{end}}
             <input type="hidden" name="engines_selection_set" value="1">
             <section class="section-card" id="language" aria-labelledby="language-heading">
-                <h2 id="language-heading">{{ t "prefs.language" }}</h2>
+                <h2 class="section-card-title" id="language-heading">{{ t "prefs.language" }}</h2>
                 <div class="form-group">
                     <label for="language">{{ t "prefs.language" }}:</label>
                     <select id="language" name="lang">
@@ -31,7 +31,7 @@
                 </div>
             </section>
             <section class="section-card" aria-labelledby="appearance-heading">
-                <h2 id="appearance-heading">{{ t "prefs.appearance" }}</h2>
+                <h2 class="section-card-title" id="appearance-heading">{{ t "prefs.appearance" }}</h2>
                 <div class="form-group">
                     <label for="theme">{{ t "prefs.theme" }}:</label>
                     <select id="theme" name="theme">
@@ -59,7 +59,7 @@
             </section>
 
             <section class="section-card" aria-labelledby="video-preview-heading">
-                <h2 id="video-preview-heading">{{ t "prefs.video_preview" }}</h2>
+                <h2 class="section-card-title" id="video-preview-heading">{{ t "prefs.video_preview" }}</h2>
                 <div class="form-group">
                     <label class="toggle">
                         <input type="hidden" name="vidveil_pref_autoplay_preview" value="0">
@@ -80,7 +80,7 @@
             </section>
 
             <section class="section-card" aria-labelledby="search-settings-heading">
-                <h2 id="search-settings-heading">{{ t "prefs.search_settings" }}</h2>
+                <h2 class="section-card-title" id="search-settings-heading">{{ t "prefs.search_settings" }}</h2>
                 <div class="form-group">
                     <label for="results-per-page">{{ t "prefs.results_page" }}:</label>
                     <select id="results-per-page" name="vidveil_pref_results_per_page">
@@ -101,7 +101,7 @@
             </section>
 
             <section class="section-card" aria-labelledby="default-filters-heading">
-                <h2 id="default-filters-heading">{{ t "prefs.default_filters" }}</h2>
+                <h2 class="section-card-title" id="default-filters-heading">{{ t "prefs.default_filters" }}</h2>
                 <p class="section-description">{{ t "prefs.default_filters_desc" }}</p>
                 <div class="form-group">
                     <label class="toggle">
@@ -168,7 +168,7 @@
             </section>
 
             <section class="section-card" aria-labelledby="history-heading">
-                <h2 id="history-heading">{{ t "prefs.history" }}</h2>
+                <h2 class="section-card-title" id="history-heading">{{ t "prefs.history" }}</h2>
                 <div class="form-group">
                     <label for="max-history">{{ t "prefs.max_history" }}:</label>
                     <select id="max-history" name="vidveil_pref_max_history">
@@ -191,7 +191,7 @@
             </section>
 
             <section class="section-card" aria-labelledby="consent-heading">
-                <h2 id="consent-heading">{{ t "privacy.cookie_preferences" }}</h2>
+                <h2 class="section-card-title" id="consent-heading">{{ t "privacy.cookie_preferences" }}</h2>
                 <input type="hidden" name="consent_form" value="1">
                 <label><input type="checkbox" checked disabled> {{ t "privacy.cookie_essential" }}</label>
                 <label><input type="checkbox" name="consent_preferences" value="1"{{if .ConsentPreferences}} checked{{end}}> {{ t "privacy.cookie_preferences" }}</label>
@@ -200,7 +200,7 @@
             </section>
 
             <section class="section-card" aria-labelledby="privacy-heading">
-                <h2 id="privacy-heading">{{ t "prefs.privacy" }}</h2>
+                <h2 class="section-card-title" id="privacy-heading">{{ t "prefs.privacy" }}</h2>
                 <div class="form-group">
                     <label>
                         <input type="checkbox" checked disabled>
@@ -210,7 +210,7 @@
             </section>
 
             <section class="section-card" aria-labelledby="engines-heading">
-                <h2 id="engines-heading">{{ t "prefs.engines" }}</h2>
+                <h2 class="section-card-title" id="engines-heading">{{ t "prefs.engines" }}</h2>
                 <p class="section-description">{{ t "prefs.engines_desc" }}</p>
                 <div class="engine-tiers" id="engine-tiers">
                     {{range .Engines}}
@@ -229,40 +229,15 @@
             </div>
             <div id="reset-preferences-popover" popover class="preferences-reset-popover">
                 <section class="section-card" aria-labelledby="reset-preferences-heading">
-                    <h2 id="reset-preferences-heading">{{ t "prefs.reset_confirm_title" }}</h2>
+                    <h2 class="section-card-title" id="reset-preferences-heading">{{ t "prefs.reset_confirm_title" }}</h2>
                     <p>{{ t "prefs.reset_confirm_body" }}</p>
                     <button type="button" popovertarget="reset-preferences-popover" popovertargetaction="hide">{{ t "action.cancel" }}</button>
                     <button type="submit" name="action" value="reset" class="btn-danger">{{ t "prefs.reset_confirm_action" }}</button>
                 </section>
             </div>
         </form>
-        <section class="section-card" aria-labelledby="history-actions-heading">
-            <h2 id="history-actions-heading">{{ t "prefs.history" }}</h2>
-            <div class="form-group form-group--buttons">
-                <button type="button" class="btn-secondary" data-action="export-history">{{ t "prefs.export_history" }}</button>
-                <label class="btn-secondary btn-file">{{ t "prefs.import_history" }}<input type="file" accept=".json" data-action="import-history" hidden></label>
-                <button type="button" class="btn-danger" data-action="clear-history">{{ t "prefs.clear_history" }}</button>
-            </div>
-        </section>
-        <section class="section-card" aria-labelledby="favorites-heading">
-            <h2 id="favorites-heading">{{ t "favorites.title" }}</h2>
-            <p class="section-description"><span id="favorites-count" data-format="{{ t "favorites.count" }}">{{ tf "favorites.count" "count" .FavoritesCount }}</span></p>
-            <div class="form-group form-group--buttons">
-                <a class="btn-secondary" href="{{ path "/favorites/export" }}">{{ t "favorites.export" }}</a>
-                <input type="file" form="favorites-import-form" name="file" accept=".json" class="favorites-import-input" aria-label="{{ t "favorites.import" }}">
-                <button type="submit" form="favorites-import-form" class="btn-secondary" data-loading-text="{{ t "action.importing" }}">{{ t "favorites.import" }}</button>
-                <button type="submit" form="favorites-clear-form" class="btn-danger">{{ t "favorites.clear" }}</button>
-            </div>
-        </section>
-        <form id="favorites-import-form" action="{{ path "/favorites/import" }}" method="post" enctype="multipart/form-data" class="favorites-import-form">
-            {{if .CSRFToken}}<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">{{end}}
-        </form>
-        <form id="favorites-clear-form" action="{{ path "/favorites" }}" method="post" class="favorites-clear-form" data-action="clear-favorites-form" data-confirm="{{ t "favorites.confirm_clear" }}">
-            {{if .CSRFToken}}<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">{{end}}
-            <input type="hidden" name="_method" value="DELETE">
-        </form>
         <section class="section-card" aria-labelledby="more-preferences-heading">
-            <h2 id="more-preferences-heading">{{ t "prefs.more" }}</h2>
+            <h2 class="section-card-title" id="more-preferences-heading">{{ t "prefs.more" }}</h2>
             <ul class="hub-list">
                 {{range .PreferencePages}}<li class="hub-item"><a class="hub-link" href="{{path .Path}}"><span class="hub-title">{{t .TitleKey}}</span><span class="hub-desc">{{t .DescriptionKey}}</span></a></li>{{end}}
             </ul>

@@ -11,12 +11,12 @@
     </header>
 
         <section class="section-card" id="overview" aria-labelledby="mcp-overview-heading">
-            <h2 id="mcp-overview-heading">{{ t "mcp.overview_title" }}</h2>
+            <h2 class="section-card-title" id="mcp-overview-heading">{{ t "mcp.overview_title" }}</h2>
             <p>{{ t "mcp.overview_body" }}</p>
         </section>
 
         <section class="section-card" id="endpoint" aria-labelledby="mcp-endpoint-heading">
-            <h2 id="mcp-endpoint-heading">{{ t "mcp.endpoint_title" }}</h2>
+            <h2 class="section-card-title" id="mcp-endpoint-heading">{{ t "mcp.endpoint_title" }}</h2>
             <p>{{ t "mcp.endpoint_body" }}</p>
             <label for="mcp-endpoint">{{ t "mcp.canonical_url" }}</label>
             <input id="mcp-endpoint" class="form-input copy-value" type="text" readonly value="{{.MCPURL}}" aria-label="{{ t "mcp.canonical_url" }}">
@@ -28,12 +28,12 @@
         </section>
 
         <section class="section-card" id="authentication" aria-labelledby="mcp-authentication-heading">
-            <h2 id="mcp-authentication-heading">{{ t "mcp.authentication_title" }}</h2>
+            <h2 class="section-card-title" id="mcp-authentication-heading">{{ t "mcp.authentication_title" }}</h2>
             <p>{{ t "mcp.auth_intro" }} <a href="{{ path "/server/preferences/tokens" }}">{{ t "owner_tokens.title" }}</a> {{ t "mcp.auth_link_tail" }} {{ t "mcp.auth_warning" }}</p>
         </section>
 
         <section class="section-card" id="connect" aria-labelledby="mcp-connect-heading">
-            <h2 id="mcp-connect-heading">{{ t "mcp.connect_title" }}</h2>
+            <h2 class="section-card-title" id="mcp-connect-heading">{{ t "mcp.connect_title" }}</h2>
             <h3>{{ t "mcp.claude_heading" }}</h3>
             <div class="code-block"><pre><code>claude mcp add --transport http {{.MCPProjectName}} {{.MCPURL}} --header "Authorization: Bearer $MCP_TOKEN"</code></pre>
                 <button type="button" class="copy-btn" aria-label="{{ t "action.copy" }}"><span class="copy-icon">📋</span><span class="copy-text" aria-live="polite">{{ t "action.copy" }}</span></button>
@@ -65,7 +65,7 @@
         </section>
 
         <section class="section-card" id="tools" aria-labelledby="mcp-tools-heading">
-            <h2 id="mcp-tools-heading">{{ t "mcp.tools_title" }}</h2>
+            <h2 class="section-card-title" id="mcp-tools-heading">{{ t "mcp.tools_title" }}</h2>
             <p>{{ t "mcp.tools_description" }}</p>
             {{if .MCPTools}}
             <div class="table-wrapper"><table class="data-table">
@@ -78,7 +78,7 @@
         </section>
 
         <section class="section-card" id="limits" aria-labelledby="mcp-limits-heading">
-            <h2 id="mcp-limits-heading">{{ t "mcp.limits_title" }}</h2>
+            <h2 class="section-card-title" id="mcp-limits-heading">{{ t "mcp.limits_title" }}</h2>
             <ul>
                 <li>{{ t "mcp.limit_post" }}</li>
                 <li>{{ t "mcp.limit_api" }}</li>
@@ -88,7 +88,7 @@
         </section>
 
         <section class="section-card" id="troubleshooting" aria-labelledby="mcp-troubleshooting-heading">
-            <h2 id="mcp-troubleshooting-heading">{{ t "mcp.troubleshooting_title" }}</h2>
+            <h2 class="section-card-title" id="mcp-troubleshooting-heading">{{ t "mcp.troubleshooting_title" }}</h2>
             <div class="table-wrapper"><table class="data-table">
                 <thead><tr><th scope="col">{{ t "mcp.table_status" }}</th><th scope="col">{{ t "mcp.table_cause" }}</th><th scope="col">{{ t "mcp.table_action" }}</th></tr></thead>
                 <tbody>
@@ -101,7 +101,7 @@
         </section>
 
         <section class="section-card" id="project" aria-labelledby="mcp-project-heading">
-            <h2 id="mcp-project-heading">{{ t "mcp.project_title" }}</h2>
+            <h2 class="section-card-title" id="mcp-project-heading">{{ t "mcp.project_title" }}</h2>
             {{.MCPProject | markdownToHTML}}
         </section>
 </div>

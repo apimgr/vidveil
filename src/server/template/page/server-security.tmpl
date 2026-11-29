@@ -10,7 +10,7 @@
         </header>
 
         <section class="section-card" aria-labelledby="security-channels-heading">
-        <h2 id="security-channels-heading">{{ t "security.channels_title" }}</h2>
+        <h2 class="section-card-title" id="security-channels-heading">{{ t "security.channels_title" }}</h2>
         <p>{{ t "security.channels_intro" }}</p>
         <ul>
             {{range .Contacts}}
@@ -28,7 +28,7 @@
         </section>
 
         <section class="section-card" aria-labelledby="security-report-heading">
-        <h2 id="security-report-heading">{{ t "security.how_to_report_title" }}</h2>
+        <h2 class="section-card-title" id="security-report-heading">{{ t "security.how_to_report_title" }}</h2>
         <p>{{tf "security.how_to_report_body" "days" .DisclosureDays}}</p>
         {{if .ContactEnabled}}
         {{if .SecurityContactURL}}
@@ -41,7 +41,7 @@
         </section>
 
         <section class="section-card" aria-labelledby="security-more-heading">
-        <h2 id="security-more-heading">{{ t "security.more_info_title" }}</h2>
+        <h2 class="section-card-title" id="security-more-heading">{{ t "security.more_info_title" }}</h2>
         <ul>
             <li><a href="{{ path "/server/security/policy" }}">{{ t "security.policy_link" }}</a></li>
             <li><a href="{{ path "/server/security/thanks" }}">{{ t "security.thanks_link" }}</a></li>

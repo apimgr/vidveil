@@ -530,6 +530,8 @@ func ErrorCodeToHTTP(code string) int {
 		return 404
 	case "METHOD_NOT_ALLOWED":
 		return 405
+	case "UNSUPPORTED_MEDIA_TYPE":
+		return 415
 	case "CONFLICT":
 		return 409
 	case "RATE_LIMITED":
@@ -543,40 +545,42 @@ func ErrorCodeToHTTP(code string) int {
 
 // Standard error codes per AI.md PART 9
 const (
-	CodeBadRequest       = "BAD_REQUEST"
-	CodeValidation       = "VALIDATION_FAILED"
-	CodeUnauthorized     = "UNAUTHORIZED"
-	CodeTokenExpired     = "TOKEN_EXPIRED"
-	CodeTokenInvalid     = "TOKEN_INVALID"
-	Code2FARequired      = "2FA_REQUIRED"
-	Code2FAInvalid       = "2FA_INVALID"
-	CodeForbidden        = "FORBIDDEN"
-	CodeAccountLocked    = "ACCOUNT_LOCKED"
-	CodeNotFound         = "NOT_FOUND"
-	CodeMethodNotAllowed = "METHOD_NOT_ALLOWED"
-	CodeConflict         = "CONFLICT"
-	CodeRateLimited      = "RATE_LIMITED"
-	CodeServerError      = "SERVER_ERROR"
-	CodeMaintenance      = "MAINTENANCE"
+	CodeBadRequest           = "BAD_REQUEST"
+	CodeValidation           = "VALIDATION_FAILED"
+	CodeUnauthorized         = "UNAUTHORIZED"
+	CodeTokenExpired         = "TOKEN_EXPIRED"
+	CodeTokenInvalid         = "TOKEN_INVALID"
+	Code2FARequired          = "2FA_REQUIRED"
+	Code2FAInvalid           = "2FA_INVALID"
+	CodeForbidden            = "FORBIDDEN"
+	CodeAccountLocked        = "ACCOUNT_LOCKED"
+	CodeNotFound             = "NOT_FOUND"
+	CodeMethodNotAllowed     = "METHOD_NOT_ALLOWED"
+	CodeUnsupportedMediaType = "UNSUPPORTED_MEDIA_TYPE"
+	CodeConflict             = "CONFLICT"
+	CodeRateLimited          = "RATE_LIMITED"
+	CodeServerError          = "SERVER_ERROR"
+	CodeMaintenance          = "MAINTENANCE"
 )
 
 // Standard error messages per AI.md PART 9
 const (
-	MsgBadRequest       = "Invalid request format"
-	MsgValidation       = "Validation failed"
-	MsgUnauthorized     = "Authentication required"
-	MsgTokenExpired     = "Token has expired"
-	MsgTokenInvalid     = "Invalid token"
-	Msg2FARequired      = "Two-factor authentication required"
-	Msg2FAInvalid       = "Invalid 2FA code"
-	MsgForbidden        = "Permission denied"
-	MsgAccountLocked    = "Account locked"
-	MsgNotFound         = "Resource not found"
-	MsgMethodNotAllowed = "Method not allowed"
-	MsgConflict         = "Resource already exists"
-	MsgRateLimited      = "Too many requests"
-	MsgServerError      = "Internal server error"
-	MsgMaintenance      = "Service unavailable"
+	MsgBadRequest           = "Invalid request format"
+	MsgValidation           = "Validation failed"
+	MsgUnauthorized         = "Authentication required"
+	MsgTokenExpired         = "Token has expired"
+	MsgTokenInvalid         = "Invalid token"
+	Msg2FARequired          = "Two-factor authentication required"
+	Msg2FAInvalid           = "Invalid 2FA code"
+	MsgForbidden            = "Permission denied"
+	MsgAccountLocked        = "Account locked"
+	MsgNotFound             = "Resource not found"
+	MsgMethodNotAllowed     = "Method not allowed"
+	MsgUnsupportedMediaType = "Unsupported media type"
+	MsgConflict             = "Resource already exists"
+	MsgRateLimited          = "Too many requests"
+	MsgServerError          = "Internal server error"
+	MsgMaintenance          = "Service unavailable"
 )
 
 // renderResponse renders appropriate response based on client type

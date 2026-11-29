@@ -150,8 +150,7 @@ func readHostnameFile(siteDir string) string {
 }
 
 // resolveServerAddr resolves the running server's loopback address the same
-// way --status resolves it: configured port, overridden by the same env
-// vars main.go honors (VIDVEIL_PORT > PORT), falling back to server.yml.
+// way --status resolves it: PORT overrides the configured server port.
 func resolveServerAddr(configDir, dataDir string) string {
 	cfg, _, err := config.LoadAppConfig(configDir, dataDir)
 	if err != nil {
@@ -159,9 +158,7 @@ func resolveServerAddr(configDir, dataDir string) string {
 	}
 
 	port := cfg.Server.Port
-	if envPort := os.Getenv("VIDVEIL_PORT"); envPort != "" {
-		port = envPort
-	} else if envPort := os.Getenv("PORT"); envPort != "" {
+	if envPort := os.Getenv("PORT"); envPort != "" {
 		port = envPort
 	}
 	if port == "" {
@@ -190,6 +187,7 @@ type healthzI2P struct {
 // healthzResponse holds the /server/healthz fields the CLI needs for
 // `tor status` and `--status`.
 type healthzResponse struct {
+	Status   string `json:"status"`
 	Uptime   string `json:"uptime"`
 	Mode     string `json:"mode"`
 	Features struct {
@@ -198,13 +196,12 @@ type healthzResponse struct {
 	} `json:"features"`
 }
 
-// queryHealthz fetches the public /server/healthz JSON from the running
-// server, or nil if the server is unreachable or the response can't be
-// parsed. Healthz is public/unauthenticated per AI.md PART 13-15 — it is
-// intentionally separate from the loopback-only /server/tor/* control
-// channel used for mutating Tor operations.
-func queryHealthz(configDir, dataDir string) *healthzResponse {
-	addr := resolveServerAddr(configDir, dataDir)
+// queryHealthz fetches the public /server/healthz JSON at addr, or nil if the
+// server is unreachable or the response can't be parsed. Healthz is
+// public/unauthenticated per AI.md PART 13-15 — it is intentionally separate
+// from the loopback-only /server/tor/* control channel used for mutating Tor
+// operations.
+func queryHealthz(addr string) *healthzResponse {
 	if addr == "" {
 		return nil
 	}
@@ -222,7 +219,7 @@ func queryHealthz(configDir, dataDir string) *healthzResponse {
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	if resp.StatusCode != http.StatusOK {
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusServiceUnavailable {
 		return nil
 	}
 

@@ -194,6 +194,9 @@ func TestListBackups_FiltersNonBackupFiles(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(backupDir, "readme.txt"), []byte("text"), 0644); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(backupDir, "another-app_backup_2026-01-01.tar.gz"), []byte("other"), 0644); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(backupDir, "vidveil_backup_2026-01-01_120000.tar.gz"), []byte("b"), 0644); err != nil {
 		t.Fatal(err)
 	}

@@ -804,22 +804,11 @@ type ScheduleConfig struct {
 
 // ScheduleTaskConfig holds per-task scheduler settings per AI.md PART 18
 type ScheduleTaskConfig struct {
-	Schedule      string                   `yaml:"schedule"`
-	Enabled       bool                     `yaml:"enabled"`
-	RetryOnFail   bool                     `yaml:"retry_on_fail,omitempty"`
-	RetryDelay    string                   `yaml:"retry_delay,omitempty"`
-	Verify        bool                     `yaml:"verify,omitempty"`
-	RestartOnFail bool                     `yaml:"restart_on_fail,omitempty"`
-	Retention     *ScheduleRetentionConfig `yaml:"retention,omitempty"`
-}
-
-// ScheduleRetentionConfig holds backup retention settings per AI.md PART 18
-type ScheduleRetentionConfig struct {
-	MaxBackups   int    `yaml:"max_backups"`
-	KeepWeekly   int    `yaml:"keep_weekly"`
-	KeepMonthly  int    `yaml:"keep_monthly"`
-	KeepYearly   int    `yaml:"keep_yearly"`
-	MaxTotalSize string `yaml:"max_total_size"`
+	Schedule    string `yaml:"schedule"`
+	Enabled     bool   `yaml:"enabled"`
+	RetryOnFail bool   `yaml:"retry_on_fail,omitempty"`
+	RetryDelay  string `yaml:"retry_delay,omitempty"`
+	Timeout     string `yaml:"timeout,omitempty"`
 }
 
 // SSLConfig holds SSL/TLS settings
@@ -1148,8 +1137,6 @@ type AppLogConfig struct {
 
 // RateLimitConfig holds rate limiting settings
 type RateLimitConfig struct {
-	Requests     int                  `yaml:"requests"`
-	Window       int                  `yaml:"window"`
 	Read         RateLimitClassConfig `yaml:"read"`
 	Write        RateLimitClassConfig `yaml:"write"`
 	Health       RateLimitClassConfig `yaml:"health"`
@@ -1537,6 +1524,7 @@ type WebConfig struct {
 	Announcements AnnouncementsConfig `yaml:"announcements"`
 	Robots        RobotsConfig        `yaml:"robots"`
 	Security      WebSecurityConfig   `yaml:"security"`
+	Reports       WebReportsConfig    `yaml:"reports"`
 	CSP           CSPConfig           `yaml:"csp"`
 	CSRF          CSRFConfig          `yaml:"csrf"`
 	Footer        FooterConfig        `yaml:"footer"`
@@ -1548,6 +1536,12 @@ type WebConfig struct {
 	LLMS LLMSConfig `yaml:"llms"`
 	// APIContact is the contact address advertised to API consumers.
 	APIContact string `yaml:"api_contact"`
+}
+
+// WebReportsConfig controls public browser-report intake limits per AI.md PART 11.
+type WebReportsConfig struct {
+	RateLimitPerMinute  int `yaml:"rate_limit_per_minute"`
+	RateLimitPerIPBurst int `yaml:"rate_limit_per_ip_burst"`
 }
 
 // LLMSConfig controls generated llms.txt output per AI.md PART 14.
@@ -1751,10 +1745,7 @@ type TwitterCardConfig struct {
 
 // CSRFConfig holds CSRF settings per AI.md PART 16 → CSRF Protection
 type CSRFConfig struct {
-	Enabled     bool   `yaml:"enabled"`
-	TokenLength int    `yaml:"token_length"`
-	CookieName  string `yaml:"cookie_name"`
-	HeaderName  string `yaml:"header_name"`
+	Enabled bool `yaml:"enabled"`
 	// Secure sets the Secure cookie flag: "auto" (https only), "true", or "false"
 	Secure string `yaml:"secure"`
 	// ExemptPaths lists endpoints exempt from CSRF (OAuth callbacks, webhook receivers).
@@ -2121,26 +2112,23 @@ func DefaultAppConfig() *AppConfig {
 				Timezone:      "America/New_York",
 				CatchUpWindow: "1h",
 				Tasks: map[string]ScheduleTaskConfig{
-					"ssl_renewal":      {Schedule: "0 3 * * *", Enabled: true},
-					"database_check":   {Schedule: "@every 1m", Enabled: true},
-					"disk_check":       {Schedule: "@every 5m", Enabled: true},
-					"geoip_update":     {Schedule: "0 3 * * 0", Enabled: true, RetryOnFail: true, RetryDelay: "1h"},
-					"blocklist_update": {Schedule: "0 4 * * *", Enabled: true, RetryOnFail: true, RetryDelay: "1h"},
-					"cve_update":       {Schedule: "0 5 * * *", Enabled: true, RetryOnFail: true, RetryDelay: "1h"},
-					"update_check":     {Schedule: "0 6 * * *", Enabled: true},
-					"token_cleanup":    {Schedule: "@every 15m", Enabled: true},
-					"keyserver_retry":  {Schedule: "@every 15m", Enabled: true},
-					"log_rotation":     {Schedule: "0 0 * * *", Enabled: true},
-					"backup_daily": {
-						Schedule: "0 2 * * *", Enabled: true, Verify: true,
-						Retention: &ScheduleRetentionConfig{
-							MaxBackups: 1, KeepWeekly: 0, KeepMonthly: 0, KeepYearly: 0,
-							MaxTotalSize: "10%",
-						},
-					},
-					"backup_hourly":    {Schedule: "@hourly", Enabled: false},
-					"healthcheck_self": {Schedule: "@every 5m", Enabled: true},
-					"tor_health":       {Schedule: "@every 10m", Enabled: true, RestartOnFail: true},
+					"ssl_renewal":      {Schedule: "0 3 * * *", Enabled: true, Timeout: "1h"},
+					"geoip_update":     {Schedule: "0 3 * * 0", Enabled: true, RetryOnFail: true, RetryDelay: "1h", Timeout: "1h"},
+					"blocklist_update": {Schedule: "0 4 * * *", Enabled: true, RetryOnFail: true, RetryDelay: "1h", Timeout: "1h"},
+					"security_cleanup": {Schedule: "30 3 * * *", Enabled: true, Timeout: "1h"},
+					"keyserver_retry":  {Schedule: "@every 15m", Enabled: true, Timeout: "1h"},
+					"cve_update":       {Schedule: "0 5 * * *", Enabled: true, RetryOnFail: true, RetryDelay: "1h", Timeout: "1h"},
+					"update_check":     {Schedule: "0 6 * * *", Enabled: true, Timeout: "1h"},
+					"token_cleanup":    {Schedule: "@every 15m", Enabled: true, Timeout: "1h"},
+					"ip_block_cleanup": {Schedule: "@every 1m", Enabled: true, Timeout: "1h"},
+					"log_rotation":     {Schedule: "0 0 * * *", Enabled: true, Timeout: "1h"},
+					"backup_daily":     {Schedule: "0 2 * * *", Enabled: true, Timeout: "1h"},
+					"backup_hourly":    {Schedule: "@hourly", Enabled: false, Timeout: "1h"},
+					"disk_check":       {Schedule: "@every 5m", Enabled: true, Timeout: "1h"},
+					"database_check":   {Schedule: "@every 1m", Enabled: true, Timeout: "1h"},
+					"healthcheck_self": {Schedule: "@every 5m", Enabled: true, Timeout: "1h"},
+					"tor_health":       {Schedule: "@every 10m", Enabled: true, Timeout: "1h"},
+					"i2p_health":       {Schedule: "@every 10m", Enabled: true, Timeout: "1h"},
 				},
 			},
 			SSL: SSLConfig{
@@ -2242,8 +2230,6 @@ func DefaultAppConfig() *AppConfig {
 				},
 			},
 			RateLimit: RateLimitConfig{
-				Requests:     500,
-				Window:       60,
 				Read:         RateLimitClassConfig{Requests: 120, Window: 60},
 				Write:        RateLimitClassConfig{Requests: 10, Window: 60},
 				Health:       RateLimitClassConfig{Requests: 120, Window: 60},
@@ -2442,6 +2428,7 @@ func DefaultAppConfig() *AppConfig {
 			},
 		},
 		Web: WebConfig{
+			Reports:    WebReportsConfig{RateLimitPerMinute: 60, RateLimitPerIPBurst: 10},
 			LLMS:       LLMSConfig{Enabled: true, IncludeEndpoints: true, IncludeSchemas: false, CustomSections: []string{}},
 			APIContact: "api@" + fqdn,
 			UI: UIConfig{
@@ -2474,9 +2461,6 @@ func DefaultAppConfig() *AppConfig {
 			},
 			CSRF: CSRFConfig{
 				Enabled:     true,
-				TokenLength: 32,
-				CookieName:  "csrf_token",
-				HeaderName:  "X-CSRF-Token",
 				Secure:      "auto",
 				ExemptPaths: []string{defaultAPIBase + "/webhooks/*"},
 			},
@@ -2630,9 +2614,6 @@ func LoadAppConfig(configDir, dataDir string) (*AppConfig, string, error) {
 		fmt.Fprintf(os.Stderr, "Warning: failed to parse %s (%v), using default configuration\n", configPath, err)
 		cfg = DefaultAppConfig()
 		clearGeneratedSecretDefaults(cfg)
-	}
-	if err := validateCacheConnection(cfg); err != nil {
-		return nil, "", err
 	}
 	cfg.LegacyAppSecrets = legacySecrets
 	if cfg.Server.Backup.EncryptionPassword == "********" {
@@ -3047,6 +3028,14 @@ func collectYAMLOverrides(base, overlay *yaml.Node, prefix string, output *[]str
 // Rule: If config setting is invalid, warn and replace with default. Never fail startup.
 func validateConfig(cfg *AppConfig) {
 	defaults := DefaultAppConfig()
+	if cfg.Web.Reports.RateLimitPerMinute <= 0 {
+		fmt.Fprintf(os.Stderr, "Warning: invalid web.reports.rate_limit_per_minute, using default %d\n", defaults.Web.Reports.RateLimitPerMinute)
+		cfg.Web.Reports.RateLimitPerMinute = defaults.Web.Reports.RateLimitPerMinute
+	}
+	if cfg.Web.Reports.RateLimitPerIPBurst <= 0 {
+		fmt.Fprintf(os.Stderr, "Warning: invalid web.reports.rate_limit_per_ip_burst, using default %d\n", defaults.Web.Reports.RateLimitPerIPBurst)
+		cfg.Web.Reports.RateLimitPerIPBurst = defaults.Web.Reports.RateLimitPerIPBurst
+	}
 	validateWebUINotifications(&cfg.Server.Notifications.WebUI, defaults.Server.Notifications.WebUI)
 	accent := strings.TrimSpace(cfg.Web.UI.Accent)
 	if accent != "" && !regexp.MustCompile(`^#[0-9A-Fa-f]{6}$`).MatchString(accent) {
@@ -3120,11 +3109,6 @@ func validateConfig(cfg *AppConfig) {
 		cfg.Server.APIVersion = defaults.Server.APIVersion
 	}
 
-	// Validate rate limit window (must be positive)
-	if cfg.Server.RateLimit.Window < 0 {
-		fmt.Fprintf(os.Stderr, "Warning: invalid rate_limit.window %d, using default 60\n", cfg.Server.RateLimit.Window)
-		cfg.Server.RateLimit.Window = 60
-	}
 	for name, pair := range map[string]*RateLimitClassConfig{"read": &cfg.Server.RateLimit.Read, "write": &cfg.Server.RateLimit.Write, "health": &cfg.Server.RateLimit.Health, "strict": &cfg.Server.RateLimit.Strict, "auth_failures": &cfg.Server.RateLimit.AuthFailures} {
 		fallback := defaults.Server.RateLimit.Read
 		switch name {
@@ -3141,7 +3125,7 @@ func validateConfig(cfg *AppConfig) {
 			fmt.Fprintf(os.Stderr, "Warning: invalid rate_limit.%s.requests, using default %d\n", name, fallback.Requests)
 			pair.Requests = fallback.Requests
 		}
-		if pair.Window <= 0 {
+		if pair.Window < 1 || pair.Window > 86400 {
 			fmt.Fprintf(os.Stderr, "Warning: invalid rate_limit.%s.window, using default %d\n", name, fallback.Window)
 			pair.Window = fallback.Window
 		}
@@ -3149,12 +3133,6 @@ func validateConfig(cfg *AppConfig) {
 	if cfg.Server.RateLimit.GlobalBurst <= 0 {
 		fmt.Fprintf(os.Stderr, "Warning: invalid rate_limit.global_burst, using default %d\n", defaults.Server.RateLimit.GlobalBurst)
 		cfg.Server.RateLimit.GlobalBurst = defaults.Server.RateLimit.GlobalBurst
-	}
-
-	// Validate rate limit requests (must be positive)
-	if cfg.Server.RateLimit.Requests < 0 {
-		fmt.Fprintf(os.Stderr, "Warning: invalid rate_limit.requests %d, using default 500\n", cfg.Server.RateLimit.Requests)
-		cfg.Server.RateLimit.Requests = 500
 	}
 
 	// Validate SSL settings
@@ -3283,14 +3261,6 @@ func normalizeIPCIDR(raw string) (string, error) {
 	}
 	bits, _ := network.Mask.Size()
 	return fmt.Sprintf("%s/%d", ip.String(), bits), nil
-}
-
-func validateCacheConnection(cfg *AppConfig) error {
-	cache := cfg.Server.Cache
-	if cache.URL != "" && (cache.Host != "" || cache.Port != 0 || cache.Username != "" || cache.Password != "") {
-		return fmt.Errorf("server.cache.url cannot be combined with server.cache.host, port, username, or password")
-	}
-	return nil
 }
 
 func validatePGPKeyservers(cfg *AppConfig) {

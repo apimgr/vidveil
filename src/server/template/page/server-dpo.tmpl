@@ -9,7 +9,7 @@
         {{if .DPOName}}<p class="page-lead">{{.DPOName}}</p>{{else}}<p class="page-lead">{{ t "dpo.no_email" }}</p>{{end}}
     </header>
     <section class="section-card" aria-labelledby="dpo-contact-heading">
-        <h2 id="dpo-contact-heading">{{ t "privacy.questions" }}</h2>
+        <h2 class="section-card-title" id="dpo-contact-heading">{{ t "privacy.questions" }}</h2>
         {{ if .DPOEmail }}
         <p><a href="mailto:{{ .DPOEmail }}">{{ .DPOEmail }}</a></p>
         {{ else }}

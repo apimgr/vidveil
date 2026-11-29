@@ -81,6 +81,11 @@ web:
 MCP is available at `/api/{api_version}/server/mcp`, `/api/mcp`, and `/mcp`.
 The discovery file is available at `/.well-known/llms.txt` and `/llms.txt`.
 `web.api_contact` and `web.security.contact` populate the contact section.
+`web.reports.rate_limit_per_minute` and `web.reports.rate_limit_per_ip_burst`
+set simultaneous per-IP weighted-window ceilings for browser Reporting API
+requests across all report types. Their defaults are 60 per minute and 10 per
+10 seconds; every request with a recognized route and supported report media
+type counts against both limits.
 `server.tokens` controls the active linked-token limit, sliding owner-cookie
 lifetime, and optional idle-owner purge. When `idle_purge_days` is greater
 than zero, the built-in daily scheduler removes tokens for owners with no
@@ -297,12 +302,12 @@ challenge.
 | `DATABASE_DRIVER` | First-run database driver when `DATABASE_URL` is unset (`sqlite` or `libsql`) |
 | `DATABASE_URL` | First-run database connection string; scheme selects the driver, saved to config (credential-bearing URLs go in `secrets.yml`) and ignored after initialization |
 | `CACHE_URL` | First-run cache connection string (`valkey://` or `redis://`); saved to config (credential-bearing URLs go in `secrets.yml`) and ignored after initialization |
+| `I2P_ENABLED` | Set the I2P eepsite state, subject to the documented CLI and configuration precedence |
 
 For `server.cache`, configure either `url` or the individual `host`/`port`/
 `username`/`password` fields. A URL combined with any individual connection
 field is rejected during startup. Clear the individual fields when switching
 an existing configuration to a URL.
-| `I2P_ENABLED` | Set the I2P eepsite state, subject to the documented CLI and configuration precedence |
 
 SMTP environment variables override the corresponding email settings when
 non-empty, as explicitly documented by the startup contract:
@@ -450,36 +455,33 @@ server:
         schedule: '@every 5m'
         enabled: true
       backup_daily:
-        schedule: 0 2 * * *
+        schedule: "0 2 * * *"
         enabled: true
-        verify: true
-        retention:
-          max_backups: 1
-          keep_weekly: 0
-          keep_monthly: 0
-          keep_yearly: 0
-          max_total_size: 10%
+        timeout: 1h
       backup_hourly:
         schedule: '@hourly'
         enabled: false
-      database_check:
+      ssl_renewal:
+        schedule: "0 3 * * *"
+        enabled: true
+      security_cleanup:
+        schedule: "30 3 * * *"
+        enabled: true
+      ip_block_cleanup:
         schedule: '@every 1m'
         enabled: true
-      disk_check:
-        schedule: '@every 5m'
-        enabled: true
       blocklist_update:
-        schedule: 0 4 * * *
+        schedule: "0 4 * * *"
         enabled: true
         retry_on_fail: true
         retry_delay: 1h
       cve_update:
-        schedule: 0 5 * * *
+        schedule: "0 5 * * *"
         enabled: true
         retry_on_fail: true
         retry_delay: 1h
       geoip_update:
-        schedule: 0 3 * * 0
+        schedule: "0 3 * * 0"
         enabled: true
         retry_on_fail: true
         retry_delay: 1h
@@ -489,14 +491,8 @@ server:
       keyserver_retry:
         schedule: '@every 15m'
         enabled: true
-      dataset_health_refresh:
-        schedule: '@every 1m'
-        enabled: true
       log_rotation:
-        schedule: 0 0 * * *
-        enabled: true
-      ssl_renewal:
-        schedule: 0 3 * * *
+        schedule: "0 0 * * *"
         enabled: true
       token_cleanup:
         schedule: '@every 15m'
@@ -504,9 +500,11 @@ server:
       tor_health:
         schedule: '@every 10m'
         enabled: true
-        restart_on_fail: true
+      i2p_health:
+        schedule: '@every 10m'
+        enabled: true
       update_check:
-        schedule: 0 6 * * *
+        schedule: "0 6 * * *"
         enabled: true
   ssl:
     enabled: false
@@ -593,8 +591,6 @@ server:
       enabled: true
       format: logfmt
   rate_limit:
-    requests: 500
-    window: 60
     read:
       requests: 120
       window: 60
@@ -604,6 +600,12 @@ server:
     health:
       requests: 120
       window: 60
+    strict:
+      requests: 10
+      window: 900
+    auth_failures:
+      requests: 5
+      window: 900
     global_burst: 240
   limits:
     max_body_size: 10MB
@@ -856,6 +858,11 @@ web:
     theme: dark
     # Brand color as #RRGGBB; invalid values are ignored and low contrast is adjusted per theme.
     accent: ""
+  reports:
+    # Weighted sliding-window limit shared across browser report endpoints and report types.
+    rate_limit_per_minute: 60
+    # Short-window ceiling; both limits apply simultaneously.
+    rate_limit_per_ip_burst: 10
   announcements:
     enabled: true
     messages: []
@@ -894,9 +901,6 @@ web:
     reports_sample_rate: 1
   csrf:
     enabled: true
-    token_length: 32
-    cookie_name: csrf_token
-    header_name: X-CSRF-Token
     secure: auto
     exempt_paths:
       - /api/v1/webhooks/*

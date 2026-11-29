@@ -22,6 +22,7 @@
         {{if .SelfForm}}
         <form method="get" action="{{ path "/search" }}" class="filters-form" id="filters-form" data-action="filters-submit">
         <input type="hidden" name="q" value="{{.Query}}">
+        <input type="hidden" name="engines" value="__none__">
         {{end}}
         <div class="filters-grid">
             <div class="filter-group">
@@ -63,7 +64,7 @@
             </div>
             {{else}}
             <div class="filter-group filter-group--sources">
-                <label class="filter-label">{{ t "filter.sources" }}</label>
+                <span class="filter-label">{{ t "filter.sources" }}</span>
                 <details class="source-filter-wrapper" id="source-filter-wrapper">
                     <summary class="source-filter-toggle" id="source-filter-toggle">
                         <span id="source-filter-label">{{ t "filter.all_sources" }}</span>
@@ -76,16 +77,20 @@
                             <span class="source-option-label">{{ t "filter.preview_first" }}</span>
                         </label>
                         <label class="source-option">
-                            <input type="checkbox" id="source-all" checked data-action="toggle-all-sources">
+                            <input type="checkbox" id="source-all" name="engines" value="__all__"{{if .AllSourcesSelected}} checked{{end}} data-action="toggle-all-sources">
                             <span class="source-option-label">{{ t "filter.all_sources" }}</span>
                         </label>
                         <div class="source-options" id="source-options">
-                            {{/* Source checkboxes (name="engines", value=source) populated
-                                 dynamically by JS as results stream in - see addSourceCheckbox
-                                 in app.js. Without JS this list stays empty (no sources are
-                                 known before the server has already returned results), so the
-                                 "Sources" control is JS-enhancement-only by nature; duration/
-                                 quality/sort remain fully server-authoritative and no-JS-safe. */}}
+                            {{if .Sources}}
+                            {{range .Sources}}
+                            <label class="source-option" data-source="{{.Name}}">
+                                <input type="checkbox" name="engines" value="{{.Name}}"{{if .Selected}} checked{{end}}>
+                                <span class="source-option-label">{{if .DisplayName}}{{.DisplayName}}{{else}}{{.Name}}{{end}}</span>
+                            </label>
+                            {{end}}
+                            {{else}}
+                            <p class="source-options-empty">{{ t "filter.no_sources" }}</p>
+                            {{end}}
                         </div>
                     </div>
                 </details>

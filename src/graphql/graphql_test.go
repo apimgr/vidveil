@@ -120,7 +120,7 @@ func TestHandleExecutesAndValidatesGraphQL(t *testing.T) {
 	}
 }
 
-func TestHandlePreExecutionErrorsUseCanonicalEnvelope(t *testing.T) {
+func TestHandleMalformedGraphQLRequestUsesGraphQLResponseMap(t *testing.T) {
 	h := NewHandler(nil, nil)
 	r := httptest.NewRequest(http.MethodPost, "/api/v1/server/graphql", strings.NewReader("{"))
 	w := httptest.NewRecorder()
@@ -128,22 +128,28 @@ func TestHandlePreExecutionErrorsUseCanonicalEnvelope(t *testing.T) {
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want 400", w.Code)
 	}
-	var response apiError
-	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
-		t.Fatalf("decode canonical error: %v", err)
+	if w.Header().Get("Content-Type") != "application/graphql-response+json" {
+		t.Fatalf("Content-Type = %q, want application/graphql-response+json", w.Header().Get("Content-Type"))
 	}
-	if response.OK || response.Error != "BAD_REQUEST" || response.Message == "" {
-		t.Fatalf("error response = %#v", response)
+	var response graphQLRequestError
+	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode GraphQL request error: %v", err)
+	}
+	if len(response.Errors) != 1 || response.Errors[0].Message == "" {
+		t.Fatalf("GraphQL request error = %#v", response)
 	}
 }
 
-func TestHandleGETWithoutQueryShowsUsage(t *testing.T) {
+func TestHandleGETWithoutQueryUsesGraphQLRequestError(t *testing.T) {
 	h := NewHandler(nil, nil)
 	r := httptest.NewRequest(http.MethodGet, "/api/v1/server/graphql", nil)
 	w := httptest.NewRecorder()
 	h.Handle(w, r)
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Supply a query parameter") {
-		t.Fatalf("GET missing-query response = %d %q", w.Code, w.Body.String())
+	if w.Code != http.StatusUnprocessableEntity || w.Header().Get("Content-Type") != "application/graphql-response+json" {
+		t.Fatalf("GET missing-query response = %d %q", w.Code, w.Header().Get("Content-Type"))
+	}
+	if got, want := strings.TrimSpace(w.Body.String()), `{"errors":[{"message":"Missing required query parameter: query"}]}`; got != want {
+		t.Fatalf("GET missing-query body = %s, want %s", got, want)
 	}
 }
 

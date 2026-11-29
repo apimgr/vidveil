@@ -23,7 +23,8 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
-	"encoding/hex"
+	"encoding/base64"
+	"encoding/binary"
 	"fmt"
 	"io"
 	"net/http"
@@ -35,6 +36,7 @@ import (
 	"github.com/apimgr/vidveil/src/config"
 	"github.com/apimgr/vidveil/src/server/handler"
 	mcpserver "github.com/apimgr/vidveil/src/server/mcp"
+	"github.com/apimgr/vidveil/src/server/service/apitoken"
 	"github.com/apimgr/vidveil/src/server/service/logging"
 	"github.com/apimgr/vidveil/src/server/service/secret"
 	"github.com/apimgr/vidveil/src/server/service/urlvar"
@@ -42,15 +44,15 @@ import (
 
 // newCSRFMiddleware returns a middleware that implements the double-submit cookie
 // pattern for CSRF protection per AI.md PART 16 → CSRF Protection.
-func newCSRFMiddleware(cfg config.CSRFConfig, logger *logging.AppLogger, secretManagers ...*secret.Manager) func(http.Handler) http.Handler {
-	var secretManager *secret.Manager
-	if len(secretManagers) > 0 {
-		secretManager = secretManagers[0]
-	}
+func newCSRFMiddleware(cfg config.CSRFConfig, logger *logging.AppLogger, secretManager *secret.Manager) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if strings.HasPrefix(r.URL.Path, "/api/") || isMCPPath(r.URL.Path) || mcpserver.IsInternalDispatch(r.Context()) {
 				next.ServeHTTP(w, r)
+				return
+			}
+			if secretManager == nil {
+				http.Error(w, "CSRF protection is unavailable", http.StatusInternalServerError)
 				return
 			}
 
@@ -59,13 +61,13 @@ func newCSRFMiddleware(cfg config.CSRFConfig, logger *logging.AppLogger, secretM
 
 			// Read the existing CSRF cookie value (may be empty).
 			existingToken := ""
-			if c, err := r.Cookie(cfg.CookieName); err == nil {
+			if c, err := r.Cookie(csrfTokenCookieName); err == nil {
 				existingToken = c.Value
 			}
 
 			var csrfSecret []byte
 			tokenValid := existingToken != ""
-			if secretManager != nil {
+			{
 				var err error
 				csrfSecret, err = secretManager.Get(r.Context(), secret.CSRFTokenSecret)
 				if err != nil {
@@ -73,8 +75,9 @@ func newCSRFMiddleware(cfg config.CSRFConfig, logger *logging.AppLogger, secretM
 					return
 				}
 				if tokenValid {
+					ownerToken := csrfOwnerToken(r)
 					tokenValid, err = secretManager.ValidateDerivedWithPrevious(r.Context(), secret.CSRFTokenSecret, func(key []byte) bool {
-						return csrfSignedTokenValid(existingToken, key)
+						return csrfSignedTokenValid(existingToken, key, ownerToken)
 					})
 					if err != nil {
 						http.Error(w, "CSRF protection is unavailable", http.StatusInternalServerError)
@@ -92,7 +95,7 @@ func newCSRFMiddleware(cfg config.CSRFConfig, logger *logging.AppLogger, secretM
 					return
 				}
 				// Accept token from header or form field (double-submit pattern).
-				submitted := r.Header.Get(cfg.HeaderName)
+				submitted := r.Header.Get(csrfTokenHeaderName)
 				if submitted == "" {
 					// r.FormValue self-dispatches to ParseMultipartForm (multipart
 					// bodies, e.g. the favorites-import form) or ParseForm
@@ -101,14 +104,10 @@ func newCSRFMiddleware(cfg config.CSRFConfig, logger *logging.AppLogger, secretM
 					// (empty) URL query alone and permanently block the multipart
 					// fallback (FormValue only self-parses when r.Form == nil),
 					// causing every multipart CSRF submission to be rejected.
-					submitted = r.FormValue(cfg.CookieName)
+					submitted = r.FormValue(csrfTokenCookieName)
 				}
 				// Constant-time comparison per AI.md PART 11 (CSRF tokens are credentials).
-				// Hash both values so attacker-controlled token lengths cannot make
-				// ConstantTimeCompare return early on a length mismatch.
-				submittedHash := sha256.Sum256([]byte(submitted))
-				existingHash := sha256.Sum256([]byte(existingToken))
-				if submitted == "" || subtle.ConstantTimeCompare(submittedHash[:], existingHash[:]) != 1 {
+				if !csrfCanonicalToken(submitted) || !csrfCanonicalToken(existingToken) || subtle.ConstantTimeCompare([]byte(submitted), []byte(existingToken)) != 1 {
 					authpad.Wait(authStart)
 					csrfDeny(w, r, "token_mismatch", r.URL.Path, logger)
 					return
@@ -120,17 +119,13 @@ func newCSRFMiddleware(cfg config.CSRFConfig, logger *logging.AppLogger, secretM
 			// Reissue when missing or revoked; otherwise keep the token stable.
 			token := existingToken
 			if !tokenValid {
-				if secretManager != nil {
-					token = csrfSignedTokenFrom(rand.Reader, cfg.TokenLength, csrfSecret)
-				} else {
-					token = csrfGenToken(cfg.TokenLength)
-				}
+				token = csrfSignedTokenFrom(rand.Reader, csrfSecret, csrfOwnerToken(r))
 				if token == "" {
 					http.Error(w, "CSRF protection is unavailable", http.StatusInternalServerError)
 					return
 				}
 				http.SetCookie(w, &http.Cookie{
-					Name:  cfg.CookieName,
+					Name:  csrfTokenCookieName,
 					Value: token,
 					Path:  "/",
 					// session-scoped (no persistent CSRF cookies)
@@ -256,52 +251,63 @@ func csrfDeny(w http.ResponseWriter, r *http.Request, reason, endpoint string, l
 	_, _ = fmt.Fprintf(w, `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>403 Forbidden</title></head><body><h1>403 Forbidden</h1><p>%s</p></body></html>`, message)
 }
 
-// csrfGenToken generates a random hex-encoded CSRF token of tokenLength bytes.
-func csrfGenToken(tokenLength int) string {
-	return csrfGenTokenFrom(rand.Reader, tokenLength)
-}
+const (
+	csrfTokenCookieName = "csrf_token"
+	csrfTokenHeaderName = "X-CSRF-Token"
+	csrfTokenBytes      = 64
+	csrfNonceBytes      = 32
+	csrfDomainSeparator = "csrf-v1\x00"
+)
 
-func csrfGenTokenFrom(random io.Reader, tokenLength int) string {
-	if tokenLength <= 0 {
-		tokenLength = 32
-	}
-	b := make([]byte, tokenLength)
-	if _, err := io.ReadFull(random, b); err != nil {
-		// Never emit a predictable token if the system CSPRNG fails. Returning an
-		// empty token causes protected requests to fail closed in the middleware.
+func csrfOwnerToken(r *http.Request) string {
+	cookie, err := r.Cookie(apitoken.OwnerCookieName)
+	if err != nil {
 		return ""
 	}
-	return hex.EncodeToString(b)
+	return cookie.Value
 }
 
-func csrfSignedTokenFrom(random io.Reader, tokenLength int, key []byte) string {
-	nonce := csrfGenTokenFrom(random, tokenLength)
-	if nonce == "" || len(key) == 0 {
-		return ""
-	}
-	mac := hmac.New(sha256.New, key)
-	_, _ = io.WriteString(mac, nonce)
-	return nonce + "." + hex.EncodeToString(mac.Sum(nil))
-}
-
-func csrfSignedTokenValid(token string, key []byte) bool {
+func csrfSignedTokenFrom(random io.Reader, key []byte, ownerToken string) string {
 	if len(key) == 0 {
+		return ""
+	}
+	data := make([]byte, csrfTokenBytes)
+	if _, err := io.ReadFull(random, data[:csrfNonceBytes]); err != nil {
+		return ""
+	}
+	copy(data[csrfNonceBytes:], csrfTokenMAC(key, ownerToken, data[:csrfNonceBytes]))
+	return base64.RawURLEncoding.EncodeToString(data)
+}
+
+func csrfSignedTokenValid(token string, key []byte, ownerToken string) bool {
+	if len(key) == 0 || !csrfCanonicalToken(token) {
 		return false
 	}
-	parts := strings.Split(token, ".")
-	if len(parts) != 2 {
+	data, err := base64.RawURLEncoding.DecodeString(token)
+	if err != nil || len(data) != csrfTokenBytes {
 		return false
 	}
-	if _, err := hex.DecodeString(parts[0]); err != nil {
+	return subtle.ConstantTimeCompare(data[csrfNonceBytes:], csrfTokenMAC(key, ownerToken, data[:csrfNonceBytes])) == 1
+}
+
+func csrfCanonicalToken(token string) bool {
+	if len(token) != 86 {
 		return false
 	}
-	submittedMAC, err := hex.DecodeString(parts[1])
-	if err != nil || len(submittedMAC) != sha256.Size {
-		return false
-	}
+	data, err := base64.RawURLEncoding.DecodeString(token)
+	return err == nil && len(data) == csrfTokenBytes && base64.RawURLEncoding.EncodeToString(data) == token
+}
+
+func csrfTokenMAC(key []byte, ownerToken string, nonce []byte) []byte {
 	mac := hmac.New(sha256.New, key)
-	_, _ = io.WriteString(mac, parts[0])
-	return subtle.ConstantTimeCompare(submittedMAC, mac.Sum(nil)) == 1
+	_, _ = mac.Write([]byte(csrfDomainSeparator))
+	for _, part := range [][]byte{[]byte(ownerToken), nonce} {
+		var length [4]byte
+		binary.BigEndian.PutUint32(length[:], uint32(len(part)))
+		_, _ = mac.Write(length[:])
+		_, _ = mac.Write(part)
+	}
+	return mac.Sum(nil)
 }
 
 // csrfSecureFlag resolves the CSRF cookie Secure flag from the "auto"|"true"|"false" config value.

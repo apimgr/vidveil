@@ -134,17 +134,32 @@ wait_for() { local n="$1" i; shift; for i in $(seq 1 "$n"); do "$@" >/dev/null 2
 
 # A native service listens on the port the server saved in server.yml (a random 64xxx port; 80 is only the container default), so read it there
 CONFIG_FILE="/etc/${INTERNAL_ORG}/${INTERNAL_NAME}/server.yml"
+CONF_ROOT="/etc/${INTERNAL_ORG}/${INTERNAL_NAME}"
 # server.port is read inside the server: section at ANY indentation; a dual port such as "8090,8443" yields its first number
 port() { awk '/^server:[[:space:]]*$/ {s=1; next} /^[^[:space:]#]/ {s=0} s && /^  port:/ {v=$2; gsub(/[^0-9,]/, "", v); sub(/,.*/, "", v); print v; exit}' "$CONFIG_FILE" 2>/dev/null; }
 api() { echo "http://localhost:$(port)/api/v1/server/healthz"; }
 base_url() { echo "http://localhost:$(port)"; }
 operator_token() {
-    awk '/^server:[[:space:]]*$/ {s=1; next} s && /^[^[:space:]#]/ {s=0} s && /^[[:space:]]+token:[[:space:]]*/ {sub(/^[[:space:]]+token:[[:space:]]*/, ""); gsub(/["\047]/, ""); print; exit}' \
+    awk '/^server:[[:space:]]*$/ {s=1; next} s && /^[^[:space:]#]/ {s=0} s && /^  token:[[:space:]]*/ {sub(/^  token:[[:space:]]*/, ""); gsub(/["\047]/, ""); print; exit}' \
         "/etc/${INTERNAL_ORG}/${INTERNAL_NAME}/secrets.yml" 2>/dev/null
 }
 # The health helper asks for JSON: without an Accept header a curl client gets plain text and every jq check below would fail
 healthz() { curl -q -LSsf --max-time 10 -H 'Accept: application/json' "$(api)"; }
 healthz_up() { healthz | jq -e '.status' >/dev/null; }
+status_matches_health() {
+    local expected output result
+    expected=$(healthz | jq -r '.status') || return 1
+    if output=$(${PROJECT_NAME} --status 2>&1); then
+        result=0
+    else
+        result=$?
+    fi
+    case "$expected" in
+        healthy) [[ "$result" -eq 0 && "$output" == *"Server Status: Running"* ]] ;;
+        degraded | unhealthy) [[ "$result" -eq 1 && "$output" == *"server health is ${expected}"* ]] ;;
+        *) return 1 ;;
+    esac
+}
 overlay() { healthz | jq -r ".features.$1.$2"; }
 
 # One set of service helpers per init system; the test steps are identical for both
@@ -194,8 +209,43 @@ fi
 check "service enabled at boot" svc_enabled
 check "service active after install" wait_for 30 svc_active
 check "health endpoint answers after install" wait_for 60 healthz_up
+if status_matches_health; then
+    pass "--status exit and output match the live health status"
+else
+    fail "--status exit or output did not match the live health status"
+fi
 check "service account exists" getent passwd "$INTERNAL_NAME"
 check "server runs as the service account after the privilege drop" test "$(stat -c %U /proc/$(svc_pid))" = "$INTERNAL_NAME"
+
+echo "=== [$INIT_MODE] Test-only rate-limit configuration ==="
+mkdir -p "${CONF_ROOT}/yaml.d"
+cat >"${CONF_ROOT}/yaml.d/90-test-rate-limits.yml" <<'RATE_LIMIT_EOF'
+server:
+  rate_limit:
+    read:
+      requests: 5000
+      window: 60
+    write:
+      requests: 5000
+      window: 60
+    health:
+      requests: 5000
+      window: 60
+    strict:
+      requests: 1000
+      window: 60
+    auth_failures:
+      requests: 1000
+      window: 60
+    global_burst: 10000
+  tor:
+    expose: true
+RATE_LIMIT_EOF
+chown "${INTERNAL_NAME}:${INTERNAL_NAME}" "${CONF_ROOT}/yaml.d" "${CONF_ROOT}/yaml.d/90-test-rate-limits.yml"
+chmod 0700 "${CONF_ROOT}/yaml.d"
+chmod 0600 "${CONF_ROOT}/yaml.d/90-test-rate-limits.yml"
+${PROJECT_NAME} --service restart
+check "test rate-limit override is active" wait_for 60 healthz_up
 
 echo "=== [$INIT_MODE] Service restart ==="
 OLD_PID=$(svc_pid)
@@ -208,6 +258,11 @@ echo "=== [$INIT_MODE] Service stop and start ==="
 ${PROJECT_NAME} --service stop
 check "service stopped" wait_for 30 svc_stopped
 check_not "health endpoint is down while stopped" curl -q -LSsf --max-time 3 "$(api)"
+if ${PROJECT_NAME} --status >/dev/null 2>&1; then
+    fail "--status returned success while the service is stopped"
+else
+    pass "--status returns nonzero while the service is stopped"
+fi
 ${PROJECT_NAME} --service start
 check "service active after start" wait_for 30 svc_active
 check "health endpoint answers after start" wait_for 60 healthz_up
@@ -264,9 +319,9 @@ AUTH_MISSING_STATUS=$(curl -q -LSs --max-time 15 -o /dev/null -w "%{http_code}" 
 check "auth check rejects a missing token" test "$AUTH_MISSING_STATUS" = 401
 AUTH_INVALID_STATUS=$(curl -q -LSs --max-time 15 -o /dev/null -w "%{http_code}" -H 'Authorization: Bearer invalid-token' "$(base_url)/api/v1/server/auth/check" || echo "000")
 check "auth check rejects an invalid token" test "$AUTH_INVALID_STATUS" = 401
-AUTH_OPERATOR_KIND=$(curl -q -LSsf --max-time 15 -H "Authorization: Bearer ${OPERATOR_TOKEN}" "$(base_url)/api/v1/server/auth/check" | jq -r '.data.kind // empty' 2>/dev/null || true)
+AUTH_OPERATOR_KIND=$(curl -q -LSsf --max-time 15 -H 'Accept: application/json' -H "Authorization: Bearer ${OPERATOR_TOKEN}" "$(base_url)/api/v1/server/auth/check" | jq -r '.data.kind // empty' 2>/dev/null || true)
 check "auth check accepts server.token" test "$AUTH_OPERATOR_KIND" = operator
-OWNER_TOKEN_RESPONSE=$(curl -q -LSs --max-time 30 -w "\n%{http_code}" -X POST "$(base_url)/api/v1/server/preferences/tokens/primary" || true)
+OWNER_TOKEN_RESPONSE=$(curl -q -LSs --max-time 30 -H 'Accept: application/json' -w "\n%{http_code}" -X POST "$(base_url)/api/v1/server/preferences/tokens/primary" || true)
 OWNER_TOKEN_STATUS=$(printf '%s\n' "$OWNER_TOKEN_RESPONSE" | tail -n1)
 API_TOKEN=$(printf '%s\n' "$OWNER_TOKEN_RESPONSE" | sed '$d' | jq -r '.data.owner_token // empty' 2>/dev/null || true)
 unset OWNER_TOKEN_RESPONSE
@@ -275,7 +330,7 @@ if [ "$OWNER_TOKEN_STATUS" = 201 ] && [[ "$API_TOKEN" =~ ^own_[A-Za-z0-9]{32}$ ]
 else
     fail "primary owner token issuance returned an invalid response"
 fi
-AUTH_OWNER_KIND=$(curl -q -LSsf --max-time 15 -H "Authorization: Bearer ${API_TOKEN}" "$(base_url)/api/v1/server/auth/check" | jq -r '.data.kind // empty' 2>/dev/null || true)
+AUTH_OWNER_KIND=$(curl -q -LSsf --max-time 15 -H 'Accept: application/json' -H "Authorization: Bearer ${API_TOKEN}" "$(base_url)/api/v1/server/auth/check" | jq -r '.data.kind // empty' 2>/dev/null || true)
 check "auth check accepts a primary owner token" test "$AUTH_OWNER_KIND" = owner
 OPERATOR_ROUTE="$(base_url)/api/v1/status"
 OPERATOR_NO_TOKEN_STATUS=$(curl -q -LSs --max-time 10 -o /dev/null -w "%{http_code}" "$OPERATOR_ROUTE" 2>/dev/null || echo 000)
@@ -325,7 +380,6 @@ echo "=== Agent Tests (if exists) ==="
 
 echo "=== [$INIT_MODE] Tor hidden service (tor is installed in this container) ==="
 DATA_ROOT="/var/lib/${INTERNAL_ORG}/${INTERNAL_NAME}"
-CONF_ROOT="/etc/${INTERNAL_ORG}/${INTERNAL_NAME}"
 check "tor binary is installed" command -v tor
 check "features.tor.enabled is true" test "$(overlay tor enabled)" = "true"
 case "$(overlay tor status)" in
@@ -392,7 +446,7 @@ check "checks.i2p is omitted by default" test "$(healthz | jq '(.checks | has("i
 
 echo "=== [$INIT_MODE] I2P enabled by a drop-in (opt-in, i2pd is installed) ==="
 mkdir -p "${CONF_ROOT}/yaml.d"
-printf 'server:\n  i2p:\n    enabled: true\n' > "${CONF_ROOT}/yaml.d/50-i2p.yml"
+printf 'server:\n  i2p:\n    enabled: true\n    expose: true\n' > "${CONF_ROOT}/yaml.d/50-i2p.yml"
 chown "${INTERNAL_NAME}:${INTERNAL_NAME}" "${CONF_ROOT}/yaml.d" "${CONF_ROOT}/yaml.d/50-i2p.yml"
 chmod 0700 "${CONF_ROOT}/yaml.d"
 chmod 0600 "${CONF_ROOT}/yaml.d/50-i2p.yml"

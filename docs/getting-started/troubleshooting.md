@@ -175,9 +175,13 @@ troubleshooting, see the [configuration guide](../configuration.md) and
 
 1. **Port 80 accessible:**
    ```bash
-   # HTTP-01 challenge requires port 80
-   curl -q -LSsf http://your-domain.example/.well-known/acme-challenge/test
+   # Confirm the domain reaches VidVeil over HTTP; a made-up challenge token
+   # normally returns 404 because tokens exist only during certificate issuance.
+   curl -q -LI --max-time 10 http://your-domain.example/
    ```
+   For HTTP-01, allow inbound port 80 and ensure the reverse proxy forwards
+   `/.well-known/acme-challenge/` requests to VidVeil unchanged. If issuance is
+   active, test only the exact challenge token reported for that attempt.
 
 2. **DNS propagation:**
    ```bash

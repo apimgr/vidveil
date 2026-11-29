@@ -18,5 +18,6 @@
 ## KEY RULES
 - Public health output must not leak Tier 1 or Tier 3 information.
 - Route changes require matching API documentation and tests for supported response formats.
+- Browser report intake uses `/server/reports/{name}`; media types, empty 204, 429/Retry-After, 415, and the generated OpenAPI path parameter must match PART 11 and 14.
 
 For complete details, see AI.md PART 13, 14, 15.

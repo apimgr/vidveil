@@ -8,6 +8,7 @@ package handler
 import (
 	"encoding/json"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"strings"
@@ -23,15 +24,27 @@ const maxReportBodyBytes = 64 * 1024
 // Reports accepts the documented machine-only report intake route and limits
 // report names to the browser groups emitted by the server.
 func (h *ServerHandler) Reports(w http.ResponseWriter, r *http.Request) {
-	switch chi.URLParam(r, "name") {
+	name := chi.URLParam(r, "name")
+	if name != "csp" && name != "nel" && name != "default" {
+		SendError(w, CodeNotFound, MsgNotFound)
+		return
+	}
+	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	wantMediaType := "application/reports+json"
+	if name == "csp" {
+		wantMediaType = "application/csp-report"
+	}
+	if err != nil || mediaType != wantMediaType {
+		SendError(w, CodeUnsupportedMediaType, MsgUnsupportedMediaType)
+		return
+	}
+	switch name {
 	case "default":
-		h.ingestReport(w, r, "security.report")
+		h.ingestReport(w, r, name, mediaType, "security.browser_report")
 	case "nel":
-		h.ingestReport(w, r, "security.nel_report")
+		h.ingestReport(w, r, name, mediaType, "security.browser_report")
 	case "csp":
-		h.ingestReport(w, r, "security.csp_violation")
-	default:
-		http.NotFound(w, r)
+		h.ingestReport(w, r, name, mediaType, "security.csp_violation")
 	}
 }
 
@@ -41,20 +54,43 @@ func (h *ServerHandler) Reports(w http.ResponseWriter, r *http.Request) {
 // report is rate-limited per-IP by the global rate-limit middleware, and URL
 // fields pass through the Output Sanitization Pipeline (query strings stripped)
 // before they are logged.
-func (h *ServerHandler) ingestReport(w http.ResponseWriter, r *http.Request, event string) {
+func (h *ServerHandler) ingestReport(w http.ResponseWriter, r *http.Request, name, mediaType, event string) {
 	// Bound the body regardless of the declared Content-Length so a lying or
 	// chunked request cannot exhaust memory.
 	body, _ := io.ReadAll(io.LimitReader(http.MaxBytesReader(w, r.Body, maxReportBodyBytes), maxReportBodyBytes))
 	_ = r.Body.Close()
 
 	if h.logger != nil {
-		fields := summarizeReport(r.Header.Get("Content-Type"), body)
-		fields["content_type"] = normalizeReportContentType(r.Header.Get("Content-Type"))
+		fields := map[string]interface{}{
+			"route":        name,
+			"content_type": mediaType,
+			"report_count": reportCount(mediaType, body),
+		}
 		h.logger.Security(event, getClientIP(r), fields)
 	}
 
 	// Keep the browser happy and echo nothing back.
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func reportCount(mediaType string, body []byte) int {
+	var payload interface{}
+	if json.Unmarshal(body, &payload) != nil {
+		return 0
+	}
+	if mediaType == "application/csp-report" {
+		if _, ok := payload.(map[string]interface{}); ok {
+			return 1
+		}
+		return 0
+	}
+	if reports, ok := payload.([]interface{}); ok {
+		return len(reports)
+	}
+	if _, ok := payload.(map[string]interface{}); ok {
+		return 1
+	}
+	return 0
 }
 
 // normalizeReportContentType trims parameters (charset, boundary) so the logged

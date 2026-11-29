@@ -12,12 +12,12 @@
 
         {{if .PolicyText}}
         <section class="section-card" aria-labelledby="security-policy-heading">
-        <h2 id="security-policy-heading">{{ t "security.policy_window_title" }}</h2>
+        <h2 class="section-card-title" id="security-policy-heading">{{ t "security.policy_window_title" }}</h2>
         <p>{{.PolicyText}}</p>
         </section>
         {{else}}
         <section class="section-card" aria-labelledby="security-policy-in-scope-heading">
-        <h2 id="security-policy-in-scope-heading">{{ t "security.policy_in_scope_title" }}</h2>
+        <h2 class="section-card-title" id="security-policy-in-scope-heading">{{ t "security.policy_in_scope_title" }}</h2>
         <ul>
             <li>{{ t "security.policy_in_scope_1" }}</li>
             <li>{{ t "security.policy_in_scope_2" }}</li>
@@ -26,7 +26,7 @@
         </section>
 
         <section class="section-card" aria-labelledby="security-policy-out-of-scope-heading">
-        <h2 id="security-policy-out-of-scope-heading">{{ t "security.policy_out_of_scope_title" }}</h2>
+        <h2 class="section-card-title" id="security-policy-out-of-scope-heading">{{ t "security.policy_out_of_scope_title" }}</h2>
         <ul>
             <li>{{ t "security.policy_out_of_scope_1" }}</li>
             <li>{{ t "security.policy_out_of_scope_2" }}</li>
@@ -36,7 +36,7 @@
         </section>
 
         <section class="section-card" aria-labelledby="security-policy-safe-harbor-heading">
-        <h2 id="security-policy-safe-harbor-heading">{{ t "security.policy_safe_harbor_title" }}</h2>
+        <h2 class="section-card-title" id="security-policy-safe-harbor-heading">{{ t "security.policy_safe_harbor_title" }}</h2>
         <p>{{ t "security.policy_safe_harbor_body_pre" }}
         <a href="{{ path "/server/security" }}">{{ t "security.policy_safe_harbor_link" }}</a>{{ t "security.policy_safe_harbor_body_post" }}</p>
         </section>

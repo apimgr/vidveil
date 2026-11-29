@@ -74,7 +74,7 @@ func TestPromptForCLIUpdate(t *testing.T) {
 
 func TestCheckCLIUpdateBeforeRequestsBlocksBelowMinimum(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/autodiscover" || r.URL.Query().Get("channel") != "stable" {
+		if r.URL.Path != "/api/autodiscover" || r.URL.Query().Has("channel") {
 			t.Errorf("unexpected bootstrap request: %s", r.URL.String())
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -84,7 +84,7 @@ func TestCheckCLIUpdateBeforeRequestsBlocksBelowMinimum(t *testing.T) {
 
 	previousClient, previousConfig := apiClient, cliConfig
 	apiClient = api.NewAPIClient(server.URL, "", 5, "v1")
-	cliConfig = &CLIConfig{Server: CLIServerConfig{Address: server.URL}, Update: CLIUpdateConfig{Channel: "stable"}}
+	cliConfig = &CLIConfig{Server: CLIServerConfig{Address: server.URL}}
 	t.Cleanup(func() { apiClient, cliConfig = previousClient, previousConfig })
 
 	err := checkCLIUpdateBeforeRequests(false)

@@ -511,7 +511,7 @@ pipeline {
                 '''
                 sh '''
                     cd ${RELDIR}
-                    FILES="$(ls)"
+                    FILES="$(ls -1 | LC_ALL=C sort | grep -Ev '^(sha256|sha512)\.txt$')"
                     sha256sum $FILES > sha256.txt
                     sha512sum $FILES > sha512.txt
                 '''
@@ -544,7 +544,7 @@ pipeline {
                 '''
                 sh '''
                     cd ${RELDIR}
-                    FILES="$(ls)"
+                    FILES="$(ls -1 | LC_ALL=C sort | grep -Ev '^(sha256|sha512)\.txt$')"
                     sha256sum $FILES > sha256.txt
                     sha512sum $FILES > sha512.txt
                 '''
@@ -581,7 +581,7 @@ pipeline {
                 '''
                 sh '''
                     cd ${RELDIR}
-                    FILES="$(ls)"
+                    FILES="$(ls -1 | LC_ALL=C sort | grep -Ev '^(sha256|sha512)\.txt$')"
                     sha256sum $FILES > sha256.txt
                     sha512sum $FILES > sha512.txt
                 '''

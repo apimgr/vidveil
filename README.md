@@ -39,7 +39,7 @@ https://x.scour.li
 | **Content Restriction** | Geographic warnings/blocks for regions with adult content laws |
 | **Traffic Protection** | Configurable request limits, trusted IP allowlists, permanent CIDR blocks, and persistent temporary blocks for request floods |
 | **Operator Management** | Configure through `server.yml`, area files, `secrets.yml`, and the CLI; create, verify, and restore encrypted or unencrypted backups with the maintenance CLI ([backup guide](docs/admin-guide/backup.md)) |
-| **Single Binary** | No external dependencies, embedded assets |
+| **Self-Contained Server** | Assets are embedded; no external runtime service is needed for standard operation |
 | **Docker Ready** | Alpine-based container with tini |
 
 ---
@@ -153,7 +153,7 @@ Configuration file location (created on first run):
 under `yaml.d/`, and credentials live in `secrets.yml`. Branding, SEO, and
 operator-authored page content are configured in `yaml.d/branding.yml`.
 
-### Environment Variables
+### Common Environment Variables
 
 | Variable | Description | Default |
 |----------|-------------|---------|
@@ -162,6 +162,10 @@ operator-authored page content are configured in `yaml.d/branding.yml`.
 | `PORT` | Listen port | Random `64xxx` (`80` in containers) |
 | `CONFIG_DIR` | Config directory | Platform-specific |
 | `DATA_DIR` | Data directory | Platform-specific |
+
+The [configuration guide](docs/configuration.md#environment-variables) lists
+all server and CLI environment variables, their precedence, and first-run
+behavior.
 
 ---
 
@@ -333,20 +337,22 @@ the [translation guide](docs/translating.md), and [API reference](docs/api/rest.
 ```bash
 vidveil [options]
 
-Options:
-  --help                    Show help
-  --version                 Show version
-  --status                  Show server status
-  --mode <mode>             Set mode (production/development)
-  --port <port>             Set listen port
-  --address <addr>          Set listen address
-  --i2p                     Enable the optional I2P eepsite
-  --config <dir>            Set config directory
-  --data <dir>              Set data directory
-  --service <cmd>           Service management (start/stop/restart/install/uninstall)
-  --maintenance <cmd>       Maintenance (backup/restore)
-  --update [check|yes]      Check for or perform updates
+Common options:
+  --help, --version, --status
+  --mode <production|development|debug>
+  --config <dir> --data <dir> --cache <dir> --log <dir> --backup <dir>
+  --pid <file> --address <addr> --port <port> --baseurl <path>
+  --daemon --debug --i2p --color <auto|yes|no> --lang <code>
+  --shell <completions|init|help>
+  --service <command>
+  --maintenance <command>
+  --maintenance scheduler <list|show|run|enable|disable|history>
+  --update [check|yes|branch <stable|beta|devel>]
+  tor <command>
 ```
+
+Run `vidveil --help` and the relevant command's `help` form for full
+subcommand details.
 
 ---
 

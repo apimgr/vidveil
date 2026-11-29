@@ -4,6 +4,7 @@ package ratelimit
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -20,115 +21,188 @@ type WindowDecision struct {
 	ResetAt   time.Time
 }
 
-// WindowStore atomically records a request and evaluates its class and global
-// sliding windows for one opaque client identity.
+type ReportDecision struct {
+	Allowed bool
+	ResetAt time.Time
+}
+
+// WindowStore atomically records requests and evaluates weighted fixed windows.
 type WindowStore interface {
 	Check(context.Context, string, string, time.Time, int, time.Duration, int, time.Duration) (WindowDecision, error)
 	Count(context.Context, string, string, time.Time, time.Duration) (int, error)
-	Oldest(context.Context, string, string, time.Time, time.Duration) (time.Time, error)
-	Record(context.Context, string, string, time.Time) error
+	ResetAt(context.Context, string, string, time.Time, int, time.Duration) (time.Time, error)
+	Record(context.Context, string, string, time.Time, time.Duration, time.Duration) error
 }
 
-// DatabaseWindowStore persists sliding-window events in server.db.
+// DatabaseWindowStore persists weighted-window counters in server.db.
 type DatabaseWindowStore struct {
-	db         *database.AppDatabase
-	retention  time.Duration
-	cleanupMu  sync.Mutex
-	cleanupAt  time.Time
+	db        *database.AppDatabase
+	keySecret []byte
 }
 
-func NewDatabaseWindowStore(db *database.AppDatabase) *DatabaseWindowStore {
-	return &DatabaseWindowStore{db: db}
-}
-
-func (s *DatabaseWindowStore) SetRetention(retention time.Duration) {
-	if s != nil && retention > 0 { s.retention = retention }
+func NewDatabaseWindowStore(db *database.AppDatabase, keySecret []byte) *DatabaseWindowStore {
+	return &DatabaseWindowStore{db: db, keySecret: append([]byte(nil), keySecret...)}
 }
 
 func (s *DatabaseWindowStore) Check(ctx context.Context, identity, class string, now time.Time, classLimit int, classWindow time.Duration, globalLimit int, globalWindow time.Duration) (WindowDecision, error) {
 	if s == nil || s.db == nil {
 		return WindowDecision{}, fmt.Errorf("rate-limit database is unavailable")
 	}
-	var result WindowDecision
+	var classState, globalState CounterState
 	err := s.db.Write(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM rate_limit_counters WHERE identity = ? AND occurred_at < ?`, identity, now.Add(-maxDuration(classWindow, globalWindow)).UnixNano()); err != nil {
-			return fmt.Errorf("prune rate-limit counters: %w", err)
+		var err error
+		classState, err = incrementCounter(ctx, tx, rateLimitKey(s.keySecret, identity, class), now, classWindow)
+		if err != nil {
+			return fmt.Errorf("record endpoint rate-limit counter: %w", err)
 		}
-		s.cleanupMu.Lock()
-		if now.After(s.cleanupAt) {
-			retention := s.retention
-			if retention <= 0 { retention = maxDuration(classWindow, globalWindow) }
-			if _, err := tx.ExecContext(ctx, `DELETE FROM rate_limit_counters WHERE occurred_at < ?`, now.Add(-retention).UnixNano()); err != nil {
-				s.cleanupMu.Unlock()
-				return fmt.Errorf("clean expired rate-limit counters: %w", err)
-			}
-			s.cleanupAt = now.Add(time.Minute)
-		}
-		s.cleanupMu.Unlock()
-		if _, err := tx.ExecContext(ctx, `INSERT INTO rate_limit_counters(identity, class, occurred_at) VALUES(?,?,?)`, identity, class, now.UnixNano()); err != nil {
-			return fmt.Errorf("record rate-limit request: %w", err)
-		}
-		var classCount, globalCount int
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM rate_limit_counters WHERE identity = ? AND class = ? AND occurred_at > ?`, identity, class, now.Add(-classWindow).UnixNano()).Scan(&classCount); err != nil {
-			return fmt.Errorf("count class rate-limit requests: %w", err)
-		}
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM rate_limit_counters WHERE identity = ? AND occurred_at > ?`, identity, now.Add(-globalWindow).UnixNano()).Scan(&globalCount); err != nil {
-			return fmt.Errorf("count global rate-limit requests: %w", err)
-		}
-		result = WindowDecision{Allowed: classCount <= classLimit && globalCount <= globalLimit, Remaining: minInt(classLimit-classCount, globalLimit-globalCount)}
-		var classOldest, globalOldest sql.NullInt64
-		if err := tx.QueryRowContext(ctx, `SELECT MIN(occurred_at) FROM rate_limit_counters WHERE identity = ? AND class = ? AND occurred_at > ?`, identity, class, now.Add(-classWindow).UnixNano()).Scan(&classOldest); err != nil {
-			return fmt.Errorf("find class rate-limit reset: %w", err)
-		}
-		if err := tx.QueryRowContext(ctx, `SELECT MIN(occurred_at) FROM rate_limit_counters WHERE identity = ? AND occurred_at > ?`, identity, now.Add(-globalWindow).UnixNano()).Scan(&globalOldest); err != nil {
-			return fmt.Errorf("find global rate-limit reset: %w", err)
-		}
-		if classCount > classLimit && classOldest.Valid {
-			result.ResetAt = time.Unix(0, classOldest.Int64).Add(classWindow)
-		}
-		if globalCount > globalLimit && globalOldest.Valid {
-			reset := time.Unix(0, globalOldest.Int64).Add(globalWindow)
-			if reset.After(result.ResetAt) {
-				result.ResetAt = reset
-			}
+		globalState, err = incrementCounter(ctx, tx, rateLimitKey(s.keySecret, identity, "global"), now, globalWindow)
+		if err != nil {
+			return fmt.Errorf("record global rate-limit counter: %w", err)
 		}
 		return nil
 	})
-	return result, err
+	if err != nil {
+		return WindowDecision{}, err
+	}
+	return weightedDecision(classState, now, classLimit, classWindow, globalState, globalLimit, globalWindow), nil
 }
 
-func (s *DatabaseWindowStore) Count(ctx context.Context, identity, class string, now time.Time, window time.Duration) (count int, err error) {
+func (s *DatabaseWindowStore) CheckReports(ctx context.Context, identity string, now time.Time, minuteLimit, burstLimit int) (ReportDecision, error) {
 	if s == nil || s.db == nil {
-		return 0, fmt.Errorf("rate-limit database is unavailable")
+		return ReportDecision{}, fmt.Errorf("rate-limit database is unavailable")
 	}
-	err = s.db.Read(ctx, func(readCtx context.Context, reader dbstore.Reader) error {
-		return reader.QueryRowContext(readCtx, `SELECT COUNT(*) FROM rate_limit_counters WHERE identity = ? AND class = ? AND occurred_at > ?`, identity, class, now.Add(-window).UnixNano()).Scan(&count)
+	var minute, burst CounterState
+	err := s.db.Write(ctx, func(tx *sql.Tx) error {
+		var err error
+		minute, err = incrementCounter(ctx, tx, rateLimitKey(s.keySecret, identity, "reports_minute"), now, time.Minute)
+		if err != nil {
+			return err
+		}
+		burst, err = incrementCounter(ctx, tx, rateLimitKey(s.keySecret, identity, "reports_burst"), now, 10*time.Second)
+		return err
 	})
-	return count, err
+	if err != nil {
+		return ReportDecision{}, err
+	}
+	minuteCount := weightedCount(minute, now, time.Minute)
+	burstCount := weightedCount(burst, now, 10*time.Second)
+	decision := ReportDecision{Allowed: minuteCount <= float64(minuteLimit) && burstCount <= float64(burstLimit)}
+	if minuteCount > float64(minuteLimit) {
+		decision.ResetAt = resetAt(minute, now, minuteLimit, time.Minute)
+	}
+	if burstCount > float64(burstLimit) {
+		at := resetAt(burst, now, burstLimit, 10*time.Second)
+		if at.After(decision.ResetAt) {
+			decision.ResetAt = at
+		}
+	}
+	return decision, nil
 }
 
-func (s *DatabaseWindowStore) Oldest(ctx context.Context, identity, class string, now time.Time, window time.Duration) (time.Time, error) {
-	if s == nil || s.db == nil {
-		return time.Time{}, fmt.Errorf("rate-limit database is unavailable")
+func (s *DatabaseWindowStore) Count(ctx context.Context, identity, class string, now time.Time, window time.Duration) (int, error) {
+	state, err := s.loadCounter(ctx, rateLimitKey(s.keySecret, identity, class))
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
 	}
-	var oldest sql.NullInt64
-	err := s.db.Read(ctx, func(readCtx context.Context, reader dbstore.Reader) error {
-		return reader.QueryRowContext(readCtx, `SELECT MIN(occurred_at) FROM rate_limit_counters WHERE identity = ? AND class = ? AND occurred_at > ?`, identity, class, now.Add(-window).UnixNano()).Scan(&oldest)
-	})
-	if err != nil || !oldest.Valid {
+	if err != nil {
+		return 0, err
+	}
+	return roundedWeightedCount(state, now, window), nil
+}
+
+func (s *DatabaseWindowStore) ResetAt(ctx context.Context, identity, class string, now time.Time, limit int, window time.Duration) (time.Time, error) {
+	state, err := s.loadCounter(ctx, rateLimitKey(s.keySecret, identity, class))
+	if errors.Is(err, sql.ErrNoRows) {
+		return time.Time{}, nil
+	}
+	if err != nil {
 		return time.Time{}, err
 	}
-	return time.Unix(0, oldest.Int64), nil
+	return resetAt(state, now, limit, window), nil
 }
 
-func (s *DatabaseWindowStore) Record(ctx context.Context, identity, class string, now time.Time) error {
+func (s *DatabaseWindowStore) Record(ctx context.Context, identity, class string, now time.Time, classWindow, globalWindow time.Duration) error {
 	if s == nil || s.db == nil {
 		return fmt.Errorf("rate-limit database is unavailable")
 	}
 	return s.db.Write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO rate_limit_counters(identity, class, occurred_at) VALUES(?,?,?)`, identity, class, now.UnixNano())
+		if _, err := incrementCounter(ctx, tx, rateLimitKey(s.keySecret, identity, class), now, classWindow); err != nil {
+			return fmt.Errorf("record endpoint rate-limit counter: %w", err)
+		}
+		if _, err := incrementCounter(ctx, tx, rateLimitKey(s.keySecret, identity, "global"), now, globalWindow); err != nil {
+			return fmt.Errorf("record global rate-limit counter: %w", err)
+		}
+		return nil
+	})
+}
+
+func (s *DatabaseWindowStore) RecordClass(ctx context.Context, identity, class string, now time.Time, window time.Duration) error {
+	if s == nil || s.db == nil {
+		return fmt.Errorf("rate-limit database is unavailable")
+	}
+	return s.db.Write(ctx, func(tx *sql.Tx) error {
+		_, err := incrementCounter(ctx, tx, rateLimitKey(s.keySecret, identity, class), now, window)
 		return err
 	})
+}
+
+func (s *DatabaseWindowStore) loadCounter(ctx context.Context, key string) (CounterState, error) {
+	if s == nil || s.db == nil {
+		return CounterState{}, fmt.Errorf("rate-limit database is unavailable")
+	}
+	var state CounterState
+	err := s.db.Read(ctx, func(readCtx context.Context, reader dbstore.Reader) error {
+		return reader.QueryRowContext(readCtx, `SELECT count, prev_count, window_start, updated_at FROM rate_limits WHERE key = ?`, key).
+			Scan(&state.Count, &state.PrevCount, &state.WindowStart, &state.UpdatedAt)
+	})
+	return state, err
+}
+
+func incrementCounter(ctx context.Context, tx *sql.Tx, key string, now time.Time, window time.Duration) (CounterState, error) {
+	windowSeconds := int64(window / time.Second)
+	if windowSeconds < 1 {
+		windowSeconds = 1
+	}
+	nowSeconds := now.Unix()
+	windowStart := nowSeconds / windowSeconds * windowSeconds
+	var state CounterState
+	err := tx.QueryRowContext(ctx, `
+		INSERT INTO rate_limits(key, count, prev_count, window_start, updated_at)
+		VALUES(?, 1, 0, ?, ?)
+		ON CONFLICT(key) DO UPDATE SET
+			prev_count = CASE
+				WHEN rate_limits.window_start < excluded.window_start THEN
+					CASE WHEN excluded.window_start - rate_limits.window_start = ? THEN rate_limits.count ELSE 0 END
+				ELSE rate_limits.prev_count
+			END,
+			count = CASE WHEN rate_limits.window_start < excluded.window_start THEN 1 ELSE rate_limits.count + 1 END,
+			window_start = MAX(rate_limits.window_start, excluded.window_start),
+			updated_at = excluded.updated_at
+		RETURNING count, prev_count, window_start, updated_at`,
+		key, windowStart, nowSeconds, windowSeconds).Scan(&state.Count, &state.PrevCount, &state.WindowStart, &state.UpdatedAt)
+	if err != nil {
+		return CounterState{}, err
+	}
+	return state, nil
+}
+
+func weightedDecision(classState CounterState, now time.Time, classLimit int, classWindow time.Duration, globalState CounterState, globalLimit int, globalWindow time.Duration) WindowDecision {
+	classCount := weightedCount(classState, now, classWindow)
+	globalCount := weightedCount(globalState, now, globalWindow)
+	decision := WindowDecision{
+		Allowed:   classCount <= float64(classLimit) && globalCount <= float64(globalLimit),
+		Remaining: minInt(int(float64(classLimit)-classCount), int(float64(globalLimit)-globalCount)),
+	}
+	if classCount > float64(classLimit) {
+		decision.ResetAt = resetAt(classState, now, classLimit, classWindow)
+	}
+	if globalCount > float64(globalLimit) {
+		globalReset := resetAt(globalState, now, globalLimit, globalWindow)
+		if globalReset.After(decision.ResetAt) {
+			decision.ResetAt = globalReset
+		}
+	}
+	return decision
 }
 
 func (s *DatabaseWindowStore) SeedMemory(ctx context.Context, memory *MemoryWindowStore, since time.Time) error {
@@ -136,74 +210,94 @@ func (s *DatabaseWindowStore) SeedMemory(ctx context.Context, memory *MemoryWind
 		return fmt.Errorf("rate-limit database seed is unavailable")
 	}
 	return s.db.Read(ctx, func(readCtx context.Context, reader dbstore.Reader) error {
-		rows, err := reader.QueryContext(readCtx, `SELECT identity, class, occurred_at FROM rate_limit_counters WHERE occurred_at > ? ORDER BY occurred_at`, since.UnixNano())
+		rows, err := reader.QueryContext(readCtx, `SELECT key, count, prev_count, window_start, updated_at FROM rate_limits WHERE updated_at >= ?`, since.Unix())
 		if err != nil {
 			return fmt.Errorf("load persisted rate-limit counters: %w", err)
 		}
-		defer rows.Close()
+		defer func() { _ = rows.Close() }()
 		for rows.Next() {
-			var identity, class string
-			var stamp int64
-			if err := rows.Scan(&identity, &class, &stamp); err != nil {
+			var key string
+			var state CounterState
+			if err := rows.Scan(&key, &state.Count, &state.PrevCount, &state.WindowStart, &state.UpdatedAt); err != nil {
 				return fmt.Errorf("scan persisted rate-limit counter: %w", err)
 			}
-			memory.Seed(identity, class, time.Unix(0, stamp))
+			memory.SeedCounter(key, state)
 		}
 		return rows.Err()
 	})
 }
 
-// MemoryWindowStore is the in-process fallback for a configured external
-// counter store. The caller seeds it from the last database flush at startup.
+// FlushSnapshot persists the latest opaque counter snapshot and removes rows
+// older than the two-window retention horizon.
+func (s *DatabaseWindowStore) FlushSnapshot(ctx context.Context, snapshot map[string]CounterState, now time.Time) error {
+	if s == nil || s.db == nil {
+		return fmt.Errorf("rate-limit database is unavailable")
+	}
+	return s.db.Write(ctx, func(tx *sql.Tx) error {
+		for key, state := range snapshot {
+			if _, err := tx.ExecContext(ctx, `
+				INSERT INTO rate_limits(key, count, prev_count, window_start, updated_at)
+				VALUES(?, ?, ?, ?, ?)
+				ON CONFLICT(key) DO UPDATE SET
+					count = CASE WHEN excluded.window_start > rate_limits.window_start THEN excluded.count ELSE MAX(rate_limits.count, excluded.count) END,
+					prev_count = CASE WHEN excluded.window_start > rate_limits.window_start THEN excluded.prev_count ELSE MAX(rate_limits.prev_count, excluded.prev_count) END,
+					window_start = MAX(rate_limits.window_start, excluded.window_start),
+					updated_at = MAX(rate_limits.updated_at, excluded.updated_at)
+				WHERE excluded.window_start >= rate_limits.window_start`, key, state.Count, state.PrevCount, state.WindowStart, state.UpdatedAt); err != nil {
+				return fmt.Errorf("flush rate-limit counter: %w", err)
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM rate_limits WHERE window_start < ?`, now.Add(-48*time.Hour).Unix()); err != nil {
+			return fmt.Errorf("prune expired rate-limit counters: %w", err)
+		}
+		return nil
+	})
+}
+
+// MemoryWindowStore is the in-process fallback and keeps the same compact
+// weighted-window state as the persistent and external stores.
 type MemoryWindowStore struct {
 	mu        sync.Mutex
-	events    map[string][]windowEvent
-	retention time.Duration
+	states    map[string]CounterState
+	keySecret []byte
 }
 
-type windowEvent struct {
-	class string
-	at    time.Time
-}
-
-func NewMemoryWindowStore() *MemoryWindowStore {
-	return &MemoryWindowStore{events: make(map[string][]windowEvent), retention: time.Hour}
-}
-
-func (s *MemoryWindowStore) SetRetention(retention time.Duration) {
-	if s != nil && retention > 0 { s.retention = retention }
+func NewMemoryWindowStore(keySecret []byte) *MemoryWindowStore {
+	return &MemoryWindowStore{states: make(map[string]CounterState), keySecret: append([]byte(nil), keySecret...)}
 }
 
 func (s *MemoryWindowStore) Check(_ context.Context, identity, class string, now time.Time, classLimit int, classWindow time.Duration, globalLimit int, globalWindow time.Duration) (WindowDecision, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	events := s.prune(identity, now.Add(-maxDuration(classWindow, globalWindow)))
-	events = append(events, windowEvent{class: class, at: now})
-	s.events[identity] = events
-	classCount, globalCount := 0, 0
-	var classOldest, globalOldest time.Time
-	for _, event := range events {
-		if event.at.After(now.Add(-globalWindow)) {
-			globalCount++
-			if globalOldest.IsZero() || event.at.Before(globalOldest) {
-				globalOldest = event.at
-			}
-		}
-		if event.class == class && event.at.After(now.Add(-classWindow)) {
-			classCount++
-			if classOldest.IsZero() || event.at.Before(classOldest) {
-				classOldest = event.at
-			}
-		}
+	classKey := rateLimitKey(s.keySecret, identity, class)
+	globalKey := rateLimitKey(s.keySecret, identity, "global")
+	classState := updateCounter(s.states[classKey], now, classWindow)
+	globalState := updateCounter(s.states[globalKey], now, globalWindow)
+	s.states[classKey] = classState
+	s.states[globalKey] = globalState
+	s.prune(now.Add(-48 * time.Hour))
+	return weightedDecision(classState, now, classLimit, classWindow, globalState, globalLimit, globalWindow), nil
+}
+
+func (s *MemoryWindowStore) CheckReports(_ context.Context, identity string, now time.Time, minuteLimit, burstLimit int) (ReportDecision, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	minuteKey := rateLimitKey(s.keySecret, identity, "reports_minute")
+	burstKey := rateLimitKey(s.keySecret, identity, "reports_burst")
+	minute := updateCounter(s.states[minuteKey], now, time.Minute)
+	burst := updateCounter(s.states[burstKey], now, 10*time.Second)
+	s.states[minuteKey], s.states[burstKey] = minute, burst
+	s.prune(now.Add(-48 * time.Hour))
+	minuteCount := weightedCount(minute, now, time.Minute)
+	burstCount := weightedCount(burst, now, 10*time.Second)
+	decision := ReportDecision{Allowed: minuteCount <= float64(minuteLimit) && burstCount <= float64(burstLimit)}
+	if minuteCount > float64(minuteLimit) {
+		decision.ResetAt = resetAt(minute, now, minuteLimit, time.Minute)
 	}
-	decision := WindowDecision{Allowed: classCount <= classLimit && globalCount <= globalLimit, Remaining: minInt(classLimit-classCount, globalLimit-globalCount)}
-	if classCount > classLimit {
-		decision.ResetAt = classOldest.Add(classWindow)
-	}
-	if globalCount > globalLimit {
-		reset := globalOldest.Add(globalWindow)
-		if reset.After(decision.ResetAt) {
-			decision.ResetAt = reset
+	if burstCount > float64(burstLimit) {
+		at := resetAt(burst, now, burstLimit, 10*time.Second)
+		if at.After(decision.ResetAt) {
+			decision.ResetAt = at
 		}
 	}
 	return decision, nil
@@ -212,90 +306,77 @@ func (s *MemoryWindowStore) Check(_ context.Context, identity, class string, now
 func (s *MemoryWindowStore) Count(_ context.Context, identity, class string, now time.Time, window time.Duration) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	events := s.prune(identity, now.Add(-window))
-	s.events[identity] = events
-	count := 0
-	for _, event := range events {
-		if event.class == class && event.at.After(now.Add(-window)) {
-			count++
-		}
+	state, ok := s.states[rateLimitKey(s.keySecret, identity, class)]
+	if !ok {
+		return 0, nil
 	}
-	return count, nil
+	return roundedWeightedCount(state, now, window), nil
 }
 
-func (s *MemoryWindowStore) Oldest(_ context.Context, identity, class string, now time.Time, window time.Duration) (time.Time, error) {
+func (s *MemoryWindowStore) ResetAt(_ context.Context, identity, class string, now time.Time, limit int, window time.Duration) (time.Time, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	events := s.prune(identity, now.Add(-window))
-	s.events[identity] = events
-	var oldest time.Time
-	for _, event := range events {
-		if event.class == class && event.at.After(now.Add(-window)) && (oldest.IsZero() || event.at.Before(oldest)) {
-			oldest = event.at
-		}
+	state, ok := s.states[rateLimitKey(s.keySecret, identity, class)]
+	if !ok {
+		return time.Time{}, nil
 	}
-	return oldest, nil
+	return resetAt(state, now, limit, window), nil
 }
 
-func (s *MemoryWindowStore) Record(_ context.Context, identity, class string, now time.Time) error {
+func (s *MemoryWindowStore) Record(_ context.Context, identity, class string, now time.Time, classWindow, globalWindow time.Duration) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	retention := s.retention
-	if retention <= 0 { retention = time.Hour }
-	events := s.prune(identity, now.Add(-retention))
-	s.events[identity] = append(events, windowEvent{class: class, at: now})
+	classKey := rateLimitKey(s.keySecret, identity, class)
+	globalKey := rateLimitKey(s.keySecret, identity, "global")
+	s.states[classKey] = updateCounter(s.states[classKey], now, classWindow)
+	s.states[globalKey] = updateCounter(s.states[globalKey], now, globalWindow)
+	s.prune(now.Add(-48 * time.Hour))
 	return nil
 }
 
-func (s *MemoryWindowStore) Seed(identity, class string, at time.Time) {
+func (s *MemoryWindowStore) RecordClass(_ context.Context, identity, class string, now time.Time, window time.Duration) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.events[identity] = append(s.events[identity], windowEvent{class: class, at: at})
+	key := rateLimitKey(s.keySecret, identity, class)
+	s.states[key] = updateCounter(s.states[key], now, window)
+	s.prune(now.Add(-48 * time.Hour))
+	return nil
 }
 
-func (s *MemoryWindowStore) Snapshot() map[string][]windowEvent {
+func (s *MemoryWindowStore) SeedCounter(key string, state CounterState) {
+	s.mu.Lock()
+	s.states[key] = state
+	s.mu.Unlock()
+}
+
+func (s *MemoryWindowStore) Snapshot() map[string]CounterState {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	result := make(map[string][]windowEvent, len(s.events))
-	for identity, events := range s.events {
-		result[identity] = append([]windowEvent(nil), events...)
+	snapshot := make(map[string]CounterState, len(s.states))
+	for key, state := range s.states {
+		snapshot[key] = state
 	}
-	return result
-}
-
-func (s *MemoryWindowStore) SnapshotSince(since time.Time) map[string][]windowEvent {
-	result := make(map[string][]windowEvent)
-	for identity, events := range s.Snapshot() {
-		for _, event := range events {
-			if !event.at.Before(since) { result[identity] = append(result[identity], event) }
-		}
-	}
-	return result
+	return snapshot
 }
 
 func (s *MemoryWindowStore) Reset() {
 	s.mu.Lock()
-	s.events = make(map[string][]windowEvent)
+	s.states = make(map[string]CounterState)
 	s.mu.Unlock()
 }
 
-func (s *MemoryWindowStore) prune(identity string, cutoff time.Time) []windowEvent {
-	events := s.events[identity]
-	kept := events[:0]
-	for _, event := range events {
-		if event.at.After(cutoff) {
-			kept = append(kept, event)
+func (s *MemoryWindowStore) prune(before time.Time) {
+	cutoff := before.Unix()
+	for key, state := range s.states {
+		if state.UpdatedAt < cutoff {
+			delete(s.states, key)
 		}
 	}
-	return kept
-}
-
-func maxDuration(a, b time.Duration) time.Duration {
-	if a > b { return a }
-	return b
 }
 
 func minInt(a, b int) int {
-	if a < b { return a }
+	if a < b {
+		return a
+	}
 	return b
 }

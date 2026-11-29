@@ -1259,14 +1259,30 @@ func TestIsDBFirstRun_EmptySettingsTable_ReturnsTrue(t *testing.T) {
 	}
 }
 
-// ── checkStatus — first branch (no config file) ───────────────────────────────
+// ── checkStatus — malformed config fallback ──────────────────────────────────
 
-func TestCheckStatus_NoConfig_Returns1(t *testing.T) {
-	// In a Docker container there is no real config at /etc/apimgr/vidveil/server.yml
-	// so LoadAppConfig fails → checkStatus returns 1.
-	result := checkStatus()
+func TestCheckStatus_InvalidConfig_Returns1(t *testing.T) {
+	configDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(configDir, "server.yml"), []byte("server: [\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CONFIG_DIR", configDir)
+	t.Setenv("DATA_DIR", t.TempDir())
+	t.Setenv("PORT", "")
+
+	var result int
+	var stderr string
+	stdout := captureStdout(func() {
+		stderr = captureStderr(func() { result = checkStatus() })
+	})
 	if result != 1 {
-		t.Logf("checkStatus returned %d (expected 1 in Docker without config)", result)
+		t.Fatalf("checkStatus returned %d, want 1", result)
+	}
+	if stdout != "" {
+		t.Errorf("checkStatus stdout = %q, want empty for an error", stdout)
+	}
+	if !strings.Contains(stderr, "server is stopped") {
+		t.Errorf("checkStatus stderr = %q, want the stopped status", stderr)
 	}
 }
 

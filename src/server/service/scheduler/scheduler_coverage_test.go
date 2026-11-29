@@ -33,7 +33,9 @@ func openTestDB(t *testing.T) *database.AppDatabase {
 		last_status TEXT,
 		last_error TEXT,
 		run_count INTEGER DEFAULT 0,
-		fail_count INTEGER DEFAULT 0
+		fail_count INTEGER DEFAULT 0,
+		locked_by TEXT,
+		locked_at INTEGER
 	)`); err != nil {
 		t.Fatalf("create scheduler_tasks: %v", err)
 	}
@@ -85,6 +87,54 @@ func (r schedulerTestRow) Scan(dest ...any) error {
 
 func schedulerTestQueryRow(db *database.AppDatabase, query string, args ...any) schedulerTestRow {
 	return schedulerTestRow{db: db, query: query, args: args}
+}
+
+func TestRecoverInterruptedTasksPreservesLiveNodeAndRecoversStaleLease(t *testing.T) {
+	db := openTestDB(t)
+	s := NewSchedulerWithDB(db)
+	if err := s.RegisterTask("live", "Live", "", "1h", func(context.Context) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetTaskTimeout("live", "5s"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RegisterTask("stale", "Stale", "", "1h", func(context.Context) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetTaskTimeout("stale", "5s"); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Unix()
+	for _, row := range []struct {
+		id  string
+		at  int64
+		who string
+	}{{"live", now, "node:other:123"}, {"stale", now - int64(11*time.Minute/time.Second), "node:old:456"}} {
+		if _, err := schedulerTestExec(db, `UPDATE scheduler_tasks SET last_status = 'running', locked_by = ?, locked_at = ? WHERE id = ?`, row.who, row.at, row.id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.RecoverInterruptedTasks(); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []struct {
+		id     string
+		status string
+		owner  string
+	}{{"live", "running", "node:other:123"}, {"stale", "interrupted", ""}} {
+		var status string
+		var owner sql.NullString
+		if err := schedulerTestQueryRow(db, `SELECT last_status, locked_by FROM scheduler_tasks WHERE id = ?`, want.id).Scan(&status, &owner); err != nil {
+			t.Fatal(err)
+		}
+		gotOwner := ""
+		if owner.Valid {
+			gotOwner = owner.String
+		}
+		if status != want.status || gotOwner != want.owner {
+			t.Errorf("task %q recovery = (%q, %q), want (%q, %q)", want.id, status, gotOwner, want.status, want.owner)
+		}
+	}
 }
 
 // --- Start / Stop lifecycle ---

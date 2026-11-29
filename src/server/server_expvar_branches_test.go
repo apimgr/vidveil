@@ -72,7 +72,7 @@ func newTestServerWithCfg(t *testing.T, modify func(cfg *config.AppConfig)) *Ser
 	if err != nil {
 		logger = nil
 	}
-	return NewServer(cfg, tmp, tmp, engineMgr, &stubMigrationManager{}, sched, logger)
+	return NewServer(cfg, tmp, tmp, engineMgr, newTestMigrationManager(t, tmp), sched, logger)
 }
 
 // ── expvar callback coverage ──────────────────────────────────────────────────

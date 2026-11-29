@@ -6,42 +6,90 @@ import (
 	"crypto/tls"
 	"fmt"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/apimgr/vidveil/src/config"
 	"github.com/redis/go-redis/v9"
 )
 
-var redisEventSequence atomic.Uint64
-
 const checkRedisWindowsScript = `
+local function update(key, now, window)
+  local start = math.floor(now / window) * window
+  local oldStart = tonumber(redis.call('HGET', key, 'window_start') or start)
+  local count = tonumber(redis.call('HGET', key, 'count') or 0)
+  local previous = tonumber(redis.call('HGET', key, 'prev_count') or 0)
+  if oldStart ~= start then
+    if start - oldStart == window then
+      previous = count
+    else
+      previous = 0
+    end
+    count = 0
+    oldStart = start
+  end
+  count = count + 1
+  redis.call('HSET', key, 'count', count, 'prev_count', previous, 'window_start', oldStart, 'updated_at', now)
+  redis.call('EXPIRE', key, 172800)
+  return {count, previous, oldStart, now}
+end
 local now = tonumber(ARGV[1])
-local classWindow = tonumber(ARGV[2])
-local globalWindow = tonumber(ARGV[3])
-local member = ARGV[4]
-redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now - classWindow)
-redis.call('ZREMRANGEBYSCORE', KEYS[2], '-inf', now - globalWindow)
-redis.call('ZADD', KEYS[1], now, member)
-redis.call('ZADD', KEYS[2], now, member)
-local ttl = math.max(classWindow, globalWindow) + 1000
-redis.call('PEXPIRE', KEYS[1], ttl)
-redis.call('PEXPIRE', KEYS[2], ttl)
-local classCount = redis.call('ZCARD', KEYS[1])
-local globalCount = redis.call('ZCARD', KEYS[2])
-local classOldest = redis.call('ZRANGE', KEYS[1], 0, 0, 'WITHSCORES')
-local globalOldest = redis.call('ZRANGE', KEYS[2], 0, 0, 'WITHSCORES')
-return {classCount, classOldest[2] or now, globalCount, globalOldest[2] or now}
+local class = update(KEYS[1], now, tonumber(ARGV[2]))
+local global = update(KEYS[2], now, tonumber(ARGV[3]))
+return {class[1], class[2], class[3], class[4], global[1], global[2], global[3], global[4]}
 `
 
-// RedisWindowStore applies both windows atomically in Valkey/Redis.
+const updateRedisCounterScript = `
+local now = tonumber(ARGV[1])
+local window = tonumber(ARGV[2])
+local start = math.floor(now / window) * window
+local oldStart = tonumber(redis.call('HGET', KEYS[1], 'window_start') or start)
+local count = tonumber(redis.call('HGET', KEYS[1], 'count') or 0)
+local previous = tonumber(redis.call('HGET', KEYS[1], 'prev_count') or 0)
+if oldStart ~= start then
+  if start - oldStart == window then
+    previous = count
+  else
+    previous = 0
+  end
+  count = 0
+  oldStart = start
+end
+count = count + 1
+redis.call('HSET', KEYS[1], 'count', count, 'prev_count', previous, 'window_start', oldStart, 'updated_at', now)
+redis.call('EXPIRE', KEYS[1], 172800)
+return {count, previous, oldStart, now}
+`
+
+const checkRedisReportsScript = `
+local function update(key, now, window)
+  local start = math.floor(now / window) * window
+  local oldStart = tonumber(redis.call('HGET', key, 'window_start') or start)
+  local count = tonumber(redis.call('HGET', key, 'count') or 0)
+  local previous = tonumber(redis.call('HGET', key, 'prev_count') or 0)
+  if oldStart ~= start then
+    if start - oldStart == window then previous = count else previous = 0 end
+    count = 0
+    oldStart = start
+  end
+  count = count + 1
+  redis.call('HSET', key, 'count', count, 'prev_count', previous, 'window_start', oldStart, 'updated_at', now)
+  redis.call('EXPIRE', key, 172800)
+  return {count, previous, oldStart, now}
+end
+local now = tonumber(ARGV[1])
+local minute = update(KEYS[1], now, 60)
+local burst = update(KEYS[2], now, 10)
+return {minute[1], minute[2], minute[3], minute[4], burst[1], burst[2], burst[3], burst[4]}
+`
+
+// RedisWindowStore applies weighted endpoint and global windows atomically.
 type RedisWindowStore struct {
 	client    *redis.Client
 	prefix    string
-	retention time.Duration
+	keySecret []byte
 }
 
-func NewRedisWindowStore(cfg config.CacheConfig) (*RedisWindowStore, error) {
+func NewRedisWindowStore(cfg config.CacheConfig, keySecret []byte) (*RedisWindowStore, error) {
 	var opts *redis.Options
 	if cfg.URL != "" {
 		url := cfg.URL
@@ -86,87 +134,154 @@ func NewRedisWindowStore(cfg config.CacheConfig) (*RedisWindowStore, error) {
 	if prefix == "" {
 		prefix = "vidveil:"
 	}
-	return &RedisWindowStore{client: client, prefix: prefix + "rate-limit:", retention: time.Hour}, nil
-}
-
-func (s *RedisWindowStore) SetRetention(retention time.Duration) {
-	if s != nil && retention > 0 { s.retention = retention }
+	return &RedisWindowStore{client: client, prefix: prefix + "rate-limit:", keySecret: append([]byte(nil), keySecret...)}, nil
 }
 
 func (s *RedisWindowStore) Check(ctx context.Context, identity, class string, now time.Time, classLimit int, classWindow time.Duration, globalLimit int, globalWindow time.Duration) (WindowDecision, error) {
 	if s == nil || s.client == nil {
 		return WindowDecision{}, fmt.Errorf("rate-limit cache is unavailable")
 	}
-	identityKey := s.prefix + identity
-	classKey := identityKey + ":" + class
-	globalKey := identityKey + ":global"
-	member := fmt.Sprintf("%d:%d", now.UnixNano(), redisEventSequence.Add(1))
-	values, err := s.client.Eval(ctx, checkRedisWindowsScript, []string{classKey, globalKey}, now.UnixMilli(), classWindow.Milliseconds(), globalWindow.Milliseconds(), member).Slice()
+	classSeconds := maxWindowSeconds(classWindow)
+	globalSeconds := maxWindowSeconds(globalWindow)
+	values, err := s.client.Eval(ctx, checkRedisWindowsScript,
+		[]string{s.key(identity, class), s.key(identity, "global")}, now.Unix(), classSeconds, globalSeconds).Slice()
 	if err != nil {
 		return WindowDecision{}, err
 	}
-	if len(values) != 4 {
-		return WindowDecision{}, fmt.Errorf("rate-limit cache returned an invalid window result")
+	if len(values) != 8 {
+		return WindowDecision{}, fmt.Errorf("rate-limit cache returned an invalid weighted-window result")
 	}
-	classCount := redisInt(values[0])
-	classOldest := time.UnixMilli(redisInt64(values[1]))
-	globalCount := redisInt(values[2])
-	globalOldest := time.UnixMilli(redisInt64(values[3]))
-	decision := WindowDecision{Allowed: classCount <= classLimit && globalCount <= globalLimit, Remaining: minInt(classLimit-classCount, globalLimit-globalCount)}
-	if classCount > classLimit {
-		decision.ResetAt = classOldest.Add(classWindow)
+	classState := CounterState{Count: redisInt(values[0]), PrevCount: redisInt(values[1]), WindowStart: redisInt64(values[2]), UpdatedAt: redisInt64(values[3])}
+	globalState := CounterState{Count: redisInt(values[4]), PrevCount: redisInt(values[5]), WindowStart: redisInt64(values[6]), UpdatedAt: redisInt64(values[7])}
+	return weightedDecision(classState, now, classLimit, classWindow, globalState, globalLimit, globalWindow), nil
+}
+
+func (s *RedisWindowStore) CheckReports(ctx context.Context, identity string, now time.Time, minuteLimit, burstLimit int) (ReportDecision, error) {
+	if s == nil || s.client == nil {
+		return ReportDecision{}, fmt.Errorf("rate-limit cache is unavailable")
 	}
-	if globalCount > globalLimit {
-		reset := globalOldest.Add(globalWindow)
-		if reset.After(decision.ResetAt) {
-			decision.ResetAt = reset
+	values, err := s.client.Eval(ctx, checkRedisReportsScript, []string{s.key(identity, "reports_minute"), s.key(identity, "reports_burst")}, now.Unix()).Slice()
+	if err != nil {
+		return ReportDecision{}, err
+	}
+	if len(values) != 8 {
+		return ReportDecision{}, fmt.Errorf("rate-limit cache returned an invalid reports-window result")
+	}
+	minute := CounterState{Count: redisInt(values[0]), PrevCount: redisInt(values[1]), WindowStart: redisInt64(values[2]), UpdatedAt: redisInt64(values[3])}
+	burst := CounterState{Count: redisInt(values[4]), PrevCount: redisInt(values[5]), WindowStart: redisInt64(values[6]), UpdatedAt: redisInt64(values[7])}
+	minuteCount, burstCount := weightedCount(minute, now, time.Minute), weightedCount(burst, now, 10*time.Second)
+	decision := ReportDecision{Allowed: minuteCount <= float64(minuteLimit) && burstCount <= float64(burstLimit)}
+	if minuteCount > float64(minuteLimit) {
+		decision.ResetAt = resetAt(minute, now, minuteLimit, time.Minute)
+	}
+	if burstCount > float64(burstLimit) {
+		at := resetAt(burst, now, burstLimit, 10*time.Second)
+		if at.After(decision.ResetAt) {
+			decision.ResetAt = at
 		}
 	}
 	return decision, nil
 }
 
 func (s *RedisWindowStore) Count(ctx context.Context, identity, class string, now time.Time, window time.Duration) (int, error) {
-	if s == nil || s.client == nil {
-		return 0, fmt.Errorf("rate-limit cache is unavailable")
+	state, err := s.loadCounter(ctx, s.key(identity, class))
+	if err != nil {
+		if err == redis.Nil {
+			return 0, nil
+		}
+		return 0, err
 	}
-	key := s.prefix + identity + ":" + class
-	pipe := s.client.Pipeline()
-	pipe.ZRemRangeByScore(ctx, key, "-inf", fmt.Sprintf("%d", now.Add(-window).UnixMilli()))
-	count := pipe.ZCard(ctx, key)
-	_, err := pipe.Exec(ctx)
-	return int(count.Val()), err
+	return roundedWeightedCount(state, now, window), nil
 }
 
-func (s *RedisWindowStore) Oldest(ctx context.Context, identity, class string, now time.Time, window time.Duration) (time.Time, error) {
-	if s == nil || s.client == nil {
-		return time.Time{}, fmt.Errorf("rate-limit cache is unavailable")
+func (s *RedisWindowStore) ResetAt(ctx context.Context, identity, class string, now time.Time, limit int, window time.Duration) (time.Time, error) {
+	state, err := s.loadCounter(ctx, s.key(identity, class))
+	if err != nil {
+		if err == redis.Nil {
+			return time.Time{}, nil
+		}
+		return time.Time{}, err
 	}
-	key := s.prefix + identity + ":" + class
-	pipe := s.client.Pipeline()
-	pipe.ZRemRangeByScore(ctx, key, "-inf", fmt.Sprintf("%d", now.Add(-window).UnixMilli()))
-	oldest := pipe.ZRangeWithScores(ctx, key, 0, 0)
-	_, err := pipe.Exec(ctx)
-	if err != nil { return time.Time{}, err }
-	if len(oldest.Val()) == 0 { return time.Time{}, nil }
-	return time.UnixMilli(int64(oldest.Val()[0].Score)), nil
+	return resetAt(state, now, limit, window), nil
 }
 
-func (s *RedisWindowStore) Record(ctx context.Context, identity, class string, at time.Time) error {
+func (s *RedisWindowStore) Record(ctx context.Context, identity, class string, now time.Time, classWindow, globalWindow time.Duration) error {
 	if s == nil || s.client == nil {
 		return fmt.Errorf("rate-limit cache is unavailable")
 	}
-	key := s.prefix + identity + ":" + class
-	globalKey := s.prefix + identity + ":global"
-	member := fmt.Sprintf("%d:%d", at.UnixNano(), redisEventSequence.Add(1))
+	_, err := s.client.Eval(ctx, updateRedisCounterScript,
+		[]string{s.key(identity, class)}, now.Unix(), maxWindowSeconds(classWindow)).Result()
+	if err != nil {
+		return err
+	}
+	_, err = s.client.Eval(ctx, updateRedisCounterScript,
+		[]string{s.key(identity, "global")}, now.Unix(), maxWindowSeconds(globalWindow)).Result()
+	return err
+}
+
+func (s *RedisWindowStore) RecordClass(ctx context.Context, identity, class string, now time.Time, window time.Duration) error {
+	if s == nil || s.client == nil {
+		return fmt.Errorf("rate-limit cache is unavailable")
+	}
+	_, err := s.client.Eval(ctx, updateRedisCounterScript, []string{s.key(identity, class)}, now.Unix(), maxWindowSeconds(window)).Result()
+	return err
+}
+
+func (s *RedisWindowStore) SeedCounter(ctx context.Context, key string, state CounterState) error {
+	if s == nil || s.client == nil {
+		return fmt.Errorf("rate-limit cache is unavailable")
+	}
+	redisKey := s.prefix + key
 	pipe := s.client.Pipeline()
-	pipe.ZAdd(ctx, key, redis.Z{Score: float64(at.UnixMilli()), Member: member})
-	pipe.ZAdd(ctx, globalKey, redis.Z{Score: float64(at.UnixMilli()), Member: member})
-	retention := s.retention
-	if retention <= 0 { retention = time.Hour }
-	pipe.PExpire(ctx, key, retention)
-	pipe.PExpire(ctx, globalKey, retention)
+	pipe.HSet(ctx, redisKey, "count", state.Count, "prev_count", state.PrevCount, "window_start", state.WindowStart, "updated_at", state.UpdatedAt)
+	pipe.Expire(ctx, redisKey, 48*time.Hour)
 	_, err := pipe.Exec(ctx)
 	return err
+}
+
+func (s *RedisWindowStore) Snapshot(ctx context.Context, since time.Time) (map[string]CounterState, error) {
+	if s == nil || s.client == nil {
+		return nil, fmt.Errorf("rate-limit cache is unavailable")
+	}
+	result := make(map[string]CounterState)
+	var cursor uint64
+	pattern := s.prefix + "*"
+	for {
+		keys, next, err := s.client.Scan(ctx, cursor, pattern, 256).Result()
+		if err != nil {
+			return nil, err
+		}
+		for _, key := range keys {
+			values, err := s.client.HGetAll(ctx, key).Result()
+			if err != nil {
+				return nil, err
+			}
+			state := CounterState{Count: parseRedisInt(values["count"]), PrevCount: parseRedisInt(values["prev_count"]), WindowStart: parseRedisInt64(values["window_start"]), UpdatedAt: parseRedisInt64(values["updated_at"])}
+			if state.UpdatedAt >= since.Unix() {
+				result[strings.TrimPrefix(key, s.prefix)] = state
+			}
+		}
+		cursor = next
+		if cursor == 0 {
+			break
+		}
+	}
+	return result, nil
+}
+
+func (s *RedisWindowStore) loadCounter(ctx context.Context, key string) (CounterState, error) {
+	values, err := s.client.HGetAll(ctx, key).Result()
+	if err != nil {
+		return CounterState{}, err
+	}
+	if len(values) == 0 {
+		return CounterState{}, redis.Nil
+	}
+	return CounterState{Count: parseRedisInt(values["count"]), PrevCount: parseRedisInt(values["prev_count"]), WindowStart: parseRedisInt64(values["window_start"]), UpdatedAt: parseRedisInt64(values["updated_at"])}, nil
+}
+
+func (s *RedisWindowStore) key(identity, class string) string {
+	return s.prefix + rateLimitKey(s.keySecret, identity, class)
 }
 
 func (s *RedisWindowStore) Close() error {
@@ -176,23 +291,39 @@ func (s *RedisWindowStore) Close() error {
 	return s.client.Close()
 }
 
-func redisInt(v interface{}) int {
-	return int(redisInt64(v))
+func maxWindowSeconds(window time.Duration) int64 {
+	seconds := int64(window / time.Second)
+	if seconds < 1 {
+		return 1
+	}
+	return seconds
 }
 
-func redisInt64(v interface{}) int64 {
-	switch value := v.(type) {
+func redisInt(value interface{}) int {
+	return int(redisInt64(value))
+}
+
+func redisInt64(value interface{}) int64 {
+	switch parsed := value.(type) {
 	case int64:
-		return value
+		return parsed
+	case int:
+		return int64(parsed)
 	case string:
-		var parsed int64
-		_, _ = fmt.Sscan(value, &parsed)
-		return parsed
+		return parseRedisInt64(parsed)
 	case []byte:
-		var parsed int64
-		_, _ = fmt.Sscan(string(value), &parsed)
-		return parsed
+		return parseRedisInt64(string(parsed))
 	default:
 		return 0
 	}
+}
+
+func parseRedisInt(value string) int {
+	return int(parseRedisInt64(value))
+}
+
+func parseRedisInt64(value string) int64 {
+	var parsed int64
+	_, _ = fmt.Sscan(value, &parsed)
+	return parsed
 }

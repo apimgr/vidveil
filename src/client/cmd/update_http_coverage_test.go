@@ -458,45 +458,16 @@ func TestReplaceCLIBinary_MissingTarget_ReturnsError(t *testing.T) {
 
 // ── SetCLIUpdateBranch / GetCLIUpdateBranch ───────────────────────────────────
 
-func TestSetCLIUpdateBranch_Stable_WritesFile(t *testing.T) {
-	prepareCLIUpdateConfig(t)
-	if err := SetCLIUpdateBranch("stable"); err != nil {
-		t.Errorf("SetCLIUpdateBranch stable: %v", err)
+func TestSetCLIUpdateBranch_IsRejected(t *testing.T) {
+	if err := SetCLIUpdateBranch("stable"); err == nil {
+		t.Fatal("SetCLIUpdateBranch should reject client-side channel configuration")
 	}
 }
 
-func TestSetCLIUpdateBranch_Beta_WritesFile(t *testing.T) {
-	prepareCLIUpdateConfig(t)
-	if err := SetCLIUpdateBranch("beta"); err != nil {
-		t.Errorf("SetCLIUpdateBranch beta: %v", err)
+func TestGetCLIUpdateBranch_AlwaysUsesServerChannel(t *testing.T) {
+	if got := GetCLIUpdateBranch(); got != "stable" {
+		t.Errorf("GetCLIUpdateBranch() = %q, want compatibility default stable", got)
 	}
-}
-
-func TestSetCLIUpdateBranch_AliasesStoreDevel(t *testing.T) {
-	for _, alias := range []string{"devel", "daily", "rolling", "dev", "development"} {
-		t.Run(alias, func(t *testing.T) {
-			prepareCLIUpdateConfig(t)
-			if err := SetCLIUpdateBranch(alias); err != nil {
-				t.Fatalf("SetCLIUpdateBranch(%q): %v", alias, err)
-			}
-			if got := GetCLIUpdateBranch(); got != "devel" {
-				t.Errorf("GetCLIUpdateBranch() = %q, want devel", got)
-			}
-		})
-	}
-}
-
-func TestGetCLIUpdateBranch_AfterSet_ReturnsCorrectBranch(t *testing.T) {
-	prepareCLIUpdateConfig(t)
-	if err := SetCLIUpdateBranch("beta"); err != nil {
-		t.Fatalf("SetCLIUpdateBranch: %v", err)
-	}
-	got := GetCLIUpdateBranch()
-	if got != "beta" {
-		t.Errorf("GetCLIUpdateBranch after set beta = %q, want %q", got, "beta")
-	}
-	// Restore stable
-	_ = SetCLIUpdateBranch("stable")
 }
 
 func TestGetCLIUpdateBranch_MissingFile_ReturnsStable(t *testing.T) {
@@ -523,12 +494,9 @@ func prepareCLIUpdateConfig(t *testing.T) {
 // ── runCLIUpdateBranch ────────────────────────────────────────────────────────
 
 func TestRunCLIUpdateBranch_ValidBranch_NoPanic(t *testing.T) {
-	prepareCLIUpdateConfig(t)
-	if err := runCLIUpdateBranch("daily"); err != nil {
-		t.Errorf("runCLIUpdateBranch daily: %v", err)
+	if err := runCLIUpdateBranch("daily"); err == nil {
+		t.Error("runCLIUpdateBranch should reject client-side channel configuration")
 	}
-	// Restore
-	_ = SetCLIUpdateBranch("stable")
 }
 
 func TestRunCLIUpdateBranch_InvalidBranch_ReturnsError(t *testing.T) {
@@ -572,9 +540,6 @@ func TestCheckCLIUpdate_NoReleaseMeansNoUpdate(t *testing.T) {
 	}))
 	defer srv.Close()
 	installMockTransport(t, srv)
-	if err := SetCLIUpdateBranch("stable"); err != nil {
-		t.Fatal(err)
-	}
 
 	info, err := CheckCLIUpdate()
 	if err != nil {
@@ -711,19 +676,16 @@ func TestRunCLIUpdateApply_404_AlreadyUpToDate(t *testing.T) {
 
 // ── RunCLIUpdateCommand ───────────────────────────────────────────────────────
 
-func TestRunCLIUpdateCommand_BranchStable_NoPanic(t *testing.T) {
-	prepareCLIUpdateConfig(t)
-	if err := RunCLIUpdateCommand([]string{"branch", "stable"}); err != nil {
-		t.Errorf("RunCLIUpdateCommand branch stable: %v", err)
+func TestRunCLIUpdateCommand_BranchStable_IsRejected(t *testing.T) {
+	if err := RunCLIUpdateCommand([]string{"branch", "stable"}); err == nil {
+		t.Error("RunCLIUpdateCommand branch should reject client-side channel configuration")
 	}
 }
 
-func TestRunCLIUpdateCommand_BranchBeta_NoPanic(t *testing.T) {
-	prepareCLIUpdateConfig(t)
-	if err := RunCLIUpdateCommand([]string{"branch", "beta"}); err != nil {
-		t.Errorf("RunCLIUpdateCommand branch beta: %v", err)
+func TestRunCLIUpdateCommand_BranchBeta_IsRejected(t *testing.T) {
+	if err := RunCLIUpdateCommand([]string{"branch", "beta"}); err == nil {
+		t.Error("RunCLIUpdateCommand branch should reject client-side channel configuration")
 	}
-	_ = SetCLIUpdateBranch("stable")
 }
 
 func TestRunCLIUpdateCommand_BranchInvalid_ReturnsError(t *testing.T) {

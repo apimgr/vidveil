@@ -52,7 +52,7 @@ func TestCleanupDiskPressureUsesConfiguredRetentionAndAgeLimits(t *testing.T) {
 	}
 
 	for index := 0; index < 3; index++ {
-		backup := filepath.Join(manager.paths.Backup, "backup-"+string(rune('a'+index))+".tar.gz")
+		backup := filepath.Join(manager.paths.Backup, "vidveil_backup_2026-01-0"+string(rune('1'+index))+".tar.gz")
 		if err := os.WriteFile(backup, []byte("backup"), 0600); err != nil {
 			t.Fatal(err)
 		}

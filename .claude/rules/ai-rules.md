@@ -20,5 +20,6 @@
 - AI.md is the read-only implementation source of truth; IDEA.md defines product WHAT only.
 - Do one coherent task at a time; check requirements every 3–5 changes and do not report completion while required checks remain pending.
 - Treat spec contradictions as template issues; do not silently “improve” the spec.
+- Re-read the live AI.md after it changes during a task; rule summaries never override it.
 
 For complete details, see AI.md PART 0, 1.

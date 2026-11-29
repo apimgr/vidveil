@@ -5,6 +5,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"image"
 	"image/color"
 	"image/png"
@@ -22,19 +23,33 @@ import (
 	"github.com/apimgr/vidveil/src/server/service/branding"
 	"github.com/apimgr/vidveil/src/server/service/database"
 	"github.com/apimgr/vidveil/src/server/service/engine"
+	"github.com/apimgr/vidveil/src/server/service/health"
 	"github.com/apimgr/vidveil/src/server/service/logging"
 	"github.com/apimgr/vidveil/src/server/service/scheduler"
+	"github.com/apimgr/vidveil/src/server/service/secret"
 )
 
-// stubMigrationManager is a minimal no-op MigrationManager for tests.
-type stubMigrationManager struct{}
-
-func (s *stubMigrationManager) GetMigrationStatus() ([]map[string]interface{}, error) {
-	return nil, nil
+func newTestMigrationManager(t *testing.T, dataDir string) *database.SchemaManager {
+	t.Helper()
+	manager, err := database.NewSchemaManager(filepath.Join(dataDir, "server.db"))
+	if err != nil {
+		t.Fatalf("open test database: %v", err)
+	}
+	if err := manager.EnsureSchema(); err != nil {
+		_ = manager.Close()
+		t.Fatalf("initialize test database schema: %v", err)
+	}
+	if err := secret.NewManager(manager.GetAppDatabase()).EnsureSecrets(context.Background()); err != nil {
+		_ = manager.Close()
+		t.Fatalf("initialize test database secrets: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := manager.Close(); err != nil {
+			t.Errorf("close test database: %v", err)
+		}
+	})
+	return manager
 }
-func (s *stubMigrationManager) RunMigrations() error                  { return nil }
-func (s *stubMigrationManager) RollbackMigration() error              { return nil }
-func (s *stubMigrationManager) GetAppDatabase() *database.AppDatabase { return nil }
 
 // newTestServer creates a Server using NewServer with minimal dependencies.
 func newTestServer(t *testing.T) *Server {
@@ -75,7 +90,7 @@ func newTestServerWithOptions(t *testing.T, configure func(*config.AppConfig)) *
 		logger = nil
 	}
 
-	server := NewServer(cfg, tmp, tmp, engineMgr, &stubMigrationManager{}, sched, logger)
+	server := NewServer(cfg, tmp, tmp, engineMgr, newTestMigrationManager(t, tmp), sched, logger)
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -113,6 +128,47 @@ func TestNewServer_SearchHandlerSet(t *testing.T) {
 	}
 }
 
+func TestNewServerHealthCheckUsesResolvedDataDirectory(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("CONFIG_DIR", filepath.Join(root, "config"))
+	t.Setenv("DATA_DIR", filepath.Join(root, "data"))
+	t.Setenv("CACHE_DIR", filepath.Join(root, "cache"))
+	t.Setenv("LOG_DIR", filepath.Join(root, "logs"))
+	t.Setenv("BACKUP_DIR", filepath.Join(root, "backups"))
+	if err := os.MkdirAll(filepath.Join(root, "data"), 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := config.DefaultAppConfig()
+	sched := scheduler.NewScheduler()
+	sched.Start(context.Background())
+	tmp := t.TempDir()
+	s := NewServer(cfg, tmp, tmp, engine.NewEngineManager(cfg), newTestMigrationManager(t, tmp), sched, nil)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := s.Shutdown(ctx); err != nil {
+			t.Errorf("shutdown test server: %v", err)
+		}
+		sched.Stop()
+	})
+	s.SetHealthRegistry(health.NewRegistry())
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/server/healthz", nil)
+	req.Header.Set("Accept", "application/json")
+	rr := httptest.NewRecorder()
+	s.router.ServeHTTP(rr, req)
+	var response struct {
+		Checks map[string]string `json:"checks"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode health response: %v", err)
+	}
+	if response.Checks["disk"] != health.StatusOK {
+		t.Errorf("default-path disk health = %q, want %q; response: %s", response.Checks["disk"], health.StatusOK, rr.Body.String())
+	}
+}
+
 func TestServiceWorkerUsesBuildStampedPrecacheURLs(t *testing.T) {
 	s := newTestServer(t)
 	rr := httptest.NewRecorder()
@@ -133,10 +189,10 @@ func TestServiceWorkerUsesBuildStampedPrecacheURLs(t *testing.T) {
 	}
 }
 
-func TestNewServer_RateLimiterSet(t *testing.T) {
+func TestNewServer_WindowRateLimiterSet(t *testing.T) {
 	s := newTestServer(t)
-	if s.rateLimiter == nil {
-		t.Error("NewServer: rateLimiter is nil after construction")
+	if s.windowLimiter == nil {
+		t.Error("NewServer: windowLimiter is nil after construction")
 	}
 }
 

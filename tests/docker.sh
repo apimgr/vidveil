@@ -74,8 +74,14 @@ server:
     read:
       requests: 5000
       window: 60
+    write:
+      requests: 5000
+      window: 60
     health:
       requests: 5000
+      window: 60
+    auth_failures:
+      requests: 1000
       window: 60
     global_burst: 10000
 EOF

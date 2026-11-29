@@ -1330,7 +1330,16 @@ func (h *SearchHandler) SearchPage(w http.ResponseWriter, r *http.Request) {
 	if format == "text/html" {
 		relatedSearches := h.engineMgr.GetValidatedRelatedSearches(searchQuery, 8)
 		spellSuggestion := h.engineMgr.SpellCorrect(searchQuery)
-		enginesParam := r.URL.Query().Get("engines")
+		enginesParam := ""
+		if len(parsed.Engines) > 0 {
+			enginesParam = strings.Join(parsed.Engines, ",")
+		} else if _, present := r.URL.Query()["engines"]; present {
+			if len(engineNames) == 0 {
+				enginesParam = "__all__"
+			} else {
+				enginesParam = strings.Join(engineNames, ",")
+			}
+		}
 
 		// Each server-rendered page gets a fresh token. The browser reuses it for
 		// infinite-scroll requests so later batches dedup against this first one;
@@ -1476,6 +1485,7 @@ func (h *SearchHandler) SearchPage(w http.ResponseWriter, r *http.Request) {
 		relatedSearches := h.engineMgr.GetValidatedRelatedSearches(searchQuery, 8)
 		spellSuggestion := h.engineMgr.SpellCorrect(searchQuery)
 		enginesParam := r.URL.Query().Get("engines")
+		sources, allSourcesSelected := searchSourceOptions(r, parsed.Engines, h.engineMgr.ListEngines())
 
 		h.renderResponse(w, r, "search", map[string]interface{}{
 			"Title":              query + " - " + h.appConfig.Server.Branding.Title,
@@ -1492,6 +1502,8 @@ func (h *SearchHandler) SearchPage(w http.ResponseWriter, r *http.Request) {
 			"RelatedSearches":    relatedSearches,
 			"SpellSuggestion":    spellSuggestion,
 			"EnginesParam":       enginesParam,
+			"Sources":            sources,
+			"AllSourcesSelected": allSourcesSelected,
 			"FilterDuration":     effectiveFilterValue(r, "duration", "vidveil_pref_default_duration", ""),
 			"FilterQuality":      r.URL.Query().Get("quality"),
 			"FilterSort":         effectiveFilterValue(r, "sort", "vidveil_pref_default_sort", ""),
@@ -1529,7 +1541,10 @@ func (h *SearchHandler) PreferencesPage(w http.ResponseWriter, r *http.Request) 
 
 func (h *SearchHandler) renderPreferenceSyncPage(w http.ResponseWriter, r *http.Request) {
 	query := h.exportablePreferenceQuery(r)
-	importURL := urlvar.BuildURL(r, "/server/preferences/sync/import") + "?" + query
+	importURL := ""
+	if baseURL := urlvar.BuildURL(r, "/server/preferences/sync/import"); baseURL != "" {
+		importURL = baseURL + "?" + query
+	}
 	data := h.preferencePageData(w, r)
 	data["PreferenceExportURL"] = importURL
 	data["PreferenceExportCode"] = base64.RawURLEncoding.EncodeToString([]byte(query))
@@ -1717,15 +1732,54 @@ func requestEngineNames(r *http.Request, bangEngines []string, engines []model.E
 	}
 	if values, present := r.URL.Query()["engines"]; present {
 		var names []string
+		hasAll := false
 		for _, value := range values {
 			for _, name := range strings.Split(value, ",") {
 				if name = strings.TrimSpace(name); name != "" {
+					if name == "__all__" {
+						hasAll = true
+						continue
+					}
 					names = append(names, name)
 				}
 			}
 		}
+		if hasAll {
+			requested := make(map[string]struct{}, len(names))
+			for _, name := range names {
+				if name != "__none__" {
+					requested[name] = struct{}{}
+				}
+			}
+			available := 0
+			allRequested := true
+			for _, engine := range engines {
+				if !engine.Enabled || !engine.Available {
+					continue
+				}
+				available++
+				if _, ok := requested[engine.Name]; !ok {
+					allRequested = false
+				}
+			}
+			if allRequested && len(requested) == available {
+				return nil
+			}
+		}
 		if len(names) == 0 {
 			return nil
+		}
+		if len(names) > 1 {
+			filtered := make([]string, 0, len(names))
+			for _, name := range names {
+				if name != "__none__" {
+					filtered = append(filtered, name)
+				}
+			}
+			if len(filtered) == 0 {
+				return []string{"__none__"}
+			}
+			return filtered
 		}
 		return names
 	}
@@ -1740,6 +1794,61 @@ func requestEngineNames(r *http.Request, bangEngines []string, engines []model.E
 		return names
 	}
 	return nil
+}
+
+type searchSourceOption struct {
+	Name        string
+	DisplayName string
+	Selected    bool
+}
+
+func searchSourceOptions(r *http.Request, bangEngines []string, engines []model.EngineInfo) ([]searchSourceOption, bool) {
+	selectedNames := requestEngineNames(r, bangEngines, engines)
+	selected := make(map[string]struct{}, len(selectedNames))
+	maxTier := 0
+	for _, name := range selectedNames {
+		switch name {
+		case "tier1":
+			if maxTier == 0 || maxTier > 1 {
+				maxTier = 1
+			}
+		case "tier12":
+			if maxTier == 0 || maxTier > 2 {
+				maxTier = 2
+			}
+		case "__none__":
+		default:
+			selected[name] = struct{}{}
+		}
+	}
+	explicitSelection := len(selectedNames) > 0
+	allSourcesSelected := true
+	options := make([]searchSourceOption, 0, len(engines))
+	for _, engine := range engines {
+		if !engine.Enabled || !engine.Available {
+			continue
+		}
+		isSelected := !explicitSelection
+		if explicitSelection {
+			switch {
+			case maxTier > 0:
+				isSelected = engine.Tier <= maxTier
+			case len(selected) == 0:
+				isSelected = false
+			default:
+				_, isSelected = selected[engine.Name]
+			}
+		}
+		allSourcesSelected = allSourcesSelected && isSelected
+		options = append(options, searchSourceOption{Name: engine.Name, DisplayName: engine.DisplayName, Selected: isSelected})
+	}
+	sort.Slice(options, func(i, j int) bool {
+		if options[i].DisplayName == options[j].DisplayName {
+			return options[i].Name < options[j].Name
+		}
+		return options[i].DisplayName < options[j].DisplayName
+	})
+	return options, allSourcesSelected
 }
 
 // getRequestResultsPerPage returns the user's results-per-page preference from
@@ -1982,7 +2091,10 @@ func (h *SearchHandler) exportablePreferenceQuery(r *http.Request) string {
 func (h *SearchHandler) PreferencesExport(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	query := h.exportablePreferenceQuery(r)
-	importURL := urlvar.BuildURL(r, "/server/preferences/sync/import") + "?" + query
+	importURL := ""
+	if baseURL := urlvar.BuildURL(r, "/server/preferences/sync/import"); baseURL != "" {
+		importURL = baseURL + "?" + query
+	}
 	code := base64.RawURLEncoding.EncodeToString([]byte(query))
 
 	format := detectResponseFormat(r)
@@ -3768,9 +3880,9 @@ func (h *SearchHandler) LlmsTxt(w http.ResponseWriter, r *http.Request) {
 	apiPath := h.appConfig.APIBasePath()
 	apiBase := urlvar.BuildURL(r, apiPath)
 
-	// Rate limit: requests per window-seconds, normalized to per-minute.
-	rlReqs := h.appConfig.Server.RateLimit.Requests
-	rlWindow := h.appConfig.Server.RateLimit.Window
+	// Rate limit: read-class requests per window, normalized to per-minute.
+	rlReqs := h.appConfig.Server.RateLimit.Read.Requests
+	rlWindow := h.appConfig.Server.RateLimit.Read.Window
 	perMinute := rlReqs
 	if rlWindow > 0 && rlWindow != 60 {
 		perMinute = rlReqs * 60 / rlWindow
@@ -4998,31 +5110,34 @@ func isSearchOverloaded(results *model.SearchResponse) bool {
 // pagination and result fields even when the result set is empty.
 func (h *SearchHandler) renderSearchOverloadPage(w http.ResponseWriter, r *http.Request, query, searchQuery string, page int) {
 	w.Header().Set("Retry-After", strconv.Itoa(searchOverloadRetryAfterSeconds))
+	sources, allSourcesSelected := searchSourceOptions(r, nil, h.engineMgr.ListEngines())
 	h.renderResponseStatus(w, r, "search", map[string]interface{}{
-		"Title":          query + " - " + h.appConfig.Server.Branding.Title,
-		"Query":          query,
-		"SearchQuery":    searchQuery,
-		"ResultsJSON":    template.JS("[]"),
-		"Results":        []model.VideoResult{},
-		"TotalResults":   0,
-		"FavoriteURLs":   map[string]bool{},
-		"CurrentPath":    r.URL.RequestURI(),
-		"SearchTime":     int64(0),
-		"Theme":          h.getRequestTheme(r),
-		"ErrorCode":      CodeRateLimited,
-		"Page":           page,
-		"PrevPage":       page - 1,
-		"NextPage":       page + 1,
-		"HasMore":        false,
-		"InfiniteScroll": false,
-		"EnginesParam":   r.URL.Query().Get("engines"),
-		"FilterDuration": r.URL.Query().Get("duration"),
-		"FilterQuality":  r.URL.Query().Get("quality"),
-		"FilterSort":     r.URL.Query().Get("sort"),
-		"PreviewFirst":   h.getRequestPreviewFirst(w, r),
-		"OpenNewTab":     h.getRequestOpenNewTab(r),
-		"Version":        version.GetVersion(),
-		"BuildDateTime":  BuildDateTime(),
+		"Title":              query + " - " + h.appConfig.Server.Branding.Title,
+		"Query":              query,
+		"SearchQuery":        searchQuery,
+		"ResultsJSON":        template.JS("[]"),
+		"Results":            []model.VideoResult{},
+		"TotalResults":       0,
+		"FavoriteURLs":       map[string]bool{},
+		"CurrentPath":        r.URL.RequestURI(),
+		"SearchTime":         int64(0),
+		"Theme":              h.getRequestTheme(r),
+		"ErrorCode":          CodeRateLimited,
+		"Page":               page,
+		"PrevPage":           page - 1,
+		"NextPage":           page + 1,
+		"HasMore":            false,
+		"InfiniteScroll":     false,
+		"EnginesParam":       r.URL.Query().Get("engines"),
+		"Sources":            sources,
+		"AllSourcesSelected": allSourcesSelected,
+		"FilterDuration":     r.URL.Query().Get("duration"),
+		"FilterQuality":      r.URL.Query().Get("quality"),
+		"FilterSort":         r.URL.Query().Get("sort"),
+		"PreviewFirst":       h.getRequestPreviewFirst(w, r),
+		"OpenNewTab":         h.getRequestOpenNewTab(r),
+		"Version":            version.GetVersion(),
+		"BuildDateTime":      BuildDateTime(),
 	}, http.StatusTooManyRequests)
 }
 

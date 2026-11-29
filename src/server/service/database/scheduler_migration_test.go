@@ -72,3 +72,61 @@ func TestEnsureSchemaRenamesLegacySchedulerColumnsBeforeCreatingIndexes(t *testi
 		}
 	}
 }
+
+func TestEnsureSchemaCreatesPersistentServerState(t *testing.T) {
+	manager, err := NewSchemaManager(filepath.Join(t.TempDir(), "server.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = manager.Close() }()
+
+	if err := manager.EnsureSchema(); err != nil {
+		t.Fatalf("EnsureSchema: %v", err)
+	}
+	columns, err := manager.tableColumns(context.Background(), "server_state")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, column := range []string{"key", "value", "updated_at"} {
+		if !columns[column] {
+			t.Errorf("server_state is missing %q column", column)
+		}
+	}
+	var rows int
+	if err := manager.db.QueryRow(`SELECT COUNT(*) FROM server_state`).Scan(&rows); err != nil {
+		t.Fatal(err)
+	}
+	if rows != 0 {
+		t.Errorf("server_state rows = %d, want no legacy-cookie state without a configured legacy name", rows)
+	}
+}
+
+func TestEnsureSchemaCreatesWeightedRateLimitsAndDropsRawCounters(t *testing.T) {
+	manager, err := NewSchemaManager(filepath.Join(t.TempDir(), "server.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = manager.Close() }()
+	if _, err := manager.db.Exec(`CREATE TABLE rate_limit_counters (identity TEXT, class TEXT, occurred_at INTEGER)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.EnsureSchema(); err != nil {
+		t.Fatalf("EnsureSchema: %v", err)
+	}
+	columns, err := manager.tableColumns(context.Background(), "rate_limits")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, column := range []string{"key", "count", "prev_count", "window_start", "updated_at"} {
+		if !columns[column] {
+			t.Errorf("rate_limits is missing %q", column)
+		}
+	}
+	var legacyTables int
+	if err := manager.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'rate_limit_counters'`).Scan(&legacyTables); err != nil {
+		t.Fatal(err)
+	}
+	if legacyTables != 0 {
+		t.Fatal("legacy raw identity counter table remains after migration")
+	}
+}

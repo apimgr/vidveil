@@ -5,6 +5,7 @@ package handler
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -44,6 +45,27 @@ func TestReportsUsesCanonicalNameRoute(t *testing.T) {
 				t.Fatalf("body must be empty (no user content echoed), got %q", rr.Body.String())
 			}
 		})
+	}
+}
+
+func TestReportsRejectsUnsupportedMediaTypeWithCanonicalError(t *testing.T) {
+	h := NewServerHandler(nil)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/server/reports/default", strings.NewReader("{}"))
+	req.Header.Set("Content-Type", "application/json")
+	routeContext := chi.NewRouteContext()
+	routeContext.URLParams.Add("name", "default")
+	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, routeContext))
+	rr := httptest.NewRecorder()
+	h.Reports(rr, req)
+	if rr.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("status = %d, want 415", rr.Code)
+	}
+	var response map[string]interface{}
+	if err := json.Unmarshal(rr.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode canonical error: %v", err)
+	}
+	if response["ok"] != false || response["error"] != CodeUnsupportedMediaType || response["message"] != MsgUnsupportedMediaType {
+		t.Fatalf("error response = %#v", response)
 	}
 }
 

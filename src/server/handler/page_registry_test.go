@@ -8,7 +8,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/apimgr/vidveil/src/common/i18n"
 	"github.com/apimgr/vidveil/src/config"
+	"github.com/apimgr/vidveil/src/server/model"
 )
 
 func TestPageRegistryDrivesHubLinksAndHelpPayload(t *testing.T) {
@@ -98,5 +100,139 @@ func TestPageRegistryDrivesHubLinksAndHelpPayload(t *testing.T) {
 	server.APIHelp(fallback, fallbackRequest)
 	if !strings.Contains(fallback.Body.String(), config.DefaultHelpContent) {
 		t.Errorf("API help missing-locale fallback did not use built-in content: %s", fallback.Body.String())
+	}
+}
+
+func TestInteractiveAPIDocumentationPagesUseDistinctHeadingLevels(t *testing.T) {
+	setRealTemplatesFS(t)
+	handler := newServerHandler(t)
+	tests := []struct {
+		name       string
+		render     func(http.ResponseWriter, *http.Request)
+		heading    string
+		endpointID string
+		endpoint   string
+	}{{
+		name:       "GraphQL",
+		render:     handler.GraphQLDocsPage,
+		heading:    "GraphiQL",
+		endpointID: `id="graphiql"`,
+		endpoint:   "/api/v1/server/graphql",
+	}, {
+		name:       "Swagger",
+		render:     handler.SwaggerDocsPage,
+		heading:    "Swagger UI",
+		endpointID: `id="swagger-ui"`,
+		endpoint:   "/api/v1/server/swagger",
+	}}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			response := httptest.NewRecorder()
+			request := httptest.NewRequest(http.MethodGet, "/server/docs/"+strings.ToLower(test.name), nil)
+			request.Header.Set("User-Agent", "Mozilla/5.0")
+			test.render(response, request)
+			body := response.Body.String()
+			if response.Code != http.StatusOK {
+				t.Fatalf("page status = %d, want %d: %s", response.Code, http.StatusOK, body)
+			}
+			if got := strings.Count(body, "<h1"); got != 1 {
+				t.Errorf("page has %d level-one headings, want exactly one", got)
+			}
+			if !strings.Contains(body, "<h1 class=\"page-title\">API Documentation</h1>") || !strings.Contains(body, "<h2 class=\"section-card-title\"") || !strings.Contains(body, ">"+test.heading+"</h2>") {
+				t.Errorf("page headings do not distinguish the document title from the explorer title: %s", body)
+			}
+			if !strings.Contains(body, test.endpointID) || !strings.Contains(body, `href="`+test.endpoint+`"`) {
+				t.Errorf("page or its no-JavaScript fallback is missing endpoint %q: %s", test.endpoint, body)
+			}
+			noJSStart := strings.Index(body, `<noscript>`)
+			noJSEnd := strings.Index(body, `</noscript>`)
+			if noJSStart < 0 || noJSEnd <= noJSStart {
+				t.Errorf("no-JavaScript fallback is missing: %s", body)
+			} else if fallback := body[noJSStart:noJSEnd]; !strings.Contains(fallback, `class="section-card" aria-labelledby="`) || !strings.Contains(fallback, i18n.Translate("en", "docs.javascript_required")) {
+				t.Errorf("no-JavaScript fallback is not a labelled section card with guidance: %s", body)
+			}
+		})
+	}
+}
+
+func TestSearchPageRendersServerProvidedSourcesWithoutJavaScript(t *testing.T) {
+	setRealTemplatesFS(t)
+	handler := newRenderTestHandler()
+	response := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "/search?q=amateur", nil)
+	request.Header.Set("User-Agent", "Mozilla/5.0")
+	data := map[string]interface{}{
+		"Title":              "Search results",
+		"Lang":               "en",
+		"Dir":                "ltr",
+		"Theme":              "dark",
+		"Query":              "amateur",
+		"TotalResults":       0,
+		"SearchTime":         "0 seconds",
+		"Page":               1,
+		"HasMore":            false,
+		"InfiniteScroll":     false,
+		"Results":            []model.VideoResult{},
+		"FavoriteURLs":       map[string]bool{},
+		"ResultCountFormats": []string{},
+		"Sources": []struct {
+			Name        string
+			DisplayName string
+			Selected    bool
+		}{{Name: "alpha", DisplayName: "Alpha Source", Selected: true}, {Name: "beta", DisplayName: "Beta Source"}},
+		"AllSourcesSelected": false,
+	}
+	handler.renderTemplate(response, request, "search", data)
+	body := response.Body.String()
+	if response.Code != http.StatusOK {
+		t.Fatalf("search page status = %d, want %d: %s", response.Code, http.StatusOK, body)
+	}
+	for _, expected := range []string{
+		`name="engines" value="__none__"`,
+		`type="checkbox" name="engines" value="alpha" checked`,
+		`<span class="source-option-label">Alpha Source</span>`,
+		`type="checkbox" name="engines" value="beta"`,
+		`<span class="source-option-label">Beta Source</span>`,
+	} {
+		if !strings.Contains(body, expected) {
+			t.Errorf("search page is missing server-rendered source control %q", expected)
+		}
+	}
+	if strings.Contains(body, `id="source-all" checked`) {
+		t.Error("All Sources checkbox should be unchecked when an explicit partial selection is active")
+	}
+}
+
+func TestSearchPageExplainsWhenNoSourcesAreAvailable(t *testing.T) {
+	setRealTemplatesFS(t)
+	handler := newRenderTestHandler()
+	response := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "/search?q=amateur", nil)
+	data := map[string]interface{}{
+		"Title":              "Search results",
+		"Lang":               "en",
+		"Dir":                "ltr",
+		"Theme":              "dark",
+		"Query":              "amateur",
+		"TotalResults":       0,
+		"SearchTime":         "0 seconds",
+		"Page":               1,
+		"HasMore":            false,
+		"InfiniteScroll":     false,
+		"Results":            []model.VideoResult{},
+		"FavoriteURLs":       map[string]bool{},
+		"ResultCountFormats": []string{},
+		"Sources": []struct {
+			Name        string
+			DisplayName string
+			Selected    bool
+		}{},
+	}
+	handler.renderTemplate(response, request, "search", data)
+	if response.Code != http.StatusOK {
+		t.Fatalf("search page status = %d, want %d: %s", response.Code, http.StatusOK, response.Body.String())
+	}
+	if !strings.Contains(response.Body.String(), "No search sources are currently available.") {
+		t.Error("search page did not provide a useful localized empty-sources message")
 	}
 }

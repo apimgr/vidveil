@@ -15,9 +15,11 @@
 - Enforce the 60% coverage target and follow the exact Docker/Incus tier split in PART 28.
 - Keep MkDocs, ReadTheDocs, API/config/security/integration docs, and required theme files current.
 - Use the prescribed translation keys/locales, build-time i18n validation, RTL behavior, and WCAG accessibility checks.
+- Localized date/time formatting uses the request's configured server timezone, except Tor requests use UTC; code without a request receives an explicit IANA zone.
 
 ## KEY RULES
 - `tests/run_tests.sh` is the basic Docker tier; the full application integration script is a separate explicit tier.
 - ReadTheDocs content and project metadata must use the paths and templates in PART 29.
+- Documentation-only branch events are filtered from branch CI; scheduled full-history security scans remain active.
 
 For complete details, see AI.md PART 28, 29, 30.

@@ -29,29 +29,39 @@ func (s *Server) ownerTokenPrincipal(w http.ResponseWriter, r *http.Request, act
 	w.Header().Set("Cache-Control", "no-store")
 	path := r.URL.Path
 	sensitive := strings.HasSuffix(path, "/reveal") || strings.HasSuffix(path, "/rotate") || strings.HasSuffix(path, "/restore") || (r.Method == http.MethodDelete && strings.HasSuffix(path, "/tokens/primary"))
-	if len(actionSensitive) > 0 { sensitive = sensitive || actionSensitive[0] }
+	if len(actionSensitive) > 0 {
+		sensitive = sensitive || actionSensitive[0]
+	}
 	strictIdentity := "ip:" + urlvar.ResolveClientIP(r)
 	header := r.Header.Get("Authorization")
 	token, bearer := bearerToken(strings.TrimSpace(header))
 	if !bearer {
-		if sensitive && !s.allowStrictTokenAction(w, strictIdentity) { return apitoken.Principal{}, false }
+		if sensitive && !s.allowStrictTokenAction(w, strictIdentity) {
+			return apitoken.Principal{}, false
+		}
 		handler.SetBearerChallenge(w, "")
 		handler.SendError(w, "UNAUTHORIZED", "Authentication required")
 		return apitoken.Principal{}, false
 	}
 	if s.tokenManager == nil {
-		if sensitive && !s.allowStrictTokenAction(w, strictIdentity) { return apitoken.Principal{}, false }
+		if sensitive && !s.allowStrictTokenAction(w, strictIdentity) {
+			return apitoken.Principal{}, false
+		}
 		handler.SendError(w, "SERVER_ERROR", "Token management is unavailable")
 		return apitoken.Principal{}, false
 	}
 	principal, err := s.tokenManager.Authenticate(r.Context(), token)
 	if err != nil {
-		if sensitive && !s.allowStrictTokenAction(w, strictIdentity) { return apitoken.Principal{}, false }
+		if sensitive && !s.allowStrictTokenAction(w, strictIdentity) {
+			return apitoken.Principal{}, false
+		}
 		handler.SetBearerChallenge(w, "invalid_token")
 		handler.SendError(w, "UNAUTHORIZED", "Invalid token")
 		return apitoken.Principal{}, false
 	}
-	if sensitive && !s.allowStrictTokenAction(w, "owner:"+principal.OwnerID) { return apitoken.Principal{}, false }
+	if sensitive && !s.allowStrictTokenAction(w, "owner:"+principal.OwnerID) {
+		return apitoken.Principal{}, false
+	}
 	if principal.Kind != "primary" {
 		handler.SetBearerChallenge(w, "insufficient_scope")
 		handler.SendError(w, "FORBIDDEN", "Token management requires the primary token")
@@ -73,7 +83,9 @@ func (s *Server) allowStrictTokenAction(w http.ResponseWriter, identity string) 
 }
 
 func writeStrictRateLimitResponse(w http.ResponseWriter, retryAfter int) {
-	if retryAfter < 1 { retryAfter = 1 }
+	if retryAfter < 1 {
+		retryAfter = 1
+	}
 	w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
@@ -103,18 +115,24 @@ func (s *Server) ownerTokenWebPrincipal(w http.ResponseWriter, r *http.Request, 
 	w.Header().Set("Cache-Control", "no-store")
 	cookie, err := r.Cookie(apitoken.OwnerCookieName)
 	if err != nil || s.tokenManager == nil {
-		if sensitive && !s.allowStrictTokenAction(w, "ip:"+urlvar.ResolveClientIP(r)) { return apitoken.Principal{}, false }
+		if sensitive && !s.allowStrictTokenAction(w, "ip:"+urlvar.ResolveClientIP(r)) {
+			return apitoken.Principal{}, false
+		}
 		http.Error(w, "A primary owner token is required", http.StatusForbidden)
 		return apitoken.Principal{}, false
 	}
 	principal, err := s.tokenManager.Authenticate(r.Context(), cookie.Value)
 	if err != nil || principal.Kind != "primary" {
-		if sensitive && !s.allowStrictTokenAction(w, "ip:"+urlvar.ResolveClientIP(r)) { return apitoken.Principal{}, false }
+		if sensitive && !s.allowStrictTokenAction(w, "ip:"+urlvar.ResolveClientIP(r)) {
+			return apitoken.Principal{}, false
+		}
 		http.SetCookie(w, &http.Cookie{Name: apitoken.OwnerCookieName, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: true, SameSite: http.SameSiteStrictMode})
 		http.Error(w, "A primary owner token is required", http.StatusForbidden)
 		return apitoken.Principal{}, false
 	}
-	if sensitive && !s.allowStrictTokenAction(w, "owner:"+principal.OwnerID) { return apitoken.Principal{}, false }
+	if sensitive && !s.allowStrictTokenAction(w, "owner:"+principal.OwnerID) {
+		return apitoken.Principal{}, false
+	}
 	return principal, true
 }
 
@@ -375,7 +393,9 @@ func (s *Server) ownerTokenRestore(w http.ResponseWriter, r *http.Request) {
 		handler.SendError(w, "SERVER_ERROR", "Token management is unavailable")
 		return
 	}
-	if !s.allowStrictTokenAction(w, "ip:"+urlvar.ResolveClientIP(r)) { return }
+	if !s.allowStrictTokenAction(w, "ip:"+urlvar.ResolveClientIP(r)) {
+		return
+	}
 	if err := r.ParseForm(); err != nil {
 		handler.SendError(w, "BAD_REQUEST", "Invalid token form")
 		return
@@ -393,7 +413,9 @@ func (s *Server) ownerTokenRestore(w http.ResponseWriter, r *http.Request) {
 // ownerTokenWebIssuePrimary creates the visitor's first anonymous identity.
 func (s *Server) ownerTokenWebIssuePrimary(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	if !s.allowStrictTokenAction(w, "ip:"+urlvar.ResolveClientIP(r)) { return }
+	if !s.allowStrictTokenAction(w, "ip:"+urlvar.ResolveClientIP(r)) {
+		return
+	}
 	if s.tokenManager == nil {
 		handler.SendError(w, "SERVER_ERROR", "Token management is unavailable")
 		return
@@ -497,7 +519,9 @@ func (s *Server) linkedTokenJSON(ctx context.Context, primary apitoken.Principal
 // caller does not already hold a valid operator or owner credential.
 func (s *Server) ownerTokensAPIIssuePrimary(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	if !s.allowStrictTokenAction(w, "ip:"+urlvar.ResolveClientIP(r)) { return }
+	if !s.allowStrictTokenAction(w, "ip:"+urlvar.ResolveClientIP(r)) {
+		return
+	}
 
 	if raw, ok := bearerToken(strings.TrimSpace(r.Header.Get("Authorization"))); ok {
 		if s.matchesOperatorToken(raw) {

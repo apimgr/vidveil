@@ -152,6 +152,53 @@ func TestServerPageConformance(t *testing.T) {
 	})
 }
 
+func TestAgeVerificationPagesLoadSharedStylesheets(t *testing.T) {
+	s := newTestServer(t)
+	for _, test := range []struct {
+		name      string
+		userAgent string
+	}{
+		{name: "browser", userAgent: "Mozilla/5.0"},
+		{name: "no-javascript-browser", userAgent: "Lynx/2.9.0"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodGet, "/age-verify", nil)
+			request.Header.Set("Accept", "text/html")
+			request.Header.Set("User-Agent", test.userAgent)
+			recorder := httptest.NewRecorder()
+			s.router.ServeHTTP(recorder, request)
+			if recorder.Code != http.StatusOK {
+				t.Fatalf("GET /age-verify returned %d: %s", recorder.Code, recorder.Body.String())
+			}
+
+			body := recorder.Body.String()
+			previous := -1
+			for _, stylesheet := range []string{
+				"/static/css/common.css",
+				"/static/css/runtime.css",
+				"/static/css/components.css",
+				"/static/css/public.css",
+			} {
+				index := strings.Index(body, stylesheet)
+				if index < 0 {
+					t.Errorf("age verification page omits %s", stylesheet)
+					continue
+				}
+				if index <= previous {
+					t.Errorf("age verification stylesheet %s is out of shared load order", stylesheet)
+				}
+				previous = index
+			}
+			if strings.Contains(body, "ZgotmplZ") {
+				t.Error("age verification page contains a template escaping failure")
+			}
+			if !strings.Contains(body, `data-toast-duration=`) || !strings.Contains(body, `data-toast-warning-duration=`) {
+				t.Error("age verification page omits toast timing attributes")
+			}
+		})
+	}
+}
+
 func TestInteractiveAPIDocumentationAssetsAreSelfHosted(t *testing.T) {
 	s := newTestServer(t)
 	assets := map[string]string{

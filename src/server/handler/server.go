@@ -161,12 +161,12 @@ func runtimeStylesheetURL(r *http.Request, cfg *config.AppConfig) string {
 	return templatePath(r, "/static/css/runtime.css?v="+generated.Stamp)
 }
 
-func toastDataAttributes(cfg *config.AppConfig) template.HTML {
+func toastDataAttributes(cfg *config.AppConfig) template.HTMLAttr {
 	if cfg == nil {
 		return ` data-toast-duration="3" data-toast-warning-duration="5" data-toast-position="top-right"`
 	}
 	webui := cfg.Server.Notifications.WebUI
-	return template.HTML(fmt.Sprintf(` data-toast-duration="%d" data-toast-warning-duration="%d" data-toast-position="%s"`, webui.Duration, webui.WarningDuration, template.HTMLEscapeString(webui.Position)))
+	return template.HTMLAttr(fmt.Sprintf(` data-toast-duration="%d" data-toast-warning-duration="%d" data-toast-position="%s"`, webui.Duration, webui.WarningDuration, template.HTMLEscapeString(webui.Position)))
 }
 
 // renderServerTemplate renders a server page template with common data
@@ -239,7 +239,7 @@ func (h *ServerHandler) renderServerTemplate(w http.ResponseWriter, r *http.Requ
 		},
 		"docsStylesheets":           func() []string { return serverDocsStylesheets(r) },
 		"runtimeStylesheet":         func() string { return runtimeStylesheetURL(r, h.appConfig) },
-		"toastDataAttrs":            func() template.HTML { return toastDataAttributes(h.appConfig) },
+		"toastDataAttrs":            func() template.HTMLAttr { return toastDataAttributes(h.appConfig) },
 		"operatorHTML":              func(name string) template.HTML { return operatorHTML(r, name) },
 		"operatorContentConfigured": func(name string) bool { return operatorContentConfigured(r, name) },
 		// asset appends the version-busting stamp per AI.md PART 9:

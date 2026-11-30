@@ -3474,7 +3474,7 @@ func (h *SearchHandler) renderHealthzHTML(w http.ResponseWriter, r *http.Request
 		},
 		"docsStylesheets":           func() []string { return serverDocsStylesheets(r) },
 		"runtimeStylesheet":         func() string { return runtimeStylesheetURL(r, h.appConfig) },
-		"toastDataAttrs":            func() template.HTML { return toastDataAttributes(h.appConfig) },
+		"toastDataAttrs":            func() template.HTMLAttr { return toastDataAttributes(h.appConfig) },
 		"operatorHTML":              func(name string) template.HTML { return operatorHTML(r, name) },
 		"operatorContentConfigured": func(name string) bool { return operatorContentConfigured(r, name) },
 		"safeHTML": func(s string) template.HTML {
@@ -5284,7 +5284,7 @@ func (h *SearchHandler) renderTemplate(w http.ResponseWriter, r *http.Request, n
 		},
 		"docsStylesheets":           func() []string { return serverDocsStylesheets(r) },
 		"runtimeStylesheet":         func() string { return runtimeStylesheetURL(r, h.appConfig) },
-		"toastDataAttrs":            func() template.HTML { return toastDataAttributes(h.appConfig) },
+		"toastDataAttrs":            func() template.HTMLAttr { return toastDataAttributes(h.appConfig) },
 		"operatorHTML":              func(name string) template.HTML { return operatorHTML(r, name) },
 		"operatorContentConfigured": func(name string) bool { return operatorContentConfigured(r, name) },
 		// safeHTML sanitizes s through the strict PART 16 allowlist

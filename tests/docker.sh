@@ -518,7 +518,9 @@ else
 fi
 
 CLI_BIN="/app/bin/${DOCKER_PROJECT_NAME}-cli"
-if __docker_exec "${DOCKER_TEST_CONTAINER}" "${CLI_BIN}" --server http://localhost:8080 --token "${OWNER_TOKEN}" health 2>&1 | grep -q -- 'Server is healthy'; then
+CLI_HEALTH_STATUS=0
+CLI_HEALTH_OUTPUT=$(__docker_exec "${DOCKER_TEST_CONTAINER}" "${CLI_BIN}" --server http://localhost:8080 --token "${OWNER_TOKEN}" health 2>&1) || CLI_HEALTH_STATUS=$?
+if [ "${CLI_HEALTH_STATUS}" -eq 0 ] && grep -q -- 'Server is healthy' <<<"${CLI_HEALTH_OUTPUT}"; then
   __pass "CLI health command checks the running server"
 else
   __fail "CLI health command failed against the running server"

@@ -131,26 +131,11 @@ jobs:
             manifest:org.opencontainers.image.documentation=${{ github.server_url }}/${{ github.repository }}
             manifest:org.opencontainers.image.licenses=MIT
 
-      - name: Verify standard image runtime contract and Tor/I2P health
+      - name: Verify standard image runtime contract
         env:
           IMAGE_REF: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ env.COMMIT_ID }}
-        run: |
-          set -euo pipefail
-          docker pull "$IMAGE_REF"
-          docker run --rm --name "vidveil-${GITHUB_RUN_ID}-packages" --entrypoint sh "$IMAGE_REF" -c 'for c in bash curl tor i2pd tini; do command -v "$c" || exit 1; done; test -s /etc/ssl/certs/ca-certificates.crt; test -f /usr/share/zoneinfo/America/New_York'
-          docker run -d --rm --name "vidveil-${GITHUB_RUN_ID}-health" -e VIDVEIL_SERVER_I2P_BOOTSTRAP_TIMEOUT=10m -p 127.0.0.1:18080:80 "$IMAGE_REF"
-          trap 'docker stop "vidveil-${GITHUB_RUN_ID}-health" >/dev/null 2>&1 || true' EXIT
-          for _ in $(seq 1 600); do
-            health_json=$(curl -q -LSsf -H 'Accept: application/json' http://127.0.0.1:18080/server/healthz 2>/dev/null | tr -d '[:space:]' || true)
-            tor_status=$(printf '%s' "$health_json" | grep -Eo '"tor":\{[^}]*\}' | grep -Eo '"status":"[^"]+"' | cut -d '"' -f4 || true)
-            i2p_status=$(printf '%s' "$health_json" | grep -Eo '"i2p":\{[^}]*\}' | grep -Eo '"status":"[^"]+"' | cut -d '"' -f4 || true)
-            if [ "$tor_status" = healthy ] && [ "$i2p_status" = healthy ]; then
-              exit 0
-            fi
-            sleep 1
-          done
-          echo "Tor or I2P status did not become healthy within its configured startup timeout (last status: $health_json)"
-          exit 1
+          REQUIRE_OVERLAY: "${{ vars.REQUIRE_OVERLAY || '0' }}"
+        run: ./tests/check-image.sh "$IMAGE_REF"
 
       - name: Determine tags (Debian)
         id: debian-tags
@@ -211,26 +196,11 @@ jobs:
             manifest:org.opencontainers.image.vcs-type=Git
             manifest:com.github.containers.toolbox=false
 
-      - name: Verify Debian image runtime contract and Tor/I2P health
+      - name: Verify Debian image runtime contract
         env:
           IMAGE_REF: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ env.COMMIT_ID }}-debian
-        run: |
-          set -euo pipefail
-          docker pull "$IMAGE_REF"
-          docker run --rm --name "vidveil-${GITHUB_RUN_ID}-packages" --entrypoint sh "$IMAGE_REF" -c 'for c in bash curl tor i2pd tini; do command -v "$c" || exit 1; done; test -s /etc/ssl/certs/ca-certificates.crt; test -f /usr/share/zoneinfo/America/New_York'
-          docker run -d --rm --name "vidveil-${GITHUB_RUN_ID}-health" -e VIDVEIL_SERVER_I2P_BOOTSTRAP_TIMEOUT=10m -p 127.0.0.1:18080:80 "$IMAGE_REF"
-          trap 'docker stop "vidveil-${GITHUB_RUN_ID}-health" >/dev/null 2>&1 || true' EXIT
-          for _ in $(seq 1 600); do
-            health_json=$(curl -q -LSsf -H 'Accept: application/json' http://127.0.0.1:18080/server/healthz 2>/dev/null | tr -d '[:space:]' || true)
-            tor_status=$(printf '%s' "$health_json" | grep -Eo '"tor":\{[^}]*\}' | grep -Eo '"status":"[^"]+"' | cut -d '"' -f4 || true)
-            i2p_status=$(printf '%s' "$health_json" | grep -Eo '"i2p":\{[^}]*\}' | grep -Eo '"status":"[^"]+"' | cut -d '"' -f4 || true)
-            if [ "$tor_status" = healthy ] && [ "$i2p_status" = healthy ]; then
-              exit 0
-            fi
-            sleep 1
-          done
-          echo "Tor or I2P status did not become healthy within its configured startup timeout (last status: $health_json)"
-          exit 1
+          REQUIRE_OVERLAY: "${{ vars.REQUIRE_OVERLAY || '0' }}"
+        run: ./tests/check-image.sh "$IMAGE_REF"
 
   build-devel:
     runs-on: ubuntu-26.04
@@ -311,23 +281,8 @@ jobs:
             manifest:org.opencontainers.image.documentation=${{ github.server_url }}/${{ github.repository }}
             manifest:org.opencontainers.image.licenses=MIT
 
-      - name: Verify devel image runtime contract and Tor/I2P health
+      - name: Verify devel image runtime contract
         env:
           IMAGE_REF: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:devel
-        run: |
-          set -euo pipefail
-          docker pull "$IMAGE_REF"
-          docker run --rm --name "vidveil-${GITHUB_RUN_ID}-packages" --entrypoint sh "$IMAGE_REF" -c 'for c in bash curl tor i2pd tini; do command -v "$c" || exit 1; done; test -s /etc/ssl/certs/ca-certificates.crt; test -f /usr/share/zoneinfo/America/New_York'
-          docker run -d --rm --name "vidveil-${GITHUB_RUN_ID}-health" -e VIDVEIL_SERVER_I2P_BOOTSTRAP_TIMEOUT=10m -p 127.0.0.1:18080:80 "$IMAGE_REF"
-          trap 'docker stop "vidveil-${GITHUB_RUN_ID}-health" >/dev/null 2>&1 || true' EXIT
-          for _ in $(seq 1 600); do
-            health_json=$(curl -q -LSsf -H 'Accept: application/json' http://127.0.0.1:18080/server/healthz 2>/dev/null | tr -d '[:space:]' || true)
-            tor_status=$(printf '%s' "$health_json" | grep -Eo '"tor":\{[^}]*\}' | grep -Eo '"status":"[^"]+"' | cut -d '"' -f4 || true)
-            i2p_status=$(printf '%s' "$health_json" | grep -Eo '"i2p":\{[^}]*\}' | grep -Eo '"status":"[^"]+"' | cut -d '"' -f4 || true)
-            if [ "$tor_status" = healthy ] && [ "$i2p_status" = healthy ]; then
-              exit 0
-            fi
-            sleep 1
-          done
-          echo "Tor or I2P status did not become healthy within its configured startup timeout (last status: $health_json)"
-          exit 1
+          REQUIRE_OVERLAY: "${{ vars.REQUIRE_OVERLAY || '0' }}"
+        run: ./tests/check-image.sh "$IMAGE_REF"

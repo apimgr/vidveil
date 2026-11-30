@@ -27,7 +27,7 @@ SOFTWARE.
 ## Third-Party Attributions
 
 VidVeil includes GeoIP data from ip-location-db. The City database is provided
-by DB-IP under CC BY 4.0; ASN and Country databases use PDDL data from iptoasn.com.
+by DB-IP under CC BY 4.0; ASN and Country databases use PDDL data from ip-location-db.
 The required DB-IP attribution is also displayed on `/server/about`:
 
 <a href="https://db-ip.com/">IP Geolocation by DB-IP</a>

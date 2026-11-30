@@ -21,6 +21,7 @@ routes are:
 
 | Route | Methods | Purpose |
 |---|---|---|
+| `/api/v1/homepage` | GET | Canonical homepage content shared with the `/` HTML page. |
 | `/api/v1/search` | GET | Search enabled engines; supports JSON, text, and SSE responses. |
 | `/api/v1/search/batch` | POST | Run a batch of searches. |
 | `/api/v1/bangs` and `/api/v1/bangs/autocomplete` | GET | List available bang shortcuts and autocomplete them. |

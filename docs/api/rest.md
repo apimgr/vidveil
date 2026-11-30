@@ -35,6 +35,33 @@ token as Bearer authorization. The preferences API stores browser preferences
 in cookies; it does not change server configuration. See
 [authentication](authentication.md) for token scope.
 
+## Homepage Content
+
+```http
+GET https://x.scour.li/api/v1/homepage
+```
+
+The response uses the standard success envelope. `data` contains exactly
+`title`, `description`, and `sections`. When IDEA.md does not define homepage
+content, the defaults are the project name, an empty description, and an empty
+sections array. Each section has a stable slug `id`, `title`, `description`,
+and `items`; each item has `label`, `url`, and `description`. Section IDs are
+unique. Item URLs are same-origin absolute paths or HTTPS URLs.
+
+```json
+{
+  "ok": true,
+  "data": {
+    "title": "vidveil",
+    "description": "",
+    "sections": []
+  }
+}
+```
+
+The `/` HTML page and its no-JavaScript rendering use the same validated
+homepage data.
+
 ## Search
 
 ### JSON Search

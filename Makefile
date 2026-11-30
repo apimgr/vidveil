@@ -233,7 +233,7 @@ docker:
 		if ! timeout -k 5 10 docker exec "$$container" curl -q -LSsf --connect-timeout 3 --max-time 5 https://check.torproject.org/ -o /dev/null >/dev/null 2>&1; then outbound=false; fi; \
 		tor_status=""; \
 		while [ "$$wait_seconds" -gt 0 ]; do \
-			health_json=$$(timeout -k 5 15 docker exec "$$container" curl -q -LSsf --max-time 10 -H 'Accept: application/json' http://localhost/server/healthz 2>/dev/null || true); \
+			health_json=$$(timeout -k 5 15 docker exec "$$container" curl -q -LSs --max-time 10 -H 'Accept: application/json' http://localhost/api/v1/server/healthz 2>/dev/null || true); \
 			tor_status=$$(printf '%s\n' "$$health_json" | awk '/"tor"[[:space:]]*:[[:space:]]*[{]/ { inside=1 } inside && /"status"[[:space:]]*:/ { sub(/^.*"status"[[:space:]]*:[[:space:]]*"/, ""); sub(/".*$$/, ""); print; exit } inside && /[}]/ { inside=0 }'); \
 			if [ "$$tor_status" = healthy ]; then break; fi; \
 			if [ "$$tor_status" = error ]; then echo "ERROR: shipped image reports Tor status error" >&2; exit 1; fi; \

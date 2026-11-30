@@ -37,7 +37,7 @@ CHECK_LAST_STATUS=""
 CHECK_ATTEMPT=0
 while [ "$CHECK_ATTEMPT" -lt 180 ]; do
   CHECK_ATTEMPT=$((CHECK_ATTEMPT + 1))
-  CHECK_HEALTH_JSON="$(curl -q -LSsf --connect-timeout 2 --max-time 5 -H 'Accept: application/json' \
+  CHECK_HEALTH_JSON="$(curl -q -LSs --connect-timeout 2 --max-time 5 -H 'Accept: application/json' \
     "http://127.0.0.1:${CHECK_HEALTH_PORT}/api/v1/server/healthz" 2>/dev/null || true)"
   CHECK_LAST_STATUS="$(printf '%s' "$CHECK_HEALTH_JSON" | sed -n 's/.*"tor"[[:space:]]*:[[:space:]]*{[^}]*"status"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
   if [ "$CHECK_LAST_STATUS" = healthy ]; then
@@ -51,4 +51,5 @@ while [ "$CHECK_ATTEMPT" -lt 180 ]; do
   sleep 1
 done
 echo "ERROR: Tor did not become healthy within 180 seconds (status: ${CHECK_LAST_STATUS:-missing})" >&2
+docker logs --tail 100 "$CHECK_HEALTH_CONTAINER" >&2 || true
 exit 1

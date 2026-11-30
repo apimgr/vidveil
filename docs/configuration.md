@@ -693,25 +693,12 @@ server:
     prefix: 'vidveil:'
     ttl: 30
   geoip:
-    enabled: true
-    update: weekly
     deny_countries: []
     allow_countries: []
+    unknown_behavior: allow
+    tor_behavior: allow
     presets: {}
-    content_restriction:
-      mode: warn
-      restricted_countries: []
-      restricted_regions:
-        - US:Texas
-        - US:Utah
-        - US:Louisiana
-        - US:Arkansas
-        - US:Montana
-        - US:Mississippi
-        - US:Virginia
-        - US:North Carolina
-      bypass_tor: true
-      warning_message: Adult content may be restricted or require age verification in your region.
+    content_restrictions: {}
   security:
     dir: ""
     allowlist: []

@@ -1,7 +1,6 @@
 # Unfinished AI.md Alignment Work
 
-- [ ] Remove obsolete GeoIP settings and align database selection, storage, update validation, country blocking, defaults, and tests with PART 19.
-- [ ] Finish auditing the current FINAL CHECKPOINT against implementation, server pages, and docs; fix each confirmed mismatch, including GeoIP and temp/cache rules.
-- [ ] Align Makefile, Docker, CI, and test scripts with the current stable project temp root, shared Go caches, generated-output locations, and disposable run directories.
-- [ ] Verify the six separate `-tags gui` client artifacts build and publish for Linux, macOS, and Windows in all five provider workflows; keep BSD on the static CLI artifact.
-- [ ] Re-run the required Docker test/lint, Incus systemd/OpenRC, browser E2E, and docs gates after integration; fix failures before preparing the commit.
+- [ ] Finish the FINAL CHECKPOINT review across implementation, server pages, and docs; resolve any remaining mismatches.
+- [ ] Verify Makefile, Docker, CI, and test-script temp/cache/generated-output behavior through the required project test gate.
+- [ ] Verify the six GUI artifact build and publish jobs in each of the five provider workflows on their provider runners.
+- [ ] Run the `make test` commit gate and the Incus systemd/OpenRC suites after the active `make test INCUS_TESTS=1` process in the separate `ipgaze` repository releases the shared Make slot; fix any failures.

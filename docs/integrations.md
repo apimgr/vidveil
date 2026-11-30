@@ -41,7 +41,7 @@ not features left pending implementation from the current `AI.md`.
 |-----------|-----------------------------------------------|-------------------------------------------------------------------------|-------------------------------------------|
 | Outbound  | The 27 registered upstream video search sites  | Fan-out search at request time. Results stream back via SSE.            | Per-engine timeout; partial results returned. |
 | Outbound  | Let's Encrypt ACME (`acme-v02.api.letsencrypt.org`) | TLS certificate issuance and renewal when ACME is enabled.              | Falls back to existing cert; alerts admin. |
-| Outbound  | GeoIP / blocklist / CVE feeds (configurable)  | Periodic refresh by the internal scheduler.                             | Last good DB stays in place; next refresh retries. |
+| Outbound  | ip-location-db GeoIP releases, blocklists, and CVE feeds | GeoIP is always active; all datasets refresh through the internal scheduler. | Each database keeps its last good copy and retries independently. |
 | Outbound  | GitHub Releases for `apimgr/vidveil`            | Scheduled and manual server self-update checks and downloads. The CLI reads release metadata from its configured server. | Existing server version remains installed; failed checks/downloads report an error. |
 | Outbound  | SMTP server (configurable)                    | Security-report notifications and researcher acknowledgements.         | Email delivery reports an error; the server keeps running. |
 | Inbound   | Tor hidden service (when `tor` is present)    | Same routes as the public surface.                                      | Hidden service disabled; clearnet unaffected. |

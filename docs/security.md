@@ -100,7 +100,9 @@ disclosure: fix, advisory, release notes, version bump.
 | CSRF             | Tokens on every state-changing form.                               |
 | Headers          | CSP, `X-Frame-Options: SAMEORIGIN`, `X-Content-Type-Options: nosniff`, and `Referrer-Policy: strict-origin-when-cross-origin`. Sensitive one-shot report-status pages use `no-referrer`. |
 | Rate limiting    | Per-IP and per-endpoint class, configurable in `server.yml`; trusted allowlisted IPs bypass it. |
-| Country blocking | `deny_countries` / `allow_countries` via GeoIP (PART 19).          |
+| GeoIP policy | Always-on ip-location-db lookups; empty country lists and content restrictions allow all by default. Missing or failed databases fail open. |
+| Country blocking | `deny_countries`, `allow_countries`, `unknown_behavior`, and `tor_behavior` via GeoIP (PART 19). |
+| Content filtering | Operator-configured `geoip.content_restrictions` filters stable result IDs before visitor preferences; visitor choices cannot restore filtered results. |
 | Blocklists       | Domain and IP blocklists, refreshed by the internal scheduler.     |
 | IP blocks        | Permanent CIDR blocks from config and persistent one-hour automatic blocks; allowlisted CIDRs take precedence. |
 | Flood detection  | A 10× per-class or global burst in a 60-second window automatically blocks the source for one hour, records an audit event, and sends an email alert when enabled. |

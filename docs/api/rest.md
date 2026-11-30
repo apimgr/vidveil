@@ -131,7 +131,7 @@ returns JSON by default and supports text through `.txt` or
 Browser requests receive the server-rendered status page; frontend text
 negotiation uses human-readable values, while JSON and API text responses keep
 machine values. `checks` contains the core components, enabled Tor/I2P checks,
-and cached checks for enabled datasets such as GeoIP, blocklists, and the CVE
+and cached checks for datasets such as GeoIP, blocklists, and the CVE
 feed. Dataset check values are only `ok`, `degraded`, or `error`; their keys
 follow registration order and never expose paths or error details. Dataset
 failures degrade the service unless a check is explicitly registered as
@@ -236,9 +236,25 @@ DELETE https://x.scour.li/api/v1/favorites
 POST   https://x.scour.li/api/v1/favorites/import
 ```
 
-The first favorite created without an existing owner token issues a primary
-token in the response. Store it securely. Use a linked token for automation;
-only the primary token can manage linked tokens.
+`POST` returns `201 Created` with the saved favorite in `data.favorite`. The
+first favorite created without an existing owner token also returns the new
+primary token once in `data.owner_token`; store it securely. Use a linked token
+for automation; only the primary token can manage linked tokens.
+
+```json
+{
+  "ok": true,
+  "data": {
+    "favorite": {
+      "id": 17,
+      "url": "https://example.test/video",
+      "title": "Example video",
+      "created_at": "<RFC3339 UTC>"
+    },
+    "owner_token": "<new primary owner token>"
+  }
+}
+```
 
 ## Server information and operator endpoints
 

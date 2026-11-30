@@ -2,6 +2,7 @@
 package paths
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -19,6 +20,33 @@ func TestProjectConstants(t *testing.T) {
 	}
 	if ProjectName != "vidveil" {
 		t.Errorf("ProjectName = %q, want %q", ProjectName, "vidveil")
+	}
+}
+
+func TestProjectTempRootAndRunDirectory(t *testing.T) {
+	base := t.TempDir()
+	t.Setenv("PROJECT_TMP_DIR", "")
+	t.Setenv("TMPDIR", base)
+	root, err := ProjectTempRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(base, ProjectOrg, ProjectName)
+	if root != want {
+		t.Fatalf("ProjectTempRoot() = %q, want %q", root, want)
+	}
+	dir, err := NewProjectRunDir("test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(dir, filepath.Join(want, "runs")+string(os.PathSeparator)) {
+		t.Fatalf("run directory %q is outside project runs root", dir)
+	}
+	if !ProjectRunIsActive(dir) {
+		t.Fatal("new run directory was not recognized as active")
+	}
+	if got, err := os.ReadFile(filepath.Join(dir, ".owner.pid")); err != nil || strings.TrimSpace(string(got)) != fmt.Sprint(os.Getpid()) {
+		t.Fatalf("owner marker = %q, %v", got, err)
 	}
 }
 

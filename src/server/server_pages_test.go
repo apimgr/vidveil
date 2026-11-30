@@ -24,8 +24,7 @@ func TestServerPage_About_Returns200(t *testing.T) {
 		t.Errorf("GET /server/about: Content-Type=%q want text/html", ct)
 	}
 	for _, expected := range []string{
-		"IP Geolocation by DB-IP",
-		"Country and ASN data licensed CC BY 4.0 by the Number Resource Organization (NRO).",
+		`<a href="https://db-ip.com/">IP Geolocation by DB-IP</a>`,
 	} {
 		if !strings.Contains(rr.Body.String(), expected) {
 			t.Errorf("GET /server/about: missing required attribution %q", expected)

@@ -5,8 +5,11 @@
 package gui
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
@@ -23,7 +26,9 @@ import (
 	"github.com/gogpu/ui/widget"
 )
 
-var guiCommandScreens = []string{"search", "engines", "bangs", "probe", "health", "favorites", "login", "update", "setup"}
+var guiCommandScreens = []string{"search", "engines", "bangs", "probe", "health", "favorites", "api", "login", "update", "setup"}
+
+const GUIAPIResponseMaxBytes = 32768
 
 type guiSession struct {
 	cfg    *Config
@@ -276,6 +281,7 @@ func (session *guiSession) buildCommandScreen() *primitives.BoxWidget {
 			session.cfg.Token = token
 			session.api = api.NewAPIClient(serverURL, token, session.cfg.Timeout, session.cfg.APIVersion)
 			session.api.SetLanguage(session.cfg.Language)
+			session.api.SetOwnerTokenSaver(session.cfg.SaveOwnerToken)
 			session.showResults([]string{session.translate("login_saved")})
 		})
 	case "favorites":
@@ -317,6 +323,21 @@ func (session *guiSession) buildCommandScreen() *primitives.BoxWidget {
 		})
 		addAction(session.translate("favorites_clear"), func() {
 			session.confirmClearFavorites()
+		})
+	case "api":
+		addField("method", session.translate("api_method"), "GET", "GET", textfield.TypeText)
+		addField("path", session.translate("api_path"), "/api/v1/stats", "/api/v1/stats", textfield.TypeText)
+		addField("body", session.translate("api_body"), session.translate("api_body_placeholder"), "", textfield.TypeText)
+		addField("token_file", session.translate("api_token_file"), session.translate("api_token_file_placeholder"), "", textfield.TypeText)
+		addField("output_file", session.translate("api_output_file"), session.translate("api_output_file_placeholder"), "", textfield.TypeText)
+		children = append(children, primitives.Text(session.translate("api_instructions")).FontSize(13))
+		addAction(session.translate("api_send"), func() {
+			rows, err := session.requestAPIRoute(fields["method"].Text(), fields["path"].Text(), fields["body"].Text(), fields["token_file"].Text(), fields["output_file"].Text())
+			if err != nil {
+				session.showError(err.Error())
+				return
+			}
+			session.showResults(rows)
 		})
 	case "update":
 		addAction(session.translate("check_update"), func() {
@@ -532,6 +553,7 @@ func (session *guiSession) validateServerConnection(serverURL, token string) (*a
 	}
 	client := api.NewAPIClient(serverURL, token, session.cfg.Timeout, session.cfg.APIVersion)
 	client.SetLanguage(session.cfg.Language)
+	client.SetOwnerTokenSaver(session.cfg.SaveOwnerToken)
 	healthy, err := client.Health()
 	if err != nil {
 		return nil, nil, fmt.Errorf("%s: %w", session.translate("error.connection_failed"), err)
@@ -549,6 +571,79 @@ func (session *guiSession) validateServerConnection(serverURL, token string) (*a
 		}
 	}
 	return client, serverVersion, nil
+}
+
+func (session *guiSession) requestAPIRoute(method, apiPath, requestBody, tokenFilePath, binaryOutputPath string) ([]string, error) {
+	if session.api == nil {
+		return nil, fmt.Errorf("%s", session.translate("error.server_unconfigured"))
+	}
+	method = strings.ToUpper(strings.TrimSpace(method))
+	requestBody = strings.TrimSpace(requestBody)
+	if (method == http.MethodGet || method == http.MethodHead) && requestBody != "" {
+		return nil, fmt.Errorf("%s", session.translate("api_body_not_supported"))
+	}
+	var bodyReader io.Reader
+	if requestBody != "" {
+		if !json.Valid([]byte(requestBody)) {
+			return nil, fmt.Errorf("%s", session.translate("api_body_invalid"))
+		}
+		bodyReader = strings.NewReader(requestBody)
+	}
+	response, err := session.api.DoAPIRequest(method, strings.TrimSpace(apiPath), bodyReader)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = response.Body.Close() }()
+	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
+		responseBody, readErr := io.ReadAll(io.LimitReader(response.Body, GUIAPIResponseMaxBytes+1))
+		if readErr != nil {
+			return nil, fmt.Errorf("reading API error response: %w", readErr)
+		}
+		if strings.Contains(strings.ToLower(response.Header.Get("Content-Type")), "application/json") {
+			if redacted, redactErr := api.RedactTokenFields(responseBody); redactErr == nil {
+				responseBody = redacted
+			} else {
+				responseBody = nil
+			}
+		} else {
+			responseBody = nil
+		}
+		return nil, &api.StatusError{StatusCode: response.StatusCode, Body: string(responseBody)}
+	}
+	if response.StatusCode == http.StatusNoContent || method == http.MethodHead {
+		return []string{i18n.TranslateFormat(session.cfg.Language, "gui.api_status", "status", response.StatusCode)}, nil
+	}
+	if !strings.Contains(strings.ToLower(response.Header.Get("Content-Type")), "application/json") {
+		if err := api.PersistBinaryResponse(strings.TrimSpace(binaryOutputPath), response.Body); err != nil {
+			return nil, err
+		}
+		return []string{
+			i18n.TranslateFormat(session.cfg.Language, "gui.api_status", "status", response.StatusCode),
+			i18n.TranslateFormat(session.cfg.Language, "gui.api_binary_saved", "path", strings.TrimSpace(binaryOutputPath)),
+		}, nil
+	}
+	responseBody, err := io.ReadAll(io.LimitReader(response.Body, GUIAPIResponseMaxBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("reading API response: %w", err)
+	}
+	if len(responseBody) > GUIAPIResponseMaxBytes {
+		return nil, fmt.Errorf("%s", session.translate("api_response_too_large"))
+	}
+	if err := session.api.CaptureIssuedOwnerToken(responseBody); err != nil {
+		return nil, err
+	}
+	if err := api.SaveIssuedLinkedToken(responseBody, strings.TrimSpace(tokenFilePath)); err != nil {
+		return nil, err
+	}
+	redacted, err := api.RedactTokenFields(responseBody)
+	if err != nil {
+		return nil, fmt.Errorf("redacting API response: %w", err)
+	}
+	var indented bytes.Buffer
+	if err := json.Indent(&indented, redacted, "", "  "); err != nil {
+		return nil, fmt.Errorf("formatting API response: %w", err)
+	}
+	return strings.Split(indented.String(), "\n"), nil
 }
 
 func (session *guiSession) showError(message string) {

@@ -165,18 +165,6 @@ func (r *queryResolver) ServerHelpMcp(ctx context.Context) (*jsonResolver, error
 func (r *queryResolver) ServerTerms(ctx context.Context) (*jsonResolver, error) {
 	return r.read(ctx, "serverTerms", nil)
 }
-func (r *queryResolver) Preferences(ctx context.Context) (*jsonResolver, error) {
-	return r.read(ctx, "preferences", nil)
-}
-func (r *queryResolver) PreferenceSync(ctx context.Context) (*jsonResolver, error) {
-	return r.read(ctx, "preferenceSync", nil)
-}
-func (r *queryResolver) PreferenceTokens(ctx context.Context) (*jsonResolver, error) {
-	return r.read(ctx, "preferenceTokens", nil)
-}
-func (r *queryResolver) Favorites(ctx context.Context) (*jsonResolver, error) {
-	return r.read(ctx, "favorites", nil)
-}
 func (r *queryResolver) OpenAPI(ctx context.Context) (*jsonResolver, error) {
 	return r.read(ctx, "openAPI", nil)
 }
@@ -189,10 +177,6 @@ func (r *queryResolver) ServerSecurityPolicy(ctx context.Context) (*jsonResolver
 func (r *queryResolver) ServerSecurityThanks(ctx context.Context) (*jsonResolver, error) {
 	return r.read(ctx, "serverSecurityThanks", nil)
 }
-func (r *queryResolver) OperatorStatus(ctx context.Context) (*jsonResolver, error) {
-	return r.read(ctx, "operatorStatus", nil)
-}
-
 func (r *queryResolver) read(ctx context.Context, name string, args map[string]any) (*jsonResolver, error) {
 	request, _ := ctx.Value(requestContextKey{}).(*http.Request)
 	operation := r.handler.readers[name]

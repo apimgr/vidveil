@@ -4,7 +4,9 @@ package e2e
 
 import (
 	"context"
+	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -187,21 +189,95 @@ func TestNoJSPaginationLoadMore(t *testing.T) {
 }
 
 func TestNoJSFavoritesFlow(t *testing.T) {
+	client := httpClient(t)
+	_, _ = get(t, client, "/", nil)
+	baseURL, err := url.Parse(s.localBase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var csrf string
+	for _, cookie := range client.Jar.Cookies(baseURL) {
+		if cookie.Name == "csrf_token" {
+			csrf = cookie.Value
+		}
+	}
+	if csrf == "" {
+		t.Fatal("initial page did not set a CSRF token")
+	}
+	form := url.Values{
+		"url":        {"https://example.test/nojs-favorite"},
+		"title":      {"No-JS favorite"},
+		"source":     {"e2e"},
+		"csrf_token": {csrf},
+	}
+	request, err := http.NewRequest(http.MethodPost, s.localBase+"/favorites", strings.NewReader(form.Encode()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	request.Header.Set("Accept", "text/html")
+	request.Header.Set("User-Agent", "Mozilla/5.0 Vidveil E2E")
+	response, err := client.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = io.Copy(io.Discard, response.Body)
+	closeErr := response.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if closeErr != nil {
+		t.Fatal(closeErr)
+	}
+	if response.StatusCode != http.StatusSeeOther && response.StatusCode != http.StatusFound {
+		t.Fatalf("server-rendered favorite add returned %d, want a redirect", response.StatusCode)
+	}
+
 	tb := noJSTab(t)
-	var html string
-	err := chromedp.Run(tb.ctx,
+	var body string
+	browserURL, err := url.Parse(s.browserBase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	actions := []chromedp.Action{}
+	for _, cookie := range response.Cookies() {
+		actions = append(actions, network.SetCookie(cookie.Name, cookie.Value).
+			WithDomain(browserURL.Hostname()).WithPath(cookie.Path).
+			WithSecure(cookie.Secure).WithHTTPOnly(cookie.HttpOnly))
+	}
+	for _, cookie := range client.Jar.Cookies(baseURL) {
+		if cookie.Name == "csrf_token" {
+			actions = append(actions, network.SetCookie(cookie.Name, cookie.Value).
+				WithDomain(browserURL.Hostname()).WithPath(cookie.Path).
+				WithSecure(cookie.Secure).WithHTTPOnly(cookie.HttpOnly))
+		}
+	}
+	actions = append(actions,
+		chromedp.Navigate(s.browserBase+"/favorites"),
+		chromedp.WaitVisible(`.favorite-remove-form button[type="submit"]`, chromedp.ByQuery),
+		chromedp.OuterHTML("main", &body, chromedp.ByQuery),
+	)
+	if err := chromedp.Run(tb.ctx, actions...); err != nil {
+		t.Fatalf("no-JS favorite page: %v", err)
+	}
+	if !strings.Contains(body, "No-JS favorite") {
+		saveArtifact(t, "nojs-favorites.html", body)
+		t.Fatal("server-rendered favorites page omitted the saved favorite")
+	}
+	submitNoJSForm(t, tb, http.MethodPost, "/favorites",
+		chromedp.Click(`.favorite-remove-form button[type="submit"]`, chromedp.ByQuery),
+	)
+	if err := chromedp.Run(tb.ctx,
 		chromedp.Navigate(s.browserBase+"/favorites"),
 		chromedp.WaitReady("body", chromedp.ByQuery),
-		chromedp.OuterHTML("html", &html, chromedp.ByQuery),
-	)
-	if err != nil {
-		t.Fatalf("no-JS favorites: %v", err)
+		chromedp.OuterHTML("main", &body, chromedp.ByQuery),
+	); err != nil {
+		t.Fatalf("no-JS favorite removal: %v", err)
 	}
-	if strings.Contains(html, "<noscript") || strings.Contains(html, "<form") || strings.Contains(html, "favorites") {
-		return
+	if strings.Contains(body, "No-JS favorite") || !strings.Contains(body, "0 favorites") {
+		saveArtifact(t, "nojs-favorites-after-remove.html", body)
+		t.Error("no-JS remove form did not remove the saved favorite")
 	}
-	saveArtifact(t, "nojs-favorites.html", html)
-	t.Error("favorites page is unusable without JavaScript")
 }
 
 func TestNoJSErrorPageRenders(t *testing.T) {

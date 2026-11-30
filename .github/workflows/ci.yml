@@ -24,6 +24,8 @@ permissions:
 env:
   PROJECT_NAME: vidveil
   INTERNAL_NAME: vidveil
+  PROJECT_ORG: apimgr
+  TMPDIR: ""
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -38,18 +40,37 @@ jobs:
       options: "--user 0:0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Initialize project temporary directories
+        run: |
+          PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/${PROJECT_ORG}/${INTERNAL_NAME}"
+          mkdir -p "$PROJECT_TMP_DIR/go/mod" "$PROJECT_TMP_DIR/go/build" "$PROJECT_TMP_DIR/go/bin" "$PROJECT_TMP_DIR/go/release" "$PROJECT_TMP_DIR/runs"
+          RUN_DIR=$(mktemp -d "$PROJECT_TMP_DIR/runs/${INTERNAL_NAME}-XXXXXX")
+          {
+            echo "PROJECT_TMP_DIR=$PROJECT_TMP_DIR"
+            echo "GOMODCACHE=$PROJECT_TMP_DIR/go/mod"
+            echo "GOCACHE=$PROJECT_TMP_DIR/go/build"
+            echo "RUN_DIR=$RUN_DIR"
+          } >> "$GITHUB_ENV"
+      - name: Restore shared Go caches
+        uses: actions/cache@0c45773b623bea8c8e75f6c82b208c3cf94ea4f9  # v4.2.3
+        with:
+          path: |
+            ~/.local/tmp/${{ env.PROJECT_ORG }}/${{ env.INTERNAL_NAME }}/go/mod
+            ~/.local/tmp/${{ env.PROJECT_ORG }}/${{ env.INTERNAL_NAME }}/go/build
+          key: go-${{ runner.os }}-${{ hashFiles('go.sum') }}
+          restore-keys: |
+            go-${{ runner.os }}-
       - name: Verify generated API specifications are current
         run: |
-          before=$(sha256sum src/swagger/openapi_generated.json src/graphql/schema_generated.graphql)
-          go generate ./src/swagger
-          after=$(sha256sum src/swagger/openapi_generated.json src/graphql/schema_generated.graphql)
-          if [ "$before" != "$after" ]; then
-            echo "Generated API specifications are stale." >&2
-            exit 1
-          fi
+          go run ./src/specgen --check --output-dir "$RUN_DIR/generated-api"
       - run: go vet ./...
       - run: staticcheck ./...
-
+      - name: Remove this job run directory
+        if: always()
+        run: |
+          if [ -n "$RUN_DIR" ] && [ -d "$RUN_DIR" ]; then
+            rm -r -- "$RUN_DIR"
+          fi
   secret-scan:
     runs-on: ubuntu-26.04
     steps:
@@ -101,22 +122,35 @@ jobs:
       CGO_ENABLED: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Initialize project temporary directories
+        run: |
+          PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/${PROJECT_ORG}/${INTERNAL_NAME}"
+          mkdir -p "$PROJECT_TMP_DIR/go/mod" "$PROJECT_TMP_DIR/go/build" "$PROJECT_TMP_DIR/go/bin" "$PROJECT_TMP_DIR/go/release" "$PROJECT_TMP_DIR/runs"
+          RUN_DIR=$(mktemp -d "$PROJECT_TMP_DIR/runs/${INTERNAL_NAME}-XXXXXX")
+          {
+            echo "PROJECT_TMP_DIR=$PROJECT_TMP_DIR"
+            echo "GOMODCACHE=$PROJECT_TMP_DIR/go/mod"
+            echo "GOCACHE=$PROJECT_TMP_DIR/go/build"
+            echo "RUN_DIR=$RUN_DIR"
+          } >> "$GITHUB_ENV"
+      - name: Restore shared Go caches
+        uses: actions/cache@0c45773b623bea8c8e75f6c82b208c3cf94ea4f9  # v4.2.3
+        with:
+          path: |
+            ~/.local/tmp/${{ env.PROJECT_ORG }}/${{ env.INTERNAL_NAME }}/go/mod
+            ~/.local/tmp/${{ env.PROJECT_ORG }}/${{ env.INTERNAL_NAME }}/go/build
+          key: go-${{ runner.os }}-${{ hashFiles('go.sum') }}
+          restore-keys: |
+            go-${{ runner.os }}-
       - name: Verify generated API specifications are current
         run: |
-          before=$(sha256sum src/swagger/openapi_generated.json src/graphql/schema_generated.graphql)
-          go generate ./src/swagger
-          after=$(sha256sum src/swagger/openapi_generated.json src/graphql/schema_generated.graphql)
-          if [ "$before" != "$after" ]; then
-            echo "Generated API specifications are stale." >&2
-            exit 1
-          fi
+          go run ./src/specgen --check --output-dir "$RUN_DIR/generated-api"
       - name: Run tests with coverage
         run: |
-          mkdir -p "/tmp/${{ github.repository_owner }}"
-          COVDIR=$(mktemp -d "/tmp/${{ github.repository_owner }}/${{ env.INTERNAL_NAME }}-XXXXXX")
-          echo "COVDIR=$COVDIR" >> "$GITHUB_ENV"
+          COVDIR="$RUN_DIR/coverage"
           mkdir -p "$COVDIR/data"
-          go test -cover ./... -args -test.gocoverdir="$COVDIR/data"
+          echo "COVDIR=$COVDIR" >> "$GITHUB_ENV"
+          TMPDIR="$RUN_DIR" go test -cover ./... -args -test.gocoverdir="$COVDIR/data"
           go tool covdata textfmt -i="$COVDIR/data" -o="$COVDIR/coverage.out"
       - name: Enforce coverage threshold
         run: |
@@ -126,7 +160,12 @@ jobs:
             echo "::error::coverage $PCT% < threshold $THRESHOLD%"
             exit 1
           fi
-
+      - name: Remove this job run directory
+        if: always()
+        run: |
+          if [ -n "$RUN_DIR" ] && [ -d "$RUN_DIR" ]; then
+            rm -r -- "$RUN_DIR"
+          fi
   build:
     if: github.event_name != 'schedule'
     needs: [lint, test]
@@ -138,17 +177,36 @@ jobs:
       CGO_ENABLED: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Initialize project temporary directories
+        run: |
+          PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/${PROJECT_ORG}/${INTERNAL_NAME}"
+          mkdir -p "$PROJECT_TMP_DIR/go/mod" "$PROJECT_TMP_DIR/go/build" "$PROJECT_TMP_DIR/go/bin" "$PROJECT_TMP_DIR/go/release" "$PROJECT_TMP_DIR/runs"
+          RUN_DIR=$(mktemp -d "$PROJECT_TMP_DIR/runs/${INTERNAL_NAME}-XXXXXX")
+          {
+            echo "PROJECT_TMP_DIR=$PROJECT_TMP_DIR"
+            echo "GOMODCACHE=$PROJECT_TMP_DIR/go/mod"
+            echo "GOCACHE=$PROJECT_TMP_DIR/go/build"
+            echo "RUN_DIR=$RUN_DIR"
+          } >> "$GITHUB_ENV"
+      - name: Restore shared Go caches
+        uses: actions/cache@0c45773b623bea8c8e75f6c82b208c3cf94ea4f9  # v4.2.3
+        with:
+          path: |
+            ~/.local/tmp/${{ env.PROJECT_ORG }}/${{ env.INTERNAL_NAME }}/go/mod
+            ~/.local/tmp/${{ env.PROJECT_ORG }}/${{ env.INTERNAL_NAME }}/go/build
+          key: go-${{ runner.os }}-${{ hashFiles('go.sum') }}
+          restore-keys: |
+            go-${{ runner.os }}-
       - name: Verify generated API specifications are current
         run: |
-          before=$(sha256sum src/swagger/openapi_generated.json src/graphql/schema_generated.graphql)
-          go generate ./src/swagger
-          after=$(sha256sum src/swagger/openapi_generated.json src/graphql/schema_generated.graphql)
-          if [ "$before" != "$after" ]; then
-            echo "Generated API specifications are stale." >&2
-            exit 1
-          fi
+          go run ./src/specgen --check --output-dir "$RUN_DIR/generated-api"
       - run: go build -trimpath -buildvcs=false ./...
-
+      - name: Remove this job run directory
+        if: always()
+        run: |
+          if [ -n "$RUN_DIR" ] && [ -d "$RUN_DIR" ]; then
+            rm -r -- "$RUN_DIR"
+          fi
   vuln-scan:
     runs-on: ubuntu-26.04
     container:
@@ -158,8 +216,33 @@ jobs:
       GOFLAGS: -buildvcs=false
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Initialize project temporary directories
+        run: |
+          PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/${PROJECT_ORG}/${INTERNAL_NAME}"
+          mkdir -p "$PROJECT_TMP_DIR/go/mod" "$PROJECT_TMP_DIR/go/build" "$PROJECT_TMP_DIR/go/bin" "$PROJECT_TMP_DIR/go/release" "$PROJECT_TMP_DIR/runs"
+          RUN_DIR=$(mktemp -d "$PROJECT_TMP_DIR/runs/${INTERNAL_NAME}-XXXXXX")
+          {
+            echo "PROJECT_TMP_DIR=$PROJECT_TMP_DIR"
+            echo "GOMODCACHE=$PROJECT_TMP_DIR/go/mod"
+            echo "GOCACHE=$PROJECT_TMP_DIR/go/build"
+            echo "RUN_DIR=$RUN_DIR"
+          } >> "$GITHUB_ENV"
+      - name: Restore shared Go caches
+        uses: actions/cache@0c45773b623bea8c8e75f6c82b208c3cf94ea4f9  # v4.2.3
+        with:
+          path: |
+            ~/.local/tmp/${{ env.PROJECT_ORG }}/${{ env.INTERNAL_NAME }}/go/mod
+            ~/.local/tmp/${{ env.PROJECT_ORG }}/${{ env.INTERNAL_NAME }}/go/build
+          key: go-${{ runner.os }}-${{ hashFiles('go.sum') }}
+          restore-keys: |
+            go-${{ runner.os }}-
       - run: govulncheck ./...
-
+      - name: Remove this job run directory
+        if: always()
+        run: |
+          if [ -n "$RUN_DIR" ] && [ -d "$RUN_DIR" ]; then
+            rm -r -- "$RUN_DIR"
+          fi
   image-scan:
     runs-on: ubuntu-26.04
     steps:

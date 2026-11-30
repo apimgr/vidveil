@@ -2,8 +2,6 @@
 // See AI.md PART 14 for API/Swagger rules
 package swagger
 
-//go:generate go run ../internal/specgen
-
 import (
 	"embed"
 	"encoding/json"
@@ -18,7 +16,7 @@ import (
 	"github.com/apimgr/vidveil/src/server/service/urlvar"
 )
 
-//go:embed openapi_generated.json
+//go:embed openapi.json
 var generatedOpenAPIFS embed.FS
 
 // GenerateSourceSpec returns the canonical versioned superset written by specgen.
@@ -829,7 +827,7 @@ func GenerateMCPToolSpec(appConfig *config.AppConfig, r *http.Request) string {
 }
 
 func generateEmbeddedSpec(appConfig *config.AppConfig, r *http.Request, includeUnlisted bool) string {
-	base, err := generatedOpenAPIFS.ReadFile("openapi_generated.json")
+	base, err := generatedOpenAPIFS.ReadFile("openapi.json")
 	if err != nil {
 		return "{}"
 	}

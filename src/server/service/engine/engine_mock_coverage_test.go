@@ -107,6 +107,19 @@ func TestSearchWithOperators_FiltersInvalidVideoURLs(t *testing.T) {
 	}
 }
 
+func TestSearchWithOperators_ExcludesOperatorRestrictedContentIDs(t *testing.T) {
+	allowed := validResult("amateur video", "https://example.com/allowed")
+	restricted := validResult("amateur video", "https://example.com/restricted")
+	restricted.ID = GenerateResultID(restricted.URL, "mock-content-policy")
+	m := newMgrWithMock("mock-content-policy", []model.VideoResult{allowed, restricted}, nil, true)
+	ctx := WithRestrictedContentIDs(context.Background(), []string{restricted.ID})
+
+	resp := m.SearchWithOperators(ctx, "amateur", 1, nil, nil, nil, nil, false, "", 10, ResultFilterOptions{})
+	if resp == nil || len(resp.Data.Results) != 1 || resp.Data.Results[0].URL != allowed.URL {
+		t.Fatalf("search results = %#v, want only the unrestricted result", resp)
+	}
+}
+
 func TestSearchWithOperators_AIFilterHonorsRequestPreference(t *testing.T) {
 	m := newMgrWithMock("mock-ai-sync", []model.VideoResult{
 		validResult("deepfake video", "https://example.com/deepfake"),

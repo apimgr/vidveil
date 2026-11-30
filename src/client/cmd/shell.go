@@ -144,7 +144,7 @@ _%s_completions() {
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
 
-    commands="search engines bangs probe health favorites login"
+    commands="search engines bangs probe health favorites api login"
     opts="--shell --server --token --token-file --config --output --color --timeout --debug -h --help -v --version"
 
     case "${prev}" in
@@ -201,6 +201,7 @@ __%s() {
         'probe:Test engine availability'
         'health:Check server health'
         'favorites:List and manage private favorites'
+        'api:Make a direct request to a server API route'
         'login:Save API token for future use'
     )
 
@@ -261,6 +262,7 @@ complete -c %s -n "__fish_use_subcommand" -a "bangs" -d "List bang shortcuts"
 complete -c %s -n "__fish_use_subcommand" -a "probe" -d "Test engine availability"
 complete -c %s -n "__fish_use_subcommand" -a "health" -d "Check server health"
 complete -c %s -n "__fish_use_subcommand" -a "favorites" -d "List and manage private favorites"
+complete -c %s -n "__fish_use_subcommand" -a "api" -d "Make a direct request to a server API route"
 complete -c %s -n "__fish_use_subcommand" -a "login" -d "Save API token for future use"
 
 # Global flags
@@ -279,7 +281,7 @@ complete -c %s -s v -l version -d "Show version"
 # Shell types
 complete -c %s -n "__fish_seen_argument -l shell; and __fish_prev_arg_in completions" -a "bash zsh fish powershell pwsh"
 complete -c %s -n "__fish_seen_argument -l shell; and __fish_prev_arg_in init" -a "bash zsh fish sh dash ksh powershell pwsh"
-`, BinaryName, BinaryName, BinaryName, BinaryName, BinaryName, BinaryName, BinaryName, BinaryName,
+`, BinaryName, BinaryName, BinaryName, BinaryName, BinaryName, BinaryName, BinaryName, BinaryName, BinaryName,
 		BinaryName, BinaryName, BinaryName, BinaryName, BinaryName, BinaryName, BinaryName, BinaryName,
 		BinaryName, BinaryName, BinaryName, BinaryName, BinaryName, BinaryName, BinaryName)
 	return nil
@@ -301,6 +303,7 @@ Register-ArgumentCompleter -Native -CommandName %s -ScriptBlock {
         [CompletionResult]::new('probe', 'probe', 'ParameterValue', 'Test engine availability')
         [CompletionResult]::new('health', 'health', 'ParameterValue', 'Check server health')
         [CompletionResult]::new('favorites', 'favorites', 'ParameterValue', 'List and manage private favorites')
+        [CompletionResult]::new('api', 'api', 'ParameterValue', 'Make a direct request to a server API route')
         [CompletionResult]::new('login', 'login', 'ParameterValue', 'Save API token for future use')
     )
 

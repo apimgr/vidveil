@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -110,6 +111,18 @@ func (sm *SchemaManager) EnsureSchema() error {
 	}
 	if err := sm.ensureSecurityThanksColumns(ctx); err != nil {
 		return err
+	}
+	if sm.appDB.cache != nil {
+		cacheCtx, cacheCancel := context.WithTimeout(ctx, TimeoutBulk)
+		if err := sm.appDB.SyncReadCache(cacheCtx); err != nil {
+			if clearErr := sm.appDB.InvalidateReadCache(cacheCtx); clearErr != nil {
+				log.Printf("[WARN] initial SQLite read-cache sync failed and cache invalidation also failed")
+			} else {
+				log.Printf("[WARN] initial SQLite read-cache sync failed; cache was cleared")
+			}
+		}
+		cacheCancel()
+		sm.appDB.EnableReadCacheWrites()
 	}
 
 	return nil

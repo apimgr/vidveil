@@ -51,19 +51,19 @@ jobs:
 
       - name: Set build info
         run: |
-          echo "COMMIT_ID=$(git rev-parse --short=7 HEAD)" >> $GITHUB_ENV
-          echo "YYMM=$(date +"%y%m")" >> $GITHUB_ENV
-          if [[ "${{ github.ref }}" == refs/tags/* ]]; then
+          echo "COMMIT_ID=$(git rev-parse --short=7 HEAD)" >> "$GITHUB_ENV"
+          echo "YYMM=$(date +"%y%m")" >> "$GITHUB_ENV"
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
             VERSION="${GITHUB_REF#refs/tags/}"
-            echo "VERSION=${VERSION#v}" >> $GITHUB_ENV
-            echo "IS_TAG=true" >> $GITHUB_ENV
+            echo "VERSION=${VERSION#v}" >> "$GITHUB_ENV"
+            echo "IS_TAG=true" >> "$GITHUB_ENV"
           else
-            echo "VERSION=$(git rev-parse --short=7 HEAD)" >> $GITHUB_ENV
-            echo "IS_TAG=false" >> $GITHUB_ENV
+            echo "VERSION=$(git rev-parse --short=7 HEAD)" >> "$GITHUB_ENV"
+            echo "IS_TAG=false" >> "$GITHUB_ENV"
           fi
           BUILD_EPOCH=$(date -u +%s)
-          echo "BUILD_EPOCH=${BUILD_EPOCH}" >> $GITHUB_ENV
-          echo "BUILD_DATE=$(date -u -d @${BUILD_EPOCH} +"%Y-%m-%dT%H:%M:%SZ")" >> $GITHUB_ENV
+          echo "BUILD_EPOCH=${BUILD_EPOCH}" >> "$GITHUB_ENV"
+          echo "BUILD_DATE=$(date -u -d "@${BUILD_EPOCH}" +"%Y-%m-%dT%H:%M:%SZ")" >> "$GITHUB_ENV"
 
       - name: Determine tags (standard)
         id: tags
@@ -75,12 +75,12 @@ jobs:
             TAGS="$TAGS,${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest"
             TAGS="$TAGS,${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ env.YYMM }}"
           else
-            if [[ "${{ github.ref }}" == refs/heads/beta ]]; then
+            if [[ "$GITHUB_REF" == refs/heads/beta ]]; then
               TAGS="$TAGS,${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:beta"
             fi
           fi
 
-          echo "tags=$TAGS" >> $GITHUB_OUTPUT
+          echo "tags=$TAGS" >> "$GITHUB_OUTPUT"
 
       - name: Build and push (standard)
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
@@ -138,9 +138,9 @@ jobs:
           set -euo pipefail
           docker pull "$IMAGE_REF"
           docker run --rm --name "vidveil-${GITHUB_RUN_ID}-packages" --entrypoint sh "$IMAGE_REF" -c 'for c in bash curl tor i2pd tini; do command -v "$c" || exit 1; done; test -s /etc/ssl/certs/ca-certificates.crt; test -f /usr/share/zoneinfo/America/New_York'
-          docker run -d --name "vidveil-${GITHUB_RUN_ID}-health" -e VIDVEIL_SERVER_I2P_BOOTSTRAP_TIMEOUT=10m -p 127.0.0.1:18080:80 "$IMAGE_REF"
-          trap 'docker rm -f "vidveil-${GITHUB_RUN_ID}-health" >/dev/null 2>&1 || true' EXIT
-          for attempt in $(seq 1 600); do
+          docker run -d --rm --name "vidveil-${GITHUB_RUN_ID}-health" -e VIDVEIL_SERVER_I2P_BOOTSTRAP_TIMEOUT=10m -p 127.0.0.1:18080:80 "$IMAGE_REF"
+          trap 'docker stop "vidveil-${GITHUB_RUN_ID}-health" >/dev/null 2>&1 || true' EXIT
+          for _ in $(seq 1 600); do
             health_json=$(curl -q -LSsf -H 'Accept: application/json' http://127.0.0.1:18080/server/healthz 2>/dev/null | tr -d '[:space:]' || true)
             tor_status=$(printf '%s' "$health_json" | grep -Eo '"tor":\{[^}]*\}' | grep -Eo '"status":"[^"]+"' | cut -d '"' -f4 || true)
             i2p_status=$(printf '%s' "$health_json" | grep -Eo '"i2p":\{[^}]*\}' | grep -Eo '"status":"[^"]+"' | cut -d '"' -f4 || true)
@@ -218,9 +218,9 @@ jobs:
           set -euo pipefail
           docker pull "$IMAGE_REF"
           docker run --rm --name "vidveil-${GITHUB_RUN_ID}-packages" --entrypoint sh "$IMAGE_REF" -c 'for c in bash curl tor i2pd tini; do command -v "$c" || exit 1; done; test -s /etc/ssl/certs/ca-certificates.crt; test -f /usr/share/zoneinfo/America/New_York'
-          docker run -d --name "vidveil-${GITHUB_RUN_ID}-health" -e VIDVEIL_SERVER_I2P_BOOTSTRAP_TIMEOUT=10m -p 127.0.0.1:18080:80 "$IMAGE_REF"
-          trap 'docker rm -f "vidveil-${GITHUB_RUN_ID}-health" >/dev/null 2>&1 || true' EXIT
-          for attempt in $(seq 1 600); do
+          docker run -d --rm --name "vidveil-${GITHUB_RUN_ID}-health" -e VIDVEIL_SERVER_I2P_BOOTSTRAP_TIMEOUT=10m -p 127.0.0.1:18080:80 "$IMAGE_REF"
+          trap 'docker stop "vidveil-${GITHUB_RUN_ID}-health" >/dev/null 2>&1 || true' EXIT
+          for _ in $(seq 1 600); do
             health_json=$(curl -q -LSsf -H 'Accept: application/json' http://127.0.0.1:18080/server/healthz 2>/dev/null | tr -d '[:space:]' || true)
             tor_status=$(printf '%s' "$health_json" | grep -Eo '"tor":\{[^}]*\}' | grep -Eo '"status":"[^"]+"' | cut -d '"' -f4 || true)
             i2p_status=$(printf '%s' "$health_json" | grep -Eo '"i2p":\{[^}]*\}' | grep -Eo '"status":"[^"]+"' | cut -d '"' -f4 || true)
@@ -257,10 +257,10 @@ jobs:
 
       - name: Set build info
         run: |
-          echo "COMMIT_ID=$(git rev-parse --short=7 HEAD)" >> $GITHUB_ENV
+          echo "COMMIT_ID=$(git rev-parse --short=7 HEAD)" >> "$GITHUB_ENV"
           BUILD_EPOCH=$(date -u +%s)
-          echo "BUILD_EPOCH=${BUILD_EPOCH}" >> $GITHUB_ENV
-          echo "BUILD_DATE=$(date -u -d @${BUILD_EPOCH} +"%Y-%m-%dT%H:%M:%SZ")" >> $GITHUB_ENV
+          echo "BUILD_EPOCH=${BUILD_EPOCH}" >> "$GITHUB_ENV"
+          echo "BUILD_DATE=$(date -u -d "@${BUILD_EPOCH}" +"%Y-%m-%dT%H:%M:%SZ")" >> "$GITHUB_ENV"
 
       - name: Build and push (devel)
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
@@ -318,9 +318,9 @@ jobs:
           set -euo pipefail
           docker pull "$IMAGE_REF"
           docker run --rm --name "vidveil-${GITHUB_RUN_ID}-packages" --entrypoint sh "$IMAGE_REF" -c 'for c in bash curl tor i2pd tini; do command -v "$c" || exit 1; done; test -s /etc/ssl/certs/ca-certificates.crt; test -f /usr/share/zoneinfo/America/New_York'
-          docker run -d --name "vidveil-${GITHUB_RUN_ID}-health" -e VIDVEIL_SERVER_I2P_BOOTSTRAP_TIMEOUT=10m -p 127.0.0.1:18080:80 "$IMAGE_REF"
-          trap 'docker rm -f "vidveil-${GITHUB_RUN_ID}-health" >/dev/null 2>&1 || true' EXIT
-          for attempt in $(seq 1 600); do
+          docker run -d --rm --name "vidveil-${GITHUB_RUN_ID}-health" -e VIDVEIL_SERVER_I2P_BOOTSTRAP_TIMEOUT=10m -p 127.0.0.1:18080:80 "$IMAGE_REF"
+          trap 'docker stop "vidveil-${GITHUB_RUN_ID}-health" >/dev/null 2>&1 || true' EXIT
+          for _ in $(seq 1 600); do
             health_json=$(curl -q -LSsf -H 'Accept: application/json' http://127.0.0.1:18080/server/healthz 2>/dev/null | tr -d '[:space:]' || true)
             tor_status=$(printf '%s' "$health_json" | grep -Eo '"tor":\{[^}]*\}' | grep -Eo '"status":"[^"]+"' | cut -d '"' -f4 || true)
             i2p_status=$(printf '%s' "$health_json" | grep -Eo '"i2p":\{[^}]*\}' | grep -Eo '"status":"[^"]+"' | cut -d '"' -f4 || true)

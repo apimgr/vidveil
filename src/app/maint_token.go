@@ -46,7 +46,7 @@ func handleMaintenanceToken(arg, configDir, dataDir string) error {
 		return err
 	}
 
-	mgr, err := openSecretDB(dataDir)
+	mgr, err := openSecretDB(configDir, dataDir)
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
 	}

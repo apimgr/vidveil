@@ -47,7 +47,7 @@
             {{range .Favorites}}
             <div class="video-card" role="listitem" data-source="{{.Source}}" data-fav-id="{{.ID}}">
                 <a class="card-link" href="{{.URL}}" rel="noopener noreferrer nofollow" aria-label="{{.Title}} - {{.Source}}">
-                    {{if .Thumbnail}}<img class="thumb-static" src="{{ path $.APIBase }}/proxy/thumbnails?url={{urlquery .Thumbnail}}" alt="{{tf "a11y.thumbnail_for" "title" .Title}}" loading="lazy">{{else}}<img class="thumb-static" src="{{ path "/static/images/placeholder.svg" }}" alt="{{tf "a11y.thumbnail_for" "title" .Title}}" loading="lazy">{{end}}
+                    {{if .Thumbnail}}<img class="thumb-static" src="{{ path $.APIBase }}/proxy/thumbnails?url={{urlquery .Thumbnail}}" alt="" loading="lazy">{{else}}<img class="thumb-static" src="{{ path "/static/images/placeholder.svg" }}" alt="" loading="lazy">{{end}}
                     <div class="video-info">
                         <h2 class="video-title">{{.Title}}</h2>
                         <p class="video-source">{{.Source}}</p>
@@ -66,7 +66,7 @@
         {{/* Inline JSON payload of the server-rendered favorites. app.js reads
              this to build the JS-enhanced remove/count behavior under strict
              CSP, never a second fetch for the initial render. */}}
-        <script type="application/json" id="favorites-data">{{.Favorites | toJSON}}</script>
+        <script type="application/json" id="favorites-data" data-has-owner="{{if .HasOwner}}1{{else}}0{{end}}">{{.Favorites | toJSON}}</script>
     </main>
     {{template "public/footer" .}}
     {{/* i18n strings for the favorites logic in app.js. type="application/json" is

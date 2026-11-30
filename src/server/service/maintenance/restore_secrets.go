@@ -152,7 +152,7 @@ func (m *MaintenanceManager) prepareRestoredSecrets(files []restoreFileEntry, te
 		if err != nil {
 			return err
 		}
-		defer manager.Close()
+		defer func() { _ = manager.Close() }()
 		targetDB := manager.GetAppDatabase()
 		_, err = writeApplicationSecrets(targetDB, secrets, targetDB.Driver() != database.DriverSQLite)
 		return err
@@ -277,7 +277,7 @@ func restoreTableColumns(db *database.AppDatabase, table string) ([]string, erro
 		if err != nil {
 			return err
 		}
-		defer rows.Close()
+		defer func() { _ = rows.Close() }()
 		for rows.Next() {
 			var name string
 			if err := rows.Scan(&name); err != nil {
@@ -325,7 +325,7 @@ func copyRestoreTable(source, target *database.AppDatabase, sourceTable, targetT
 			if err != nil {
 				return err
 			}
-			defer rows.Close()
+			defer func() { _ = rows.Close() }()
 			for rows.Next() {
 				values := make([]interface{}, len(columns))
 				pointers := make([]interface{}, len(columns))
@@ -376,7 +376,7 @@ func readApplicationSecrets(db *database.AppDatabase) (map[string]string, error)
 		if err != nil {
 			return err
 		}
-		defer rows.Close()
+		defer func() { _ = rows.Close() }()
 		for rows.Next() {
 			var key, value string
 			if err := rows.Scan(&key, &value); err != nil {
@@ -501,21 +501,18 @@ func openRestoredDatabase(configDir, dataDir string) (*database.SchemaManager, e
 		return nil, fmt.Errorf("load restored database configuration: %w", err)
 	}
 	paths := config.GetAppPaths(configDir, dataDir)
-	sqliteDir := appConfig.Server.Database.SQLite.Dir
-	if sqliteDir == "" {
-		sqliteDir = config.GetDatabaseDir(paths.Data)
-	}
-	serverDB := appConfig.Server.Database.SQLite.ServerDB
-	if serverDB == "" {
-		serverDB = "server.db"
-	}
+	databaseURL := appConfig.Server.Database.URL
 	manager, err := database.NewSchemaManagerWithConfig(database.DatabaseConfig{
-		Driver:      database.Driver(appConfig.Server.Database.Driver),
-		URL:         appConfig.Server.Database.URL,
-		Token:       appConfig.Server.Database.Token,
-		Path:        filepath.Join(sqliteDir, serverDB),
-		JournalMode: appConfig.Server.Database.SQLite.JournalMode,
-		BusyTimeout: appConfig.Server.Database.SQLite.BusyTimeout,
+		Driver: database.Driver(appConfig.Server.Database.Driver),
+		URL:    databaseURL,
+		Token:  appConfig.Server.Database.Token,
+		Path:   config.SQLiteDatabasePath(databaseURL, paths.Data),
+		Pool: database.PoolConfig{
+			MaxOpen:     appConfig.Server.Database.Pool.MaxOpen,
+			MaxIdle:     appConfig.Server.Database.Pool.MaxIdle,
+			MaxLifetime: appConfig.Server.Database.Pool.MaxLifetime,
+			MaxIdleTime: appConfig.Server.Database.Pool.MaxIdleTime,
+		},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("open restored database: %w", err)

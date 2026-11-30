@@ -41,6 +41,15 @@ type Service struct {
 	permanent []*net.IPNet
 }
 
+// SetDatabase attaches the recovered persistent IP-block store and removes
+// expired blocks before normal request processing resumes.
+func (s *Service) SetDatabase(ctx context.Context, db *database.AppDatabase) error {
+	s.mu.Lock()
+	s.db = db
+	s.mu.Unlock()
+	return s.CleanupExpired(ctx)
+}
+
 func New(ctx context.Context, db *database.AppDatabase, allow []config.AllowlistEntry, blocked []config.BlockedIPEntry) (*Service, error) {
 	s := &Service{db: db}
 	if err := s.SetConfig(allow, blocked); err != nil {
@@ -94,7 +103,7 @@ func (s *Service) SetConfig(allow []config.AllowlistEntry, blocked []config.Bloc
 			if err != nil {
 				return err
 			}
-			defer rows.Close()
+			defer func() { _ = rows.Close() }()
 			var release []string
 			for rows.Next() {
 				var raw string

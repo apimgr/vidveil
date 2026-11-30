@@ -296,6 +296,7 @@ func ExecuteCLI() error {
 				SaveSetup: func(serverURL, token string, save, setAsDefault bool) error {
 					return SaveSetupWizardConfig(serverURL, token, save, setAsDefault)
 				},
+				SaveOwnerToken: persistCLIOwnerToken,
 				CheckUpdate: func() (string, error) {
 					info, err := CheckCLIUpdate()
 					if err != nil {
@@ -393,6 +394,8 @@ func ExecuteCLI() error {
 		return RunHealthCommand(args[1:])
 	case "favorites":
 		return RunFavoritesCommand(args[1:])
+	case "api":
+		return RunAPICommand(args[1:])
 	default:
 		// Treat first arg as search query
 		// Check server connection before search
@@ -840,24 +843,41 @@ func EnsureCLIDefaultTokenFilePermissions(tokenFilePath string) error {
 
 // writeCLIDefaultTokenFile writes the default CLI token file with user-only access.
 func writeCLIDefaultTokenFile(tokenValue string) error {
-	tokenFilePath := paths.TokenFile()
-	tokenDirPath := filepath.Dir(tokenFilePath)
-	if err := os.MkdirAll(tokenDirPath, 0700); err != nil {
-		return fmt.Errorf("creating token directory: %w", err)
-	}
-	if err := os.Chmod(tokenDirPath, 0700); err != nil {
-		return fmt.Errorf("setting token directory permissions: %w", err)
-	}
-	if err := paths.EnsurePathOwnership(tokenDirPath); err != nil {
-		return fmt.Errorf("verifying token directory ownership: %w", err)
-	}
-	if err := os.WriteFile(tokenFilePath, []byte(tokenValue), 0600); err != nil {
-		return fmt.Errorf("writing token file: %w", err)
-	}
-	if err := EnsureCLIDefaultTokenFilePermissions(tokenFilePath); err != nil {
-		return err
-	}
+	return writeCLIAuthTokenFile(paths.TokenFile(), tokenValue)
+}
 
+func writeCLIAuthTokenFile(tokenFilePath, tokenValue string) error {
+	return api.PersistTokenFile(tokenFilePath, tokenValue)
+}
+
+func persistCLIOwnerToken(token string) error {
+	tokenPath := tokenFilePath
+	if tokenPath == "" && cliConfig != nil {
+		tokenPath = strings.TrimSpace(cliConfig.Auth.TokenFile)
+	}
+	if tokenPath != "" {
+		if err := writeCLIAuthTokenFile(tokenPath, token); err != nil {
+			return err
+		}
+	} else {
+		configFilePath := getCLIConfigFilePath()
+		var fileCLIConfig CLIConfig
+		if data, err := os.ReadFile(configFilePath); err == nil {
+			if err := yaml.Unmarshal(data, &fileCLIConfig); err != nil {
+				return fmt.Errorf("reading CLI configuration for owner token: %w", err)
+			}
+		} else if !os.IsNotExist(err) {
+			return fmt.Errorf("reading CLI configuration for owner token: %w", err)
+		}
+		fileCLIConfig.Auth.Token = token
+		if err := writeCLIConfigFile(fileCLIConfig, configFilePath); err != nil {
+			return fmt.Errorf("saving owner token to CLI configuration: %w", err)
+		}
+	}
+	if cliConfig != nil {
+		cliConfig.Auth.Token = token
+		cliConfig.Server.Token = token
+	}
 	return nil
 }
 
@@ -1074,6 +1094,7 @@ func writeCLIConfigFile(fileCLIConfig CLIConfig, configFilePath string) error {
 // Per AI.md PART 1: Function names MUST reveal intent - "initClient" is ambiguous
 func initAPIClient() {
 	apiClient = api.NewAPIClient(cliConfig.Server.Address, cliConfig.Server.Token, cliConfig.Server.Timeout, cliConfig.Server.APIVersion)
+	apiClient.SetOwnerTokenSaver(persistCLIOwnerToken)
 	// Per AI.md PART 32: User-Agent uses hardcoded project name with version
 	apiClient.SetUserAgent(Version)
 	// Per AI.md PART 8: --lang {code} selects the Accept-Language header sent
@@ -1220,6 +1241,7 @@ Commands:
   probe                             Test engine availability
   health                            Check server health
   favorites                         List and manage private favorites
+  api                               Make a direct request to a server API route
   login                             Save API token for future use
 
 Completions: bash, zsh, fish, powershell, pwsh; init also accepts sh, dash, and ksh
@@ -1238,12 +1260,13 @@ Examples:
   %s bangs                        List bang shortcuts
   %s health                       Check server health
   %s favorites list               List private favorites
+  %s api request GET /api/v1/stats Request aggregate server statistics
   %s --output json "query"        Output as JSON
   %s login                        Save token interactively
   %s --shell completions bash     Output bash completions
 
 Run '%s <command> --help' for more information about a command.
-`, BinaryName, Version, BinaryName, BinaryName, GetCLIHelpServerDefault(), BinaryName, BinaryName, BinaryName, BinaryName, BinaryName, BinaryName, BinaryName, BinaryName, BinaryName, BinaryName)
+`, BinaryName, Version, BinaryName, BinaryName, GetCLIHelpServerDefault(), BinaryName, BinaryName, BinaryName, BinaryName, BinaryName, BinaryName, BinaryName, BinaryName, BinaryName, BinaryName, BinaryName)
 }
 
 func GetCLIHelpServerDefault() string {

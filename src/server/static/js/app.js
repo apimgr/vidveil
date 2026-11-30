@@ -591,6 +591,12 @@ function showNotification(message, type = 'info') {
 // ============================================================================
 // API Helpers
 // ============================================================================
+function apiURL(path) {
+    var meta = document.querySelector('meta[name="api-base"]');
+    var base = meta && meta.content ? meta.content.replace(/\/$/, '') : '/api/v1';
+    return base + (path.charAt(0) === '/' ? path : '/' + path);
+}
+
 // Read the csrf_token cookie for the CSRF double-submit pattern (AI.md PART 16)
 function getCsrfToken() {
     var match = document.cookie.match(/(?:^|;\s*)csrf_token=([^;]*)/);
@@ -606,7 +612,7 @@ async function fetchAPI(endpoint, options = {}) {
             csrfHeaders['X-CSRF-Token'] = getCsrfToken();
         }
         var ownerHeaders = {};
-        if (/^\/v1\/favorites(?:\/|$)/.test(endpoint)) {
+        if (/^\/(?:v1\/)?favorites(?:\/|$)/.test(endpoint)) {
             try {
                 var ownerToken = window.localStorage.getItem('vidveil_owner_token_ab5213f6');
                 if (ownerToken) ownerHeaders.Authorization = 'Bearer ' + ownerToken;
@@ -623,15 +629,16 @@ async function fetchAPI(endpoint, options = {}) {
                 ...options.headers
             }
         };
-        let response = await fetch(`/api${endpoint}`, requestOptions);
+        var apiPath = endpoint.replace(/^\/v1(?=\/|$)/, '');
+        let response = await fetch(apiURL(apiPath), requestOptions);
 
         if (!response.ok) {
-            if (/^\/v1\/favorites(?:\/|$)/.test(endpoint) && (response.status === 401 || response.status === 403)) {
+            if (/^\/(?:v1\/)?favorites(?:\/|$)/.test(endpoint) && (response.status === 401 || response.status === 403)) {
                 try { window.localStorage.removeItem('vidveil_owner_token_ab5213f6'); } catch (e) { /* Cookie-authorized forms remain available. */ }
                 if (ownerHeaders.Authorization) {
                     var cookieHeaders = { ...requestOptions.headers };
                     delete cookieHeaders.Authorization;
-                    response = await fetch(`/api${endpoint}`, { ...requestOptions, headers: cookieHeaders });
+                    response = await fetch(apiURL(apiPath), { ...requestOptions, headers: cookieHeaders });
                 }
             }
             if (!response.ok) throw new Error(`API error: ${response.status}`);
@@ -981,8 +988,50 @@ function handleDownloadClick(event, downloadUrl) {
         }
     }
 
+    function ownerToken() {
+        try {
+            return window.localStorage.getItem('vidveil_owner_token_ab5213f6') || '';
+        } catch (e) {
+            return '';
+        }
+    }
+
+    function hasWebOwner() {
+        var el = document.getElementById('favorites-data');
+        return !!el && el.getAttribute('data-has-owner') === '1';
+    }
+
+    function webFavoritesRequest(method, fields) {
+        var body = new URLSearchParams(fields || {});
+        var headers = {'Accept': 'application/json'};
+        var csrf = getCsrfToken();
+        if (csrf) {
+            headers['X-CSRF-Token'] = csrf;
+            body.set('csrf_token', csrf);
+        }
+        return fetch('/favorites', {
+            method: method,
+            credentials: 'same-origin',
+            headers: headers,
+            body: method === 'GET' ? undefined : body
+        }).then(function(response) {
+            if (!response.ok) {
+                throw new Error('Favorites request failed: ' + response.status);
+            }
+            return response.json();
+        }).then(function(payload) {
+            if (!payload || payload.ok !== true) {
+                throw new Error('Favorites request returned an invalid response');
+            }
+            return payload.data || {};
+        });
+    }
+
     function refresh() {
-        loadPromise = fetchAPI('/v1/favorites').then(function(data) {
+        var request = ownerToken()
+            ? fetchAPI('/v1/favorites')
+            : webFavoritesRequest('GET');
+        loadPromise = request.then(function(data) {
             cache = normalize(data.favorites);
             return cache;
         }).catch(function() {
@@ -1026,15 +1075,19 @@ function handleDownloadClick(event, downloadUrl) {
 
     function add(video) {
         var i18n = getAppI18n();
-        return fetchAPI('/v1/favorites', {
-            method: 'POST',
-            body: JSON.stringify({
-                url: video.url,
-                title: video.title || i18n.searchCardUntitled || 'Untitled',
-                thumbnail: video.thumbnail || '',
-                source: video.source || ''
-            })
-        }).then(function(result) {
+        var fields = {
+            url: video.url,
+            title: video.title || i18n.searchCardUntitled || 'Untitled',
+            thumbnail: video.thumbnail || '',
+            source: video.source || ''
+        };
+        // A browser create must pass through the frontend route so the server
+        // sets its HttpOnly owner cookie. /api/** remains Bearer-only; the
+        // returned token is only a localStorage convenience for later JS calls.
+        var request = !ownerToken()
+            ? webFavoritesRequest('POST', fields)
+            : fetchAPI('/v1/favorites', {method: 'POST', body: JSON.stringify(fields)});
+        return request.then(function(result) {
             if (result.owner_token) {
                 try { window.localStorage.setItem('vidveil_owner_token_ab5213f6', result.owner_token); } catch (e) { /* The owner cookie remains authoritative for web forms. */ }
             }
@@ -1047,19 +1100,28 @@ function handleDownloadClick(event, downloadUrl) {
         if (!existing) {
             return Promise.resolve();
         }
-        return fetchAPI('/v1/favorites/' + existing.id, { method: 'DELETE' }).then(function() {
+        var request = !ownerToken() && hasWebOwner()
+            ? webFavoritesRequest('POST', {_method: 'DELETE', id: String(existing.id)})
+            : fetchAPI('/v1/favorites/' + existing.id, { method: 'DELETE' });
+        return request.then(function() {
             return refresh();
         });
     }
 
     function removeById(id) {
-        return fetchAPI('/v1/favorites/' + id, { method: 'DELETE' }).then(function() {
+        var request = !ownerToken() && hasWebOwner()
+            ? webFavoritesRequest('POST', {_method: 'DELETE', id: String(id)})
+            : fetchAPI('/v1/favorites/' + id, { method: 'DELETE' });
+        return request.then(function() {
             return refresh();
         });
     }
 
     function clear() {
-        return fetchAPI('/v1/favorites', { method: 'DELETE' }).then(function() {
+        var request = !ownerToken() && hasWebOwner()
+            ? webFavoritesRequest('POST', {_method: 'DELETE'})
+            : fetchAPI('/v1/favorites', { method: 'DELETE' });
+        return request.then(function() {
             return refresh();
         });
     }
@@ -1217,7 +1279,7 @@ function handleDownloadClick(event, downloadUrl) {
                 return;
             }
 
-            fetch('/api/v1/bangs/autocomplete?q=' + encodeURIComponent(q))
+            fetch(apiURL('/bangs/autocomplete?q=' + encodeURIComponent(q)))
                 .then(function(r) { return r.json(); })
                 .then(function(data) {
                     if (data.ok && data.suggestions && data.suggestions.length > 0) {
@@ -1788,7 +1850,7 @@ function handleDownloadClick(event, downloadUrl) {
         if (!searchQuery) return;
 
         // Build search URL with optional parameters
-        var searchUrl = '/api/v1/search?q=' + encodeURIComponent(searchQuery) + '&session=' + encodeURIComponent(searchSessionID) + '&display_offset=0';
+        var searchUrl = apiURL('/search?q=' + encodeURIComponent(searchQuery) + '&session=' + encodeURIComponent(searchSessionID) + '&display_offset=0');
 
         // Add show_ai parameter if user has enabled AI content in preferences
         if (userPrefs.showAIContent) {
@@ -2004,7 +2066,7 @@ function handleDownloadClick(event, downloadUrl) {
         var loadingText = document.getElementById('loading-text');
         if (loadingText) loadingText.textContent = getSearchI18n().loadingResults;
 
-        var fallbackUrl = '/api/v1/search?q=' + encodeURIComponent(searchQuery) + '&session=' + encodeURIComponent(searchSessionID) + '&display=human';
+        var fallbackUrl = apiURL('/search?q=' + encodeURIComponent(searchQuery) + '&session=' + encodeURIComponent(searchSessionID) + '&display=human');
         fallbackUrl += '&page=' + currentPage;
         var fallbackEngineList = Array.from(searchCurrentSourceFilters);
         if (fallbackEngineList.length > 0) {
@@ -2178,7 +2240,7 @@ function handleDownloadClick(event, downloadUrl) {
         var hasPreview = previewUrl && previewUrl.length > 0;
         card.dataset.hasPreview = hasPreview ? '1' : '';
         // Proxy preview URL to avoid CORS issues
-        var proxiedPreviewUrl = hasPreview ? '/api/v1/proxy/videos?url=' + encodeURIComponent(previewUrl) : '';
+        var proxiedPreviewUrl = hasPreview ? apiURL('/proxy/videos?url=' + encodeURIComponent(previewUrl)) : '';
         var downloadUrl = r.download_url || '';
         var hasDownload = downloadUrl && downloadUrl.length > 0;
 
@@ -2188,9 +2250,9 @@ function handleDownloadClick(event, downloadUrl) {
         html += '<div class="thumb-container"' + (hasPreview ? ' data-preview="' + escapeHtmlUtil(proxiedPreviewUrl) + '"' : '') + '>';
         var thumbSrc = '/static/images/placeholder.svg';
         if (r.thumbnail) {
-            thumbSrc = '/api/v1/proxy/thumbnails?url=' + encodeURIComponent(r.thumbnail);
+            thumbSrc = apiURL('/proxy/thumbnails?url=' + encodeURIComponent(r.thumbnail));
         }
-        html += '<img class="thumb-static" src="' + escapeHtmlUtil(thumbSrc) + '" alt="' + escapeHtmlUtil(r.title) + '" loading="lazy" data-fallback="/static/images/placeholder.svg">';
+        html += '<img class="thumb-static" src="' + escapeHtmlUtil(thumbSrc) + '" alt="" loading="lazy" data-fallback="/static/images/placeholder.svg">';
 
         if (hasPreview) {
             html += '<video class="thumb-preview" src="' + escapeHtmlUtil(proxiedPreviewUrl) + '" muted loop playsinline preload="none"></video>';
@@ -2661,7 +2723,7 @@ function handleDownloadClick(event, downloadUrl) {
         var loadIndicator = document.getElementById('load-more-indicator');
         if (loadIndicator) loadIndicator.classList.remove('hidden');
 
-        fetch('/api/v1/search?' + params.toString(), {
+        fetch(apiURL('/search?' + params.toString()), {
             headers: { 'Accept': 'application/json' }
         })
         .then(function(response) {
@@ -2736,7 +2798,7 @@ function handleDownloadClick(event, downloadUrl) {
         if (loadIndicator) loadIndicator.classList.remove('hidden');
 
         // Stream next page of results (include AI, quality, preview, and engine preferences)
-        var pageUrl = '/api/v1/search?q=' + encodeURIComponent(searchQuery) + '&page=' + currentPage + '&session=' + encodeURIComponent(searchSessionID) + '&display_offset=' + allResults.length;
+        var pageUrl = apiURL('/search?q=' + encodeURIComponent(searchQuery) + '&page=' + currentPage + '&session=' + encodeURIComponent(searchSessionID) + '&display_offset=' + allResults.length);
         if (userPrefs.showAIContent) {
             pageUrl += '&show_ai=1';
         }
@@ -3601,9 +3663,8 @@ function renderFavoritesGrid(list) {
         card.setAttribute('data-fav-id', f.id);
         var html = '<a href="' + escapeHtmlUtil(f.url) + '" rel="noopener noreferrer nofollow" aria-label="' +
             escapeHtmlUtil((f.title || untitledLabel) + ' - ' + (f.source || '')) + '">';
-        var favoriteThumb = f.thumbnail ? '/api/v1/proxy/thumbnails?url=' + encodeURIComponent(f.thumbnail) : '/static/images/placeholder.svg';
-        html += '<img src="' + escapeHtmlUtil(favoriteThumb) + '" alt="' +
-            escapeHtmlUtil(f.title || untitledLabel) + '" loading="lazy">';
+        var favoriteThumb = f.thumbnail ? apiURL('/proxy/thumbnails?url=' + encodeURIComponent(f.thumbnail)) : '/static/images/placeholder.svg';
+        html += '<img class="thumb-static" src="' + escapeHtmlUtil(favoriteThumb) + '" alt="" loading="lazy" data-fallback="/static/images/placeholder.svg">';
         html += '<div class="video-info"><h3 class="video-title">' + escapeHtmlUtil(f.title || untitledLabel) +
             '</h3><p class="video-source">' + escapeHtmlUtil(f.source || '') + '</p></div></a>';
         html += '<form action="/favorites" method="post" class="favorite-remove-form" data-action="remove-fav-form">';

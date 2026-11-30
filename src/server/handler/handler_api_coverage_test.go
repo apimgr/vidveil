@@ -2,7 +2,7 @@
 // AI.md PART 28: Coverage tests for handler API endpoints and utility functions.
 // Tests APISearch, APIAutocomplete, APIEngineDetails,
 // SearchRSSFeed, SearchAtomFeed, BatchSearch, ContentRestrictedPage,
-// ContentRestrictedSubmit, BuildDateTime, RenderErrorPage, and MaintenanceModeMiddleware.
+// BuildDateTime, RenderErrorPage, and MaintenanceModeMiddleware.
 package handler
 
 import (
@@ -445,98 +445,6 @@ func TestBatchSearch_WithEngines_ReturnsJSON(t *testing.T) {
 // ── ContentRestrictedPage ─────────────────────────────────────────────────────
 
 // Without the ack cookie, renderResponse is called → CLI UA path → JSON 200.
-func TestContentRestrictedPage_NoAck_CLIClient_ReturnsJSON(t *testing.T) {
-	h := newAPITestHandler()
-	r := httptest.NewRequest(http.MethodGet, "/content-restricted", nil)
-	r.Header.Set("User-Agent", "vidveil-cli/1.0.0")
-	w := httptest.NewRecorder()
-	h.ContentRestrictedPage(w, r)
-	if w.Code != http.StatusOK {
-		t.Errorf("ContentRestrictedPage no ack CLI: status = %d, want 200", w.Code)
-	}
-}
-
-// Without ack cookie, curl UA → plain text 200.
-func TestContentRestrictedPage_NoAck_CurlClient_ReturnsText(t *testing.T) {
-	h := newAPITestHandler()
-	r := httptest.NewRequest(http.MethodGet, "/content-restricted", nil)
-	r.Header.Set("User-Agent", "curl/7.88.1")
-	w := httptest.NewRecorder()
-	h.ContentRestrictedPage(w, r)
-	if w.Code != http.StatusOK {
-		t.Errorf("ContentRestrictedPage no ack curl: status = %d, want 200", w.Code)
-	}
-}
-
-// With ack cookie → redirect.
-func TestContentRestrictedPage_WithAck_Redirects(t *testing.T) {
-	h := newAPITestHandler()
-	r := httptest.NewRequest(http.MethodGet, "/content-restricted", nil)
-	r.AddCookie(&http.Cookie{Name: contentRestrictionAckCookieName, Value: "1"})
-	w := httptest.NewRecorder()
-	h.ContentRestrictedPage(w, r)
-	if w.Code != http.StatusFound {
-		t.Errorf("ContentRestrictedPage with ack: status = %d, want 302", w.Code)
-	}
-}
-
-// ContentRestrictedPage with ack and redirect param → redirects to param value.
-func TestContentRestrictedPage_WithAckAndRedirect_Redirects(t *testing.T) {
-	h := newAPITestHandler()
-	r := httptest.NewRequest(http.MethodGet, "/content-restricted?redirect=/search", nil)
-	r.AddCookie(&http.Cookie{Name: contentRestrictionAckCookieName, Value: "1"})
-	w := httptest.NewRecorder()
-	h.ContentRestrictedPage(w, r)
-	if w.Code != http.StatusFound {
-		t.Errorf("ContentRestrictedPage with ack+redirect: status = %d, want 302", w.Code)
-	}
-	location := w.Header().Get("Location")
-	if location != "/search" {
-		t.Errorf("ContentRestrictedPage with ack+redirect: Location = %q, want /search", location)
-	}
-}
-
-// ── ContentRestrictedSubmit ───────────────────────────────────────────────────
-
-func TestContentRestrictedSubmit_GET_Redirects(t *testing.T) {
-	h := newAPITestHandler()
-	r := httptest.NewRequest(http.MethodGet, "/content-restricted/submit", nil)
-	w := httptest.NewRecorder()
-	h.ContentRestrictedSubmit(w, r)
-	if w.Code != http.StatusFound {
-		t.Errorf("ContentRestrictedSubmit GET: status = %d, want 302", w.Code)
-	}
-}
-
-func TestContentRestrictedSubmit_POST_Redirects(t *testing.T) {
-	h := newAPITestHandler()
-	r := httptest.NewRequest(http.MethodPost, "/content-restricted/submit",
-		strings.NewReader("redirect=/search"))
-	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	w := httptest.NewRecorder()
-	h.ContentRestrictedSubmit(w, r)
-	if w.Code != http.StatusFound {
-		t.Errorf("ContentRestrictedSubmit POST: status = %d, want 302", w.Code)
-	}
-}
-
-func TestContentRestrictedSubmit_POST_BadRedirect_RedirectsHome(t *testing.T) {
-	h := newAPITestHandler()
-	r := httptest.NewRequest(http.MethodPost, "/content-restricted/submit",
-		strings.NewReader("redirect=http://evil.com"))
-	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	w := httptest.NewRecorder()
-	h.ContentRestrictedSubmit(w, r)
-	if w.Code != http.StatusFound {
-		t.Errorf("ContentRestrictedSubmit bad redirect: status = %d, want 302", w.Code)
-	}
-	if w.Header().Get("Location") != "/" {
-		t.Errorf("ContentRestrictedSubmit bad redirect: Location = %q, want /", w.Header().Get("Location"))
-	}
-}
-
-// ── BuildDateTime ─────────────────────────────────────────────────────────────
-
 func TestBuildDateTime_UnknownBuildTime(t *testing.T) {
 	result := BuildDateTime()
 	// In test environment, build time is not set → returns "unknown" or formatted string

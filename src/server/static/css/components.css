@@ -340,11 +340,27 @@ html.theme-auto .theme-button .icon-auto {
 .engine-stats {
     display: flex;
     flex-direction: column;
+    flex-wrap: wrap;
     gap: var(--space-1);
     align-items: center;
+    justify-content: center;
+    width: 100%;
+    max-width: 100%;
+    padding-inline: var(--space-3);
     margin-block-end: var(--space-8);
     color: var(--text-secondary);
     font-size: var(--font-size-sm);
+    text-align: center;
+    box-sizing: border-box;
+    overflow-wrap: anywhere;
+}
+
+.engine-stats .stat {
+    min-width: 0;
+    max-width: 100%;
+    text-align: center;
+    white-space: normal;
+    overflow-wrap: anywhere;
 }
 
 /* md */
@@ -427,9 +443,14 @@ html.theme-auto .theme-button .icon-auto {
 /* Video Grid - mobile-first: single column on small screens */
 .video-grid {
     display: grid;
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     gap: var(--space-4);
     justify-content: center;
+    min-width: 0;
+}
+
+.video-grid > .video-card:only-child {
+    grid-column: 1 / -1;
 }
 
 /* sm */
@@ -442,25 +463,25 @@ html.theme-auto .theme-button .icon-auto {
 /* md */
 @media (min-width: 768px) {
     .video-grid {
-        grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+        grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
         gap: var(--space-5);
     }
 }
 
 /* Grid density variations */
 .video-grid.grid-comfortable {
-    grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
     gap: var(--space-6);
 }
 
 .video-grid.grid-compact {
-    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
     gap: var(--space-3);
 }
 
 /* Thumbnail size variations */
 .video-grid.thumbs-small .video-card {
-    max-width: 280px;
+    max-width: 100%;
 }
 
 .video-grid.thumbs-small .video-card .video-info {
@@ -469,10 +490,6 @@ html.theme-auto .theme-button .icon-auto {
 
 .video-grid.thumbs-small .video-card .video-title {
     font-size: var(--font-size-xs);
-}
-
-.video-grid.thumbs-large .video-card {
-    max-width: 480px;
 }
 
 .video-grid.thumbs-large .video-card .video-info {
@@ -490,7 +507,8 @@ html.theme-auto .theme-button .icon-auto {
     transition: transform 0.2s, box-shadow 0.2s;
     border: 1px solid var(--border);
     width: 100%;
-    max-width: 400px;
+    max-width: 100%;
+    min-width: 0;
     margin: 0 auto;
     position: relative;
 }
@@ -624,6 +642,9 @@ html.theme-auto .theme-button .icon-auto {
     background: var(--bg-tertiary);
     padding: var(--space-px) var(--space-2);
     border-radius: var(--radius-base);
+    min-width: 0;
+    overflow-wrap: anywhere;
+    word-break: break-all;
 }
 
 /* Download link in video card */
@@ -1037,6 +1058,8 @@ html.theme-auto .theme-button .icon-auto {
    native browse-button/text chrome; these two properties keep its font and
    label color matching the surrounding themed form controls. */
 .favorites-import-input {
+    min-width: 0;
+    max-width: 100%;
     color: var(--text-color);
     font: inherit;
 }
@@ -1575,8 +1598,9 @@ body[data-toast-position="bottom-left"] .toast-container {
     background: var(--bg-secondary);
     padding: var(--space-8);
     border-radius: var(--radius-xl);
-    min-width: 320px;
-    max-width: 90%;
+    width: calc(100% - 2rem);
+    min-width: 0;
+    max-width: 32rem;
     max-height: 90vh;
     overflow-y: auto;
     box-shadow: 0 10px 40px var(--color-scrim-50);
@@ -3940,6 +3964,17 @@ a:focus-visible {
     display: flex;
     align-items: center;
     flex-wrap: wrap;
+    min-width: 0;
+    max-width: 100%;
+    gap: var(--space-2);
+}
+
+.favorites-import-form {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    min-width: 0;
+    max-width: 100%;
     gap: var(--space-2);
 }
 
@@ -4034,7 +4069,7 @@ a:focus-visible {
 /* xl */
 @media (min-width: 1280px) {
     :root {
-        --content-width: 1400px;
+        --content-width: min(1400px, 95%);
         --content-margin: auto;
     }
 }

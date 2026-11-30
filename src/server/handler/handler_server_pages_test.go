@@ -270,8 +270,6 @@ func TestRenderResponse_TextBrowserPagesUseStandaloneNoJSTemplates(t *testing.T)
 		"favorites",
 		"about",
 		"age-verify",
-		"content-restricted",
-		"content-blocked",
 		"privacy",
 		"error",
 	}

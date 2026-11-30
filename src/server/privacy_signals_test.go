@@ -44,17 +44,17 @@ func TestPrivacySignals_NoSignal(t *testing.T) {
 
 func TestPrivacySignals_DNTNotHonoredByDefault(t *testing.T) {
 	cfg := config.DefaultAppConfig()
-	cfg.Web.HonorDNT = false
+	cfg.Web.Headers.HonorDNT = false
 	if runPrivacySignals(cfg, map[string]string{"DNT": "1"}) {
-		t.Error("DNT: 1 must NOT be honored when web.honor_dnt is false")
+		t.Error("DNT: 1 must NOT be honored when web.headers.honor_dnt is false")
 	}
 }
 
 func TestPrivacySignals_DNTHonoredWhenOptedIn(t *testing.T) {
 	cfg := config.DefaultAppConfig()
-	cfg.Web.HonorDNT = true
+	cfg.Web.Headers.HonorDNT = true
 	if !runPrivacySignals(cfg, map[string]string{"DNT": "1"}) {
-		t.Error("DNT: 1 should be honored when web.honor_dnt is true")
+		t.Error("DNT: 1 should be honored when web.headers.honor_dnt is true")
 	}
 }
 

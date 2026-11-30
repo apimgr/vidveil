@@ -24,6 +24,7 @@ import (
 
 	"github.com/apimgr/vidveil/src/client/api"
 	paths "github.com/apimgr/vidveil/src/client/paths"
+	projecttemp "github.com/apimgr/vidveil/src/paths"
 )
 
 // CLIUpdateValidBranches enumerates branches per AI.md PART 22.
@@ -523,18 +524,14 @@ func downloadCLIBinaryContext(ctx context.Context, downloadURL string, tokenValu
 		return "", fmt.Errorf("download status %d", resp.StatusCode)
 	}
 
-	tmpBase := filepath.Join(os.TempDir(), paths.GitHubOrg())
-	if err := os.MkdirAll(tmpBase, 0700); err != nil {
-		return "", fmt.Errorf("creating temp base dir: %w", err)
-	}
-	tmpDir, err := os.MkdirTemp(tmpBase, paths.InternalName()+"-")
+	tmpDir, err := projecttemp.NewProjectRunDir("cli-update")
 	if err != nil {
 		return "", fmt.Errorf("creating temp dir: %w", err)
 	}
 	tmpPath := filepath.Join(tmpDir, "cli.update.tmp")
 	tmpFile, err := os.OpenFile(tmpPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
-		if cleanupErr := os.Remove(tmpDir); cleanupErr != nil && !os.IsNotExist(cleanupErr) {
+		if cleanupErr := removeCLIUpdateTemp(tmpPath); cleanupErr != nil {
 			err = errors.Join(err, fmt.Errorf("remove temp directory: %w", cleanupErr))
 		}
 		return "", fmt.Errorf("creating temp file: %w", err)
@@ -557,6 +554,9 @@ func removeCLIUpdateTemp(tmpPath string) error {
 	var cleanupErr error
 	if err := os.Remove(tmpPath); err != nil && !os.IsNotExist(err) {
 		cleanupErr = errors.Join(cleanupErr, fmt.Errorf("remove temporary file: %w", err))
+	}
+	if err := os.Remove(filepath.Join(filepath.Dir(tmpPath), ".owner.pid")); err != nil && !os.IsNotExist(err) {
+		cleanupErr = errors.Join(cleanupErr, fmt.Errorf("remove temporary owner marker: %w", err))
 	}
 	if err := os.Remove(filepath.Dir(tmpPath)); err != nil && !os.IsNotExist(err) {
 		cleanupErr = errors.Join(cleanupErr, fmt.Errorf("remove temporary directory: %w", err))

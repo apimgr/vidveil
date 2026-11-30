@@ -6,10 +6,15 @@ package cmd
 import (
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
+	"github.com/apimgr/vidveil/src/client/api"
 	"github.com/apimgr/vidveil/src/common/terminal"
 	tea "github.com/charmbracelet/bubbletea"
 )
@@ -21,10 +26,120 @@ func newTestTUIModel() TUIModel {
 	return model
 }
 
+func TestTUIAPIRequestPersistsLinkedTokenWithoutDisplayingIt(t *testing.T) {
+	linkedToken := "own_ABCDEFGHIJKLMNOPQRSTUVWXYZ123456"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"ok":true,"data":{"linked_token":%q}}`, linkedToken)
+	}))
+	defer server.Close()
+
+	previousClient := apiClient
+	apiClient = api.NewAPIClient(server.URL, "", 5, "v1")
+	t.Cleanup(func() { apiClient = previousClient })
+	tokenDir := t.TempDir()
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(tokenDir, 0o700); err != nil {
+			t.Fatal("make private token directory:", err)
+		}
+	}
+	tokenPath := tokenDir + "/linked-token"
+	command := runTUIAPIRequest(http.MethodPost, "/api/v1/auth/tokens/reveal", "{}", tokenPath, "", "en")
+	result := command().(TUIViewDoneMsg)
+	if result.err != nil {
+		t.Fatalf("runTUIAPIRequest(): %v", result.err)
+	}
+	if strings.Contains(strings.Join(result.rows, "\n"), linkedToken) {
+		t.Fatal("TUI response exposed the linked token")
+	}
+	content, err := os.ReadFile(tokenPath)
+	if err != nil || string(content) != linkedToken {
+		t.Fatalf("linked token file = %q, err=%v", content, err)
+	}
+}
+
+func TestTUIAPIRequestSavesBinaryAndReturnsNonJSONErrors(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/missing" {
+			w.Header().Set("Content-Type", "text/plain")
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = fmt.Fprint(w, "missing")
+			return
+		}
+		w.Header().Set("Content-Type", "application/octet-stream")
+		_, _ = fmt.Fprint(w, "binary")
+	}))
+	defer server.Close()
+	previousClient := apiClient
+	apiClient = api.NewAPIClient(server.URL, "", 5, "v1")
+	t.Cleanup(func() { apiClient = previousClient })
+	outputDir := t.TempDir()
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(outputDir, 0o700); err != nil {
+			t.Fatal("make private output directory:", err)
+		}
+	}
+	outputPath := outputDir + "/response.bin"
+	result := runTUIAPIRequest(http.MethodGet, "/api/v1/proxy/file", "", "", outputPath, "en")().(TUIViewDoneMsg)
+	if result.err != nil {
+		t.Fatalf("binary request: %v", result.err)
+	}
+	content, err := os.ReadFile(outputPath)
+	if err != nil || string(content) != "binary" {
+		t.Fatalf("binary output = %q, err=%v", content, err)
+	}
+	errResult := runTUIAPIRequest(http.MethodGet, "/api/v1/missing", "", "", outputPath, "en")().(TUIViewDoneMsg)
+	var statusErr *api.StatusError
+	if !errors.As(errResult.err, &statusErr) || statusErr.StatusCode != http.StatusNotFound {
+		t.Fatalf("non-JSON error = %v, want 404 StatusError", errResult.err)
+	}
+}
+
 func TestTUICommandTreeMatchesHelpOrder(t *testing.T) {
-	want := []string{TUICommandSearch, TUICommandEngines, TUICommandBangs, TUICommandProbe, TUICommandHealth, TUICommandFavorites, TUICommandLogin, TUICommandUpdate, TUICommandSetup}
+	want := []string{TUICommandSearch, TUICommandEngines, TUICommandBangs, TUICommandProbe, TUICommandHealth, TUICommandFavorites, TUICommandAPI, TUICommandLogin, TUICommandUpdate, TUICommandSetup}
 	if !reflect.DeepEqual(tuiCommandOrder, want) {
 		t.Fatalf("TUI command order = %v, want %v", tuiCommandOrder, want)
+	}
+}
+
+func TestTUIAPIViewShowsRequestFields(t *testing.T) {
+	model := createInitialTUIModel()
+	model.activeView = TUICommandAPI
+	view := model.View()
+	if !strings.Contains(view, "/api/v1/stats") || !strings.Contains(view, "GET") {
+		t.Fatalf("API view missing default request fields: %q", view)
+	}
+}
+
+func TestTUIAPIRequestPersistsAndRedactsNewOwnerToken(t *testing.T) {
+	ownerToken := "own_ABCDEFGHIJKLMNOPQRSTUVWXYZ123456"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/favorites" {
+			t.Errorf("request = %s %s", r.Method, r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"ok":true,"data":{"owner_token":%q}}`, ownerToken)
+	}))
+	defer server.Close()
+
+	previousClient := apiClient
+	apiClient = api.NewAPIClient(server.URL, "", 5, "v1")
+	t.Cleanup(func() { apiClient = previousClient })
+	savedToken := ""
+	apiClient.SetOwnerTokenSaver(func(token string) error {
+		savedToken = token
+		return nil
+	})
+	command := runTUIAPIRequest(http.MethodPost, "/api/v1/favorites", `{"url":"https://example.test/video","title":"Example"}`, "", "", "en")
+	result := command().(TUIViewDoneMsg)
+	if result.err != nil {
+		t.Fatalf("runTUIAPIRequest(): %v", result.err)
+	}
+	if savedToken != ownerToken || apiClient.Token() != ownerToken {
+		t.Fatal("new owner token was not persisted and retained")
+	}
+	if strings.Contains(strings.Join(result.rows, "\n"), ownerToken) {
+		t.Fatal("TUI response exposed the new owner token")
 	}
 }
 

@@ -937,15 +937,41 @@
                   "properties": {
                     "data": {
                       "properties": {
-                        "message": {
-                          "type": "string"
+                        "favorite": {
+                          "properties": {
+                            "created_at": {
+                              "type": "string"
+                            },
+                            "id": {
+                              "type": "integer"
+                            },
+                            "source": {
+                              "type": "string"
+                            },
+                            "thumbnail": {
+                              "type": "string"
+                            },
+                            "title": {
+                              "type": "string"
+                            },
+                            "url": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "url",
+                            "title",
+                            "created_at"
+                          ],
+                          "type": "object"
                         },
                         "owner_token": {
                           "type": "string"
                         }
                       },
                       "required": [
-                        "message"
+                        "favorite"
                       ],
                       "type": "object"
                     },

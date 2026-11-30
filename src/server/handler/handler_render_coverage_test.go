@@ -14,7 +14,6 @@ import (
 
 	"github.com/apimgr/vidveil/src/config"
 	"github.com/apimgr/vidveil/src/server/service/engine"
-	"github.com/apimgr/vidveil/src/server/service/geoip"
 	"github.com/apimgr/vidveil/src/server/service/urlvar"
 )
 
@@ -122,50 +121,6 @@ func TestRenderResponse_EmptyUA_ReturnsPlainText(t *testing.T) {
 
 // ── renderContentBlockedPage ──────────────────────────────────────────────────
 
-func TestRenderContentBlockedPage_CurlUA_NoTemplatePanic(t *testing.T) {
-	h := newRenderTestHandler()
-	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
-	req.Header.Set("User-Agent", "curl/7.68.0")
-
-	restriction := &geoip.RestrictionResult{
-		Message: "Access restricted",
-		Reason:  "Test region",
-	}
-
-	defer func() {
-		if r := recover(); r != nil {
-			t.Errorf("renderContentBlockedPage panicked: %v", r)
-		}
-	}()
-	h.renderContentBlockedPage(rr, req, restriction)
-
-	if rr.Code != http.StatusForbidden {
-		t.Errorf("renderContentBlockedPage: status = %d, want 403", rr.Code)
-	}
-}
-
-func TestRenderContentBlockedPage_CLIClient_ReturnsJSON(t *testing.T) {
-	h := newRenderTestHandler()
-	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
-	req.Header.Set("User-Agent", "vidveil-cli/1.0.0")
-
-	restriction := &geoip.RestrictionResult{
-		Message: "Blocked",
-		Reason:  "US",
-	}
-
-	h.renderContentBlockedPage(rr, req, restriction)
-
-	if rr.Code != http.StatusForbidden {
-		t.Errorf("renderContentBlockedPage CLI: status = %d, want 403", rr.Code)
-	}
-}
-
-// ── SearchPage ────────────────────────────────────────────────────────────────
-
-// Empty query redirects immediately — no template or search needed.
 func TestSearchPage_EmptyQuery_Redirects(t *testing.T) {
 	h := newRenderTestHandler()
 	rr := httptest.NewRecorder()
@@ -589,26 +544,6 @@ func TestRenderTemplate_AgeVerify_Returns500(t *testing.T) {
 	h.renderTemplate(rr, httptest.NewRequest(http.MethodGet, "/", nil), "age-verify", map[string]interface{}{})
 	if rr.Code == http.StatusOK {
 		t.Error("renderTemplate age-verify: should not return 200 with empty FS")
-	}
-}
-
-func TestRenderTemplate_ContentRestricted_Returns500(t *testing.T) {
-	setEmptyTemplatesFS(t)
-	h := newRenderTestHandler()
-	rr := httptest.NewRecorder()
-	h.renderTemplate(rr, httptest.NewRequest(http.MethodGet, "/", nil), "content-restricted", map[string]interface{}{})
-	if rr.Code == http.StatusOK {
-		t.Error("renderTemplate content-restricted: should not return 200 with empty FS")
-	}
-}
-
-func TestRenderTemplate_ContentBlocked_Returns500(t *testing.T) {
-	setEmptyTemplatesFS(t)
-	h := newRenderTestHandler()
-	rr := httptest.NewRecorder()
-	h.renderTemplate(rr, httptest.NewRequest(http.MethodGet, "/", nil), "content-blocked", map[string]interface{}{})
-	if rr.Code == http.StatusOK {
-		t.Error("renderTemplate content-blocked: should not return 200 with empty FS")
 	}
 }
 

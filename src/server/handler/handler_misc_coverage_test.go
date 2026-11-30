@@ -889,26 +889,6 @@ func TestRenderTemplate_AgeVerifyName_Covered(t *testing.T) {
 	}
 }
 
-func TestRenderTemplate_ContentRestrictedName_Covered(t *testing.T) {
-	setEmptyTemplatesFS(t)
-	h := newMiscTestHandler(t)
-	rr := httptest.NewRecorder()
-	h.renderTemplate(rr, httptest.NewRequest(http.MethodGet, "/", nil), "content-restricted", map[string]interface{}{})
-	if rr.Code != http.StatusInternalServerError {
-		t.Errorf("renderTemplate content-restricted empty FS: want 500, got %d", rr.Code)
-	}
-}
-
-func TestRenderTemplate_ContentBlockedName_Covered(t *testing.T) {
-	setEmptyTemplatesFS(t)
-	h := newMiscTestHandler(t)
-	rr := httptest.NewRecorder()
-	h.renderTemplate(rr, httptest.NewRequest(http.MethodGet, "/", nil), "content-blocked", map[string]interface{}{})
-	if rr.Code != http.StatusInternalServerError {
-		t.Errorf("renderTemplate content-blocked empty FS: want 500, got %d", rr.Code)
-	}
-}
-
 func TestRenderTemplate_PrivacyName_Covered(t *testing.T) {
 	setEmptyTemplatesFS(t)
 	h := newMiscTestHandler(t)
@@ -1071,27 +1051,6 @@ func TestDetectResponseFormat_PathExtension_CSV(t *testing.T) {
 }
 
 // ── ContentRestrictedPage — with restriction result ───────────────────────────
-
-func TestContentRestrictedPage_WithRestriction_CoversMessagePath(t *testing.T) {
-	h := &SearchHandler{
-		appConfig: createTestConfig(),
-		geoipSvc: &testGeoIPChecker{
-			enabled: true, mode: "warn", restricted: true,
-			msg: "Content restricted in your region", reason: "DE",
-		},
-	}
-	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/content-restricted?redirect=/search", nil)
-	req.Header.Set("User-Agent", "curl/7.68.0")
-
-	h.ContentRestrictedPage(rr, req)
-
-	if rr.Code != http.StatusOK {
-		t.Logf("ContentRestrictedPage(with restriction): status = %d", rr.Code)
-	}
-}
-
-// ── APIHealthCheck — text format with Tor running + HTML default ──────────────
 
 func TestAPIHealthCheck_WithTorRunning_TextFormat_CoversLines1203_1204(t *testing.T) {
 	h := newRenderTestHandler()

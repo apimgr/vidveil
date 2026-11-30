@@ -51,7 +51,7 @@
                 <ul>
                     <li>{{ t "healthz.tor_label" }}: <span class="badge status-{{if eq .Features.TorStatus "unavailable"}}degraded{{else if eq .Features.TorStatus "disabled"}}disabled{{else}}ok{{end}}">{{.Features.TorStatus}}</span>{{if .Features.TorOnionAddr}} <div class="code-block"><code class="code-content">{{.Features.TorOnionAddr}}</code><button type="button" class="copy-btn" data-copy="{{.Features.TorOnionAddr}}" aria-label="{{ t "action.copy" }}"><span class="copy-icon">📋</span><span class="copy-text" aria-live="polite">{{ t "action.copy" }}</span></button></div>{{end}}</li>
                     <li>{{ t "healthz.i2p_label" }}: <span class="badge status-{{if eq .Features.I2PStatus "unavailable"}}degraded{{else if eq .Features.I2PStatus "disabled"}}disabled{{else}}ok{{end}}">{{.Features.I2PStatus}}</span>{{if .Features.I2PRunning}} <div class="code-block"><code class="code-content">{{.Features.I2PAddress}}</code><button type="button" class="copy-btn" data-copy="{{.Features.I2PAddress}}" aria-label="{{ t "action.copy" }}"><span class="copy-icon">📋</span><span class="copy-text" aria-live="polite">{{ t "action.copy" }}</span></button></div>{{end}}</li>
-                    <li>{{ t "healthz.geoip_label" }}: <span class="badge {{if .Features.GeoIP}}badge-success{{else}}badge-warning{{end}}">{{if .Features.GeoIP}}{{ t "healthz.enabled" }}{{else}}{{ t "healthz.disabled" }}{{end}}</span></li>
+                    <li>{{ t "healthz.geoip_label" }}: <span class="badge badge-success">{{ t "healthz.always_active" }}</span></li>
                 </ul>
             </section>
             <section class="section-card" aria-labelledby="health-checks-title">

@@ -21,7 +21,14 @@ RUN go mod download
 # Copy source and build per AI.md PART 7
 # BuildDate is NOT embedded - it is derived from BuildEpoch at process start
 COPY . .
-RUN go generate ./src/swagger
+RUN set -eu; \
+    PROJECT_ORG="$(sed -n 's/^project_org:[[:space:]]*//p' IDEA.md | head -n1)"; \
+    INTERNAL_NAME="$(sed -n 's/^internal_name:[[:space:]]*//p' IDEA.md | head -n1)"; \
+    PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/$PROJECT_ORG/$INTERNAL_NAME"; \
+    mkdir -p "$PROJECT_TMP_DIR/runs"; \
+    RUN_DIR="$(mktemp -d "$PROJECT_TMP_DIR/runs/$INTERNAL_NAME-XXXXXX")"; \
+    trap 'rm -r -- "$RUN_DIR"' EXIT; \
+    go run ./src/specgen --check --output-dir "$RUN_DIR/generated-api"
 RUN if [ -f site.txt ]; then OFFICIAL_SITE_VALUE="$(cat site.txt)"; else OFFICIAL_SITE_VALUE="${OFFICIAL_SITE:-}"; fi; \
     CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build \
     -trimpath -buildvcs=false \

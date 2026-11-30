@@ -27,6 +27,7 @@ type Config struct {
 	SaveLogin        func(serverURL, token string) error
 	SaveServer       func(serverURL, token string) error
 	SaveSetup        func(serverURL, token string, save, setAsDefault bool) error
+	SaveOwnerToken   func(token string) error
 	AutostartEnabled func() bool
 	SetAutostart     func(bool) error
 	CheckUpdate      func() (string, error)

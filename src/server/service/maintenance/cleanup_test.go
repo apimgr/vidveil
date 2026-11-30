@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/apimgr/vidveil/src/config"
+	projectpath "github.com/apimgr/vidveil/src/paths"
 )
 
 func TestCleanupDiskPressureUsesConfiguredRetentionAndAgeLimits(t *testing.T) {
@@ -31,19 +32,28 @@ func TestCleanupDiskPressureUsesConfiguredRetentionAndAgeLimits(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	tempRoot := filepath.Join(os.TempDir(), "apimgr")
-	projectTemp := filepath.Join(tempRoot, "vidveil-stale")
-	unrelatedTemp := filepath.Join(tempRoot, "other-stale")
+	tempRoot, err := projectpath.ProjectTempRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	projectTemp := filepath.Join(tempRoot, "runs", "stale-run")
+	unrelatedTemp := filepath.Join(t.TempDir(), "other-stale")
 	for _, dir := range []string{projectTemp, unrelatedTemp} {
 		if err := os.MkdirAll(dir, 0700); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if err := os.WriteFile(filepath.Join(projectTemp, ".owner.pid"), []byte("99999999\n"), 0600); err != nil {
+		t.Fatal(err)
 	}
 	staleTempFile := filepath.Join(projectTemp, "stale.tmp")
 	if err := os.WriteFile(staleTempFile, []byte("expired temporary data"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Chtimes(staleTempFile, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(projectTemp, old, old); err != nil {
 		t.Fatal(err)
 	}
 	unrelatedFile := filepath.Join(unrelatedTemp, "keep.tmp")

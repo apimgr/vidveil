@@ -22,7 +22,7 @@ import (
 //
 // DNT (Do Not Track) is NOT honored by default — it was de-facto removed from
 // mainstream browsers. Operators with EU-only audiences can opt in via
-// web.honor_dnt: true, in which case "DNT: 1" is treated the same as Sec-GPC.
+// web.headers.honor_dnt: true, in which case "DNT: 1" is treated the same as Sec-GPC.
 //
 // Signals are advisory opt-outs only: never opt-ins. Absence changes nothing.
 func (s *Server) privacySignalsMiddleware(next http.Handler) http.Handler {
@@ -33,7 +33,7 @@ func (s *Server) privacySignalsMiddleware(next http.Handler) http.Handler {
 		if r.Header.Get("Sec-GPC") == "1" {
 			optOut = true
 			reason = "sec-gpc"
-		} else if s.appConfig.Web.HonorDNT && r.Header.Get("DNT") == "1" {
+		} else if s.appConfig.Web.Headers.HonorDNT && r.Header.Get("DNT") == "1" {
 			optOut = true
 			reason = "dnt"
 		}

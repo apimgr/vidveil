@@ -242,8 +242,8 @@ type FavoriteMutationRequest struct {
 	Source    string `json:"source,omitempty"`
 }
 type FavoriteMutationData struct {
-	Message    string `json:"message"`
-	OwnerToken string `json:"owner_token,omitempty"`
+	Favorite   FavoriteModel `json:"favorite"`
+	OwnerToken string        `json:"owner_token,omitempty"`
 }
 
 type PreferencesData struct {

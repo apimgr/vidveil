@@ -74,7 +74,7 @@ func exportData(args []string, configDir, dataDir string) error {
 	if err := authorizeDataExport(configDir, dataDir, outPath == "-"); err != nil {
 		return err
 	}
-	mgr, err := openSecretDB(dataDir)
+	mgr, err := openSecretDB(configDir, dataDir)
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
 	}
@@ -320,7 +320,7 @@ func deleteData(args []string, configDir, dataDir string) error {
 	if err := authorizeSensitiveOperation(configDir, dataDir); err != nil {
 		return err
 	}
-	mgr, err := openSecretDB(dataDir)
+	mgr, err := openSecretDB(configDir, dataDir)
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
 	}

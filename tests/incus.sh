@@ -26,16 +26,18 @@ PROJECT_NAME="$(awk '$1 == "project_name:" {print $2; exit}' IDEA.md)"
 PROJECT_ORG="$(awk '$1 == "project_org:" {print $2; exit}' IDEA.md)"
 INTERNAL_NAME="${INTERNAL_NAME:-$(awk '$1 == "internal_name:" {print $2; exit}' IDEA.md)}"
 INTERNAL_ORG="${INTERNAL_ORG:-$(awk '$1 == "internal_org:" {print $2; exit}' IDEA.md)}"
-CONTAINER_PREFIX="${PROJECT_NAME}-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
+CONTAINER_PREFIX="${PROJECT_NAME}-$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8)"
 CONTAINERS=()
 CONTAINER_CANDIDATES=()
-mkdir -p "${TMPDIR:-/tmp}/${PROJECT_ORG}"
-INCUS_TEMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/${PROJECT_ORG}/${INTERNAL_NAME}-XXXXXX")"
-BIN_DIR="${BINDIR:-${INCUS_TEMP_DIR}/binaries}"
-INCUS_GO_CACHE="${INCUS_TEMP_DIR}/go/pkg/mod"
-INCUS_GO_BUILD="${INCUS_TEMP_DIR}/go/build"
-INCUS_BUILD_NAME="${CONTAINER_PREFIX}-build"
-mkdir -p "${INCUS_GO_CACHE}" "${INCUS_GO_BUILD}"
+INCUS_TMP_ROOT="${TMPDIR:-${HOME}/.local/tmp}"
+INCUS_PROJECT_TMP_DIR="${INCUS_TMP_ROOT}/${PROJECT_ORG}/${INTERNAL_NAME}"
+mkdir -p "${INCUS_PROJECT_TMP_DIR}/runs" "${INCUS_PROJECT_TMP_DIR}/go/mod" "${INCUS_PROJECT_TMP_DIR}/go/build"
+INCUS_TEMP_DIR="$(mktemp -d "${INCUS_PROJECT_TMP_DIR}/runs/${INTERNAL_NAME}-XXXXXX")"
+chmod 0700 "${INCUS_TEMP_DIR}"
+BIN_DIR="${INCUS_TEMP_DIR}/bin"
+INCUS_GO_CACHE="${GO_CACHE:-${INCUS_PROJECT_TMP_DIR}/go/mod}"
+INCUS_GO_BUILD="${GO_BUILD:-${INCUS_PROJECT_TMP_DIR}/go/build}"
+INCUS_BUILD_NAME="${CONTAINER_PREFIX}"
 
 # Incus images, one per init system: systemd uses the latest Debian stable, OpenRC uses the
 # latest stable Alpine release (update both when new stable releases ship)
@@ -51,29 +53,29 @@ INCUS_INSTALL_TIMEOUT="${INCUS_INSTALL_TIMEOUT:-900}"
 INCUS_RUN_TIMEOUT="${INCUS_RUN_TIMEOUT:-3600}"
 INCUS_OPERATION_TIMEOUT="${INCUS_OPERATION_TIMEOUT:-600}"
 INCUS_BOOT_WAIT="${INCUS_BOOT_WAIT:-180}"
-incus_op() {
+__incus_op() {
   timeout -k 30 "${INCUS_OPERATION_TIMEOUT}" incus "$@"
 }
-iexec() {
+__iexec() {
   local secs="$1" container="$2"
   shift 2
   timeout "$secs" incus exec "$container" -- "$@"
 }
-incus_probe() {
-  iexec 5 "$@"
+__incus_probe() {
+  __iexec 5 "$@"
 }
 
-cleanup() {
+__cleanup() {
   local c failed=0
   local -a remaining=()
   for c in "${CONTAINER_CANDIDATES[@]}"; do
-    if [ "$(incus_op config get "$c" user.vidveil.test-run 2>/dev/null || true)" = "$CONTAINER_PREFIX" ]; then
+    if [ "$(__incus_op config get "$c" user.vidveil.test-run 2>/dev/null || true)" = "$CONTAINER_PREFIX" ]; then
       CONTAINERS+=("$c")
     fi
   done
   for c in "${CONTAINERS[@]}"; do
-    incus_op delete "$c" --force 2>/dev/null || true
-    if incus_op info "$c" >/dev/null 2>&1; then
+    __incus_op delete "$c" --force 2>/dev/null || true
+    if __incus_op info "$c" >/dev/null 2>&1; then
       echo "ERROR: Incus instance remains after cleanup: ${c}" >&2
       failed=1
       remaining+=("$c")
@@ -81,20 +83,14 @@ cleanup() {
   done
   CONTAINERS=("${remaining[@]}")
   if [ -n "${INCUS_TEMP_DIR:-}" ]; then
-    rm -rf "${INCUS_TEMP_DIR}"
+    rm -r -- "${INCUS_TEMP_DIR}"
     INCUS_TEMP_DIR=""
   fi
   return "$failed"
 }
-trap cleanup EXIT
+trap __cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-
-# Refuse to overwrite a caller-provided build directory.
-if [ -n "${BINDIR:-}" ] && { [ -e "${BIN_DIR}" ] || [ -L "${BIN_DIR}" ]; }; then
-  echo "ERROR: refusing to replace existing BINDIR ${BIN_DIR}" >&2
-  exit 73
-fi
 
 VERSION="${VERSION:-$(tr -d '[:space:]' <release.txt 2>/dev/null || true)}"
 if [ -z "$VERSION" ]; then VERSION="$(git rev-parse --short=7 HEAD)"; fi
@@ -109,46 +105,53 @@ echo "Building host debug binaries in casjaysdev/go:latest..."
 timeout -k 30 3600 docker run --rm --name "$INCUS_BUILD_NAME" --no-healthcheck \
   --memory=4g --cpus=2 \
   -v "$PROJECT_ROOT:/app" \
-  -v "$BIN_DIR:/app/.incus-bin" \
-  -v "$INCUS_GO_CACHE:/usr/local/share/go/pkg/mod" \
-  -v "$INCUS_GO_BUILD:/usr/local/share/go/cache" \
-  -w /app -e CGO_ENABLED=0 -e GOFLAGS=-buildvcs=false \
+  -v "$INCUS_PROJECT_TMP_DIR:$INCUS_PROJECT_TMP_DIR" \
+  -e INCUS_PROJECT_TMP_DIR="$INCUS_PROJECT_TMP_DIR" \
+  -w /app -e PROJECT_TMP_DIR="$INCUS_PROJECT_TMP_DIR" \
+  -e RUN_DIR="$INCUS_TEMP_DIR" \
+  -e TMPDIR="$INCUS_TEMP_DIR" \
+  -e GOMODCACHE="$INCUS_GO_CACHE" -e GOCACHE="$INCUS_GO_BUILD" \
+  -e CGO_ENABLED=0 -e GOFLAGS=-buildvcs=false \
   -e VERSION="$VERSION" -e COMMIT_ID="$COMMIT_ID" \
   -e BUILD_EPOCH="$BUILD_EPOCH" -e OFFICIAL_SITE="$OFFICIAL_SITE" \
-  casjaysdev/go:latest sh -c 'set -eu; go mod download; go generate ./src/swagger; \
+  casjaysdev/go:latest sh -c 'set -eu; go mod download; go run ./src/specgen --check --output-dir "$RUN_DIR/generated-api"; \
     DEBUG_LDFLAGS="-X main.Version=$VERSION -X main.CommitID=$COMMIT_ID -X main.BuildEpoch=$BUILD_EPOCH -X main.OfficialSite=$OFFICIAL_SITE"; \
     DEBUG_CLI_LDFLAGS="-X main.ProjectName=vidveil -X main.Version=$VERSION -X main.CommitID=$COMMIT_ID -X main.BuildEpoch=$BUILD_EPOCH -X main.OfficialSite=$OFFICIAL_SITE"; \
-    go build -buildvcs=false -gcflags "all=-N -l" -ldflags "$DEBUG_LDFLAGS" -o /app/.incus-bin/vidveil ./src; \
-    go build -buildvcs=false -gcflags "all=-N -l" -ldflags "$DEBUG_CLI_LDFLAGS" -o /app/.incus-bin/vidveil-cli ./src/client'
+    mkdir -p "$RUN_DIR/bin"; \
+    go build -buildvcs=false -gcflags "all=-N -l" -ldflags "$DEBUG_LDFLAGS" -o "$RUN_DIR/bin/vidveil" ./src; \
+    go build -buildvcs=false -gcflags "all=-N -l" -ldflags "$DEBUG_CLI_LDFLAGS" -o "$RUN_DIR/bin/vidveil-cli" ./src/client'
 
 REMOTE_LIB=$(
   cat <<'REMOTE_LIB_EOF'
 INTERNAL_NAME="${INTERNAL_NAME:-$PROJECT_NAME}"
 INTERNAL_ORG="${INTERNAL_ORG:-$PROJECT_ORG}"
 FAILURES=0
-fail() { echo "✗ FAILED: $*" >&2; FAILURES=$((FAILURES + 1)); }
-pass() { echo "✓ $*"; }
-check() { local d="$1"; shift; if "$@" >/dev/null 2>&1; then pass "$d"; else fail "$d"; fi; }
-check_not() { local d="$1"; shift; if "$@" >/dev/null 2>&1; then fail "$d"; else pass "$d"; fi; }
-wait_for() { local n="$1" i; shift; for i in $(seq 1 "$n"); do "$@" >/dev/null 2>&1 && return 0; sleep 1; done; return 1; }
+: "${TEST_TMP_DIR:?test run directory is required}"
+mkdir -p "${TEST_TMP_DIR}"
+chmod 0700 "${TEST_TMP_DIR}"
+__fail() { echo "✗ FAILED: $*" >&2; FAILURES=$((FAILURES + 1)); }
+__pass() { echo "✓ $*"; }
+__check() { local d="$1"; shift; if "$@" >/dev/null 2>&1; then __pass "$d"; else __fail "$d"; fi; }
+__check_not() { local d="$1"; shift; if "$@" >/dev/null 2>&1; then __fail "$d"; else __pass "$d"; fi; }
+__wait_for() { local n="$1" i; shift; for i in $(seq 1 "$n"); do "$@" >/dev/null 2>&1 && return 0; sleep 1; done; return 1; }
 
 # A native service listens on the port the server saved in server.yml (a random 64xxx port; 80 is only the container default), so read it there
 CONFIG_FILE="/etc/${INTERNAL_ORG}/${INTERNAL_NAME}/server.yml"
 CONF_ROOT="/etc/${INTERNAL_ORG}/${INTERNAL_NAME}"
 # server.port is read inside the server: section at ANY indentation; a dual port such as "8090,8443" yields its first number
-port() { awk '/^server:[[:space:]]*$/ {s=1; next} /^[^[:space:]#]/ {s=0} s && /^  port:/ {v=$2; gsub(/[^0-9,]/, "", v); sub(/,.*/, "", v); print v; exit}' "$CONFIG_FILE" 2>/dev/null; }
-api() { echo "http://localhost:$(port)/api/v1/server/healthz"; }
-base_url() { echo "http://localhost:$(port)"; }
-operator_token() {
+__port() { awk '/^server:[[:space:]]*$/ {s=1; next} /^[^[:space:]#]/ {s=0} s && /^  port:/ {v=$2; gsub(/[^0-9,]/, "", v); sub(/,.*/, "", v); print v; exit}' "$CONFIG_FILE" 2>/dev/null; }
+__api() { echo "http://localhost:$(__port)/api/v1/server/healthz"; }
+__base_url() { echo "http://localhost:$(__port)"; }
+__operator_token() {
     awk '/^server:[[:space:]]*$/ {s=1; next} s && /^[^[:space:]#]/ {s=0} s && /^  token:[[:space:]]*/ {sub(/^  token:[[:space:]]*/, ""); gsub(/["\047]/, ""); print; exit}' \
         "/etc/${INTERNAL_ORG}/${INTERNAL_NAME}/secrets.yml" 2>/dev/null
 }
 # The health helper asks for JSON: without an Accept header a curl client gets plain text and every jq check below would fail
-healthz() { curl -q -LSsf --max-time 10 -H 'Accept: application/json' "$(api)"; }
-healthz_up() { healthz | jq -e '.status' >/dev/null; }
-status_matches_health() {
+__healthz() { curl -q -LSsf --max-time 10 -H 'Accept: application/json' "$(__api)"; }
+__healthz_up() { __healthz | jq -e '.status' >/dev/null; }
+__status_matches_health() {
     local expected output result
-    expected=$(healthz | jq -r '.status') || return 1
+    expected=$(__healthz | jq -r '.status') || return 1
     if output=$(${PROJECT_NAME} --status 2>&1); then
         result=0
     else
@@ -160,21 +163,21 @@ status_matches_health() {
         *) return 1 ;;
     esac
 }
-overlay() { healthz | jq -r ".features.$1.$2"; }
+__overlay() { __healthz | jq -r ".features.$1.$2"; }
 
 # One set of service helpers per init system; the test steps are identical for both
 if [ "$INIT_MODE" = "systemd" ]; then
     UNIT_FILE="/etc/systemd/system/${INTERNAL_NAME}.service"
-    svc_active()  { systemctl is-active --quiet "$INTERNAL_NAME"; }
-    svc_enabled() { systemctl is-enabled --quiet "$INTERNAL_NAME"; }
-    svc_pid()     { systemctl show -p MainPID --value "$INTERNAL_NAME"; }
+    __svc_active()  { systemctl is-active --quiet "$INTERNAL_NAME"; }
+    __svc_enabled() { systemctl is-enabled --quiet "$INTERNAL_NAME"; }
+    __svc_pid()     { systemctl show -p MainPID --value "$INTERNAL_NAME"; }
 else
     UNIT_FILE="/etc/init.d/${INTERNAL_NAME}"
-    svc_active()  { rc-service "$INTERNAL_NAME" status 2>&1 | grep started >/dev/null; }
-    svc_enabled() { rc-update show default | grep -w "$INTERNAL_NAME" >/dev/null; }
-    svc_pid()     { cat "/var/run/${INTERNAL_ORG}/${INTERNAL_NAME}/${INTERNAL_NAME}.pid"; }
+    __svc_active()  { rc-service "$INTERNAL_NAME" status 2>&1 | grep -- started >/dev/null; }
+    __svc_enabled() { rc-update show default | grep -w -- "$INTERNAL_NAME" >/dev/null; }
+    __svc_pid()     { cat "/var/run/${INTERNAL_ORG}/${INTERNAL_NAME}/${INTERNAL_NAME}.pid"; }
 fi
-svc_stopped() { ! svc_active; }
+__svc_stopped() { ! __svc_active; }
 REMOTE_LIB_EOF
 )
 
@@ -182,10 +185,10 @@ REMOTE_MAIN=$(
   cat <<'REMOTE_MAIN_EOF'
 echo "=== [$INIT_MODE] Init system identity ==="
 if [ "$INIT_MODE" = "systemd" ]; then
-    check "PID 1 is systemd" test "$(cat /proc/1/comm)" = "systemd"
+    __check "PID 1 is systemd" test "$(cat /proc/1/comm)" = "systemd"
 else
-    check "OpenRC is running" test -d /run/openrc
-    check "no systemd in this container" test ! -d /run/systemd/system
+    __check "OpenRC is running" test -d /run/openrc
+    __check "no systemd in this container" test ! -d /run/systemd/system
 fi
 
 echo "=== Version Check ==="
@@ -200,22 +203,22 @@ file /usr/local/bin/${PROJECT_NAME}
 
 echo "=== [$INIT_MODE] Service install (--service --install also enables and starts) ==="
 ${PROJECT_NAME} --service --install
-check "service file installed at ${UNIT_FILE}" test -f "$UNIT_FILE"
+__check "service file installed at ${UNIT_FILE}" test -f "$UNIT_FILE"
 if [ "$INIT_MODE" = "openrc" ]; then
-    check "init script starts with #!/sbin/openrc-run" sh -c "head -1 '$UNIT_FILE' | grep '^#!/sbin/openrc-run' >/dev/null"
-    check "init script is executable" test -x "$UNIT_FILE"
-    check_not "init script is not a SysV script" grep -q 'BEGIN INIT INFO' "$UNIT_FILE"
+    __check "init script starts with #!/sbin/openrc-run" sh -c "head -1 '$UNIT_FILE' | grep -- '^#!/sbin/openrc-run' >/dev/null"
+    __check "init script is executable" test -x "$UNIT_FILE"
+    __check_not "init script is not a SysV script" grep -q -- 'BEGIN INIT INFO' "$UNIT_FILE"
 fi
-check "service enabled at boot" svc_enabled
-check "service active after install" wait_for 30 svc_active
-check "health endpoint answers after install" wait_for 60 healthz_up
-if status_matches_health; then
-    pass "--status exit and output match the live health status"
+__check "service enabled at boot" __svc_enabled
+__check "service active after install" __wait_for 30 __svc_active
+__check "health endpoint answers after install" __wait_for 60 __healthz_up
+if __status_matches_health; then
+    __pass "--status exit and output match the live health status"
 else
-    fail "--status exit or output did not match the live health status"
+    __fail "--status exit or output did not match the live health status"
 fi
-check "service account exists" getent passwd "$INTERNAL_NAME"
-check "server runs as the service account after the privilege drop" test "$(stat -c %U /proc/$(svc_pid))" = "$INTERNAL_NAME"
+__check "service account exists" getent passwd "$INTERNAL_NAME"
+__check "server runs as the service account after the privilege drop" test "$(stat -c %U /proc/$(__svc_pid))" = "$INTERNAL_NAME"
 
 echo "=== [$INIT_MODE] Test-only rate-limit configuration ==="
 mkdir -p "${CONF_ROOT}/yaml.d"
@@ -245,132 +248,132 @@ chown "${INTERNAL_NAME}:${INTERNAL_NAME}" "${CONF_ROOT}/yaml.d" "${CONF_ROOT}/ya
 chmod 0700 "${CONF_ROOT}/yaml.d"
 chmod 0600 "${CONF_ROOT}/yaml.d/90-test-rate-limits.yml"
 ${PROJECT_NAME} --service restart
-check "test rate-limit override is active" wait_for 60 healthz_up
+__check "test rate-limit override is active" __wait_for 60 __healthz_up
 
 echo "=== [$INIT_MODE] Service restart ==="
-OLD_PID=$(svc_pid)
+OLD_PID=$(__svc_pid)
 ${PROJECT_NAME} --service restart
-check "service active after restart" wait_for 30 svc_active
-check "health endpoint answers after restart" wait_for 60 healthz_up
-check "restart replaced the process" test "$(svc_pid)" != "$OLD_PID"
+__check "service active after restart" __wait_for 30 __svc_active
+__check "health endpoint answers after restart" __wait_for 60 __healthz_up
+__check "restart replaced the process" test "$(__svc_pid)" != "$OLD_PID"
 
 echo "=== [$INIT_MODE] Service stop and start ==="
 ${PROJECT_NAME} --service stop
-check "service stopped" wait_for 30 svc_stopped
-check_not "health endpoint is down while stopped" curl -q -LSsf --max-time 3 "$(api)"
+__check "service stopped" __wait_for 30 __svc_stopped
+__check_not "health endpoint is down while stopped" curl -q -LSsf --max-time 3 "$(__api)"
 if ${PROJECT_NAME} --status >/dev/null 2>&1; then
-    fail "--status returned success while the service is stopped"
+    __fail "--status returned success while the service is stopped"
 else
-    pass "--status returns nonzero while the service is stopped"
+    __pass "--status returns nonzero while the service is stopped"
 fi
 ${PROJECT_NAME} --service start
-check "service active after start" wait_for 30 svc_active
-check "health endpoint answers after start" wait_for 60 healthz_up
+__check "service active after start" __wait_for 30 __svc_active
+__check "health endpoint answers after start" __wait_for 60 __healthz_up
 
 echo "=== API Endpoint Tests ==="
 # JSON response (default)
-curl -q -LSsf http://localhost:$(port)/api/v1/server/healthz || fail "/api/v1/server/healthz"
+curl -q -LSsf http://localhost:$(__port)/api/v1/server/healthz || __fail "/api/v1/server/healthz"
 # .txt extension (plain text)
-curl -q -LSsf http://localhost:$(port)/api/v1/server/healthz.txt || fail "/api/v1/server/healthz.txt"
+curl -q -LSsf http://localhost:$(__port)/api/v1/server/healthz.txt || __fail "/api/v1/server/healthz.txt"
 # Accept: application/json
-curl -q -LSsf -H 'Accept: application/json' http://localhost:$(port)/server/healthz || fail "Accept JSON"
+curl -q -LSsf -H 'Accept: application/json' http://localhost:$(__port)/server/healthz || __fail "Accept JSON"
 # Accept: text/plain
-curl -q -LSsf -H 'Accept: text/plain' http://localhost:$(port)/server/healthz || fail "Accept text/plain"
-if BASE_URL="$(base_url)" bash /tmp/test_content_negotiation.sh; then
-    pass "comprehensive route content-negotiation suite"
+curl -q -LSsf -H 'Accept: text/plain' http://localhost:$(__port)/server/healthz || __fail "Accept text/plain"
+if BASE_URL="$(__base_url)" bash "${TEST_TMP_DIR}/test_content_negotiation.sh"; then
+    __pass "comprehensive route content-negotiation suite"
 else
-    fail "comprehensive route content-negotiation suite"
+    __fail "comprehensive route content-negotiation suite"
 fi
 
 echo "=== Project-Specific Endpoint Tests ==="
-if curl -q -LSsf --max-time 15 -H 'Accept: application/json' "http://localhost:$(port)/api/v1/engines" | grep '"ok"[[:space:]]*:[[:space:]]*true' >/dev/null; then
-    pass "Video engines API"
+if curl -q -LSsf --max-time 15 -H 'Accept: application/json' "http://localhost:$(__port)/api/v1/engines" | grep -- '"ok"[[:space:]]*:[[:space:]]*true' >/dev/null; then
+    __pass "Video engines API"
 else
-    fail "Video engines API"
+    __fail "Video engines API"
 fi
-if curl -q -LSsf --max-time 15 -H 'Accept: application/json' "http://localhost:$(port)/api/v1/bangs" | grep '"ok"[[:space:]]*:[[:space:]]*true' >/dev/null; then
-    pass "Bang shortcuts API"
+if curl -q -LSsf --max-time 15 -H 'Accept: application/json' "http://localhost:$(__port)/api/v1/bangs" | grep -- '"ok"[[:space:]]*:[[:space:]]*true' >/dev/null; then
+    __pass "Bang shortcuts API"
 else
-    fail "Bang shortcuts API"
+    __fail "Bang shortcuts API"
 fi
-if curl -q -LSsf --max-time 15 -H 'Accept: text/html' -H 'User-Agent: Mozilla/5.0' "http://localhost:$(port)/" | grep -i '<html' >/dev/null; then
-    pass "Search home page"
+if curl -q -LSsf --max-time 15 -H 'Accept: text/html' -H 'User-Agent: Mozilla/5.0' "http://localhost:$(__port)/" | grep -i -- '<html' >/dev/null; then
+    __pass "Search home page"
 else
-    fail "Search home page"
+    __fail "Search home page"
 fi
-if curl -q -LSsf --max-time 15 -H 'Accept: text/html' -H 'User-Agent: Mozilla/5.0' "http://localhost:$(port)/server/preferences" | grep -i 'preferences' >/dev/null; then
-    pass "Visitor preferences page"
+if curl -q -LSsf --max-time 15 -H 'Accept: text/html' -H 'User-Agent: Mozilla/5.0' "http://localhost:$(__port)/server/preferences" | grep -i -- 'preferences' >/dev/null; then
+    __pass "Visitor preferences page"
 else
-    fail "Visitor preferences page"
+    __fail "Visitor preferences page"
 fi
 
 echo "=== Open API Smoke Test ==="
 # No token needed for the public endpoints; MCP, metrics and token routes are checked separately (a missing token answers 401)
-if curl -q -LSsf -H 'Accept: application/json' http://localhost:$(port)/server/healthz | grep '"status"' >/dev/null; then pass "Health endpoint works"; else fail "Health endpoint"; fi
+if curl -q -LSsf -H 'Accept: application/json' http://localhost:$(__port)/server/healthz | grep -- '"status"' >/dev/null; then __pass "Health endpoint works"; else __fail "Health endpoint"; fi
 
 echo "=== Owner and Operator Token Tests ==="
-OPERATOR_TOKEN=$(operator_token)
+OPERATOR_TOKEN=$(__operator_token)
 if [[ "${OPERATOR_TOKEN}" =~ ^adm_[A-Za-z0-9]{32}$ ]]; then
-    pass "server.token is present in secrets.yml"
+    __pass "server.token is present in secrets.yml"
 else
-    fail "server.token is missing or malformed in secrets.yml"
+    __fail "server.token is missing or malformed in secrets.yml"
 fi
-AUTH_MISSING_STATUS=$(curl -q -LSs --max-time 15 -o /dev/null -w "%{http_code}" "$(base_url)/api/v1/server/auth/check" || echo "000")
-check "auth check rejects a missing token" test "$AUTH_MISSING_STATUS" = 401
-AUTH_INVALID_STATUS=$(curl -q -LSs --max-time 15 -o /dev/null -w "%{http_code}" -H 'Authorization: Bearer invalid-token' "$(base_url)/api/v1/server/auth/check" || echo "000")
-check "auth check rejects an invalid token" test "$AUTH_INVALID_STATUS" = 401
-AUTH_OPERATOR_KIND=$(curl -q -LSsf --max-time 15 -H 'Accept: application/json' -H "Authorization: Bearer ${OPERATOR_TOKEN}" "$(base_url)/api/v1/server/auth/check" | jq -r '.data.kind // empty' 2>/dev/null || true)
-check "auth check accepts server.token" test "$AUTH_OPERATOR_KIND" = operator
-OWNER_TOKEN_RESPONSE=$(curl -q -LSs --max-time 30 -H 'Accept: application/json' -w "\n%{http_code}" -X POST "$(base_url)/api/v1/server/preferences/tokens/primary" || true)
+AUTH_MISSING_STATUS=$(curl -q -LSs --max-time 15 -o /dev/null -w "%{http_code}" "$(__base_url)/api/v1/server/auth/check" || echo "000")
+__check "auth check rejects a missing token" test "$AUTH_MISSING_STATUS" = 401
+AUTH_INVALID_STATUS=$(curl -q -LSs --max-time 15 -o /dev/null -w "%{http_code}" -H 'Authorization: Bearer invalid-token' "$(__base_url)/api/v1/server/auth/check" || echo "000")
+__check "auth check rejects an invalid token" test "$AUTH_INVALID_STATUS" = 401
+AUTH_OPERATOR_KIND=$(curl -q -LSsf --max-time 15 -H 'Accept: application/json' -H "Authorization: Bearer ${OPERATOR_TOKEN}" "$(__base_url)/api/v1/server/auth/check" | jq -r '.data.kind // empty' 2>/dev/null || true)
+__check "auth check accepts server.token" test "$AUTH_OPERATOR_KIND" = operator
+OWNER_TOKEN_RESPONSE=$(curl -q -LSs --max-time 30 -H 'Accept: application/json' -w "\n%{http_code}" -X POST "$(__base_url)/api/v1/server/preferences/tokens/primary" || true)
 OWNER_TOKEN_STATUS=$(printf '%s\n' "$OWNER_TOKEN_RESPONSE" | tail -n1)
 API_TOKEN=$(printf '%s\n' "$OWNER_TOKEN_RESPONSE" | sed '$d' | jq -r '.data.owner_token // empty' 2>/dev/null || true)
 unset OWNER_TOKEN_RESPONSE
 if [ "$OWNER_TOKEN_STATUS" = 201 ] && [[ "$API_TOKEN" =~ ^own_[A-Za-z0-9]{32}$ ]]; then
-    pass "primary owner token issuance succeeds without a token"
+    __pass "primary owner token issuance succeeds without a token"
 else
-    fail "primary owner token issuance returned an invalid response"
+    __fail "primary owner token issuance returned an invalid response"
 fi
-AUTH_OWNER_KIND=$(curl -q -LSsf --max-time 15 -H 'Accept: application/json' -H "Authorization: Bearer ${API_TOKEN}" "$(base_url)/api/v1/server/auth/check" | jq -r '.data.kind // empty' 2>/dev/null || true)
-check "auth check accepts a primary owner token" test "$AUTH_OWNER_KIND" = owner
-OPERATOR_ROUTE="$(base_url)/api/v1/status"
+AUTH_OWNER_KIND=$(curl -q -LSsf --max-time 15 -H 'Accept: application/json' -H "Authorization: Bearer ${API_TOKEN}" "$(__base_url)/api/v1/server/auth/check" | jq -r '.data.kind // empty' 2>/dev/null || true)
+__check "auth check accepts a primary owner token" test "$AUTH_OWNER_KIND" = owner
+OPERATOR_ROUTE="$(__base_url)/api/v1/status"
 OPERATOR_NO_TOKEN_STATUS=$(curl -q -LSs --max-time 10 -o /dev/null -w "%{http_code}" "$OPERATOR_ROUTE" 2>/dev/null || echo 000)
-check "operator route rejects a missing token" test "$OPERATOR_NO_TOKEN_STATUS" = 401
+__check "operator route rejects a missing token" test "$OPERATOR_NO_TOKEN_STATUS" = 401
 OPERATOR_WRONG_TOKEN_STATUS=$(curl -q -LSs --max-time 10 -o /dev/null -w "%{http_code}" -H 'Authorization: Bearer invalid-token' "$OPERATOR_ROUTE" 2>/dev/null || echo 000)
-check "operator route rejects a wrong token" test "$OPERATOR_WRONG_TOKEN_STATUS" = 401
+__check "operator route rejects a wrong token" test "$OPERATOR_WRONG_TOKEN_STATUS" = 401
 OPERATOR_OWNER_TOKEN_STATUS=$(curl -q -LSs --max-time 10 -o /dev/null -w "%{http_code}" -H "Authorization: Bearer ${API_TOKEN}" "$OPERATOR_ROUTE" 2>/dev/null || echo 000)
-check "operator route rejects an owner token" test "$OPERATOR_OWNER_TOKEN_STATUS" = 403
+__check "operator route rejects an owner token" test "$OPERATOR_OWNER_TOKEN_STATUS" = 403
 OPERATOR_VALID_TOKEN_STATUS=$(curl -q -LSs --max-time 10 -o /dev/null -w "%{http_code}" -H "Authorization: Bearer ${OPERATOR_TOKEN}" "$OPERATOR_ROUTE" 2>/dev/null || echo 000)
-check "operator route accepts server.token" test "$OPERATOR_VALID_TOKEN_STATUS" = 200
+__check "operator route accepts server.token" test "$OPERATOR_VALID_TOKEN_STATUS" = 200
 OPERATOR_QUERY_TOKEN_STATUS=$(curl -q -LSs --max-time 10 -o /dev/null -w "%{http_code}" "${OPERATOR_ROUTE}?token=${OPERATOR_TOKEN}" 2>/dev/null || echo 000)
-check "operator route rejects a query-string token" test "$OPERATOR_QUERY_TOKEN_STATUS" = 401
+__check "operator route rejects a query-string token" test "$OPERATOR_QUERY_TOKEN_STATUS" = 401
 if [ -f "/usr/local/bin/${PROJECT_NAME}-cli" ] && [ -n "$API_TOKEN" ]; then
-    CLI_HEALTH_OUTPUT=$("${PROJECT_NAME}-cli" --server "$(base_url)" --token "$API_TOKEN" health 2>&1 || true)
-    case "$CLI_HEALTH_OUTPUT" in *"Server is healthy"*) pass "CLI health command checks the running server" ;; *) fail "CLI health command failed" ;; esac
-    check "CLI engines read command uses an API token" "${PROJECT_NAME}-cli" --server "$(base_url)" --token "$API_TOKEN" engines
-    check "CLI favorites write command uses an API token" "${PROJECT_NAME}-cli" --server "$(base_url)" --token "$API_TOKEN" favorites add --url https://example.test/vidveil-cli-check --title VidVeil-CLI-Integration
-    CLI_FAVORITES=$("${PROJECT_NAME}-cli" --server "$(base_url)" --token "$API_TOKEN" favorites list 2>&1 || true)
-    case "$CLI_FAVORITES" in *VidVeil-CLI-Integration*) pass "CLI favorites read command returns the saved item" ;; *) fail "CLI favorites read command omitted the saved item" ;; esac
-    CLI_BAD_TOKEN_OUTPUT=$("${PROJECT_NAME}-cli" --server "$(base_url)" --token invalid-token favorites list 2>&1 || true)
-    case "$CLI_BAD_TOKEN_OUTPUT" in *401*|*UNAUTHORIZED*|*unauthorized*) pass "CLI reports a clear invalid-token error" ;; *) fail "CLI invalid-token failure omitted its authentication error" ;; esac
+    CLI_HEALTH_OUTPUT=$("${PROJECT_NAME}-cli" --server "$(__base_url)" --token "$API_TOKEN" health 2>&1 || true)
+    case "$CLI_HEALTH_OUTPUT" in *"Server is healthy"*) __pass "CLI health command checks the running server" ;; *) __fail "CLI health command failed" ;; esac
+    __check "CLI engines read command uses an API token" "${PROJECT_NAME}-cli" --server "$(__base_url)" --token "$API_TOKEN" engines
+    __check "CLI favorites write command uses an API token" "${PROJECT_NAME}-cli" --server "$(__base_url)" --token "$API_TOKEN" favorites add --url https://example.test/vidveil-cli-check --title VidVeil-CLI-Integration
+    CLI_FAVORITES=$("${PROJECT_NAME}-cli" --server "$(__base_url)" --token "$API_TOKEN" favorites list 2>&1 || true)
+    case "$CLI_FAVORITES" in *VidVeil-CLI-Integration*) __pass "CLI favorites read command returns the saved item" ;; *) __fail "CLI favorites read command omitted the saved item" ;; esac
+    CLI_BAD_TOKEN_OUTPUT=$("${PROJECT_NAME}-cli" --server "$(__base_url)" --token invalid-token favorites list 2>&1 || true)
+    case "$CLI_BAD_TOKEN_OUTPUT" in *401*|*UNAUTHORIZED*|*unauthorized*) __pass "CLI reports a clear invalid-token error" ;; *) __fail "CLI invalid-token failure omitted its authentication error" ;; esac
 else
-    fail "CLI binary or issued API token is unavailable for the authenticated CLI test"
+    __fail "CLI binary or issued API token is unavailable for the authenticated CLI test"
 fi
 unset API_TOKEN OPERATOR_TOKEN OPERATOR_ROUTE OPERATOR_NO_TOKEN_STATUS OPERATOR_WRONG_TOKEN_STATUS OPERATOR_OWNER_TOKEN_STATUS OPERATOR_VALID_TOKEN_STATUS OPERATOR_QUERY_TOKEN_STATUS CLI_HEALTH_OUTPUT CLI_FAVORITES CLI_BAD_TOKEN_OUTPUT
 
 echo "=== Binary Rename Tests ==="
 # Binaries show the ACTUAL name in --help/--version (not hardcoded)
-cp /usr/local/bin/${PROJECT_NAME} /tmp/renamed-server
-chmod +x /tmp/renamed-server
-if /tmp/renamed-server --help 2>&1 | grep 'renamed-server' >/dev/null; then pass "Server binary rename works (--help shows actual name)"; else fail "Server --help does not show renamed binary name"; fi
+cp "/usr/local/bin/${PROJECT_NAME}" "${TEST_TMP_DIR}/renamed-server"
+chmod +x "${TEST_TMP_DIR}/renamed-server"
+if "${TEST_TMP_DIR}/renamed-server" --help 2>&1 | grep -- 'renamed-server' >/dev/null; then __pass "Server binary rename works (--help shows actual name)"; else __fail "Server --help does not show renamed binary name"; fi
 
 echo "=== Client Tests (if exists) ==="
 if [ -f /usr/local/bin/${PROJECT_NAME}-cli ]; then
-    ${PROJECT_NAME}-cli --version || fail "CLI --version"
-    ${PROJECT_NAME}-cli --help || fail "CLI --help"
+    ${PROJECT_NAME}-cli --version || __fail "CLI --version"
+    ${PROJECT_NAME}-cli --help || __fail "CLI --help"
 
-    cp /usr/local/bin/${PROJECT_NAME}-cli /tmp/renamed-cli
-    chmod +x /tmp/renamed-cli
-    if /tmp/renamed-cli --help 2>&1 | grep 'renamed-cli' >/dev/null; then pass "CLI binary rename works"; else fail "CLI --help does not show renamed binary name"; fi
+    cp "/usr/local/bin/${PROJECT_NAME}-cli" "${TEST_TMP_DIR}/renamed-cli"
+    chmod +x "${TEST_TMP_DIR}/renamed-cli"
+    if "${TEST_TMP_DIR}/renamed-cli" --help 2>&1 | grep -- 'renamed-cli' >/dev/null; then __pass "CLI binary rename works"; else __fail "CLI --help does not show renamed binary name"; fi
 
 else
     echo 'client not installed - skipping'
@@ -380,45 +383,45 @@ echo "=== Agent Tests (if exists) ==="
 
 echo "=== [$INIT_MODE] Tor hidden service (tor is installed in this container) ==="
 DATA_ROOT="/var/lib/${INTERNAL_ORG}/${INTERNAL_NAME}"
-check "tor binary is installed" command -v tor
-check "features.tor.enabled is true" test "$(overlay tor enabled)" = "true"
-case "$(overlay tor status)" in
-    disabled|starting|healthy|unavailable) pass "features.tor.status is one of the four contract words" ;;
-    *) fail "features.tor.status is not one of the four contract words" ;;
+__check "tor binary is installed" command -v tor
+__check "features.tor.enabled is true" test "$(__overlay tor enabled)" = "true"
+case "$(__overlay tor status)" in
+    disabled|starting|healthy|unavailable) __pass "features.tor.status is one of the four contract words" ;;
+    *) __fail "features.tor.status is not one of the four contract words" ;;
 esac
 # Bootstrap needs outbound network. REQUIRE_OVERLAY=1 makes a missing network a failure instead of a SKIP.
-for _ in $(seq 1 "${TOR_WAIT:-300}"); do [ "$(overlay tor status)" = "healthy" ] && break; sleep 1; done
-if [ "$(overlay tor status)" = "healthy" ]; then
-    if [[ "$(overlay tor hostname)" =~ ^[a-z2-7]{56}\.onion$ ]]; then pass "tor hostname is a v3 onion address"; else fail "tor hostname is not a v3 onion address"; fi
-    check "features.tor.running is true" test "$(overlay tor running)" = "true"
-    check "checks.tor is ok" test "$(healthz | jq -r '.checks.tor')" = "ok"
-    check "onion hostname file persisted" test -s "${DATA_ROOT}/tor/site/hostname"
+for _ in $(seq 1 "${TOR_WAIT:-300}"); do [ "$(__overlay tor status)" = "healthy" ] && break; sleep 1; done
+if [ "$(__overlay tor status)" = "healthy" ]; then
+    if [[ "$(__overlay tor hostname)" =~ ^[a-z2-7]{56}\.onion$ ]]; then __pass "tor hostname is a v3 onion address"; else __fail "tor hostname is not a v3 onion address"; fi
+    __check "features.tor.running is true" test "$(__overlay tor running)" = "true"
+    __check "checks.tor is ok" test "$(__healthz | jq -r '.checks.tor')" = "ok"
+    __check "onion hostname file persisted" test -s "${DATA_ROOT}/tor/site/hostname"
     for d in "${CONF_ROOT}/tor" "${DATA_ROOT}/tor" "${DATA_ROOT}/tor/site"; do
-        check "$d is mode 700" test "$(stat -c %a "$d")" = "700"
+        __check "$d is mode 700" test "$(stat -c %a "$d")" = "700"
     done
 elif [ "${REQUIRE_OVERLAY:-0}" = "1" ]; then
-    fail "Tor did not become healthy within ${TOR_WAIT:-300}s"
+    __fail "Tor did not become healthy within ${TOR_WAIT:-300}s"
 else
     echo "SKIP: Tor did not bootstrap within ${TOR_WAIT:-300}s (no outbound network?). The contract is still checked." >&2
-    case "$(overlay tor status)" in
-        starting) check "starting maps to checks.tor ok" test "$(healthz | jq -r '.checks.tor')" = "ok" ;;
-        unavailable) check "unavailable maps to checks.tor degraded" test "$(healthz | jq -r '.checks.tor')" = "degraded" ;;
-        *) fail "Tor is neither starting nor unavailable while not healthy" ;;
+    case "$(__overlay tor status)" in
+        starting) __check "starting maps to checks.tor ok" test "$(__healthz | jq -r '.checks.tor')" = "ok" ;;
+        unavailable) __check "unavailable maps to checks.tor degraded" test "$(__healthz | jq -r '.checks.tor')" = "degraded" ;;
+        *) __fail "Tor is neither starting nor unavailable while not healthy" ;;
     esac
 fi
-HEALTH_BODY=$(healthz)
-if grep -E '/(etc|var|home|config|data)/' <<< "$HEALTH_BODY" >/dev/null; then fail "health response leaks a filesystem path"; else pass "health response carries no filesystem path"; fi
+HEALTH_BODY=$(__healthz)
+if grep -E -- '/(etc|var|home|config|data)/' <<< "$HEALTH_BODY" >/dev/null; then __fail "health response leaks a filesystem path"; else __pass "health response carries no filesystem path"; fi
 
 echo "=== [$INIT_MODE] Tor missing binary (must be disabled, never an error) ==="
 TOR_PATHS=()
-restore_tor_binaries() {
+__restore_tor_binaries() {
     local path
     for path in "${TOR_PATHS[@]}"; do
         [ -e "${path}.vidveil-hidden" ] || continue
         mv "${path}.vidveil-hidden" "$path"
     done
 }
-trap restore_tor_binaries EXIT
+trap __restore_tor_binaries EXIT
 for TOR_BIN in "$(command -v tor)" /usr/bin/tor /usr/sbin/tor /usr/local/bin/tor; do
     [ -e "$TOR_BIN" ] || continue
     [ ! -e "${TOR_BIN}.vidveil-hidden" ] || continue
@@ -426,23 +429,23 @@ for TOR_BIN in "$(command -v tor)" /usr/bin/tor /usr/sbin/tor /usr/local/bin/tor
     TOR_PATHS+=("$TOR_BIN")
 done
 ${PROJECT_NAME} --service restart
-wait_for 60 healthz_up
-check "enabled is false without the binary" test "$(overlay tor enabled)" = "false"
-check "running is false" test "$(overlay tor running)" = "false"
-check "status is disabled" test "$(overlay tor status)" = "disabled"
-check "hostname is empty" test -z "$(overlay tor hostname)"
-check "checks.tor is omitted" test "$(healthz | jq '(.checks | has("tor"))')" = "false"
-restore_tor_binaries
+__wait_for 60 __healthz_up
+__check "enabled is false without the binary" test "$(__overlay tor enabled)" = "false"
+__check "running is false" test "$(__overlay tor running)" = "false"
+__check "status is disabled" test "$(__overlay tor status)" = "disabled"
+__check "hostname is empty" test -z "$(__overlay tor hostname)"
+__check "checks.tor is omitted" test "$(__healthz | jq '(.checks | has("tor"))')" = "false"
+__restore_tor_binaries
 trap - EXIT
 ${PROJECT_NAME} --service restart
-wait_for 60 healthz_up
+__wait_for 60 __healthz_up
 
 echo "=== [$INIT_MODE] I2P (off by default in a system container, i2pd is installed) ==="
-check "i2pd binary is installed" command -v i2pd
-check "server.yml is 0600 after start" test "$(stat -c %a "${CONF_ROOT}/server.yml")" = "600"
-check "features.i2p.enabled is false by default in a system container" test "$(overlay i2p enabled)" = "false"
-check "status is disabled by default" test "$(overlay i2p status)" = "disabled"
-check "checks.i2p is omitted by default" test "$(healthz | jq '(.checks | has("i2p"))')" = "false"
+__check "i2pd binary is installed" command -v i2pd
+__check "server.yml is 0600 after start" test "$(stat -c %a "${CONF_ROOT}/server.yml")" = "600"
+__check "features.i2p.enabled is false by default in a system container" test "$(__overlay i2p enabled)" = "false"
+__check "status is disabled by default" test "$(__overlay i2p status)" = "disabled"
+__check "checks.i2p is omitted by default" test "$(__healthz | jq '(.checks | has("i2p"))')" = "false"
 
 echo "=== [$INIT_MODE] I2P enabled by a drop-in (opt-in, i2pd is installed) ==="
 mkdir -p "${CONF_ROOT}/yaml.d"
@@ -451,39 +454,39 @@ chown "${INTERNAL_NAME}:${INTERNAL_NAME}" "${CONF_ROOT}/yaml.d" "${CONF_ROOT}/ya
 chmod 0700 "${CONF_ROOT}/yaml.d"
 chmod 0600 "${CONF_ROOT}/yaml.d/50-i2p.yml"
 ${PROJECT_NAME} --service restart
-wait_for 60 healthz_up
-check "features.i2p.enabled is true after opting in" test "$(overlay i2p enabled)" = "true"
-check "features.i2p.provider is i2pd" test "$(overlay i2p provider)" = "i2pd"
-case "$(overlay i2p status)" in
-    starting|healthy|unavailable) pass "features.i2p.status is a contract word for an enabled network" ;;
-    *) fail "features.i2p.status is not valid for an enabled network" ;;
+__wait_for 60 __healthz_up
+__check "features.i2p.enabled is true after opting in" test "$(__overlay i2p enabled)" = "true"
+__check "features.i2p.provider is i2pd" test "$(__overlay i2p provider)" = "i2pd"
+case "$(__overlay i2p status)" in
+    starting|healthy|unavailable) __pass "features.i2p.status is a contract word for an enabled network" ;;
+    *) __fail "features.i2p.status is not valid for an enabled network" ;;
 esac
-for _ in $(seq 1 "${I2P_WAIT:-600}"); do [ "$(overlay i2p status)" = "healthy" ] && break; sleep 1; done
-if [ "$(overlay i2p status)" = "healthy" ]; then
-    if [[ "$(overlay i2p hostname)" =~ ^[a-z2-7]{52}\.b32\.i2p$ ]]; then pass "i2p hostname is a .b32.i2p address"; else fail "i2p hostname is not a .b32.i2p address"; fi
-    check "features.i2p.running is true" test "$(overlay i2p running)" = "true"
-    check "checks.i2p is ok" test "$(healthz | jq -r '.checks.i2p')" = "ok"
-    check "destination key persisted" sh -c "find '${DATA_ROOT}/i2p/site' -type f -size +0 | grep . >/dev/null"
+for _ in $(seq 1 "${I2P_WAIT:-600}"); do [ "$(__overlay i2p status)" = "healthy" ] && break; sleep 1; done
+if [ "$(__overlay i2p status)" = "healthy" ]; then
+    if [[ "$(__overlay i2p hostname)" =~ ^[a-z2-7]{52}\.b32\.i2p$ ]]; then __pass "i2p hostname is a .b32.i2p address"; else __fail "i2p hostname is not a .b32.i2p address"; fi
+    __check "features.i2p.running is true" test "$(__overlay i2p running)" = "true"
+    __check "checks.i2p is ok" test "$(__healthz | jq -r '.checks.i2p')" = "ok"
+    __check "destination key persisted" sh -c "find '${DATA_ROOT}/i2p/site' -type f -size +0 | grep -- . >/dev/null"
 elif [ "${REQUIRE_OVERLAY:-0}" = "1" ]; then
-    fail "I2P did not become healthy within ${I2P_WAIT:-600}s"
+    __fail "I2P did not become healthy within ${I2P_WAIT:-600}s"
 else
     echo "SKIP: I2P did not build tunnels within ${I2P_WAIT:-600}s (no outbound network?). The contract is still checked." >&2
 fi
-if healthz | grep -Eq '/(etc|var|home|config|data)/'; then fail "health response leaks a filesystem path"; else pass "health response carries no filesystem path"; fi
+if __healthz | grep -Eq -- '/(etc|var|home|config|data)/'; then __fail "health response leaks a filesystem path"; else __pass "health response carries no filesystem path"; fi
 
 echo "=== [$INIT_MODE] I2P missing provider (enabled by the drop-in, no i2pd: disabled, never an error) ==="
 I2PD_BIN=$(command -v i2pd)
 mv "$I2PD_BIN" "${I2PD_BIN}.hidden"
 ${PROJECT_NAME} --service restart
-wait_for 60 healthz_up
-check "enabled is false without a provider" test "$(overlay i2p enabled)" = "false"
-check "status is disabled" test "$(overlay i2p status)" = "disabled"
-check "provider is none" test "$(overlay i2p provider)" = "none"
-check "checks.i2p is omitted" test "$(healthz | jq '(.checks | has("i2p"))')" = "false"
+__wait_for 60 __healthz_up
+__check "enabled is false without a provider" test "$(__overlay i2p enabled)" = "false"
+__check "status is disabled" test "$(__overlay i2p status)" = "disabled"
+__check "provider is none" test "$(__overlay i2p provider)" = "none"
+__check "checks.i2p is omitted" test "$(__healthz | jq '(.checks | has("i2p"))')" = "false"
 mv "${I2PD_BIN}.hidden" "$I2PD_BIN"
-rm -f "${CONF_ROOT}/yaml.d/50-i2p.yml"
+rm -- "${CONF_ROOT}/yaml.d/50-i2p.yml"
 ${PROJECT_NAME} --service restart
-wait_for 60 healthz_up
+__wait_for 60 __healthz_up
 
 [ "$FAILURES" -eq 0 ] || { echo "$FAILURES check(s) failed" >&2; exit 1; }
 echo "=== [$INIT_MODE] Main tests passed ==="
@@ -493,32 +496,32 @@ REMOTE_MAIN_EOF
 REMOTE_AFTER=$(
   cat <<'REMOTE_AFTER_EOF'
 echo "=== [$INIT_MODE] Boot persistence (container was restarted) ==="
-check "service still enabled after reboot" svc_enabled
-check "service came back after reboot" wait_for 120 svc_active
-check "health endpoint answers after reboot" wait_for 120 healthz_up
+__check "service still enabled after reboot" __svc_enabled
+__check "service came back after reboot" __wait_for 120 __svc_active
+__check "health endpoint answers after reboot" __wait_for 120 __healthz_up
 
 echo "=== [$INIT_MODE] Service disable (keeps the service file) ==="
 ${PROJECT_NAME} --service --disable
-check_not "service not enabled after --disable" svc_enabled
-check "service not active after --disable" wait_for 30 svc_stopped
-check "service file kept after --disable" test -f "$UNIT_FILE"
+__check_not "service not enabled after --disable" __svc_enabled
+__check "service not active after --disable" __wait_for 30 __svc_stopped
+__check "service file kept after --disable" test -f "$UNIT_FILE"
 
 echo "=== [$INIT_MODE] Service re-install ==="
 ${PROJECT_NAME} --service --install
-check "service enabled again" svc_enabled
-check "service active again" wait_for 30 svc_active
-check "health endpoint answers again" wait_for 60 healthz_up
+__check "service enabled again" __svc_enabled
+__check "service active again" __wait_for 30 __svc_active
+__check "health endpoint answers again" __wait_for 60 __healthz_up
 
 echo "=== [$INIT_MODE] Service uninstall (confirmation prompt answered with y) ==="
 if ${PROJECT_NAME} --service --uninstall <<< 'y'; then
-    pass "uninstall command completed"
+    __pass "uninstall command completed"
 else
-    fail "uninstall command completed"
+    __fail "uninstall command completed"
 fi
-check_not "service file removed" test -e "$UNIT_FILE"
-check_not "service not enabled" svc_enabled
-check "service not active" wait_for 30 svc_stopped
-check_not "data directory removed" test -d "/var/lib/${INTERNAL_ORG}/${INTERNAL_NAME}"
+__check_not "service file removed" test -e "$UNIT_FILE"
+__check_not "service not enabled" __svc_enabled
+__check "service not active" __wait_for 30 __svc_stopped
+__check_not "data directory removed" test -d "/var/lib/${INTERNAL_ORG}/${INTERNAL_NAME}"
 
 [ "$FAILURES" -eq 0 ] || { echo "$FAILURES check(s) failed" >&2; exit 1; }
 echo "=== [$INIT_MODE] All tests passed ==="
@@ -527,19 +530,19 @@ REMOTE_AFTER_EOF
 
 # Run a script inside the container with the init mode and project names
 # Every script fragment is its own argument: printf puts a newline after each one, because $(cat <<EOF) strips the trailing newline of a heredoc
-remote() {
-  local container="$1" init="$2"
-  shift 2
-  printf '%s\n' "$@" | iexec "$INCUS_RUN_TIMEOUT" "$container" env INIT_MODE="$init" PROJECT_NAME="$PROJECT_NAME" PROJECT_ORG="$PROJECT_ORG" \
+__remote() {
+  local container="$1" init="$2" test_tmp_dir="$3"
+  shift 3
+  printf '%s\n' "$@" | __iexec "$INCUS_RUN_TIMEOUT" "$container" env INIT_MODE="$init" PROJECT_NAME="$PROJECT_NAME" PROJECT_ORG="$PROJECT_ORG" TEST_TMP_DIR="$test_tmp_dir" \
     INTERNAL_NAME="$INTERNAL_NAME" INTERNAL_ORG="$INTERNAL_ORG" REQUIRE_OVERLAY="${REQUIRE_OVERLAY:-0}" \
     TOR_WAIT="${TOR_WAIT:-300}" I2P_WAIT="${I2P_WAIT:-600}" bash -s
 }
 
 # Wait until the container accepts commands, its init system finished booting and the network is up
-wait_boot() {
+__wait_boot() {
   local container="$1" init="$2" state deadline=$((SECONDS + INCUS_BOOT_WAIT)) ready=false init_ready=false
   while ((SECONDS < deadline)); do
-    if incus_probe "$container" true 2>/dev/null; then
+    if __incus_probe "$container" true 2>/dev/null; then
       ready=true
       break
     fi
@@ -552,7 +555,7 @@ wait_boot() {
   if [ "$init" = "systemd" ]; then
     # "degraded" is normal in a container; only "starting" means boot is unfinished
     while ((SECONDS < deadline)); do
-      state=$(incus_probe "$container" systemctl is-system-running 2>/dev/null || true)
+      state=$(__incus_probe "$container" systemctl is-system-running 2>/dev/null || true)
       if [ -n "$state" ] && [ "$state" != starting ]; then
         init_ready=true
         break
@@ -561,7 +564,7 @@ wait_boot() {
     done
   else
     while ((SECONDS < deadline)); do
-      if incus_probe "$container" test -d /run/openrc 2>/dev/null; then
+      if __incus_probe "$container" test -d /run/openrc 2>/dev/null; then
         init_ready=true
         break
       fi
@@ -573,66 +576,70 @@ wait_boot() {
     return 1
   fi
   while ((SECONDS < deadline)); do
-    if incus_probe "$container" sh -c 'ip route | grep "^default" >/dev/null' 2>/dev/null; then return 0; fi
+    if __incus_probe "$container" sh -c 'ip route | grep -- "^default" >/dev/null' 2>/dev/null; then return 0; fi
     sleep 1
   done
   echo "ERROR: Incus container init or network did not become ready within ${INCUS_BOOT_WAIT}s: ${container}" >&2
   return 1
 }
 
-run_mode() {
-  local init="$1" image container
+__run_mode() {
+  local init="$1" image container guest_tmp_dir
   if [ "$init" = "systemd" ]; then image="$INCUS_IMAGE_SYSTEMD"; else image="$INCUS_IMAGE_OPENRC"; fi
-  container="${CONTAINER_PREFIX}-${init}"
-  if incus_op info "$container" >/dev/null 2>&1; then
+  container="${PROJECT_NAME}-$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8)"
+  if __incus_op info "$container" >/dev/null 2>&1; then
     echo "ERROR: refusing to replace existing Incus instance ${container}" >&2
     return 73
   fi
   CONTAINER_CANDIDATES+=("$container")
 
   echo "=== [$init] Launching Incus container ($image) ==="
-  incus_op launch "$image" "$container" \
+  __incus_op launch "$image" "$container" \
     -c user.vidveil.test-run="$CONTAINER_PREFIX" \
     -c limits.cpu="$INCUS_CPUS" -c limits.memory="$INCUS_MEM" -c limits.cpu.priority="$INCUS_CPU_PRIORITY"
-  wait_boot "$container" "$init"
+  __wait_boot "$container" "$init"
+  guest_tmp_dir="/root/.local/tmp/${PROJECT_ORG}/${INTERNAL_NAME}/runs/${container}"
 
   echo "=== [$init] Installing test tools, tor and i2pd ==="
   if [ "$init" = "systemd" ]; then
-    iexec "$INCUS_INSTALL_TIMEOUT" "$container" bash -c 'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq curl jq file tor i2pd' >/dev/null
+    __iexec "$INCUS_INSTALL_TIMEOUT" "$container" bash -c 'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq curl jq file tor i2pd' >/dev/null
     # The distro tor/i2pd services are NOT what is tested: the server runs its own dedicated, isolated instances (PART 31)
-    iexec "$INCUS_OP_TIMEOUT" "$container" systemctl disable --now tor.service tor@default.service i2pd.service 2>/dev/null || true
+    __iexec "$INCUS_OP_TIMEOUT" "$container" systemctl disable --now tor.service tor@default.service i2pd.service 2>/dev/null || true
   else
-    iexec "$INCUS_INSTALL_TIMEOUT" "$container" sh -c 'apk add --no-cache bash curl jq file tor i2pd tzdata ca-certificates' >/dev/null
-    iexec "$INCUS_OP_TIMEOUT" "$container" sh -c 'rc-service tor stop; rc-service i2pd stop; rc-update del tor; rc-update del i2pd' 2>/dev/null || true
+    __iexec "$INCUS_INSTALL_TIMEOUT" "$container" sh -c 'apk add --no-cache bash curl jq file tor i2pd tzdata ca-certificates' >/dev/null
+    __iexec "$INCUS_OP_TIMEOUT" "$container" sh -c 'rc-service tor stop; rc-service i2pd stop; rc-update del tor; rc-update del i2pd' 2>/dev/null || true
   fi
 
   echo "=== [$init] Copying binaries to container ==="
-  incus_op file push "${BIN_DIR}/${PROJECT_NAME}" "$container/usr/local/bin/"
-  iexec "$INCUS_OP_TIMEOUT" "$container" chmod +x "/usr/local/bin/${PROJECT_NAME}"
+  __incus_op file push "${BIN_DIR}/${PROJECT_NAME}" "$container/usr/local/bin/"
+  __iexec "$INCUS_OP_TIMEOUT" "$container" chmod +x "/usr/local/bin/${PROJECT_NAME}"
   if [ -f "${BIN_DIR}/${PROJECT_NAME}-cli" ]; then
-    incus_op file push "${BIN_DIR}/${PROJECT_NAME}-cli" "$container/usr/local/bin/"
-    iexec "$INCUS_OP_TIMEOUT" "$container" chmod +x "/usr/local/bin/${PROJECT_NAME}-cli"
+    __incus_op file push "${BIN_DIR}/${PROJECT_NAME}-cli" "$container/usr/local/bin/"
+    __iexec "$INCUS_OP_TIMEOUT" "$container" chmod +x "/usr/local/bin/${PROJECT_NAME}-cli"
   fi
-  incus_op file push "${SCRIPT_DIR}/test_content_negotiation.sh" "$container/tmp/test_content_negotiation.sh"
-  iexec "$INCUS_OP_TIMEOUT" "$container" chmod 0600 /tmp/test_content_negotiation.sh
+  __iexec "$INCUS_OP_TIMEOUT" "$container" mkdir -p "$guest_tmp_dir"
+  __iexec "$INCUS_OP_TIMEOUT" "$container" chmod 0700 "$guest_tmp_dir"
+  __incus_op file push "${SCRIPT_DIR}/test_content_negotiation.sh" "$container${guest_tmp_dir}/test_content_negotiation.sh"
+  __iexec "$INCUS_OP_TIMEOUT" "$container" chmod 0600 "${guest_tmp_dir}/test_content_negotiation.sh"
 
   echo "=== [$init] Running tests in Incus ==="
-  remote "$container" "$init" "$REMOTE_LIB" "$REMOTE_MAIN"
+  __remote "$container" "$init" "$guest_tmp_dir" "$REMOTE_LIB" "$REMOTE_MAIN"
 
   echo "=== [$init] Restarting the container (boot persistence) ==="
-  incus_op restart "$container"
-  wait_boot "$container" "$init"
-  remote "$container" "$init" "$REMOTE_LIB" "$REMOTE_AFTER"
+  __incus_op restart "$container"
+  __wait_boot "$container" "$init"
+  __remote "$container" "$init" "$guest_tmp_dir" "$REMOTE_LIB" "$REMOTE_AFTER"
+  __incus_op delete "$container" --force
 }
 
 # One container per init system, run one after the other (never in parallel)
-run_mode_list() {
+__run_mode_list() {
   local init
   for init in $MODES; do
-    run_mode "$init"
+    __run_mode "$init"
   done
 }
-run_mode_list
+__run_mode_list
 
-cleanup
+__cleanup
 echo "Incus tests completed successfully ($MODES)"

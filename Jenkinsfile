@@ -25,9 +25,7 @@ pipeline {
         // Frozen on-disk identity (AI.md PART 2-4) - drives the registry image
         // name; distinct from PROJECT_NAME (the compiled binary's actual filename)
         INTERNAL_NAME = 'vidveil'
-        BINDIR = 'binaries'
-        RELDIR = 'releases'
-        // Go cache bind-mounted from host: GO_CACHE (mod) and GO_BUILD (build cache)
+        // Project temporary paths are initialized in Setup and shared across stages.
 
         // Active provider: GitHub. To point this pipeline at Gitea, Forgejo,
         // GitLab, or Docker Hub instead, set GIT_FQDN to that provider's host
@@ -65,6 +63,12 @@ pipeline {
                     env.OFFICIAL_SITE = sh(script: '[ -f site.txt ] && cat site.txt || echo "${OFFICIAL_SITE:-}"', returnStdout: true).trim()
                     env.LDFLAGS = "-s -w -X 'main.Version=${env.VERSION}' -X 'main.CommitID=${env.COMMIT_ID}' -X 'main.BuildEpoch=${env.BUILD_EPOCH}' -X 'main.OfficialSite=${env.OFFICIAL_SITE}'"
                     env.HAS_CLI = sh(script: '[ -d src/client ] && echo true || echo false', returnStdout: true).trim()
+                    env.PROJECT_TMP_DIR = sh(script: 'printf "%s" "${TMPDIR:-$HOME/.local/tmp}/${PROJECT_ORG}/${INTERNAL_NAME}"', returnStdout: true).trim()
+                    env.GO_CACHE = "${env.PROJECT_TMP_DIR}/go/mod"
+                    env.GO_BUILD = "${env.PROJECT_TMP_DIR}/go/build"
+                    env.BINDIR = "${env.PROJECT_TMP_DIR}/go/bin"
+                    env.RELDIR = "${env.PROJECT_TMP_DIR}/go/release"
+                    env.RUN_DIR = sh(script: 'mkdir -p "${PROJECT_TMP_DIR}/go/mod" "${PROJECT_TMP_DIR}/go/build" "${PROJECT_TMP_DIR}/go/bin" "${PROJECT_TMP_DIR}/go/release" "${PROJECT_TMP_DIR}/runs" && mktemp -d "${PROJECT_TMP_DIR}/runs/${INTERNAL_NAME}-XXXXXX"', returnStdout: true).trim()
                 }
                 sh 'mkdir -p ${BINDIR} ${RELDIR}'
                 echo "Build type: ${BUILD_TYPE}, Version: ${VERSION}"
@@ -78,12 +82,15 @@ pipeline {
                     docker run --rm \
                         --name "${PROJECT_NAME}-specgen-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                         -v ${WORKSPACE}:/app \
-                        -v ${GO_CACHE:-$HOME/go/pkg/mod}:/usr/local/share/go/pkg/mod \
-                        -v ${GO_BUILD:-$HOME/.cache/go-build/${PROJECT_NAME}}:/usr/local/share/go/cache \
+                        -v ${GO_CACHE}:${GO_CACHE} \
+                        -v ${GO_BUILD}:${GO_BUILD} \
+                        -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
+                                -e GOMODCACHE=${GO_CACHE} \
+                                -e GOCACHE=${GO_BUILD} \
                         -w /app \
                         -e CGO_ENABLED=0 \
                         casjaysdev/go:latest \
-                        sh -c 'go generate ./src/swagger && git diff --exit-code -- src/swagger/openapi_generated.json src/graphql/schema_generated.graphql'
+                        sh -c 'go run ./src/specgen --check --output-dir "$RUN_DIR/generated-api"'
                 '''
             }
         }
@@ -101,8 +108,11 @@ pipeline {
                             docker run --rm \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v ${WORKSPACE}:/app \
-                                -v ${GO_CACHE:-$HOME/go/pkg/mod}:/usr/local/share/go/pkg/mod \
-                                -v ${GO_BUILD:-$HOME/.cache/go-build/${PROJECT_NAME}}:/usr/local/share/go/cache \
+                                -v ${GO_CACHE}:${GO_CACHE} \
+                                -v ${GO_BUILD}:${GO_BUILD} \
+                        -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
+                                -e GOMODCACHE=${GO_CACHE} \
+                                -e GOCACHE=${GO_BUILD} \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=linux \
@@ -110,6 +120,10 @@ pipeline {
                                 casjaysdev/go:latest \
                                 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-linux-amd64 ./src
                         '''
+
+                                sh 'mkdir -p ci-artifacts && cp "${BINDIR}/${PROJECT_NAME}-linux-amd64" ci-artifacts/${PROJECT_NAME}-linux-amd64'
+
+                                stash name: "artifact-${PROJECT_NAME}-linux-amd64", includes: "ci-artifacts/${PROJECT_NAME}-linux-amd64"
                     }
                 }
                 stage('Linux ARM64') {
@@ -119,8 +133,11 @@ pipeline {
                             docker run --rm \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v ${WORKSPACE}:/app \
-                                -v ${GO_CACHE:-$HOME/go/pkg/mod}:/usr/local/share/go/pkg/mod \
-                                -v ${GO_BUILD:-$HOME/.cache/go-build/${PROJECT_NAME}}:/usr/local/share/go/cache \
+                                -v ${GO_CACHE}:${GO_CACHE} \
+                                -v ${GO_BUILD}:${GO_BUILD} \
+                        -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
+                                -e GOMODCACHE=${GO_CACHE} \
+                                -e GOCACHE=${GO_BUILD} \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=linux \
@@ -128,6 +145,10 @@ pipeline {
                                 casjaysdev/go:latest \
                                 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-linux-arm64 ./src
                         '''
+
+                                sh 'mkdir -p ci-artifacts && cp "${BINDIR}/${PROJECT_NAME}-linux-arm64" ci-artifacts/${PROJECT_NAME}-linux-arm64'
+
+                                stash name: "artifact-${PROJECT_NAME}-linux-arm64", includes: "ci-artifacts/${PROJECT_NAME}-linux-arm64"
                     }
                 }
                 stage('Darwin AMD64') {
@@ -137,8 +158,11 @@ pipeline {
                             docker run --rm \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v ${WORKSPACE}:/app \
-                                -v ${GO_CACHE:-$HOME/go/pkg/mod}:/usr/local/share/go/pkg/mod \
-                                -v ${GO_BUILD:-$HOME/.cache/go-build/${PROJECT_NAME}}:/usr/local/share/go/cache \
+                                -v ${GO_CACHE}:${GO_CACHE} \
+                                -v ${GO_BUILD}:${GO_BUILD} \
+                        -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
+                                -e GOMODCACHE=${GO_CACHE} \
+                                -e GOCACHE=${GO_BUILD} \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=darwin \
@@ -146,6 +170,10 @@ pipeline {
                                 casjaysdev/go:latest \
                                 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-darwin-amd64 ./src
                         '''
+
+                                sh 'mkdir -p ci-artifacts && cp "${BINDIR}/${PROJECT_NAME}-darwin-amd64" ci-artifacts/${PROJECT_NAME}-darwin-amd64'
+
+                                stash name: "artifact-${PROJECT_NAME}-darwin-amd64", includes: "ci-artifacts/${PROJECT_NAME}-darwin-amd64"
                     }
                 }
                 stage('Darwin ARM64') {
@@ -155,8 +183,11 @@ pipeline {
                             docker run --rm \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v ${WORKSPACE}:/app \
-                                -v ${GO_CACHE:-$HOME/go/pkg/mod}:/usr/local/share/go/pkg/mod \
-                                -v ${GO_BUILD:-$HOME/.cache/go-build/${PROJECT_NAME}}:/usr/local/share/go/cache \
+                                -v ${GO_CACHE}:${GO_CACHE} \
+                                -v ${GO_BUILD}:${GO_BUILD} \
+                        -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
+                                -e GOMODCACHE=${GO_CACHE} \
+                                -e GOCACHE=${GO_BUILD} \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=darwin \
@@ -164,6 +195,10 @@ pipeline {
                                 casjaysdev/go:latest \
                                 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-darwin-arm64 ./src
                         '''
+
+                                sh 'mkdir -p ci-artifacts && cp "${BINDIR}/${PROJECT_NAME}-darwin-arm64" ci-artifacts/${PROJECT_NAME}-darwin-arm64'
+
+                                stash name: "artifact-${PROJECT_NAME}-darwin-arm64", includes: "ci-artifacts/${PROJECT_NAME}-darwin-arm64"
                     }
                 }
                 stage('Windows AMD64') {
@@ -173,8 +208,11 @@ pipeline {
                             docker run --rm \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v ${WORKSPACE}:/app \
-                                -v ${GO_CACHE:-$HOME/go/pkg/mod}:/usr/local/share/go/pkg/mod \
-                                -v ${GO_BUILD:-$HOME/.cache/go-build/${PROJECT_NAME}}:/usr/local/share/go/cache \
+                                -v ${GO_CACHE}:${GO_CACHE} \
+                                -v ${GO_BUILD}:${GO_BUILD} \
+                        -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
+                                -e GOMODCACHE=${GO_CACHE} \
+                                -e GOCACHE=${GO_BUILD} \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=windows \
@@ -182,6 +220,10 @@ pipeline {
                                 casjaysdev/go:latest \
                                 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-windows-amd64.exe ./src
                         '''
+
+                                sh 'mkdir -p ci-artifacts && cp "${BINDIR}/${PROJECT_NAME}-windows-amd64.exe" ci-artifacts/${PROJECT_NAME}-windows-amd64.exe'
+
+                                stash name: "artifact-${PROJECT_NAME}-windows-amd64.exe", includes: "ci-artifacts/${PROJECT_NAME}-windows-amd64.exe"
                     }
                 }
                 stage('Windows ARM64') {
@@ -191,8 +233,11 @@ pipeline {
                             docker run --rm \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v ${WORKSPACE}:/app \
-                                -v ${GO_CACHE:-$HOME/go/pkg/mod}:/usr/local/share/go/pkg/mod \
-                                -v ${GO_BUILD:-$HOME/.cache/go-build/${PROJECT_NAME}}:/usr/local/share/go/cache \
+                                -v ${GO_CACHE}:${GO_CACHE} \
+                                -v ${GO_BUILD}:${GO_BUILD} \
+                        -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
+                                -e GOMODCACHE=${GO_CACHE} \
+                                -e GOCACHE=${GO_BUILD} \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=windows \
@@ -200,6 +245,10 @@ pipeline {
                                 casjaysdev/go:latest \
                                 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-windows-arm64.exe ./src
                         '''
+
+                                sh 'mkdir -p ci-artifacts && cp "${BINDIR}/${PROJECT_NAME}-windows-arm64.exe" ci-artifacts/${PROJECT_NAME}-windows-arm64.exe'
+
+                                stash name: "artifact-${PROJECT_NAME}-windows-arm64.exe", includes: "ci-artifacts/${PROJECT_NAME}-windows-arm64.exe"
                     }
                 }
                 stage('FreeBSD AMD64') {
@@ -209,8 +258,11 @@ pipeline {
                             docker run --rm \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v ${WORKSPACE}:/app \
-                                -v ${GO_CACHE:-$HOME/go/pkg/mod}:/usr/local/share/go/pkg/mod \
-                                -v ${GO_BUILD:-$HOME/.cache/go-build/${PROJECT_NAME}}:/usr/local/share/go/cache \
+                                -v ${GO_CACHE}:${GO_CACHE} \
+                                -v ${GO_BUILD}:${GO_BUILD} \
+                        -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
+                                -e GOMODCACHE=${GO_CACHE} \
+                                -e GOCACHE=${GO_BUILD} \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=freebsd \
@@ -218,6 +270,10 @@ pipeline {
                                 casjaysdev/go:latest \
                                 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-freebsd-amd64 ./src
                         '''
+
+                                sh 'mkdir -p ci-artifacts && cp "${BINDIR}/${PROJECT_NAME}-freebsd-amd64" ci-artifacts/${PROJECT_NAME}-freebsd-amd64'
+
+                                stash name: "artifact-${PROJECT_NAME}-freebsd-amd64", includes: "ci-artifacts/${PROJECT_NAME}-freebsd-amd64"
                     }
                 }
                 stage('FreeBSD ARM64') {
@@ -227,8 +283,11 @@ pipeline {
                             docker run --rm \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v ${WORKSPACE}:/app \
-                                -v ${GO_CACHE:-$HOME/go/pkg/mod}:/usr/local/share/go/pkg/mod \
-                                -v ${GO_BUILD:-$HOME/.cache/go-build/${PROJECT_NAME}}:/usr/local/share/go/cache \
+                                -v ${GO_CACHE}:${GO_CACHE} \
+                                -v ${GO_BUILD}:${GO_BUILD} \
+                        -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
+                                -e GOMODCACHE=${GO_CACHE} \
+                                -e GOCACHE=${GO_BUILD} \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=freebsd \
@@ -236,6 +295,10 @@ pipeline {
                                 casjaysdev/go:latest \
                                 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-freebsd-arm64 ./src
                         '''
+
+                                sh 'mkdir -p ci-artifacts && cp "${BINDIR}/${PROJECT_NAME}-freebsd-arm64" ci-artifacts/${PROJECT_NAME}-freebsd-arm64'
+
+                                stash name: "artifact-${PROJECT_NAME}-freebsd-arm64", includes: "ci-artifacts/${PROJECT_NAME}-freebsd-arm64"
                     }
                 }
             }
@@ -256,8 +319,11 @@ pipeline {
                             docker run --rm \
                                 --name "${PROJECT_NAME}-cli-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v ${WORKSPACE}:/app \
-                                -v ${GO_CACHE:-$HOME/go/pkg/mod}:/usr/local/share/go/pkg/mod \
-                                -v ${GO_BUILD:-$HOME/.cache/go-build/${PROJECT_NAME}}:/usr/local/share/go/cache \
+                                -v ${GO_CACHE}:${GO_CACHE} \
+                                -v ${GO_BUILD}:${GO_BUILD} \
+                        -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
+                                -e GOMODCACHE=${GO_CACHE} \
+                                -e GOCACHE=${GO_BUILD} \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=linux \
@@ -265,6 +331,10 @@ pipeline {
                                 casjaysdev/go:latest \
                                 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-cli-linux-amd64 ./src/client
                         '''
+
+                                sh 'mkdir -p ci-artifacts && cp "${BINDIR}/${PROJECT_NAME}-cli-linux-amd64" ci-artifacts/${PROJECT_NAME}-cli-linux-amd64'
+
+                                stash name: "artifact-${PROJECT_NAME}-cli-linux-amd64", includes: "ci-artifacts/${PROJECT_NAME}-cli-linux-amd64"
                     }
                 }
                 stage('CLI Linux ARM64') {
@@ -274,8 +344,11 @@ pipeline {
                             docker run --rm \
                                 --name "${PROJECT_NAME}-cli-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v ${WORKSPACE}:/app \
-                                -v ${GO_CACHE:-$HOME/go/pkg/mod}:/usr/local/share/go/pkg/mod \
-                                -v ${GO_BUILD:-$HOME/.cache/go-build/${PROJECT_NAME}}:/usr/local/share/go/cache \
+                                -v ${GO_CACHE}:${GO_CACHE} \
+                                -v ${GO_BUILD}:${GO_BUILD} \
+                        -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
+                                -e GOMODCACHE=${GO_CACHE} \
+                                -e GOCACHE=${GO_BUILD} \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=linux \
@@ -283,6 +356,10 @@ pipeline {
                                 casjaysdev/go:latest \
                                 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-cli-linux-arm64 ./src/client
                         '''
+
+                                sh 'mkdir -p ci-artifacts && cp "${BINDIR}/${PROJECT_NAME}-cli-linux-arm64" ci-artifacts/${PROJECT_NAME}-cli-linux-arm64'
+
+                                stash name: "artifact-${PROJECT_NAME}-cli-linux-arm64", includes: "ci-artifacts/${PROJECT_NAME}-cli-linux-arm64"
                     }
                 }
                 stage('CLI Darwin AMD64') {
@@ -292,8 +369,11 @@ pipeline {
                             docker run --rm \
                                 --name "${PROJECT_NAME}-cli-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v ${WORKSPACE}:/app \
-                                -v ${GO_CACHE:-$HOME/go/pkg/mod}:/usr/local/share/go/pkg/mod \
-                                -v ${GO_BUILD:-$HOME/.cache/go-build/${PROJECT_NAME}}:/usr/local/share/go/cache \
+                                -v ${GO_CACHE}:${GO_CACHE} \
+                                -v ${GO_BUILD}:${GO_BUILD} \
+                        -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
+                                -e GOMODCACHE=${GO_CACHE} \
+                                -e GOCACHE=${GO_BUILD} \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=darwin \
@@ -301,6 +381,10 @@ pipeline {
                                 casjaysdev/go:latest \
                                 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-cli-darwin-amd64 ./src/client
                         '''
+
+                                sh 'mkdir -p ci-artifacts && cp "${BINDIR}/${PROJECT_NAME}-cli-darwin-amd64" ci-artifacts/${PROJECT_NAME}-cli-darwin-amd64'
+
+                                stash name: "artifact-${PROJECT_NAME}-cli-darwin-amd64", includes: "ci-artifacts/${PROJECT_NAME}-cli-darwin-amd64"
                     }
                 }
                 stage('CLI Darwin ARM64') {
@@ -310,8 +394,11 @@ pipeline {
                             docker run --rm \
                                 --name "${PROJECT_NAME}-cli-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v ${WORKSPACE}:/app \
-                                -v ${GO_CACHE:-$HOME/go/pkg/mod}:/usr/local/share/go/pkg/mod \
-                                -v ${GO_BUILD:-$HOME/.cache/go-build/${PROJECT_NAME}}:/usr/local/share/go/cache \
+                                -v ${GO_CACHE}:${GO_CACHE} \
+                                -v ${GO_BUILD}:${GO_BUILD} \
+                        -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
+                                -e GOMODCACHE=${GO_CACHE} \
+                                -e GOCACHE=${GO_BUILD} \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=darwin \
@@ -319,6 +406,10 @@ pipeline {
                                 casjaysdev/go:latest \
                                 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-cli-darwin-arm64 ./src/client
                         '''
+
+                                sh 'mkdir -p ci-artifacts && cp "${BINDIR}/${PROJECT_NAME}-cli-darwin-arm64" ci-artifacts/${PROJECT_NAME}-cli-darwin-arm64'
+
+                                stash name: "artifact-${PROJECT_NAME}-cli-darwin-arm64", includes: "ci-artifacts/${PROJECT_NAME}-cli-darwin-arm64"
                     }
                 }
                 stage('CLI Windows AMD64') {
@@ -328,8 +419,11 @@ pipeline {
                             docker run --rm \
                                 --name "${PROJECT_NAME}-cli-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v ${WORKSPACE}:/app \
-                                -v ${GO_CACHE:-$HOME/go/pkg/mod}:/usr/local/share/go/pkg/mod \
-                                -v ${GO_BUILD:-$HOME/.cache/go-build/${PROJECT_NAME}}:/usr/local/share/go/cache \
+                                -v ${GO_CACHE}:${GO_CACHE} \
+                                -v ${GO_BUILD}:${GO_BUILD} \
+                        -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
+                                -e GOMODCACHE=${GO_CACHE} \
+                                -e GOCACHE=${GO_BUILD} \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=windows \
@@ -337,6 +431,10 @@ pipeline {
                                 casjaysdev/go:latest \
                                 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-cli-windows-amd64.exe ./src/client
                         '''
+
+                                sh 'mkdir -p ci-artifacts && cp "${BINDIR}/${PROJECT_NAME}-cli-windows-amd64.exe" ci-artifacts/${PROJECT_NAME}-cli-windows-amd64.exe'
+
+                                stash name: "artifact-${PROJECT_NAME}-cli-windows-amd64.exe", includes: "ci-artifacts/${PROJECT_NAME}-cli-windows-amd64.exe"
                     }
                 }
                 stage('CLI Windows ARM64') {
@@ -346,8 +444,11 @@ pipeline {
                             docker run --rm \
                                 --name "${PROJECT_NAME}-cli-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v ${WORKSPACE}:/app \
-                                -v ${GO_CACHE:-$HOME/go/pkg/mod}:/usr/local/share/go/pkg/mod \
-                                -v ${GO_BUILD:-$HOME/.cache/go-build/${PROJECT_NAME}}:/usr/local/share/go/cache \
+                                -v ${GO_CACHE}:${GO_CACHE} \
+                                -v ${GO_BUILD}:${GO_BUILD} \
+                        -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
+                                -e GOMODCACHE=${GO_CACHE} \
+                                -e GOCACHE=${GO_BUILD} \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=windows \
@@ -355,6 +456,10 @@ pipeline {
                                 casjaysdev/go:latest \
                                 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-cli-windows-arm64.exe ./src/client
                         '''
+
+                                sh 'mkdir -p ci-artifacts && cp "${BINDIR}/${PROJECT_NAME}-cli-windows-arm64.exe" ci-artifacts/${PROJECT_NAME}-cli-windows-arm64.exe'
+
+                                stash name: "artifact-${PROJECT_NAME}-cli-windows-arm64.exe", includes: "ci-artifacts/${PROJECT_NAME}-cli-windows-arm64.exe"
                     }
                 }
                 stage('CLI FreeBSD AMD64') {
@@ -364,8 +469,11 @@ pipeline {
                             docker run --rm \
                                 --name "${PROJECT_NAME}-cli-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v ${WORKSPACE}:/app \
-                                -v ${GO_CACHE:-$HOME/go/pkg/mod}:/usr/local/share/go/pkg/mod \
-                                -v ${GO_BUILD:-$HOME/.cache/go-build/${PROJECT_NAME}}:/usr/local/share/go/cache \
+                                -v ${GO_CACHE}:${GO_CACHE} \
+                                -v ${GO_BUILD}:${GO_BUILD} \
+                        -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
+                                -e GOMODCACHE=${GO_CACHE} \
+                                -e GOCACHE=${GO_BUILD} \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=freebsd \
@@ -373,6 +481,10 @@ pipeline {
                                 casjaysdev/go:latest \
                                 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-cli-freebsd-amd64 ./src/client
                         '''
+
+                                sh 'mkdir -p ci-artifacts && cp "${BINDIR}/${PROJECT_NAME}-cli-freebsd-amd64" ci-artifacts/${PROJECT_NAME}-cli-freebsd-amd64'
+
+                                stash name: "artifact-${PROJECT_NAME}-cli-freebsd-amd64", includes: "ci-artifacts/${PROJECT_NAME}-cli-freebsd-amd64"
                     }
                 }
                 stage('CLI FreeBSD ARM64') {
@@ -382,8 +494,11 @@ pipeline {
                             docker run --rm \
                                 --name "${PROJECT_NAME}-cli-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v ${WORKSPACE}:/app \
-                                -v ${GO_CACHE:-$HOME/go/pkg/mod}:/usr/local/share/go/pkg/mod \
-                                -v ${GO_BUILD:-$HOME/.cache/go-build/${PROJECT_NAME}}:/usr/local/share/go/cache \
+                                -v ${GO_CACHE}:${GO_CACHE} \
+                                -v ${GO_BUILD}:${GO_BUILD} \
+                        -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
+                                -e GOMODCACHE=${GO_CACHE} \
+                                -e GOCACHE=${GO_BUILD} \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=freebsd \
@@ -391,6 +506,54 @@ pipeline {
                                 casjaysdev/go:latest \
                                 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-cli-freebsd-arm64 ./src/client
                         '''
+
+                                sh 'mkdir -p ci-artifacts && cp "${BINDIR}/${PROJECT_NAME}-cli-freebsd-arm64" ci-artifacts/${PROJECT_NAME}-cli-freebsd-arm64'
+
+                                stash name: "artifact-${PROJECT_NAME}-cli-freebsd-arm64", includes: "ci-artifacts/${PROJECT_NAME}-cli-freebsd-arm64"
+                    }
+                }
+            }
+        }
+
+        // Build optional GUI artifacts separately from the default static CLI.
+        stage('Build GUI client') {
+            when {
+                allOf {
+                    expression { fileExists('src/client/gui') }
+                    expression { !isScheduledBuildAtUtcHour(4) }
+                }
+            }
+            agent { label 'amd64' }
+            steps {
+                script {
+                    def targets = [
+                        [os: 'linux', arch: 'amd64', ext: ''],
+                        [os: 'linux', arch: 'arm64', ext: ''],
+                        [os: 'darwin', arch: 'amd64', ext: ''],
+                        [os: 'darwin', arch: 'arm64', ext: ''],
+                        [os: 'windows', arch: 'amd64', ext: '.exe'],
+                        [os: 'windows', arch: 'arm64', ext: '.exe']
+                    ]
+                    targets.each { target ->
+                        def binary = "${PROJECT_NAME}-cli-gui-${target.os}-${target.arch}${target.ext}"
+                        sh """
+                            docker run --rm \
+                                --name "${PROJECT_NAME}-gui-${target.os}-${target.arch}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
+                                -v ${WORKSPACE}:/app \
+                                -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
+                                -v ${GO_CACHE}:${GO_CACHE} \
+                                -v ${GO_BUILD}:${GO_BUILD} \
+                                -w /app \
+                                -e GOMODCACHE=${GO_CACHE} \
+                                -e GOCACHE=${GO_BUILD} \
+                                -e CGO_ENABLED=0 \
+                                -e GOOS=${target.os} \
+                                -e GOARCH=${target.arch} \
+                                casjaysdev/go:latest \
+                                go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o ${BINDIR}/${binary} ./src/client
+                        """
+                        sh "mkdir -p ci-artifacts && cp \"${BINDIR}/${binary}\" ci-artifacts/${binary}"
+                        stash name: "artifact-${binary}", includes: "ci-artifacts/${binary}"
                     }
                 }
             }
@@ -407,11 +570,17 @@ pipeline {
                     docker run --rm \
                         --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                         -v ${WORKSPACE}:/app \
-                        -v ${GO_CACHE:-$HOME/go/pkg/mod}:/usr/local/share/go/pkg/mod \
-                        -v ${GO_BUILD:-$HOME/.cache/go-build/${PROJECT_NAME}}:/usr/local/share/go/cache \
+                        -v ${GO_CACHE}:${GO_CACHE} \
+                        -v ${GO_BUILD}:${GO_BUILD} \
+                        -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
+                        -v ${RUN_DIR}:${RUN_DIR} \
+                                -e GOMODCACHE=${GO_CACHE} \
+                                -e GOCACHE=${GO_BUILD} \
+                                -e RUN_DIR=${RUN_DIR} \
+                                -e TMPDIR=${RUN_DIR} \
                         -w /app \
                         casjaysdev/go:latest \
-                        go test -v -cover ./...
+                        sh -c 'TMPDIR="$RUN_DIR" go test -v -cover ./...'
                 '''
             }
         }
@@ -460,8 +629,11 @@ pipeline {
                         sh '''
                             docker run --rm \
                                 -v ${WORKSPACE}:/app \
-                                -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
-                                -v ${GO_BUILD}:/usr/local/share/go/cache \
+                                -v ${GO_CACHE}:${GO_CACHE} \
+                                -v ${GO_BUILD}:${GO_BUILD} \
+                        -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
+                                -e GOMODCACHE=${GO_CACHE} \
+                                -e GOCACHE=${GO_BUILD} \
                                 -w /app \
                                 casjaysdev/go:latest \
                                 govulncheck ./...
@@ -492,19 +664,51 @@ pipeline {
                 expression { env.BUILD_TYPE == 'release' }
             }
             steps {
+                script {
+                    if (fileExists('src/client/gui')) {
+                        unstash 'artifact-vidveil-cli-gui-linux-amd64'
+                        unstash 'artifact-vidveil-cli-gui-linux-arm64'
+                        unstash 'artifact-vidveil-cli-gui-darwin-amd64'
+                        unstash 'artifact-vidveil-cli-gui-darwin-arm64'
+                        unstash 'artifact-vidveil-cli-gui-windows-amd64.exe'
+                        unstash 'artifact-vidveil-cli-gui-windows-arm64.exe'
+                    }
+                }
+                unstash 'artifact-vidveil-linux-amd64'
+                unstash 'artifact-vidveil-linux-arm64'
+                unstash 'artifact-vidveil-darwin-amd64'
+                unstash 'artifact-vidveil-darwin-arm64'
+                unstash 'artifact-vidveil-windows-amd64.exe'
+                unstash 'artifact-vidveil-windows-arm64.exe'
+                unstash 'artifact-vidveil-freebsd-amd64'
+                unstash 'artifact-vidveil-freebsd-arm64'
+                unstash 'artifact-vidveil-cli-linux-amd64'
+                unstash 'artifact-vidveil-cli-linux-arm64'
+                unstash 'artifact-vidveil-cli-darwin-amd64'
+                unstash 'artifact-vidveil-cli-darwin-arm64'
+                unstash 'artifact-vidveil-cli-windows-amd64.exe'
+                unstash 'artifact-vidveil-cli-windows-arm64.exe'
+                unstash 'artifact-vidveil-cli-freebsd-amd64'
+                unstash 'artifact-vidveil-cli-freebsd-arm64'
                 sh 'echo "${VERSION}" > ${RELDIR}/version.txt'
                 sh '''
-                    for f in ${BINDIR}/${PROJECT_NAME}-*; do
+                    for f in ci-artifacts/${PROJECT_NAME}-*; do
                         [ -f "$f" ] || continue
                         cp "$f" ${RELDIR}/
                     done
                 '''
-                sh 'tar -czf ${RELDIR}/${PROJECT_NAME}-${VERSION}-source.tar.gz --exclude=.git --exclude=.github --exclude=.gitea --exclude=.forgejo --exclude=binaries --exclude=releases --exclude=*.tar.gz .'
+                sh 'tar -czf ${RELDIR}/${PROJECT_NAME}-${VERSION}-source.tar.gz --exclude=.git --exclude=.github --exclude=.gitea --exclude=.forgejo --exclude=binaries --exclude=releases --exclude=ci-artifacts --exclude=*.tar.gz .'
                 sh '''
                     docker run --rm \
                         --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                         -v ${WORKSPACE}:/app \
+                        -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
                         -w /app \
+                        -v ${GO_CACHE}:${GO_CACHE} \
+                        -v ${GO_BUILD}:${GO_BUILD} \
+                        -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
+                        -e GOMODCACHE=${GO_CACHE} \
+                        -e GOCACHE=${GO_BUILD} \
                         -e GOFLAGS=-buildvcs=false \
                         casjaysdev/go:latest \
                         cyclonedx-gomod mod -json -output "${RELDIR}/${PROJECT_NAME}-${VERSION}-sbom.cdx.json"
@@ -515,7 +719,8 @@ pipeline {
                     sha256sum $FILES > sha256.txt
                     sha512sum $FILES > sha512.txt
                 '''
-                archiveArtifacts artifacts: 'releases/*', fingerprint: true
+                sh 'mkdir -p ci-artifacts && cp -a ${RELDIR}/. ci-artifacts/'
+                archiveArtifacts artifacts: 'ci-artifacts/*', fingerprint: true
             }
         }
 
@@ -525,19 +730,51 @@ pipeline {
                 expression { env.BUILD_TYPE == 'beta' }
             }
             steps {
+                script {
+                    if (fileExists('src/client/gui')) {
+                        unstash 'artifact-vidveil-cli-gui-linux-amd64'
+                        unstash 'artifact-vidveil-cli-gui-linux-arm64'
+                        unstash 'artifact-vidveil-cli-gui-darwin-amd64'
+                        unstash 'artifact-vidveil-cli-gui-darwin-arm64'
+                        unstash 'artifact-vidveil-cli-gui-windows-amd64.exe'
+                        unstash 'artifact-vidveil-cli-gui-windows-arm64.exe'
+                    }
+                }
+                unstash 'artifact-vidveil-linux-amd64'
+                unstash 'artifact-vidveil-linux-arm64'
+                unstash 'artifact-vidveil-darwin-amd64'
+                unstash 'artifact-vidveil-darwin-arm64'
+                unstash 'artifact-vidveil-windows-amd64.exe'
+                unstash 'artifact-vidveil-windows-arm64.exe'
+                unstash 'artifact-vidveil-freebsd-amd64'
+                unstash 'artifact-vidveil-freebsd-arm64'
+                unstash 'artifact-vidveil-cli-linux-amd64'
+                unstash 'artifact-vidveil-cli-linux-arm64'
+                unstash 'artifact-vidveil-cli-darwin-amd64'
+                unstash 'artifact-vidveil-cli-darwin-arm64'
+                unstash 'artifact-vidveil-cli-windows-amd64.exe'
+                unstash 'artifact-vidveil-cli-windows-arm64.exe'
+                unstash 'artifact-vidveil-cli-freebsd-amd64'
+                unstash 'artifact-vidveil-cli-freebsd-arm64'
                 sh 'echo "${VERSION}" > ${RELDIR}/version.txt'
                 sh '''
-                    for f in ${BINDIR}/${PROJECT_NAME}-*; do
+                    for f in ci-artifacts/${PROJECT_NAME}-*; do
                         [ -f "$f" ] || continue
                         cp "$f" ${RELDIR}/
                     done
                 '''
-                sh 'tar -czf ${RELDIR}/${PROJECT_NAME}-${VERSION}-source.tar.gz --exclude=.git --exclude=.github --exclude=.gitea --exclude=.forgejo --exclude=binaries --exclude=releases --exclude=*.tar.gz .'
+                sh 'tar -czf ${RELDIR}/${PROJECT_NAME}-${VERSION}-source.tar.gz --exclude=.git --exclude=.github --exclude=.gitea --exclude=.forgejo --exclude=binaries --exclude=releases --exclude=ci-artifacts --exclude=*.tar.gz .'
                 sh '''
                     docker run --rm \
                         --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                         -v ${WORKSPACE}:/app \
+                        -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
                         -w /app \
+                        -v ${GO_CACHE}:${GO_CACHE} \
+                        -v ${GO_BUILD}:${GO_BUILD} \
+                        -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
+                        -e GOMODCACHE=${GO_CACHE} \
+                        -e GOCACHE=${GO_BUILD} \
                         -e GOFLAGS=-buildvcs=false \
                         casjaysdev/go:latest \
                         cyclonedx-gomod mod -json -output "${RELDIR}/${PROJECT_NAME}-${VERSION}-sbom.cdx.json"
@@ -548,7 +785,8 @@ pipeline {
                     sha256sum $FILES > sha256.txt
                     sha512sum $FILES > sha512.txt
                 '''
-                archiveArtifacts artifacts: 'releases/*', fingerprint: true
+                sh 'mkdir -p ci-artifacts && cp -a ${RELDIR}/. ci-artifacts/'
+                archiveArtifacts artifacts: 'ci-artifacts/*', fingerprint: true
             }
         }
 
@@ -562,19 +800,51 @@ pipeline {
                 }
             }
             steps {
+                script {
+                    if (fileExists('src/client/gui')) {
+                        unstash 'artifact-vidveil-cli-gui-linux-amd64'
+                        unstash 'artifact-vidveil-cli-gui-linux-arm64'
+                        unstash 'artifact-vidveil-cli-gui-darwin-amd64'
+                        unstash 'artifact-vidveil-cli-gui-darwin-arm64'
+                        unstash 'artifact-vidveil-cli-gui-windows-amd64.exe'
+                        unstash 'artifact-vidveil-cli-gui-windows-arm64.exe'
+                    }
+                }
+                unstash 'artifact-vidveil-linux-amd64'
+                unstash 'artifact-vidveil-linux-arm64'
+                unstash 'artifact-vidveil-darwin-amd64'
+                unstash 'artifact-vidveil-darwin-arm64'
+                unstash 'artifact-vidveil-windows-amd64.exe'
+                unstash 'artifact-vidveil-windows-arm64.exe'
+                unstash 'artifact-vidveil-freebsd-amd64'
+                unstash 'artifact-vidveil-freebsd-arm64'
+                unstash 'artifact-vidveil-cli-linux-amd64'
+                unstash 'artifact-vidveil-cli-linux-arm64'
+                unstash 'artifact-vidveil-cli-darwin-amd64'
+                unstash 'artifact-vidveil-cli-darwin-arm64'
+                unstash 'artifact-vidveil-cli-windows-amd64.exe'
+                unstash 'artifact-vidveil-cli-windows-arm64.exe'
+                unstash 'artifact-vidveil-cli-freebsd-amd64'
+                unstash 'artifact-vidveil-cli-freebsd-arm64'
                 sh 'echo "${VERSION}" > ${RELDIR}/version.txt'
                 sh '''
-                    for f in ${BINDIR}/${PROJECT_NAME}-*; do
+                    for f in ci-artifacts/${PROJECT_NAME}-*; do
                         [ -f "$f" ] || continue
                         cp "$f" ${RELDIR}/
                     done
                 '''
-                sh 'tar -czf ${RELDIR}/${PROJECT_NAME}-${VERSION}-source.tar.gz --exclude=.git --exclude=.github --exclude=.gitea --exclude=.forgejo --exclude=binaries --exclude=releases --exclude=*.tar.gz .'
+                sh 'tar -czf ${RELDIR}/${PROJECT_NAME}-${VERSION}-source.tar.gz --exclude=.git --exclude=.github --exclude=.gitea --exclude=.forgejo --exclude=binaries --exclude=releases --exclude=ci-artifacts --exclude=*.tar.gz .'
                 sh '''
                     docker run --rm \
                         --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                         -v ${WORKSPACE}:/app \
+                        -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
                         -w /app \
+                        -v ${GO_CACHE}:${GO_CACHE} \
+                        -v ${GO_BUILD}:${GO_BUILD} \
+                        -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
+                        -e GOMODCACHE=${GO_CACHE} \
+                        -e GOCACHE=${GO_BUILD} \
                         -e GOFLAGS=-buildvcs=false \
                         casjaysdev/go:latest \
                         cyclonedx-gomod mod -json -output "${RELDIR}/${PROJECT_NAME}-${VERSION}-sbom.cdx.json"
@@ -585,7 +855,8 @@ pipeline {
                     sha256sum $FILES > sha256.txt
                     sha512sum $FILES > sha512.txt
                 '''
-                archiveArtifacts artifacts: 'releases/*', fingerprint: true
+                sh 'mkdir -p ci-artifacts && cp -a ${RELDIR}/. ci-artifacts/'
+                archiveArtifacts artifacts: 'ci-artifacts/*', fingerprint: true
             }
         }
 
@@ -613,7 +884,7 @@ pipeline {
                     """
 
                     sh """
-                        docker buildx create --name ${PROJECT_NAME}-builder --use 2>/dev/null || docker buildx use ${PROJECT_NAME}-builder
+                        docker buildx create --name multiarch-builder --use 2>/dev/null || docker buildx use multiarch-builder
                         docker buildx build \
                             -f docker/Dockerfile \
                             --platform linux/amd64,linux/arm64 \
@@ -667,7 +938,7 @@ pipeline {
                     """
 
                     sh """
-                        docker buildx create --name ${PROJECT_NAME}-devel-builder --use 2>/dev/null || docker buildx use ${PROJECT_NAME}-devel-builder
+                        docker buildx create --name multiarch-builder --use 2>/dev/null || docker buildx use multiarch-builder
                         docker buildx build \
                             -f docker/Dockerfile.dev \
                             --platform linux/amd64,linux/arm64 \
@@ -712,6 +983,7 @@ pipeline {
 
     post {
         always {
+            sh 'if [ -n "${RUN_DIR}" ] && [ -d "${RUN_DIR}" ]; then rm -r -- "${RUN_DIR}"; fi'
             cleanWs()
         }
     }

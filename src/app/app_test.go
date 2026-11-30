@@ -613,11 +613,10 @@ func TestPrintComplianceReport_Enabled(t *testing.T) {
 func TestPrintComplianceDataSummaryUsesConfiguredSQLiteAndAuditIntegrity(t *testing.T) {
 	dataDir := t.TempDir()
 	cfg := config.DefaultAppConfig()
-	cfg.Server.Database.SQLite.Dir = filepath.Join(dataDir, "db")
-	cfg.Server.Database.SQLite.ServerDB = "server.db"
+	cfg.Server.Database.URL = filepath.Join(dataDir, "db", "server.db")
 	auditPath := filepath.Join(dataDir, "logs", "audit.log")
 	cfg.Server.Logs.Audit.Filename = auditPath
-	manager, err := database.NewSchemaManager(filepath.Join(cfg.Server.Database.SQLite.Dir, cfg.Server.Database.SQLite.ServerDB))
+	manager, err := database.NewSchemaManager(cfg.Server.Database.URL)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -643,6 +642,50 @@ func TestPrintComplianceDataSummaryUsesConfiguredSQLiteAndAuditIntegrity(t *test
 	out := captureStdout(func() { printComplianceDataSummary(dataDir, cfg) })
 	if !strings.Contains(out, "compliance events (30 days): 1") || !strings.Contains(out, "Audit log integrity: intact (1 entries)") {
 		t.Fatalf("compliance data summary missing queried values: %q", out)
+	}
+}
+
+func TestOpenConfiguredSchemaManagerUsesDatabaseURL(t *testing.T) {
+	dataDir := t.TempDir()
+	cfg := config.DefaultAppConfig()
+	cfg.Server.Database.URL = filepath.Join(dataDir, "custom", "server.db")
+	cfg.Server.Database.Pool = config.DatabasePoolConfig{
+		MaxOpen:     3,
+		MaxIdle:     2,
+		MaxLifetime: "5m",
+		MaxIdleTime: "1m",
+	}
+
+	manager, err := openConfiguredSchemaManager(cfg, "", dataDir)
+	if err != nil {
+		t.Fatalf("openConfiguredSchemaManager(): %v", err)
+	}
+	defer func() { _ = manager.Close() }()
+	if err := manager.RunMigrations(); err != nil {
+		t.Fatalf("RunMigrations(): %v", err)
+	}
+	if _, err := os.Stat(cfg.Server.Database.URL); err != nil {
+		t.Fatalf("configured database file was not created: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, "db", "server.db")); !os.IsNotExist(err) {
+		t.Fatalf("default database path exists despite configured URL; stat error = %v", err)
+	}
+}
+
+func TestOpenConfiguredSchemaManagerUsesRemoteDatabaseConfig(t *testing.T) {
+	cfg := config.DefaultAppConfig()
+	cfg.Server.Database.Driver = "libsql"
+	cfg.Server.Database.URL = "libsql://database.invalid"
+	cfg.Server.Database.Token = "test-token"
+	cfg.Server.Database.Pool = config.DatabasePoolConfig{MaxOpen: 4, MaxIdle: 2, MaxLifetime: "5m", MaxIdleTime: "1m"}
+
+	manager, err := openConfiguredSchemaManager(cfg, "", t.TempDir())
+	if err != nil {
+		t.Fatalf("openConfiguredSchemaManager(): %v", err)
+	}
+	defer func() { _ = manager.Close() }()
+	if got := manager.GetAppDatabase().Driver(); got != database.DriverLibSQL {
+		t.Errorf("database driver = %q, want %q", got, database.DriverLibSQL)
 	}
 }
 
@@ -1423,6 +1466,28 @@ func TestIsDatabaseEmpty_WithSettingsRow_ReturnsFalse(t *testing.T) {
 
 	if isDatabaseEmpty(cfgDir, dataDir) {
 		t.Error("isDatabaseEmpty with settings rows: expected false")
+	}
+}
+
+func TestDatabaseHasNoSettings_QueryErrorFailsClosed(t *testing.T) {
+	manager, err := database.NewSchemaManagerWithConfig(database.DatabaseConfig{
+		Driver: database.DriverSQLite,
+		Path:   filepath.Join(t.TempDir(), "server.db"),
+	})
+	if err != nil {
+		t.Fatal("open schema manager:", err)
+	}
+	appDB := manager.GetAppDatabase()
+	if err := manager.Close(); err != nil {
+		t.Fatal("close schema manager:", err)
+	}
+
+	empty, err := databaseHasNoSettings(appDB)
+	if err == nil {
+		t.Fatal("databaseHasNoSettings error = nil, want closed database error")
+	}
+	if empty {
+		t.Fatal("databaseHasNoSettings returned empty on database error")
 	}
 }
 

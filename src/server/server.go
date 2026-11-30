@@ -73,6 +73,10 @@ type GeoIPBlocker interface {
 	IsBlocked(ipStr string) bool
 }
 
+type GeoIPRequestBlocker interface {
+	IsBlockedForRequest(ipStr string, isTor bool) bool
+}
+
 // IPBlocklistChecker is a minimal interface for IP/domain blocklist checks per AI.md PART 11
 type IPBlocklistChecker interface {
 	IsBlocked(ipOrDomain string) bool
@@ -644,6 +648,34 @@ func (s *Server) SetBlocklistService(b IPBlocklistChecker) {
 // SetIPBlockService configures permanent and persisted temporary IP blocks.
 func (s *Server) SetIPBlockService(service *ipblock.Service) { s.ipBlocks = service }
 
+// RefreshDatabaseDependencies reinstalls handlers that require remote secrets
+// after the database recovery sequence has completed.
+func (s *Server) RefreshDatabaseDependencies() error {
+	if s.migrationMgr == nil || s.migrationMgr.GetAppDatabase() == nil {
+		return fmt.Errorf("database manager is unavailable")
+	}
+	db := s.migrationMgr.GetAppDatabase()
+	secrets := secret.NewManager(db)
+	if err := secrets.EnsureSecrets(context.Background()); err != nil {
+		return err
+	}
+	manager, err := apitoken.NewManager(db, s.appConfig.Server.Security.EncryptionKey)
+	if err != nil {
+		return err
+	}
+	s.secretsMgr = secrets
+	s.tokenManager = manager
+	if s.searchHandler != nil {
+		s.searchHandler.SetSecretsManager(secrets)
+		s.searchHandler.SetOwnerTokenManager(manager)
+		s.searchHandler.SetDatabase(db)
+		if err := s.metrics.SetPersistence(db); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // setupMiddleware configures middleware
 func (s *Server) setupMiddleware() {
 	// Middleware execution order per AI.md PART 5 / PART 16 spec (first Use = first to execute):
@@ -713,6 +745,17 @@ func (s *Server) setupMiddleware() {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			requestLimit := maxBodyBytes
 			r.Body = http.MaxBytesReader(w, r.Body, requestLimit)
+			next.ServeHTTP(w, r)
+		})
+	})
+	// Reject state-changing requests during database maintenance before CSRF
+	// middleware attempts to load its remote-only secret.
+	s.router.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if s.searchHandler != nil {
+				s.searchHandler.MaintenanceModeMiddleware(next).ServeHTTP(w, r)
+				return
+			}
 			next.ServeHTTP(w, r)
 		})
 	})
@@ -1310,6 +1353,9 @@ func (s *Server) setupRoutes() {
 	// database ping and the scheduler running-state check.
 	h.SetDatabase(s.migrationMgr.GetAppDatabase())
 	h.SetOwnerTokenManager(s.tokenManager)
+	h.SetOwnerTokenDelivery(func(w http.ResponseWriter, r *http.Request, token string) {
+		s.redirectOwnerTokenReveal(w, r, token, "", true, "")
+	})
 	if s.scheduler != nil {
 		h.SetScheduler(s.scheduler)
 	}
@@ -1321,7 +1367,6 @@ func (s *Server) setupRoutes() {
 	s.router.Use(torRequestMetricMiddleware)
 
 	// Maintenance mode middleware (applied globally, but allows admin access)
-	s.router.Use(h.MaintenanceModeMiddleware)
 
 	// Static files (no age verification needed)
 	staticFS, _ := fs.Sub(embeddedFS, "static")
@@ -1334,10 +1379,6 @@ func (s *Server) setupRoutes() {
 	// Age verification endpoints (before middleware)
 	s.router.Get("/age-verify", h.AgeVerifyPage)
 	s.router.Post("/age-verify", h.AgeVerifySubmit)
-
-	// Content restriction endpoints (before middleware)
-	s.router.Get("/content-restricted", h.ContentRestrictedPage)
-	s.router.Post("/content-restricted", h.ContentRestrictedSubmit)
 
 	// Zero-JS site-banner dismissal per AI.md PART 16 "Site Banner"
 	s.router.Post("/announcements/dismiss", h.AnnouncementDismiss)
@@ -1418,8 +1459,8 @@ func (s *Server) setupRoutes() {
 	var server *handler.ServerHandler
 	gql := graphql.NewHandler(s.appConfig, s.engineMgr)
 	gql.SetSearchRecorder(h.RecordRecentSearch)
-	// GraphQL read fields reuse the REST handlers so their response shapes,
-	// authentication scopes, cookie behavior, and owner isolation stay aligned.
+	// GraphQL public read fields reuse the REST handlers so their response
+	// shapes stay aligned with the public API contract.
 	registerGraphQLRead := func(name string, endpoint http.HandlerFunc) {
 		gql.SetReadOperation(name, func(request *http.Request, args map[string]any) (string, error) {
 			if name == "engineDetails" {
@@ -1431,11 +1472,6 @@ func (s *Server) setupRoutes() {
 			if name == "searchBatch" {
 				return graphql.CaptureJSONPost(endpoint, request, map[string]any{"queries": args["queries"]})
 			}
-			if name == "operatorStatus" {
-				return graphql.CaptureResponse(func(w http.ResponseWriter, r *http.Request) {
-					s.requireOperatorToken(endpoint).ServeHTTP(w, r)
-				}, request)
-			}
 			return graphql.CaptureResponse(endpoint, request)
 		})
 	}
@@ -1445,7 +1481,6 @@ func (s *Server) setupRoutes() {
 	registerGraphQLRead("stats", h.APIStats)
 	registerGraphQLRead("version", h.APIVersion)
 	registerGraphQLRead("healthz", h.APIHealthCheck)
-	registerGraphQLRead("operatorStatus", h.OperatorStatus)
 	registerGraphQLRead("serverAbout", func(w http.ResponseWriter, r *http.Request) { s.serverHandler.APIAbout(w, r) })
 	registerGraphQLRead("serverPrivacy", func(w http.ResponseWriter, r *http.Request) { s.serverHandler.APIPrivacy(w, r) })
 	registerGraphQLRead("serverDpo", func(w http.ResponseWriter, r *http.Request) { s.serverHandler.APIDPO(w, r) })
@@ -1456,10 +1491,6 @@ func (s *Server) setupRoutes() {
 	registerGraphQLRead("serverSecurity", func(w http.ResponseWriter, r *http.Request) { s.serverHandler.APISecurity(w, r) })
 	registerGraphQLRead("serverSecurityPolicy", func(w http.ResponseWriter, r *http.Request) { s.serverHandler.APISecurityPolicy(w, r) })
 	registerGraphQLRead("serverSecurityThanks", func(w http.ResponseWriter, r *http.Request) { s.serverHandler.APISecurityThanks(w, r) })
-	registerGraphQLRead("preferences", h.PreferencesAPIGet)
-	registerGraphQLRead("preferenceSync", h.PreferencesExport)
-	registerGraphQLRead("preferenceTokens", s.ownerTokensAPIList)
-	registerGraphQLRead("favorites", h.FavoritesAPIList)
 	registerGraphQLRead("openAPI", swagger.SpecHandler(s.appConfig))
 
 	// Interactive documentation pages use the shared server-rendered shell.
@@ -1468,8 +1499,6 @@ func (s *Server) setupRoutes() {
 
 	// Routes that require age verification (project-specific per PART 14)
 	s.router.Group(func(r chi.Router) {
-		// Content restriction check comes first (geographic restrictions)
-		r.Use(h.ContentRestrictionMiddleware)
 		// Age verification check comes second
 		r.Use(h.AgeVerifyMiddleware)
 
@@ -2391,18 +2420,27 @@ func (s *Server) geoIPMiddleware(next http.Handler) http.Handler {
 			return
 		}
 		blocker := s.geoIPBlocker
-		if blocker == nil || !s.appConfig.Server.GeoIP.Enabled {
+		if blocker == nil {
 			next.ServeHTTP(w, r)
 			return
 		}
-		// Only enforce when deny_countries or allow_countries is configured
+		policy := s.appConfig.Server.GeoIP
 		if len(s.appConfig.Server.GeoIP.DenyCountries) == 0 &&
-			len(s.appConfig.Server.GeoIP.AllowCountries) == 0 {
+			len(s.appConfig.Server.GeoIP.AllowCountries) == 0 &&
+			policy.UnknownBehavior != "deny" && policy.TorBehavior != "deny" {
 			next.ServeHTTP(w, r)
 			return
 		}
 		ip := extractClientIP(r)
-		if ip != "" && blocker.IsBlocked(ip) {
+		blocked := false
+		if ip != "" {
+			if requestBlocker, ok := blocker.(GeoIPRequestBlocker); ok {
+				blocked = requestBlocker.IsBlockedForRequest(ip, urlvar.IsTorRequest(r))
+			} else {
+				blocked = blocker.IsBlocked(ip)
+			}
+		}
+		if blocked {
 			handler.SendNegotiatedError(w, r, handler.CodeForbidden, i18n.Translate(i18n.DetectLocale(r), "error.country_blocked"))
 			return
 		}

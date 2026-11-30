@@ -63,7 +63,7 @@ func normalizeDatabaseDriver(driver string) string {
 	switch strings.ToLower(strings.TrimSpace(driver)) {
 	case "libsql", "turso":
 		return "libsql"
-	case "sqlite", "sqlite2", "sqlite3", "file", "":
+	case "sqlite", "sqlite2", "sqlite3", "":
 		return "sqlite"
 	default:
 		return strings.ToLower(strings.TrimSpace(driver))

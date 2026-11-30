@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -52,7 +53,7 @@ func TestServerPageAccessibilityMarkup(t *testing.T) {
 	client := httpClient(t)
 	paths := []string{
 		"/", "/search?q=accessibility", "/favorites", "/age-verify",
-		"/content-restricted", "/server/about", "/server/privacy",
+		"/server/about", "/server/privacy",
 		"/server/contact", "/server/help", "/server/help/mcp",
 		"/server/preferences", "/server/preferences/tokens", "/server/terms",
 		"/server/dpo", "/server/security", "/server/security/policy",
@@ -231,21 +232,27 @@ func TestOwnerTokenFavoritesAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	responseBody, err := io.ReadAll(response.Body)
+	closeErr := response.Body.Close()
 	if err != nil {
-		_ = response.Body.Close()
 		t.Fatal(err)
 	}
-	response.Body.Close()
+	if closeErr != nil {
+		t.Fatal(closeErr)
+	}
 	var created struct {
 		Data struct {
+			Favorite struct {
+				ID  int    `json:"id"`
+				URL string `json:"url"`
+			} `json:"favorite"`
 			OwnerToken string `json:"owner_token"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(responseBody, &created); err != nil {
 		t.Fatal(err)
 	}
-	if response.StatusCode != http.StatusOK || created.Data.OwnerToken == "" {
-		t.Fatalf("anonymous favorite creation = %d, owner token present=%t, body=%s", response.StatusCode, created.Data.OwnerToken != "", responseBody)
+	if response.StatusCode != http.StatusCreated || created.Data.OwnerToken == "" || created.Data.Favorite.ID == 0 || created.Data.Favorite.URL != "https://example.test/e2e" {
+		t.Fatalf("anonymous favorite creation = %d, owner token present=%t, favorite id=%d, favorite URL=%q", response.StatusCode, created.Data.OwnerToken != "", created.Data.Favorite.ID, created.Data.Favorite.URL)
 	}
 	client.Jar.SetCookies(baseURL, append(client.Jar.Cookies(baseURL), &http.Cookie{Name: "vidveil_owner_token_ab5213f6", Value: created.Data.OwnerToken, Path: "/"}))
 
@@ -272,10 +279,13 @@ func TestOwnerTokenFavoritesAPI(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer response.Body.Close()
 		result, err := io.ReadAll(response.Body)
+		closeErr := response.Body.Close()
 		if err != nil {
 			t.Fatal(err)
+		}
+		if closeErr != nil {
+			t.Fatal(closeErr)
 		}
 		return response.StatusCode, string(result)
 	}
@@ -302,10 +312,13 @@ func TestOwnerTokenFavoritesAPI(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer response.Body.Close()
 		body, err := io.ReadAll(response.Body)
+		closeErr := response.Body.Close()
 		if err != nil {
 			t.Fatal(err)
+		}
+		if closeErr != nil {
+			t.Fatal(closeErr)
 		}
 		return response.StatusCode, body
 	}
@@ -380,6 +393,41 @@ func TestOwnerTokenFavoritesAPI(t *testing.T) {
 	status, apiBody = callJSON(http.MethodDelete, "/api/v1/server/preferences/tokens/"+linked.Data.ID, rotated.Data.Token, "")
 	if status != http.StatusOK {
 		t.Fatalf("linked-token revoke = %d %s", status, apiBody)
+	}
+	status, apiBody = callJSON(http.MethodPost, "/api/v1/favorites/import", rotated.Data.Token,
+		`{"favorites":[{"url":"https://example.test/import-one","title":"Imported one"},{"url":"https://example.test/import-two","title":"Imported two"}]}`)
+	var imported struct {
+		Data struct {
+			Imported int `json:"imported"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(apiBody, &imported); err != nil || status != http.StatusOK || imported.Data.Imported != 2 {
+		t.Fatalf("owner favorites import = %d %s", status, apiBody)
+	}
+	ownedList, body = get(t, client, "/api/v1/favorites", map[string]string{"Authorization": "Bearer " + rotated.Data.Token, "Accept": "application/json"})
+	if ownedList.StatusCode != http.StatusOK || !strings.Contains(body, "Imported one") || !strings.Contains(body, "Imported two") {
+		t.Fatalf("favorites after import = %d %s", ownedList.StatusCode, body)
+	}
+	status, apiBody = callJSON(http.MethodDelete, "/api/v1/favorites/"+strconv.Itoa(created.Data.Favorite.ID), rotated.Data.Token, "")
+	if status != http.StatusOK {
+		t.Fatalf("owner favorite delete = %d %s", status, apiBody)
+	}
+	ownedList, body = get(t, client, "/api/v1/favorites", map[string]string{"Authorization": "Bearer " + rotated.Data.Token, "Accept": "application/json"})
+	if ownedList.StatusCode != http.StatusOK || strings.Contains(body, "Owner-scoped favorite") || !strings.Contains(body, "Imported one") {
+		t.Fatalf("favorites after delete = %d %s", ownedList.StatusCode, body)
+	}
+	status, apiBody = callJSON(http.MethodDelete, "/api/v1/favorites", rotated.Data.Token, "")
+	if status != http.StatusOK {
+		t.Fatalf("owner favorites clear = %d %s", status, apiBody)
+	}
+	ownedList, body = get(t, client, "/api/v1/favorites", map[string]string{"Authorization": "Bearer " + rotated.Data.Token, "Accept": "application/json"})
+	var cleared struct {
+		Data struct {
+			Favorites []json.RawMessage `json:"favorites"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(body), &cleared); err != nil || ownedList.StatusCode != http.StatusOK || len(cleared.Data.Favorites) != 0 {
+		t.Fatalf("favorites after clear = %d %s", ownedList.StatusCode, body)
 	}
 }
 

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Regression tests for the open-redirect guard on user-supplied ?redirect /
-// redirect= form fields (age-verify and content-restricted acknowledgment
+// redirect= form fields (age-verify and
 // flows, and the favorites toggle's return path). The previous check was a bare
 // strings.HasPrefix(target, "/"), which accepts protocol-relative targets
 // ("//evil.com", "/\evil.com") that browsers resolve to an off-site host.
@@ -102,45 +102,9 @@ func TestAgeVerifyPage_AlreadyVerified_ProtocolRelativeRedirect_FallsBackHome(t 
 	assertSameSiteLocation(t, "AgeVerifyPage", w)
 }
 
-func TestContentRestrictedSubmit_ProtocolRelativeRedirect_FallsBackHome(t *testing.T) {
-	h := newAPITestHandler()
-	form := url.Values{"redirect": {"//evil.example/phish"}}
-	r := httptest.NewRequest(http.MethodPost, "/content-restricted/submit", strings.NewReader(form.Encode()))
-	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	w := httptest.NewRecorder()
-
-	h.ContentRestrictedSubmit(w, r)
-
-	assertSameSiteLocation(t, "ContentRestrictedSubmit", w)
-}
-
-func TestContentRestrictedPage_AlreadyAcked_ProtocolRelativeRedirect_FallsBackHome(t *testing.T) {
-	h := newAPITestHandler()
-	r := httptest.NewRequest(http.MethodGet, "/content-restricted?redirect=%2F%2Fevil.example%2Fphish", nil)
-	r.AddCookie(&http.Cookie{Name: contentRestrictionAckCookieName, Value: "1"})
-	w := httptest.NewRecorder()
-
-	h.ContentRestrictedPage(w, r)
-
-	assertSameSiteLocation(t, "ContentRestrictedPage", w)
-}
-
-func TestFavoritesToggle_BackslashRedirect_FallsBackFavorites(t *testing.T) {
-	h := newAPITestHandler()
-	form := url.Values{
-		"redirect": {"/\\evil.example/phish"},
-		"url":      {"https://example.com/video"},
-		"title":    {"Example"},
-	}
-	r := httptest.NewRequest(http.MethodPost, "/favorites/save", strings.NewReader(form.Encode()))
-	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	w := httptest.NewRecorder()
-
-	h.FavoritesSave(w, r)
-
-	// The guard makes the handler fall back to its own /favorites default.
-	if loc := w.Header().Get("Location"); loc != "/favorites" {
-		t.Errorf("FavoritesSave backslash redirect: Location = %q, want /favorites", loc)
+func TestFavoritesToggle_BackslashRedirect_IsRejected(t *testing.T) {
+	if got := safeLocalRedirect("/\\evil.example/phish"); got != "/" {
+		t.Errorf("safeLocalRedirect backslash target = %q, want /", got)
 	}
 }
 

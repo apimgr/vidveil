@@ -33,10 +33,8 @@ if ! command -v docker >/dev/null 2>&1; then
   echo "ERROR: docker is required to run this test script" >&2
   exit 69
 fi
-DOCKER_TEST_SUFFIX="$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
+DOCKER_TEST_SUFFIX="$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8)"
 DOCKER_TEST_CONTAINER="${DOCKER_PROJECT_NAME}-${DOCKER_TEST_SUFFIX}"
-DOCKER_BIN_DIR="${BINDIR:-}"
-DOCKER_CLEANUP_BINDIR=false
 DOCKER_MEM="${DOCKER_MEM:-4g}"
 DOCKER_CPUS="${DOCKER_CPUS:-2}"
 DOCKER_CPU_SHARES="${DOCKER_CPU_SHARES:-256}"
@@ -53,16 +51,16 @@ DOCKER_TESTS_RUN=0
 DOCKER_TESTS_PASSED=0
 DOCKER_TESTS_FAILED=0
 
-# Per PART 13: ALWAYS create org directory first, then use temp directories with org/project structure
-# NEVER use project directory or bare /tmp
-mkdir -p "${TMPDIR:-/tmp}/${DOCKER_PROJECT_ORG}"
-DOCKER_TEMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/${DOCKER_PROJECT_ORG}/${DOCKER_INTERNAL_NAME}-XXXXXX")
-if [ -z "${DOCKER_BIN_DIR}" ]; then
-  DOCKER_BIN_DIR="${DOCKER_TEMP_DIR}/binaries"
-fi
+DOCKER_TMP_ROOT="${TMPDIR:-${HOME}/.local/tmp}"
+DOCKER_PROJECT_TMP_DIR="${DOCKER_TMP_ROOT}/${DOCKER_PROJECT_ORG}/${DOCKER_INTERNAL_NAME}"
+mkdir -p "${DOCKER_PROJECT_TMP_DIR}/runs" "${DOCKER_PROJECT_TMP_DIR}/go/mod" "${DOCKER_PROJECT_TMP_DIR}/go/build"
+DOCKER_TEMP_DIR="$(mktemp -d "${DOCKER_PROJECT_TMP_DIR}/runs/${DOCKER_INTERNAL_NAME}-XXXXXX")"
+chmod 0700 "${DOCKER_TEMP_DIR}"
+DOCKER_BIN_DIR="${DOCKER_TEMP_DIR}/bin"
 DOCKER_CONTAINER_REGISTRY="${DOCKER_TEMP_DIR}/containers"
 touch "${DOCKER_CONTAINER_REGISTRY}"
 mkdir -p "${DOCKER_TEMP_DIR}/config" "${DOCKER_TEMP_DIR}/data"
+mkdir -p "${DOCKER_TEMP_DIR}/tmp"
 chmod 0700 "${DOCKER_TEMP_DIR}/config" "${DOCKER_TEMP_DIR}/data"
 cat >"${DOCKER_TEMP_DIR}/config/server.yml" <<'EOF'
 server:
@@ -85,48 +83,34 @@ server:
       window: 60
     global_burst: 10000
 EOF
-DOCKER_GO_CACHE="${GO_CACHE:-${HOME}/go/pkg/mod}"
-DOCKER_GO_BUILD="${GO_BUILD:-${HOME}/.cache/go-build/${DOCKER_PROJECT_NAME}}"
+DOCKER_GO_CACHE="${GO_CACHE:-${DOCKER_PROJECT_TMP_DIR}/go/mod}"
+DOCKER_GO_BUILD="${GO_BUILD:-${DOCKER_PROJECT_TMP_DIR}/go/build}"
 mkdir -p "${DOCKER_GO_CACHE}" "${DOCKER_GO_BUILD}"
 # ShellCheck does not count the indirect EXIT trap invocation.
 # shellcheck disable=SC2329
-cleanup_docker_test_artifacts() {
+__cleanup_docker_test_artifacts() {
   local container_name
   if [ -f "${DOCKER_CONTAINER_REGISTRY}" ]; then
     while IFS= read -r container_name; do
       [ -n "${container_name}" ] || continue
-      if docker_resource_matches_run container "${container_name}"; then
-        timeout -k 5 30 docker rm -f "${container_name}" >/dev/null 2>&1 || true
+      if __docker_resource_matches_run container "${container_name}"; then
+        timeout -k 5 30 docker stop "${container_name}" >/dev/null 2>&1 || true
       fi
     done <"${DOCKER_CONTAINER_REGISTRY}"
   fi
-  if [ "${DOCKER_CLEANUP_BINDIR}" = true ]; then
-    rm -rf "${DOCKER_BIN_DIR}"
-  fi
-  rm -rf "${DOCKER_TEMP_DIR}"
+  rm -r -- "${DOCKER_TEMP_DIR}"
 }
 # ShellCheck does not follow calls from the cleanup function used by EXIT.
 # shellcheck disable=SC2329
-docker_resource_matches_run() {
+__docker_resource_matches_run() {
   local kind="$1" name="$2" label=""
   [ "${kind}" = container ] || return 1
   label=$(timeout -k 5 "${DOCKER_EXEC_TIMEOUT:-60}" docker inspect --format '{{ index .Config.Labels "vidveil.test-run" }}' "${name}" 2>/dev/null || true)
   [ "${label}" = "${DOCKER_TEST_SUFFIX}" ]
 }
-trap cleanup_docker_test_artifacts EXIT
+trap __cleanup_docker_test_artifacts EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-case "${DOCKER_BIN_DIR}" in
-  /*) ;;
-  *) DOCKER_BIN_DIR="${DOCKER_PROJECT_ROOT}/${DOCKER_BIN_DIR}" ;;
-esac
-if [ -L "${DOCKER_BIN_DIR}" ] || { [ -e "${DOCKER_BIN_DIR}" ] && [ ! -d "${DOCKER_BIN_DIR}" ]; }; then
-  echo "ERROR: BINDIR must be a directory and cannot be a symlink: ${DOCKER_BIN_DIR}" >&2
-  exit 73
-fi
-if [ ! -e "${DOCKER_BIN_DIR}" ]; then
-  DOCKER_CLEANUP_BINDIR=true
-fi
 echo "Vidveil Docker Integration Tests"
 echo "================================="
 echo "Temp dir: ${DOCKER_TEMP_DIR}"
@@ -270,7 +254,7 @@ __check_overlay_health() {
     else
       __fail "I2P is not running"
     fi
-    if __docker_exec "${DOCKER_TEST_CONTAINER}" sh -c 'find /data/i2p -type f -size +0 | grep . >/dev/null'; then
+    if __docker_exec "${DOCKER_TEST_CONTAINER}" sh -c 'find /data/i2p -type f -size +0 | grep -- . >/dev/null'; then
       __pass "I2P destination key persisted"
     else
       __fail "I2P destination key was not persisted"
@@ -318,37 +302,37 @@ timeout -k 30 "${DOCKER_TIMEOUT}" docker run --rm --no-healthcheck \
   --name "${DOCKER_BUILD_CONTAINER}" \
   --label "vidveil.test-run=${DOCKER_TEST_SUFFIX}" \
   --memory="${DOCKER_MEM}" --cpus="${DOCKER_CPUS}" --cpu-shares="${DOCKER_CPU_SHARES}" \
-  --tmpfs "/tmp/apimgr/${DOCKER_INTERNAL_NAME}-${DOCKER_TEST_SUFFIX}:rw,exec,size=2g" \
   -v "${DOCKER_PROJECT_ROOT}:/app:ro" \
+  -v "${DOCKER_PROJECT_TMP_DIR}:${DOCKER_PROJECT_TMP_DIR}" \
   -v "${DOCKER_BIN_DIR}:/build" \
-  -v "${DOCKER_GO_CACHE}:/usr/local/share/go/pkg/mod" \
-  -v "${DOCKER_GO_BUILD}:/usr/local/share/go/cache" \
   -w /app -e CGO_ENABLED=0 -e GOFLAGS=-buildvcs=false \
-  -e TMPDIR="/tmp/apimgr/${DOCKER_INTERNAL_NAME}-${DOCKER_TEST_SUFFIX}" \
+  -e PROJECT_TMP_DIR="${DOCKER_PROJECT_TMP_DIR}" \
+  -e RUN_DIR="${DOCKER_TEMP_DIR}" \
+  -e TMPDIR="${DOCKER_TEMP_DIR}" \
+  -e GOMODCACHE="${DOCKER_GO_CACHE}" \
+  -e GOCACHE="${DOCKER_GO_BUILD}" \
   -e PROJECT_NAME="${DOCKER_PROJECT_NAME}" \
   -e BUILD_LDFLAGS="${DOCKER_BUILD_LDFLAGS}" -e CLI_LDFLAGS="${DOCKER_CLI_LDFLAGS}" \
-  casjaysdev/go:latest sh -c 'set -eu; go mod download; \
+  casjaysdev/go:latest sh -c 'set -eu; go mod download; go run ./src/specgen --check --output-dir "$RUN_DIR/generated-api"; \
     go build -buildvcs=false -gcflags "all=-N -l" -ldflags "$BUILD_LDFLAGS" -o "/build/$PROJECT_NAME" ./src; \
     if [ -d src/client ]; then go build -buildvcs=false -gcflags "all=-N -l" -ldflags "$CLI_LDFLAGS" -o "/build/$PROJECT_NAME-cli" ./src/client; fi'
 if [ ! -f "${DOCKER_BIN_DIR}/${DOCKER_PROJECT_NAME}" ]; then
   echo -e "${DOCKER_RED}x Build failed${DOCKER_NC}"
   exit 1
 fi
-DOCKER_BINARY_DIR="${DOCKER_BIN_DIR}"
-cp -a "${DOCKER_BINARY_DIR}/." "${DOCKER_TEMP_DIR}/"
 __pass "Server and CLI binaries built successfully"
 
 # Step 3: Test server binary info
 __info "Testing server binary..."
 # Capture full output first to avoid SIGPIPE from `| head -1` with pipefail
-VERSION_OUT=$(__docker_run -v "${DOCKER_TEMP_DIR}":/app alpine:latest "/app/${DOCKER_PROJECT_NAME}" --version 2>&1 || true)
+VERSION_OUT=$(__docker_run -v "${DOCKER_TEMP_DIR}":/app alpine:latest "/app/bin/${DOCKER_PROJECT_NAME}" --version 2>&1 || true)
 VERSION=$(printf '%s\n' "$VERSION_OUT" | head -1)
 if [ -n "$VERSION" ]; then
   __pass "Server version check: $VERSION"
 else
   __fail "Server version check failed"
 fi
-SERVER_HELP_OUT=$(__docker_run -v "${DOCKER_TEMP_DIR}":/app alpine:latest "/app/${DOCKER_PROJECT_NAME}" --help 2>&1 || true)
+SERVER_HELP_OUT=$(__docker_run -v "${DOCKER_TEMP_DIR}":/app alpine:latest "/app/bin/${DOCKER_PROJECT_NAME}" --help 2>&1 || true)
 if grep -qi -- "${DOCKER_PROJECT_NAME}" <<<"${SERVER_HELP_OUT}"; then
   __pass "Server help check"
 else
@@ -357,7 +341,7 @@ fi
 
 # Step 4: Binary rename test (per AI.md PART 7: binary renames itself gracefully)
 __info "Testing binary rename behavior..."
-cp "${DOCKER_TEMP_DIR}/${DOCKER_PROJECT_NAME}" "${DOCKER_TEMP_DIR}/myveil"
+cp "${DOCKER_BIN_DIR}/${DOCKER_PROJECT_NAME}" "${DOCKER_TEMP_DIR}/myveil"
 RENAMED_HELP_OUT=$(__docker_run -v "${DOCKER_TEMP_DIR}":/app alpine:latest /app/myveil --help 2>&1 || true)
 RENAMED_HELP=$(printf '%s\n' "$RENAMED_HELP_OUT" | head -5)
 if grep -qi -- "myveil" <<<"$RENAMED_HELP"; then
@@ -365,31 +349,31 @@ if grep -qi -- "myveil" <<<"$RENAMED_HELP"; then
 else
   __fail "Binary rename: --help does not reflect new binary name"
 fi
-rm -f "${DOCKER_TEMP_DIR}/myveil"
+rm -- "${DOCKER_TEMP_DIR}/myveil"
 
 # Step 5: Test CLI binary info
 __info "Testing CLI binary..."
-CLI_VERSION_OUT=$(__docker_run -v "${DOCKER_TEMP_DIR}":/app alpine:latest "/app/${DOCKER_PROJECT_NAME}-cli" --version 2>&1 || true)
+CLI_VERSION_OUT=$(__docker_run -v "${DOCKER_TEMP_DIR}":/app alpine:latest "/app/bin/${DOCKER_PROJECT_NAME}-cli" --version 2>&1 || true)
 CLI_VERSION=$(printf '%s\n' "$CLI_VERSION_OUT" | head -1)
 if [ -n "$CLI_VERSION" ]; then
   __pass "CLI version check: $CLI_VERSION"
 else
   __fail "CLI version check failed"
 fi
-CLI_HELP_OUT=$(__docker_run -v "${DOCKER_TEMP_DIR}":/app alpine:latest "/app/${DOCKER_PROJECT_NAME}-cli" --help 2>&1 || true)
+CLI_HELP_OUT=$(__docker_run -v "${DOCKER_TEMP_DIR}":/app alpine:latest "/app/bin/${DOCKER_PROJECT_NAME}-cli" --help 2>&1 || true)
 if grep -qi -- "${DOCKER_PROJECT_NAME}" <<<"${CLI_HELP_OUT}"; then
   __pass "CLI help check"
 else
   __fail "CLI help check failed"
 fi
-cp "${DOCKER_TEMP_DIR}/${DOCKER_PROJECT_NAME}-cli" "${DOCKER_TEMP_DIR}/myveil-cli"
+cp "${DOCKER_BIN_DIR}/${DOCKER_PROJECT_NAME}-cli" "${DOCKER_TEMP_DIR}/myveil-cli"
 RENAMED_CLI_HELP_OUT=$(__docker_run -v "${DOCKER_TEMP_DIR}":/app alpine:latest /app/myveil-cli --help 2>&1 || true)
 if grep -qi -- "myveil-cli" <<<"${RENAMED_CLI_HELP_OUT}"; then
   __pass "CLI binary rename: --help shows new name"
 else
   __fail "CLI binary rename: --help does not reflect new binary name"
 fi
-rm -f "${DOCKER_TEMP_DIR}/myveil-cli"
+rm -- "${DOCKER_TEMP_DIR}/myveil-cli"
 
 # Step 6: Start the binary in an Alpine application container per PART 28/31
 __info "Starting vidveil server..."
@@ -398,15 +382,16 @@ if timeout -k 5 "${DOCKER_EXEC_TIMEOUT:-60}" docker container inspect "${DOCKER_
   exit 73
 fi
 printf '%s\n' "${DOCKER_TEST_CONTAINER}" >>"${DOCKER_CONTAINER_REGISTRY}"
-timeout -k 30 "${DOCKER_TIMEOUT}" docker run -d --no-healthcheck \
+timeout -k 30 "${DOCKER_TIMEOUT}" docker run -d --rm --no-healthcheck \
   --name "${DOCKER_TEST_CONTAINER}" \
   --label "vidveil.test-run=${DOCKER_TEST_SUFFIX}" \
   --memory="${DOCKER_MEM}" --cpus="${DOCKER_CPUS}" --cpu-shares="${DOCKER_CPU_SHARES}" \
   -v "${DOCKER_TEMP_DIR}":/app \
   -v "${DOCKER_TEMP_DIR}/config":/config \
   -v "${DOCKER_TEMP_DIR}/data":/data \
+  -e TMPDIR=/app/tmp \
   alpine:latest \
-  sh -c "apk add --no-cache curl bash file jq tor i2pd tzdata ca-certificates >/dev/null 2>&1 && /app/${DOCKER_PROJECT_NAME} --address 0.0.0.0 --port 8080 --mode development --config /config --data /data"
+  sh -c "apk add --no-cache curl bash file jq tor i2pd tzdata ca-certificates >/dev/null 2>&1 && /app/bin/${DOCKER_PROJECT_NAME} --address 0.0.0.0 --port 8080 --mode development --config /config --data /data"
 
 sleep 3
 
@@ -532,8 +517,8 @@ else
   __fail "Operator route query-token status was ${OPERATOR_QUERY_TOKEN_STATUS}"
 fi
 
-CLI_BIN="/app/${DOCKER_PROJECT_NAME}-cli"
-if __docker_exec "${DOCKER_TEST_CONTAINER}" "${CLI_BIN}" --server http://localhost:8080 --token "${OWNER_TOKEN}" health 2>&1 | grep -q 'Server is healthy'; then
+CLI_BIN="/app/bin/${DOCKER_PROJECT_NAME}-cli"
+if __docker_exec "${DOCKER_TEST_CONTAINER}" "${CLI_BIN}" --server http://localhost:8080 --token "${OWNER_TOKEN}" health 2>&1 | grep -q -- 'Server is healthy'; then
   __pass "CLI health command checks the running server"
 else
   __fail "CLI health command failed against the running server"
@@ -617,7 +602,6 @@ __test_endpoint GET "/sw.js" "200" "Service worker"
 # Step 11: Test frontend routes
 __info "Testing frontend routes..."
 __test_endpoint GET "/age-verify" "200" "Age verification page"
-__test_endpoint GET "/content-restricted" "200" "Content restricted page"
 __test_endpoint GET "/server/about" "200" "About page (per PART 14: /server/*)"
 __test_endpoint GET "/server/privacy" "200" "Privacy page"
 __test_endpoint GET "/server/contact" "200" "Contact page"
@@ -686,21 +670,21 @@ EXEC_PREFIX="timeout -k 5 ${DOCKER_EXEC_TIMEOUT:-60} docker exec ${DOCKER_TEST_C
 
 # Step 16: Test shell completions (PART 8 - built into binary)
 __info "Testing shell completions..."
-BASH_COMPL=$(__docker_exec "${DOCKER_TEST_CONTAINER}" "/app/${DOCKER_PROJECT_NAME}" --shell completions bash 2>&1 || true)
+BASH_COMPL=$(__docker_exec "${DOCKER_TEST_CONTAINER}" "/app/bin/${DOCKER_PROJECT_NAME}" --shell completions bash 2>&1 || true)
 if grep -q -- "complete" <<<"$BASH_COMPL" || grep -q -- "_${DOCKER_PROJECT_NAME}" <<<"$BASH_COMPL"; then
   __pass "Shell completions: bash"
 else
   __fail "Shell completions: bash"
 fi
 
-ZSH_COMPL=$(__docker_exec "${DOCKER_TEST_CONTAINER}" "/app/${DOCKER_PROJECT_NAME}" --shell completions zsh 2>&1 || true)
+ZSH_COMPL=$(__docker_exec "${DOCKER_TEST_CONTAINER}" "/app/bin/${DOCKER_PROJECT_NAME}" --shell completions zsh 2>&1 || true)
 if grep -q -- "compdef" <<<"$ZSH_COMPL" || grep -q -- "_${DOCKER_PROJECT_NAME}" <<<"$ZSH_COMPL"; then
   __pass "Shell completions: zsh"
 else
   __fail "Shell completions: zsh"
 fi
 
-FISH_COMPL=$(__docker_exec "${DOCKER_TEST_CONTAINER}" "/app/${DOCKER_PROJECT_NAME}" --shell completions fish 2>&1 || true)
+FISH_COMPL=$(__docker_exec "${DOCKER_TEST_CONTAINER}" "/app/bin/${DOCKER_PROJECT_NAME}" --shell completions fish 2>&1 || true)
 if grep -q -- "complete.*${DOCKER_PROJECT_NAME}" <<<"$FISH_COMPL"; then
   __pass "Shell completions: fish"
 else
@@ -708,7 +692,7 @@ else
 fi
 
 for shell_name in bash zsh fish; do
-  CLI_COMPLETIONS=$(__docker_exec "${DOCKER_TEST_CONTAINER}" "/app/${DOCKER_PROJECT_NAME}-cli" --shell completions "${shell_name}" 2>&1 || true)
+  CLI_COMPLETIONS=$(__docker_exec "${DOCKER_TEST_CONTAINER}" "/app/bin/${DOCKER_PROJECT_NAME}-cli" --shell completions "${shell_name}" 2>&1 || true)
   if case "${shell_name}" in
     bash) grep -qE -- "complete|_${DOCKER_PROJECT_NAME}" <<<"${CLI_COMPLETIONS}" ;;
     zsh) grep -qE -- "compdef|_${DOCKER_PROJECT_NAME}" <<<"${CLI_COMPLETIONS}" ;;

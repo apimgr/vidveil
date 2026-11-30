@@ -33,7 +33,7 @@ func TestRestoreWritesAppSecretsIntoRestoredSQLiteDatabase(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open restored database: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	var value string
 	if err := db.Read(context.Background(), func(ctx context.Context, reader dbstore.Reader) error {
 		return reader.QueryRowContext(ctx, `SELECT value FROM app_secrets WHERE key = 'installation_secret'`).Scan(&value)
@@ -66,7 +66,7 @@ func TestWriteApplicationSecretsPreservesExistingRowsWhenOnlyIfEmpty(t *testing.
 	if err != nil {
 		t.Fatalf("open database: %v", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	if err := db.Write(context.Background(), func(tx *sql.Tx) error {
 		if _, err := tx.Exec(`CREATE TABLE app_secrets (key TEXT PRIMARY KEY, value TEXT NOT NULL, created_at DATETIME DEFAULT CURRENT_TIMESTAMP)`); err != nil {
 			return err
@@ -117,7 +117,7 @@ func TestSeedRemoteDatabaseCopiesNonSecretRowsFromSQLiteSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open archive database: %v", err)
 	}
-	defer sourceManager.Close()
+	defer func() { _ = sourceManager.Close() }()
 	if err := sourceManager.EnsureSchema(); err != nil {
 		t.Fatalf("initialize archive schema: %v", err)
 	}
@@ -132,7 +132,7 @@ func TestSeedRemoteDatabaseCopiesNonSecretRowsFromSQLiteSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open remote database: %v", err)
 	}
-	defer targetManager.Close()
+	defer func() { _ = targetManager.Close() }()
 	if err := targetManager.EnsureSchema(); err != nil {
 		t.Fatalf("initialize remote schema: %v", err)
 	}
@@ -168,7 +168,7 @@ func TestRemoteDatabaseIsEmptyIgnoresReservedSystemOwner(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open remote database: %v", err)
 	}
-	defer manager.Close()
+	defer func() { _ = manager.Close() }()
 	if err := manager.EnsureSchema(); err != nil {
 		t.Fatalf("initialize remote schema: %v", err)
 	}

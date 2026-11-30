@@ -40,11 +40,6 @@ var schemaAnnotations = []schemaTypeAnnotation{
 		{name: "serverSecurity", typeName: "JSONResult!", descriptionKey: "graphql.field_descriptions.query"},
 		{name: "serverSecurityPolicy", typeName: "JSONResult!", descriptionKey: "graphql.field_descriptions.query"},
 		{name: "serverSecurityThanks", typeName: "JSONResult!", descriptionKey: "graphql.field_descriptions.query"},
-		{name: "operatorStatus", typeName: "JSONResult!", descriptionKey: "graphql.field_descriptions.query"},
-		{name: "preferences", typeName: "JSONResult!", descriptionKey: "graphql.field_descriptions.query"},
-		{name: "preferenceSync", typeName: "JSONResult!", descriptionKey: "graphql.field_descriptions.query"},
-		{name: "preferenceTokens", typeName: "JSONResult!", descriptionKey: "graphql.field_descriptions.query"},
-		{name: "favorites", typeName: "JSONResult!", descriptionKey: "graphql.field_descriptions.query"},
 		{name: "openAPI", typeName: "JSONResult!", descriptionKey: "graphql.field_descriptions.query"},
 	}},
 	{name: "SearchResult", descriptionKey: "graphql.type_descriptions.object", fields: []schemaFieldAnnotation{
@@ -122,7 +117,7 @@ func renderSchemaAnnotations(translate func(string) string) string {
 	return strings.TrimSpace(b.String()) + "\n"
 }
 
-//go:embed schema_generated.graphql
+//go:embed schema.graphql
 var schemaSDL string
 
 // SchemaSource is consumed by the deterministic generator to write the embedded artifact.

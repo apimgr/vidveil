@@ -3,6 +3,7 @@ package handler
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -29,17 +30,17 @@ func TestFavoritesIssueOwnerTokenAndScopeFavorites(t *testing.T) {
 	h := newAPITestHandler()
 	h.SetDatabase(schema.GetAppDatabase())
 	h.SetOwnerTokenManager(manager)
+	h.SetOwnerTokenDelivery(func(w http.ResponseWriter, r *http.Request, _ string) {
+		http.Redirect(w, r, "/server/preferences/tokens#primary", http.StatusSeeOther)
+	})
 
 	form := url.Values{"url": {"https://example.test/video"}, "title": {"Saved video"}}
 	request := httptest.NewRequest(http.MethodPost, "/favorites", strings.NewReader(form.Encode()))
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	response := httptest.NewRecorder()
 	h.FavoritesSave(response, request)
-	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "Save your owner token") {
-		t.Fatalf("favorite creation response = %d %q", response.Code, response.Body.String())
-	}
-	if !strings.Contains(response.Body.String(), `data-owner-token-value`) || !strings.Contains(response.Body.String(), `data-copy-owner-token`) || !strings.Contains(response.Body.String(), `/static/js/app.js`) {
-		t.Fatalf("favorite creation page omitted the token copy control or its enhancement: %s", response.Body.String())
+	if response.Code != http.StatusSeeOther || response.Header().Get("Location") != "/server/preferences/tokens#primary" {
+		t.Fatalf("favorite creation response = %d %q", response.Code, response.Header().Get("Location"))
 	}
 	var ownerCookie *http.Cookie
 	for _, cookie := range response.Result().Cookies() {
@@ -139,7 +140,52 @@ func TestReadScopedLinkedTokenCannotWriteFavorites(t *testing.T) {
 	}
 }
 
-func TestSameOriginFavoritesAPIUsesOwnerCookie(t *testing.T) {
+func TestFavoritesWebCreateSetsOwnerCookieForServerRenderedReads(t *testing.T) {
+	schema, err := database.NewSchemaManager(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = schema.Close() }()
+	if err := schema.EnsureSchema(); err != nil {
+		t.Fatal(err)
+	}
+	manager, err := apitoken.NewManager(schema.GetAppDatabase(), strings.Repeat("12", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newAPITestHandler()
+	h.SetDatabase(schema.GetAppDatabase())
+	h.SetOwnerTokenManager(manager)
+	form := url.Values{"url": {"https://example.test/web-video"}, "title": {"Browser favorite"}}
+	request := httptest.NewRequest(http.MethodPost, "/favorites", strings.NewReader(form.Encode()))
+	request.Header.Set("Accept", "application/json")
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	response := httptest.NewRecorder()
+	h.FavoritesSave(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("browser favorite create = %d %q", response.Code, response.Body.String())
+	}
+	var ownerCookie *http.Cookie
+	for _, cookie := range response.Result().Cookies() {
+		if cookie.Name == apitoken.OwnerCookieName {
+			ownerCookie = cookie
+		}
+	}
+	if ownerCookie == nil || !ownerCookie.HttpOnly || !ownerCookie.Secure || ownerCookie.SameSite != http.SameSiteStrictMode {
+		t.Fatalf("browser create owner cookie = %#v", ownerCookie)
+	}
+	list := httptest.NewRequest(http.MethodGet, "/favorites", nil)
+	list.Header.Set("Accept", "text/html")
+	list.AddCookie(ownerCookie)
+	setRealTemplatesFS(t)
+	listed := httptest.NewRecorder()
+	h.FavoritesPage(listed, list)
+	if listed.Code != http.StatusOK || !strings.Contains(listed.Body.String(), "Browser favorite") {
+		t.Fatalf("server-rendered favorites after browser create = %d %q", listed.Code, listed.Body.String())
+	}
+}
+
+func TestFavoritesAPIUsesBearerOnlyAndCreatesOwnerToken(t *testing.T) {
 	schema, err := database.NewSchemaManager(":memory:")
 	if err != nil {
 		t.Fatal(err)
@@ -157,38 +203,38 @@ func TestSameOriginFavoritesAPIUsesOwnerCookie(t *testing.T) {
 	h.SetOwnerTokenManager(manager)
 
 	add := httptest.NewRequest(http.MethodPost, "/api/v1/favorites", strings.NewReader(`{"url":"https://example.test/video","title":"Saved video"}`))
-	add.Header.Set("Sec-Fetch-Site", "same-origin")
 	add.Header.Set("Content-Type", "application/json")
 	added := httptest.NewRecorder()
 	h.FavoritesAPIAdd(added, add)
-	if added.Code != http.StatusOK {
-		t.Fatalf("same-origin add = %d %q", added.Code, added.Body.String())
+	if added.Code != http.StatusCreated {
+		t.Fatalf("anonymous API add = %d %q", added.Code, added.Body.String())
 	}
-	var ownerCookie *http.Cookie
-	for _, cookie := range added.Result().Cookies() {
-		if cookie.Name == apitoken.OwnerCookieName {
-			ownerCookie = cookie
-		}
+	if len(added.Result().Cookies()) != 0 {
+		t.Fatalf("API add set ambient cookies: %#v", added.Result().Cookies())
 	}
-	if ownerCookie == nil {
-		t.Fatal("same-origin add did not set the server-readable owner cookie")
+	var envelope struct {
+		Data struct {
+			OwnerToken string `json:"owner_token"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(added.Body.Bytes(), &envelope); err != nil || envelope.Data.OwnerToken == "" {
+		t.Fatalf("anonymous API add omitted owner token: %v, %s", err, added.Body.String())
 	}
 
 	list := httptest.NewRequest(http.MethodGet, "/api/v1/favorites", nil)
 	list.Header.Set("Sec-Fetch-Site", "same-origin")
-	list.AddCookie(ownerCookie)
+	list.AddCookie(&http.Cookie{Name: apitoken.OwnerCookieName, Value: envelope.Data.OwnerToken})
 	listed := httptest.NewRecorder()
 	h.FavoritesAPIList(listed, list)
-	if listed.Code != http.StatusOK || !strings.Contains(listed.Body.String(), "Saved video") {
-		t.Fatalf("same-origin list = %d %q", listed.Code, listed.Body.String())
+	if listed.Code != http.StatusUnauthorized {
+		t.Fatalf("cookie-only API list = %d %q, want 401", listed.Code, listed.Body.String())
 	}
 
-	page := httptest.NewRequest(http.MethodGet, "/favorites", nil)
-	page.Header.Set("Accept", "application/json")
-	page.AddCookie(ownerCookie)
-	pageResult := httptest.NewRecorder()
-	h.FavoritesPage(pageResult, page)
-	if pageResult.Code != http.StatusOK || !strings.Contains(pageResult.Body.String(), "Saved video") {
-		t.Fatalf("server-rendered owner list = %d %q", pageResult.Code, pageResult.Body.String())
+	list = httptest.NewRequest(http.MethodGet, "/api/v1/favorites", nil)
+	list.Header.Set("Authorization", "Bearer "+envelope.Data.OwnerToken)
+	listed = httptest.NewRecorder()
+	h.FavoritesAPIList(listed, list)
+	if listed.Code != http.StatusOK || !strings.Contains(listed.Body.String(), "Saved video") {
+		t.Fatalf("Bearer API list = %d %q", listed.Code, listed.Body.String())
 	}
 }

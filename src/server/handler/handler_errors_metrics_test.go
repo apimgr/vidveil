@@ -23,6 +23,7 @@ import (
 	"github.com/apimgr/vidveil/src/config"
 	"github.com/apimgr/vidveil/src/server/service/database"
 	"github.com/apimgr/vidveil/src/server/service/engine"
+	"github.com/apimgr/vidveil/src/server/service/maintenance"
 )
 
 // newChiCtx returns a context with a chi route parameter set.
@@ -587,6 +588,45 @@ func TestMaintenanceModeMiddleware_AllowsReadOnlyRequests(t *testing.T) {
 	}
 }
 
+func TestMaintenanceModeMiddleware_OfflineCacheMissReturnsMaintenance(t *testing.T) {
+	h := newRenderTestHandler()
+	cacheDir := filepath.Join(t.TempDir(), "private-cache")
+	if err := os.Mkdir(cacheDir, 0700); err != nil {
+		t.Fatal("create private cache directory:", err)
+	}
+	manager, err := database.NewAppDatabase(database.DatabaseConfig{
+		Driver: database.DriverLibSQL,
+		URL:    "libsql://127.0.0.1:1",
+		Cache: database.ReadCacheConfig{
+			Enabled: true, Path: filepath.Join(cacheDir, "cache.db"), OfflineMode: true,
+		},
+	})
+	if err != nil {
+		t.Fatalf("create offline database manager: %v", err)
+	}
+	t.Cleanup(func() { _ = manager.Close() })
+	h.store = manager
+	h.SetMaintenanceStatus(&maintenance.MaintenanceStatus{Reason: "database_connection"})
+
+	handler := h.MaintenanceModeMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var value string
+		_ = h.store.QueryRowContext(r.Context(), "SELECT value FROM unsynced_table").Scan(&value)
+		http.Error(w, "database unavailable", http.StatusInternalServerError)
+	}))
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/v1/search", nil))
+	if recorder.Code != http.StatusServiceUnavailable {
+		t.Fatalf("offline unsynced cache read status = %d, want 503", recorder.Code)
+	}
+	var payload struct {
+		OK    bool   `json:"ok"`
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &payload); err != nil || payload.OK || payload.Error != CodeMaintenance {
+		t.Errorf("offline unsynced cache response = %q, want canonical MAINTENANCE envelope (decode error: %v)", recorder.Body.String(), err)
+	}
+}
+
 func TestMaintenanceModeMiddleware_PWAAssetsPassThrough(t *testing.T) {
 	isolateMaintenanceDataDir(t)
 	h := newRenderTestHandler()
@@ -883,29 +923,32 @@ func TestLlmsTxt_UsesConfiguredReadRateLimit(t *testing.T) {
 
 func TestLlmsTxt_ConfigurableSectionsAndMCP(t *testing.T) {
 	cfg := createTestConfig()
-	cfg.Web.APIContact = "api@example.test"
-	cfg.Web.LLMS.CustomSections = []string{"## Integration\nUse the API directly."}
+	cfg.Server.Contact.General.Email = "api@example.test"
+	cfg.Server.Contact.Security.Email = "security@example.test"
+	cfg.Web.LLMS.CustomSections = []config.LLMSSection{{Title: "Integration", Content: "Use the API directly. <script>alert(1)</script>"}}
 	h := NewSearchHandler(cfg, nil)
 	rr := httptest.NewRecorder()
 	h.LlmsTxt(rr, httptest.NewRequest(http.MethodGet, "/llms.txt", nil))
 	body := rr.Body.String()
-	for _, want := range []string{"MCP: ", "/mcp (Streamable HTTP; same Bearer token as the API)", "API issues: api@example.test", "## Integration", "Bearer token for protected endpoints"} {
+	for _, want := range []string{"MCP: ", "/mcp (Streamable HTTP; same Bearer token as the API)", "API issues: api@example.test", "Security: security@example.test", "## Integration", "&lt;script&gt;alert(1)&lt;/script&gt;", "Bearer token for protected endpoints"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("llms output missing %q: %s", want, body)
 		}
+	}
+	if strings.Contains(body, "<script>") {
+		t.Errorf("llms output contains unescaped HTML: %s", body)
 	}
 	if strings.Contains(body, "Operator endpoints") || strings.Contains(body, "all listed endpoints are public") {
 		t.Errorf("llms output includes stale or admin-only authentication claims: %s", body)
 	}
 }
 
-func TestLlmsTxtDisabledReturnsNotFound(t *testing.T) {
+func TestLlmsTxtAlwaysServed(t *testing.T) {
 	cfg := createTestConfig()
-	cfg.Web.LLMS.Enabled = false
 	h := NewSearchHandler(cfg, nil)
 	rr := httptest.NewRecorder()
 	h.LlmsTxt(rr, httptest.NewRequest(http.MethodGet, "/llms.txt", nil))
-	if rr.Code != http.StatusNotFound {
-		t.Fatalf("disabled llms status = %d, want 404", rr.Code)
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "# Test Vidveil") {
+		t.Fatalf("llms status/body = %d/%q, want an always-served discovery document", rr.Code, rr.Body.String())
 	}
 }

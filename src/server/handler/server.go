@@ -662,7 +662,7 @@ func (h *ServerHandler) securityComponentOptions() []string {
 		"Real-Time Streaming (SSE)",
 		"Client-Side Preferences / Favorites / History",
 		"Tor Hidden Service",
-		"Geographic Content Restriction",
+		"GeoIP Policy and Content Filtering",
 		"API",
 		"Frontend / Web UI",
 		"CLI Client",
@@ -1369,7 +1369,7 @@ func (h *ServerHandler) APIAbout(w http.ResponseWriter, r *http.Request) {
 			"Video preview on hover (desktop) and swipe (mobile)",
 			"Cookie-based preferences, browser-local search history, and server-side favorites",
 			"Built-in Tor hidden service support",
-			"Admin-configurable geographic content restriction",
+			"Always-on GeoIP with operator-configured country policies and content-ID filtering",
 			"Single static binary with all assets embedded",
 		},
 		"links": map[string]interface{}{

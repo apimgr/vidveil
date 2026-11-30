@@ -102,7 +102,7 @@
             {{$isFav := index $favs .URL}}
             <div class="video-card" role="listitem" data-source="{{.Source}}">
                 <a class="card-link" href="{{.URL}}" {{if $.OpenNewTab}}target="_blank" {{end}}rel="noopener noreferrer nofollow" aria-label="{{.Title}} - {{.Duration}} - {{.Source}}">
-                    {{if .Thumbnail}}<img class="thumb-static" src="{{ path $.APIBase }}/proxy/thumbnails?url={{urlquery .Thumbnail}}" alt="{{tf "a11y.thumbnail_for" "title" .Title}}" loading="lazy">{{else}}<img class="thumb-static" src="{{ path "/static/images/placeholder.svg" }}" alt="{{tf "a11y.thumbnail_for" "title" .Title}}" loading="lazy">{{end}}
+                    {{if .Thumbnail}}<img class="thumb-static" src="{{ path $.APIBase }}/proxy/thumbnails?url={{urlquery .Thumbnail}}" alt="" loading="lazy">{{else}}<img class="thumb-static" src="{{ path "/static/images/placeholder.svg" }}" alt="" loading="lazy">{{end}}
                     <div class="video-info">
                         <h2 class="video-title">{{.Title}}</h2>
                         <p class="video-meta">
@@ -156,6 +156,7 @@
 
         {{/* Inline JSON payload of the server-computed first page. app.js reads this
              (never a second /api/v1/search) to build enhanced cards under strict CSP. */}}
+        <script type="application/json" id="favorites-data" data-has-owner="{{if .HasOwner}}1{{else}}0{{end}}">{{.FavoritesJSON}}</script>
         <script type="application/json" id="search-results-data">{{.ResultsJSON}}</script>
     </main>
     {{template "public/footer" .}}

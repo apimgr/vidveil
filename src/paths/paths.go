@@ -58,6 +58,50 @@ func IsPrivilegedMode() bool {
 	return startupIsRoot
 }
 
+// ProjectTempRoot returns the stable project-scoped temporary root.
+func ProjectTempRoot() (string, error) {
+	if root := os.Getenv("PROJECT_TMP_DIR"); root != "" {
+		if err := os.MkdirAll(root, 0700); err != nil {
+			return "", fmt.Errorf("create project temp root: %w", err)
+		}
+		return root, nil
+	}
+	base := os.Getenv("TMPDIR")
+	if base == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", fmt.Errorf("resolve home directory for temp root: %w", err)
+		}
+		base = filepath.Join(home, ".local", "tmp")
+	}
+	root := filepath.Join(base, ProjectOrg, ProjectName)
+	if err := os.MkdirAll(root, 0700); err != nil {
+		return "", fmt.Errorf("create project temp root: %w", err)
+	}
+	return root, nil
+}
+
+// NewProjectRunDir creates a private, uniquely named directory under runs.
+func NewProjectRunDir(prefix string) (string, error) {
+	root, err := ProjectTempRoot()
+	if err != nil {
+		return "", err
+	}
+	runs := filepath.Join(root, "runs")
+	if err := os.MkdirAll(runs, 0700); err != nil {
+		return "", fmt.Errorf("create project runs directory: %w", err)
+	}
+	dir, err := os.MkdirTemp(runs, prefix+"-")
+	if err != nil {
+		return "", fmt.Errorf("create project run directory: %w", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".owner.pid"), []byte(fmt.Sprintf("%d\n", os.Getpid())), 0600); err != nil {
+		_ = os.RemoveAll(dir)
+		return "", fmt.Errorf("write project run owner: %w", err)
+	}
+	return dir, nil
+}
+
 // GetAppPaths returns OS-appropriate paths per AI.md PART 4.
 func GetAppPaths(configDir, dataDir string) *AppPaths {
 	isRoot := startupIsRoot

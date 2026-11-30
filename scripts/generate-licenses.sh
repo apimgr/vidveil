@@ -1,31 +1,39 @@
 #!/bin/bash
-# @@License : WTFPL
+# @@License : MIT
 # Generate LICENSE.md with embedded third-party licenses
 # Per AI.md PART 2 lines 3174-3340
 
-set -e
+set -eo pipefail
 
-PROJECT_ORG="apimgr"
-PROJECT_NAME="vidveil"
 PROJECTDIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$PROJECTDIR"
+PROJECT_NAME="$(sed -n 's/^project_name:[[:space:]]*//p' IDEA.md | head -n1 | tr -d '[:space:]')"
+PROJECT_ORG="$(sed -n 's/^project_org:[[:space:]]*//p' IDEA.md | head -n1 | tr -d '[:space:]')"
+INTERNAL_NAME="$(sed -n 's/^internal_name:[[:space:]]*//p' IDEA.md | head -n1 | tr -d '[:space:]')"
+PROJECT_NAME="${PROJECT_NAME:-$(basename "$PROJECTDIR")}"
+PROJECT_ORG="${PROJECT_ORG:-$(basename "$(dirname "$PROJECTDIR")")}"
+INTERNAL_NAME="${INTERNAL_NAME:-${PROJECT_NAME}}"
 
 echo "Generating LICENSE.md with embedded dependencies..."
 
-# Create proper temp directory per PART 28
-mkdir -p "${TMPDIR:-/tmp}/${PROJECT_ORG}"
-TEMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/${PROJECT_ORG}/${PROJECT_NAME}-XXXXXX")
-trap 'rm -rf "$TEMP_DIR"' EXIT
+# Create the disposable report directory beneath the canonical project temp root.
+TMP_ROOT="${TMPDIR:-${HOME}/.local/tmp}"
+PROJECT_TMP_DIR="${TMP_ROOT}/${PROJECT_ORG}/${INTERNAL_NAME}"
+mkdir -p "${PROJECT_TMP_DIR}/runs" "${PROJECT_TMP_DIR}/go/mod" "${PROJECT_TMP_DIR}/go/build"
+TEMP_DIR="$(mktemp -d "${PROJECT_TMP_DIR}/runs/${INTERNAL_NAME}-XXXXXX")"
+trap 'rm -r -- "$TEMP_DIR"' EXIT
 
 # Use casjaysdev/go:latest per PART 26 (Go projects)
-docker run --rm -v "$PWD":/build -w /build casjaysdev/go:latest sh -c '
+docker run --rm -v "$PWD":/build -v "${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR}" -w /build \
+  -e GOMODCACHE="${PROJECT_TMP_DIR}/go/mod" -e GOCACHE="${PROJECT_TMP_DIR}/go/build" \
+  casjaysdev/go:latest sh -c '
   go-licenses csv ./... 2>/dev/null | sort
-' > "$TEMP_DIR/licenses.csv"
+' >"$TEMP_DIR/licenses.csv"
 
 echo "Found $(cat "$TEMP_DIR/licenses.csv" | wc -l) dependencies"
 
 # Create LICENSE.md with embedded licenses
-cat > LICENSE.md << 'EOF'
+cat >LICENSE.md <<'EOF'
 MIT License
 
 Copyright (c) 2025 apimgr
@@ -56,19 +64,21 @@ This software includes the following third-party libraries:
 
 EOF
 
-echo "---" >> LICENSE.md
-echo "" >> LICENSE.md
-echo "### Dependencies List" >> LICENSE.md
-echo "" >> LICENSE.md
-echo "The following open-source libraries are used:" >> LICENSE.md
-echo "" >> LICENSE.md
+{
+  echo "---"
+  echo ""
+  echo "### Dependencies List"
+  echo ""
+  echo "The following open-source libraries are used:"
+  echo ""
+} >>LICENSE.md
 
-cat "$TEMP_DIR/licenses.csv" | while IFS=, read -r package url license; do
-  echo "- **${package}** - ${license}" >> LICENSE.md
-done
+while IFS=, read -r package _url license; do
+  echo "- **${package}** - ${license}" >>LICENSE.md
+done <"$TEMP_DIR/licenses.csv"
 
-echo "" >> LICENSE.md
-echo "Full license texts for each dependency can be found in their respective repositories." >> LICENSE.md
+echo "" >>LICENSE.md
+echo "Full license texts for each dependency can be found in their respective repositories." >>LICENSE.md
 
 echo "LICENSE.md generated successfully"
 echo "NOTE: Manual verification recommended for compliance"

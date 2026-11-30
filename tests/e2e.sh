@@ -20,19 +20,21 @@ E2E_INTERNAL_NAME="${E2E_INTERNAL_NAME:-${E2E_PROJECT_NAME}}"
 
 E2E_GO_IMAGE="casjaysdev/go:latest"
 E2E_CHROME_IMAGE="chromedp/headless-shell:latest"
-E2E_RUN_ID="$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
+E2E_RUN_ID="$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8)"
 E2E_NETWORK="${E2E_PROJECT_NAME}-${E2E_RUN_ID}-e2e"
-E2E_CHROME_CONTAINER="${E2E_PROJECT_NAME}-${E2E_RUN_ID}-e2e-chrome"
-E2E_GO_CONTAINER="${E2E_PROJECT_NAME}-${E2E_RUN_ID}-e2e-runner"
+E2E_CHROME_CONTAINER="${E2E_PROJECT_NAME}-$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8)"
+E2E_GO_CONTAINER="${E2E_PROJECT_NAME}-$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8)"
 E2E_TEST_FILTER="${E2E_TEST_FILTER:-}"
 
-# Failure artifacts live in the project-scoped temporary directory (AI.md PART 29).
-# Go module and build caches are persistent host caches mounted into the runner.
-mkdir -p "${TMPDIR:-/tmp}/${E2E_PROJECT_ORG}"
-E2E_TEMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/${E2E_PROJECT_ORG}/${E2E_INTERNAL_NAME}-XXXXXX")"
+# E2E artifacts use a disposable run directory; Go caches are shared with builds/tests.
+E2E_TMP_ROOT="${TMPDIR:-${HOME}/.local/tmp}"
+E2E_PROJECT_TMP_DIR="${E2E_TMP_ROOT}/${E2E_PROJECT_ORG}/${E2E_INTERNAL_NAME}"
+mkdir -p "${E2E_PROJECT_TMP_DIR}/runs" "${E2E_PROJECT_TMP_DIR}/go/mod" "${E2E_PROJECT_TMP_DIR}/go/build"
+E2E_TEMP_DIR="$(mktemp -d "${E2E_PROJECT_TMP_DIR}/runs/${E2E_INTERNAL_NAME}-XXXXXX")"
+chmod 0700 "${E2E_TEMP_DIR}"
 
-E2E_GO_CACHE="${GO_CACHE:-${HOME}/go/pkg/mod}"
-E2E_GO_BUILD="${GO_BUILD:-${HOME}/.cache/go-build/${E2E_PROJECT_NAME}}"
+E2E_GO_CACHE="${GO_CACHE:-${E2E_PROJECT_TMP_DIR}/go/mod}"
+E2E_GO_BUILD="${GO_BUILD:-${E2E_PROJECT_TMP_DIR}/go/build}"
 E2E_TIMEOUT="${E2E_TIMEOUT:-1500}"
 E2E_GO_MEM="${E2E_GO_MEM:-4g}"
 E2E_GO_CPUS="${E2E_GO_CPUS:-2}"
@@ -43,13 +45,13 @@ mkdir -p "${E2E_GO_CACHE}" "${E2E_GO_BUILD}" "${E2E_TEMP_DIR}/artifacts"
 # ShellCheck does not count the indirect EXIT/INT/TERM trap invocation.
 # shellcheck disable=SC2329
 __cleanup() {
-  docker rm -f "${E2E_GO_CONTAINER}" >/dev/null 2>&1 || true
-  docker rm -f "${E2E_CHROME_CONTAINER}" >/dev/null 2>&1 || true
+  docker stop "${E2E_GO_CONTAINER}" >/dev/null 2>&1 || true
+  docker stop "${E2E_CHROME_CONTAINER}" >/dev/null 2>&1 || true
   docker network rm "${E2E_NETWORK}" >/dev/null 2>&1 || true
   if [ "${E2E_KEEP_ARTIFACTS:-0}" = "1" ]; then
     printf 'Artifacts kept in %s\n' "${E2E_TEMP_DIR}"
   else
-    rm -rf "${E2E_TEMP_DIR}"
+    rm -r -- "${E2E_TEMP_DIR}"
   fi
 }
 trap __cleanup EXIT INT TERM
@@ -86,16 +88,17 @@ timeout -k 30 60 docker run -d --rm \
   --memory="${E2E_GO_MEM}" \
   --cpus="${E2E_GO_CPUS}" \
   -v "${E2E_PROJECT_ROOT}:/app" \
-  -v "${E2E_GO_CACHE}:/usr/local/share/go/pkg/mod" \
-  -v "${E2E_GO_BUILD}:/usr/local/share/go/cache" \
+  -v "${E2E_PROJECT_TMP_DIR}:${E2E_PROJECT_TMP_DIR}" \
   -v "${E2E_TEMP_DIR}:/e2e" \
   -w /app \
+  -e PROJECT_TMP_DIR="${E2E_PROJECT_TMP_DIR}" \
+  -e GOMODCACHE="${E2E_GO_CACHE}" \
   -e CGO_ENABLED=0 \
   -e GOFLAGS=-buildvcs=false \
-  -e GOPATH=/usr/local/share/go \
-  -e GOCACHE=/usr/local/share/go/cache \
+  -e GOCACHE="${E2E_GO_BUILD}" \
   -e E2E_ARTIFACT_DIR=/e2e/artifacts \
   -e E2E_WORK_DIR=/e2e \
+  -e TMPDIR=/e2e \
   "${E2E_GO_IMAGE}" \
   sh -c 'while :; do sleep 3600; done' >/dev/null
 

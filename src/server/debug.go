@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/apimgr/vidveil/src/config"
 	"github.com/apimgr/vidveil/src/mode"
 	"github.com/apimgr/vidveil/src/server/handler"
 	"github.com/apimgr/vidveil/src/server/service/urlvar"
@@ -119,6 +120,12 @@ func (s *Server) handleDebugComponents(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDebugConfig(w http.ResponseWriter, r *http.Request) {
+	databaseConfig := map[string]interface{}{"driver": s.appConfig.Server.Database.Driver}
+	databaseDriver := strings.ToLower(strings.TrimSpace(s.appConfig.Server.Database.Driver))
+	if databaseDriver == "" || databaseDriver == "sqlite" || databaseDriver == "sqlite2" || databaseDriver == "sqlite3" {
+		dataDir := config.GetAppPaths(s.configDir, s.dataDir).Data
+		databaseConfig["sqlite_path"] = config.SQLiteDatabasePath(s.appConfig.Server.Database.URL, dataDir)
+	}
 	cfg := map[string]interface{}{
 		"server": map[string]interface{}{
 			"address": s.appConfig.Server.Address,
@@ -126,10 +133,7 @@ func (s *Server) handleDebugConfig(w http.ResponseWriter, r *http.Request) {
 			"mode":    s.appConfig.Server.Mode,
 			"debug":   mode.IsDebugEnabled(),
 		},
-		"database": map[string]interface{}{
-			"driver":     s.appConfig.Server.Database.Driver,
-			"sqlite_dir": s.appConfig.Server.Database.SQLite.Dir,
-		},
+		"database": databaseConfig,
 		"search": map[string]interface{}{
 			"concurrent_requests":  s.appConfig.Search.ConcurrentRequests,
 			"engine_timeout":       s.appConfig.Search.EngineTimeout,

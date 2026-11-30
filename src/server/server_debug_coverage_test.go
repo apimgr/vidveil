@@ -20,7 +20,6 @@ import (
 	"github.com/apimgr/vidveil/src/server/handler"
 	"github.com/apimgr/vidveil/src/server/service/database"
 	"github.com/apimgr/vidveil/src/server/service/engine"
-	"github.com/apimgr/vidveil/src/server/service/geoip"
 	"github.com/apimgr/vidveil/src/server/service/scheduler"
 )
 
@@ -50,21 +49,13 @@ func (m *mockSrvTorChecker) GetHTTPClient(_ bool) *http.Client { return &http.Cl
 
 type mockSrvGeoIPChecker struct{}
 
-func (m *mockSrvGeoIPChecker) IsEnabled() bool            { return false }
-func (m *mockSrvGeoIPChecker) GetRestrictionMode() string { return "off" }
-func (m *mockSrvGeoIPChecker) CheckContentRestriction(_ string, _ bool) *geoip.RestrictionResult {
-	return nil
-}
+func (m *mockSrvGeoIPChecker) RestrictedContentIDs(_ string, _ bool) []string { return nil }
 
 // mockSrvGeoIPBlocker implements both handler.GeoIPChecker and GeoIPBlocker.
 type mockSrvGeoIPBlocker struct{}
 
-func (m *mockSrvGeoIPBlocker) IsEnabled() bool            { return false }
-func (m *mockSrvGeoIPBlocker) GetRestrictionMode() string { return "off" }
-func (m *mockSrvGeoIPBlocker) CheckContentRestriction(_ string, _ bool) *geoip.RestrictionResult {
-	return nil
-}
-func (m *mockSrvGeoIPBlocker) IsBlocked(_ string) bool { return false }
+func (m *mockSrvGeoIPBlocker) RestrictedContentIDs(_ string, _ bool) []string { return nil }
+func (m *mockSrvGeoIPBlocker) IsBlocked(_ string) bool                        { return false }
 
 type mockSrvBlocklist struct{}
 

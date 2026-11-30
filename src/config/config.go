@@ -23,6 +23,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	paths "github.com/apimgr/vidveil/src/paths"
 	"github.com/apimgr/vidveil/src/server/service/system"
@@ -37,6 +38,7 @@ import (
 var apiVersionPattern = regexp.MustCompile(`^v[0-9]+$`)
 var seoMetaNamePattern = regexp.MustCompile(`^[a-z0-9:_.-]+$`)
 var seoOpenGraphTypePattern = regexp.MustCompile(`^[a-z0-9_.-]{1,64}$`)
+var llmsMarkdownLinkPattern = regexp.MustCompile(`\]\(([^)]*)\)`)
 
 // Config holds all application configuration per AI.md spec
 type ServerConfig struct {
@@ -48,7 +50,7 @@ type ServerConfig struct {
 	Engines EnginesConfig  `yaml:"engines"`
 
 	// Runtime-only state (never serialised to YAML)
-	// Set by ConfigWatcher when port/address changes require a restart.
+	// Set by ConfigWatcher when restart-required settings change.
 	PendingRestart       bool              `yaml:"-" json:"-"`
 	RestartReasons       []string          `yaml:"-" json:"-"`
 	GeneratedSecretKeys  []string          `yaml:"-" json:"-"`
@@ -64,8 +66,8 @@ type ServerConfig struct {
 // OutputConfig controls server console color and emoji output. Pointers retain
 // whether each value was explicitly set so environment defaults remain usable.
 type OutputConfig struct {
-	Color *bool `yaml:"color"`
-	Emoji *bool `yaml:"emoji"`
+	Color *bool `yaml:"color,omitempty"`
+	Emoji *bool `yaml:"emoji,omitempty"`
 }
 
 type AppConfig = ServerConfig
@@ -869,48 +871,17 @@ type MetricsLokiConfig struct {
 
 // GeoIPConfig holds GeoIP settings per AI.md PART 19
 type GeoIPConfig struct {
-	Enabled bool   `yaml:"enabled"`
-	Dir     string `yaml:"dir"`
-	Update  string `yaml:"update"`
-	// CountryMode is "none" (default), "deny" (blocklist), or "allow" (allowlist-only)
-	CountryMode    string   `yaml:"country_mode"`
-	DenyCountries  []string `yaml:"deny_countries"`
-	AllowCountries []string `yaml:"allow_countries"`
+	DenyCountries   []string `yaml:"deny_countries"`
+	AllowCountries  []string `yaml:"allow_countries"`
+	UnknownBehavior string   `yaml:"unknown_behavior"`
+	TorBehavior     string   `yaml:"tor_behavior"`
 	// Presets are named, operator-authored country lists (name -> []code) kept
 	// purely for reuse across allow/deny fields and environments. Per AI.md
 	// PART 19 they ship empty, are never auto-applied, and never drive
 	// enforcement — only deny_countries/allow_countries do.
-	Presets   map[string][]string  `yaml:"presets"`
-	Databases GeoIPDatabasesConfig `yaml:"databases"`
-	// Content restriction for adult content laws
-	ContentRestriction ContentRestrictionConfig `yaml:"content_restriction"`
-}
-
-// GeoIPDatabasesConfig holds which GeoIP databases to use per AI.md PART 19
-type GeoIPDatabasesConfig struct {
-	ASN     bool `yaml:"asn"`
-	Country bool `yaml:"country"`
-	City    bool `yaml:"city"`
-}
-
-// ContentRestrictionConfig holds settings for geographic content restrictions
-// Some jurisdictions have laws restricting adult content access
-type ContentRestrictionConfig struct {
-	// Mode: "off", "warn", "soft_block", "hard_block" (default: "warn")
-	// - off: no restriction checks
-	// - warn: show dismissable warning banner
-	// - soft_block: interstitial page requiring acknowledgment
-	// - hard_block: completely block access
-	Mode string `yaml:"mode"`
-	// RestrictedCountries is a list of ISO country codes (e.g., ["IN", "PK"])
-	RestrictedCountries []string `yaml:"restricted_countries"`
-	// RestrictedRegions is a list of "COUNTRY:REGION" codes (e.g., ["US:TX", "US:UT"])
-	// Region names should match GeoIP subdivision names
-	RestrictedRegions []string `yaml:"restricted_regions"`
-	// BypassTor allows Tor users to bypass restriction checks (default: true)
-	BypassTor bool `yaml:"bypass_tor"`
-	// WarningMessage is the message shown for warn/soft_block modes
-	WarningMessage string `yaml:"warning_message"`
+	Presets map[string][]string `yaml:"presets"`
+	// ContentRestrictions maps country, UNKNOWN, or TOR selectors to stable result IDs.
+	ContentRestrictions map[string][]string `yaml:"content_restrictions"`
 }
 
 // LogsConfig holds logging settings per AI.md PART 11
@@ -1471,14 +1442,31 @@ type SessionConfig struct {
 }
 
 // DatabaseConfig holds database settings per AI.md PART 10.
-// Supported drivers: sqlite (aliases sqlite2/sqlite3/file) and libsql (alias turso).
+// Supported drivers: sqlite (aliases sqlite2/sqlite3) and libsql (alias turso).
 type DatabaseConfig struct {
-	Driver string       `yaml:"driver"`
-	SQLite SQLiteConfig `yaml:"sqlite"`
-	// URL is the connection URL for libsql/Turso (remote-only)
-	URL string `yaml:"url"`
-	// Token is the libsql/Turso auth token; appended as authToken when not in URL
-	Token string `yaml:"token"`
+	Driver string                  `yaml:"driver"`
+	URL    string                  `yaml:"url"`
+	Token  string                  `yaml:"token"`
+	Pool   DatabasePoolConfig      `yaml:"pool"`
+	Cache  DatabaseReadCacheConfig `yaml:"cache"`
+}
+
+// DatabaseReadCacheConfig configures the optional local SQLite read replica
+// used with a remote libSQL database.
+type DatabaseReadCacheConfig struct {
+	Enabled      bool   `yaml:"enabled"`
+	Path         string `yaml:"path"`
+	SyncInterval string `yaml:"sync_interval"`
+	OfflineMode  *bool  `yaml:"offline_mode,omitempty"`
+	MaxAge       string `yaml:"max_age"`
+}
+
+// DatabasePoolConfig configures remote and SQLite read connection pools.
+type DatabasePoolConfig struct {
+	MaxOpen     int    `yaml:"max_open"`
+	MaxIdle     int    `yaml:"max_idle"`
+	MaxLifetime string `yaml:"max_lifetime"`
+	MaxIdleTime string `yaml:"max_idle_time"`
 }
 
 // CacheConfig holds the optional cache backend settings per AI.md PART 12.
@@ -1509,33 +1497,25 @@ type CacheConfig struct {
 	TTL int `yaml:"ttl"`
 }
 
-// SQLiteConfig holds SQLite settings
-type SQLiteConfig struct {
-	Dir         string `yaml:"dir"`
-	ServerDB    string `yaml:"server_db"`
-	JournalMode string `yaml:"journal_mode"`
-	BusyTimeout int    `yaml:"busy_timeout"`
-}
-
 // WebConfig holds frontend settings per AI.md
 // Note: Branding is under server.branding per AI.md PART 5/16, not here
 type WebConfig struct {
 	UI            UIConfig            `yaml:"ui"`
 	Announcements AnnouncementsConfig `yaml:"announcements"`
 	Robots        RobotsConfig        `yaml:"robots"`
+	Headers       WebHeadersConfig    `yaml:"headers"`
 	Security      WebSecurityConfig   `yaml:"security"`
 	Reports       WebReportsConfig    `yaml:"reports"`
 	CSP           CSPConfig           `yaml:"csp"`
 	CSRF          CSRFConfig          `yaml:"csrf"`
 	Footer        FooterConfig        `yaml:"footer"`
-	// HonorDNT opts in to honoring the legacy DNT:1 request header as a privacy
-	// opt-out (default false) per AI.md PART 11 "Privacy Signal Headers". Sec-GPC
-	// is always honored regardless of this setting.
-	HonorDNT bool `yaml:"honor_dnt"`
 	// LLMS configures the AI-agent discovery document per AI.md PART 14.
 	LLMS LLMSConfig `yaml:"llms"`
-	// APIContact is the contact address advertised to API consumers.
-	APIContact string `yaml:"api_contact"`
+}
+
+// WebHeadersConfig controls optional browser request-header behavior.
+type WebHeadersConfig struct {
+	HonorDNT bool `yaml:"honor_dnt"`
 }
 
 // WebReportsConfig controls public browser-report intake limits per AI.md PART 11.
@@ -1546,10 +1526,15 @@ type WebReportsConfig struct {
 
 // LLMSConfig controls generated llms.txt output per AI.md PART 14.
 type LLMSConfig struct {
-	Enabled          bool     `yaml:"enabled"`
-	IncludeEndpoints bool     `yaml:"include_endpoints"`
-	IncludeSchemas   bool     `yaml:"include_schemas"`
-	CustomSections   []string `yaml:"custom_sections"`
+	IncludeEndpoints bool          `yaml:"include_endpoints"`
+	IncludeSchemas   bool          `yaml:"include_schemas"`
+	CustomSections   []LLMSSection `yaml:"custom_sections"`
+}
+
+// LLMSSection is one operator-provided section appended to llms.txt.
+type LLMSSection struct {
+	Title   string `yaml:"title"`
+	Content string `yaml:"content"`
 }
 
 // UIConfig holds UI settings
@@ -1583,62 +1568,6 @@ type Announcement struct {
 type RobotsConfig struct {
 	Allow []string `yaml:"allow"`
 	Deny  []string `yaml:"deny"`
-	// AIBots controls per-AI-crawler access per AI.md PART 11 "robots.txt".
-	AIBots AIBotsConfig `yaml:"ai_bots"`
-}
-
-// AIBotsConfig holds per-AI-crawler robots.txt policy. Default posture is
-// allow: a bot only gets its own Disallow stanza when it (or Default) is deny.
-type AIBotsConfig struct {
-	// Default applies to any recognized AI bot not listed in Bots ("allow" or "deny").
-	Default string `yaml:"default"`
-	// Bots holds explicit per-bot overrides, which always beat Default.
-	Bots map[string]string `yaml:"bots"`
-}
-
-// KnownAIBots lists the AI crawler user agents recognized by robots.txt
-// generation, in the order they are rendered (AI.md PART 11).
-var KnownAIBots = []string{
-	"GPTBot",
-	"ChatGPT-User",
-	"ClaudeBot",
-	"anthropic-ai",
-	"Claude-Web",
-	"CCBot",
-	"Google-Extended",
-	"Bytespider",
-	"PerplexityBot",
-	"Applebot-Extended",
-	"Amazonbot",
-	"Diffbot",
-	"FacebookBot",
-	"cohere-ai",
-}
-
-// DeniedAIBots returns the recognized AI crawlers that must receive their own
-// "Disallow: /" stanza, resolving explicit per-bot entries over the default.
-func (r RobotsConfig) DeniedAIBots() []string {
-	denyByDefault := strings.EqualFold(strings.TrimSpace(r.AIBots.Default), "deny")
-	var denied []string
-	for _, bot := range KnownAIBots {
-		policy := ""
-		for name, value := range r.AIBots.Bots {
-			if strings.EqualFold(name, bot) {
-				policy = strings.ToLower(strings.TrimSpace(value))
-				break
-			}
-		}
-		switch policy {
-		case "deny":
-			denied = append(denied, bot)
-		case "allow":
-		default:
-			if denyByDefault {
-				denied = append(denied, bot)
-			}
-		}
-	}
-	return denied
 }
 
 // WebSecurityConfig holds security.txt settings
@@ -2282,12 +2211,14 @@ func DefaultAppConfig() *AppConfig {
 				SameSite: "strict",
 			},
 			Database: DatabaseConfig{
-				Driver: "file",
-				SQLite: SQLiteConfig{
-					Dir:         "",
-					ServerDB:    "server.db",
-					JournalMode: "WAL",
-					BusyTimeout: 5000,
+				Driver: "sqlite",
+				URL:    "{data_dir}/db/server.db",
+				Pool:   DatabasePoolConfig{MaxOpen: 25, MaxIdle: 5, MaxLifetime: "5m", MaxIdleTime: "1m"},
+				Cache: DatabaseReadCacheConfig{
+					Enabled:      false,
+					Path:         "{data_dir}/db/cache.db",
+					SyncInterval: "30s",
+					MaxAge:       "1h",
 				},
 			},
 			Cache: CacheConfig{
@@ -2301,32 +2232,12 @@ func DefaultAppConfig() *AppConfig {
 				TTL:      30,
 			},
 			GeoIP: GeoIPConfig{
-				Enabled:        true,
-				Dir:            "",
-				Update:         "weekly",
-				CountryMode:    "none",
-				DenyCountries:  []string{},
-				AllowCountries: []string{},
-				Presets:        map[string][]string{},
-				Databases: GeoIPDatabasesConfig{
-					ASN:     true,
-					Country: true,
-					// Need city for region-level restriction
-					City: true,
-				},
-				ContentRestriction: ContentRestrictionConfig{
-					Mode:      "warn",
-					BypassTor: true,
-					// Default restricted regions based on adult content laws
-					// US states with age verification laws
-					RestrictedRegions: []string{
-						"US:Texas", "US:Utah", "US:Louisiana", "US:Arkansas",
-						"US:Montana", "US:Mississippi", "US:Virginia", "US:North Carolina",
-					},
-					// Countries with strict adult content bans
-					RestrictedCountries: []string{},
-					WarningMessage:      "Adult content may be restricted or require age verification in your region.",
-				},
+				DenyCountries:       []string{},
+				AllowCountries:      []string{},
+				UnknownBehavior:     "allow",
+				TorBehavior:         "allow",
+				Presets:             map[string][]string{},
+				ContentRestrictions: map[string][]string{},
 			},
 			// Backup settings per AI.md PART 21
 			// Default per PART 21: 1 daily backup, weekly/monthly/yearly disabled
@@ -2428,9 +2339,8 @@ func DefaultAppConfig() *AppConfig {
 			},
 		},
 		Web: WebConfig{
-			Reports:    WebReportsConfig{RateLimitPerMinute: 60, RateLimitPerIPBurst: 10},
-			LLMS:       LLMSConfig{Enabled: true, IncludeEndpoints: true, IncludeSchemas: false, CustomSections: []string{}},
-			APIContact: "api@" + fqdn,
+			Reports: WebReportsConfig{RateLimitPerMinute: 60, RateLimitPerIPBurst: 10},
+			LLMS:    LLMSConfig{IncludeEndpoints: true, IncludeSchemas: false, CustomSections: []LLMSSection{}},
 			UI: UIConfig{
 				Theme: "dark",
 			},
@@ -2441,12 +2351,6 @@ func DefaultAppConfig() *AppConfig {
 			Robots: RobotsConfig{
 				Allow: []string{"/"},
 				Deny:  []string{"/search", "/api/"},
-				// Default posture per AI.md PART 11: no AI crawler is blocked
-				// unless the operator explicitly denies it.
-				AIBots: AIBotsConfig{
-					Default: "allow",
-					Bots:    map[string]string{},
-				},
 			},
 			Security: WebSecurityConfig{
 				Contact:              "security@" + fqdn,
@@ -2531,6 +2435,29 @@ func GetDatabaseDir(dataDir string) string {
 	return paths.GetDatabaseDir(dataDir)
 }
 
+// SQLiteDatabasePath resolves the configured SQLite URL or its default path.
+func SQLiteDatabasePath(databaseURL, dataDir string) string {
+	defaultURL := "{data_dir}/db/server.db"
+	if databaseURL == "" || databaseURL == defaultURL {
+		return filepath.Join(GetDatabaseDir(dataDir), "server.db")
+	}
+	return strings.ReplaceAll(databaseURL, "{data_dir}", dataDir)
+}
+
+// SQLiteCachePath resolves the optional local read-cache path.
+func SQLiteCachePath(cachePath, dataDir string) string {
+	if cachePath == "" || cachePath == "{data_dir}/db/cache.db" {
+		return filepath.Join(GetDatabaseDir(dataDir), "cache.db")
+	}
+	cachePath = strings.ReplaceAll(cachePath, "{data_dir}", dataDir)
+	cachePath = strings.TrimPrefix(cachePath, "file:")
+	cachePath, _, _ = strings.Cut(cachePath, "?")
+	if !filepath.IsAbs(cachePath) && cachePath != ":memory:" {
+		cachePath = filepath.Join(dataDir, cachePath)
+	}
+	return cachePath
+}
+
 // LoadAppConfig loads configuration from file or creates default
 func LoadAppConfig(configDir, dataDir string) (*AppConfig, string, error) {
 	paths := GetAppPaths(configDir, dataDir)
@@ -2573,7 +2500,6 @@ func LoadAppConfig(configDir, dataDir string) (*AppConfig, string, error) {
 
 		// Set paths in config
 		cfg.Server.SSL.CertPath = filepath.Join(paths.Config, "ssl", "certs")
-		cfg.Server.Database.SQLite.Dir = dbDir
 		seedFirstRunEnvironment(cfg)
 
 		if err := saveInitialServerConfig(cfg, configPath); err != nil {
@@ -2652,9 +2578,11 @@ func LoadAppConfig(configDir, dataDir string) (*AppConfig, string, error) {
 	validateConfig(cfg)
 	logConfigSources(dropins, overrides, cfg.Server.Mode == "debug")
 
-	if cfg.Server.Database.SQLite.Dir == "" || os.Getenv("DATABASE_DIR") != "" {
-		cfg.Server.Database.SQLite.Dir = dbDir
+	databaseDriver := strings.ToLower(strings.TrimSpace(cfg.Server.Database.Driver))
+	if databaseDriver == "" || databaseDriver == "sqlite" || databaseDriver == "sqlite2" || databaseDriver == "sqlite3" {
+		cfg.Server.Database.URL = SQLiteDatabasePath(cfg.Server.Database.URL, paths.Data)
 	}
+	cfg.Server.Database.Cache.Path = SQLiteCachePath(cfg.Server.Database.Cache.Path, paths.Data)
 
 	applyRuntimeEnvironmentOverrides(cfg)
 	validateUpdateChannel(&cfg.Server.Update, DefaultAppConfig().Server.Update)
@@ -3028,6 +2956,8 @@ func collectYAMLOverrides(base, overlay *yaml.Node, prefix string, output *[]str
 // Rule: If config setting is invalid, warn and replace with default. Never fail startup.
 func validateConfig(cfg *AppConfig) {
 	defaults := DefaultAppConfig()
+	validateDatabaseConfig(&cfg.Server.Database, defaults.Server.Database)
+	validateLLMSConfig(&cfg.Web.LLMS)
 	if cfg.Web.Reports.RateLimitPerMinute <= 0 {
 		fmt.Fprintf(os.Stderr, "Warning: invalid web.reports.rate_limit_per_minute, using default %d\n", defaults.Web.Reports.RateLimitPerMinute)
 		cfg.Web.Reports.RateLimitPerMinute = defaults.Web.Reports.RateLimitPerMinute
@@ -3052,6 +2982,7 @@ func validateConfig(cfg *AppConfig) {
 	}
 	validateTorConfig(&cfg.Server.Tor, defaults.Server.Tor)
 	validateI2PConfig(&cfg.Server.I2P, defaults.Server.I2P)
+	validateGeoIPConfig(&cfg.Server.GeoIP, defaults.Server.GeoIP)
 	validateUpdateChannel(&cfg.Server.Update, defaults.Server.Update)
 	validatePGPKeyservers(cfg)
 	validateIPSecurityConfig(&cfg.Server.Security)
@@ -3179,6 +3110,94 @@ func validateConfig(cfg *AppConfig) {
 	}
 	validateMaintenanceConfig(&cfg.Server.Maintenance, defaults.Server.Maintenance)
 	validateRestoreConfig(&cfg.Server.Restore, defaults.Server.Restore)
+}
+
+func validateDatabaseConfig(cfg *DatabaseConfig, defaults DatabaseConfig) {
+	switch normalizeDatabaseDriver(cfg.Driver) {
+	case "sqlite", "libsql":
+		cfg.Driver = normalizeDatabaseDriver(cfg.Driver)
+	default:
+		fmt.Fprintf(os.Stderr, "Warning: invalid server.database.driver %q; using %s\n", cfg.Driver, defaults.Driver)
+		cfg.Driver = defaults.Driver
+		cfg.URL = defaults.URL
+	}
+	if cfg.Driver == "libsql" && strings.TrimSpace(cfg.URL) == "" {
+		fmt.Fprintln(os.Stderr, "Warning: server.database.url is required for libsql; using the SQLite default")
+		cfg.Driver = defaults.Driver
+		cfg.URL = defaults.URL
+	}
+	if cfg.Cache.Path == "" {
+		cfg.Cache.Path = defaults.Cache.Path
+	}
+	if strings.TrimSpace(cfg.Cache.Path) == ":memory:" {
+		fmt.Fprintf(os.Stderr, "Warning: server.database.cache.path must name a persistent SQLite file; using %s\n", defaults.Cache.Path)
+		cfg.Cache.Path = defaults.Cache.Path
+	}
+	if duration, err := time.ParseDuration(cfg.Cache.SyncInterval); err != nil || duration <= 0 || cfg.Cache.SyncInterval == "" {
+		if cfg.Cache.SyncInterval != "" {
+			fmt.Fprintf(os.Stderr, "Warning: invalid server.database.cache.sync_interval %q; using %s\n", cfg.Cache.SyncInterval, defaults.Cache.SyncInterval)
+		}
+		cfg.Cache.SyncInterval = defaults.Cache.SyncInterval
+	}
+	if duration, err := time.ParseDuration(cfg.Cache.MaxAge); err != nil || duration <= 0 || cfg.Cache.MaxAge == "" {
+		if cfg.Cache.MaxAge != "" {
+			fmt.Fprintf(os.Stderr, "Warning: invalid server.database.cache.max_age %q; using %s\n", cfg.Cache.MaxAge, defaults.Cache.MaxAge)
+		}
+		cfg.Cache.MaxAge = defaults.Cache.MaxAge
+	}
+	if cfg.Cache.OfflineMode == nil && cfg.Cache.Enabled {
+		defaultOffline := true
+		cfg.Cache.OfflineMode = &defaultOffline
+	}
+	if cfg.Driver != "libsql" && cfg.Cache.Enabled {
+		fmt.Fprintln(os.Stderr, "Warning: server.database.cache is supported only with libsql; disabling it")
+		cfg.Cache.Enabled = false
+	}
+}
+
+func validateLLMSConfig(cfg *LLMSConfig) {
+	validSections := make([]LLMSSection, 0, min(len(cfg.CustomSections), 10))
+	for _, section := range cfg.CustomSections {
+		title := strings.TrimSpace(section.Title)
+		content := strings.TrimSpace(section.Content)
+		invalid := ""
+		switch {
+		case len(validSections) >= 10:
+			invalid = "maximum of 10 sections exceeded"
+		case utf8.RuneCountInString(title) < 1 || utf8.RuneCountInString(title) > 80:
+			invalid = "title must contain 1 to 80 characters"
+		case utf8.RuneCountInString(content) > 4096:
+			invalid = "content exceeds 4096 characters"
+		case !llmsLinksAllowed(content):
+			invalid = "links must use HTTPS or relative paths"
+		}
+		if invalid != "" {
+			fmt.Fprintf(os.Stderr, "Warning: invalid web.llms.custom_sections item skipped: %s\n", invalid)
+			continue
+		}
+		validSections = append(validSections, LLMSSection{Title: title, Content: content})
+	}
+	cfg.CustomSections = validSections
+}
+
+func llmsLinksAllowed(content string) bool {
+	for _, match := range llmsMarkdownLinkPattern.FindAllStringSubmatch(content, -1) {
+		target := strings.TrimSpace(match[1])
+		parsed, err := url.Parse(target)
+		if err != nil {
+			return false
+		}
+		if parsed.IsAbs() {
+			if parsed.Scheme != "https" || parsed.Host == "" {
+				return false
+			}
+			continue
+		}
+		if parsed.Host != "" || strings.HasPrefix(target, "//") || strings.Contains(target, "\\") {
+			return false
+		}
+	}
+	return true
 }
 
 func validateWebUINotifications(cfg *WebUINotificationsConfig, defaults WebUINotificationsConfig) {
@@ -3364,7 +3383,74 @@ func ParseSizeBytes(value string) (uint64, error) {
 	return uint64(bytes), nil
 }
 
-// validateCORS normalizes malformed CORS settings to the documented defaults.
+// validateGeoIPConfig rejects malformed policy entries without disabling GeoIP.
+func validateGeoIPConfig(cfg *GeoIPConfig, defaults GeoIPConfig) {
+	for _, field := range []struct {
+		name  string
+		value *string
+	}{{"unknown_behavior", &cfg.UnknownBehavior}, {"tor_behavior", &cfg.TorBehavior}} {
+		if *field.value != "allow" && *field.value != "deny" {
+			fmt.Fprintf(os.Stderr, "Warning: invalid geoip.%s %q, using default %q\n", field.name, *field.value, "allow")
+			*field.value = "allow"
+		}
+	}
+	if !validCountryCodes(cfg.DenyCountries) {
+		fmt.Fprintln(os.Stderr, "Warning: invalid geoip.deny_countries, using an empty list")
+		cfg.DenyCountries = append([]string(nil), defaults.DenyCountries...)
+	}
+	if !validCountryCodes(cfg.AllowCountries) {
+		fmt.Fprintln(os.Stderr, "Warning: invalid geoip.allow_countries, using an empty list")
+		cfg.AllowCountries = append([]string(nil), defaults.AllowCountries...)
+	}
+	if cfg.Presets == nil {
+		cfg.Presets = map[string][]string{}
+	}
+	for name, codes := range cfg.Presets {
+		if strings.TrimSpace(name) != name || name == "" || len(name) > 64 || !validCountryCodes(codes) {
+			fmt.Fprintf(os.Stderr, "Warning: invalid geoip.presets entry %q, using an empty preset map\n", name)
+			cfg.Presets = map[string][]string{}
+			break
+		}
+	}
+	if cfg.ContentRestrictions == nil {
+		cfg.ContentRestrictions = map[string][]string{}
+	}
+	for selector, ids := range cfg.ContentRestrictions {
+		if !validGeoIPSelector(selector) || !validContentIDs(ids) {
+			fmt.Fprintf(os.Stderr, "Warning: invalid geoip.content_restrictions entry %q, using an empty map\n", selector)
+			cfg.ContentRestrictions = map[string][]string{}
+			break
+		}
+	}
+}
+
+func validCountryCodes(codes []string) bool {
+	for _, code := range codes {
+		if len(code) != 2 || code[0] < 'A' || code[0] > 'Z' || code[1] < 'A' || code[1] > 'Z' {
+			return false
+		}
+	}
+	return true
+}
+
+func validGeoIPSelector(selector string) bool {
+	return selector == "UNKNOWN" || selector == "TOR" || (len(selector) == 2 && selector[0] >= 'A' && selector[0] <= 'Z' && selector[1] >= 'A' && selector[1] <= 'Z')
+}
+
+func validContentIDs(ids []string) bool {
+	for _, id := range ids {
+		if len(id) != 16 {
+			return false
+		}
+		for _, char := range id {
+			if (char < '0' || char > '9') && (char < 'a' || char > 'f') {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func validateI2PConfig(cfg *I2PConfig, defaults I2PConfig) {
 	if cfg.SAMAddress == "" {
 		cfg.SAMAddress = defaults.SAMAddress
@@ -4187,18 +4273,15 @@ func (w *ConfigWatcher) reload() {
 	// Invalid values are warned about and replaced with defaults, same as startup
 	validateConfig(newCfg)
 	applyRuntimeEnvironmentOverrides(newCfg)
+	databaseDriver := strings.ToLower(strings.TrimSpace(newCfg.Server.Database.Driver))
+	if databaseDriver == "" || databaseDriver == "sqlite" || databaseDriver == "sqlite2" || databaseDriver == "sqlite3" {
+		newCfg.Server.Database.URL = SQLiteDatabasePath(newCfg.Server.Database.URL, w.appConfig.Runtime.DataDir)
+	}
 	logConfigSources(dropins, overrides, newCfg.Server.Mode == "debug")
 
-	// Update the shared config — all settings that can live-reload without restart.
-	// Port and Address changes are intentionally excluded: they require a listener
-	// rebind and must log a pending-restart notice instead.
-	var restartReasons []string
-	if newCfg.Server.Port != w.appConfig.Server.Port {
-		restartReasons = append(restartReasons, "server.port")
-	}
-	if newCfg.Server.Address != w.appConfig.Server.Address {
-		restartReasons = append(restartReasons, "server.address")
-	}
+	// Keep restart-required values at their active settings until the process
+	// restarts. Other settings in the new configuration apply immediately.
+	restartReasons := preserveRestartRequiredSettings(w.appConfig, newCfg)
 	pendingRestart := len(restartReasons) > 0
 
 	*w.appConfig = *newCfg
@@ -4206,7 +4289,7 @@ func (w *ConfigWatcher) reload() {
 	w.appConfig.RestartReasons = restartReasons
 
 	if pendingRestart {
-		fmt.Printf("⚠️  Port/address change detected (%s) — restart required for network changes to take effect\n",
+		fmt.Printf("⚠️  Configuration change requires restart (%s)\n",
 			strings.Join(restartReasons, ", "))
 	}
 	fmt.Printf("🔄 Configuration reloaded\n")
@@ -4215,6 +4298,36 @@ func (w *ConfigWatcher) reload() {
 	for _, callback := range w.callbacks {
 		callback(w.appConfig)
 	}
+}
+
+func preserveRestartRequiredSettings(current, next *AppConfig) []string {
+	var reasons []string
+	if next.Server.Port != current.Server.Port {
+		next.Server.Port = current.Server.Port
+		reasons = append(reasons, "server.port")
+	}
+	if next.Server.Address != current.Server.Address {
+		next.Server.Address = current.Server.Address
+		reasons = append(reasons, "server.address")
+	}
+	if next.Server.SSL.Enabled != current.Server.SSL.Enabled || next.Server.SSL.CertPath != current.Server.SSL.CertPath {
+		next.Server.SSL.Enabled = current.Server.SSL.Enabled
+		next.Server.SSL.CertPath = current.Server.SSL.CertPath
+		reasons = append(reasons, "server.ssl")
+	}
+	if next.Server.Database != current.Server.Database {
+		next.Server.Database = current.Server.Database
+		reasons = append(reasons, "server.database")
+	}
+	if next.Server.Daemonize != current.Server.Daemonize {
+		next.Server.Daemonize = current.Server.Daemonize
+		reasons = append(reasons, "server.daemonize")
+	}
+	if next.Server.PIDFile != current.Server.PIDFile {
+		next.Server.PIDFile = current.Server.PIDFile
+		reasons = append(reasons, "server.pidfile")
+	}
+	return reasons
 }
 
 func configFilesFingerprint(configPath string) [32]byte {

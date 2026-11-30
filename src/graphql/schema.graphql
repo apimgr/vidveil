@@ -43,16 +43,6 @@ type Query {
   """Reads the corresponding VidVeil service data."""
   serverSecurityThanks: JSONResult!
   """Reads the corresponding VidVeil service data."""
-  operatorStatus: JSONResult!
-  """Reads the corresponding VidVeil service data."""
-  preferences: JSONResult!
-  """Reads the corresponding VidVeil service data."""
-  preferenceSync: JSONResult!
-  """Reads the corresponding VidVeil service data."""
-  preferenceTokens: JSONResult!
-  """Reads the corresponding VidVeil service data."""
-  favorites: JSONResult!
-  """Reads the corresponding VidVeil service data."""
   openAPI: JSONResult!
 }
 

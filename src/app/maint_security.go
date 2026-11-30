@@ -25,7 +25,7 @@ func handleMaintenanceSecurity(arg, configDir, dataDir string) error {
 	if len(fields) == 0 {
 		return errors.New("usage: --maintenance security <list|show|export|update>")
 	}
-	mgr, err := openSecretDB(dataDir)
+	mgr, err := openSecretDB(configDir, dataDir)
 	if err != nil {
 		return fmt.Errorf("open security report database: %w", err)
 	}

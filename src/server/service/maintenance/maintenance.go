@@ -50,13 +50,14 @@ var ErrBackupPasswordWhitespace = errors.New("backup password must not start or 
 
 // MaintenanceManager handles maintenance operations
 type MaintenanceManager struct {
-	paths         *config.AppPaths
-	appDB         *database.AppDatabase
-	version       string
-	buildEpoch    int64
-	limits        RestoreLimits
-	diskThreshold int
-	diskSpaceFn   func(string) (uint64, uint64, error)
+	paths             *config.AppPaths
+	appDB             *database.AppDatabase
+	databaseCachePath string
+	version           string
+	buildEpoch        int64
+	limits            RestoreLimits
+	diskThreshold     int
+	diskSpaceFn       func(string) (uint64, uint64, error)
 	// logger is optional — when nil, audit events per AI.md PART 21 "Audit Events"
 	// are silently skipped. Set via SetLogger once a logger is available.
 	logger *logging.AppLogger
@@ -66,6 +67,13 @@ type MaintenanceManager struct {
 // export and driver-aware backup behavior.
 func (m *MaintenanceManager) SetDatabase(db *database.AppDatabase) {
 	m.appDB = db
+}
+
+// SetDatabaseCachePath excludes the derived SQLite read replica from backups.
+func (m *MaintenanceManager) SetDatabaseCachePath(path string) {
+	if strings.TrimSpace(path) != "" {
+		m.databaseCachePath = filepath.Clean(path)
+	}
 }
 
 // RestoreLimits are the validated byte and entry ceilings for backup restore.
@@ -233,7 +241,7 @@ func (m *MaintenanceManager) exportAppSecrets(snapshot *backupSnapshot) ([]byte,
 		if err != nil {
 			return err
 		}
-		defer rows.Close()
+		defer func() { _ = rows.Close() }()
 		for rows.Next() {
 			var key, value string
 			if err := rows.Scan(&key, &value); err != nil {
@@ -268,11 +276,12 @@ type BackupTestResult struct {
 // NewMaintenanceManager creates a new maintenance manager
 func NewMaintenanceManager(configDir, dataDir, version string) *MaintenanceManager {
 	return &MaintenanceManager{
-		paths:         config.GetAppPaths(configDir, dataDir),
-		version:       version,
-		limits:        DefaultRestoreLimits(),
-		diskThreshold: 90,
-		diskSpaceFn:   diskSpace,
+		paths:             config.GetAppPaths(configDir, dataDir),
+		databaseCachePath: filepath.Join(config.GetDatabaseDir(dataDir), "cache.db"),
+		version:           version,
+		limits:            DefaultRestoreLimits(),
+		diskThreshold:     90,
+		diskSpaceFn:       diskSpace,
 	}
 }
 
@@ -372,11 +381,7 @@ func (m *MaintenanceManager) snapshotDatabase() (*backupSnapshot, error) {
 	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("database path is not a regular file")
 	}
-	tempBase := filepath.Join(os.TempDir(), projectpath.ProjectOrg)
-	if err := os.MkdirAll(tempBase, 0755); err != nil {
-		return nil, err
-	}
-	temporary, err := os.MkdirTemp(tempBase, projectpath.ProjectName+"-backup-")
+	temporary, err := projectpath.NewProjectRunDir("backup")
 	if err != nil {
 		return nil, err
 	}
@@ -891,7 +896,7 @@ func (m *MaintenanceManager) backupWithDatabaseSnapshot(opts BackupOptions, appl
 
 	// Always include config directory (server.yml, server.db)
 	var currentFiles []BackupFile
-	files, current, err := m.addDirToTar(tarWriter, m.paths.Config, "config", contentHash, opts.BaseFiles)
+	files, current, err := m.addDirToTar(tarWriter, m.paths.Config, "config", contentHash, opts.BaseFiles, m.databaseCachePath)
 	if err != nil {
 		return fmt.Errorf("failed to backup config: %w", err)
 	}
@@ -911,7 +916,7 @@ func (m *MaintenanceManager) backupWithDatabaseSnapshot(opts BackupOptions, appl
 	// Include data directory if requested
 	if opts.IncludeData {
 		databaseSource := filepath.Join(m.paths.Data, "db", "server.db")
-		files, current, err := m.addDirToTar(tarWriter, m.paths.Data, "data", contentHash, opts.BaseFiles, databaseSource)
+		files, current, err := m.addDirToTar(tarWriter, m.paths.Data, "data", contentHash, opts.BaseFiles, databaseSource, m.databaseCachePath)
 		if err != nil {
 			return fmt.Errorf("failed to backup data: %w", err)
 		}
@@ -1115,9 +1120,12 @@ func (m *MaintenanceManager) CleanupDiskPressure(retention config.BackupRetentio
 			failures = append(failures, fmt.Errorf("clean expired logs: %w", err))
 		}
 
-		tempRoot := filepath.Join(os.TempDir(), projectpath.ProjectOrg)
-		tempFreed, err := cleanupProjectTemporaryFiles(tempRoot, projectpath.ProjectName, time.Now().Add(-24*time.Hour))
-		freed += tempFreed
+		tempRoot, err := projectpath.ProjectTempRoot()
+		if err == nil {
+			var tempFreed int64
+			tempFreed, err = cleanupProjectTemporaryFiles(filepath.Join(tempRoot, "runs"), time.Now().Add(-24*time.Hour))
+			freed += tempFreed
+		}
 		if err != nil {
 			failures = append(failures, fmt.Errorf("clean expired temporary files: %w", err))
 		}
@@ -1168,7 +1176,7 @@ func removeExpiredRegularFiles(root string, cutoff time.Time) (int64, error) {
 	return freed, err
 }
 
-func cleanupProjectTemporaryFiles(root, prefix string, cutoff time.Time) (int64, error) {
+func cleanupProjectTemporaryFiles(root string, cutoff time.Time) (int64, error) {
 	entries, err := os.ReadDir(root)
 	if errors.Is(err, os.ErrNotExist) {
 		return 0, nil
@@ -1178,38 +1186,29 @@ func cleanupProjectTemporaryFiles(root, prefix string, cutoff time.Time) (int64,
 	}
 	var freed int64
 	var failures []error
-	var directories []string
 	for _, entry := range entries {
-		if !strings.HasPrefix(entry.Name(), prefix+"-") || entry.Type()&os.ModeSymlink != 0 {
+		if !entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
 			continue
 		}
 		path := filepath.Join(root, entry.Name())
-		if entry.IsDir() {
-			directories = append(directories, path)
-			removed, err := removeExpiredRegularFiles(path, cutoff)
-			freed += removed
-			if err != nil {
-				failures = append(failures, fmt.Errorf("%s: %w", entry.Name(), err))
-				continue
-			}
-			continue
-		}
 		info, err := entry.Info()
 		if err != nil {
 			failures = append(failures, fmt.Errorf("%s: %w", entry.Name(), err))
 			continue
 		}
-		if !info.Mode().IsRegular() || !info.ModTime().Before(cutoff) {
+		if !info.ModTime().Before(cutoff) || projectpath.ProjectRunIsActive(path) {
 			continue
 		}
-		if err := os.Remove(path); err != nil {
+		bytes, err := directoryRegularFileBytes(path)
+		if err != nil {
 			failures = append(failures, fmt.Errorf("%s: %w", entry.Name(), err))
 			continue
 		}
-		freed += info.Size()
-	}
-	for index := len(directories) - 1; index >= 0; index-- {
-		_ = os.Remove(directories[index])
+		if err := os.RemoveAll(path); err != nil {
+			failures = append(failures, fmt.Errorf("%s: %w", entry.Name(), err))
+			continue
+		}
+		freed += bytes
 	}
 	return freed, errors.Join(failures...)
 }
@@ -1414,11 +1413,7 @@ func (m *MaintenanceManager) verifyBackup(backupFile, expectedChecksum, password
 	}
 
 	// Checks 5, 6, 7: extract to temp dir, parse manifest, verify database
-	tempOrgDir := filepath.Join(os.TempDir(), projectpath.ProjectOrg)
-	if err := os.MkdirAll(tempOrgDir, 0755); err != nil {
-		return fmt.Errorf("failed to create temp base dir: %w", err)
-	}
-	tmpDir, err := os.MkdirTemp(tempOrgDir, projectpath.ProjectName+"-")
+	tmpDir, err := projectpath.NewProjectRunDir("backup-verify")
 	if err != nil {
 		return fmt.Errorf("failed to create temp dir: %w", err)
 	}
@@ -1568,11 +1563,7 @@ func (m *MaintenanceManager) TestBackup(backupFile, password string) (result Bac
 			return result, fmt.Errorf("decrypt backup: %w", err)
 		}
 	}
-	tempBase := filepath.Join(os.TempDir(), projectpath.ProjectOrg)
-	if err := os.MkdirAll(tempBase, 0755); err != nil {
-		return result, fmt.Errorf("prepare backup test temporary directory: %w", err)
-	}
-	tempDir, err := os.MkdirTemp(tempBase, projectpath.ProjectName+"-")
+	tempDir, err := projectpath.NewProjectRunDir("backup-test")
 	if err != nil {
 		return result, fmt.Errorf("create backup test temporary directory: %w", err)
 	}
@@ -2078,11 +2069,7 @@ func (m *MaintenanceManager) restoreWithPassword(backupFile, password string) (r
 
 	// Keep expanded archive entries in a private project-scoped temp directory
 	// while validating so large restores do not buffer every file in memory.
-	tempBase := filepath.Join(os.TempDir(), projectpath.ProjectOrg)
-	if err := os.MkdirAll(tempBase, 0755); err != nil {
-		return fmt.Errorf("prepare restore temporary directory: %w", err)
-	}
-	tempDir, err := os.MkdirTemp(tempBase, projectpath.ProjectName+"-restore-expanded-")
+	tempDir, err := projectpath.NewProjectRunDir("restore-expanded")
 	if err != nil {
 		return fmt.Errorf("create restore temporary directory: %w", err)
 	}

@@ -17,7 +17,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"html"
 	"io"
 	"log"
 	"net/http"
@@ -26,7 +25,6 @@ import (
 	"time"
 
 	"github.com/apimgr/vidveil/src/common/dbstore"
-	"github.com/apimgr/vidveil/src/common/i18n"
 	"github.com/apimgr/vidveil/src/server/service/apitoken"
 	"github.com/apimgr/vidveil/src/server/service/urlvar"
 	"github.com/go-chi/chi/v5"
@@ -95,16 +93,9 @@ func (h *SearchHandler) ownerID(w http.ResponseWriter, r *http.Request, create b
 	return ownerID, raw
 }
 
-// apiOwnerID keeps bearer authentication for API clients while allowing the
-// same-origin browser enhancement to use the HttpOnly owner cookie that also
-// powers server-rendered favorites pages.
+// apiOwnerID keeps API ownership strictly Bearer-based. Web forms use the
+// owner cookie through the frontend routes, never through /api/**.
 func (h *SearchHandler) apiOwnerID(w http.ResponseWriter, r *http.Request, create bool) (string, string) {
-	if strings.HasPrefix(strings.TrimSpace(r.Header.Get("Authorization")), "Bearer ") {
-		return h.ownerID(w, r, create, true)
-	}
-	if r.Header.Get("Sec-Fetch-Site") == "same-origin" {
-		return h.ownerID(w, r, create, false)
-	}
 	return h.ownerID(w, r, create, true)
 }
 
@@ -301,6 +292,7 @@ func (h *SearchHandler) FavoritesPage(w http.ResponseWriter, r *http.Request) {
 			"Theme":         h.getRequestTheme(r),
 			"ActiveNav":     "favorites",
 			"Favorites":     favs,
+			"HasOwner":      ownerID != "",
 			"BuildDateTime": BuildDateTime(),
 		})
 	}
@@ -327,15 +319,7 @@ func (h *SearchHandler) FavoritesSave(w http.ResponseWriter, r *http.Request) {
 
 	ownerID, newToken := h.ownerID(w, r, r.FormValue("_method") != "DELETE", false)
 	if ownerID == "" {
-		if detectResponseFormat(r) != "application/json" && !isOurCliClient(r) {
-			redirectTo := safeLocalRedirect(r.FormValue("redirect"))
-			if redirectTo == "/" {
-				redirectTo = "/favorites"
-			}
-			http.Redirect(w, r, redirectTo, http.StatusFound)
-			return
-		}
-		SendError(w, "SERVER_ERROR", "failed to establish owner identity")
+		SendNegotiatedError(w, r, ownerIdentityFailureCode(r), "failed to establish owner identity")
 		return
 	}
 
@@ -367,11 +351,16 @@ func (h *SearchHandler) FavoritesSave(w http.ResponseWriter, r *http.Request) {
 		SendOK(w, result)
 		return
 	}
+	if opErr != nil {
+		SendNegotiatedError(w, r, "SERVER_ERROR", "failed to update favorites")
+		return
+	}
 	if newToken != "" {
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		locale := i18n.DetectLocale(r)
-		_, _ = fmt.Fprintf(w, `<!doctype html><html lang="%s" dir="%s"><meta charset="utf-8"><title>%s</title><main><h1>%s</h1><p>%s</p><code class="owner-token-value" data-owner-token-value>%s</code><p><button type="button" data-copy-owner-token data-copy-success="%s" data-copy-failed="%s">%s</button> <span role="status" aria-live="polite"></span></p><p>%s</p><p><a href="/favorites">%s</a></p></main><script src="/static/js/app.js"></script></html>`, html.EscapeString(locale), i18n.Direction(locale), html.EscapeString(i18n.Translate(locale, "owner_tokens.created_title")), html.EscapeString(i18n.Translate(locale, "owner_tokens.created_title")), html.EscapeString(i18n.Translate(locale, "owner_tokens.created_description")), html.EscapeString(newToken), html.EscapeString(i18n.Translate(locale, "owner_tokens.copy_success")), html.EscapeString(i18n.Translate(locale, "owner_tokens.copy_failed")), html.EscapeString(i18n.Translate(locale, "owner_tokens.copy")), html.EscapeString(i18n.Translate(locale, "owner_tokens.token_viewable")), html.EscapeString(i18n.Translate(locale, "owner_tokens.continue_favorites")))
+		if h.ownerTokenDelivery != nil {
+			h.ownerTokenDelivery(w, r, newToken)
+			return
+		}
+		http.Redirect(w, r, "/server/preferences/tokens#primary", http.StatusSeeOther)
 		return
 	}
 
@@ -488,11 +477,11 @@ func (h *SearchHandler) FavoritesImport(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if ownerToken != "" {
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		locale := i18n.DetectLocale(r)
-		_, _ = fmt.Fprintf(w, `<!doctype html><html lang="%s" dir="%s"><meta charset="utf-8"><title>%s</title><main><h1>%s</h1><p>%s</p><code class="owner-token-value" data-owner-token-value>%s</code><p><button type="button" data-copy-owner-token data-copy-success="%s" data-copy-failed="%s">%s</button> <span role="status" aria-live="polite"></span></p><p><a href="/favorites">%s</a></p></main><script src="/static/js/app.js"></script></html>`, html.EscapeString(locale), i18n.Direction(locale), html.EscapeString(i18n.Translate(locale, "owner_tokens.created_title")), html.EscapeString(i18n.Translate(locale, "owner_tokens.created_title")), html.EscapeString(i18n.Translate(locale, "owner_tokens.imported_description")), html.EscapeString(ownerToken), html.EscapeString(i18n.Translate(locale, "owner_tokens.copy_success")), html.EscapeString(i18n.Translate(locale, "owner_tokens.copy_failed")), html.EscapeString(i18n.Translate(locale, "owner_tokens.copy")), html.EscapeString(i18n.Translate(locale, "owner_tokens.continue_favorites")))
-		return
+		if h.ownerTokenDelivery != nil {
+			h.ownerTokenDelivery(w, r, ownerToken)
+			return
+		}
+		http.Redirect(w, r, "/server/preferences/tokens#primary", http.StatusSeeOther)
 	}
 	http.Redirect(w, r, "/favorites", http.StatusFound)
 }
@@ -570,11 +559,27 @@ func (h *SearchHandler) FavoritesAPIAdd(w http.ResponseWriter, r *http.Request) 
 		SendError(w, "VALIDATION_FAILED", "url and title are required")
 		return
 	}
-	result := map[string]interface{}{"message": "added"}
+	favorites, err := h.listFavorites(ownerID)
+	if err != nil {
+		SendError(w, "SERVER_ERROR", "failed to load created favorite")
+		return
+	}
+	var favorite *Favorite
+	for i := range favorites {
+		if favorites[i].URL == in.URL {
+			favorite = &favorites[i]
+			break
+		}
+	}
+	if favorite == nil {
+		SendError(w, "SERVER_ERROR", "created favorite could not be loaded")
+		return
+	}
+	result := map[string]interface{}{"favorite": favorite}
 	if raw != "" {
 		result["owner_token"] = raw
 	}
-	SendOK(w, result)
+	SendCreated(w, result)
 }
 
 // FavoritesAPIRemove handles DELETE /api/{api_version}/favorites/{id}.

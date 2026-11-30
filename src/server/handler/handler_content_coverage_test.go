@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 // AI.md PART 28: Coverage tests for handler functions at 0% coverage.
-// Tests SetTemplatesFS, checkContentRestriction, getUserIPForwardPreference,
-// ContentRestrictionMiddleware, AgeVerifyPage, ContentRestrictedPage,
-// ContentRestrictedSubmit, HomePage, APIEngineDetails, detectResponseFormat,
+// Tests SetTemplatesFS, getUserIPForwardPreference,
+// AgeVerifyPage, ContentRestrictedPage,
+// HomePage, APIEngineDetails, detectResponseFormat,
 // getAPIResponseFormat, and getProxyClient.
 package handler
 
@@ -19,29 +19,9 @@ import (
 
 	"github.com/apimgr/vidveil/src/config"
 	"github.com/apimgr/vidveil/src/server/service/engine"
-	"github.com/apimgr/vidveil/src/server/service/geoip"
 )
 
 // ── mock types ────────────────────────────────────────────────────────────────
-
-type testGeoIPChecker struct {
-	enabled    bool
-	mode       string
-	restricted bool
-	msg        string
-	reason     string
-}
-
-func (g *testGeoIPChecker) IsEnabled() bool            { return g.enabled }
-func (g *testGeoIPChecker) GetRestrictionMode() string { return g.mode }
-func (g *testGeoIPChecker) CheckContentRestriction(_ string, _ bool) *geoip.RestrictionResult {
-	return &geoip.RestrictionResult{
-		Restricted: g.restricted,
-		Mode:       g.mode,
-		Message:    g.msg,
-		Reason:     g.reason,
-	}
-}
 
 type testTorChecker struct {
 	enabled        bool
@@ -85,79 +65,7 @@ func newTestHandlerWithEngine() *SearchHandler {
 	return &SearchHandler{appConfig: cfg, engineMgr: mgr}
 }
 
-// ── checkContentRestriction ───────────────────────────────────────────────────
-
-func TestCheckContentRestriction_NilGeoIPSvc(t *testing.T) {
-	h := &SearchHandler{appConfig: createTestConfig()}
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
-	if h.checkContentRestriction(req) != nil {
-		t.Error("checkContentRestriction: nil geoipSvc should return nil")
-	}
-}
-
-func TestCheckContentRestriction_GeoIPDisabled(t *testing.T) {
-	h := &SearchHandler{
-		appConfig: createTestConfig(),
-		geoipSvc:  &testGeoIPChecker{enabled: false, mode: "warn"},
-	}
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
-	if h.checkContentRestriction(req) != nil {
-		t.Error("checkContentRestriction: disabled geoip should return nil")
-	}
-}
-
-func TestCheckContentRestriction_ModeOff(t *testing.T) {
-	h := &SearchHandler{
-		appConfig: createTestConfig(),
-		geoipSvc:  &testGeoIPChecker{enabled: true, mode: "off"},
-	}
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
-	if h.checkContentRestriction(req) != nil {
-		t.Error("checkContentRestriction: mode=off should return nil")
-	}
-}
-
-func TestCheckContentRestriction_ModeEmpty(t *testing.T) {
-	h := &SearchHandler{
-		appConfig: createTestConfig(),
-		geoipSvc:  &testGeoIPChecker{enabled: true, mode: ""},
-	}
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
-	if h.checkContentRestriction(req) != nil {
-		t.Error("checkContentRestriction: mode=empty should return nil")
-	}
-}
-
-func TestCheckContentRestriction_NotRestricted(t *testing.T) {
-	h := &SearchHandler{
-		appConfig: createTestConfig(),
-		geoipSvc:  &testGeoIPChecker{enabled: true, mode: "warn", restricted: false},
-	}
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
-	if h.checkContentRestriction(req) != nil {
-		t.Error("checkContentRestriction: not-restricted result should return nil")
-	}
-}
-
-func TestCheckContentRestriction_Restricted(t *testing.T) {
-	h := &SearchHandler{
-		appConfig: createTestConfig(),
-		geoipSvc: &testGeoIPChecker{
-			enabled: true, mode: "warn", restricted: true,
-			msg: "Restricted region", reason: "DE",
-		},
-	}
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
-	result := h.checkContentRestriction(req)
-	if result == nil {
-		t.Fatal("checkContentRestriction: expected non-nil result for restricted user")
-	}
-	if !result.Restricted {
-		t.Error("checkContentRestriction: result.Restricted should be true")
-	}
-}
-
-// ── getUserIPForwardPreference ─────────────────────────────────────────────────
+// ── User IP forwarding preference ────────────────────────────────────────────
 
 func TestGetUserIPForwardPreference_AdminDisallowed(t *testing.T) {
 	h := &SearchHandler{
@@ -196,162 +104,7 @@ func TestGetUserIPForwardPreference_WithCookieValue1_ReturnsTrue(t *testing.T) {
 	}
 }
 
-// ── ContentRestrictionMiddleware ──────────────────────────────────────────────
-
 // callsNext returns true if the wrapped handler is invoked.
-func middlewareCallsNext(h *SearchHandler, path string, cookieFn func(r *http.Request)) bool {
-	called := false
-	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		called = true
-		w.WriteHeader(http.StatusOK)
-	})
-	mw := h.ContentRestrictionMiddleware(next)
-	req := httptest.NewRequest(http.MethodGet, path, nil)
-	if cookieFn != nil {
-		cookieFn(req)
-	}
-	rec := httptest.NewRecorder()
-	mw.ServeHTTP(rec, req)
-	return called
-}
-
-func TestContentRestrictionMiddleware_StaticPath_Skips(t *testing.T) {
-	h := &SearchHandler{appConfig: createTestConfig()}
-	if !middlewareCallsNext(h, "/static/app.css", nil) {
-		t.Error("ContentRestrictionMiddleware: /static/ path should call next")
-	}
-}
-
-func TestContentRestrictionMiddleware_APIPath_Skips(t *testing.T) {
-	h := &SearchHandler{appConfig: createTestConfig()}
-	if !middlewareCallsNext(h, "/api/v1/search", nil) {
-		t.Error("ContentRestrictionMiddleware: /api/ path should call next")
-	}
-}
-
-func TestContentRestrictionMiddleware_HealthzPath_Skips(t *testing.T) {
-	h := &SearchHandler{appConfig: createTestConfig()}
-	if !middlewareCallsNext(h, "/healthz", nil) {
-		t.Error("ContentRestrictionMiddleware: /healthz should call next")
-	}
-}
-
-func TestContentRestrictionMiddleware_RobotsPath_Skips(t *testing.T) {
-	h := &SearchHandler{appConfig: createTestConfig()}
-	if !middlewareCallsNext(h, "/robots.txt", nil) {
-		t.Error("ContentRestrictionMiddleware: /robots.txt should call next")
-	}
-}
-
-func TestContentRestrictionMiddleware_AgeVerifyPath_Skips(t *testing.T) {
-	h := &SearchHandler{appConfig: createTestConfig()}
-	if !middlewareCallsNext(h, "/age-verify", nil) {
-		t.Error("ContentRestrictionMiddleware: /age-verify should call next")
-	}
-}
-
-func TestContentRestrictionMiddleware_PWAAssetsSkip(t *testing.T) {
-	h := &SearchHandler{appConfig: createTestConfig()}
-	for _, path := range []string{"/sw.js", "/manifest.json"} {
-		if !middlewareCallsNext(h, path, nil) {
-			t.Errorf("ContentRestrictionMiddleware: %s should call next", path)
-		}
-	}
-}
-
-func TestContentRestrictionMiddleware_ContentRestrictedPath_Skips(t *testing.T) {
-	h := &SearchHandler{appConfig: createTestConfig()}
-	if !middlewareCallsNext(h, "/content-restricted", nil) {
-		t.Error("ContentRestrictionMiddleware: /content-restricted should call next")
-	}
-}
-
-func TestContentRestrictionMiddleware_NoGeoIPSvc_Passes(t *testing.T) {
-	h := &SearchHandler{appConfig: createTestConfig()}
-	if !middlewareCallsNext(h, "/search", nil) {
-		t.Error("ContentRestrictionMiddleware: nil geoipSvc should pass through")
-	}
-}
-
-func TestContentRestrictionMiddleware_WarnMode_SetsHeaderAndPasses(t *testing.T) {
-	called := false
-	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		called = true
-		w.WriteHeader(http.StatusOK)
-	})
-	h := &SearchHandler{
-		appConfig: createTestConfig(),
-		geoipSvc: &testGeoIPChecker{
-			enabled: true, mode: "warn", restricted: true,
-			msg: "Warning", reason: "DE",
-		},
-	}
-	mw := h.ContentRestrictionMiddleware(next)
-	req := httptest.NewRequest(http.MethodGet, "/search", nil)
-	rec := httptest.NewRecorder()
-	mw.ServeHTTP(rec, req)
-
-	if !called {
-		t.Error("ContentRestrictionMiddleware warn: next not called")
-	}
-	if rec.Header().Get("X-Content-Warning") == "" {
-		t.Error("ContentRestrictionMiddleware warn: X-Content-Warning header not set")
-	}
-}
-
-func TestContentRestrictionMiddleware_SoftBlockWithAck_Passes(t *testing.T) {
-	h := &SearchHandler{
-		appConfig: createTestConfig(),
-		geoipSvc: &testGeoIPChecker{
-			enabled: true, mode: "soft_block", restricted: true,
-		},
-	}
-	result := middlewareCallsNext(h, "/search", func(r *http.Request) {
-		r.AddCookie(&http.Cookie{Name: contentRestrictionAckCookieName, Value: "1"})
-	})
-	if !result {
-		t.Error("ContentRestrictionMiddleware soft_block with ack: next not called")
-	}
-}
-
-func TestContentRestrictionMiddleware_SoftBlockWithoutAck_Redirects(t *testing.T) {
-	called := false
-	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		called = true
-	})
-	h := &SearchHandler{
-		appConfig: createTestConfig(),
-		geoipSvc: &testGeoIPChecker{
-			enabled: true, mode: "soft_block", restricted: true,
-		},
-	}
-	mw := h.ContentRestrictionMiddleware(next)
-	req := httptest.NewRequest(http.MethodGet, "/search", nil)
-	rec := httptest.NewRecorder()
-	mw.ServeHTTP(rec, req)
-
-	if called {
-		t.Error("ContentRestrictionMiddleware soft_block without ack: next should not be called")
-	}
-	if rec.Code != http.StatusFound {
-		t.Errorf("ContentRestrictionMiddleware soft_block redirect: status = %d, want 302", rec.Code)
-	}
-}
-
-func TestContentRestrictionMiddleware_UnknownMode_Passes(t *testing.T) {
-	h := &SearchHandler{
-		appConfig: createTestConfig(),
-		geoipSvc: &testGeoIPChecker{
-			enabled: true, mode: "unknown_mode", restricted: true,
-		},
-	}
-	if !middlewareCallsNext(h, "/search", nil) {
-		t.Error("ContentRestrictionMiddleware unknown mode: next not called")
-	}
-}
-
-// ── AgeVerifyPage ─────────────────────────────────────────────────────────────
-
 func TestAgeVerifyPage_AlreadyVerified_RedirectsToRoot(t *testing.T) {
 	h := &SearchHandler{appConfig: createTestConfig()}
 	req := httptest.NewRequest(http.MethodGet, "/age-verify", nil)
@@ -399,82 +152,6 @@ func TestAgeVerifyPage_AlreadyVerified_BadRedirectParam_RedirectsToRoot(t *testi
 }
 
 // ── ContentRestrictedPage ─────────────────────────────────────────────────────
-
-func TestContentRestrictedPage_AlreadyAcked_RedirectsToRoot(t *testing.T) {
-	h := &SearchHandler{appConfig: createTestConfig()}
-	req := httptest.NewRequest(http.MethodGet, "/content-restricted", nil)
-	req.AddCookie(&http.Cookie{Name: contentRestrictionAckCookieName, Value: "1"})
-	rec := httptest.NewRecorder()
-	h.ContentRestrictedPage(rec, req)
-
-	if rec.Code != http.StatusFound {
-		t.Errorf("ContentRestrictedPage acked: status = %d, want 302", rec.Code)
-	}
-	if loc := rec.Header().Get("Location"); loc != "/" {
-		t.Errorf("ContentRestrictedPage acked: Location = %q, want /", loc)
-	}
-}
-
-func TestContentRestrictedPage_AlreadyAcked_RedirectParam(t *testing.T) {
-	h := &SearchHandler{appConfig: createTestConfig()}
-	req := httptest.NewRequest(http.MethodGet, "/content-restricted?redirect=/home", nil)
-	req.AddCookie(&http.Cookie{Name: contentRestrictionAckCookieName, Value: "1"})
-	rec := httptest.NewRecorder()
-	h.ContentRestrictedPage(rec, req)
-
-	if rec.Code != http.StatusFound {
-		t.Errorf("ContentRestrictedPage acked+redirect: status = %d, want 302", rec.Code)
-	}
-	if loc := rec.Header().Get("Location"); loc != "/home" {
-		t.Errorf("ContentRestrictedPage acked+redirect: Location = %q, want /home", loc)
-	}
-}
-
-// ── ContentRestrictedSubmit ───────────────────────────────────────────────────
-
-func TestContentRestrictedSubmit_NonPost_Redirects(t *testing.T) {
-	h := &SearchHandler{appConfig: createTestConfig()}
-	req := httptest.NewRequest(http.MethodGet, "/content-restricted/submit", nil)
-	rec := httptest.NewRecorder()
-	h.ContentRestrictedSubmit(rec, req)
-
-	if rec.Code != http.StatusFound {
-		t.Errorf("ContentRestrictedSubmit GET: status = %d, want 302", rec.Code)
-	}
-	if loc := rec.Header().Get("Location"); loc != "/content-restricted" {
-		t.Errorf("ContentRestrictedSubmit GET: Location = %q, want /content-restricted", loc)
-	}
-}
-
-func TestContentRestrictedSubmit_Post_RedirectsToRoot(t *testing.T) {
-	h := &SearchHandler{appConfig: createTestConfig()}
-	req := httptest.NewRequest(http.MethodPost, "/content-restricted/submit", strings.NewReader(""))
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	rec := httptest.NewRecorder()
-	h.ContentRestrictedSubmit(rec, req)
-
-	if rec.Code != http.StatusFound {
-		t.Errorf("ContentRestrictedSubmit POST: status = %d, want 302", rec.Code)
-	}
-}
-
-func TestContentRestrictedSubmit_Post_WithRedirectParam(t *testing.T) {
-	h := &SearchHandler{appConfig: createTestConfig()}
-	req := httptest.NewRequest(http.MethodPost, "/content-restricted/submit",
-		strings.NewReader("redirect=%2Fsearch"))
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	rec := httptest.NewRecorder()
-	h.ContentRestrictedSubmit(rec, req)
-
-	if rec.Code != http.StatusFound {
-		t.Errorf("ContentRestrictedSubmit POST redirect: status = %d, want 302", rec.Code)
-	}
-	if loc := rec.Header().Get("Location"); loc != "/search" {
-		t.Errorf("ContentRestrictedSubmit POST redirect: Location = %q, want /search", loc)
-	}
-}
-
-// ── HomePage ──────────────────────────────────────────────────────────────────
 
 func TestHomePage_JSONFormat(t *testing.T) {
 	h := newTestHandlerWithEngine()
@@ -803,29 +480,6 @@ func TestGetUserIPForwardPreference_TorNil_ReturnsFalseEmpty(t *testing.T) {
 	}
 }
 
-// ── ContentRestrictionMiddleware — restricted IP ──────────────────────────────
-
-func TestContentRestrictionMiddleware_RestrictionEnabled_Passes(t *testing.T) {
-	h := newAPITestHandler()
-
-	called := false
-	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		called = true
-	})
-
-	mw := h.ContentRestrictionMiddleware(next)
-	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/search?q=test", nil)
-	mw.ServeHTTP(rr, req)
-
-	// With nil geoipSvc, restriction is always bypassed
-	if !called {
-		t.Error("ContentRestrictionMiddleware: next should be called when geoip is nil")
-	}
-}
-
-// ── handleSearchSSE path — early returns ──────────────────────────────────────
-
 func TestHandleSearchSSE_NonFlusher_Returns500(t *testing.T) {
 	h := newAPITestHandler()
 	rr := httptest.NewRecorder()
@@ -856,63 +510,6 @@ func TestAgeVerifySubmit_POST_ValidRedirect_UsesIt(t *testing.T) {
 	}
 }
 
-// ── ContentRestrictionMiddleware — soft_block path ───────────────────────────
-
-func TestContentRestrictionMiddleware_SoftBlock_NoAck_Redirects(t *testing.T) {
-	h := &SearchHandler{
-		appConfig: createTestConfig(),
-		geoipSvc: &testGeoIPChecker{
-			enabled: true, mode: "soft_block", restricted: true,
-			msg: "Restricted", reason: "DE",
-		},
-	}
-
-	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-	})
-
-	mw := h.ContentRestrictionMiddleware(next)
-	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/search?q=test", nil)
-	mw.ServeHTTP(rr, req)
-
-	// soft_block without ack cookie → redirect to /content-restricted
-	if rr.Code == http.StatusOK {
-		t.Error("ContentRestrictionMiddleware soft_block: expected redirect, not 200")
-	}
-}
-
-// ── ContentRestrictionMiddleware — hard_block path ───────────────────────────
-
-func TestContentRestrictionMiddleware_HardBlock_BlocksRequest(t *testing.T) {
-	h := &SearchHandler{
-		appConfig: createTestConfig(),
-		geoipSvc: &testGeoIPChecker{
-			enabled: true, mode: "hard_block", restricted: true,
-			msg: "Blocked", reason: "CN",
-		},
-	}
-
-	called := false
-	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		called = true
-	})
-
-	mw := h.ContentRestrictionMiddleware(next)
-	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/search?q=test", nil)
-	req.Header.Set("User-Agent", "curl/7.68.0")
-	mw.ServeHTTP(rr, req)
-
-	if called {
-		t.Error("ContentRestrictionMiddleware hard_block: next should NOT be called")
-	}
-}
-
-// ── getTorStatus — covers lines 294-297 ─────────────────────────────────────
-
-// torCheckerNoStatus returns GetInfo without a "status" key to force
-// the IsRunning() fallback path in getTorStatus.
 type torCheckerNoStatus struct {
 	running bool
 }

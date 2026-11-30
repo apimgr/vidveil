@@ -62,18 +62,15 @@ DEBUG_CLI_LDFLAGS := \
 	-X 'main.OfficialSite=$(OFFICIAL_SITE)'
 DEBUG_GCFLAGS := all=-N -l
 
-# Directories
-BINDIR := binaries
-RELDIR := releases
-BINDIR_IN_CONTAINER := $(if $(filter /%,$(BINDIR)),$(abspath $(BINDIR)),/app/$(BINDIR))
-BINDIR_MOUNT := $(if $(filter /%,$(BINDIR)),-v "$(abspath $(BINDIR)):$(abspath $(BINDIR))")
-RELDIR_IN_CONTAINER := $(if $(filter /%,$(RELDIR)),$(abspath $(RELDIR)),/app/$(RELDIR))
-RELDIR_MOUNT := $(if $(filter /%,$(RELDIR)),-v "$(abspath $(RELDIR)):$(abspath $(RELDIR))")
-
-# Go cache directories (bind-mounted from host for persistence across builds)
-GO_CACHE ?= $(HOME)/go/pkg/mod
-GO_BUILD ?= $(HOME)/.cache/go-build/$(PROJECT_NAME)
-GO_TMPDIR_IN_CONTAINER := /tmp/$(PROJECT_ORG)/$(INTERNAL_NAME)-$(shell od -An -N4 -tx1 /dev/urandom | tr -d ' \n')
+# Stable project-scoped temp root and shared Go caches.
+TMP_ROOT ?= $(if $(TMPDIR),$(TMPDIR),$(HOME)/.local/tmp)
+PROJECT_TMP_DIR ?= $(TMP_ROOT)/$(PROJECT_ORG)/$(INTERNAL_NAME)
+BINDIR := $(PROJECT_TMP_DIR)/go/bin
+RELDIR := $(PROJECT_TMP_DIR)/go/release
+GO_CACHE ?= $(PROJECT_TMP_DIR)/go/mod
+GO_BUILD ?= $(PROJECT_TMP_DIR)/go/build
+BINDIR_IN_CONTAINER := $(BINDIR)
+RELDIR_IN_CONTAINER := $(RELDIR)
 DOCKER_TMPFS_SIZE ?= 16g
 
 # Build targets — all 8 platforms (space-separated for for-loop)
@@ -91,17 +88,20 @@ DOCKER_TIMEOUT ?= 3600
 # Internal: base docker run options without the image.
 # GO_DOCKER (below) is the standard single-command form for simple Go commands.
 # GO_DOCKER_RUN is used when extra -e or -v flags must appear before the image name
-# (e.g. cross-compile with -e GOOS/-e GOARCH, or temp-dir mounts for test/dev).
+# (e.g. cross-compile with -e GOOS/-e GOARCH).
 GO_DOCKER_RUN = timeout -k 30 $(DOCKER_TIMEOUT) docker run --rm --no-healthcheck \
-	--name $(PROJECT_NAME)-$$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n') \
-	--tmpfs $(GO_TMPDIR_IN_CONTAINER):rw,exec,size=$(DOCKER_TMPFS_SIZE) \
+	--name $(PROJECT_NAME)-$$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8) \
 	--memory=$(DOCKER_MEM) --cpus=$(DOCKER_CPUS) --cpu-shares=$(DOCKER_CPU_SHARES) \
-	-v $(PWD):/app \
-	-v $(GO_CACHE):/usr/local/share/go/pkg/mod \
-	-v $(GO_BUILD):/usr/local/share/go/cache \
+	-v "$(PWD):/app" \
+	-v "$(PROJECT_TMP_DIR):$(PROJECT_TMP_DIR)" \
+	-v "$$RUN_DIR:$$RUN_DIR" \
 	-w /app \
 	-e CGO_ENABLED=0 \
-	-e TMPDIR=$(GO_TMPDIR_IN_CONTAINER) \
+	-e PROJECT_TMP_DIR=$(PROJECT_TMP_DIR) \
+	-e RUN_DIR=$$RUN_DIR \
+	-e TMPDIR=$$RUN_DIR \
+	-e GOMODCACHE=$(GO_CACHE) \
+	-e GOCACHE=$(GO_BUILD) \
 	-e GOFLAGS=-buildvcs=false
 
 # Standard Go Docker command (per AI.md PART 25 — includes image for simple go commands)
@@ -114,43 +114,51 @@ GO_DOCKER = $(GO_DOCKER_RUN) casjaysdev/go:latest
 # CLEAN — Remove build artifacts (AI.md PART 25)
 # =============================================================================
 clean:
-	@rm -rf $(BINDIR) $(RELDIR)
+	@for dir in "$(PROJECT_TMP_DIR)/go/bin" "$(PROJECT_TMP_DIR)/go/release"; do \
+		if [ -d "$$dir" ]; then rm -r -- "$$dir"; fi; \
+	done
 
 # =============================================================================
 # BUILD — Compile local server/CLI binaries and all 8 platform pairs via Docker (AI.md PART 25)
 # =============================================================================
 build: clean
-	@mkdir -p $(BINDIR) $(GO_CACHE) $(GO_BUILD)
-	@echo "Building debug binaries, version $(VERSION)..."
-	@$(GO_DOCKER_RUN) $(BINDIR_MOUNT) -e BUILD_LDFLAGS="$(DEBUG_LDFLAGS)" -e CLI_LDFLAGS="$(DEBUG_CLI_LDFLAGS)" -e BUILD_GCFLAGS="$(DEBUG_GCFLAGS)" casjaysdev/go:latest sh -c 'set -eu; go mod tidy; go mod download; go generate ./src/swagger; \
+	@set -eu; \
+	mkdir -p "$(BINDIR)" "$(GO_CACHE)" "$(GO_BUILD)" "$(PROJECT_TMP_DIR)/runs"; \
+	RUN_DIR=$$(mktemp -d "$(PROJECT_TMP_DIR)/runs/$(INTERNAL_NAME)-XXXXXX"); \
+	trap 'rm -r -- "$$RUN_DIR"' EXIT; \
+	echo "Building debug binaries, version $(VERSION)..."; \
+	$(GO_DOCKER_RUN) -e BUILD_LDFLAGS="$(DEBUG_LDFLAGS)" -e CLI_LDFLAGS="$(DEBUG_CLI_LDFLAGS)" -e BUILD_GCFLAGS="$(DEBUG_GCFLAGS)" casjaysdev/go:latest sh -c 'set -eu; go mod download; go run ./src/specgen --check --output-dir "$$RUN_DIR/generated-api"; \
 		GOOS=$$(go env GOOS) GOARCH=$$(go env GOARCH) go build -buildvcs=false -gcflags "$$BUILD_GCFLAGS" -ldflags "$$BUILD_LDFLAGS" -o $(BINDIR_IN_CONTAINER)/$(PROJECT_NAME) ./src; \
 		if [ -d src/client ]; then GOOS=$$(go env GOOS) GOARCH=$$(go env GOARCH) go build -buildvcs=false -gcflags "$$BUILD_GCFLAGS" -ldflags "$$CLI_LDFLAGS" -o $(BINDIR_IN_CONTAINER)/$(PROJECT_NAME)-cli ./src/client; fi; \
 		for platform in $$(echo "$(PLATFORMS)" | tr "," " "); do OS=$${platform%/*}; ARCH=$${platform#*/}; EXT=""; \
 			if [ "$$OS" = windows ]; then EXT=.exe; fi; \
 			GOOS=$$OS GOARCH=$$ARCH go build -buildvcs=false -gcflags "$$BUILD_GCFLAGS" -ldflags "$$BUILD_LDFLAGS" -o $(BINDIR_IN_CONTAINER)/$(PROJECT_NAME)-$$OS-$$ARCH$$EXT ./src; \
 			if [ -d src/client ]; then GOOS=$$OS GOARCH=$$ARCH go build -buildvcs=false -gcflags "$$BUILD_GCFLAGS" -ldflags "$$CLI_LDFLAGS" -o $(BINDIR_IN_CONTAINER)/$(PROJECT_NAME)-cli-$$OS-$$ARCH$$EXT ./src/client; fi; \
-		done'
-	@echo "Build complete: $(BINDIR)/"
+		done'; \
+	echo "Build complete: $(BINDIR)/"
 
 # =============================================================================
 # RELEASE — Production binaries, source archive and checksums; CI owns publishing
 # =============================================================================
 release:
-	@mkdir -p $(RELDIR) $(GO_CACHE) $(GO_BUILD)
-	@rm -rf $(RELDIR)/*
-	@echo "Building production binaries, version $(VERSION)..."
-	@$(GO_DOCKER_RUN) $(RELDIR_MOUNT) -e BUILD_LDFLAGS="$(LDFLAGS)" -e CLI_LDFLAGS="$(CLI_LDFLAGS)" casjaysdev/go:latest sh -c 'set -eu; go mod tidy; go mod download; \
+	@set -eu; \
+	if [ -d "$(RELDIR)" ]; then rm -r -- "$(RELDIR)"; fi; \
+	mkdir -p "$(RELDIR)" "$(GO_CACHE)" "$(GO_BUILD)" "$(PROJECT_TMP_DIR)/runs"; \
+	RUN_DIR=$$(mktemp -d "$(PROJECT_TMP_DIR)/runs/$(INTERNAL_NAME)-XXXXXX"); \
+	trap 'rm -r -- "$$RUN_DIR"' EXIT; \
+	echo "Building production binaries, version $(VERSION)..."; \
+	$(GO_DOCKER_RUN) -e BUILD_LDFLAGS="$(LDFLAGS)" -e CLI_LDFLAGS="$(CLI_LDFLAGS)" casjaysdev/go:latest sh -c 'set -eu; go mod download; go run ./src/specgen --check --output-dir "$$RUN_DIR/generated-api"; \
 		for platform in $$(echo "$(PLATFORMS)" | tr "," " "); do OS=$${platform%/*}; ARCH=$${platform#*/}; EXT=""; \
 			if [ "$$OS" = windows ]; then EXT=.exe; fi; \
 			GOOS=$$OS GOARCH=$$ARCH go build $(BUILD_FLAGS) -ldflags "$$BUILD_LDFLAGS" -o $(RELDIR_IN_CONTAINER)/$(PROJECT_NAME)-$$OS-$$ARCH$$EXT ./src; \
 			if [ -d src/client ]; then GOOS=$$OS GOARCH=$$ARCH go build $(BUILD_FLAGS) -ldflags "$$CLI_LDFLAGS" -o $(RELDIR_IN_CONTAINER)/$(PROJECT_NAME)-cli-$$OS-$$ARCH$$EXT ./src/client; fi; \
-		done'
-	@echo "$(VERSION)" > $(RELDIR)/version.txt
-	@tar --exclude='.git' --exclude='.github' --exclude='.gitea' \
-		--exclude='binaries' --exclude='releases' --exclude='*.tar.gz' \
-		-czf $(RELDIR)/$(PROJECT_NAME)-$(VERSION)-source.tar.gz .
-	@cd $(RELDIR) && FILES="$$(ls -1 | LC_ALL=C sort | sed '/^sha256\.txt$$/d; /^sha512\.txt$$/d')" && sha256sum $$FILES > sha256.txt && sha512sum $$FILES > sha512.txt
-	@echo "Release build complete: $(RELDIR)/"
+		done'; \
+	echo "$(VERSION)" > "$(RELDIR)/version.txt"; \
+	tar --exclude='.git' --exclude='.github' --exclude='.gitea' \
+		--exclude='*.tar.gz' \
+		-C "$(PWD)" -czf "$(RELDIR)/$(PROJECT_NAME)-$(VERSION)-source.tar.gz" .; \
+	(cd "$(RELDIR)" && FILES="$$(ls -1 | LC_ALL=C sort | sed '/^sha256\.txt$$/d; /^sha512\.txt$$/d')" && sha256sum $$FILES > sha256.txt && sha512sum $$FILES > sha512.txt); \
+	echo "Release build complete: $(RELDIR)/"
 
 # =============================================================================
 # DOCKER — Build the host-platform container image locally; CI/CD publishes images
@@ -210,7 +218,7 @@ docker:
 		created=false; \
 		cleanup_image_check() { \
 			if [ "$$created" = true ] || [ "$$(docker inspect --format '{{ index .Config.Labels "vidveil.image-check" }}' "$$container" 2>/dev/null || true)" = "$$suffix" ]; then \
-				docker rm -f "$$container" >/dev/null 2>&1 || true; \
+				docker stop "$$container" >/dev/null 2>&1 || true; \
 			fi; \
 		}; \
 		trap cleanup_image_check EXIT; \
@@ -241,23 +249,24 @@ docker:
 # =============================================================================
 # TEST — Run unit tests with coverage enforcement (AI.md PART 25, 29)
 # Coverage minimum: 60% (AI.md PART 25 default floor, IDEA.md coverage_minimum).
-# Coverage output goes to temp dir — never to the project tree.
+# Coverage output goes to a disposable project-scoped run directory.
 # One bounded toolchain container runs checks and coverage together.
 # =============================================================================
 test:
-	@echo "Running tests with coverage..."
-	@mkdir -p $(GO_CACHE) $(GO_BUILD)
-	@mkdir -p "$${TMPDIR:-/tmp}/$(PROJECT_ORG)" $(GO_CACHE) $(GO_BUILD)
-	@COVDIR=$$(mktemp -d "$${TMPDIR:-/tmp}/$(PROJECT_ORG)/$(INTERNAL_NAME)-XXXXXX") && \
-	trap 'rm -rf "$$COVDIR"' EXIT && \
-	$(GO_DOCKER_RUN) -v "$$COVDIR:/coverage" casjaysdev/go:latest sh -c 'set -eu; go mod download; go generate ./src/swagger; go vet ./...; staticcheck ./...; govulncheck ./...; shellcheck tests/*.sh; shfmt -d -i 2 -ci tests/*.sh; \
-		mkdir -p /coverage/data; \
-		go test -cover ./... -args -test.gocoverdir=/coverage/data; \
-		go tool covdata textfmt -i=/coverage/data -o=/coverage/coverage.out; \
-		COVERAGE=$$(go tool cover -func=/coverage/coverage.out | awk '\''/^total:/ {gsub("%", "", $$3); print $$3}'\''); \
+	@set -eu; \
+	mkdir -p "$(GO_CACHE)" "$(GO_BUILD)" "$(PROJECT_TMP_DIR)/runs"; \
+	RUN_DIR=$$(mktemp -d "$(PROJECT_TMP_DIR)/runs/$(INTERNAL_NAME)-XXXXXX"); \
+	trap 'rm -r -- "$$RUN_DIR"' EXIT; \
+	echo "Running tests with coverage..."; \
+	$(GO_DOCKER_RUN) casjaysdev/go:latest sh -c 'set -eu; go mod download; go run ./src/specgen --check --output-dir "$$RUN_DIR/generated-api"; go vet ./...; staticcheck ./...; govulncheck ./...; shellcheck tests/*.sh; shfmt -d -i 2 -ci tests/*.sh; \
+		COVDIR="$$RUN_DIR/coverage"; \
+		mkdir -p "$$COVDIR/data"; \
+		TMPDIR="$$RUN_DIR" go test -cover ./... -args -test.gocoverdir="$$COVDIR/data"; \
+		go tool covdata textfmt -i="$$COVDIR/data" -o="$$COVDIR/coverage.out"; \
+		COVERAGE=$$(go tool cover -func="$$COVDIR/coverage.out" | awk '\''/^total:/ {gsub("%", "", $$3); print $$3}'\''); \
 		awk -v coverage="$$COVERAGE" '\''BEGIN { if (coverage < 60) { printf "coverage %.1f%% is below the 60%% minimum\\n", coverage; exit 1 } }'\''; \
-		printf "Coverage: %s%%\\n" "$$COVERAGE"'
-	@./tests/run_tests.sh
+		printf "Coverage: %s%%\\n" "$$COVERAGE"'; \
+	./tests/run_tests.sh
 
 # =============================================================================
 # HELP — List the six supported Makefile targets

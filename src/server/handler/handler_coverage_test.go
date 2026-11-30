@@ -106,39 +106,6 @@ func TestIsTorRequest_PlainHost(t *testing.T) {
 	}
 }
 
-// TestHasContentRestrictionAck_NoCookie verifies that absent cookie returns false.
-func TestHasContentRestrictionAck_NoCookie(t *testing.T) {
-	cfg := createTestConfig()
-	h := &SearchHandler{appConfig: cfg}
-	req := httptest.NewRequest("GET", "/", nil)
-	if h.hasContentRestrictionAck(req) {
-		t.Error("hasContentRestrictionAck should return false with no cookie")
-	}
-}
-
-// TestHasContentRestrictionAck_ValueOne verifies that cookie value "1" returns true.
-func TestHasContentRestrictionAck_ValueOne(t *testing.T) {
-	cfg := createTestConfig()
-	h := &SearchHandler{appConfig: cfg}
-	req := httptest.NewRequest("GET", "/", nil)
-	req.AddCookie(&http.Cookie{Name: contentRestrictionAckCookieName, Value: "1"})
-	if !h.hasContentRestrictionAck(req) {
-		t.Error("hasContentRestrictionAck should return true for cookie value '1'")
-	}
-}
-
-// TestHasContentRestrictionAck_OtherValue verifies that other cookie values return false.
-func TestHasContentRestrictionAck_OtherValue(t *testing.T) {
-	cfg := createTestConfig()
-	h := &SearchHandler{appConfig: cfg}
-	req := httptest.NewRequest("GET", "/", nil)
-	req.AddCookie(&http.Cookie{Name: contentRestrictionAckCookieName, Value: "yes"})
-	if h.hasContentRestrictionAck(req) {
-		t.Error("hasContentRestrictionAck should return false for cookie value other than '1'")
-	}
-}
-
-// TestIsOurCliClient_VidveilCli verifies that a UA starting with "vidveil-cli/" returns true.
 func TestIsOurCliClient_VidveilCli(t *testing.T) {
 	req := httptest.NewRequest("GET", "/", nil)
 	req.Header.Set("User-Agent", "vidveil-cli/1.0.0")
@@ -365,40 +332,6 @@ func TestRenderSimpleHTML_AgeVerify(t *testing.T) {
 }
 
 // TestRenderSimpleHTML_ContentRestricted verifies Message and Region appear in the output.
-func TestRenderSimpleHTML_ContentRestricted(t *testing.T) {
-	cfg := createTestConfig()
-	h := &SearchHandler{appConfig: cfg}
-	data := map[string]interface{}{
-		"Message": "Adult content restricted",
-		"Region":  "US",
-	}
-	result := h.renderSimpleHTML("content-restricted", data)
-	if !strings.Contains(result, "Adult content restricted") {
-		t.Error("renderSimpleHTML content-restricted should contain Message")
-	}
-	if !strings.Contains(result, "US") {
-		t.Error("renderSimpleHTML content-restricted should contain Region")
-	}
-}
-
-// TestRenderSimpleHTML_ContentBlocked verifies Message and Region appear in the blocked output.
-func TestRenderSimpleHTML_ContentBlocked(t *testing.T) {
-	cfg := createTestConfig()
-	h := &SearchHandler{appConfig: cfg}
-	data := map[string]interface{}{
-		"Message": "Service unavailable",
-		"Region":  "CN",
-	}
-	result := h.renderSimpleHTML("content-blocked", data)
-	if !strings.Contains(result, "Service unavailable") {
-		t.Error("renderSimpleHTML content-blocked should contain Message")
-	}
-	if !strings.Contains(result, "CN") {
-		t.Error("renderSimpleHTML content-blocked should contain Region")
-	}
-}
-
-// TestRenderSimpleHTML_Unknown verifies that an unknown name still returns a body wrapper.
 func TestRenderSimpleHTML_Unknown(t *testing.T) {
 	cfg := createTestConfig()
 	h := &SearchHandler{appConfig: cfg}
@@ -876,33 +809,6 @@ func TestGetUserIPForwardPreference_NilTorSvc(t *testing.T) {
 	}
 }
 
-// ── setContentRestrictionAckCookie ───────────────────────────────────────────
-
-// TestSetContentRestrictionAckCookie_SetsCookie verifies that the ack cookie is
-// set in the response.
-func TestSetContentRestrictionAckCookie_SetsCookie(t *testing.T) {
-	h := &SearchHandler{appConfig: createTestConfig()}
-	rr := httptest.NewRecorder()
-	h.setContentRestrictionAckCookie(rr)
-
-	cookies := rr.Result().Cookies()
-	found := false
-	for _, c := range cookies {
-		if c.Name == contentRestrictionAckCookieName {
-			found = true
-			if c.Value != "1" {
-				t.Errorf("ack cookie value = %q, want 1", c.Value)
-			}
-		}
-	}
-	if !found {
-		t.Errorf("ack cookie %q not set in response", contentRestrictionAckCookieName)
-	}
-}
-
-// ── getAPIResponseFormat ──────────────────────────────────────────────────────
-
-// TestGetAPIResponseFormat_TxtExtension verifies .txt extension returns "text".
 func TestGetAPIResponseFormat_TxtExtension(t *testing.T) {
 	req := httptest.NewRequest("GET", "/api/v1/search.txt?q=x", nil)
 	if got := getAPIResponseFormat(req); got != "text" {

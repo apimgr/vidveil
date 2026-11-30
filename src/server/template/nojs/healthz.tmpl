@@ -41,7 +41,7 @@
                 <ul>
                     <li>{{ t "healthz.tor_label" }}: <span class="badge status-{{if eq .Features.TorStatus "unavailable"}}degraded{{else if eq .Features.TorStatus "disabled"}}disabled{{else}}ok{{end}}">{{.Features.TorStatus}}</span>{{if .Features.TorOnionAddr}} — <code>{{.Features.TorOnionAddr}}</code>{{end}}</li>
                     <li>{{ t "healthz.i2p_label" }}: <span class="badge status-{{if eq .Features.I2PStatus "unavailable"}}degraded{{else if eq .Features.I2PStatus "disabled"}}disabled{{else}}ok{{end}}">{{.Features.I2PStatus}}</span>{{if .Features.I2PAddress}} — <code>{{.Features.I2PAddress}}</code>{{end}}</li>
-                    <li>{{ t "healthz.geoip_label" }}: <span class="badge {{if .Features.GeoIP}}badge-success{{else}}badge-warning{{end}}">{{if .Features.GeoIP}}{{ t "healthz.enabled" }}{{else}}{{ t "healthz.disabled" }}{{end}}</span></li>
+                    <li>{{ t "healthz.geoip_label" }}: <span class="badge badge-success">{{ t "healthz.always_active" }}</span></li>
                 </ul>
             </section>
             <section class="section-card" aria-labelledby="health-checks-title">

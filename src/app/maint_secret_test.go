@@ -36,7 +36,7 @@ func TestRotateEncryptionKeyReencryptsAllAtRestData(t *testing.T) {
 		t.Fatal(err)
 	}
 	oldKey := cfg.Server.Security.EncryptionKey
-	mgr, err := openSecretDB(dataDir)
+	mgr, err := openSecretDB(configDir, dataDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +96,7 @@ func TestRotateEncryptionKeyReencryptsAllAtRestData(t *testing.T) {
 	if newKey == oldKey {
 		t.Fatal("encryption-key rotation kept the previous key")
 	}
-	mgr, err = openSecretDB(dataDir)
+	mgr, err = openSecretDB(configDir, dataDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +153,7 @@ func TestRecoverStagedEncryptionKeyPersistsPreviousBeforeActivation(t *testing.T
 	if err := config.StageEncryptionKey(configDir, newKey, cfg.Server.Security.EncryptionKeyVersion+1); err != nil {
 		t.Fatal(err)
 	}
-	mgr, err := openSecretDB(dataDir)
+	mgr, err := openSecretDB(configDir, dataDir)
 	if err != nil {
 		t.Fatal(err)
 	}

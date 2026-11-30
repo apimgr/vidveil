@@ -123,13 +123,80 @@ func TestBrowserPreferencesEnhancedFlow(t *testing.T) {
 
 func TestBrowserFavoritesEnhancedFlow(t *testing.T) {
 	tb := newTab(t)
+	var added bool
+	var imageClass, imageFallback, imageAlt, imageSource string
+	var favoritesGridFillsMobileWidth bool
 	err := chromedp.Run(tb.ctx,
-		chromedp.Navigate(s.browserBase+"/favorites"),
+		chromedp.EmulateViewport(375, 812),
+		chromedp.Navigate(s.browserBase+"/search?q=browser+favorite"),
 		chromedp.WaitReady("body", chromedp.ByQuery),
-		chromedp.Sleep(500*time.Millisecond),
+		chromedp.Evaluate(`(() => {
+			const form = document.createElement('form');
+			form.action = '/favorites';
+			form.method = 'post';
+			form.dataset.action = 'favorite-toggle-form';
+			for (const [name, value] of Object.entries({
+				url: 'https://example.test/browser-favorite',
+				title: 'Browser favorite',
+				thumbnail: 'https://invalid.invalid/thumbnail.jpg',
+				source: 'example',
+				redirect: '/search?q=browser+favorite'
+			})) {
+				const input = document.createElement('input');
+				input.type = 'hidden';
+				input.name = name;
+				input.value = value;
+				form.appendChild(input);
+			}
+			const button = document.createElement('button');
+			button.type = 'submit';
+			button.className = 'video-card-fav-btn';
+			button.setAttribute('aria-label', 'Add to favorites');
+			button.textContent = 'Add to favorites';
+			form.appendChild(button);
+			document.querySelector('main').appendChild(form);
+			return true;
+		})()`, &added),
+		chromedp.Click(`main form[data-action="favorite-toggle-form"] button[type="submit"]`, chromedp.ByQuery),
+		chromedp.Poll(`document.querySelector('main form[data-action="favorite-toggle-form"] .video-card-fav-btn--active') !== null`, nil, chromedp.WithPollingInterval(50*time.Millisecond)),
+		chromedp.Navigate(s.browserBase+"/favorites"),
 	)
 	if err != nil {
 		t.Fatalf("favorites page: %v", err)
+	}
+	if !added {
+		t.Fatal("could not create the server-rendered favorite form fixture")
+	}
+	err = chromedp.Run(tb.ctx,
+		chromedp.WaitVisible(`#favorites-grid .video-card`, chromedp.ByQuery),
+		chromedp.Evaluate(`document.querySelector('#favorites-grid .video-card img')?.className || ''`, &imageClass),
+		chromedp.Evaluate(`document.querySelector('#favorites-grid .video-card img')?.getAttribute('data-fallback') || ''`, &imageFallback),
+		chromedp.Evaluate(`document.querySelector('#favorites-grid .video-card img')?.getAttribute('alt') || ''`, &imageAlt),
+		chromedp.Poll(`document.querySelector('#favorites-grid .video-card img')?.getAttribute('src') === '/static/images/placeholder.svg'`, nil, chromedp.WithPollingInterval(50*time.Millisecond)),
+		chromedp.Evaluate(`document.querySelector('#favorites-grid .video-card img')?.getAttribute('src') || ''`, &imageSource),
+		chromedp.Evaluate(`(() => {
+			const grid = document.getElementById('favorites-grid');
+			if (!grid || !grid.firstElementChild) return false;
+			return grid.firstElementChild.getBoundingClientRect().width >= grid.getBoundingClientRect().width - 1;
+		})()`, &favoritesGridFillsMobileWidth),
+	)
+	if err != nil {
+		t.Fatalf("wait for rendered favorite: %v", err)
+	}
+	if imageClass != "thumb-static" {
+		t.Errorf("favorite thumbnail class = %q, want thumb-static", imageClass)
+	}
+	if imageFallback != "/static/images/placeholder.svg" {
+		t.Errorf("favorite thumbnail fallback = %q, want the local placeholder", imageFallback)
+	}
+	if imageAlt != "" {
+		t.Errorf("decorative favorite thumbnail alt = %q, want empty", imageAlt)
+	}
+	if imageSource != "/static/images/placeholder.svg" {
+		t.Errorf("failed favorite thumbnail source = %q, want local placeholder", imageSource)
+	}
+	if !favoritesGridFillsMobileWidth {
+		t.Error("a single favorite does not fill the mobile grid width")
 	}
 	assertNoConsoleErrors(t, tb, "/favorites")
 }
@@ -163,23 +230,152 @@ func TestBrowserThemeTogglesComputedStyle(t *testing.T) {
 
 func TestBrowserResponsiveNoHorizontalScroll(t *testing.T) {
 	tb := newTab(t)
-	for _, path := range []string{"/", "/search?q=responsive", "/favorites", "/server/preferences", "/server/about"} {
-		var overflow bool
-		var overflowElements string
+	host, err := url.Parse(s.browserBase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	widths := []int{320, 639, 640, 767, 768, 1023, 1024, 1279, 1280, 1920}
+	paths := []string{
+		"/",
+		"/search?q=responsive",
+		"/favorites",
+		"/age-verify",
+		"/server/about",
+		"/server/contact",
+		"/server/dpo",
+		"/server/help",
+		"/server/help/mcp",
+		"/server/privacy",
+		"/server/preferences",
+		"/server/preferences/sync",
+		"/server/preferences/tokens",
+		"/server/security",
+		"/server/security/policy",
+		"/server/security/thanks",
+		"/server/terms",
+		"/server/docs/swagger",
+		"/server/docs/graphql",
+		"/server/healthz",
+		"/definitely-not-a-route",
+	}
+	for _, theme := range []string{"dark", "light"} {
+		for _, width := range widths {
+			for _, path := range paths {
+				var overflow bool
+				var overflowElements string
+				err := chromedp.Run(tb.ctx,
+					chromedp.EmulateViewport(int64(width), 812),
+					network.SetCookie("theme", theme).WithDomain(host.Hostname()).WithPath("/"),
+					chromedp.Navigate(s.browserBase+path),
+					chromedp.WaitReady("body", chromedp.ByQuery),
+					chromedp.Sleep(100*time.Millisecond),
+					chromedp.Evaluate(`document.documentElement.scrollWidth > document.documentElement.clientWidth + 1`, &overflow),
+					chromedp.Evaluate(`JSON.stringify(Array.from(document.querySelectorAll('body *')).map(e => { const r=e.getBoundingClientRect(); return {tag:e.tagName, className:typeof e.className==='string'?e.className:'', id:e.id, left:Math.round(r.left), right:Math.round(r.right), width:Math.round(r.width)}; }).filter(e => e.right > innerWidth + 1 || e.left < -1).slice(0,10))`, &overflowElements),
+				)
+				if err != nil {
+					t.Errorf("responsive check %s at %dpx in %s theme: %v", path, width, theme, err)
+					continue
+				}
+				if overflow {
+					t.Errorf("%s scrolls horizontally at %dx812 in %s theme: %s", path, width, theme, overflowElements)
+				}
+			}
+			var singleCardFillsGrid bool
+			err := chromedp.Run(tb.ctx,
+				chromedp.EmulateViewport(int64(width), 812),
+				chromedp.Evaluate(`(() => {
+					const grid = document.createElement('div');
+					grid.className = 'video-grid thumbs-large';
+					grid.style.width = 'calc(100vw - 32px)';
+					grid.innerHTML = '<div class="video-card"></div>';
+					document.body.append(grid);
+					const gridWidth = grid.getBoundingClientRect().width;
+					const cardWidth = grid.firstElementChild.getBoundingClientRect().width;
+					grid.remove();
+					return cardWidth >= gridWidth - 1;
+				})()`, &singleCardFillsGrid),
+			)
+			if err != nil {
+				t.Errorf("single-card responsive check at %dpx in %s theme: %v", width, theme, err)
+			} else if !singleCardFillsGrid {
+				t.Errorf("a single video card does not fill its grid at %dpx in %s theme", width, theme)
+			}
+		}
+	}
+}
+
+func TestBrowserHomeStatsAndSingleResultLayout(t *testing.T) {
+	tb := newTab(t)
+	var statsFit, statsCentered, singleCardFillsGrid bool
+	err := chromedp.Run(tb.ctx,
+		chromedp.EmulateViewport(375, 812),
+		chromedp.Navigate(s.browserBase+"/"),
+		chromedp.WaitReady("body", chromedp.ByQuery),
+		chromedp.Evaluate(`(() => {
+			const stats = document.querySelector('.engine-stats');
+			if (!stats) return false;
+			const bounds = stats.getBoundingClientRect();
+			return bounds.left >= 0 && bounds.right <= innerWidth &&
+				Array.from(stats.children).every(child => {
+					const item = child.getBoundingClientRect();
+					return item.left >= bounds.left - 1 && item.right <= bounds.right + 1;
+				});
+		})()`, &statsFit),
+		chromedp.Evaluate(`(() => {
+			const stats = document.querySelector('.engine-stats');
+			if (!stats) return false;
+			const bounds = stats.getBoundingClientRect();
+			const center = (element) => {
+				const rect = element.getBoundingClientRect();
+				return Math.abs((rect.left + rect.right) / 2 - (bounds.left + bounds.right) / 2) <= 1;
+			};
+			return Array.from(stats.querySelectorAll('.stat')).every(center);
+		})()`, &statsCentered),
+		chromedp.Evaluate(`(() => {
+			const grid = document.createElement('div');
+			grid.className = 'video-grid thumbs-large';
+			grid.style.width = '600px';
+			grid.innerHTML = '<div class="video-card"></div>';
+			document.body.append(grid);
+			const gridWidth = grid.getBoundingClientRect().width;
+			const cardWidth = grid.firstElementChild.getBoundingClientRect().width;
+			grid.remove();
+			return cardWidth >= gridWidth - 1;
+		})()`, &singleCardFillsGrid),
+	)
+	if err != nil {
+		t.Fatalf("responsive home layout: %v", err)
+	}
+	if !statsFit {
+		t.Error("home service stats extend beyond their visible container")
+	}
+	if !statsCentered {
+		t.Error("home service stats are not centered at the mobile viewport")
+	}
+	if !singleCardFillsGrid {
+		t.Error("a single video card does not fill its available grid column")
+	}
+	for _, width := range []int{640, 767} {
+		var fillsGrid bool
 		err := chromedp.Run(tb.ctx,
-			chromedp.EmulateViewport(375, 812),
-			chromedp.Navigate(s.browserBase+path),
-			chromedp.WaitReady("body", chromedp.ByQuery),
-			chromedp.Sleep(300*time.Millisecond),
-			chromedp.Evaluate(`document.documentElement.scrollWidth > document.documentElement.clientWidth + 1`, &overflow),
-			chromedp.Evaluate(`JSON.stringify(Array.from(document.querySelectorAll('body *')).map(e => { const r=e.getBoundingClientRect(); return {tag:e.tagName, className:typeof e.className==='string'?e.className:'', id:e.id, left:Math.round(r.left), right:Math.round(r.right), width:Math.round(r.width)}; }).filter(e => e.right > innerWidth + 1 || e.left < -1).slice(0,10))`, &overflowElements),
+			chromedp.EmulateViewport(int64(width), 812),
+			chromedp.Evaluate(`(() => {
+				const grid = document.createElement('div');
+				grid.className = 'video-grid thumbs-large';
+				grid.style.width = 'calc(100vw - 32px)';
+				grid.innerHTML = '<div class="video-card"></div>';
+				document.body.append(grid);
+				const gridWidth = grid.getBoundingClientRect().width;
+				const cardWidth = grid.firstElementChild.getBoundingClientRect().width;
+				grid.remove();
+				return cardWidth >= gridWidth - 1;
+			})()`, &fillsGrid),
 		)
 		if err != nil {
-			t.Errorf("responsive check %s: %v", path, err)
-			continue
+			t.Fatalf("responsive single-card layout at %dpx: %v", width, err)
 		}
-		if overflow {
-			t.Errorf("%s scrolls horizontally at 375x812: %s", path, overflowElements)
+		if !fillsGrid {
+			t.Errorf("a single video card does not fill the grid at %dpx", width)
 		}
 	}
 }
@@ -276,11 +472,20 @@ func TestBrowserMCPHelpAndOwnerTokenPages(t *testing.T) {
 	for _, path := range []string{"/server/help/mcp", "/server/preferences/tokens"} {
 		tb := newTab(t)
 		var body string
-		err := chromedp.Run(tb.ctx,
+		actions := []chromedp.Action{}
+		if path == "/server/preferences/tokens" {
+			host, err := url.Parse(s.browserBase)
+			if err != nil {
+				t.Fatal(err)
+			}
+			actions = append(actions, network.DeleteCookies("vidveil_owner_token_ab5213f6").WithDomain(host.Hostname()))
+		}
+		actions = append(actions,
 			chromedp.Navigate(s.browserBase+path),
 			chromedp.WaitReady("body", chromedp.ByQuery),
 			chromedp.OuterHTML("html", &body, chromedp.ByQuery),
 		)
+		err := chromedp.Run(tb.ctx, actions...)
 		if err != nil {
 			t.Errorf("page %s: %v", path, err)
 			continue

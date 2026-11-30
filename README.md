@@ -28,7 +28,7 @@ https://x.scour.li
 | **SSE Streaming** | Real-time result streaming as engines respond |
 | **Video Previews** | Hover (desktop) and swipe (mobile) preview for 8+ engines, with thumbnail fallback when video preview is unavailable |
 | **Thumbnail Proxy** | All thumbnails proxied to prevent engine tracking |
-| **Private Favorites** | Favorites belong to an anonymous owner and can be restored on another browser with the primary token |
+| **Private Favorites** | Save, organize, export, import, and clear favorites owned by an anonymous visitor; restore them on another browser with the primary token |
 | **Preference Sync** | Visitor preferences stay in browser cookies and can be exported or imported with a shareable URL or code |
 | **Autocomplete** | Bang shortcuts, performer names, and search terms autocomplete |
 | **Related Searches** | Server-generated related search suggestions |
@@ -126,6 +126,10 @@ vidveil-cli engines
 
 # View bangs
 vidveil-cli bangs
+
+# Manage favorites
+vidveil-cli favorites list
+vidveil-cli favorites add --url https://example.test/video --title "Example video"
 ```
 
 Running `vidveil-cli` without a command opens the interactive TUI in a terminal.

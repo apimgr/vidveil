@@ -6,26 +6,54 @@ stages:
   - release
   - docker
 
+default:
+  after_script:
+    - PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/$PROJECT_ORG/$INTERNAL_NAME"
+    - if [ -d "$PROJECT_TMP_DIR" ]; then rm -r -- "$PROJECT_TMP_DIR"; fi
+
 variables:
   PROJECT_NAME: "vidveil"
   INTERNAL_NAME: "vidveil"
   PROJECT_ORG: "apimgr"
+  TMPDIR: "$CI_PROJECT_DIR/.ci-tmp"
   CGO_ENABLED: "0"
   GOOS: "linux"
   GOARCH: "amd64"
   BUILD_IMAGE: "casjaysdev/go:latest"
 
+.go-cache: &go-cache
+  cache:
+    key: "${CI_PROJECT_NAME}-${CI_COMMIT_REF_SLUG}"
+    paths:
+      - .ci-tmp/$PROJECT_ORG/$INTERNAL_NAME/go/mod/
+      - .ci-tmp/$PROJECT_ORG/$INTERNAL_NAME/go/build/
+
 .go-build-template: &go-build
+  <<: *go-cache
   image: ${BUILD_IMAGE}
   before_script:
     - |
+      TMP_ROOT="${TMPDIR:-$HOME/.local/tmp}"
+      export PROJECT_TMP_DIR="$TMP_ROOT/$PROJECT_ORG/$INTERNAL_NAME"
+      mkdir -p "$PROJECT_TMP_DIR/go/mod" "$PROJECT_TMP_DIR/go/build" "$PROJECT_TMP_DIR/go/bin" "$PROJECT_TMP_DIR/go/release" "$PROJECT_TMP_DIR/runs"
+      export GOMODCACHE="$PROJECT_TMP_DIR/go/mod" GOCACHE="$PROJECT_TMP_DIR/go/build"
+      export RUN_DIR="$PROJECT_TMP_DIR/runs/${CI_PIPELINE_ID}-${CI_JOB_ID}"
+      mkdir -m 700 "$RUN_DIR"
       if [ -f site.txt ]; then
         export OFFICIAL_SITE="$(cat site.txt)"
       else
         export OFFICIAL_SITE="${OFFICIAL_SITE:-}"
       fi
-    - GOOS=linux GOARCH=amd64 go generate ./src/swagger
-    - git diff --exit-code -- src/swagger/openapi_generated.json src/graphql/schema_generated.graphql
+    - go run ./src/specgen --check --output-dir "$RUN_DIR/generated-api"
+  after_script:
+    - PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/$PROJECT_ORG/$INTERNAL_NAME"
+    - RUN_DIR="$PROJECT_TMP_DIR/runs/${CI_PIPELINE_ID}-${CI_JOB_ID}"
+    - mkdir -p ci-artifacts
+    - SUFFIX=""; [ "$GOOS" != windows ] || SUFFIX=".exe"
+    - cp "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-${GOOS}-${GOARCH}${SUFFIX}" ci-artifacts/
+    - cp "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-cli-${GOOS}-${GOARCH}${SUFFIX}" ci-artifacts/
+    - if [ "$GOOS" != freebsd ] && [ -d src/client/gui ]; then cp "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-cli-gui-${GOOS}-${GOARCH}${SUFFIX}" ci-artifacts/; fi
+    - if [ -n "$RUN_DIR" ] && [ -d "$RUN_DIR" ]; then rm -r -- "$RUN_DIR"; fi
 
 build:linux-amd64:
   <<: *go-build
@@ -38,15 +66,22 @@ build:linux-amd64:
     - COMMIT_ID="$(git rev-parse --short=7 HEAD)"
     - BUILD_EPOCH="$(date -u +%s)"
     - LDFLAGS="-s -w -X 'main.Version=${VERSION}' -X 'main.CommitID=${COMMIT_ID}' -X 'main.BuildEpoch=${BUILD_EPOCH}' -X 'main.OfficialSite=${OFFICIAL_SITE}'"
-    - CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-linux-amd64 ./src
-    - 'CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-cli-linux-amd64 ./src/client'
-    - echo "RELEASE_VERSION=${VERSION}" > release.env
+    - CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-linux-amd64" ./src
+    - 'CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-cli-linux-amd64" ./src/client'
+    - |
+      if [ -d src/client/gui ] && [ "$GOOS" != freebsd ]; then
+        SUFFIX=""
+        [ "$GOOS" != windows ] || SUFFIX=".exe"
+        CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-cli-gui-${GOOS}-${GOARCH}${SUFFIX}" ./src/client
+      fi
+    - mkdir -p ci-artifacts && echo "RELEASE_VERSION=${VERSION}" > ci-artifacts/release.env
   artifacts:
     paths:
-      - ${PROJECT_NAME}-linux-amd64
-      - ${PROJECT_NAME}-cli-linux-amd64
+      - ci-artifacts/${PROJECT_NAME}-linux-amd64
+      - ci-artifacts/${PROJECT_NAME}-cli-linux-amd64
+      - ci-artifacts/${PROJECT_NAME}-cli-gui-linux-amd64
     reports:
-      dotenv: release.env
+      dotenv: ci-artifacts/release.env
     expire_in: 7 days
   rules:
     - if: $CI_COMMIT_TAG =~ /^v?\d+\.\d+\.\d+/
@@ -62,12 +97,19 @@ build:linux-arm64:
     - COMMIT_ID="$(git rev-parse --short=7 HEAD)"
     - BUILD_EPOCH="$(date -u +%s)"
     - LDFLAGS="-s -w -X 'main.Version=${VERSION}' -X 'main.CommitID=${COMMIT_ID}' -X 'main.BuildEpoch=${BUILD_EPOCH}' -X 'main.OfficialSite=${OFFICIAL_SITE}'"
-    - CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-linux-arm64 ./src
-    - 'CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-cli-linux-arm64 ./src/client'
+    - CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-linux-arm64" ./src
+    - 'CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-cli-linux-arm64" ./src/client'
+    - |
+      if [ -d src/client/gui ] && [ "$GOOS" != freebsd ]; then
+        SUFFIX=""
+        [ "$GOOS" != windows ] || SUFFIX=".exe"
+        CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-cli-gui-${GOOS}-${GOARCH}${SUFFIX}" ./src/client
+      fi
   artifacts:
     paths:
-      - ${PROJECT_NAME}-linux-arm64
-      - ${PROJECT_NAME}-cli-linux-arm64
+      - ci-artifacts/${PROJECT_NAME}-linux-arm64
+      - ci-artifacts/${PROJECT_NAME}-cli-linux-arm64
+      - ci-artifacts/${PROJECT_NAME}-cli-gui-linux-arm64
     expire_in: 7 days
   rules:
     - if: $CI_COMMIT_TAG =~ /^v?\d+\.\d+\.\d+/
@@ -83,12 +125,19 @@ build:darwin-amd64:
     - COMMIT_ID="$(git rev-parse --short=7 HEAD)"
     - BUILD_EPOCH="$(date -u +%s)"
     - LDFLAGS="-s -w -X 'main.Version=${VERSION}' -X 'main.CommitID=${COMMIT_ID}' -X 'main.BuildEpoch=${BUILD_EPOCH}' -X 'main.OfficialSite=${OFFICIAL_SITE}'"
-    - CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-darwin-amd64 ./src
-    - 'CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-cli-darwin-amd64 ./src/client'
+    - CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-darwin-amd64" ./src
+    - 'CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-cli-darwin-amd64" ./src/client'
+    - |
+      if [ -d src/client/gui ] && [ "$GOOS" != freebsd ]; then
+        SUFFIX=""
+        [ "$GOOS" != windows ] || SUFFIX=".exe"
+        CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-cli-gui-${GOOS}-${GOARCH}${SUFFIX}" ./src/client
+      fi
   artifacts:
     paths:
-      - ${PROJECT_NAME}-darwin-amd64
-      - ${PROJECT_NAME}-cli-darwin-amd64
+      - ci-artifacts/${PROJECT_NAME}-darwin-amd64
+      - ci-artifacts/${PROJECT_NAME}-cli-darwin-amd64
+      - ci-artifacts/${PROJECT_NAME}-cli-gui-darwin-amd64
     expire_in: 7 days
   rules:
     - if: $CI_COMMIT_TAG =~ /^v?\d+\.\d+\.\d+/
@@ -104,12 +153,19 @@ build:darwin-arm64:
     - COMMIT_ID="$(git rev-parse --short=7 HEAD)"
     - BUILD_EPOCH="$(date -u +%s)"
     - LDFLAGS="-s -w -X 'main.Version=${VERSION}' -X 'main.CommitID=${COMMIT_ID}' -X 'main.BuildEpoch=${BUILD_EPOCH}' -X 'main.OfficialSite=${OFFICIAL_SITE}'"
-    - CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-darwin-arm64 ./src
-    - 'CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-cli-darwin-arm64 ./src/client'
+    - CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-darwin-arm64" ./src
+    - 'CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-cli-darwin-arm64" ./src/client'
+    - |
+      if [ -d src/client/gui ] && [ "$GOOS" != freebsd ]; then
+        SUFFIX=""
+        [ "$GOOS" != windows ] || SUFFIX=".exe"
+        CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-cli-gui-${GOOS}-${GOARCH}${SUFFIX}" ./src/client
+      fi
   artifacts:
     paths:
-      - ${PROJECT_NAME}-darwin-arm64
-      - ${PROJECT_NAME}-cli-darwin-arm64
+      - ci-artifacts/${PROJECT_NAME}-darwin-arm64
+      - ci-artifacts/${PROJECT_NAME}-cli-darwin-arm64
+      - ci-artifacts/${PROJECT_NAME}-cli-gui-darwin-arm64
     expire_in: 7 days
   rules:
     - if: $CI_COMMIT_TAG =~ /^v?\d+\.\d+\.\d+/
@@ -125,12 +181,19 @@ build:windows-amd64:
     - COMMIT_ID="$(git rev-parse --short=7 HEAD)"
     - BUILD_EPOCH="$(date -u +%s)"
     - LDFLAGS="-s -w -X 'main.Version=${VERSION}' -X 'main.CommitID=${COMMIT_ID}' -X 'main.BuildEpoch=${BUILD_EPOCH}' -X 'main.OfficialSite=${OFFICIAL_SITE}'"
-    - CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-windows-amd64.exe ./src
-    - 'CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-cli-windows-amd64.exe ./src/client'
+    - CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-windows-amd64.exe" ./src
+    - 'CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-cli-windows-amd64.exe" ./src/client'
+    - |
+      if [ -d src/client/gui ] && [ "$GOOS" != freebsd ]; then
+        SUFFIX=""
+        [ "$GOOS" != windows ] || SUFFIX=".exe"
+        CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-cli-gui-${GOOS}-${GOARCH}${SUFFIX}" ./src/client
+      fi
   artifacts:
     paths:
-      - ${PROJECT_NAME}-windows-amd64.exe
-      - ${PROJECT_NAME}-cli-windows-amd64.exe
+      - ci-artifacts/${PROJECT_NAME}-windows-amd64.exe
+      - ci-artifacts/${PROJECT_NAME}-cli-windows-amd64.exe
+      - ci-artifacts/${PROJECT_NAME}-cli-gui-windows-amd64.exe
     expire_in: 7 days
   rules:
     - if: $CI_COMMIT_TAG =~ /^v?\d+\.\d+\.\d+/
@@ -146,12 +209,19 @@ build:windows-arm64:
     - COMMIT_ID="$(git rev-parse --short=7 HEAD)"
     - BUILD_EPOCH="$(date -u +%s)"
     - LDFLAGS="-s -w -X 'main.Version=${VERSION}' -X 'main.CommitID=${COMMIT_ID}' -X 'main.BuildEpoch=${BUILD_EPOCH}' -X 'main.OfficialSite=${OFFICIAL_SITE}'"
-    - CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-windows-arm64.exe ./src
-    - 'CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-cli-windows-arm64.exe ./src/client'
+    - CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-windows-arm64.exe" ./src
+    - 'CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-cli-windows-arm64.exe" ./src/client'
+    - |
+      if [ -d src/client/gui ] && [ "$GOOS" != freebsd ]; then
+        SUFFIX=""
+        [ "$GOOS" != windows ] || SUFFIX=".exe"
+        CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-cli-gui-${GOOS}-${GOARCH}${SUFFIX}" ./src/client
+      fi
   artifacts:
     paths:
-      - ${PROJECT_NAME}-windows-arm64.exe
-      - ${PROJECT_NAME}-cli-windows-arm64.exe
+      - ci-artifacts/${PROJECT_NAME}-windows-arm64.exe
+      - ci-artifacts/${PROJECT_NAME}-cli-windows-arm64.exe
+      - ci-artifacts/${PROJECT_NAME}-cli-gui-windows-arm64.exe
     expire_in: 7 days
   rules:
     - if: $CI_COMMIT_TAG =~ /^v?\d+\.\d+\.\d+/
@@ -167,12 +237,12 @@ build:freebsd-amd64:
     - COMMIT_ID="$(git rev-parse --short=7 HEAD)"
     - BUILD_EPOCH="$(date -u +%s)"
     - LDFLAGS="-s -w -X 'main.Version=${VERSION}' -X 'main.CommitID=${COMMIT_ID}' -X 'main.BuildEpoch=${BUILD_EPOCH}' -X 'main.OfficialSite=${OFFICIAL_SITE}'"
-    - CGO_ENABLED=0 GOOS=freebsd GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-freebsd-amd64 ./src
-    - 'CGO_ENABLED=0 GOOS=freebsd GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-cli-freebsd-amd64 ./src/client'
+    - CGO_ENABLED=0 GOOS=freebsd GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-freebsd-amd64" ./src
+    - 'CGO_ENABLED=0 GOOS=freebsd GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-cli-freebsd-amd64" ./src/client'
   artifacts:
     paths:
-      - ${PROJECT_NAME}-freebsd-amd64
-      - ${PROJECT_NAME}-cli-freebsd-amd64
+      - ci-artifacts/${PROJECT_NAME}-freebsd-amd64
+      - ci-artifacts/${PROJECT_NAME}-cli-freebsd-amd64
     expire_in: 7 days
   rules:
     - if: $CI_COMMIT_TAG =~ /^v?\d+\.\d+\.\d+/
@@ -188,12 +258,12 @@ build:freebsd-arm64:
     - COMMIT_ID="$(git rev-parse --short=7 HEAD)"
     - BUILD_EPOCH="$(date -u +%s)"
     - LDFLAGS="-s -w -X 'main.Version=${VERSION}' -X 'main.CommitID=${COMMIT_ID}' -X 'main.BuildEpoch=${BUILD_EPOCH}' -X 'main.OfficialSite=${OFFICIAL_SITE}'"
-    - CGO_ENABLED=0 GOOS=freebsd GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-freebsd-arm64 ./src
-    - 'CGO_ENABLED=0 GOOS=freebsd GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-cli-freebsd-arm64 ./src/client'
+    - CGO_ENABLED=0 GOOS=freebsd GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-freebsd-arm64" ./src
+    - 'CGO_ENABLED=0 GOOS=freebsd GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-cli-freebsd-arm64" ./src/client'
   artifacts:
     paths:
-      - ${PROJECT_NAME}-freebsd-arm64
-      - ${PROJECT_NAME}-cli-freebsd-arm64
+      - ci-artifacts/${PROJECT_NAME}-freebsd-arm64
+      - ci-artifacts/${PROJECT_NAME}-cli-freebsd-arm64
     expire_in: 7 days
   rules:
     - if: $CI_COMMIT_TAG =~ /^v?\d+\.\d+\.\d+/
@@ -202,32 +272,52 @@ lint:
   image: ${BUILD_IMAGE}
   stage: test
   before_script:
-    - GOOS=linux GOARCH=amd64 go generate ./src/swagger
-    - git diff --exit-code -- src/swagger/openapi_generated.json src/graphql/schema_generated.graphql
+    - |
+      TMP_ROOT="${TMPDIR:-$HOME/.local/tmp}"
+      export PROJECT_TMP_DIR="$TMP_ROOT/$PROJECT_ORG/$INTERNAL_NAME"
+      mkdir -p "$PROJECT_TMP_DIR/go/mod" "$PROJECT_TMP_DIR/go/build" "$PROJECT_TMP_DIR/go/bin" "$PROJECT_TMP_DIR/go/release" "$PROJECT_TMP_DIR/runs"
+      export GOMODCACHE="$PROJECT_TMP_DIR/go/mod" GOCACHE="$PROJECT_TMP_DIR/go/build"
+      export RUN_DIR="$PROJECT_TMP_DIR/runs/${CI_PIPELINE_ID}-${CI_JOB_ID}"
+      mkdir -m 700 "$RUN_DIR"
+    - go run ./src/specgen --check --output-dir "$RUN_DIR/generated-api"
   script:
     - go vet ./...
     - staticcheck ./...
+  after_script:
+    - PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/$PROJECT_ORG/$INTERNAL_NAME"
+    - RUN_DIR="$PROJECT_TMP_DIR/runs/${CI_PIPELINE_ID}-${CI_JOB_ID}"
+    - if [ -n "$RUN_DIR" ] && [ -d "$RUN_DIR" ]; then rm -r -- "$RUN_DIR"; fi
+
 
 test:
   image: ${BUILD_IMAGE}
   stage: test
   before_script:
-    - GOOS=linux GOARCH=amd64 go generate ./src/swagger
-    - git diff --exit-code -- src/swagger/openapi_generated.json src/graphql/schema_generated.graphql
+    - |
+      TMP_ROOT="${TMPDIR:-$HOME/.local/tmp}"
+      export PROJECT_TMP_DIR="$TMP_ROOT/$PROJECT_ORG/$INTERNAL_NAME"
+      mkdir -p "$PROJECT_TMP_DIR/go/mod" "$PROJECT_TMP_DIR/go/build" "$PROJECT_TMP_DIR/go/bin" "$PROJECT_TMP_DIR/go/release" "$PROJECT_TMP_DIR/runs"
+      export GOMODCACHE="$PROJECT_TMP_DIR/go/mod" GOCACHE="$PROJECT_TMP_DIR/go/build"
+      export RUN_DIR="$PROJECT_TMP_DIR/runs/${CI_PIPELINE_ID}-${CI_JOB_ID}"
+      mkdir -m 700 "$RUN_DIR"
+    - go run ./src/specgen --check --output-dir "$RUN_DIR/generated-api"
   script:
     - |
       set -eu
-      mkdir -p "/tmp/${CI_PROJECT_NAMESPACE}"
-      COVDIR=$(mktemp -d "/tmp/${CI_PROJECT_NAMESPACE}/${INTERNAL_NAME}-XXXXXX")
-      trap 'rm -rf "$COVDIR"' EXIT
+      COVDIR="$RUN_DIR/coverage"
+      mkdir -p "$COVDIR"
       mkdir -p "$COVDIR/data"
-      go test -buildvcs=false -cover ./... -args -test.gocoverdir="$COVDIR/data"
+      TMPDIR="$RUN_DIR" go test -buildvcs=false -cover ./... -args -test.gocoverdir="$COVDIR/data"
       go tool covdata textfmt -i="$COVDIR/data" -o="$COVDIR/coverage.out"
       PCT="$(go tool cover -func="$COVDIR/coverage.out" | awk '/^total:/ {gsub("%","",$3); print int($3)}')"
       if [ "${PCT}" -lt 60 ]; then
         echo "coverage ${PCT}% is below 60% threshold"
         exit 1
       fi
+  after_script:
+    - PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/$PROJECT_ORG/$INTERNAL_NAME"
+    - RUN_DIR="$PROJECT_TMP_DIR/runs/${CI_PIPELINE_ID}-${CI_JOB_ID}"
+    - if [ -n "$RUN_DIR" ] && [ -d "$RUN_DIR" ]; then rm -r -- "$RUN_DIR"; fi
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
     - if: $CI_COMMIT_BRANCH
@@ -264,12 +354,24 @@ workflow-policy:
 
 vuln-scan:
   image: ${BUILD_IMAGE}
+  before_script:
+    - |
+      TMP_ROOT="${TMPDIR:-$HOME/.local/tmp}"
+      export PROJECT_TMP_DIR="$TMP_ROOT/$PROJECT_ORG/$INTERNAL_NAME"
+      mkdir -p "$PROJECT_TMP_DIR/go/mod" "$PROJECT_TMP_DIR/go/build" "$PROJECT_TMP_DIR/go/bin" "$PROJECT_TMP_DIR/go/release" "$PROJECT_TMP_DIR/runs"
+      export GOMODCACHE="$PROJECT_TMP_DIR/go/mod" GOCACHE="$PROJECT_TMP_DIR/go/build"
+      export RUN_DIR="$PROJECT_TMP_DIR/runs/${CI_PIPELINE_ID}-${CI_JOB_ID}"
+      mkdir -m 700 "$RUN_DIR"
   stage: security
   variables:
     CGO_ENABLED: "0"
     GOFLAGS: -buildvcs=false
   script:
     - govulncheck ./...
+  after_script:
+    - PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/$PROJECT_ORG/$INTERNAL_NAME"
+    - RUN_DIR="$PROJECT_TMP_DIR/runs/${CI_PIPELINE_ID}-${CI_JOB_ID}"
+    - if [ -n "$RUN_DIR" ] && [ -d "$RUN_DIR" ]; then rm -r -- "$RUN_DIR"; fi
   rules:
     - exists:
         - go.sum
@@ -288,15 +390,17 @@ image-scan:
       SCAN_CONTAINER=""
       cleanup() {
         if [ -n "$SCAN_CONTAINER" ]; then
-          docker rm -f "$SCAN_CONTAINER" >/dev/null 2>&1 || true
+          docker stop "$SCAN_CONTAINER" >/dev/null 2>&1 || true
+          docker rm "$SCAN_CONTAINER" >/dev/null 2>&1 || true
         fi
         if [ -n "$TEMP_DIR" ]; then
-          rm -rf "$TEMP_DIR"
+          rm -r -- "$TEMP_DIR"
         fi
       }
       trap cleanup EXIT
-      mkdir -p "${TMPDIR:-/tmp}/${PROJECT_ORG}"
-      TEMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/${PROJECT_ORG}/${PROJECT_NAME}-XXXXXX")
+      PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/$PROJECT_ORG/$INTERNAL_NAME"
+      mkdir -p "$PROJECT_TMP_DIR/runs"
+      TEMP_DIR=$(mktemp -d "$PROJECT_TMP_DIR/runs/${INTERNAL_NAME}-${CI_PIPELINE_ID}-${CI_JOB_ID}-XXXXXX")
       docker build -t local/scan-target:ci -f docker/Dockerfile .
       docker save local/scan-target:ci -o "$TEMP_DIR/scan-target.tar"
       SCAN_CONTAINER=$(docker create docker.io/aquasec/trivy@sha256:152250a00485c128eacf57a3ecb4b0402440bf8d19dceeb2302dc5e95a26adab image --input /scan-target.tar --exit-code 1 --severity CRITICAL,HIGH)
@@ -314,15 +418,38 @@ build:beta:
     - COMMIT_ID="$(git rev-parse --short=7 HEAD)"
     - BUILD_EPOCH="$(date -u +%s)"
     - LDFLAGS="-s -w -X 'main.Version=${VERSION}' -X 'main.CommitID=${COMMIT_ID}' -X 'main.BuildEpoch=${BUILD_EPOCH}' -X 'main.OfficialSite=${OFFICIAL_SITE}'"
-    - CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-linux-amd64 ./src
-    - 'CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-cli-linux-amd64 ./src/client'
-    - echo "RELEASE_VERSION=${VERSION}" > release.env
+    - CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-linux-amd64" ./src
+    - 'CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-cli-linux-amd64" ./src/client'
+    - |
+      if [ -d src/client/gui ]; then
+        CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-cli-gui-linux-amd64" ./src/client
+        CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-cli-gui-linux-arm64" ./src/client
+        CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-cli-gui-darwin-amd64" ./src/client
+        CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-cli-gui-darwin-arm64" ./src/client
+        CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-cli-gui-windows-amd64.exe" ./src/client
+        CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-cli-gui-windows-arm64.exe" ./src/client
+      fi
+    - mkdir -p ci-artifacts && echo "RELEASE_VERSION=${VERSION}" > ci-artifacts/release.env
+  after_script:
+    - PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/$PROJECT_ORG/$INTERNAL_NAME"
+    - RUN_DIR="$PROJECT_TMP_DIR/runs/${CI_PIPELINE_ID}-${CI_JOB_ID}"
+    - mkdir -p ci-artifacts
+    - cp "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-linux-amd64" ci-artifacts/
+    - cp "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-cli-linux-amd64" ci-artifacts/
+    - if [ -d src/client/gui ]; then cp "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-cli-gui-linux-amd64" "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-cli-gui-linux-arm64" "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-cli-gui-darwin-amd64" "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-cli-gui-darwin-arm64" "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-cli-gui-windows-amd64.exe" "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-cli-gui-windows-arm64.exe" ci-artifacts/; fi
+    - if [ -d "$TMPDIR" ]; then rm -r -- "$TMPDIR"; fi
   artifacts:
     paths:
-      - ${PROJECT_NAME}-linux-amd64
-      - ${PROJECT_NAME}-cli-linux-amd64
+      - ci-artifacts/${PROJECT_NAME}-cli-gui-linux-amd64
+      - ci-artifacts/${PROJECT_NAME}-cli-gui-linux-arm64
+      - ci-artifacts/${PROJECT_NAME}-cli-gui-darwin-amd64
+      - ci-artifacts/${PROJECT_NAME}-cli-gui-darwin-arm64
+      - ci-artifacts/${PROJECT_NAME}-cli-gui-windows-amd64.exe
+      - ci-artifacts/${PROJECT_NAME}-cli-gui-windows-arm64.exe
+      - ci-artifacts/${PROJECT_NAME}-linux-amd64
+      - ci-artifacts/${PROJECT_NAME}-cli-linux-amd64
     reports:
-      dotenv: release.env
+      dotenv: ci-artifacts/release.env
     expire_in: 7 days
   rules:
     - if: '$CI_COMMIT_TAG =~ /.*-beta$/'
@@ -335,15 +462,38 @@ build:devel:
     - COMMIT_ID="$(git rev-parse --short=7 HEAD)"
     - BUILD_EPOCH="$(date -u +%s)"
     - LDFLAGS="-s -w -X 'main.Version=${VERSION}' -X 'main.CommitID=${COMMIT_ID}' -X 'main.BuildEpoch=${BUILD_EPOCH}' -X 'main.OfficialSite=${OFFICIAL_SITE}'"
-    - CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-linux-amd64 ./src
-    - 'CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${PROJECT_NAME}-cli-linux-amd64 ./src/client'
-    - echo "RELEASE_VERSION=${VERSION}" > release.env
+    - CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-linux-amd64" ./src
+    - 'CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-cli-linux-amd64" ./src/client'
+    - |
+      if [ -d src/client/gui ]; then
+        CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-cli-gui-linux-amd64" ./src/client
+        CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-cli-gui-linux-arm64" ./src/client
+        CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-cli-gui-darwin-amd64" ./src/client
+        CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-cli-gui-darwin-arm64" ./src/client
+        CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-cli-gui-windows-amd64.exe" ./src/client
+        CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-cli-gui-windows-arm64.exe" ./src/client
+      fi
+    - mkdir -p ci-artifacts && echo "RELEASE_VERSION=${VERSION}" > ci-artifacts/release.env
+  after_script:
+    - PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/$PROJECT_ORG/$INTERNAL_NAME"
+    - RUN_DIR="$PROJECT_TMP_DIR/runs/${CI_PIPELINE_ID}-${CI_JOB_ID}"
+    - mkdir -p ci-artifacts
+    - cp "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-linux-amd64" ci-artifacts/
+    - cp "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-cli-linux-amd64" ci-artifacts/
+    - if [ -d src/client/gui ]; then cp "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-cli-gui-linux-amd64" "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-cli-gui-linux-arm64" "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-cli-gui-darwin-amd64" "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-cli-gui-darwin-arm64" "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-cli-gui-windows-amd64.exe" "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-cli-gui-windows-arm64.exe" ci-artifacts/; fi
+    - if [ -d "$TMPDIR" ]; then rm -r -- "$TMPDIR"; fi
   artifacts:
     paths:
-      - ${PROJECT_NAME}-linux-amd64
-      - ${PROJECT_NAME}-cli-linux-amd64
+      - ci-artifacts/${PROJECT_NAME}-cli-gui-linux-amd64
+      - ci-artifacts/${PROJECT_NAME}-cli-gui-linux-arm64
+      - ci-artifacts/${PROJECT_NAME}-cli-gui-darwin-amd64
+      - ci-artifacts/${PROJECT_NAME}-cli-gui-darwin-arm64
+      - ci-artifacts/${PROJECT_NAME}-cli-gui-windows-amd64.exe
+      - ci-artifacts/${PROJECT_NAME}-cli-gui-windows-arm64.exe
+      - ci-artifacts/${PROJECT_NAME}-linux-amd64
+      - ci-artifacts/${PROJECT_NAME}-cli-linux-amd64
     reports:
-      dotenv: release.env
+      dotenv: ci-artifacts/release.env
     expire_in: 7 days
   rules:
     - if: '$CI_PIPELINE_SOURCE == "schedule" && $CI_COMMIT_BRANCH == "main"'
@@ -351,42 +501,84 @@ build:devel:
 
 sbom:release:
   image: ${BUILD_IMAGE}
+  before_script:
+    - |
+      TMP_ROOT="${TMPDIR:-$HOME/.local/tmp}"
+      export PROJECT_TMP_DIR="$TMP_ROOT/$PROJECT_ORG/$INTERNAL_NAME"
+      mkdir -p "$PROJECT_TMP_DIR/go/mod" "$PROJECT_TMP_DIR/go/build" "$PROJECT_TMP_DIR/go/bin" "$PROJECT_TMP_DIR/go/release" "$PROJECT_TMP_DIR/runs"
+      export GOMODCACHE="$PROJECT_TMP_DIR/go/mod" GOCACHE="$PROJECT_TMP_DIR/go/build"
+      export RUN_DIR="$PROJECT_TMP_DIR/runs/${CI_PIPELINE_ID}-${CI_JOB_ID}"
+      mkdir -m 700 "$RUN_DIR"
   stage: package
   needs:
     - build:linux-amd64
   script:
-    - cyclonedx-gomod mod -json -output ${PROJECT_NAME}-${RELEASE_VERSION}-sbom.cdx.json
+    - cyclonedx-gomod mod -json -output "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-${RELEASE_VERSION}-sbom.cdx.json"
+  after_script:
+    - PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/$PROJECT_ORG/$INTERNAL_NAME"
+    - RUN_DIR="$PROJECT_TMP_DIR/runs/${CI_PIPELINE_ID}-${CI_JOB_ID}"
+    - mkdir -p ci-artifacts
+    - cp "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-${RELEASE_VERSION}-sbom.cdx.json" ci-artifacts/
+    - if [ -n "$RUN_DIR" ] && [ -d "$RUN_DIR" ]; then rm -r -- "$RUN_DIR"; fi
   artifacts:
     paths:
-      - ${PROJECT_NAME}-${RELEASE_VERSION}-sbom.cdx.json
+      - ci-artifacts/${PROJECT_NAME}-${RELEASE_VERSION}-sbom.cdx.json
     expire_in: 7 days
   rules:
     - if: $CI_COMMIT_TAG =~ /^v?\d+\.\d+\.\d+/
 
 sbom:beta:
   image: ${BUILD_IMAGE}
+  before_script:
+    - |
+      TMP_ROOT="${TMPDIR:-$HOME/.local/tmp}"
+      export PROJECT_TMP_DIR="$TMP_ROOT/$PROJECT_ORG/$INTERNAL_NAME"
+      mkdir -p "$PROJECT_TMP_DIR/go/mod" "$PROJECT_TMP_DIR/go/build" "$PROJECT_TMP_DIR/go/bin" "$PROJECT_TMP_DIR/go/release" "$PROJECT_TMP_DIR/runs"
+      export GOMODCACHE="$PROJECT_TMP_DIR/go/mod" GOCACHE="$PROJECT_TMP_DIR/go/build"
+      export RUN_DIR="$PROJECT_TMP_DIR/runs/${CI_PIPELINE_ID}-${CI_JOB_ID}"
+      mkdir -m 700 "$RUN_DIR"
   stage: package
   needs:
     - build:beta
   script:
-    - cyclonedx-gomod mod -json -output ${PROJECT_NAME}-${RELEASE_VERSION}-sbom.cdx.json
+    - cyclonedx-gomod mod -json -output "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-${RELEASE_VERSION}-sbom.cdx.json"
+  after_script:
+    - PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/$PROJECT_ORG/$INTERNAL_NAME"
+    - RUN_DIR="$PROJECT_TMP_DIR/runs/${CI_PIPELINE_ID}-${CI_JOB_ID}"
+    - mkdir -p ci-artifacts
+    - cp "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-${RELEASE_VERSION}-sbom.cdx.json" ci-artifacts/
+    - if [ -n "$RUN_DIR" ] && [ -d "$RUN_DIR" ]; then rm -r -- "$RUN_DIR"; fi
   artifacts:
     paths:
-      - ${PROJECT_NAME}-${RELEASE_VERSION}-sbom.cdx.json
+      - ci-artifacts/${PROJECT_NAME}-${RELEASE_VERSION}-sbom.cdx.json
     expire_in: 7 days
   rules:
     - if: '$CI_COMMIT_TAG =~ /.*-beta$/'
 
 sbom:devel:
   image: ${BUILD_IMAGE}
+  before_script:
+    - |
+      TMP_ROOT="${TMPDIR:-$HOME/.local/tmp}"
+      export PROJECT_TMP_DIR="$TMP_ROOT/$PROJECT_ORG/$INTERNAL_NAME"
+      mkdir -p "$PROJECT_TMP_DIR/go/mod" "$PROJECT_TMP_DIR/go/build" "$PROJECT_TMP_DIR/go/bin" "$PROJECT_TMP_DIR/go/release" "$PROJECT_TMP_DIR/runs"
+      export GOMODCACHE="$PROJECT_TMP_DIR/go/mod" GOCACHE="$PROJECT_TMP_DIR/go/build"
+      export RUN_DIR="$PROJECT_TMP_DIR/runs/${CI_PIPELINE_ID}-${CI_JOB_ID}"
+      mkdir -m 700 "$RUN_DIR"
   stage: package
   needs:
     - build:devel
   script:
-    - cyclonedx-gomod mod -json -output ${PROJECT_NAME}-${RELEASE_VERSION}-sbom.cdx.json
+    - cyclonedx-gomod mod -json -output "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-${RELEASE_VERSION}-sbom.cdx.json"
+  after_script:
+    - PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/$PROJECT_ORG/$INTERNAL_NAME"
+    - RUN_DIR="$PROJECT_TMP_DIR/runs/${CI_PIPELINE_ID}-${CI_JOB_ID}"
+    - mkdir -p ci-artifacts
+    - cp "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-${RELEASE_VERSION}-sbom.cdx.json" ci-artifacts/
+    - if [ -n "$RUN_DIR" ] && [ -d "$RUN_DIR" ]; then rm -r -- "$RUN_DIR"; fi
   artifacts:
     paths:
-      - ${PROJECT_NAME}-${RELEASE_VERSION}-sbom.cdx.json
+      - ci-artifacts/${PROJECT_NAME}-${RELEASE_VERSION}-sbom.cdx.json
     expire_in: 7 days
   rules:
     - if: '$CI_PIPELINE_SOURCE == "schedule" && $CI_COMMIT_BRANCH == "main"'
@@ -407,20 +599,23 @@ release:
     - build:freebsd-arm64
     - sbom:release
   before_script:
-    - echo "${RELEASE_VERSION}" > version.txt
-    - EXCL="--exclude=.git --exclude=${PROJECT_NAME}-* --exclude=version.txt --exclude=sha256.txt --exclude=sha512.txt"
-    - tar $EXCL -czf ${PROJECT_NAME}-${RELEASE_VERSION}-source.tar.gz .
-    - FILES="version.txt ${PROJECT_NAME}-*"
-    - sha256sum ${FILES} > sha256.txt
-    - sha512sum ${FILES} > sha512.txt
+    - PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/$PROJECT_ORG/$INTERNAL_NAME"
+    - mkdir -p "$PROJECT_TMP_DIR/go/release" ci-artifacts
+    - echo "${RELEASE_VERSION}" > "$PROJECT_TMP_DIR/go/release/version.txt"
+    - tar --exclude=.git --exclude=ci-artifacts --exclude=*.tar.gz -czf "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-${RELEASE_VERSION}-source.tar.gz" .
+    - FILES="$PROJECT_TMP_DIR/go/release/version.txt $PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-*"
+    - sha256sum ${FILES} > "$PROJECT_TMP_DIR/go/release/sha256.txt"
+    - sha512sum ${FILES} > "$PROJECT_TMP_DIR/go/release/sha512.txt"
+    - cp -a "$PROJECT_TMP_DIR/go/release/." ci-artifacts/
   script:
     - echo "Releasing ${RELEASE_VERSION}"
   artifacts:
     paths:
-      - version.txt
-      - ${PROJECT_NAME}-${RELEASE_VERSION}-source.tar.gz
-      - sha256.txt
-      - sha512.txt
+      - ci-artifacts/${PROJECT_NAME}-*
+      - ci-artifacts/version.txt
+      - ci-artifacts/${PROJECT_NAME}-${RELEASE_VERSION}-source.tar.gz
+      - ci-artifacts/sha256.txt
+      - ci-artifacts/sha512.txt
   release:
     tag_name: $CI_COMMIT_TAG
     name: "Release ${RELEASE_VERSION}"
@@ -428,29 +623,41 @@ release:
     assets:
       links:
         - name: "${PROJECT_NAME}-linux-amd64"
-          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/${PROJECT_NAME}-linux-amd64?job=build:linux-amd64"
+          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/ci-artifacts/${PROJECT_NAME}-linux-amd64?job=build:linux-amd64"
         - name: "${PROJECT_NAME}-linux-arm64"
-          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/${PROJECT_NAME}-linux-arm64?job=build:linux-arm64"
+          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/ci-artifacts/${PROJECT_NAME}-linux-arm64?job=build:linux-arm64"
         - name: "${PROJECT_NAME}-darwin-amd64"
-          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/${PROJECT_NAME}-darwin-amd64?job=build:darwin-amd64"
+          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/ci-artifacts/${PROJECT_NAME}-darwin-amd64?job=build:darwin-amd64"
         - name: "${PROJECT_NAME}-darwin-arm64"
-          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/${PROJECT_NAME}-darwin-arm64?job=build:darwin-arm64"
+          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/ci-artifacts/${PROJECT_NAME}-darwin-arm64?job=build:darwin-arm64"
         - name: "${PROJECT_NAME}-windows-amd64.exe"
-          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/${PROJECT_NAME}-windows-amd64.exe?job=build:windows-amd64"
+          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/ci-artifacts/${PROJECT_NAME}-windows-amd64.exe?job=build:windows-amd64"
         - name: "${PROJECT_NAME}-windows-arm64.exe"
-          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/${PROJECT_NAME}-windows-arm64.exe?job=build:windows-arm64"
+          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/ci-artifacts/${PROJECT_NAME}-windows-arm64.exe?job=build:windows-arm64"
         - name: "${PROJECT_NAME}-freebsd-amd64"
-          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/${PROJECT_NAME}-freebsd-amd64?job=build:freebsd-amd64"
+          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/ci-artifacts/${PROJECT_NAME}-freebsd-amd64?job=build:freebsd-amd64"
         - name: "${PROJECT_NAME}-freebsd-arm64"
-          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/${PROJECT_NAME}-freebsd-arm64?job=build:freebsd-arm64"
+          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/ci-artifacts/${PROJECT_NAME}-freebsd-arm64?job=build:freebsd-arm64"
+        - name: "${PROJECT_NAME}-cli-gui-linux-amd64"
+          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/ci-artifacts/${PROJECT_NAME}-cli-gui-linux-amd64?job=build:linux-amd64"
+        - name: "${PROJECT_NAME}-cli-gui-linux-arm64"
+          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/ci-artifacts/${PROJECT_NAME}-cli-gui-linux-arm64?job=build:linux-arm64"
+        - name: "${PROJECT_NAME}-cli-gui-darwin-amd64"
+          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/ci-artifacts/${PROJECT_NAME}-cli-gui-darwin-amd64?job=build:darwin-amd64"
+        - name: "${PROJECT_NAME}-cli-gui-darwin-arm64"
+          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/ci-artifacts/${PROJECT_NAME}-cli-gui-darwin-arm64?job=build:darwin-arm64"
+        - name: "${PROJECT_NAME}-cli-gui-windows-amd64.exe"
+          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/ci-artifacts/${PROJECT_NAME}-cli-gui-windows-amd64.exe?job=build:windows-amd64"
+        - name: "${PROJECT_NAME}-cli-gui-windows-arm64.exe"
+          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/ci-artifacts/${PROJECT_NAME}-cli-gui-windows-arm64.exe?job=build:windows-arm64"
         - name: "${PROJECT_NAME}-${RELEASE_VERSION}-sbom.cdx.json"
-          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/${PROJECT_NAME}-${RELEASE_VERSION}-sbom.cdx.json?job=sbom:release"
+          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/ci-artifacts/${PROJECT_NAME}-${RELEASE_VERSION}-sbom.cdx.json?job=sbom:release"
         - name: "${PROJECT_NAME}-${RELEASE_VERSION}-source.tar.gz"
-          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/${PROJECT_NAME}-${RELEASE_VERSION}-source.tar.gz?job=release"
+          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/ci-artifacts/${PROJECT_NAME}-${RELEASE_VERSION}-source.tar.gz?job=release"
         - name: "sha256.txt"
-          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/sha256.txt?job=release"
+          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/ci-artifacts/sha256.txt?job=release"
         - name: "sha512.txt"
-          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/sha512.txt?job=release"
+          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/ci-artifacts/sha512.txt?job=release"
   rules:
     - if: $CI_COMMIT_TAG =~ /^v?\d+\.\d+\.\d+/
 
@@ -462,36 +669,51 @@ release:beta:
       artifacts: true
     - sbom:beta
   before_script:
-    - echo "${RELEASE_VERSION}" > version.txt
-    - EXCL="--exclude=.git --exclude=${PROJECT_NAME}-* --exclude=version.txt --exclude=sha256.txt --exclude=sha512.txt"
-    - tar $EXCL -czf ${PROJECT_NAME}-${RELEASE_VERSION}-source.tar.gz .
-    - FILES="version.txt ${PROJECT_NAME}-*"
-    - sha256sum ${FILES} > sha256.txt
-    - sha512sum ${FILES} > sha512.txt
+    - PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/$PROJECT_ORG/$INTERNAL_NAME"
+    - mkdir -p "$PROJECT_TMP_DIR/go/release" ci-artifacts
+    - echo "${RELEASE_VERSION}" > "$PROJECT_TMP_DIR/go/release/version.txt"
+    - tar --exclude=.git --exclude=ci-artifacts --exclude=*.tar.gz -czf "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-${RELEASE_VERSION}-source.tar.gz" .
+    - FILES="$PROJECT_TMP_DIR/go/release/version.txt $PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-*"
+    - sha256sum ${FILES} > "$PROJECT_TMP_DIR/go/release/sha256.txt"
+    - sha512sum ${FILES} > "$PROJECT_TMP_DIR/go/release/sha512.txt"
+    - cp -a "$PROJECT_TMP_DIR/go/release/." ci-artifacts/
   script:
     - echo "Releasing beta ${RELEASE_VERSION}"
   artifacts:
     paths:
-      - version.txt
-      - ${PROJECT_NAME}-${RELEASE_VERSION}-source.tar.gz
-      - sha256.txt
-      - sha512.txt
+      - ci-artifacts/${PROJECT_NAME}-*
+      - ci-artifacts/version.txt
+      - ci-artifacts/${PROJECT_NAME}-${RELEASE_VERSION}-source.tar.gz
+      - ci-artifacts/sha256.txt
+      - ci-artifacts/sha512.txt
   release:
     tag_name: $CI_COMMIT_TAG
     name: "Beta ${RELEASE_VERSION}"
     description: "Beta release ${RELEASE_VERSION}"
     assets:
       links:
+        - name: "${PROJECT_NAME}-cli-gui-linux-amd64"
+          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/${PROJECT_NAME}-cli-gui-linux-amd64"
+        - name: "${PROJECT_NAME}-cli-gui-linux-arm64"
+          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/${PROJECT_NAME}-cli-gui-linux-arm64"
+        - name: "${PROJECT_NAME}-cli-gui-darwin-amd64"
+          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/${PROJECT_NAME}-cli-gui-darwin-amd64"
+        - name: "${PROJECT_NAME}-cli-gui-darwin-arm64"
+          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/${PROJECT_NAME}-cli-gui-darwin-arm64"
+        - name: "${PROJECT_NAME}-cli-gui-windows-amd64.exe"
+          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/${PROJECT_NAME}-cli-gui-windows-amd64.exe"
+        - name: "${PROJECT_NAME}-cli-gui-windows-arm64.exe"
+          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/${PROJECT_NAME}-cli-gui-windows-arm64.exe"
         - name: "${PROJECT_NAME}-linux-amd64"
-          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/${PROJECT_NAME}-linux-amd64"
+          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/${PROJECT_NAME}-linux-amd64"
         - name: "${PROJECT_NAME}-${RELEASE_VERSION}-sbom.cdx.json"
-          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/${PROJECT_NAME}-${RELEASE_VERSION}-sbom.cdx.json"
+          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/${PROJECT_NAME}-${RELEASE_VERSION}-sbom.cdx.json"
         - name: "${PROJECT_NAME}-${RELEASE_VERSION}-source.tar.gz"
-          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/${PROJECT_NAME}-${RELEASE_VERSION}-source.tar.gz"
+          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/${PROJECT_NAME}-${RELEASE_VERSION}-source.tar.gz"
         - name: "sha256.txt"
-          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/sha256.txt"
+          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/sha256.txt"
         - name: "sha512.txt"
-          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/sha512.txt"
+          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/sha512.txt"
   rules:
     - if: '$CI_COMMIT_TAG =~ /.*-beta$/'
 
@@ -510,36 +732,51 @@ release:devel:
     - >
       curl --request DELETE --header "PRIVATE-TOKEN: ${GITLAB_TOKEN}"
       "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/repository/tags/devel" || true
-    - echo "${RELEASE_VERSION}" > version.txt
-    - EXCL="--exclude=.git --exclude=${PROJECT_NAME}-* --exclude=version.txt --exclude=sha256.txt --exclude=sha512.txt"
-    - tar $EXCL -czf ${PROJECT_NAME}-${RELEASE_VERSION}-source.tar.gz .
-    - FILES="version.txt ${PROJECT_NAME}-*"
-    - sha256sum ${FILES} > sha256.txt
-    - sha512sum ${FILES} > sha512.txt
+    - PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/$PROJECT_ORG/$INTERNAL_NAME"
+    - mkdir -p "$PROJECT_TMP_DIR/go/release" ci-artifacts
+    - echo "${RELEASE_VERSION}" > "$PROJECT_TMP_DIR/go/release/version.txt"
+    - tar --exclude=.git --exclude=ci-artifacts --exclude=*.tar.gz -czf "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-${RELEASE_VERSION}-source.tar.gz" .
+    - FILES="$PROJECT_TMP_DIR/go/release/version.txt $PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-*"
+    - sha256sum ${FILES} > "$PROJECT_TMP_DIR/go/release/sha256.txt"
+    - sha512sum ${FILES} > "$PROJECT_TMP_DIR/go/release/sha512.txt"
+    - cp -a "$PROJECT_TMP_DIR/go/release/." ci-artifacts/
   script:
     - echo "Releasing devel ${RELEASE_VERSION}"
   artifacts:
     paths:
-      - version.txt
-      - ${PROJECT_NAME}-${RELEASE_VERSION}-source.tar.gz
-      - sha256.txt
-      - sha512.txt
+      - ci-artifacts/${PROJECT_NAME}-*
+      - ci-artifacts/version.txt
+      - ci-artifacts/${PROJECT_NAME}-${RELEASE_VERSION}-source.tar.gz
+      - ci-artifacts/sha256.txt
+      - ci-artifacts/sha512.txt
   release:
     tag_name: "devel"
     name: "Devel Build ${RELEASE_VERSION}"
     description: "Devel build ${RELEASE_VERSION}"
     assets:
       links:
+        - name: "${PROJECT_NAME}-cli-gui-linux-amd64"
+          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/${PROJECT_NAME}-cli-gui-linux-amd64"
+        - name: "${PROJECT_NAME}-cli-gui-linux-arm64"
+          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/${PROJECT_NAME}-cli-gui-linux-arm64"
+        - name: "${PROJECT_NAME}-cli-gui-darwin-amd64"
+          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/${PROJECT_NAME}-cli-gui-darwin-amd64"
+        - name: "${PROJECT_NAME}-cli-gui-darwin-arm64"
+          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/${PROJECT_NAME}-cli-gui-darwin-arm64"
+        - name: "${PROJECT_NAME}-cli-gui-windows-amd64.exe"
+          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/${PROJECT_NAME}-cli-gui-windows-amd64.exe"
+        - name: "${PROJECT_NAME}-cli-gui-windows-arm64.exe"
+          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/${PROJECT_NAME}-cli-gui-windows-arm64.exe"
         - name: "${PROJECT_NAME}-linux-amd64"
-          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/${PROJECT_NAME}-linux-amd64"
+          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/${PROJECT_NAME}-linux-amd64"
         - name: "${PROJECT_NAME}-${RELEASE_VERSION}-sbom.cdx.json"
-          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/${PROJECT_NAME}-${RELEASE_VERSION}-sbom.cdx.json"
+          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/${PROJECT_NAME}-${RELEASE_VERSION}-sbom.cdx.json"
         - name: "${PROJECT_NAME}-${RELEASE_VERSION}-source.tar.gz"
-          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/${PROJECT_NAME}-${RELEASE_VERSION}-source.tar.gz"
+          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/${PROJECT_NAME}-${RELEASE_VERSION}-source.tar.gz"
         - name: "sha256.txt"
-          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/sha256.txt"
+          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/sha256.txt"
         - name: "sha512.txt"
-          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/sha512.txt"
+          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/sha512.txt"
   rules:
     - if: '$CI_PIPELINE_SOURCE == "schedule" && $CI_COMMIT_BRANCH == "main"'
     - if: '$CI_COMMIT_BRANCH == "main"'
@@ -563,7 +800,7 @@ docker:build:
       BUILD_DATE="$(date -u -d @${BUILD_EPOCH} +"%a %b %d, %Y at %H:%M:%S %Z")"
       YYMM="$(date -u +%y%m)"
 
-      docker buildx create --use || true
+      docker buildx create --name multiarch-builder --use 2>/dev/null || docker buildx use multiarch-builder
       docker buildx inspect --bootstrap
 
       TAGS="-t ${CI_REGISTRY_IMAGE}:${COMMIT_ID}"
@@ -629,7 +866,7 @@ docker:devel:
   before_script:
     - docker login -u "${CI_REGISTRY_USER}" -p "${CI_REGISTRY_PASSWORD}" "${CI_REGISTRY}"
   script:
-    - docker buildx create --use || true
+    - docker buildx create --name multiarch-builder --use 2>/dev/null || docker buildx use multiarch-builder
     - docker buildx inspect --bootstrap
     - |
       COMMIT_ID="$(git rev-parse --short=7 HEAD)"

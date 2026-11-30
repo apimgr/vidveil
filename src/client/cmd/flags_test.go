@@ -801,6 +801,48 @@ func TestWriteCLIDefaultTokenFileUsesRestrictedPermissions(t *testing.T) {
 	}
 }
 
+func TestPersistCLIOwnerTokenUsesSelectedProfileAndTokenFile(t *testing.T) {
+	homeDir := t.TempDir()
+	t.Setenv("HOME", homeDir)
+	t.Setenv("APPDATA", filepath.Join(homeDir, "AppData", "Roaming"))
+	t.Setenv("LOCALAPPDATA", filepath.Join(homeDir, "AppData", "Local"))
+	previousConfig, previousConfigPath, previousTokenPath := cliConfig, cliConfigFilePath, tokenFilePath
+	t.Cleanup(func() {
+		cliConfig = previousConfig
+		cliConfigFilePath = previousConfigPath
+		tokenFilePath = previousTokenPath
+	})
+	cliConfigFilePath = filepath.Join(homeDir, ".config", "apimgr", "vidveil", "profiles", "work.yml")
+	tokenFilePath = ""
+	cliConfig = &CLIConfig{}
+
+	profileToken := "own_ABCDEFGHIJKLMNOPQRSTUVWXYZ123456"
+	if err := persistCLIOwnerToken(profileToken); err != nil {
+		t.Fatalf("persisting profile owner token: %v", err)
+	}
+	profileData, err := os.ReadFile(cliConfigFilePath)
+	if err != nil {
+		t.Fatalf("reading selected profile: %v", err)
+	}
+	if !strings.Contains(string(profileData), "token: "+profileToken) {
+		t.Fatalf("selected profile did not receive the token: %s", profileData)
+	}
+
+	configuredTokenFile := filepath.Join(homeDir, ".config", "apimgr", "vidveil", "profile-token")
+	cliConfig.Auth.TokenFile = configuredTokenFile
+	fileToken := "own_1234567890ABCDEFGHIJKLMNOPQRSTUV"
+	if err := persistCLIOwnerToken(fileToken); err != nil {
+		t.Fatalf("persisting configured token file: %v", err)
+	}
+	fileData, err := os.ReadFile(configuredTokenFile)
+	if err != nil {
+		t.Fatalf("reading configured token file: %v", err)
+	}
+	if string(fileData) != fileToken {
+		t.Fatalf("configured token file = %q, want selected owner token", fileData)
+	}
+}
+
 func TestLoadCLIConfigFromFileReadsAuthTokenFromConfig(t *testing.T) {
 	homeDir := t.TempDir()
 	t.Setenv("HOME", homeDir)

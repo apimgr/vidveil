@@ -1333,7 +1333,7 @@ case "$1" in
     stop)
         echo "Stopping $NAME..."
         start-stop-daemon --stop --quiet --pidfile $PIDFILE --retry 30
-        rm -f $PIDFILE
+        if [ -f "$PIDFILE" ]; then rm -- "$PIDFILE"; fi
         ;;
     restart)
         $0 stop

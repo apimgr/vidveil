@@ -357,9 +357,8 @@ func (m *mockGeoIPBlocker) IsBlocked(_ string) bool {
 	return m.blocked
 }
 
-func TestGeoIPMiddleware_DisabledPassesThrough(t *testing.T) {
+func TestGeoIPMiddleware_DefaultPolicyPassesThrough(t *testing.T) {
 	cfg := config.DefaultAppConfig()
-	cfg.Server.GeoIP.Enabled = false
 	s := newTestServerWithConfig(cfg)
 	s.geoIPBlocker = &mockGeoIPBlocker{blocked: true}
 
@@ -375,13 +374,12 @@ func TestGeoIPMiddleware_DisabledPassesThrough(t *testing.T) {
 	h.ServeHTTP(rr, req)
 
 	if !called {
-		t.Error("geoIPMiddleware: should pass through when GeoIP disabled")
+		t.Error("geoIPMiddleware: should pass through with the default allow policy")
 	}
 }
 
 func TestGeoIPMiddleware_NilBlocker_PassesThrough(t *testing.T) {
 	cfg := config.DefaultAppConfig()
-	cfg.Server.GeoIP.Enabled = true
 	s := newTestServerWithConfig(cfg)
 	s.geoIPBlocker = nil
 
@@ -403,7 +401,6 @@ func TestGeoIPMiddleware_NilBlocker_PassesThrough(t *testing.T) {
 
 func TestGeoIPMiddleware_NoCountryLists_PassesThrough(t *testing.T) {
 	cfg := config.DefaultAppConfig()
-	cfg.Server.GeoIP.Enabled = true
 	cfg.Server.GeoIP.DenyCountries = nil
 	cfg.Server.GeoIP.AllowCountries = nil
 	s := newTestServerWithConfig(cfg)
@@ -427,7 +424,6 @@ func TestGeoIPMiddleware_NoCountryLists_PassesThrough(t *testing.T) {
 
 func TestGeoIPMiddleware_BlockedCountry_Returns403(t *testing.T) {
 	cfg := config.DefaultAppConfig()
-	cfg.Server.GeoIP.Enabled = true
 	cfg.Server.GeoIP.DenyCountries = []string{"US"}
 	s := newTestServerWithConfig(cfg)
 	s.geoIPBlocker = &mockGeoIPBlocker{blocked: true}
@@ -448,7 +444,6 @@ func TestGeoIPMiddleware_BlockedCountry_Returns403(t *testing.T) {
 
 func TestGeoIPMiddleware_NotBlockedCountry_PassesThrough(t *testing.T) {
 	cfg := config.DefaultAppConfig()
-	cfg.Server.GeoIP.Enabled = true
 	cfg.Server.GeoIP.DenyCountries = []string{"CN"}
 	s := newTestServerWithConfig(cfg)
 	s.geoIPBlocker = &mockGeoIPBlocker{blocked: false}

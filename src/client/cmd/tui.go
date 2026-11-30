@@ -3,7 +3,11 @@
 package cmd
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
 	"strconv"
 	"strings"
 
@@ -19,24 +23,26 @@ import (
 // TUI display constants
 // Per AI.md PART 1: No magic numbers - use named constants
 const (
-	TUIDefaultMaxResults  = 10
-	TUIReservedSpaceForUI = 10
-	TUIMinDisplayResults  = 3
-	TUITruncationPadding  = 10
-	TUIMinTruncationWidth = 30
-	TUIDefaultTheme       = "dark"
-	TUICommandSearch      = "search"
-	TUICommandHealth      = "health"
-	TUICommandEngines     = "engines"
-	TUICommandBangs       = "bangs"
-	TUICommandFavorites   = "favorites"
-	TUICommandProbe       = "probe"
-	TUICommandLogin       = "login"
-	TUICommandUpdate      = "update"
-	TUICommandSetup       = "setup"
+	TUIDefaultMaxResults   = 10
+	TUIReservedSpaceForUI  = 10
+	TUIMinDisplayResults   = 3
+	TUITruncationPadding   = 10
+	TUIMinTruncationWidth  = 30
+	TUIDefaultTheme        = "dark"
+	TUICommandSearch       = "search"
+	TUICommandHealth       = "health"
+	TUICommandEngines      = "engines"
+	TUICommandBangs        = "bangs"
+	TUICommandFavorites    = "favorites"
+	TUICommandAPI          = "api"
+	TUICommandProbe        = "probe"
+	TUICommandLogin        = "login"
+	TUICommandUpdate       = "update"
+	TUICommandSetup        = "setup"
+	TUIAPIResponseMaxBytes = 32768
 )
 
-var tuiCommandOrder = []string{TUICommandSearch, TUICommandEngines, TUICommandBangs, TUICommandProbe, TUICommandHealth, TUICommandFavorites, TUICommandLogin, TUICommandUpdate, TUICommandSetup}
+var tuiCommandOrder = []string{TUICommandSearch, TUICommandEngines, TUICommandBangs, TUICommandProbe, TUICommandHealth, TUICommandFavorites, TUICommandAPI, TUICommandLogin, TUICommandUpdate, TUICommandSetup}
 
 func tuiTranslate(locale, key string) string {
 	return i18n.Translate(locale, "tui."+key)
@@ -276,6 +282,12 @@ type TUIModel struct {
 	utilityMode       string
 	utilityField      int
 	utilityValues     [4]string
+	apiMethod         string
+	apiPath           string
+	apiBody           string
+	apiTokenFile      string
+	apiOutputFile     string
+	apiField          int
 }
 
 // TUISearchResult represents a single search result in TUI
@@ -333,6 +345,8 @@ func createInitialTUIModel() TUIModel {
 		}(),
 		probeQuery:     ProbeDefaultTestQuery,
 		probeEngines:   "*",
+		apiMethod:      http.MethodGet,
+		apiPath:        "/api/v1/stats",
 		searchQuery:    "",
 		searchResults:  nil,
 		terminalWidth:  termSize.Cols,
@@ -367,7 +381,7 @@ func (m TUIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.showShortcutsHelp = false
 			return m, nil
 		}
-		if m.activeView != "menu" && m.activeView != TUICommandProbe && m.activeView != TUICommandLogin && (msg.String() == "ctrl+c" || (msg.String() == "q" && m.activeView != TUICommandSearch)) {
+		if m.activeView != "menu" && m.activeView != TUICommandProbe && m.activeView != TUICommandLogin && m.activeView != TUICommandAPI && (msg.String() == "ctrl+c" || (msg.String() == "q" && m.activeView != TUICommandSearch)) {
 			m.isQuitting = true
 			return m, tea.Quit
 		}
@@ -697,6 +711,24 @@ func (m TUIModel) View() string {
 			case "remove":
 				viewBuilder.WriteString(tuiTranslate(m.language, "favorite_id") + ": " + m.utilityValues[0] + "_\n")
 			}
+		case TUICommandAPI:
+			apiFields := []struct{ label, value string }{
+				{tuiTranslate(m.language, "api_method"), m.apiMethod},
+				{tuiTranslate(m.language, "api_path"), m.apiPath},
+				{tuiTranslate(m.language, "api_body"), m.apiBody},
+				{tuiTranslate(m.language, "api_token_file"), m.apiTokenFile},
+				{tuiTranslate(m.language, "api_output_file"), m.apiOutputFile},
+			}
+			for index, field := range apiFields {
+				prefix := "  "
+				value := field.value
+				if index == m.apiField {
+					prefix = "> "
+					value += "_"
+				}
+				viewBuilder.WriteString(prefix + field.label + ": " + value + "\n")
+			}
+			viewBuilder.WriteString(tuiTranslate(m.language, "api_instructions"))
 		case TUICommandUpdate:
 			viewBuilder.WriteString(tuiTranslate(m.language, "update_instructions"))
 		case TUICommandSetup:
@@ -1011,6 +1043,56 @@ func (m TUIModel) updateCommandViewKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				}
 			}
 		}
+	case TUICommandAPI:
+		switch msg.String() {
+		case "tab":
+			m.apiField = (m.apiField + 1) % 5
+		case "ctrl+s":
+			if apiClient == nil {
+				m.lastError = fmt.Errorf("%s", tuiTranslate(m.language, "error.server_unconfigured"))
+				return m, nil
+			}
+			m.viewLoading = true
+			return m, runTUIAPIRequest(m.apiMethod, m.apiPath, m.apiBody, m.apiTokenFile, m.apiOutputFile, m.language)
+		case "backspace":
+			if m.apiField == 0 && len(m.apiMethod) > 0 {
+				m.apiMethod = m.apiMethod[:len(m.apiMethod)-1]
+			}
+			if m.apiField == 1 && len(m.apiPath) > 0 {
+				m.apiPath = m.apiPath[:len(m.apiPath)-1]
+			}
+			if m.apiField == 2 && len(m.apiBody) > 0 {
+				m.apiBody = m.apiBody[:len(m.apiBody)-1]
+			}
+			if m.apiField == 3 && len(m.apiTokenFile) > 0 {
+				m.apiTokenFile = m.apiTokenFile[:len(m.apiTokenFile)-1]
+			}
+			if m.apiField == 4 && len(m.apiOutputFile) > 0 {
+				m.apiOutputFile = m.apiOutputFile[:len(m.apiOutputFile)-1]
+			}
+		case "enter":
+			switch m.apiField {
+			case 0:
+				m.apiMethod = strings.ToUpper(strings.TrimSpace(m.apiMethod))
+			case 1:
+				m.apiPath = strings.TrimSpace(m.apiPath)
+			}
+		default:
+			if len(msg.String()) == 1 {
+				switch m.apiField {
+				case 0:
+					m.apiMethod += strings.ToUpper(msg.String())
+				case 1:
+					m.apiPath += msg.String()
+				case 2:
+					m.apiBody += msg.String()
+				case 3:
+					m.apiTokenFile += msg.String()
+				case 4:
+					m.apiOutputFile += msg.String()
+				}
+			}
+		}
 	case TUICommandHealth:
 		if msg.String() == "r" {
 			m.viewLoading = true
@@ -1168,6 +1250,80 @@ func loadTUIView(view, language string) tea.Cmd {
 			}
 		}
 		return TUIViewDoneMsg{view: view, rows: rows}
+	}
+}
+
+func runTUIAPIRequest(method, apiPath, requestBody, tokenFilePath, binaryOutputPath, language string) tea.Cmd {
+	return func() tea.Msg {
+		if apiClient == nil {
+			return TUIViewDoneMsg{view: TUICommandAPI, err: fmt.Errorf("%s", tuiTranslate(language, "error.server_unconfigured"))}
+		}
+		method = strings.ToUpper(strings.TrimSpace(method))
+		if !supportsAPIRequestBody(method) && strings.TrimSpace(requestBody) != "" {
+			return TUIViewDoneMsg{view: TUICommandAPI, err: fmt.Errorf("%s", tuiTranslate(language, "api_body_not_supported"))}
+		}
+		if strings.TrimSpace(requestBody) != "" && !json.Valid([]byte(requestBody)) {
+			return TUIViewDoneMsg{view: TUICommandAPI, err: fmt.Errorf("%s", tuiTranslate(language, "api_body_invalid"))}
+		}
+		var bodyReader io.Reader
+		if strings.TrimSpace(requestBody) != "" {
+			bodyReader = bytes.NewBufferString(requestBody)
+		}
+		response, err := apiClient.DoAPIRequest(method, strings.TrimSpace(apiPath), bodyReader)
+		if err != nil {
+			return TUIViewDoneMsg{view: TUICommandAPI, err: err}
+		}
+		defer func() { _ = response.Body.Close() }()
+		if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
+			responseBytes, readErr := io.ReadAll(io.LimitReader(response.Body, TUIAPIResponseMaxBytes+1))
+			if readErr != nil {
+				return TUIViewDoneMsg{view: TUICommandAPI, err: fmt.Errorf("reading API error response: %w", readErr)}
+			}
+			if strings.Contains(strings.ToLower(response.Header.Get("Content-Type")), "application/json") {
+				if redacted, redactErr := redactAPITokenFields(responseBytes); redactErr == nil {
+					responseBytes = redacted
+				} else {
+					responseBytes = nil
+				}
+			} else {
+				responseBytes = nil
+			}
+			return TUIViewDoneMsg{view: TUICommandAPI, err: &api.StatusError{StatusCode: response.StatusCode, Body: string(responseBytes)}}
+		}
+		if response.StatusCode == http.StatusNoContent || method == http.MethodHead {
+			return TUIViewDoneMsg{view: TUICommandAPI, rows: []string{i18n.TranslateFormat(language, "tui.api_status", "status", response.StatusCode)}}
+		}
+		if !strings.Contains(strings.ToLower(response.Header.Get("Content-Type")), "application/json") {
+			if err := api.PersistBinaryResponse(strings.TrimSpace(binaryOutputPath), response.Body); err != nil {
+				return TUIViewDoneMsg{view: TUICommandAPI, err: err}
+			}
+			return TUIViewDoneMsg{view: TUICommandAPI, rows: []string{
+				i18n.TranslateFormat(language, "tui.api_status", "status", response.StatusCode),
+				i18n.TranslateFormat(language, "tui.api_binary_saved", "path", strings.TrimSpace(binaryOutputPath)),
+			}}
+		}
+		responseBytes, err := io.ReadAll(io.LimitReader(response.Body, TUIAPIResponseMaxBytes+1))
+		if err != nil {
+			return TUIViewDoneMsg{view: TUICommandAPI, err: fmt.Errorf("reading API response: %w", err)}
+		}
+		if len(responseBytes) > TUIAPIResponseMaxBytes {
+			return TUIViewDoneMsg{view: TUICommandAPI, err: fmt.Errorf("%s", tuiTranslate(language, "api_response_too_large"))}
+		}
+		if err := apiClient.CaptureIssuedOwnerToken(responseBytes); err != nil {
+			return TUIViewDoneMsg{view: TUICommandAPI, err: err}
+		}
+		if err := api.SaveIssuedLinkedToken(responseBytes, strings.TrimSpace(tokenFilePath)); err != nil {
+			return TUIViewDoneMsg{view: TUICommandAPI, err: err}
+		}
+		redacted, err := redactAPITokenFields(responseBytes)
+		if err != nil {
+			return TUIViewDoneMsg{view: TUICommandAPI, err: fmt.Errorf("redacting API response: %w", err)}
+		}
+		var indented bytes.Buffer
+		if err := json.Indent(&indented, redacted, "", "  "); err != nil {
+			return TUIViewDoneMsg{view: TUICommandAPI, err: fmt.Errorf("formatting API response: %w", err)}
+		}
+		return TUIViewDoneMsg{view: TUICommandAPI, rows: strings.Split(indented.String(), "\n")}
 	}
 }
 

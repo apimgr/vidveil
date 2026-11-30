@@ -28,7 +28,7 @@ func createTestConfig() *config.AppConfig {
 			},
 		},
 		Web: config.WebConfig{
-			LLMS: config.LLMSConfig{Enabled: true, IncludeEndpoints: true},
+			LLMS: config.LLMSConfig{IncludeEndpoints: true},
 			UI: config.UIConfig{
 				Theme: "dark",
 			},
@@ -52,15 +52,11 @@ func TestHealthCheck(t *testing.T) {
 
 func TestRobotsTxt(t *testing.T) {
 	cfg := createTestConfig()
-	// robots.txt is generated from web.robots per AI.md PART 11 — the admin
-	// prefix is appended by the handler even when absent from the deny list.
+	// robots.txt uses the shared wildcard policy; the admin prefix is appended
+	// by the handler even when absent from the deny list.
 	cfg.Web.Robots = config.RobotsConfig{
 		Allow: []string{"/"},
 		Deny:  []string{"/search", "/api/"},
-		AIBots: config.AIBotsConfig{
-			Default: "allow",
-			Bots:    map[string]string{"GPTBot": "deny"},
-		},
 	}
 	h := &SearchHandler{appConfig: cfg}
 
@@ -94,12 +90,8 @@ func TestRobotsTxt(t *testing.T) {
 		t.Error("RobotsTxt should contain Sitemap directive")
 	}
 
-	if !strings.Contains(body, "User-agent: GPTBot\nDisallow: /") {
-		t.Error("RobotsTxt should render a Disallow stanza for a denied AI bot")
-	}
-
-	if strings.Contains(body, "User-agent: ClaudeBot") {
-		t.Error("RobotsTxt should not render a stanza for an allowed AI bot")
+	if strings.Contains(body, "User-agent: GPTBot") || strings.Contains(body, "User-agent: ClaudeBot") {
+		t.Error("RobotsTxt should apply the wildcard policy without AI-specific stanzas")
 	}
 
 	contentType := rr.Header().Get("Content-Type")

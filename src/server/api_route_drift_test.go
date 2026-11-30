@@ -474,7 +474,6 @@ func assertInternalRoutesExcluded(t *testing.T, srv *Server, inventory routeInve
 		}
 	}
 
-	srv.appConfig.Web.LLMS.Enabled = true
 	srv.appConfig.Web.LLMS.IncludeEndpoints = true
 	llmsResponse := httptest.NewRecorder()
 	srv.searchHandler.LlmsTxt(llmsResponse, httptest.NewRequest(http.MethodGet, "/llms.txt", nil))
@@ -508,6 +507,8 @@ func assertInternalRoutesExcluded(t *testing.T, srv *Server, inventory routeInve
 			switch field.Name {
 			case "metrics", "serviceMetrics", "debug", "debugEngines", "debugEngine":
 				t.Errorf("INTERNAL operation is exposed as GraphQL field %q", field.Name)
+			case "operatorStatus", "preferenceTokens", "favorites", "preferences", "preferenceSync":
+				t.Errorf("non-public operation is exposed as GraphQL field %q", field.Name)
 			}
 		}
 	}

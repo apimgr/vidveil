@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"encoding/xml"
 	"fmt"
+	"html"
 	"html/template"
 	"image"
 	"image/jpeg"
@@ -21,6 +22,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -36,6 +38,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/apimgr/vidveil/src/common/apiroute"
+	"github.com/apimgr/vidveil/src/common/dbstore"
 	humanformat "github.com/apimgr/vidveil/src/common/format"
 	"github.com/apimgr/vidveil/src/common/i18n"
 	"github.com/apimgr/vidveil/src/common/markdown"
@@ -49,7 +52,6 @@ import (
 	"github.com/apimgr/vidveil/src/server/service/cache"
 	"github.com/apimgr/vidveil/src/server/service/database"
 	"github.com/apimgr/vidveil/src/server/service/engine"
-	"github.com/apimgr/vidveil/src/server/service/geoip"
 	"github.com/apimgr/vidveil/src/server/service/health"
 	"github.com/apimgr/vidveil/src/server/service/maintenance"
 	"github.com/apimgr/vidveil/src/server/service/secreport"
@@ -140,13 +142,8 @@ type I2PStatusChecker interface {
 
 // GeoIPChecker is a minimal interface for GeoIP content restriction checks
 type GeoIPChecker interface {
-	CheckContentRestriction(ipStr string, isTorUser bool) *geoip.RestrictionResult
-	GetRestrictionMode() string
-	IsEnabled() bool
+	RestrictedContentIDs(ipStr string, isTorUser bool) []string
 }
-
-// Cookie name for content restriction acknowledgment
-const contentRestrictionAckCookieName = "content_ack"
 
 // Cookie name for user IP forwarding preference
 const iPForwardCookieName = "forward_ip"
@@ -229,57 +226,20 @@ func (h *SearchHandler) getUserIPForwardPreference(r *http.Request) (bool, strin
 	return true, userIP
 }
 
-// checkContentRestriction checks if user is from a restricted region
+// searchContext adds request-scoped content restrictions before engine results
+// are returned to API or browser clients.
 // Returns restriction result or nil if no restriction
-func (h *SearchHandler) checkContentRestriction(r *http.Request) *geoip.RestrictionResult {
-	if h.geoipSvc == nil || !h.geoipSvc.IsEnabled() {
-		return nil
-	}
-
-	mode := h.geoipSvc.GetRestrictionMode()
-	if mode == "off" || mode == "" {
-		return nil
-	}
-
-	// Check if user is accessing via Tor hidden service
-	isTorUser := h.isTorRequest(r)
-
-	// Get client IP
-	clientIP := getClientIP(r)
-
-	// Perform restriction check
-	result := h.geoipSvc.CheckContentRestriction(clientIP, isTorUser)
-	if result == nil || !result.Restricted {
-		return nil
-	}
-
-	return result
-}
-
 // isTorRequest checks if the request is coming via Tor hidden service
 func (h *SearchHandler) isTorRequest(r *http.Request) bool {
 	return urlvar.IsTorRequest(r)
 }
 
-// hasContentRestrictionAck checks if user has acknowledged content restriction warning
-func (h *SearchHandler) hasContentRestrictionAck(r *http.Request) bool {
-	cookie, err := r.Cookie(contentRestrictionAckCookieName)
-	if err != nil {
-		return false
+func (h *SearchHandler) searchContext(r *http.Request, ctx context.Context) context.Context {
+	if h.geoipSvc == nil {
+		return ctx
 	}
-	return cookie.Value == "1"
-}
-
-// setContentRestrictionAckCookie sets the acknowledgment cookie (30 days)
-func (h *SearchHandler) setContentRestrictionAckCookie(w http.ResponseWriter) {
-	http.SetCookie(w, newSecureCookie(
-		contentRestrictionAckCookieName,
-		"1",
-		"/",
-		// 30 days
-		30*24*60*60,
-		h.appConfig.Server.SSL.Enabled,
-	))
+	ids := h.geoipSvc.RestrictedContentIDs(getClientIP(r), h.isTorRequest(r))
+	return engine.WithRestrictedContentIDs(ctx, ids)
 }
 
 // newSearchSessionID creates a per-render token shared with the browser's
@@ -303,29 +263,30 @@ func getClientIP(r *http.Request) string {
 
 // SearchHandler holds dependencies for HTTP handlers
 type SearchHandler struct {
-	appConfig         *config.AppConfig
-	dataDir           string
-	configDir         string
-	engineMgr         *engine.EngineManager
-	searchCache       cache.SearchResultCache
-	cacheDegraded     bool
-	rateLimitFallback func() bool
-	metrics           *ServerMetrics
-	torSvc            TorStatusChecker
-	i2pSvc            I2PStatusChecker
-	geoipSvc          GeoIPChecker
-	secretsMgr        *secret.Manager
-	store             *database.AppDatabase
-	healthRegistry    *health.Registry
-	maintenanceStatus atomic.Pointer[maintenance.MaintenanceStatus]
-	tokenManager      *apitoken.Manager
-	ownerAudit        OwnerTokenAuditLogger
-	sched             SchedulerHealth
-	recentSearchMu    sync.Mutex
-	recentSearches    []recentSearch
-	cliVersionsMu     sync.Mutex
-	cliVersionsSig    string
-	cliVersionsCache  map[string]cliBinarySnapshot
+	appConfig          *config.AppConfig
+	dataDir            string
+	configDir          string
+	engineMgr          *engine.EngineManager
+	searchCache        cache.SearchResultCache
+	cacheDegraded      bool
+	rateLimitFallback  func() bool
+	metrics            *ServerMetrics
+	torSvc             TorStatusChecker
+	i2pSvc             I2PStatusChecker
+	geoipSvc           GeoIPChecker
+	secretsMgr         *secret.Manager
+	store              *database.AppDatabase
+	healthRegistry     *health.Registry
+	maintenanceStatus  atomic.Pointer[maintenance.MaintenanceStatus]
+	tokenManager       *apitoken.Manager
+	ownerAudit         OwnerTokenAuditLogger
+	ownerTokenDelivery func(http.ResponseWriter, *http.Request, string)
+	sched              SchedulerHealth
+	recentSearchMu     sync.Mutex
+	recentSearches     []recentSearch
+	cliVersionsMu      sync.Mutex
+	cliVersionsSig     string
+	cliVersionsCache   map[string]cliBinarySnapshot
 }
 
 func (h *SearchHandler) SetMaintenanceStatus(status *maintenance.MaintenanceStatus) {
@@ -637,6 +598,12 @@ func (h *SearchHandler) SetOwnerTokenManager(manager *apitoken.Manager) {
 	h.tokenManager = manager
 }
 
+// SetOwnerTokenDelivery wires one-use browser token delivery to the server's
+// token reveal middleware.
+func (h *SearchHandler) SetOwnerTokenDelivery(deliver func(http.ResponseWriter, *http.Request, string)) {
+	h.ownerTokenDelivery = deliver
+}
+
 // SetScheduler wires the scheduler used by the /server/healthz scheduler check
 // per AI.md PART 13.
 func (h *SearchHandler) SetScheduler(s SchedulerHealth) {
@@ -882,50 +849,94 @@ func (h *SearchHandler) MaintenanceModeMiddleware(next http.Handler) http.Handle
 		// Maintenance mode is read-only: safe retrieval methods continue to
 		// serve public data, while any request that can change server state is
 		// rejected until the recovery monitor clears the critical failure.
-		if status, active := h.currentMaintenanceStatus(); active && r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
+		status, active := h.currentMaintenanceStatus()
+		stateChanging := r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions
+		databaseReadUnavailable := active && status.Reason == "database_connection" &&
+			(r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodOptions) &&
+			(h.store == nil || !h.store.ReadCacheOfflineMode())
+		secretPath := strings.TrimSuffix(path, ".json")
+		if !strings.HasSuffix(path, "/.well-known/security.txt") {
+			secretPath = strings.TrimSuffix(secretPath, ".txt")
+		}
+		secretDependentRead := active && status.Reason == "database_connection" &&
+			(strings.HasSuffix(secretPath, "/server/contact") || strings.HasSuffix(secretPath, "/contact") ||
+				strings.HasSuffix(secretPath, "/server/preferences/tokens") ||
+				h.appConfig.Server.Pages.Contact.Enabled && (strings.HasSuffix(secretPath, "/.well-known/security.txt") || strings.HasSuffix(secretPath, "/server/security") || strings.HasSuffix(secretPath, "/security")))
+		if active && (stateChanging || secretDependentRead || databaseReadUnavailable) {
 			// Maintenance mode is active. Per AI.md PART 5/6 "API Responses in
 			// Maintenance Mode": API/JSON/text clients get the canonical
 			// {"ok":false,"error":"MAINTENANCE",...} envelope with
 			// Retry-After/X-Maintenance-* headers; browsers get guidance.
-			maintenanceReason := status.Reason
-			wantsHTML := true
-			if strings.HasPrefix(path, "/api/") {
-				wantsHTML = false
-			} else if detectResponseFormat(r) != "text/html" {
-				wantsHTML = false
-			}
+			writeMaintenanceResponse(h, w, r, status)
+			return
+		}
 
-			headers := w.Header()
-			headers.Set("Retry-After", strconv.Itoa(h.maintenanceRetryAfterSeconds()))
-			headers.Set("X-Maintenance-Mode", "true")
-			headers.Set("X-Maintenance-Reason", maintenanceReason)
-
-			if !wantsHTML {
-				WriteJSON(w, http.StatusServiceUnavailable, map[string]interface{}{
-					"ok":      false,
-					"error":   CodeMaintenance,
-					"message": MsgMaintenance,
-					"details": map[string]interface{}{
-						"reason":       maintenanceReason,
-						"self_healing": status.SelfHealing.Enabled,
-						"exhausted":    status.SelfHealing.Exhausted,
-					},
-				})
+		proxyPath := strings.TrimSuffix(path, "/")
+		proxyResponse := strings.HasSuffix(proxyPath, "/proxy/videos") || strings.HasSuffix(proxyPath, "/proxy/thumbnails")
+		if active && !proxyResponse && status.Reason == "database_connection" && h.store != nil && h.store.ReadCacheOfflineMode() &&
+			(r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodOptions) {
+			ctx, cacheState := dbstore.WithCacheState(r.Context())
+			buffered := httptest.NewRecorder()
+			next.ServeHTTP(buffered, r.WithContext(ctx))
+			if cacheState.IsUnavailable() {
+				writeMaintenanceResponse(h, w, r, status)
 				return
 			}
-
-			headers.Set("Content-Type", "text/html; charset=utf-8")
-			w.WriteHeader(http.StatusServiceUnavailable)
-			lang := resolveLocale(r)
-			dir := i18n.Direction(lang)
-			label := func(key string) string { return template.HTMLEscapeString(i18n.Translate(lang, key)) }
-			var attemptMessage string
-			if status.SelfHealing.Exhausted {
-				attemptMessage = template.HTMLEscapeString(i18n.TranslateFormat(lang, "healthz.maintenance_attempts_exhausted", "attempts", status.SelfHealing.Attempts))
-			} else {
-				attemptMessage = fmt.Sprintf("%s: %d. %s %d%s.", label("healthz.maintenance_attempts"), status.SelfHealing.Attempts, label("healthz.maintenance_retry_after"), h.maintenanceRetryAfterSeconds(), label("healthz.seconds_suffix"))
+			for key, values := range buffered.Header() {
+				for _, value := range values {
+					w.Header().Add(key, value)
+				}
 			}
-			_, _ = fmt.Fprintf(w, `<!DOCTYPE html>
+			w.WriteHeader(buffered.Code)
+			_, _ = w.Write(buffered.Body.Bytes())
+			return
+		}
+
+		next.ServeHTTP(w, r)
+	})
+}
+
+func writeMaintenanceResponse(h *SearchHandler, w http.ResponseWriter, r *http.Request, status *maintenance.MaintenanceStatus) {
+	path := r.URL.Path
+	maintenanceReason := status.Reason
+	wantsHTML := true
+	if strings.HasPrefix(path, "/api/") {
+		wantsHTML = false
+	} else if detectResponseFormat(r) != "text/html" {
+		wantsHTML = false
+	}
+
+	headers := w.Header()
+	headers.Set("Retry-After", strconv.Itoa(h.maintenanceRetryAfterSeconds()))
+	headers.Set("X-Maintenance-Mode", "true")
+	headers.Set("X-Maintenance-Reason", maintenanceReason)
+
+	if !wantsHTML {
+		WriteJSON(w, http.StatusServiceUnavailable, map[string]interface{}{
+			"ok":      false,
+			"error":   CodeMaintenance,
+			"message": MsgMaintenance,
+			"details": map[string]interface{}{
+				"reason":       maintenanceReason,
+				"self_healing": status.SelfHealing.Enabled,
+				"exhausted":    status.SelfHealing.Exhausted,
+			},
+		})
+		return
+	}
+
+	headers.Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(http.StatusServiceUnavailable)
+	lang := resolveLocale(r)
+	dir := i18n.Direction(lang)
+	label := func(key string) string { return template.HTMLEscapeString(i18n.Translate(lang, key)) }
+	var attemptMessage string
+	if status.SelfHealing.Exhausted {
+		attemptMessage = template.HTMLEscapeString(i18n.TranslateFormat(lang, "healthz.maintenance_attempts_exhausted", "attempts", status.SelfHealing.Attempts))
+	} else {
+		attemptMessage = fmt.Sprintf("%s: %d. %s %d%s.", label("healthz.maintenance_attempts"), status.SelfHealing.Attempts, label("healthz.maintenance_retry_after"), h.maintenanceRetryAfterSeconds(), label("healthz.seconds_suffix"))
+	}
+	_, _ = fmt.Fprintf(w, `<!DOCTYPE html>
 <html lang="%s" dir="%s">
 <head>
     <meta charset="UTF-8">
@@ -944,11 +955,6 @@ func (h *SearchHandler) MaintenanceModeMiddleware(next http.Handler) http.Handle
 </body>
 
 </html>`, template.HTMLEscapeString(lang), template.HTMLEscapeString(dir), label("healthz.status_maintenance"), template.HTMLEscapeString(h.appConfig.Server.Branding.Title), label("healthz.status_maintenance"), template.HTMLEscapeString(localizedMaintenanceMessage(lang, status)), template.HTMLEscapeString(attemptMessage), label("healthz.maintenance_operator_help"))
-			return
-		}
-
-		next.ServeHTTP(w, r)
-	})
 }
 
 // AgeVerifyMiddleware checks for age verification cookie
@@ -1083,127 +1089,6 @@ func (h *SearchHandler) setAgeVerifyCookie(w http.ResponseWriter) {
 		ageVerifyCookieDays*24*60*60,
 		h.appConfig.Server.SSL.Enabled,
 	))
-}
-
-// ContentRestrictionMiddleware checks for geographic content restrictions
-// Behavior depends on mode: warn, soft_block, or hard_block
-func (h *SearchHandler) ContentRestrictionMiddleware(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Skip restriction check for static files, health checks, API, and restriction pages
-		path := r.URL.Path
-		if strings.HasPrefix(path, "/static/") || strings.HasPrefix(path, "/branding/") ||
-			strings.HasPrefix(path, "/api/") ||
-			path == "/sw.js" || path == "/manifest.json" ||
-			path == "/healthz" ||
-			path == "/robots.txt" ||
-			path == "/llms.txt" ||
-			path == "/.well-known/llms.txt" ||
-			path == "/age-verify" ||
-			path == "/content-restricted" {
-			next.ServeHTTP(w, r)
-			return
-		}
-
-		// Check if user is from a restricted region
-		restriction := h.checkContentRestriction(r)
-		if restriction == nil {
-			// Not restricted, proceed
-			next.ServeHTTP(w, r)
-			return
-		}
-
-		// Handle based on restriction mode
-		switch restriction.Mode {
-		case "hard_block":
-			// Completely block access - show error page
-			h.renderContentBlockedPage(w, r, restriction)
-			return
-
-		case "soft_block":
-			// Require acknowledgment before proceeding
-			if !h.hasContentRestrictionAck(r) {
-				// Percent-encode before embedding as a query value — see the
-				// identical fix/comment in AgeVerifyMiddleware above.
-				redirect := r.URL.Path
-				if r.URL.RawQuery != "" {
-					redirect += "?" + r.URL.RawQuery
-				}
-				http.Redirect(w, r, "/content-restricted?redirect="+url.QueryEscape(redirect), http.StatusFound)
-				return
-			}
-			// Has acknowledgment, proceed
-			next.ServeHTTP(w, r)
-
-		case "warn":
-			// Set warning header for frontend to display dismissable banner
-			w.Header().Set("X-Content-Warning", restriction.Message)
-			w.Header().Set("X-Content-Warning-Region", restriction.Reason)
-			next.ServeHTTP(w, r)
-
-		default:
-			// Unknown mode, proceed without restriction
-			next.ServeHTTP(w, r)
-		}
-	})
-}
-
-// renderContentBlockedPage renders the hard block page (no way to bypass)
-func (h *SearchHandler) renderContentBlockedPage(w http.ResponseWriter, r *http.Request, restriction *geoip.RestrictionResult) {
-	w.WriteHeader(http.StatusForbidden)
-	h.renderResponse(w, r, "content-blocked", map[string]interface{}{
-		"Title":   "Access Restricted - " + h.appConfig.Server.Branding.Title,
-		"Theme":   h.getRequestTheme(r),
-		"Message": restriction.Message,
-		"Region":  restriction.Reason,
-	})
-}
-
-// ContentRestrictedPage shows the soft block acknowledgment page
-func (h *SearchHandler) ContentRestrictedPage(w http.ResponseWriter, r *http.Request) {
-	// If already acknowledged, redirect to home or specified redirect
-	if h.hasContentRestrictionAck(r) {
-		redirect := r.URL.Query().Get("redirect")
-		redirect = safeLocalRedirect(redirect)
-		http.Redirect(w, r, redirect, http.StatusFound)
-		return
-	}
-
-	// Get redirect destination
-	redirect := safeLocalRedirect(r.URL.Query().Get("redirect"))
-
-	// Get restriction info for display
-	restriction := h.checkContentRestriction(r)
-	message := "Adult content may be restricted in your region."
-	region := ""
-	if restriction != nil {
-		message = restriction.Message
-		region = restriction.Reason
-	}
-
-	h.renderResponse(w, r, "content-restricted", map[string]interface{}{
-		"Title":    "Content Notice - " + h.appConfig.Server.Branding.Title,
-		"Theme":    h.getRequestTheme(r),
-		"Redirect": redirect,
-		"Message":  message,
-		"Region":   region,
-	})
-}
-
-// ContentRestrictedSubmit handles the acknowledgment form submission
-func (h *SearchHandler) ContentRestrictedSubmit(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Redirect(w, r, "/content-restricted", http.StatusFound)
-		return
-	}
-
-	// Set the acknowledgment cookie
-	h.setContentRestrictionAckCookie(w)
-
-	// Redirect to the original destination
-	redirect := r.FormValue("redirect")
-	redirect = safeLocalRedirect(redirect)
-
-	http.Redirect(w, r, redirect, http.StatusFound)
 }
 
 // BuildDateTime returns the build time formatted per AI.md PART 16
@@ -1346,7 +1231,7 @@ func (h *SearchHandler) SearchPage(w http.ResponseWriter, r *http.Request) {
 		// native page navigation receives a new token and remains repeatable.
 		sessionID := newSearchSessionID()
 		filterOpts := parseResultFilterOptions(r)
-		searchCtx := withRequestSearchPreferences(r.Context(), r)
+		searchCtx := h.searchContext(r, withRequestSearchPreferences(r.Context(), r))
 		results := h.engineMgr.SearchWithOperators(searchCtx, searchQuery, page, engineNames, parsed.ExactPhrases, parsed.Exclusions, parsed.RequiredTerms, previewFirst, sessionID, resultsPerPageOverride, filterOpts)
 		results.Data.SearchTimeMS = time.Since(requestStart).Milliseconds()
 		results.Data.InvalidBang = parsed.InvalidBang
@@ -1388,12 +1273,20 @@ func (h *SearchHandler) SearchPage(w http.ResponseWriter, r *http.Request) {
 		// no-JS add/remove form on each card can render the correct state
 		// without a client-side lookup.
 		favoriteURLs := map[string]bool{}
-		if ownerID, _ := h.ownerID(w, r, false, false); ownerID != "" {
-			if favs, favErr := h.listFavorites(ownerID); favErr == nil {
-				for _, f := range favs {
+		var favorites []Favorite
+		ownerID, _ := h.ownerID(w, r, false, false)
+		hasOwner := ownerID != ""
+		if hasOwner {
+			if storedFavorites, favErr := h.listFavorites(ownerID); favErr == nil {
+				favorites = storedFavorites
+				for _, f := range storedFavorites {
 					favoriteURLs[f.URL] = true
 				}
 			}
+		}
+		favoritesJSON, favoritesErr := json.Marshal(favorites)
+		if favoritesErr != nil {
+			favoritesJSON = []byte("[]")
 		}
 
 		prevURL := searchPaginationURL(r, page-1)
@@ -1406,6 +1299,8 @@ func (h *SearchHandler) SearchPage(w http.ResponseWriter, r *http.Request) {
 			"Results":            pageResults,
 			"TotalResults":       results.Pagination.Total,
 			"FavoriteURLs":       favoriteURLs,
+			"FavoritesJSON":      template.JS(favoritesJSON),
+			"HasOwner":           hasOwner,
 			"CurrentPath":        r.URL.RequestURI(),
 			"EnginesUsed":        results.Data.EnginesUsed,
 			"SearchTime":         humanformat.Duration(time.Duration(results.Data.SearchTimeMS)*time.Millisecond, resolveLocale(r)),
@@ -1440,7 +1335,7 @@ func (h *SearchHandler) SearchPage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Non-browser clients (CLI, curl, JSON API): perform synchronous search
-	searchCtx := withRequestSearchPreferences(r.Context(), r)
+	searchCtx := h.searchContext(r, withRequestSearchPreferences(r.Context(), r))
 	results := h.engineMgr.SearchWithOperators(searchCtx, searchQuery, page, engineNames, parsed.ExactPhrases, parsed.Exclusions, parsed.RequiredTerms, previewFirst, "", resultsPerPageOverride, parseResultFilterOptions(r))
 	results.Data.SearchTimeMS = time.Since(requestStart).Milliseconds()
 	results.Data.InvalidBang = parsed.InvalidBang
@@ -1945,7 +1840,7 @@ func effectiveFilterValue(r *http.Request, queryName, cookieName, fallback strin
 // any target starting with "/", "//", or "/\" is rejected. Also rejects
 // control characters, which can truncate the Location header in intermediaries.
 // Used for every user-supplied ?redirect=/redirect form field (age verify and
-// content-restricted acknowledgment flows).
+// age-verification flows).
 func safeLocalRedirect(target string) string {
 	if target == "" || !strings.HasPrefix(target, "/") {
 		return "/"
@@ -2598,7 +2493,7 @@ type FeaturesInfo struct {
 	Tor   TorInfo   `json:"tor"`
 	I2P   I2PInfo   `json:"i2p"`
 	Cache CacheInfo `json:"cache"`
-	GeoIP bool      `json:"geoip"`
+	GeoIP string    `json:"geoip"`
 }
 
 type CacheInfo struct {
@@ -2946,12 +2841,7 @@ func (h *SearchHandler) writeFrontendHealthText(w http.ResponseWriter, httpStatu
 		i2pLine += " - " + h.i2pAddress()
 	}
 	_, _ = fmt.Fprintln(w, i2pLine)
-	geoIP := h.appConfig != nil && h.appConfig.Server.GeoIP.Enabled
-	geoIPStatus := label("healthz.disabled")
-	if geoIP {
-		geoIPStatus = label("healthz.enabled")
-	}
-	_, _ = fmt.Fprintf(w, "  %s: %s\n", strings.TrimSuffix(label("healthz.geoip_label"), ":"), geoIPStatus)
+	_, _ = fmt.Fprintf(w, "  %s: %s\n", strings.TrimSuffix(label("healthz.geoip_label"), ":"), label("healthz.always_active"))
 
 	_, _ = fmt.Fprintf(w, "\n%s\n", label("healthz.component_status_title"))
 	coreLabels := []struct{ key, label string }{
@@ -3094,7 +2984,7 @@ func (h *SearchHandler) HealthCheck(w http.ResponseWriter, r *http.Request) {
 					Provider: h.i2pProvider(),
 				},
 				Cache: CacheInfo{Fallback: h.cacheFallback()},
-				GeoIP: h.appConfig != nil && h.appConfig.Server.GeoIP.Enabled,
+				GeoIP: "active",
 			},
 			Checks: ChecksInfo{
 				Database:  checks["database"],
@@ -3139,6 +3029,7 @@ func (h *SearchHandler) HealthCheck(w http.ResponseWriter, r *http.Request) {
 type HealthzHTMLData struct {
 	Title         string
 	Theme         string
+	APIBase       string
 	Version       string
 	BuildDateTime string
 
@@ -3259,7 +3150,7 @@ type FeaturesData struct {
 	I2PStatus    string
 	I2PAddress   string
 	I2PProvider  string
-	GeoIP        bool
+	GeoIP        string
 }
 
 type ChecksData struct {
@@ -3335,6 +3226,7 @@ func (h *SearchHandler) renderHealthzHTML(w http.ResponseWriter, r *http.Request
 	data := HealthzHTMLData{
 		Title:         "Vidveil - Health Status",
 		Theme:         h.getRequestTheme(r),
+		APIBase:       h.appConfig.APIBasePath(),
 		Version:       version.GetVersion(),
 		BuildDateTime: version.BuildTime,
 
@@ -3537,7 +3429,7 @@ func (h *SearchHandler) renderHealthzHTML(w http.ResponseWriter, r *http.Request
 				data.Features.TorOnionAddr = h.getTorHostname()
 			}
 		}
-		data.Features.GeoIP = h.appConfig.Server.GeoIP.Enabled
+		data.Features.GeoIP = "active"
 	}
 	if h.i2pSvc != nil {
 		data.Features.I2PEnabled = h.i2pSvc.Enabled()
@@ -3692,10 +3584,7 @@ func robotsDirective(r *http.Request) string {
 	return "noindex,nofollow"
 }
 
-// RobotsTxt returns robots.txt, generated from web.robots configuration per
-// AI.md PART 11. The wildcard block renders the configured deny paths first,
-// then the allow paths; recognized AI crawlers only get their own stanza when
-// web.robots.ai_bots resolves them to deny.
+// RobotsTxt returns robots.txt from the shared wildcard policy per AI.md PART 11.
 func (h *SearchHandler) RobotsTxt(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/plain")
 
@@ -3727,10 +3616,6 @@ func (h *SearchHandler) RobotsTxt(w http.ResponseWriter, r *http.Request) {
 	// client actually used, including behind a reverse proxy.
 	baseURL := urlvar.BuildURL(r, "")
 	b.WriteString("\nSitemap: " + baseURL + "/sitemap.xml\n")
-
-	for _, bot := range robots.DeniedAIBots() {
-		b.WriteString("\nUser-agent: " + bot + "\nDisallow: /\n")
-	}
 
 	_, _ = w.Write([]byte(b.String()))
 }
@@ -3863,10 +3748,6 @@ Components: Go, SQLite, Valkey/Redis
 // deliberately never advertised (operational/internal only).
 func (h *SearchHandler) LlmsTxt(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	if !h.appConfig.Web.LLMS.Enabled {
-		http.NotFound(w, r)
-		return
-	}
 
 	name := h.appConfig.Server.Branding.Title
 	if name == "" {
@@ -3888,11 +3769,8 @@ func (h *SearchHandler) LlmsTxt(w http.ResponseWriter, r *http.Request) {
 		perMinute = rlReqs * 60 / rlWindow
 	}
 
-	securityContact := h.appConfig.Web.Security.Contact
-	if securityContact == "" {
-		securityContact = "security@" + h.appConfig.Server.FQDN
-	}
-	securityContact = strings.TrimPrefix(securityContact, "mailto:")
+	apiContact := h.appConfig.Server.Contact.General.Email
+	securityContact := h.appConfig.Server.Contact.Security.Email
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "# %s\n> %s\n\n", name, desc)
@@ -3941,17 +3819,14 @@ func (h *SearchHandler) LlmsTxt(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprintf(&b, "\n")
 
 	fmt.Fprintf(&b, "## Contact\n")
-	apiContact := h.appConfig.Web.APIContact
-	if apiContact == "" {
-		apiContact = h.appConfig.Server.Contact.General.Email
+	if apiContact != "" {
+		fmt.Fprintf(&b, "API issues: %s\n", strings.TrimPrefix(apiContact, "mailto:"))
 	}
-	fmt.Fprintf(&b, "API issues: %s\n", strings.TrimPrefix(apiContact, "mailto:"))
-	fmt.Fprintf(&b, "Security: %s\n", securityContact)
+	if securityContact != "" {
+		fmt.Fprintf(&b, "Security: %s\n", strings.TrimPrefix(securityContact, "mailto:"))
+	}
 	for _, section := range h.appConfig.Web.LLMS.CustomSections {
-		section = strings.TrimSpace(section)
-		if section != "" {
-			fmt.Fprintf(&b, "\n%s\n", section)
-		}
+		fmt.Fprintf(&b, "\n## %s\n%s\n", html.EscapeString(section.Title), html.EscapeString(section.Content))
 	}
 
 	_, _ = w.Write([]byte(b.String()))
@@ -4203,7 +4078,11 @@ func (h *SearchHandler) APISearch(w http.ResponseWriter, r *http.Request) {
 	// memory/valkey/redis driver). The cache key captures the query, page,
 	// engines and the result-shaping operators so distinct filtered result
 	// sets never collide; ?nocache=1 bypasses the cache.
-	skipCache := r.URL.Query().Get("nocache") == "1"
+	policyIDs := []string(nil)
+	if h.geoipSvc != nil {
+		policyIDs = h.geoipSvc.RestrictedContentIDs(getClientIP(r), h.isTorRequest(r))
+	}
+	skipCache := r.URL.Query().Get("nocache") == "1" || len(policyIDs) > 0
 	cacheKey := cache.CacheKey(searchQuery, page, engineNames)
 	cacheKey += fmt.Sprintf("|filters:%d:%d:%d:%s|ai:%t|preview:%t|results:%d", filterOpts.MinQuality, filterOpts.UserMinDuration, filterOpts.MaxDuration, filterOpts.SortBy, showAI, previewFirst, resultsPerPage)
 	if len(parsed.Exclusions) > 0 {
@@ -4252,7 +4131,7 @@ func (h *SearchHandler) APISearch(w http.ResponseWriter, r *http.Request) {
 		if forwardIP, userIP := h.getUserIPForwardPreference(r); forwardIP {
 			ctx = engine.WithUserIP(ctx, userIP, true)
 		}
-		ctx = withRequestSearchPreferences(ctx, r)
+		ctx = engine.WithRestrictedContentIDs(withRequestSearchPreferences(ctx, r), policyIDs)
 		results = h.engineMgr.SearchWithOperators(ctx, searchQuery, page, engineNames, parsed.ExactPhrases, parsed.Exclusions, parsed.RequiredTerms, previewFirst, sessionID, resultsPerPage, parseResultFilterOptions(r))
 		results.Data.Cached = false
 
@@ -4389,7 +4268,7 @@ func (h *SearchHandler) handleSearchSSE(w http.ResponseWriter, r *http.Request, 
 		ctx = engine.WithUserIP(ctx, userIP, true)
 	}
 
-	ctx = withRequestSearchPreferences(ctx, r)
+	ctx = h.searchContext(r, withRequestSearchPreferences(ctx, r))
 
 	// Total engines actually being queried, independent of how many return
 	// results — reported to the client so a zero-match query is shown as
@@ -4946,7 +4825,7 @@ func (h *SearchHandler) APIHealthCheck(w http.ResponseWriter, r *http.Request) {
 			_, _ = fmt.Fprintf(w, "features.i2p.hostname: %s\n", h.i2pAddress())
 		}
 		_, _ = fmt.Fprintf(w, "features.i2p.provider: %s\n", h.i2pProvider())
-		_, _ = fmt.Fprintf(w, "features.geoip: %v\n", h.appConfig != nil && h.appConfig.Server.GeoIP.Enabled)
+		_, _ = fmt.Fprintln(w, "features.geoip: active")
 		// 7. Checks
 		for _, k := range []string{"database", "cache", "disk", "scheduler"} {
 			_, _ = fmt.Fprintf(w, "checks.%s: %s\n", k, checks[k])
@@ -5008,7 +4887,7 @@ func (h *SearchHandler) APIHealthCheck(w http.ResponseWriter, r *http.Request) {
 				Provider: h.i2pProvider(),
 			},
 			Cache: CacheInfo{Fallback: h.cacheFallback()},
-			GeoIP: h.appConfig != nil && h.appConfig.Server.GeoIP.Enabled,
+			GeoIP: "active",
 		},
 		Checks: ChecksInfo{
 			Database:  checks["database"],
@@ -5234,12 +5113,6 @@ func (h *SearchHandler) renderTemplate(w http.ResponseWriter, r *http.Request, n
 	case "age-verify":
 		templateFile = "template/page/age-verify.tmpl"
 		templateName = "age-verify"
-	case "content-restricted":
-		templateFile = "template/page/content-restricted.tmpl"
-		templateName = "content-restricted"
-	case "content-blocked":
-		templateFile = "template/page/content-blocked.tmpl"
-		templateName = "content-blocked"
 	case "privacy":
 		templateFile = "template/page/privacy.tmpl"
 		templateName = "privacy"
@@ -5271,12 +5144,6 @@ func (h *SearchHandler) renderTemplate(w http.ResponseWriter, r *http.Request, n
 	case "nojs/favorites":
 		templateFile = "template/nojs/favorites.tmpl"
 		templateName = "nojs/favorites"
-	case "nojs/content-restricted":
-		templateFile = "template/nojs/content-restricted.tmpl"
-		templateName = "nojs/content-restricted"
-	case "nojs/content-blocked":
-		templateFile = "template/nojs/content-blocked.tmpl"
-		templateName = "nojs/content-blocked"
 	case "nojs/error":
 		templateFile = "template/nojs/error.tmpl"
 		templateName = "nojs/error"
@@ -6054,7 +5921,7 @@ func (h *SearchHandler) SearchRSSFeed(w http.ResponseWriter, r *http.Request) {
 	}
 	parsed := h.engineMgr.ParseBangs(query)
 	engineNames := requestEngineNames(r, parsed.Engines, h.engineMgr.ListEngines())
-	results := h.engineMgr.SearchWithOperators(r.Context(), parsed.Query, page, engineNames, parsed.ExactPhrases, parsed.Exclusions, parsed.RequiredTerms, false, "", 0, engine.ResultFilterOptions{})
+	results := h.engineMgr.SearchWithOperators(h.searchContext(r, r.Context()), parsed.Query, page, engineNames, parsed.ExactPhrases, parsed.Exclusions, parsed.RequiredTerms, false, "", 0, engine.ResultFilterOptions{})
 	if isSearchOverloaded(results) {
 		h.writeSearchOverloadJSON(w)
 		return
@@ -6080,7 +5947,7 @@ func (h *SearchHandler) SearchAtomFeed(w http.ResponseWriter, r *http.Request) {
 	}
 	parsed := h.engineMgr.ParseBangs(query)
 	engineNames := requestEngineNames(r, parsed.Engines, h.engineMgr.ListEngines())
-	results := h.engineMgr.SearchWithOperators(r.Context(), parsed.Query, page, engineNames, parsed.ExactPhrases, parsed.Exclusions, parsed.RequiredTerms, false, "", 0, engine.ResultFilterOptions{})
+	results := h.engineMgr.SearchWithOperators(h.searchContext(r, r.Context()), parsed.Query, page, engineNames, parsed.ExactPhrases, parsed.Exclusions, parsed.RequiredTerms, false, "", 0, engine.ResultFilterOptions{})
 	if isSearchOverloaded(results) {
 		h.writeSearchOverloadJSON(w)
 		return
@@ -6155,7 +6022,7 @@ func (h *SearchHandler) BatchSearch(w http.ResponseWriter, r *http.Request) {
 			if len(engineNames) == 0 {
 				engineNames = parsed.Engines
 			}
-			res := h.engineMgr.SearchWithOperators(r.Context(), parsed.Query, page, engineNames, parsed.ExactPhrases, parsed.Exclusions, parsed.RequiredTerms, false, "", 0, engine.ResultFilterOptions{})
+			res := h.engineMgr.SearchWithOperators(h.searchContext(r, r.Context()), parsed.Query, page, engineNames, parsed.ExactPhrases, parsed.Exclusions, parsed.RequiredTerms, false, "", 0, engine.ResultFilterOptions{})
 			res.Data.Query = bq.Q
 			res.Data.InvalidBang = parsed.InvalidBang
 			ch <- batchResult{idx: idx, resp: res}

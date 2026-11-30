@@ -229,6 +229,26 @@ type ResultFilterOptions struct {
 	SortBy string
 }
 
+type restrictedContentIDsContextKey struct{}
+
+// WithRestrictedContentIDs carries operator policy into every search path.
+func WithRestrictedContentIDs(ctx context.Context, ids []string) context.Context {
+	if len(ids) == 0 {
+		return ctx
+	}
+	blocked := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		blocked[id] = struct{}{}
+	}
+	return context.WithValue(ctx, restrictedContentIDsContextKey{}, blocked)
+}
+
+func isContentIDRestricted(ctx context.Context, id string) bool {
+	blocked, _ := ctx.Value(restrictedContentIDsContextKey{}).(map[string]struct{})
+	_, found := blocked[id]
+	return found
+}
+
 // SearchWithOperators is identical to Search but additionally applies
 // exact-phrase, exclusion, and required-term operators (parsed via
 // engine.ParseBangs) to the non-streaming search paths (JSON/HTML/RSS/Atom/
@@ -403,6 +423,9 @@ collect:
 			// Filter results by thumbnail validity, minimum duration, term matching, and deduplicate
 			for _, r := range result.results {
 				normalizeResultSource(&r, result.engine, engine)
+				if isContentIDRestricted(ctx, r.ID) {
+					continue
+				}
 				if !isValidVideoURL(r.URL) {
 					continue
 				}
@@ -1468,6 +1491,9 @@ func isValidThumbnail(thumbnail string) bool {
 // registered engine so every API result uses the same source metadata.
 func normalizeResultSource(result *model.VideoResult, engineName string, engine interface{ DisplayName() string }) {
 	result.Source = engineName
+	if result.ID == "" {
+		result.ID = GenerateResultID(result.URL, engineName)
+	}
 	if engine != nil {
 		result.SourceDisplay = engine.DisplayName()
 		return
@@ -1834,6 +1860,9 @@ func (m *EngineManager) SearchStreamWithOperators(ctx context.Context, query str
 				accepted := make([]model.VideoResult, 0, len(results))
 				for _, r := range results {
 					normalizeResultSource(&r, e.Name(), e)
+					if isContentIDRestricted(ctx, r.ID) {
+						continue
+					}
 					if !isValidVideoURL(r.URL) {
 						continue
 					}

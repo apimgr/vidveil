@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -37,8 +38,8 @@ func TestDefaultAppConfig(t *testing.T) {
 	if cfg.Server.Tor.StartupTimeout != 60 {
 		t.Errorf("tor startup timeout = %d, want 60 seconds", cfg.Server.Tor.StartupTimeout)
 	}
-	if !cfg.Web.LLMS.Enabled || !cfg.Web.LLMS.IncludeEndpoints || cfg.Web.LLMS.IncludeSchemas {
-		t.Errorf("llms.txt defaults = %+v, want enabled/endpoints/no schemas", cfg.Web.LLMS)
+	if !cfg.Web.LLMS.IncludeEndpoints || cfg.Web.LLMS.IncludeSchemas {
+		t.Errorf("llms.txt defaults = %+v, want endpoints/no schemas", cfg.Web.LLMS)
 	}
 
 	if cfg.Server.Branding.Title != "Vidveil" {
@@ -203,18 +204,21 @@ func TestNormalizeUpdateChannel(t *testing.T) {
 
 func TestMCPAndLLMSConfigKeys(t *testing.T) {
 	cfg := DefaultAppConfig()
-	contents := []byte("server:\n  mcp:\n    enabled: false\n  pages:\n    help:\n      mcp: 'Project MCP help from config'\nweb:\n  api_contact: api@example.test\n  llms:\n    enabled: false\n    include_endpoints: false\n    include_schemas: true\n    custom_sections:\n      - '## More\\nDetails'\n")
+	contents := []byte("server:\n  mcp:\n    enabled: false\n  pages:\n    help:\n      mcp: 'Project MCP help from config'\n  database:\n    driver: sqlite\n    url: /tmp/server.db\n    pool:\n      max_open: 12\n      max_idle: 4\nweb:\n  llms:\n    enabled: false\n    include_endpoints: false\n    include_schemas: true\n    custom_sections:\n      - title: More\n        content: Details\n")
 	if err := yaml.Unmarshal(contents, cfg); err != nil {
 		t.Fatalf("unmarshal config: %v", err)
 	}
 	if cfg.Server.Pages.Help.MCP != "Project MCP help from config" {
 		t.Fatalf("server.pages.help.mcp = %q", cfg.Server.Pages.Help.MCP)
 	}
-	if cfg.Web.LLMS.Enabled || cfg.Web.LLMS.IncludeEndpoints || !cfg.Web.LLMS.IncludeSchemas {
+	if cfg.Server.Database.Driver != "sqlite" || cfg.Server.Database.URL != "/tmp/server.db" || cfg.Server.Database.Pool.MaxOpen != 12 || cfg.Server.Database.Pool.MaxIdle != 4 {
+		t.Fatalf("server.database = %+v", cfg.Server.Database)
+	}
+	if cfg.Web.LLMS.IncludeEndpoints || !cfg.Web.LLMS.IncludeSchemas {
 		t.Fatalf("web.llms config = %+v", cfg.Web.LLMS)
 	}
-	if cfg.Web.APIContact != "api@example.test" || len(cfg.Web.LLMS.CustomSections) != 1 {
-		t.Fatalf("web contact/sections = %q / %#v", cfg.Web.APIContact, cfg.Web.LLMS.CustomSections)
+	if len(cfg.Web.LLMS.CustomSections) != 1 || cfg.Web.LLMS.CustomSections[0].Title != "More" || cfg.Web.LLMS.CustomSections[0].Content != "Details" {
+		t.Fatalf("web.llms custom sections = %#v", cfg.Web.LLMS.CustomSections)
 	}
 	encoded, err := marshalYAML(cfg)
 	if err != nil {
@@ -222,6 +226,40 @@ func TestMCPAndLLMSConfigKeys(t *testing.T) {
 	}
 	if strings.Contains(string(encoded), "\n  mcp:\n    enabled:") {
 		t.Fatal("server.mcp.enabled remains configurable")
+	}
+	if strings.Contains(string(encoded), "\n    sqlite:") || strings.Contains(string(encoded), "server_db:") {
+		t.Fatal("removed server.database.sqlite settings remain configurable")
+	}
+}
+
+func TestValidateLLMSConfigRejectsInvalidSections(t *testing.T) {
+	cfg := LLMSConfig{CustomSections: []LLMSSection{
+		{Title: "Integration", Content: "Use [the API](/api/v1)."},
+		{Title: "Unsafe", Content: "[run](javascript:alert(1))"},
+		{Title: strings.Repeat("x", 81), Content: "Too long title."},
+	}}
+	validateLLMSConfig(&cfg)
+	if len(cfg.CustomSections) != 1 || cfg.CustomSections[0].Title != "Integration" {
+		t.Fatalf("validated custom sections = %#v, want only the valid section", cfg.CustomSections)
+	}
+}
+
+func TestSQLiteDatabasePath(t *testing.T) {
+	dataDir := filepath.Join(t.TempDir(), "data")
+	t.Setenv("DATABASE_DIR", "")
+	defaultPath := filepath.Join(dataDir, "db", "server.db")
+	for _, value := range []string{"", "{data_dir}/db/server.db"} {
+		if got := SQLiteDatabasePath(value, dataDir); got != defaultPath {
+			t.Errorf("SQLiteDatabasePath(%q) = %q, want %q", value, got, defaultPath)
+		}
+	}
+	configured := filepath.Join(dataDir, "custom.db")
+	if got := SQLiteDatabasePath(configured, dataDir); got != configured {
+		t.Errorf("SQLiteDatabasePath(custom) = %q, want configured path %q", got, configured)
+	}
+	withPlaceholder := "{data_dir}/custom.db"
+	if got := SQLiteDatabasePath(withPlaceholder, dataDir); got != configured {
+		t.Errorf("SQLiteDatabasePath(placeholder) = %q, want %q", got, configured)
 	}
 }
 
@@ -276,6 +314,19 @@ func TestDefaultConfigOmitsAdminPanelSettings(t *testing.T) {
 	}
 	if !strings.Contains(text, "\n        admin:\n") {
 		t.Fatal("default config omits the legitimate server.contact.admin notification role")
+	}
+}
+
+func TestDefaultOutputSettingsOmitUnsetValues(t *testing.T) {
+	data, err := yaml.Marshal(DefaultAppConfig())
+	if err != nil {
+		t.Fatalf("marshal default config: %v", err)
+	}
+	text := string(data)
+	for _, key := range []string{"color", "emoji"} {
+		if strings.Contains(text, key+": null") {
+			t.Errorf("default config writes %s as null", key)
+		}
 	}
 }
 
@@ -1080,6 +1131,51 @@ func TestWatcherReload(t *testing.T) {
 	if cfg.Server.Token != "reloaded-operator-token" || cfg.Server.CORS.MaxAge != 321 ||
 		cfg.Server.Contact.General.Email != "contact@example.test" || !cfg.Server.Privacy.Data.Sold || cfg.Server.BaseURL != "/service" {
 		t.Errorf("Reload() did not apply hot-reloadable server settings: %+v", cfg.Server)
+	}
+}
+
+func TestWatcherReloadKeepsRestartRequiredSettingsActive(t *testing.T) {
+	tmpDir := t.TempDir()
+	configPath := filepath.Join(tmpDir, "server.yml")
+	active := DefaultAppConfig()
+	originalPort, originalAddress := active.Server.Port, active.Server.Address
+	originalCertPath, originalDatabaseURL := active.Server.SSL.CertPath, active.Server.Database.URL
+	originalDaemonize, originalPIDFile := active.Server.Daemonize, active.Server.PIDFile
+	if err := SaveAppConfig(active, configPath); err != nil {
+		t.Fatalf("SaveAppConfig active config: %v", err)
+	}
+
+	pending := DefaultAppConfig()
+	pending.Server.Port = "9443"
+	pending.Server.Address = "127.0.0.1"
+	pending.Server.SSL.CertPath = filepath.Join(tmpDir, "new-certs")
+	pending.Server.Database.URL = "file:replacement.db"
+	pending.Server.Daemonize = !active.Server.Daemonize
+	pending.Server.PIDFile = !active.Server.PIDFile
+	pending.Server.SEO.OGImage = "https://assets.example.test/reloaded.png"
+	if err := SaveAppConfig(pending, configPath); err != nil {
+		t.Fatalf("SaveAppConfig pending config: %v", err)
+	}
+
+	w := NewWatcher(configPath, active)
+	if err := w.Reload(); err != nil {
+		t.Fatalf("Reload(): %v", err)
+	}
+	if !active.PendingRestart {
+		t.Fatal("PendingRestart = false, want true")
+	}
+	wantReasons := []string{"server.port", "server.address", "server.ssl", "server.database", "server.daemonize", "server.pidfile"}
+	if !reflect.DeepEqual(active.RestartReasons, wantReasons) {
+		t.Errorf("RestartReasons = %v, want %v", active.RestartReasons, wantReasons)
+	}
+	if active.Server.Port != originalPort || active.Server.Address != originalAddress ||
+		active.Server.SSL.CertPath != originalCertPath ||
+		active.Server.Database.URL != originalDatabaseURL ||
+		active.Server.Daemonize != originalDaemonize || active.Server.PIDFile != originalPIDFile {
+		t.Errorf("restart-required settings became active before restart: %+v", active.Server)
+	}
+	if active.Server.SEO.OGImage != pending.Server.SEO.OGImage {
+		t.Errorf("hot-reloadable SEO setting did not apply: %q", active.Server.SEO.OGImage)
 	}
 }
 

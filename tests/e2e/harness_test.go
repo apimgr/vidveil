@@ -73,7 +73,28 @@ func newSuite() (*suite, error) {
 
 	st.workDir = os.Getenv("E2E_WORK_DIR")
 	if st.workDir == "" {
-		st.workDir, err = os.MkdirTemp("", "vidveil-e2e-")
+		org := ideaValue(root, "project_org")
+		internalName := ideaValue(root, "internal_name")
+		if org == "" || internalName == "" {
+			return nil, fmt.Errorf("IDEA.md must define project_org and internal_name for E2E temp paths")
+		}
+		projectTempDir := os.Getenv("PROJECT_TMP_DIR")
+		if projectTempDir == "" {
+			tempRoot := os.Getenv("TMPDIR")
+			if tempRoot == "" {
+				home, homeErr := os.UserHomeDir()
+				if homeErr != nil {
+					return nil, fmt.Errorf("resolve home directory for E2E temp paths: %w", homeErr)
+				}
+				tempRoot = filepath.Join(home, ".local", "tmp")
+			}
+			projectTempDir = filepath.Join(tempRoot, org, internalName)
+		}
+		runRoot := filepath.Join(projectTempDir, "runs")
+		if err = os.MkdirAll(runRoot, 0o700); err != nil {
+			return nil, err
+		}
+		st.workDir, err = os.MkdirTemp(runRoot, internalName+"-")
 		if err != nil {
 			return nil, err
 		}
@@ -119,7 +140,17 @@ func findProjectRoot() (string, error) {
 }
 
 func (st *suite) build() error {
-	st.binary = filepath.Join(st.workDir, "vidveil")
+	check := exec.Command("go", "run", "./src/specgen", "--check", "--output-dir", filepath.Join(st.workDir, "generated-api"))
+	check.Dir = st.projectRoot
+	check.Env = append(os.Environ(), "CGO_ENABLED=0", "GOFLAGS=-buildvcs=false")
+	if out, err := check.CombinedOutput(); err != nil {
+		return fmt.Errorf("generated API specification check failed: %v\n%s", err, out)
+	}
+	binaryDir := filepath.Join(st.workDir, "bin")
+	if err := os.MkdirAll(binaryDir, 0o700); err != nil {
+		return err
+	}
+	st.binary = filepath.Join(binaryDir, "vidveil")
 	cmd := exec.Command("go", "build", "-trimpath", "-o", st.binary, "./src")
 	cmd.Dir = st.projectRoot
 	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOFLAGS=-buildvcs=false")
@@ -128,6 +159,21 @@ func (st *suite) build() error {
 		return fmt.Errorf("build failed: %v\n%s", err, out)
 	}
 	return nil
+}
+
+func ideaValue(root, key string) string {
+	contents, err := os.ReadFile(filepath.Join(root, "IDEA.md"))
+	if err != nil {
+		return ""
+	}
+	prefix := key + ":"
+	for _, line := range strings.Split(string(contents), "\n") {
+		name, value, found := strings.Cut(strings.TrimSpace(line), ":")
+		if found && name+":" == prefix {
+			return strings.TrimSpace(value)
+		}
+	}
+	return ""
 }
 
 // freePort picks an unused port from the 64000-64999 range (AI.md PART 5).
@@ -164,22 +210,12 @@ func (st *suite) start() error {
 		}
 	}
 
-	// Hermetic config: no scheduler (no GeoIP/update/blocklist downloads) and no
-	// rate limiting, so the suite passes offline and a full crawl is not throttled
+	// Hermetic config disables scheduled downloads and gives the full crawl
+	// deterministic request ceilings through the owning YAML areas.
 	cfg := fmt.Sprintf(`server:
   port: %d
   address: "0.0.0.0"
   mode: development
-  search:
-    # Keep upstream engines disabled so searches stay hermetic and offline.
-    default_engines:
-      - __offline_e2e__
-  scheduler:
-    enabled: false
-  i2p:
-    enabled: false
-  rate_limit:
-    enabled: false
   seo:
     canonical: "https://vidveil.e2e.test"
   update:
@@ -187,6 +223,66 @@ func (st *suite) start() error {
 `, port)
 	if err := os.WriteFile(filepath.Join(configDir, "server.yml"), []byte(cfg), 0o600); err != nil {
 		return err
+	}
+	areaDir := filepath.Join(configDir, "yaml.d")
+	if err := os.MkdirAll(areaDir, 0o700); err != nil {
+		return err
+	}
+	areaConfigs := []struct {
+		name string
+		data string
+	}{
+		{
+			name: "app.yml",
+			data: `search:
+  default_engines:
+    - __offline_e2e__
+server:
+  scheduler:
+    tasks:
+      ssl_renewal: {enabled: false}
+      geoip_update: {enabled: false}
+      blocklist_update: {enabled: false}
+      security_cleanup: {enabled: false}
+      keyserver_retry: {enabled: false}
+      cve_update: {enabled: false}
+      update_check: {enabled: false}
+      token_cleanup: {enabled: false}
+      ip_block_cleanup: {enabled: false}
+      log_rotation: {enabled: false}
+      backup_daily: {enabled: false}
+      backup_hourly: {enabled: false}
+      disk_check: {enabled: false}
+      database_check: {enabled: false}
+      healthcheck_self: {enabled: false}
+      tor_health: {enabled: false}
+      i2p_health: {enabled: false}
+`,
+		},
+		{
+			name: "i2p.yml",
+			data: `server:
+  i2p:
+    enabled: false
+`,
+		},
+		{
+			name: "security.yml",
+			data: `server:
+  rate_limit:
+    read: {requests: 10000, window: 60}
+    write: {requests: 10000, window: 60}
+    health: {requests: 10000, window: 60}
+    strict: {requests: 10000, window: 900}
+    auth_failures: {requests: 10000, window: 900}
+    global_burst: 20000
+`,
+		},
+	}
+	for _, area := range areaConfigs {
+		if err := os.WriteFile(filepath.Join(areaDir, area.name), []byte(area.data), 0o600); err != nil {
+			return err
+		}
 	}
 
 	logPath := filepath.Join(st.artifactDir, "server.log")

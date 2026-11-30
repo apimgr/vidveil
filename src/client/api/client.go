@@ -8,7 +8,9 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"path"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -28,6 +30,96 @@ type APIClient struct {
 	httpClient *http.Client
 	userAgent  string
 	language   string
+	tokenMu    sync.RWMutex
+	saverMu    sync.RWMutex
+	tokenSaver func(string) error
+}
+
+// DoAPIRequest sends a request to an API path and leaves the response body
+// open for the caller to stream or decode.
+func (c *APIClient) DoAPIRequest(method, apiPath string, body io.Reader) (*http.Response, error) {
+	if !isSupportedAPIRequestMethod(method) {
+		return nil, fmt.Errorf("unsupported API method %q", method)
+	}
+	parsedPath, err := validateAPIRequestPath(apiPath)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequest(method, strings.TrimRight(c.baseURL, "/")+parsedPath, body)
+	if err != nil {
+		return nil, fmt.Errorf("creating API request: %w", err)
+	}
+	c.applyCommonHeaders(req)
+	req.Header.Set("Accept", "application/json, */*")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if token := c.Token(); token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, &ConnectionError{BaseURL: c.baseURL, Err: err}
+	}
+	return resp, nil
+}
+
+// Token returns the currently active API token.
+func (c *APIClient) Token() string {
+	c.tokenMu.RLock()
+	defer c.tokenMu.RUnlock()
+	return c.token
+}
+
+// SetToken replaces the active API token.
+func (c *APIClient) SetToken(token string) {
+	c.tokenMu.Lock()
+	c.token = token
+	c.tokenMu.Unlock()
+}
+
+// SetOwnerTokenSaver installs the secure storage handler for a newly issued
+// primary owner token.
+func (c *APIClient) SetOwnerTokenSaver(saver func(string) error) {
+	c.saverMu.Lock()
+	c.tokenSaver = saver
+	c.saverMu.Unlock()
+}
+
+func (c *APIClient) saveOwnerToken(token string) error {
+	c.saverMu.RLock()
+	saver := c.tokenSaver
+	c.saverMu.RUnlock()
+	if saver != nil {
+		return saver(token)
+	}
+	return persistIssuedOwnerToken(token)
+}
+
+func isSupportedAPIRequestMethod(method string) bool {
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+		return true
+	default:
+		return false
+	}
+}
+
+func validateAPIRequestPath(apiPath string) (string, error) {
+	parsed, err := url.ParseRequestURI(apiPath)
+	if err != nil || parsed.IsAbs() || parsed.Host != "" || parsed.User != nil || parsed.Fragment != "" || !strings.HasPrefix(parsed.Path, "/api/") {
+		return "", fmt.Errorf("API path must be a server-relative /api/... path")
+	}
+	decodedPath, err := url.PathUnescape(parsed.EscapedPath())
+	if err != nil || !strings.HasPrefix(decodedPath, "/api/") || path.Clean(decodedPath) != decodedPath {
+		return "", fmt.Errorf("invalid API path")
+	}
+	for _, segment := range strings.Split(decodedPath, "/") {
+		if segment == "." || segment == ".." {
+			return "", fmt.Errorf("invalid API path")
+		}
+	}
+	return parsed.RequestURI(), nil
 }
 
 // SearchResult represents a single search result
@@ -226,6 +318,37 @@ func normalizeAcceptLanguage(language string) string {
 	return language
 }
 
+// RedactTokenFields replaces credential values in API JSON before display.
+func RedactTokenFields(responseBody []byte) ([]byte, error) {
+	if len(responseBody) == 0 {
+		return nil, nil
+	}
+	var payload any
+	if err := json.Unmarshal(responseBody, &payload); err != nil {
+		return nil, err
+	}
+	redactTokenValue(payload)
+	return json.Marshal(payload)
+}
+
+func redactTokenValue(value any) {
+	switch typed := value.(type) {
+	case map[string]any:
+		for key, child := range typed {
+			switch strings.ToLower(key) {
+			case "owner_token", "linked_token", "operator_token", "server_token":
+				typed[key] = "[redacted]"
+			default:
+				redactTokenValue(child)
+			}
+		}
+	case []any:
+		for _, child := range typed {
+			redactTokenValue(child)
+		}
+	}
+}
+
 // applyCommonHeaders sets the headers shared by every outgoing request.
 func (c *APIClient) applyCommonHeaders(req *http.Request) {
 	req.Header.Set("User-Agent", c.userAgent)
@@ -359,8 +482,8 @@ func (c *APIClient) FetchURLResponseBytes(url string) ([]byte, error) {
 
 	c.applyCommonHeaders(req)
 	req.Header.Set("Accept", "application/json")
-	if c.token != "" {
-		req.Header.Set("Authorization", "Bearer "+c.token)
+	if token := c.Token(); token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
 	}
 
 	resp, err := c.httpClient.Do(req)
@@ -390,8 +513,8 @@ func (c *APIClient) get(url string, result interface{}) error {
 
 	c.applyCommonHeaders(req)
 	req.Header.Set("Accept", "application/json")
-	if c.token != "" {
-		req.Header.Set("Authorization", "Bearer "+c.token)
+	if token := c.Token(); token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
 	}
 
 	resp, err := c.httpClient.Do(req)

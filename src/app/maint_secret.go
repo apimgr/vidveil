@@ -57,8 +57,12 @@ func handleMaintenanceSecret(arg, configDir, dataDir string) error {
 	return nil
 }
 
-func openSecretDB(dataDir string) (*database.MigrationManager, error) {
-	mgr, err := database.NewMigrationManager(filepath.Join(config.GetAppPaths("", dataDir).Data, "db", "server.db"))
+func openSecretDB(configDir, dataDir string) (*database.SchemaManager, error) {
+	appConfig, _, err := config.LoadAppConfig(configDir, dataDir)
+	if err != nil {
+		return nil, err
+	}
+	mgr, err := openConfiguredSchemaManager(appConfig, configDir, dataDir)
 	if err != nil {
 		return nil, err
 	}
@@ -70,7 +74,7 @@ func openSecretDB(dataDir string) (*database.MigrationManager, error) {
 }
 
 func rotateInstallationSecret(configDir, dataDir string) error {
-	mgr, err := openSecretDB(dataDir)
+	mgr, err := openSecretDB(configDir, dataDir)
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
 	}
@@ -117,7 +121,7 @@ func rotateEncryptionKey(configDir, dataDir string) error {
 	if len(old) == 0 {
 		return fmt.Errorf("server.security.encryption_key is not configured")
 	}
-	mgr, err := openSecretDB(dataDir)
+	mgr, err := openSecretDB(configDir, dataDir)
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
 	}

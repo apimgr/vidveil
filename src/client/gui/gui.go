@@ -44,6 +44,7 @@ type Config struct {
 	FirstRun         bool
 	SaveLogin        func(serverURL, token string) error
 	SaveServer       func(serverURL, token string) error
+	SaveOwnerToken   func(token string) error
 	SaveSetup        func(serverURL, token string, save, setAsDefault bool) error
 	AutostartEnabled func() bool
 	SetAutostart     func(bool) error
@@ -85,6 +86,7 @@ func Launch(cfg *Config) error {
 	}
 	session := &guiSession{cfg: cfg, app: uiApp, theme: m3, api: api.NewAPIClient(cfg.ServerURL, cfg.Token, cfg.Timeout, cfg.APIVersion)}
 	session.api.SetLanguage(cfg.Language)
+	session.api.SetOwnerTokenSaver(cfg.SaveOwnerToken)
 	if cfg.FirstRun {
 		session.screen = "setup"
 		session.values = make(map[string]string)

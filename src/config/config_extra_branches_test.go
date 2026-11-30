@@ -32,7 +32,7 @@ func TestLoadAppConfig_InvalidYAML_FallsBackToDefault(t *testing.T) {
 	}
 }
 
-// ── LoadAppConfig: DATABASE_DIR env overrides sqlite dir ─────────────────────
+	// ── LoadAppConfig: DATABASE_DIR env overrides the default SQLite path ─────────
 
 func TestLoadAppConfig_DatabaseDirEnv_OverridesDefault(t *testing.T) {
 	dir := t.TempDir()
@@ -41,7 +41,7 @@ func TestLoadAppConfig_DatabaseDirEnv_OverridesDefault(t *testing.T) {
 
 	// Create a valid minimal config file so LoadAppConfig reads it (not the default-save path).
 	cfg := DefaultAppConfig()
-	cfg.Server.Database.SQLite.Dir = ""
+	cfg.Server.Database.URL = ""
 	if err := SaveAppConfig(cfg, filepath.Join(dir, "server.yml")); err != nil {
 		t.Fatalf("SaveAppConfig: %v", err)
 	}
@@ -52,8 +52,9 @@ func TestLoadAppConfig_DatabaseDirEnv_OverridesDefault(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadAppConfig: %v", err)
 	}
-	if loaded.Server.Database.SQLite.Dir != GetDatabaseDir(GetAppPaths(dir, dataDir).Data) {
-		t.Errorf("DATABASE_DIR env: SQLite.Dir = %q, want computed dbDir", loaded.Server.Database.SQLite.Dir)
+	want := filepath.Join(dbOverride, "server.db")
+	if loaded.Server.Database.URL != want {
+		t.Errorf("DATABASE_DIR env: database.url = %q, want %q", loaded.Server.Database.URL, want)
 	}
 }
 

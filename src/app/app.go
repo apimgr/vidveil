@@ -330,24 +330,14 @@ func formatServerStartupTime(started time.Time) string {
 	return started.In(location).Format("January 02, 2006 at 15:04:05 MST")
 }
 
+func configureMaintenanceDatabaseCache(manager *maintenance.MaintenanceManager, appConfig *config.AppConfig, dataDir string) {
+	if manager != nil && appConfig != nil {
+		manager.SetDatabaseCachePath(config.SQLiteCachePath(appConfig.Server.Database.Cache.Path, dataDir))
+	}
+}
+
 func openAuditMirrorDatabase(appConfig *config.AppConfig, configDir, dataDir string) (*database.SchemaManager, error) {
-	appPaths := config.GetAppPaths(configDir, dataDir)
-	sqliteDir := appConfig.Server.Database.SQLite.Dir
-	if sqliteDir == "" {
-		sqliteDir = config.GetDatabaseDir(appPaths.Data)
-	}
-	serverDB := appConfig.Server.Database.SQLite.ServerDB
-	if serverDB == "" {
-		serverDB = "server.db"
-	}
-	return database.NewSchemaManagerWithConfig(database.DatabaseConfig{
-		Driver:      database.Driver(appConfig.Server.Database.Driver),
-		URL:         appConfig.Server.Database.URL,
-		Token:       appConfig.Server.Database.Token,
-		Path:        filepath.Join(sqliteDir, serverDB),
-		JournalMode: appConfig.Server.Database.SQLite.JournalMode,
-		BusyTimeout: appConfig.Server.Database.SQLite.BusyTimeout,
-	})
+	return openConfiguredSchemaManager(appConfig, configDir, dataDir)
 }
 
 func attachAuditMirror(logger *logging.AppLogger, manager *database.SchemaManager) {
@@ -485,7 +475,6 @@ func Run(ctx context.Context, serverConfig config.ServerConfig) (runErr error) {
 		serverConfig.Server.Tor.UseNetwork = false
 		serverConfig.Server.Tor.Expose = false
 		serverConfig.Server.I2P.Enabled = false
-		serverConfig.Server.GeoIP.Enabled = false
 		serverConfig.Server.SSL.Enabled = false
 		serverConfig.Server.Notifications.Email.Enabled = false
 	}
@@ -765,7 +754,6 @@ func run(ctx context.Context) error {
 		appConfig.Server.Tor.UseNetwork = false
 		appConfig.Server.Tor.Expose = false
 		appConfig.Server.I2P.Enabled = false
-		appConfig.Server.GeoIP.Enabled = false
 		appConfig.Server.SSL.Enabled = false
 		appConfig.Server.Notifications.Email.Enabled = false
 	}
@@ -886,110 +874,28 @@ func run(ctx context.Context) error {
 	// Initialize database per AI.md PART 10
 	// VidVeil is stateless/privacy-first: only server.db (admin/config/audit).
 	// The project definition excludes regular user accounts, organizations, and custom domains.
-	serverDBPath := filepath.Join(paths.Data, "db", "server.db")
-	migrationMgr, err := database.NewMigrationManager(serverDBPath)
+	migrationMgr, err := openConfiguredSchemaManager(appConfig, configDir, dataDir)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Failed to initialize database: %v\n", err)
 		requestExit(1)
 	}
 	defer func() { _ = migrationMgr.Close() }()
 
-	// Register and run migrations
-	migrationMgr.RegisterDefaultMigrations()
-	if err := migrationMgr.RunMigrations(); err != nil {
-		fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Failed to run migrations: %v\n", err)
-		requestExit(1)
-	}
 	store := migrationMgr.GetAppDatabase()
-	if err := config.ImportLegacyAppSecrets(store, configPath, appConfig); err != nil {
-		fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Failed to import legacy application secrets: %v\n", err)
-		requestExit(1)
+	startupDBCtx, cancelStartupDB := context.WithTimeout(context.Background(), database.TimeoutSimpleSelect)
+	databaseReady := store.PingContext(startupDBCtx) == nil
+	cancelStartupDB()
+	if !databaseReady && appConfig.Server.Database.Driver == string(database.DriverLibSQL) && appConfig.Server.Database.Cache.Enabled {
+		fmt.Fprintln(os.Stderr, terminal.WarningIcon()+" Remote database is unavailable; starting with the configured read cache in maintenance mode")
 	}
-
-	// Initialize app secrets per AI.md PART 11
-	// Generates installation_secret, cookie_signing_key, csrf_token_secret on first run
-	secretsMgr := secret.NewManager(store)
-	if err := secretsMgr.EnsureSecrets(context.Background()); err != nil {
-		fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Failed to initialize secrets: %v\n", err)
-		requestExit(1)
-	}
-	legacySecret, err := secretsMgr.GetInstallationSecret(context.Background())
-	if err != nil {
-		fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Failed to load installation secret for security-report migration: %v\n", err)
-		requestExit(1)
-	}
-	if err := secreport.MigrateLegacySchema(context.Background(), store, paths.Config, appConfig.Server.Security.EncryptionKey, legacySecret); err != nil {
-		fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Failed to migrate legacy security reports: %v\n", err)
-		requestExit(1)
-	}
-	if err := pgp.RecoverStagedRotation(paths.Config, store); err != nil {
-		fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Failed to recover PGP key rotation: %v\n", err)
-		requestExit(1)
-	}
-	keyRecoveryCtx, cancelKeyRecovery := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancelKeyRecovery()
-	if err := secret.ImportLegacyPreviousEncryptionKey(keyRecoveryCtx, store, appConfig.Server.Security.EncryptionKey); err != nil {
-		fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Failed to migrate legacy previous encryption key: %v\n", err)
-		requestExit(1)
-	}
-	stagedEncryptionKey, stagedEncryptionKeyVersion, stagedEncryptionRotation, err := recoverStagedEncryptionKey(keyRecoveryCtx, store, paths.Config, appConfig.Server.Security.EncryptionKey)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Failed to recover staged encryption key: %v\n", err)
-		requestExit(1)
-	}
-	if stagedEncryptionRotation {
-		appConfig.Server.Security.EncryptionKey = stagedEncryptionKey
-		appConfig.Server.Security.EncryptionKeyVersion = stagedEncryptionKeyVersion
-	}
-	pendingKey, pending, err := secret.LoadPendingEncryptionKey(keyRecoveryCtx, store, appConfig.Server.Security.EncryptionKey, time.Now().UTC())
-	if err != nil {
-		fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Failed to recover staged encryption key: %v\n", err)
-		requestExit(1)
-	}
-	pending = pending || stagedEncryptionRotation
-	if pending && pendingKey != appConfig.Server.Security.EncryptionKey {
-		appConfig.Server.Security.EncryptionKey = pendingKey
-		if err := config.SaveAppConfig(appConfig, configPath); err != nil {
-			fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Failed to install staged encryption key: %v\n", err)
-			requestExit(1)
+	if databaseReady {
+		startupInitCtx, cancelStartupInit := context.WithTimeout(context.Background(), 5*time.Minute)
+		if initErr := initializeRecoveredDatabase(startupInitCtx, migrationMgr, appConfig, configPath, configDir, dataDir); initErr != nil {
+			fmt.Fprintf(os.Stderr, terminal.WarningIcon()+" Database initialization is incomplete; starting in maintenance mode: %v\n", initErr)
+			databaseReady = false
 		}
+		cancelStartupInit()
 	}
-	previousKey, hasPreviousKey, err := secret.LoadPreviousEncryptionKey(keyRecoveryCtx, store, appConfig.Server.Security.EncryptionKey, time.Now().UTC())
-	if err != nil {
-		fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Failed to load previous encryption key: %v\n", err)
-		requestExit(1)
-	}
-	if !hasPreviousKey {
-		previousKey = ""
-	}
-	if err := secret.EnsureCurrentEncryptionKeyMarker(keyRecoveryCtx, store, appConfig.Server.Security.EncryptionKey); err != nil {
-		fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Failed to verify current encryption key: %v\n", err)
-		requestExit(1)
-	}
-	if err := completeEncryptionKeyRotation(keyRecoveryCtx, store, appConfig.Server.Security.EncryptionKey, previousKey); err != nil {
-		fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Failed to finish encryption-key rotation: %v\n", err)
-		requestExit(1)
-	}
-	if pending {
-		if err := emitSecretRotationAudit(paths.Config, paths.Data, "security.encryption_key_rotated"); err != nil {
-			fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Failed to audit recovered encryption-key rotation: %v\n", err)
-			requestExit(1)
-		}
-		err := store.Write(keyRecoveryCtx, func(tx *sql.Tx) error {
-			return secret.DeletePendingEncryptionKey(keyRecoveryCtx, tx)
-		})
-		if err != nil {
-			fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Failed to clear encryption-key recovery marker: %v\n", err)
-			requestExit(1)
-		}
-	}
-	tokenHashCtx, cancelTokenHashMigration := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancelTokenHashMigration()
-	if err := apitoken.NormalizeLegacyHashes(tokenHashCtx, store, appConfig.Server.Security.EncryptionKey); err != nil {
-		fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Failed to migrate stored API-token digests: %v\n", err)
-		requestExit(1)
-	}
-
 	// Initialize search engines
 	engineMgr := engine.NewEngineManager(appConfig)
 	engineMgr.InitializeEngines()
@@ -1060,7 +966,11 @@ func run(ctx context.Context) error {
 	if err := blocklistSvc.Initialize(); err != nil {
 		fmt.Fprintf(os.Stderr, terminal.WarningIcon()+" Blocklist service initialization failed: %v\n", err)
 	}
-	ipBlockSvc, err := ipblock.New(context.Background(), migrationMgr.GetAppDatabase(), appConfig.Server.Security.Allowlist, appConfig.Server.Security.BlockedIPs)
+	ipBlockDB := store
+	if !databaseReady {
+		ipBlockDB = nil
+	}
+	ipBlockSvc, err := ipblock.New(context.Background(), ipBlockDB, appConfig.Server.Security.Allowlist, appConfig.Server.Security.BlockedIPs)
 	if err != nil {
 		return fmt.Errorf("initialize IP block service: %w", err)
 	}
@@ -1108,7 +1018,7 @@ func run(ctx context.Context) error {
 		},
 		GeoIPUpdate: func(ctx context.Context) error {
 			// GeoIP database update per PART 19
-			if !appConfig.Server.GeoIP.Enabled {
+			if appConfig.Runtime.TestMode {
 				return nil
 			}
 			err := geoipSvc.Update()
@@ -1200,6 +1110,7 @@ func run(ctx context.Context) error {
 				return errors.New("backup.password_unreadable")
 			}
 			maint := maintenance.NewMaintenanceManager(paths.Config, paths.Data, version.GetVersion())
+			configureMaintenanceDatabaseCache(maint, appConfig, paths.Data)
 			maint.SetDatabase(store)
 			maint.SetDiskThreshold(appConfig.Server.Maintenance.Cleanup.DiskThreshold)
 			maint.SetLogger(logger)
@@ -1222,6 +1133,7 @@ func run(ctx context.Context) error {
 				return errors.New("backup.password_unreadable")
 			}
 			maint := maintenance.NewMaintenanceManager(paths.Config, paths.Data, version.GetVersion())
+			configureMaintenanceDatabaseCache(maint, appConfig, paths.Data)
 			maint.SetDatabase(store)
 			maint.SetDiskThreshold(appConfig.Server.Maintenance.Cleanup.DiskThreshold)
 			maint.SetLogger(logger)
@@ -1319,6 +1231,24 @@ func run(ctx context.Context) error {
 
 	// Create server with migration manager, scheduler, and logger per AI.md PART 11
 	srv := server.NewServer(appConfig, configDir, dataDir, engineMgr, migrationMgr, sched, logger)
+	if !databaseReady {
+		now := time.Now().UTC()
+		retryInterval, parseErr := time.ParseDuration(appConfig.Server.Maintenance.SelfHealing.RetryInterval)
+		if parseErr != nil || retryInterval <= 0 {
+			retryInterval = maintenance.MaintenanceRetryInterval
+		}
+		status := maintenance.MaintenanceStatus{
+			Reason: "database_connection", Message: "The server cannot connect to its database. It is read-only while recovery is attempted.",
+			Since: now, SelfHealing: maintenance.SelfHealingAttemptStatus(0, appConfig.Server.Maintenance.SelfHealing.MaxAttempts, now, now.Add(retryInterval)),
+		}
+		srv.SetMaintenanceStatus(&status)
+		if err := maintenance.WriteMaintenanceStatus(dataDir, status); err != nil {
+			logger.Warn("could not persist initial database maintenance status", map[string]interface{}{"error": err.Error()})
+		}
+		if err := maintenance.NewMaintenanceManager(configDir, dataDir, version.GetVersion()).SetMaintenanceMode(true); err != nil {
+			logger.Warn("could not persist initial maintenance mode", map[string]interface{}{"error": err.Error()})
+		}
+	}
 	applySchedulerConfig(sched, appConfig, logger)
 	if err := sched.RecoverInterruptedTasks(); err != nil {
 		logger.Warn("scheduler startup recovery failed", map[string]interface{}{"error": err.Error()})
@@ -1736,6 +1666,7 @@ func run(ctx context.Context) error {
 	// Self-heals continuously (retry every 30s) — no human intervention required.
 	maintMgr := maintenance.NewMaintenanceManager(configDir, dataDir, version.GetVersion())
 	maintMgr.SetDatabase(store)
+	databaseInitialized := databaseReady
 	if !testMode {
 		go func() {
 			healInterval, parseErr := time.ParseDuration(appConfig.Server.Maintenance.SelfHealing.RetryInterval)
@@ -1756,6 +1687,21 @@ func run(ctx context.Context) error {
 				// Probe database access with the PART 13 retry schedule and verify
 				// that the data directory can durably create and remove a file.
 				dbErr := pingDatabaseForRecovery(store)
+				if dbErr == nil && !databaseInitialized {
+					initCtx, cancelInit := context.WithTimeout(ctx, 5*time.Minute)
+					if initErr := initializeRecoveredDatabase(initCtx, migrationMgr, appConfig, configPath, configDir, dataDir); initErr != nil {
+						dbErr = initErr
+					} else if initCtx.Err() != nil {
+						dbErr = initCtx.Err()
+					} else if initErr := ipBlockSvc.SetDatabase(initCtx, store); initErr != nil {
+						dbErr = initErr
+					} else if refreshErr := srv.RefreshDatabaseDependencies(); refreshErr != nil {
+						dbErr = refreshErr
+					} else {
+						databaseInitialized = true
+					}
+					cancelInit()
+				}
 				writeErr := probeDataDirectoryWrite(paths.Data)
 				unhealthy := dbErr != nil || writeErr != nil
 
@@ -2609,12 +2555,13 @@ func handleMaintenanceCommand(cmd, arg, configDir, dataDir string) {
 			fmt.Fprintf(os.Stderr, "load backup configuration: %v\n", err)
 			requestExit(1)
 		}
+		configureMaintenanceDatabaseCache(maint, appConfig, dataDir)
 		dbManager, err := openAuditMirrorDatabase(appConfig, configDir, dataDir)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "open backup database: %v\n", err)
 			requestExit(1)
 		}
-		defer dbManager.Close()
+		defer func() { _ = dbManager.Close() }()
 		maint.SetDatabase(dbManager.GetAppDatabase())
 	}
 	if loadedServerConfig != nil {
@@ -2720,6 +2667,7 @@ func handleMaintenanceCommand(cmd, arg, configDir, dataDir string) {
 			fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Failed to load configuration: %v\n", err)
 			requestExit(1)
 		}
+		configureMaintenanceDatabaseCache(maint, appConfig, dataDir)
 		if err := maint.ConfigureRestore(appConfig.Server.Restore); err != nil {
 			fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Invalid restore limits: %v\n", err)
 			requestExit(1)
@@ -2731,13 +2679,15 @@ func handleMaintenanceCommand(cmd, arg, configDir, dataDir string) {
 			maint.SetLogger(restoreLogger)
 			defer restoreLogger.Close()
 		}
+		var restoreDBManager *database.SchemaManager
 		if driver := strings.ToLower(strings.TrimSpace(appConfig.Server.Database.Driver)); driver == "libsql" || driver == "turso" {
-			dbManager, dbErr := openAuditMirrorDatabase(appConfig, configDir, dataDir)
+			dbManager, dbErr := openConfiguredSchemaManager(appConfig, configDir, dataDir)
 			if dbErr != nil {
 				fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Open remote database for restore: %v\n", dbErr)
 				requestExit(1)
 			}
-			defer dbManager.Close()
+			defer func() { _ = dbManager.Close() }()
+			restoreDBManager = dbManager
 			if err := dbManager.EnsureSchema(); err != nil {
 				fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Initialize remote database schema for restore: %v\n", err)
 				requestExit(1)
@@ -2765,6 +2715,15 @@ func handleMaintenanceCommand(cmd, arg, configDir, dataDir string) {
 			if err != nil && strings.Contains(err.Error(), "password required") {
 				password := promptPassword("Enter backup password: ")
 				err = maint.RestoreWithPassword(arg, password)
+			}
+			if err == nil && restoreDBManager != nil {
+				ctx, cancel := context.WithTimeout(context.Background(), database.TimeoutBulk)
+				if syncErr := restoreDBManager.GetAppDatabase().RebuildReadCache(ctx); syncErr != nil {
+					if clearErr := restoreDBManager.GetAppDatabase().InvalidateReadCache(ctx); clearErr != nil {
+						fmt.Fprintf(os.Stderr, terminal.WarningIcon()+" Restored data is remote-authoritative; cache could not be cleared: %v\n", clearErr)
+					}
+				}
+				cancel()
 			}
 			return err
 		})
@@ -3082,7 +3041,7 @@ func pgpGenerateCore(configDir, dataDir string) (kp *pgp.Keypair, identityName, 
 	identityName = appName + " Security"
 
 	paths := config.GetAppPaths(configDir, dataDir)
-	secret, err := loadInstallationSecret(paths.Data)
+	secret, err := loadInstallationSecretForConfig(appConfig, configDir, dataDir)
 	if err != nil {
 		return nil, "", "", "", fmt.Errorf("failed to load installation secret: %w", err)
 	}
@@ -3095,8 +3054,7 @@ func pgpGenerateCore(configDir, dataDir string) (kp *pgp.Keypair, identityName, 
 		return nil, "", "", "", fmt.Errorf("failed to write keypair: %w", err)
 	}
 
-	serverDBPath := filepath.Join(paths.Data, "db", "server.db")
-	dbMgr, err := database.NewMigrationManager(serverDBPath)
+	dbMgr, err := openConfiguredSchemaManager(appConfig, configDir, dataDir)
 	if err != nil {
 		return nil, "", "", "", fmt.Errorf("failed to open database: %w", err)
 	}
@@ -3181,7 +3139,7 @@ func pgpRotateCore(configDir, dataDir string) (*pgpRotateResult, error) {
 	identityName := appName + " Security"
 
 	paths := config.GetAppPaths(configDir, dataDir)
-	secret, err := loadInstallationSecret(paths.Data)
+	secret, err := loadInstallationSecretForConfig(appConfig, configDir, dataDir)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load installation secret: %w", err)
 	}
@@ -3191,8 +3149,7 @@ func pgpRotateCore(configDir, dataDir string) (*pgpRotateResult, error) {
 		return nil, fmt.Errorf("no existing keypair to rotate (run 'pgp generate' first): %w", err)
 	}
 
-	serverDBPath := filepath.Join(paths.Data, "db", "server.db")
-	dbMgr, err := database.NewMigrationManager(serverDBPath)
+	dbMgr, err := openConfiguredSchemaManager(appConfig, configDir, dataDir)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open database: %w", err)
 	}
@@ -3339,8 +3296,7 @@ func pgpPublishCoreWithPublisherContext(ctx context.Context, configDir, dataDir 
 		return &pgpPublishResult{}, nil
 	}
 
-	serverDBPath := filepath.Join(paths.Data, "db", "server.db")
-	dbMgr, err := database.NewMigrationManager(serverDBPath)
+	dbMgr, err := openConfiguredSchemaManager(appConfig, configDir, dataDir)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open database: %w", err)
 	}
@@ -3469,12 +3425,16 @@ func pgpExportPrivate(configDir, dataDir, outPath string) {
 // event. now is passed in so the rate limit is deterministically testable.
 func pgpExportPrivateCore(configDir, dataDir, outPath, operator, operatorIP, reason string, now time.Time) error {
 	paths := config.GetAppPaths(configDir, dataDir)
+	appConfig, _, err := config.LoadAppConfig(configDir, dataDir)
+	if err != nil {
+		return fmt.Errorf("failed to load configuration: %w", err)
+	}
 
 	if err := checkPrivateExportRateLimit(paths.Config, operator, now); err != nil {
 		return err
 	}
 
-	secret, err := loadInstallationSecret(paths.Data)
+	secret, err := loadInstallationSecretForConfig(appConfig, configDir, dataDir)
 	if err != nil {
 		return fmt.Errorf("failed to load installation secret: %w", err)
 	}
@@ -3654,7 +3614,7 @@ func pgpImportCore(configDir, dataDir, inPath string, confirmMismatch func(expec
 	}
 
 	paths := config.GetAppPaths(configDir, dataDir)
-	secret, err := loadInstallationSecret(paths.Data)
+	secret, err := loadInstallationSecretForConfig(appConfig, configDir, dataDir)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load installation secret: %w", err)
 	}
@@ -3662,8 +3622,7 @@ func pgpImportCore(configDir, dataDir, inPath string, confirmMismatch func(expec
 		return nil, fmt.Errorf("failed to write keypair: %w", err)
 	}
 
-	serverDBPath := filepath.Join(paths.Data, "db", "server.db")
-	dbMgr, err := database.NewMigrationManager(serverDBPath)
+	dbMgr, err := openConfiguredSchemaManager(appConfig, configDir, dataDir)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open database: %w", err)
 	}
@@ -3753,8 +3712,7 @@ func pgpDeleteCore(configDir, dataDir string, confirm func() bool) (bool, error)
 	}
 	paths := config.GetAppPaths(configDir, dataDir)
 
-	serverDBPath := filepath.Join(paths.Data, "db", "server.db")
-	dbMgr, err := database.NewMigrationManager(serverDBPath)
+	dbMgr, err := openConfiguredSchemaManager(appConfig, configDir, dataDir)
 	if err != nil {
 		return false, fmt.Errorf("failed to open database: %w", err)
 	}
@@ -3829,8 +3787,13 @@ func emitPrivateDeleteAudit(configDir, dataDir, operator, operatorIP, fingerprin
 // loadInstallationSecret opens the server database and returns the
 // installation_secret used to derive the PGP private-key encryption key.
 func loadInstallationSecret(dataDir string) ([]byte, error) {
-	serverDBPath := filepath.Join(dataDir, "db", "server.db")
-	dbMgr, err := database.NewMigrationManager(serverDBPath)
+	appConfig := config.DefaultAppConfig()
+	appConfig.Runtime.DataDir = dataDir
+	return loadInstallationSecretForConfig(appConfig, "", dataDir)
+}
+
+func loadInstallationSecretForConfig(appConfig *config.AppConfig, configDir, dataDir string) ([]byte, error) {
+	dbMgr, err := openConfiguredSchemaManager(appConfig, configDir, dataDir)
 	if err != nil {
 		return nil, fmt.Errorf("open database: %w", err)
 	}
@@ -3898,15 +3861,7 @@ func printComplianceDataSummary(dataDir string, appConfig *config.AppConfig) {
 	counts := map[string]string{"owners": "unavailable", "resources": "unavailable", "active tokens": "unavailable", "open security reports": "unavailable", "compliance events (30 days)": "unavailable"}
 	driver := strings.ToLower(strings.TrimSpace(appConfig.Server.Database.Driver))
 	remote := driver == "libsql" || driver == "turso"
-	dbDir := appConfig.Server.Database.SQLite.Dir
-	if dbDir == "" {
-		dbDir = config.GetDatabaseDir(paths.Data)
-	}
-	dbName := appConfig.Server.Database.SQLite.ServerDB
-	if dbName == "" {
-		dbName = "server.db"
-	}
-	dbPath := filepath.Join(dbDir, dbName)
+	dbPath := config.SQLiteDatabasePath(appConfig.Server.Database.URL, paths.Data)
 	var db *database.AppDatabase
 	var closeDB func()
 	if remote {
@@ -3993,6 +3948,11 @@ func printComplianceDataSummary(dataDir string, appConfig *config.AppConfig) {
 // explicit context rather than the bare *sql.DB, which would block startup
 // indefinitely if the database is unreachable or blocked.
 func isDBFirstRun(db *database.AppDatabase) bool {
+	firstRun, err := databaseHasNoSettings(db)
+	return err != nil || firstRun
+}
+
+func databaseHasNoSettings(db *database.AppDatabase) (bool, error) {
 	var count int
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -4001,9 +3961,9 @@ func isDBFirstRun(db *database.AppDatabase) bool {
 		return readDB.QueryRowContext(readCtx, "SELECT COUNT(*) FROM settings").Scan(&count)
 	})
 	if err != nil {
-		return true
+		return false, err
 	}
-	return count == 0
+	return count == 0, nil
 }
 
 // authorizeRestore enforces AI.md PART 5 "Sensitive Operations" restore
@@ -4072,17 +4032,103 @@ func authorizeViaOperatorToken(configDir, dataDir, prompt string) error {
 }
 
 // isDatabaseEmpty reports whether the server database has no settings rows yet
-// (fresh install / first run per AI.md PART 5). Any error opening the database
-// is treated as empty (nothing to protect).
+// (fresh install / first run per AI.md PART 5). Configuration, connection, or
+// query errors fail closed so restore authorization continues through its
+// normal elevated-user or operator-token checks.
 func isDatabaseEmpty(configDir, dataDir string) bool {
-	paths := config.GetAppPaths(configDir, dataDir)
-	serverDBPath := filepath.Join(paths.Data, "db", "server.db")
-	migrationMgr, err := database.NewMigrationManager(serverDBPath)
+	appConfig, _, err := config.LoadAppConfig(configDir, dataDir)
 	if err != nil {
-		return true
+		return false
+	}
+	migrationMgr, err := openConfiguredSchemaManager(appConfig, configDir, dataDir)
+	if err != nil {
+		return false
 	}
 	defer func() { _ = migrationMgr.Close() }()
-	return isDBFirstRun(migrationMgr.GetAppDatabase())
+	if err := migrationMgr.RunMigrations(); err != nil {
+		return false
+	}
+	firstRun, err := databaseHasNoSettings(migrationMgr.GetAppDatabase())
+	return err == nil && firstRun
+}
+
+func initializeRecoveredDatabase(ctx context.Context, manager *database.SchemaManager, appConfig *config.AppConfig, configPath, configDir, dataDir string) error {
+	if manager == nil || manager.GetAppDatabase() == nil {
+		return fmt.Errorf("database manager is unavailable")
+	}
+	store := manager.GetAppDatabase()
+	manager.RegisterDefaultMigrations()
+	if err := manager.RunMigrations(); err != nil {
+		return err
+	}
+	if err := config.ImportLegacyAppSecrets(store, configPath, appConfig); err != nil {
+		return err
+	}
+	secrets := secret.NewManager(store)
+	if err := secrets.EnsureSecrets(ctx); err != nil {
+		return err
+	}
+	installationSecret, err := secrets.GetInstallationSecret(ctx)
+	if err != nil {
+		return err
+	}
+	paths := config.GetAppPaths(configDir, dataDir)
+	if err := secreport.MigrateLegacySchema(ctx, store, paths.Config, appConfig.Server.Security.EncryptionKey, installationSecret); err != nil {
+		return err
+	}
+	if err := pgp.RecoverStagedRotation(paths.Config, store); err != nil {
+		return err
+	}
+	keyCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	if err := secret.ImportLegacyPreviousEncryptionKey(keyCtx, store, appConfig.Server.Security.EncryptionKey); err != nil {
+		return err
+	}
+	stagedKey, stagedVersion, stagedRotation, err := recoverStagedEncryptionKey(keyCtx, store, paths.Config, appConfig.Server.Security.EncryptionKey)
+	if err != nil {
+		return err
+	}
+	if stagedRotation {
+		appConfig.Server.Security.EncryptionKey = stagedKey
+		appConfig.Server.Security.EncryptionKeyVersion = stagedVersion
+	}
+	pendingKey, pending, err := secret.LoadPendingEncryptionKey(keyCtx, store, appConfig.Server.Security.EncryptionKey, time.Now().UTC())
+	if err != nil {
+		return err
+	}
+	pending = pending || stagedRotation
+	if pending && pendingKey != appConfig.Server.Security.EncryptionKey {
+		appConfig.Server.Security.EncryptionKey = pendingKey
+		if err := config.SaveAppConfig(appConfig, configPath); err != nil {
+			return err
+		}
+	}
+	previousKey, hasPrevious, err := secret.LoadPreviousEncryptionKey(keyCtx, store, appConfig.Server.Security.EncryptionKey, time.Now().UTC())
+	if err != nil {
+		return err
+	}
+	if !hasPrevious {
+		previousKey = ""
+	}
+	if err := secret.EnsureCurrentEncryptionKeyMarker(keyCtx, store, appConfig.Server.Security.EncryptionKey); err != nil {
+		return err
+	}
+	if err := completeEncryptionKeyRotation(keyCtx, store, appConfig.Server.Security.EncryptionKey, previousKey); err != nil {
+		return err
+	}
+	if pending {
+		if err := emitSecretRotationAudit(paths.Config, paths.Data, "security.encryption_key_rotated"); err != nil {
+			return err
+		}
+		if err := store.Write(keyCtx, func(tx *sql.Tx) error {
+			return secret.DeletePendingEncryptionKey(keyCtx, tx)
+		}); err != nil {
+			return err
+		}
+	}
+	tokenCtx, cancelToken := context.WithTimeout(ctx, 30*time.Second)
+	defer cancelToken()
+	return apitoken.NormalizeLegacyHashes(tokenCtx, store, appConfig.Server.Security.EncryptionKey)
 }
 
 func getDisplayAddress(serverConfig *config.AppConfig) string {

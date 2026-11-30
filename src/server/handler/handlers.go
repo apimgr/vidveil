@@ -1131,23 +1131,23 @@ func (h *SearchHandler) HomePage(w http.ResponseWriter, r *http.Request) {
 	format := detectResponseFormat(r)
 
 	engineCount := h.engineMgr.EnabledCount()
+	homepage, err := homepageContent(r)
+	if err != nil {
+		WriteJSON(w, http.StatusInternalServerError, APIResponse{OK: false, Error: CodeServerError, Message: "Homepage content is invalid"})
+		return
+	}
 
 	switch format {
 	case "application/json":
-		// JSON response for API clients
-		WriteJSON(w, http.StatusOK, map[string]interface{}{
-			"title":        h.appConfig.Server.Branding.Title,
-			"description":  h.appConfig.Server.Branding.Description,
-			"engine_count": engineCount,
-			"version":      version.GetVersion(),
-		})
+		WriteJSON(w, http.StatusOK, APIResponse{OK: true, Data: homepage})
 
 	default:
 		// HTML/text response — renderResponse() applies full content negotiation
 		// per AI.md PART 14: text/plain → HTML2TextConverter, browser → HTML+JS
 		h.renderResponse(w, r, "home", map[string]interface{}{
-			"Title":         h.appConfig.Server.Branding.Title,
-			"Description":   h.appConfig.Server.Branding.Description,
+			"Title":         homepage.Title,
+			"Description":   homepage.Description,
+			"Sections":      homepage.Sections,
 			"Theme":         h.getRequestTheme(r),
 			"BuildDateTime": BuildDateTime(),
 			"EngineCount":   engineCount,

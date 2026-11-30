@@ -731,6 +731,8 @@
   "history.imported": "{count}件の項目をインポートしました",
   "history.invalid_file": "無効な履歴ファイルです",
   "history.parse_failed": "履歴ファイルの解析に失敗しました",
+  "homepage.description": "プライバシーを重視した環境で、複数のサイトから動画を検索できます。",
+  "homepage.title": "{project_name}",
   "home.engines": "エンジン",
   "home.no_tracking": "検索履歴を保持しません",
   "home.tor_support": "Tor対応",

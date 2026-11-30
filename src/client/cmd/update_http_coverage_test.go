@@ -551,6 +551,9 @@ func TestCheckCLIUpdate_NoReleaseMeansNoUpdate(t *testing.T) {
 }
 
 func TestCheckCLIUpdate_NewVersion_UpdateAvailable(t *testing.T) {
+	previousVersion := Version
+	Version = "1.0.0"
+	t.Cleanup(func() { Version = previousVersion })
 	srv := newGitHubMockServer(t)
 	installMockTransport(t, srv)
 	_ = SetCLIUpdateBranch("stable")
@@ -651,6 +654,9 @@ func TestRunCLIUpdateApply_SameVersion_AlreadyUpToDate(t *testing.T) {
 
 func TestRunCLIUpdateApply_NewVersionBadChecksum_ReturnsError(t *testing.T) {
 	// Reject the update before replacing the running test executable.
+	previousVersion := Version
+	Version = "1.0.0"
+	t.Cleanup(func() { Version = previousVersion })
 	srv := newGitHubMockServer(t)
 	installMockTransport(t, srv)
 	_ = SetCLIUpdateBranch("stable")

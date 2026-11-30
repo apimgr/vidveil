@@ -731,6 +731,8 @@
   "history.imported": "{count} elementi importati",
   "history.invalid_file": "File di cronologia non valido",
   "history.parse_failed": "Impossibile analizzare il file della cronologia",
+  "homepage.description": "Cerca video su più fonti con un'esperienza che mette la privacy al primo posto.",
+  "homepage.title": "{project_name}",
   "home.engines": "motori",
   "home.no_tracking": "La cronologia delle ricerche non viene conservata",
   "home.tor_support": "Supporto Tor",

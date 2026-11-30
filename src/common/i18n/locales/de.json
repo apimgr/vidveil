@@ -731,6 +731,8 @@
   "history.imported": "{count} Einträge importiert",
   "history.invalid_file": "Ungültige Verlaufsdatei",
   "history.parse_failed": "Verlaufsdatei konnte nicht analysiert werden",
+  "homepage.description": "Durchsuche mehrere Quellen nach Videos – mit Datenschutz an erster Stelle.",
+  "homepage.title": "{project_name}",
   "home.engines": "Suchmaschinen",
   "home.no_tracking": "Der Suchverlauf wird nicht gespeichert",
   "home.tor_support": "Tor-Unterstützung",

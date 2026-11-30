@@ -731,6 +731,8 @@
   "history.imported": "已导入 {count} 项",
   "history.invalid_file": "无效的历史记录文件",
   "history.parse_failed": "解析历史记录文件失败",
+  "homepage.description": "以保护隐私为先，在多个来源中搜索视频。",
+  "homepage.title": "{project_name}",
   "home.engines": "引擎",
   "home.no_tracking": "不保留搜索历史",
   "home.tor_support": "支持 Tor",

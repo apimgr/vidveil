@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"testing"
+	"time"
 )
 
 // redirectTransport rewrites every outbound request to point at srv,
@@ -41,23 +42,18 @@ func installMaintenanceMockTransport(t *testing.T, srv *httptest.Server) {
 	t.Cleanup(func() { http.DefaultTransport = orig })
 }
 
-// newGitHubMockServer returns a server that serves GitHub-like release responses:
-//   - GET **/releases/latest  → single release JSON with tag_name=latestTag
-//   - GET **/releases?**      → array with beta, devel, and stable releases
+// newGitHubMockServer returns a server that serves an unordered GitHub release list.
 //   - everything else         → 200 with dummy bytes (download simulation)
 func newGitHubMockServer(latestTag string) *httptest.Server {
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		path := r.URL.Path
 		switch {
-		case len(path) >= 7 && path[len(path)-7:] == "/latest":
-			rel := GitHubRelease{TagName: latestTag, HTMLURL: "https://example.com", Assets: []GitHubAsset{}}
-			_ = json.NewEncoder(w).Encode(rel)
 		case r.URL.Query().Get("per_page") != "" || (len(path) >= 9 && path[len(path)-9:] == "/releases"):
 			releases := []GitHubRelease{
-				{TagName: "v2.0.0-beta", HTMLURL: "https://example.com/beta"},
-				{TagName: "devel", HTMLURL: "https://example.com/devel"},
-				{TagName: latestTag, HTMLURL: "https://example.com/stable"},
+				{TagName: "20261130123000-beta", Prerelease: true, HTMLURL: "https://example.com/beta", PublishedAt: time.Date(2026, 11, 30, 12, 30, 0, 0, time.UTC)},
+				{TagName: "devel", Prerelease: true, HTMLURL: "https://example.com/devel", PublishedAt: time.Date(2026, 11, 30, 12, 15, 0, 0, time.UTC)},
+				{TagName: latestTag, HTMLURL: "https://example.com/stable", PublishedAt: time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)},
 			}
 			_ = json.NewEncoder(w).Encode(releases)
 		default:
@@ -235,8 +231,8 @@ func TestFetchLatestDevelRelease_Found(t *testing.T) {
 	if err != nil {
 		t.Fatalf("fetchLatestDevelRelease: %v", err)
 	}
-	if rel == nil || rel.TagName != "v2.0.0-beta" {
-		t.Errorf("fetchLatestDevelRelease = %+v, want newest cumulative release v2.0.0-beta", rel)
+	if rel == nil || rel.TagName != "20261130123000-beta" {
+		t.Errorf("fetchLatestDevelRelease = %+v, want newest cumulative release 20261130123000-beta", rel)
 	}
 }
 

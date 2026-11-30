@@ -40,6 +40,7 @@ import (
 	"github.com/apimgr/vidveil/src/server/service/logging"
 	"github.com/apimgr/vidveil/src/server/service/pgp"
 	"golang.org/x/crypto/argon2"
+	"golang.org/x/mod/semver"
 	"gopkg.in/yaml.v3"
 )
 
@@ -2457,30 +2458,18 @@ func (m *MaintenanceManager) CheckUpdateContext(parent context.Context) (*Update
 func (m *MaintenanceManager) checkUpdate(ctx context.Context) (*UpdateInfo, error) {
 	branch := m.GetUpdateBranch()
 	currentVersion := strings.TrimPrefix(m.version, "v")
-
-	var release *GitHubRelease
-	var err error
-
-	switch branch {
-	case "stable":
-		// Stable: fetch latest release (non-prerelease)
-		release, err = m.fetchLatestReleaseContext(ctx)
-	case "beta":
-		// Beta: fetch latest release containing "-beta" in tag
-		release, err = m.fetchLatestBetaReleaseContext(ctx)
-	case "devel":
-		// Devel: newest rolling release from the devel channel.
-		release, err = m.fetchLatestDevelReleaseContext(ctx)
-	default:
-		// Default to stable
-		release, err = m.fetchLatestReleaseContext(ctx)
-	}
-
+	releases, err := m.fetchAllReleasesContext(ctx)
 	if err != nil {
 		return nil, err
 	}
+	release := selectLatestRelease(branch, releases)
 	if release == nil {
 		return &UpdateInfo{CurrentVersion: currentVersion}, nil
+	}
+	currentRelease, hasCurrentRelease := findReleaseByTag(releases, currentVersion)
+	var currentPublishedAt time.Time
+	if hasCurrentRelease {
+		currentPublishedAt = currentRelease.PublishedAt
 	}
 
 	latestVersion := strings.TrimPrefix(release.TagName, "v")
@@ -2488,15 +2477,11 @@ func (m *MaintenanceManager) checkUpdate(ctx context.Context) (*UpdateInfo, erro
 	info := &UpdateInfo{
 		CurrentVersion:  currentVersion,
 		LatestVersion:   latestVersion,
-		UpdateAvailable: latestVersion != currentVersion && compareVersions(latestVersion, currentVersion) > 0,
+		UpdateAvailable: isNewerRelease(latestVersion, currentVersion, release.PublishedAt, currentPublishedAt, hasCurrentRelease, m.buildEpoch),
 		ReleaseURL:      release.HTMLURL,
 		ReleaseNotes:    release.Body,
 		PublishedAt:     release.PublishedAt,
 	}
-	if branch == "devel" {
-		info.UpdateAvailable = release.PublishedAt.Unix() > m.buildEpoch
-	}
-
 	// Find download URL for current platform
 	platform := fmt.Sprintf("%s_%s", runtime.GOOS, runtime.GOARCH)
 	for _, asset := range release.Assets {
@@ -2523,29 +2508,11 @@ func (m *MaintenanceManager) fetchLatestRelease() (*GitHubRelease, error) {
 }
 
 func (m *MaintenanceManager) fetchLatestReleaseContext(ctx context.Context) (*GitHubRelease, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.github.com/repos/apimgr/vidveil/releases/latest", nil)
+	releases, err := m.fetchAllReleasesContext(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("create update request: %w", err)
+		return nil, err
 	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("failed to check updates: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode == http.StatusNotFound {
-		return nil, nil
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("GitHub API returned status %d", resp.StatusCode)
-	}
-
-	var release GitHubRelease
-	if err := json.NewDecoder(resp.Body).Decode(&release); err != nil {
-		return nil, fmt.Errorf("failed to parse release info: %w", err)
-	}
-
-	return &release, nil
+	return selectLatestRelease("stable", releases), nil
 }
 
 // matchesBranch implements cumulative update channels per AI.md PART 22: each
@@ -2553,9 +2520,13 @@ func (m *MaintenanceManager) fetchLatestReleaseContext(ctx context.Context) (*Gi
 // matches every channel; beta = {stable, beta}; devel = {stable, beta, devel}.
 func matchesBranch(r GitHubRelease, branch string) bool {
 	if !r.Prerelease {
-		return true
+		if !strings.HasPrefix(r.TagName, "v") {
+			return false
+		}
+		version := "v" + strings.TrimPrefix(r.TagName, "v")
+		return semver.IsValid(version) && semver.Prerelease(version) == ""
 	}
-	isBeta := strings.HasSuffix(r.TagName, "-beta")
+	isBeta := isBetaVersion(strings.TrimPrefix(r.TagName, "v"))
 	isDevel := r.TagName == "devel"
 	switch branch {
 	case "beta":
@@ -2567,9 +2538,8 @@ func matchesBranch(r GitHubRelease, branch string) bool {
 	}
 }
 
-// fetchLatestBetaRelease returns the newest release eligible for the beta
-// channel: the newest of {stable, beta}. Releases are returned newest-first,
-// so the first match wins.
+// fetchLatestBetaRelease returns the highest stable or beta candidate by the
+// PART 22 version and publication-time ordering.
 func (m *MaintenanceManager) fetchLatestBetaRelease() (*GitHubRelease, error) {
 	ctx, cancel := updateContext(context.Background())
 	defer cancel()
@@ -2582,18 +2552,11 @@ func (m *MaintenanceManager) fetchLatestBetaReleaseContext(ctx context.Context) 
 		return nil, err
 	}
 
-	for i := range releases {
-		if matchesBranch(releases[i], "beta") {
-			return &releases[i], nil
-		}
-	}
-
-	return nil, nil
+	return selectLatestRelease("beta", releases), nil
 }
 
-// fetchLatestDevelRelease returns the newest release eligible for the devel
-// channel: the newest of {stable, beta, devel}. Releases are returned
-// newest-first, so the first match wins.
+// fetchLatestDevelRelease returns the eligible release with the newest
+// published_at timestamp.
 func (m *MaintenanceManager) fetchLatestDevelRelease() (*GitHubRelease, error) {
 	ctx, cancel := updateContext(context.Background())
 	defer cancel()
@@ -2606,13 +2569,79 @@ func (m *MaintenanceManager) fetchLatestDevelReleaseContext(ctx context.Context)
 		return nil, err
 	}
 
+	return selectLatestRelease("devel", releases), nil
+}
+
+func selectLatestRelease(branch string, releases []GitHubRelease) *GitHubRelease {
+	switch branch {
+	case "beta":
+		var stable, beta *GitHubRelease
+		for i := range releases {
+			release := &releases[i]
+			switch {
+			case matchesBranch(*release, "stable"):
+				if stable == nil || compareVersions(strings.TrimPrefix(release.TagName, "v"), strings.TrimPrefix(stable.TagName, "v")) > 0 {
+					stable = release
+				}
+			case isBetaVersion(strings.TrimPrefix(release.TagName, "v")) && release.Prerelease:
+				if beta == nil || compareVersions(strings.TrimPrefix(release.TagName, "v"), strings.TrimPrefix(beta.TagName, "v")) > 0 {
+					beta = release
+				}
+			}
+		}
+		if stable == nil {
+			return beta
+		}
+		if beta == nil || !beta.PublishedAt.After(stable.PublishedAt) {
+			return stable
+		}
+		return beta
+	case "devel":
+		var latest *GitHubRelease
+		for i := range releases {
+			release := &releases[i]
+			if !matchesBranch(*release, "devel") {
+				continue
+			}
+			if latest == nil || release.PublishedAt.After(latest.PublishedAt) ||
+				(release.PublishedAt.Equal(latest.PublishedAt) && releaseTiePriority(*release) > releaseTiePriority(*latest)) {
+				latest = release
+			}
+		}
+		return latest
+	default:
+		var latest *GitHubRelease
+		for i := range releases {
+			release := &releases[i]
+			if !matchesBranch(*release, "stable") {
+				continue
+			}
+			if latest == nil || compareVersions(strings.TrimPrefix(release.TagName, "v"), strings.TrimPrefix(latest.TagName, "v")) > 0 {
+				latest = release
+			}
+		}
+		return latest
+	}
+}
+
+func releaseTiePriority(release GitHubRelease) int {
+	if matchesBranch(release, "stable") {
+		return 2
+	}
+	if isBetaVersion(strings.TrimPrefix(release.TagName, "v")) {
+		return 1
+	}
+	return 0
+}
+
+func findReleaseByTag(releases []GitHubRelease, tag string) (*GitHubRelease, bool) {
+	tag = strings.TrimPrefix(tag, "v")
 	for i := range releases {
-		if matchesBranch(releases[i], "devel") {
-			return &releases[i], nil
+		if strings.TrimPrefix(releases[i].TagName, "v") == tag {
+			return &releases[i], true
 		}
 	}
-
-	return nil, nil
+	return nil, false
 }
 
 // fetchAllReleases fetches all releases (sorted by date, newest first)
@@ -2802,6 +2831,12 @@ func validStagedUpdateVersion(version string) bool {
 	if version == "" || strings.ContainsAny(version, `/\\`) || strings.ContainsRune(version, 0) {
 		return false
 	}
+	if version != "devel" && !isBetaVersion(version) {
+		stableVersion := "v" + strings.TrimPrefix(version, "v")
+		if !semver.IsValid(stableVersion) || semver.Prerelease(stableVersion) != "" {
+			return false
+		}
+	}
 	for _, r := range version {
 		switch {
 		case r >= 'a' && r <= 'z':
@@ -2876,11 +2911,13 @@ func (m *MaintenanceManager) ApplyStagedUpdateContext(parent context.Context) er
 	if release == nil {
 		return fmt.Errorf("staged release %q is no longer available", metadata.Version)
 	}
-	if strings.EqualFold(metadata.Version, "devel") {
-		if release.PublishedAt.Unix() <= m.buildEpoch {
-			return fmt.Errorf("staged devel release is not newer than running build")
-		}
-	} else if compareVersions(metadata.Version, strings.TrimPrefix(m.version, "v")) <= 0 {
+	currentVersion := strings.TrimPrefix(m.version, "v")
+	currentRelease, hasCurrentRelease := findReleaseByTag(releases, currentVersion)
+	var currentPublishedAt time.Time
+	if hasCurrentRelease {
+		currentPublishedAt = currentRelease.PublishedAt
+	}
+	if !isNewerRelease(metadata.Version, currentVersion, release.PublishedAt, currentPublishedAt, hasCurrentRelease, m.buildEpoch) {
 		return fmt.Errorf("staged release %q is not newer than running version %q", metadata.Version, m.version)
 	}
 	assetName := fmt.Sprintf("vidveil_%s_%s", runtime.GOOS, runtime.GOARCH)
@@ -3368,32 +3405,56 @@ type GitHubAsset struct {
 	BrowserDownloadURL string `json:"browser_download_url"`
 }
 
-// compareVersions compares two semantic version strings
-// Returns: -1 if a < b, 0 if a == b, 1 if a > b
+// compareVersions compares valid stable SemVer or timestamp beta versions.
+// Different formats and malformed versions are incomparable and return zero.
 func compareVersions(a, b string) int {
-	aParts := strings.Split(a, ".")
-	bParts := strings.Split(b, ".")
-
-	for i := 0; i < 3; i++ {
-		var aNum, bNum int
-		if i < len(aParts) {
-			if parsed, err := strconv.Atoi(aParts[i]); err == nil {
-				aNum = parsed
-			}
-		}
-		if i < len(bParts) {
-			if parsed, err := strconv.Atoi(bParts[i]); err == nil {
-				bNum = parsed
-			}
-		}
-		if aNum > bNum {
+	aBeta, bBeta := isBetaVersion(a), isBetaVersion(b)
+	if aBeta && bBeta {
+		aTime, _ := time.Parse("20060102150405-beta", a)
+		bTime, _ := time.Parse("20060102150405-beta", b)
+		if aTime.After(bTime) {
 			return 1
 		}
-		if aNum < bNum {
+		if aTime.Before(bTime) {
 			return -1
 		}
+		return 0
 	}
-	return 0
+	if aBeta || bBeta {
+		return 0
+	}
+	if !semver.IsValid("v"+a) || !semver.IsValid("v"+b) {
+		return 0
+	}
+	return semver.Compare("v"+a, "v"+b)
+}
+
+func isBetaVersion(version string) bool {
+	if len(version) != len("20060102150405-beta") || !strings.HasSuffix(version, "-beta") {
+		return false
+	}
+	_, err := time.Parse("20060102150405-beta", version)
+	return err == nil
+}
+
+func isNewerRelease(latest, current string, publishedAt, currentPublishedAt time.Time, hasCurrentRelease bool, buildEpoch int64) bool {
+	if latest == current {
+		return false
+	}
+	latestIsBeta := isBetaVersion(latest)
+	currentIsBeta := isBetaVersion(current)
+	latestIsStable := semver.IsValid("v"+latest) && semver.Prerelease("v"+latest) == ""
+	currentIsStable := semver.IsValid("v"+current) && semver.Prerelease("v"+current) == ""
+	if latestIsBeta && currentIsBeta || latestIsStable && currentIsStable {
+		return compareVersions(latest, current) > 0
+	}
+	baseline := int64(0)
+	if hasCurrentRelease {
+		baseline = currentPublishedAt.Unix()
+	} else {
+		baseline = buildEpoch
+	}
+	return baseline > 0 && publishedAt.Unix() > baseline
 }
 
 // BackupInfo contains information about a backup file

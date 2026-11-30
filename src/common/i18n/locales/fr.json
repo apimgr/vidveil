@@ -731,6 +731,8 @@
   "history.imported": "{count} éléments importés",
   "history.invalid_file": "Fichier d'historique invalide",
   "history.parse_failed": "Échec de l'analyse du fichier d'historique",
+  "homepage.description": "Recherchez des vidéos sur plusieurs sources dans le respect de votre vie privée.",
+  "homepage.title": "{project_name}",
   "home.engines": "moteurs",
   "home.no_tracking": "L’historique des recherches n’est pas conservé",
   "home.tor_support": "Prise en charge de Tor",

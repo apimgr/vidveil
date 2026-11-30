@@ -1606,6 +1606,7 @@ func (s *Server) setupRoutes() {
 		"listEngines": h.APIEngines, "getEngineHealth": h.APIEngineHealth,
 		"getEngineDetails": h.APIEngineDetails, "getServerStats": h.APIStats,
 		"getServerVersion": h.APIVersion, "getServerHealth": h.APIHealthCheck,
+		"getHomepageData": h.APIHomepage,
 		"getOperatorStatus": func(w http.ResponseWriter, r *http.Request) {
 			s.requireOperatorToken(http.HandlerFunc(h.OperatorStatus)).ServeHTTP(w, r)
 		},

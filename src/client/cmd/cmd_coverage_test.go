@@ -90,8 +90,8 @@ func TestCompareCLIVersions_EmptyInputs(t *testing.T) {
 }
 
 func TestCompareCLIVersions_PartialVersion(t *testing.T) {
-	if compareCLIVersions("2", "1.9.9") != 1 {
-		t.Error("compareCLIVersions partial version: 2 > 1.9.9 expected")
+	if compareCLIVersions("2", "1.9.9") != 0 {
+		t.Error("compareCLIVersions partial version should be invalid and incomparable")
 	}
 }
 

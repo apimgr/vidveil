@@ -731,6 +731,8 @@
   "history.imported": "تم استيراد {count} عنصرًا",
   "history.invalid_file": "ملف سجل غير صالح",
   "history.parse_failed": "فشل تحليل ملف السجل",
+  "homepage.description": "ابحث عن مقاطع الفيديو عبر مصادر متعددة مع إعطاء الأولوية للخصوصية.",
+  "homepage.title": "{project_name}",
   "home.engines": "محركات",
   "home.no_tracking": "لا يُحتفظ بسجل البحث",
   "home.tor_support": "دعم Tor",

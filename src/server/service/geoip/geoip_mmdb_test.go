@@ -2,8 +2,13 @@
 package geoip
 
 import (
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
+	"time"
+
+	"github.com/apimgr/vidveil/src/config"
 )
 
 func TestCountryRecordUsesIPLocationDBFields(t *testing.T) {
@@ -15,12 +20,8 @@ func TestCountryRecordUsesIPLocationDBFields(t *testing.T) {
 	if !ok || isoCode.Tag.Get("maxminddb") != "iso_code" {
 		t.Fatalf("countryRecord.Country.ISOCode field missing correct tag")
 	}
-	field, ok = reflect.TypeOf(countryRecord{}).FieldByName("CountryCode")
-	if !ok {
-		t.Fatal("countryRecord is missing legacy CountryCode fallback")
-	}
-	if got := field.Tag.Get("maxminddb"); got != "country_code" {
-		t.Errorf("countryRecord.CountryCode tag = %q, want %q", got, "country_code")
+	if _, ok := reflect.TypeOf(countryRecord{}).FieldByName("CountryCode"); ok {
+		t.Fatal("countryRecord must not read the deprecated top-level country_code field")
 	}
 
 	result := &GeoIPResult{}
@@ -30,9 +31,107 @@ func TestCountryRecordUsesIPLocationDBFields(t *testing.T) {
 	if result.CountryCode != "GB" {
 		t.Errorf("CountryCode = %q, want GB", result.CountryCode)
 	}
-	applyCountryRecord(result, countryRecord{CountryCode: "US"})
-	if result.CountryCode != "US" {
-		t.Errorf("legacy CountryCode fallback = %q, want US", result.CountryCode)
+	applyCountryRecord(result, countryRecord{})
+	if result.CountryCode != "" {
+		t.Errorf("missing country.iso_code produced CountryCode = %q, want empty", result.CountryCode)
+	}
+}
+
+func TestGeoIPDatabaseSourcesMatchAIMD(t *testing.T) {
+	if ASNURL != "https://github.com/sapics/ip-location-db/releases/download/latest/origin-asn.mmdb" {
+		t.Errorf("ASNURL = %q", ASNURL)
+	}
+	if CountryURL != "https://github.com/sapics/ip-location-db/releases/download/latest/user-country.mmdb" {
+		t.Errorf("CountryURL = %q", CountryURL)
+	}
+	if CityURL != "https://github.com/sapics/ip-location-db/releases/download/latest/dbip-city-ipv4.mmdb" {
+		t.Errorf("CityURL = %q", CityURL)
+	}
+	if CityURLv6 != "https://github.com/sapics/ip-location-db/releases/download/latest/dbip-city-ipv6.mmdb" {
+		t.Errorf("CityURLv6 = %q", CityURLv6)
+	}
+
+	tests := []struct {
+		path         string
+		databaseType string
+		address      string
+	}{
+		{"origin-asn.mmdb", "ASN (compat=GeoLite2-ASN)", "8.8.8.8"},
+		{"user-country.mmdb", "Country (compat=GeoLite2-Country)", "8.8.8.8"},
+		{"dbip-city-ipv4.mmdb", "city ipv4", "8.8.8.8"},
+		{"dbip-city-ipv6.mmdb", "city ipv6", "2001:4860:4860::8888"},
+	}
+	for _, test := range tests {
+		t.Run(test.path, func(t *testing.T) {
+			got, err := databaseValidationForPath(test.path + ".next")
+			if err != nil {
+				t.Fatalf("databaseValidationForPath() error = %v", err)
+			}
+			if got.databaseType != test.databaseType || got.address != test.address {
+				t.Fatalf("databaseValidationForPath() = %+v, want type %q and address %q", got, test.databaseType, test.address)
+			}
+		})
+	}
+	for _, legacyPath := range []string{"iptoasn-asn.mmdb", "iptoasn-country.mmdb"} {
+		if _, err := databaseValidationForPath(legacyPath); err == nil {
+			t.Errorf("databaseValidationForPath(%q) accepted a non-canonical database", legacyPath)
+		}
+	}
+}
+
+func TestGeoIPLastUpdateUsesCanonicalDatabaseIDs(t *testing.T) {
+	service := newTestService(t)
+	if err := os.MkdirAll(service.dataDir, 0o755); err != nil {
+		t.Fatalf("create GeoIP data directory: %v", err)
+	}
+	want := time.Now().UTC().Add(-time.Second).Truncate(time.Second)
+	for _, database := range []string{"asn", "country", "city_ipv4", "city_ipv6"} {
+		if err := writeLastUpdated(service.dataDir, database, want); err != nil {
+			t.Fatalf("writeLastUpdated(%q): %v", database, err)
+		}
+	}
+	if got := service.LastUpdate(); got.Before(want) {
+		t.Fatalf("LastUpdate() = %s, want at or after %s", got, want)
+	}
+}
+
+func TestGeoIPUpstreamDownloads(t *testing.T) {
+	if os.Getenv("VIDVEIL_TEST_GEOIP_UPSTREAM") != "1" {
+		t.Skip("set VIDVEIL_TEST_GEOIP_UPSTREAM=1 to verify live GeoIP release downloads")
+	}
+	base := filepath.Join(os.TempDir(), "apimgr")
+	if err := os.MkdirAll(base, 0o755); err != nil {
+		t.Fatalf("create project temp parent: %v", err)
+	}
+	root, err := os.MkdirTemp(base, "vidveil-")
+	if err != nil {
+		t.Fatalf("create project temp directory: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := os.RemoveAll(root); err != nil {
+			t.Errorf("remove project temp directory: %v", err)
+		}
+	})
+
+	cfg := config.DefaultAppConfig()
+	cfg.Runtime.DataDir = filepath.Join(root, "data")
+	cfg.Runtime.TestMode = false
+	service := NewGeoIPService(cfg)
+	if err := service.Initialize(); err != nil {
+		t.Fatalf("Initialize() with upstream datasets: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := service.Close(); err != nil {
+			t.Errorf("close GeoIP readers: %v", err)
+		}
+	})
+	if service.asnDB == nil || service.countryDB == nil || service.cityDB == nil || service.cityDBv6 == nil {
+		t.Fatalf("upstream databases are unavailable: ASN=%t Country=%t CityIPv4=%t CityIPv6=%t", service.asnDB != nil, service.countryDB != nil, service.cityDB != nil, service.cityDBv6 != nil)
+	}
+	for _, database := range []string{"asn", "country", "city_ipv4", "city_ipv6"} {
+		if _, err := lastUpdated(service.dataDir, database); err != nil {
+			t.Errorf("missing %s update marker: %v", database, err)
+		}
 	}
 }
 

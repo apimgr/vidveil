@@ -25,6 +25,29 @@ type ServerHelpData struct {
 	Pages   []HelpPageLink `json:"pages"`
 }
 
+// HomepageData is the shared server-rendered and JSON homepage model.
+type HomepageData struct {
+	Title       string            `json:"title"`
+	Description string            `json:"description"`
+	Sections    []HomepageSection `json:"sections"`
+}
+
+// HomepageSection groups related links on the public homepage.
+type HomepageSection struct {
+	ID          string         `json:"id"`
+	Title       string         `json:"title"`
+	Description string         `json:"description"`
+	Items       []HomepageItem `json:"items"`
+}
+
+// HomepageItem is one validated link rendered within a homepage section.
+type HomepageItem struct {
+	ID          string `json:"id"`
+	Label       string `json:"label"`
+	URL         string `json:"url"`
+	Description string `json:"description"`
+}
+
 // ErrorEnvelope is the common error response used by JSON API operations.
 type ErrorEnvelope struct {
 	OK      bool   `json:"ok"`
@@ -455,6 +478,7 @@ type MCPResponse struct {
 // routeDefinitions is the canonical static API inventory. Runtime handlers
 // bind to these operation IDs; generators consume this same metadata.
 var routeDefinitions = []Definition{
+	{Method: http.MethodGet, Path: "/api/{api_version}/homepage", OperationID: "getHomepageData", Summary: "Get homepage content", Auth: "none", Listed: true, Request: map[string]any{}, Response: Envelope{Data: HomepageData{}}, Message: "Retrieved successfully"},
 	{Method: http.MethodGet, Path: "/api/{api_version}/search", OperationID: "searchVideos", Summary: "Search videos", Auth: "none", Listed: true, Request: SearchQueryParameters{}, Response: SearchResultResponse{}, Primary: "results", Message: "Retrieved successfully"},
 	{Method: http.MethodPost, Path: "/api/{api_version}/search/batch", OperationID: "batchSearch", Summary: "Batch search", Auth: "none", Listed: true, Request: BatchSearchRequest{}, Response: BatchSearchResponse{}, Message: "Retrieved successfully"},
 	{Method: http.MethodGet, Path: "/api/{api_version}/bangs", OperationID: "listBangs", Summary: "List search bangs", Auth: "none", Listed: true, Request: map[string]any{}, Response: BangListResponse{}, Primary: "bangs", Message: "Retrieved successfully"},

@@ -13,17 +13,31 @@
     <main class="page-home container container-lg" id="main-content" role="main">
         <div class="home-hero">
         <h1 class="page-title home-title">{{.Title}}</h1>
-        <p class="home-description">{{.Description}}</p>
+        {{if .Description}}<p class="home-description">{{.Description}}</p>{{end}}
         <form action="{{ path "/search" }}" method="get" class="search-form search-form--large" role="search" aria-label="{{ t "a11y.video_search" }}">
             <label for="search-input" class="visually-hidden">{{ t "a11y.search_query" }}</label>
             <div class="search-wrapper">
                 <input type="text" id="search-input" class="search-input" name="q" placeholder="{{ t "search.placeholder" }}" autofocus required aria-required="true" aria-label="{{ t "a11y.search_input" }}">
             </div>
             <button type="submit" class="search-btn" aria-label="{{ t "search.button" }}">{{ t "search.button" }}</button>
+            {{template "public/filters" (dict "ShowEngines" true "Compact" false)}}
         </form>
         <p class="bang-hint">{{ t "search.bang_prefix" }} <code class="bang-code">!ph</code> PornHub, <code class="bang-code">!rt</code> RedTube, <code class="bang-code">!xv</code> XVideos, <code class="bang-code">!xh</code> xHamster</p>
         </div>
-        <div class="engine-stats" role="contentinfo" aria-label="{{ t "a11y.service_stats" }}">
+        {{range .Sections}}
+        <section class="section-card" aria-labelledby="homepage-section-{{.ID}}">
+            <h2 class="section-card-title" id="homepage-section-{{.ID}}">{{.Title}}</h2>
+            {{if .Description}}<p class="section-description">{{.Description}}</p>{{end}}
+            {{if .Items}}
+            <ul class="hub-list">
+                {{range .Items}}
+                <li><a href="{{.URL}}">{{.Label}}</a>{{if .Description}} <span>{{.Description}}</span>{{end}}</li>
+                {{end}}
+            </ul>
+            {{end}}
+        </section>
+        {{end}}
+        <div class="engine-stats" role="group" aria-label="{{ t "a11y.service_stats" }}">
             <span class="stat"><strong class="stat-value">{{.EngineCount}}</strong> {{ t "home.engines" }}</span>
             <span class="divider" aria-hidden="true">|</span>
             <span class="stat">{{ t "home.no_tracking" }}</span>

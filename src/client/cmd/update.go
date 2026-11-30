@@ -18,13 +18,13 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/apimgr/vidveil/src/client/api"
 	paths "github.com/apimgr/vidveil/src/client/paths"
 	projecttemp "github.com/apimgr/vidveil/src/paths"
+	"golang.org/x/mod/semver"
 )
 
 // CLIUpdateValidBranches enumerates branches per AI.md PART 22.
@@ -39,6 +39,7 @@ var CLIUpdateValidBranches = map[string]bool{
 }
 
 const cliUpdateRestartedEnv = "VIDVEIL_CLI_UPDATE_RESTARTED"
+const cliUpdateOldVersionEnv = "VIDVEIL_CLI_UPDATE_OLD_VERSION"
 
 const cliUpdateHTTPTimeout = 30 * time.Second
 
@@ -161,7 +162,6 @@ func runCLIUpdateApply() error {
 
 	fmt.Println()
 	fmt.Println("Downloading update...")
-	log.Printf("event=cli.update_started version=%s", info.LatestVersion)
 	token := ""
 	if cliConfig != nil {
 		token = cliConfig.Server.Token
@@ -181,7 +181,7 @@ func runCLIUpdateApply() error {
 
 	fmt.Println("Verifying SHA-256 checksum...")
 	if err := verifyCLIBinaryChecksum(tmpPath, info.Checksum); err != nil {
-		log.Printf("event=cli.update_checksum_invalid")
+		logCLIUpdateAudit("cli.update_checksum_invalid", fmt.Sprintf("current_version=%s new_version=%s os_arch=%s", info.CurrentVersion, info.LatestVersion, runtime.GOOS+"-"+runtime.GOARCH))
 		return fmt.Errorf("checksum verification failed: %w", err)
 	}
 
@@ -190,7 +190,11 @@ func runCLIUpdateApply() error {
 		return fmt.Errorf("resolving executable path: %w", err)
 	}
 
+	if err := os.Setenv(cliUpdateOldVersionEnv, info.CurrentVersion); err != nil {
+		return fmt.Errorf("recording update version: %w", err)
+	}
 	if err := replaceCLIBinary(execPath, tmpPath); err != nil {
+		_ = os.Unsetenv(cliUpdateOldVersionEnv)
 		if isCLIBinaryPermissionError(err) {
 			fmt.Fprintf(os.Stderr, "you do not have permission to update %s; ask your admin or move the binary to a writable path\n", execPath)
 			return err
@@ -200,6 +204,7 @@ func runCLIUpdateApply() error {
 
 	fmt.Println("Update installed; re-executing...")
 	if err := restartCLI(execPath); err != nil {
+		_ = os.Unsetenv(cliUpdateOldVersionEnv)
 		fmt.Fprintf(os.Stderr, "re-exec failed; please rerun the command manually: %v\n", err)
 		return err
 	}
@@ -217,7 +222,18 @@ func logCLIUpdateCompletionIfRestarted() {
 		return
 	}
 	_ = os.Unsetenv(cliUpdateRestartedEnv)
-	log.Printf("event=cli.update_completed version=%s", Version)
+	oldVersion := os.Getenv(cliUpdateOldVersionEnv)
+	_ = os.Unsetenv(cliUpdateOldVersionEnv)
+	logCLIUpdateAudit("cli.update_completed", fmt.Sprintf("old_version=%s new_version=%s os_arch=%s", oldVersion, strings.TrimPrefix(Version, "v"), runtime.GOOS+"-"+runtime.GOARCH))
+}
+
+func logCLIUpdateAudit(event, fields string) {
+	writers := []io.Writer{os.Stderr}
+	if cliLogOutputFile != nil {
+		writers = []io.Writer{cliLogOutputFile, os.Stderr}
+	}
+	logger := log.New(io.MultiWriter(writers...), "", log.LstdFlags|log.LUTC)
+	logger.Printf("event=%s %s", event, fields)
 }
 
 func runCLIUpdateBranch(branch string) error {
@@ -274,7 +290,8 @@ func CheckCLIUpdate() (*CLIUpdateInfo, error) {
 		}, nil
 	}
 	if !ok || versionInfo.Version == "" {
-		return nil, fmt.Errorf("server has no CLI release for %s", platform)
+		currentVersion := strings.TrimPrefix(Version, "v")
+		return &CLIUpdateInfo{CurrentVersion: currentVersion, LatestVersion: currentVersion}, nil
 	}
 	currentVersion := strings.TrimPrefix(Version, "v")
 	latestVersion := strings.TrimPrefix(versionInfo.Version, "v")
@@ -299,8 +316,18 @@ func CheckCLIUpdate() (*CLIUpdateInfo, error) {
 // newer client. An empty minimum means the server has not configured a floor.
 func cliMinimumVersionError(currentVersion, minimumVersion string) error {
 	minimumVersion = strings.TrimPrefix(strings.TrimSpace(minimumVersion), "v")
-	if minimumVersion == "" || compareCLIVersions(currentVersion, minimumVersion) >= 0 {
+	if minimumVersion == "" {
 		return nil
+	}
+	currentFormat, currentValid := cliVersionFormat(currentVersion)
+	minimumFormat, minimumValid := cliVersionFormat(minimumVersion)
+	if !minimumValid {
+		return nil
+	}
+	if currentValid && currentFormat == minimumFormat {
+		if currentFormat == "devel" && currentVersion == minimumVersion || currentFormat != "devel" && compareCLIVersions(currentVersion, minimumVersion) >= 0 {
+			return nil
+		}
 	}
 	return fmt.Errorf("this CLI is too old; the server requires %s — run '%s --update yes' to upgrade", minimumVersion, BinaryName)
 }
@@ -308,6 +335,10 @@ func cliMinimumVersionError(currentVersion, minimumVersion string) error {
 // shouldAutoUpdateCLI decides whether a newer version is installed silently.
 func shouldAutoUpdateCLI(updateAvailable, autoUpdateEnabled, interactive bool) bool {
 	return updateAvailable && autoUpdateEnabled && !interactive
+}
+
+func shouldInstallCLIUpdate(updateAvailable, autoUpdateEnabled, explicitConsent, interactive bool) bool {
+	return updateAvailable && (explicitConsent || shouldAutoUpdateCLI(updateAvailable, autoUpdateEnabled, interactive))
 }
 
 // promptForCLIUpdate asks an interactive user whether to install an available
@@ -341,7 +372,7 @@ func checkCLIUpdateBeforeRequests(interactive bool) error {
 		return nil
 	}
 	if err := cliMinimumVersionError(Version, discovery.CLIMinVersion); err != nil {
-		log.Printf("event=cli.update_forced")
+		logCLIUpdateAudit("cli.update_forced", fmt.Sprintf("current_version=%s minimum_version=%s", strings.TrimPrefix(Version, "v"), strings.TrimPrefix(discovery.CLIMinVersion, "v")))
 		fmt.Fprintln(os.Stderr, err)
 		return err
 	}
@@ -356,8 +387,8 @@ func checkCLIUpdateBeforeRequests(interactive bool) error {
 		return nil
 	}
 
-	install := shouldAutoUpdateCLI(true, cliConfig.Update.Auto || updateConsentProvided, interactive)
-	if interactive {
+	install := shouldInstallCLIUpdate(true, cliConfig.Update.Auto, updateConsentProvided, interactive)
+	if interactive && !updateConsentProvided {
 		install, err = promptForCLIUpdate(os.Stdin, os.Stderr)
 		if err != nil {
 			return err
@@ -637,63 +668,73 @@ func verifyCLIBinaryChecksum(binaryPath, expected string) error {
 }
 
 func compareCLIVersions(a, b string) int {
-	aNumbers, aPrerelease, aValid := parseCLIVersion(a)
-	bNumbers, bPrerelease, bValid := parseCLIVersion(b)
-	if aValid != bValid {
-		if aValid {
-			return 1
-		}
-		return -1
+	a = strings.TrimPrefix(strings.TrimSpace(a), "v")
+	b = strings.TrimPrefix(strings.TrimSpace(b), "v")
+	aFormat, aValid := cliVersionFormat(a)
+	bFormat, bValid := cliVersionFormat(b)
+	if !aValid || !bValid {
+		return 0
 	}
-	if !aValid {
+	if aFormat != bFormat {
+		return 1
+	}
+	switch aFormat {
+	case "stable":
+		return semver.Compare("v"+a, "v"+b)
+	case "beta":
+		aBeta, _, _ := parseCLIBetaVersion(a)
+		bBeta, _, _ := parseCLIBetaVersion(b)
+		return aBeta.Compare(bBeta)
+	case "devel":
 		if a == b {
 			return 0
 		}
-		return strings.Compare(a, b)
+		return 1
 	}
-	for index := range aNumbers {
-		if aNumbers[index] > bNumbers[index] {
-			return 1
-		}
-		if aNumbers[index] < bNumbers[index] {
-			return -1
-		}
-	}
-	if aPrerelease == bPrerelease {
-		return 0
-	}
-	if aPrerelease {
-		return -1
-	}
-	return 1
+	return 0
 }
 
-func parseCLIVersion(version string) ([3]int, bool, bool) {
-	var numbers [3]int
+func cliVersionFormat(version string) (string, bool) {
 	version = strings.TrimPrefix(strings.TrimSpace(version), "v")
-	if len(version) == 14 && allVersionDigits(version) {
-		return numbers, false, false
+	if _, isBeta, malformedBeta := parseCLIBetaVersion(version); malformedBeta {
+		return "", false
+	} else if isBeta {
+		return "beta", true
 	}
-	core, prerelease, _ := strings.Cut(version, "-")
-	core, _, _ = strings.Cut(core, "+")
-	parts := strings.Split(core, ".")
-	if len(parts) < 1 || len(parts) > 3 {
-		return numbers, false, false
+	if strings.Count(version, ".") == 2 && semver.IsValid("v"+version) && semver.Prerelease("v"+version) == "" && semver.Build("v"+version) == "" {
+		return "stable", true
 	}
-	for index, part := range parts {
-		if part == "" {
-			return numbers, false, false
+	if isCLICommitID(version) {
+		return "devel", true
+	}
+	return "", false
+}
+
+func isCLICommitID(version string) bool {
+	if len(version) < 7 || len(version) >= 40 {
+		return false
+	}
+	for _, character := range version {
+		if !strings.ContainsRune("0123456789abcdef", character) {
+			return false
 		}
-		parsed, err := strconv.Atoi(part)
-		if err != nil || parsed < 0 {
-			return numbers, false, false
-		}
-		numbers[index] = parsed
 	}
-	for index := len(parts); index < len(numbers); index++ {
-		numbers[index] = 0
+	return true
+}
+
+func parseCLIBetaVersion(version string) (time.Time, bool, bool) {
+	if !strings.Contains(version, "beta") {
+		return time.Time{}, false, false
 	}
-	return numbers, prerelease != "", true
+	stamp, suffix, found := strings.Cut(version, "-")
+	if !found || suffix != "beta" || len(stamp) != 14 || !allVersionDigits(stamp) {
+		return time.Time{}, false, true
+	}
+	parsed, err := time.Parse("20060102150405", stamp)
+	if err != nil || parsed.Format("20060102150405") != stamp {
+		return time.Time{}, false, true
+	}
+	return parsed, true, false
 }
 
 func allVersionDigits(value string) bool {

@@ -2,7 +2,10 @@
 // AI.md PART 22: deterministic coverage for cumulative update-channel matching.
 package maintenance
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 func TestMatchesBranch(t *testing.T) {
 	cases := []struct {
@@ -12,12 +15,15 @@ func TestMatchesBranch(t *testing.T) {
 		branch string
 		want   bool
 	}{
-		{"stable release matches stable branch", "1.2.3", false, "stable", true},
-		{"stable release matches beta branch", "1.2.3", false, "beta", true},
-		{"stable release matches devel branch", "1.2.3", false, "devel", true},
-		{"beta prerelease matches beta branch", "1.2.3-beta", true, "beta", true},
-		{"beta prerelease matches devel branch", "1.2.3-beta", true, "devel", true},
-		{"beta prerelease excluded from stable branch", "1.2.3-beta", true, "stable", false},
+		{"stable release matches stable branch", "v1.2.3", false, "stable", true},
+		{"stable release matches beta branch", "v1.2.3", false, "beta", true},
+		{"stable release matches devel branch", "v1.2.3", false, "devel", true},
+		{"beta prerelease matches beta branch", "20261130123000-beta", true, "beta", true},
+		{"beta prerelease matches devel branch", "20261130123000-beta", true, "devel", true},
+		{"beta prerelease excluded from stable branch", "20261130123000-beta", true, "stable", false},
+		{"malformed beta timestamp excluded", "202611301230-beta", true, "beta", false},
+		{"invalid beta calendar date excluded", "20260230000000-beta", true, "devel", false},
+		{"non-semver stable tag excluded", "latest", false, "beta", false},
 		{"devel release matches devel branch", "devel", true, "devel", true},
 		{"devel release excluded from beta branch", "devel", true, "beta", false},
 		{"devel release excluded from stable branch", "devel", true, "stable", false},
@@ -32,5 +38,83 @@ func TestMatchesBranch(t *testing.T) {
 					tc.tag, tc.prerel, tc.branch, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestCompareVersions(t *testing.T) {
+	tests := []struct {
+		name string
+		a    string
+		b    string
+		want int
+	}{
+		{name: "stable semver", a: "1.10.0", b: "1.9.9", want: 1},
+		{name: "semver prerelease", a: "1.0.0-rc.2", b: "1.0.0-rc.1", want: 1},
+		{name: "beta timestamp", a: "20261130123000-beta", b: "20261130122959-beta", want: 1},
+		{name: "cross format incomparable", a: "20261130123000-beta", b: "1.2.3", want: 0},
+		{name: "malformed beta incomparable", a: "202611301230-beta", b: "20261130122959-beta", want: 0},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := compareVersions(test.a, test.b); got != test.want {
+				t.Fatalf("compareVersions(%q, %q) = %d, want %d", test.a, test.b, got, test.want)
+			}
+		})
+	}
+}
+
+func TestIsNewerRelease(t *testing.T) {
+	published := time.Date(2026, time.November, 30, 12, 30, 0, 0, time.UTC)
+	currentPublished := published.Add(-time.Hour)
+	tests := []struct {
+		name       string
+		latest     string
+		current    string
+		currentAt  time.Time
+		hasCurrent bool
+		buildEpoch int64
+		want       bool
+	}{
+		{name: "newer beta timestamp", latest: "20261130123000-beta", current: "20261130122959-beta", want: true},
+		{name: "cross format compares exact current release publication", latest: "20261130123000-beta", current: "1.2.3", currentAt: currentPublished, hasCurrent: true, buildEpoch: published.Unix() + 1, want: true},
+		{name: "cross format rejects candidate older than current publication", latest: "20261130123000-beta", current: "1.2.3", currentAt: published, hasCurrent: true, buildEpoch: published.Unix() - 1, want: false},
+		{name: "cross format falls back to build epoch when current release is missing", latest: "20261130123000-beta", current: "1.2.3", buildEpoch: published.Unix() - 1, want: true},
+		{name: "cross format without baseline is not newer", latest: "20261130123000-beta", current: "1.2.3", want: false},
+		{name: "newer stable semver", latest: "1.2.4", current: "1.2.3", want: true},
+		{name: "older stable version", latest: "1.2.3", current: "1.2.4", want: false},
+		{name: "same version is current", latest: "1.2.3", current: "1.2.3", want: false},
+		{name: "devel release compares to matching stable release publication", latest: "devel", current: "1.2.3", currentAt: currentPublished, hasCurrent: true, buildEpoch: published.Unix() + 1, want: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := isNewerRelease(test.latest, test.current, published, test.currentAt, test.hasCurrent, test.buildEpoch); got != test.want {
+				t.Fatalf("isNewerRelease() = %t, want %t", got, test.want)
+			}
+		})
+	}
+}
+
+func TestSelectLatestReleaseUsesSpecificationOrdering(t *testing.T) {
+	stableOld := GitHubRelease{TagName: "v1.9.0", PublishedAt: time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)}
+	stableLatest := GitHubRelease{TagName: "v1.10.0", PublishedAt: time.Date(2026, 11, 30, 12, 10, 0, 0, time.UTC)}
+	betaOld := GitHubRelease{TagName: "20261130120000-beta", Prerelease: true, PublishedAt: time.Date(2026, 11, 30, 12, 20, 0, 0, time.UTC)}
+	betaLatest := GitHubRelease{TagName: "20261130130000-beta", Prerelease: true, PublishedAt: time.Date(2026, 11, 30, 12, 30, 0, 0, time.UTC)}
+	devel := GitHubRelease{TagName: "devel", Prerelease: true, PublishedAt: time.Date(2026, 11, 30, 12, 40, 0, 0, time.UTC)}
+	releases := []GitHubRelease{devel, stableOld, betaOld, stableLatest, betaLatest}
+
+	if got := selectLatestRelease("stable", releases); got == nil || got.TagName != stableLatest.TagName {
+		t.Errorf("stable candidate = %+v, want %s by SemVer", got, stableLatest.TagName)
+	}
+	if got := selectLatestRelease("beta", releases); got == nil || got.TagName != betaLatest.TagName {
+		t.Errorf("beta candidate = %+v, want %s by beta timestamp then publication time", got, betaLatest.TagName)
+	}
+	if got := selectLatestRelease("devel", releases); got == nil || got.TagName != devel.TagName {
+		t.Errorf("devel candidate = %+v, want newest published release %s", got, devel.TagName)
+	}
+
+	stableTie := stableLatest
+	stableTie.PublishedAt = betaLatest.PublishedAt
+	if got := selectLatestRelease("beta", []GitHubRelease{betaLatest, stableTie}); got == nil || got.TagName != stableTie.TagName {
+		t.Errorf("beta publication-time tie = %+v, want stable release %s", got, stableTie.TagName)
 	}
 }

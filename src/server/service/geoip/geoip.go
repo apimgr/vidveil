@@ -23,8 +23,8 @@ import (
 
 // Database URLs per AI.md PART 19.
 const (
-	ASNURL     = "https://github.com/sapics/ip-location-db/releases/download/latest/iptoasn-asn.mmdb"
-	CountryURL = "https://github.com/sapics/ip-location-db/releases/download/latest/iptoasn-country.mmdb"
+	ASNURL     = "https://github.com/sapics/ip-location-db/releases/download/latest/origin-asn.mmdb"
+	CountryURL = "https://github.com/sapics/ip-location-db/releases/download/latest/user-country.mmdb"
 	CityURL    = "https://github.com/sapics/ip-location-db/releases/download/latest/dbip-city-ipv4.mmdb"
 	CityURLv6  = "https://github.com/sapics/ip-location-db/releases/download/latest/dbip-city-ipv6.mmdb"
 )
@@ -76,7 +76,6 @@ type countryRecord struct {
 	Country struct {
 		ISOCode string `maxminddb:"iso_code"`
 	} `maxminddb:"country"`
-	CountryCode string `maxminddb:"country_code"`
 }
 
 // cityRecord for city database queries
@@ -93,9 +92,6 @@ type cityRecord struct {
 
 func applyCountryRecord(result *GeoIPResult, record countryRecord) {
 	result.CountryCode = record.Country.ISOCode
-	if result.CountryCode == "" {
-		result.CountryCode = record.CountryCode
-	}
 }
 
 func applyCityRecord(result *GeoIPResult, record cityRecord) {
@@ -147,8 +143,7 @@ func (s *GeoIPService) Initialize() error {
 // downloadIfMissing downloads databases that don't exist
 func (s *GeoIPService) downloadIfMissing() error {
 	var updateErr error
-	tryDownload := func(name, url, path string) {
-		database := strings.TrimSuffix(filepath.Base(path), ".mmdb")
+	tryDownload := func(name, database, url, path string) {
 		if _, err := os.Stat(path); err == nil {
 			return
 		} else if !os.IsNotExist(err) {
@@ -168,10 +163,10 @@ func (s *GeoIPService) downloadIfMissing() error {
 		}
 		s.setUpdateFailed(database, false)
 	}
-	tryDownload("ASN", ASNURL, filepath.Join(s.dataDir, "iptoasn-asn.mmdb"))
-	tryDownload("country", CountryURL, filepath.Join(s.dataDir, "iptoasn-country.mmdb"))
-	tryDownload("city IPv4", CityURL, filepath.Join(s.dataDir, "dbip-city-ipv4.mmdb"))
-	tryDownload("city IPv6", CityURLv6, filepath.Join(s.dataDir, "dbip-city-ipv6.mmdb"))
+	tryDownload("ASN", "asn", ASNURL, filepath.Join(s.dataDir, "origin-asn.mmdb"))
+	tryDownload("country", "country", CountryURL, filepath.Join(s.dataDir, "user-country.mmdb"))
+	tryDownload("city IPv4", "city_ipv4", CityURL, filepath.Join(s.dataDir, "dbip-city-ipv4.mmdb"))
+	tryDownload("city IPv6", "city_ipv6", CityURLv6, filepath.Join(s.dataDir, "dbip-city-ipv6.mmdb"))
 	return updateErr
 }
 
@@ -229,7 +224,7 @@ func (s *GeoIPService) downloadFileWithClient(url, path string, client *http.Cli
 	if err := tmp.Close(); err != nil {
 		return cleanup(fmt.Errorf("close GeoIP database: %w", err))
 	}
-	if err := validateMMDB(tmpPath); err != nil {
+	if err := validateMMDBForDatabase(tmpPath, path); err != nil {
 		return cleanup(fmt.Errorf("validate GeoIP database: %w", err))
 	}
 	if err := os.Chmod(tmpPath, 0644); err != nil {
@@ -249,10 +244,10 @@ type databaseValidation struct {
 func databaseValidationForPath(path string) (databaseValidation, error) {
 	name := strings.TrimSuffix(filepath.Base(path), ".next")
 	switch name {
-	case "iptoasn-asn.mmdb":
-		return databaseValidation{databaseType: "asn ipv4", address: "8.8.8.8"}, nil
-	case "iptoasn-country.mmdb":
-		return databaseValidation{databaseType: "country ipvAll", address: "8.8.8.8"}, nil
+	case "origin-asn.mmdb":
+		return databaseValidation{databaseType: "ASN (compat=GeoLite2-ASN)", address: "8.8.8.8"}, nil
+	case "user-country.mmdb":
+		return databaseValidation{databaseType: "Country (compat=GeoLite2-Country)", address: "8.8.8.8"}, nil
 	case "dbip-city-ipv4.mmdb":
 		return databaseValidation{databaseType: "city ipv4", address: "8.8.8.8"}, nil
 	case "dbip-city-ipv6.mmdb":
@@ -263,11 +258,15 @@ func databaseValidationForPath(path string) (databaseValidation, error) {
 }
 
 func validateMMDB(path string) error {
-	expected, err := databaseValidationForPath(path)
+	return validateMMDBForDatabase(path, path)
+}
+
+func validateMMDBForDatabase(filePath, databasePath string) error {
+	expected, err := databaseValidationForPath(databasePath)
 	if err != nil {
 		return err
 	}
-	db, err := maxminddb.Open(path)
+	db, err := maxminddb.Open(filePath)
 	if err != nil {
 		return fmt.Errorf("open MMDB: %w", err)
 	}
@@ -365,8 +364,8 @@ func (s *GeoIPService) openDatabases() error {
 		}
 		*target = db
 	}
-	open("ASN", filepath.Join(s.dataDir, "iptoasn-asn.mmdb"), &s.asnDB)
-	open("country", filepath.Join(s.dataDir, "iptoasn-country.mmdb"), &s.countryDB)
+	open("ASN", filepath.Join(s.dataDir, "origin-asn.mmdb"), &s.asnDB)
+	open("country", filepath.Join(s.dataDir, "user-country.mmdb"), &s.countryDB)
 	open("city IPv4", filepath.Join(s.dataDir, "dbip-city-ipv4.mmdb"), &s.cityDB)
 	open("city IPv6", filepath.Join(s.dataDir, "dbip-city-ipv6.mmdb"), &s.cityDBv6)
 
@@ -567,10 +566,10 @@ func (s *GeoIPService) RestrictedContentIDs(ipStr string, isTor bool) []string {
 func (s *GeoIPService) Update() (retErr error) {
 	type update struct{ url, path, name string }
 	updates := []update{
-		{ASNURL, filepath.Join(s.dataDir, "iptoasn-asn.mmdb"), "iptoasn-asn"},
-		{CountryURL, filepath.Join(s.dataDir, "iptoasn-country.mmdb"), "iptoasn-country"},
-		{CityURL, filepath.Join(s.dataDir, "dbip-city-ipv4.mmdb"), "dbip-city-ipv4"},
-		{CityURLv6, filepath.Join(s.dataDir, "dbip-city-ipv6.mmdb"), "dbip-city-ipv6"},
+		{ASNURL, filepath.Join(s.dataDir, "origin-asn.mmdb"), "asn"},
+		{CountryURL, filepath.Join(s.dataDir, "user-country.mmdb"), "country"},
+		{CityURL, filepath.Join(s.dataDir, "dbip-city-ipv4.mmdb"), "city_ipv4"},
+		{CityURLv6, filepath.Join(s.dataDir, "dbip-city-ipv6.mmdb"), "city_ipv6"},
 	}
 	staged := make([]string, len(updates))
 	cleanup := func(primary error) error {
@@ -645,7 +644,7 @@ func (s *GeoIPService) Update() (retErr error) {
 // LastUpdate returns the most recent successful per-database replacement time.
 func (s *GeoIPService) LastUpdate() time.Time {
 	var latest time.Time
-	for _, name := range []string{"iptoasn-asn", "iptoasn-country", "dbip-city-ipv4", "dbip-city-ipv6"} {
+	for _, name := range []string{"asn", "country", "city_ipv4", "city_ipv6"} {
 		updated, err := lastUpdated(s.dataDir, name)
 		if err == nil && updated.After(latest) {
 			latest = updated
@@ -661,17 +660,18 @@ func (s *GeoIPService) RegisterHealthChecks(registry *health.Registry) {
 		return
 	}
 	for _, database := range []struct {
-		key  string
-		name string
-		path string
+		key    string
+		name   string
+		path   string
+		marker string
 	}{
-		{key: "geoip_asn", name: "asn", path: "iptoasn-asn.mmdb"},
-		{key: "geoip_country", name: "country", path: "iptoasn-country.mmdb"},
-		{key: "geoip_city_ipv4", name: "city_ipv4", path: "dbip-city-ipv4.mmdb"},
-		{key: "geoip_city_ipv6", name: "city_ipv6", path: "dbip-city-ipv6.mmdb"},
+		{key: "geoip_asn", name: "asn", path: "origin-asn.mmdb", marker: "asn"},
+		{key: "geoip_country", name: "country", path: "user-country.mmdb", marker: "country"},
+		{key: "geoip_city_ipv4", name: "city_ipv4", path: "dbip-city-ipv4.mmdb", marker: "city_ipv4"},
+		{key: "geoip_city_ipv6", name: "city_ipv6", path: "dbip-city-ipv6.mmdb", marker: "city_ipv6"},
 	} {
 		name := database.name
-		markerName := strings.TrimSuffix(database.path, ".mmdb")
+		markerName := database.marker
 		path := filepath.Join(s.dataDir, database.path)
 		_ = registry.Register(database.key, false, func() string {
 			s.mu.RLock()

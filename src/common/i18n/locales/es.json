@@ -731,6 +731,8 @@
   "history.imported": "{count} elementos importados",
   "history.invalid_file": "Archivo de historial no válido",
   "history.parse_failed": "Error al analizar el archivo de historial",
+  "homepage.description": "Busca videos en distintas fuentes con una experiencia que prioriza la privacidad.",
+  "homepage.title": "{project_name}",
   "home.engines": "motores",
   "home.no_tracking": "El historial de búsquedas no se conserva",
   "home.tor_support": "Compatible con Tor",

@@ -212,6 +212,15 @@ GET https://x.scour.li/api/v1/search?q={query}&page={page}&engines={engines}
 - `preview_first` - `1` to prioritise results with video preview URLs
 - `min_duration` - Minimum video duration in seconds
 
+### Homepage
+
+```http
+GET https://x.scour.li/api/v1/homepage
+```
+
+Returns the homepage title, description, and sections in the standard success
+envelope. The `/` HTML page renders the same content.
+
 **Response:**
 ```json
 {

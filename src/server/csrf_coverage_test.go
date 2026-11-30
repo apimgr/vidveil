@@ -5,9 +5,11 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -315,5 +317,56 @@ func TestCsrfMiddleware_PostTokenMatchViaForm(t *testing.T) {
 
 	if !called {
 		t.Fatal("next handler should run when form token matches")
+	}
+}
+
+func TestCsrfMiddleware_PostTokenMatchViaMultipartForm(t *testing.T) {
+	manager := csrfTestSecretManager(t)
+	mw := newCSRFMiddleware(csrfTestConfig(), nil, manager)
+	called := false
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called = true
+		if err := r.ParseMultipartForm(1 << 20); err != nil {
+			t.Errorf("parse multipart form: %v", err)
+			return
+		}
+		if got := r.FormValue("csrf_token"); got == "" {
+			t.Error("multipart csrf_token field is missing")
+		}
+		if _, _, err := r.FormFile("file"); err != nil {
+			t.Errorf("multipart upload is missing: %v", err)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	key, err := manager.Get(context.Background(), secret.CSRFTokenSecret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := csrfSignedTokenFrom(strings.NewReader(strings.Repeat("x", 32)), key, "")
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	if err := writer.WriteField("csrf_token", token); err != nil {
+		t.Fatal(err)
+	}
+	file, err := writer.CreateFormFile("file", "favorites.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := file.Write([]byte(`[]`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest(http.MethodPost, "/favorites/import", &body)
+	r.Header.Set("Content-Type", writer.FormDataContentType())
+	r.AddCookie(&http.Cookie{Name: csrfTokenCookieName, Value: token})
+	w := httptest.NewRecorder()
+	mw(next).ServeHTTP(w, r)
+	if !called {
+		t.Fatalf("multipart submission was rejected before its handler: status=%d body=%s", w.Code, w.Body.String())
+	}
+	if w.Code != http.StatusNoContent {
+		t.Errorf("status = %d, want 204", w.Code)
 	}
 }

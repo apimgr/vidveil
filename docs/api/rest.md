@@ -42,18 +42,21 @@ GET https://x.scour.li/api/v1/homepage
 ```
 
 The response uses the standard success envelope. `data` contains exactly
-`title`, `description`, and `sections`. When IDEA.md does not define homepage
-content, the defaults are the project name, an empty description, and an empty
-sections array. Each section has a stable slug `id`, `title`, `description`,
-and `items`; each item has `label`, `url`, and `description`. Section IDs are
-unique. Item URLs are same-origin absolute paths or HTTPS URLs.
+`title`, `description`, and `sections`. Human-readable fields use the request's
+active locale and the stable `homepage.*` translation keys. The default title
+is the project name and the localized description is a welcome lead; the
+sections array is empty when IDEA.md defines no sections. Each section has a
+stable slug `id`, localized `title` and `description`, and `items`; each item
+has a stable slug `id`, localized `label` and `description`, and `url`. Section
+IDs are unique in the response, and item IDs are unique within their section.
+Item URLs are same-origin absolute paths or HTTPS URLs.
 
 ```json
 {
   "ok": true,
   "data": {
     "title": "vidveil",
-    "description": "",
+    "description": "Search videos across sources with a privacy-first experience.",
     "sections": []
   }
 }

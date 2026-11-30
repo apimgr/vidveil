@@ -34,6 +34,42 @@ func TestDebugComponentsRendersThemeAndDirectionGallery(t *testing.T) {
 	}
 }
 
+func TestToastContainersAreNamedPoliteRegions(t *testing.T) {
+	const productionContainer = `<div id="toast-container" class="toast-container" role="region" aria-label="Notifications" aria-live="polite">`
+	const galleryExample = `<div class="toast-container" role="region" aria-label="Notifications" aria-live="polite">`
+	s := newTestServer(t)
+
+	pageRecorder := httptest.NewRecorder()
+	pageRequest := httptest.NewRequest(http.MethodGet, "/server/about", nil)
+	pageRequest.Header.Set("Accept", "text/html")
+	pageRequest.Header.Set("User-Agent", "Mozilla/5.0")
+	pageRequest.AddCookie(&http.Cookie{Name: "age_verified", Value: "1"})
+	s.router.ServeHTTP(pageRecorder, pageRequest)
+	if pageRecorder.Code != http.StatusOK {
+		t.Fatalf("about page status = %d, want %d", pageRecorder.Code, http.StatusOK)
+	}
+	if strings.Count(pageRecorder.Body.String(), `id="toast-container"`) != 1 || !strings.Contains(pageRecorder.Body.String(), productionContainer) {
+		t.Error("public page toast container must be a single named polite region")
+	}
+
+	galleryRecorder := httptest.NewRecorder()
+	s.handleDebugComponents(galleryRecorder, httptest.NewRequest(http.MethodGet, "/debug/components?gallery=1&theme=dark&dir=ltr", nil))
+	if galleryRecorder.Code != http.StatusOK {
+		t.Fatalf("component gallery status = %d, want %d", galleryRecorder.Code, http.StatusOK)
+	}
+	if strings.Contains(galleryRecorder.Body.String(), `id="toast-container"`) || !strings.Contains(galleryRecorder.Body.String(), galleryExample) {
+		t.Error("component gallery toast example must be a single named polite region")
+	}
+
+	componentTemplate, err := embeddedFS.ReadFile("template/component/toast.tmpl")
+	if err != nil {
+		t.Fatalf("read toast component template: %v", err)
+	}
+	if !strings.Contains(string(componentTemplate), productionContainer) {
+		t.Error("toast component template must define the named polite region")
+	}
+}
+
 func TestDebugComponentsRendersSelectedThemeAndDirection(t *testing.T) {
 	s := newTestServer(t)
 	recorder := httptest.NewRecorder()

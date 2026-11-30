@@ -731,6 +731,8 @@
   "history.imported": "{count} items imported",
   "history.invalid_file": "Invalid history file",
   "history.parse_failed": "Failed to parse history file",
+  "homepage.description": "Search videos across sources with a privacy-first experience.",
+  "homepage.title": "{project_name}",
   "home.engines": "engines",
   "home.no_tracking": "Search history is not retained",
   "home.tor_support": "Tor support",

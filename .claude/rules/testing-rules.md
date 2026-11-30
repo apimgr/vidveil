@@ -3,7 +3,7 @@
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
 ## CRITICAL - NEVER DO
-- Put test data, output, config, or runtime state in the project tree or directly under `/tmp`.
+- Keep test data, output, config, and runtime state out of the checkout and bare `/tmp`.
 - Run Go tests, builds, or binaries on the host.
 - Treat a local test or workflow parse as a substitute for real provider CI.
 - Add documentation outside the MkDocs/ReadTheDocs structure or leave user-facing behavior undocumented.

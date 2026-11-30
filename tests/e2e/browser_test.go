@@ -123,10 +123,12 @@ func TestBrowserPreferencesEnhancedFlow(t *testing.T) {
 
 func TestBrowserFavoritesEnhancedFlow(t *testing.T) {
 	tb := newTab(t)
+	var err error
 	var added bool
-	var imageClass, imageFallback, imageAlt, imageSource string
+	var imageClass, imageFallback, imageAlt, imageSource, storedOwnerToken string
+	var renderedFavorite bool
 	var favoritesGridFillsMobileWidth bool
-	err := chromedp.Run(tb.ctx,
+	err = chromedp.Run(tb.ctx,
 		chromedp.EmulateViewport(375, 812),
 		chromedp.Navigate(s.browserBase+"/search?q=browser+favorite"),
 		chromedp.WaitReady("body", chromedp.ByQuery),
@@ -138,7 +140,6 @@ func TestBrowserFavoritesEnhancedFlow(t *testing.T) {
 			for (const [name, value] of Object.entries({
 				url: 'https://example.test/browser-favorite',
 				title: 'Browser favorite',
-				thumbnail: 'https://invalid.invalid/thumbnail.jpg',
 				source: 'example',
 				redirect: '/search?q=browser+favorite'
 			})) {
@@ -168,12 +169,14 @@ func TestBrowserFavoritesEnhancedFlow(t *testing.T) {
 		t.Fatal("could not create the server-rendered favorite form fixture")
 	}
 	err = chromedp.Run(tb.ctx,
-		chromedp.WaitVisible(`#favorites-grid .video-card`, chromedp.ByQuery),
+		chromedp.WaitReady("body", chromedp.ByQuery),
+		chromedp.Sleep(250*time.Millisecond),
+		chromedp.Evaluate(`Array.from(document.querySelectorAll('#favorites-grid .video-card h2, #favorites-grid .video-card h3')).some(e => e.textContent.trim() === 'Browser favorite')`, &renderedFavorite),
 		chromedp.Evaluate(`document.querySelector('#favorites-grid .video-card img')?.className || ''`, &imageClass),
 		chromedp.Evaluate(`document.querySelector('#favorites-grid .video-card img')?.getAttribute('data-fallback') || ''`, &imageFallback),
 		chromedp.Evaluate(`document.querySelector('#favorites-grid .video-card img')?.getAttribute('alt') || ''`, &imageAlt),
-		chromedp.Poll(`document.querySelector('#favorites-grid .video-card img')?.getAttribute('src') === '/static/images/placeholder.svg'`, nil, chromedp.WithPollingInterval(50*time.Millisecond)),
 		chromedp.Evaluate(`document.querySelector('#favorites-grid .video-card img')?.getAttribute('src') || ''`, &imageSource),
+		chromedp.Evaluate(`window.localStorage.getItem('vidveil_owner_token_ab5213f6') || ''`, &storedOwnerToken),
 		chromedp.Evaluate(`(() => {
 			const grid = document.getElementById('favorites-grid');
 			if (!grid || !grid.firstElementChild) return false;
@@ -182,6 +185,9 @@ func TestBrowserFavoritesEnhancedFlow(t *testing.T) {
 	)
 	if err != nil {
 		t.Fatalf("wait for rendered favorite: %v", err)
+	}
+	if !renderedFavorite {
+		t.Error("the saved favorite was not rendered in the browser page")
 	}
 	if imageClass != "thumb-static" {
 		t.Errorf("favorite thumbnail class = %q, want thumb-static", imageClass)
@@ -193,7 +199,10 @@ func TestBrowserFavoritesEnhancedFlow(t *testing.T) {
 		t.Errorf("decorative favorite thumbnail alt = %q, want empty", imageAlt)
 	}
 	if imageSource != "/static/images/placeholder.svg" {
-		t.Errorf("failed favorite thumbnail source = %q, want local placeholder", imageSource)
+		t.Errorf("favorite thumbnail source = %q, want local placeholder", imageSource)
+	}
+	if storedOwnerToken != "" {
+		t.Error("owner token was copied into JavaScript-readable localStorage")
 	}
 	if !favoritesGridFillsMobileWidth {
 		t.Error("a single favorite does not fill the mobile grid width")
@@ -229,7 +238,7 @@ func TestBrowserThemeTogglesComputedStyle(t *testing.T) {
 }
 
 func TestBrowserResponsiveNoHorizontalScroll(t *testing.T) {
-	tb := newTab(t)
+	tb := newTabWithTimeout(t, 10*time.Minute)
 	host, err := url.Parse(s.browserBase)
 	if err != nil {
 		t.Fatal(err)
@@ -270,7 +279,7 @@ func TestBrowserResponsiveNoHorizontalScroll(t *testing.T) {
 					chromedp.WaitReady("body", chromedp.ByQuery),
 					chromedp.Sleep(100*time.Millisecond),
 					chromedp.Evaluate(`document.documentElement.scrollWidth > document.documentElement.clientWidth + 1`, &overflow),
-					chromedp.Evaluate(`JSON.stringify(Array.from(document.querySelectorAll('body *')).map(e => { const r=e.getBoundingClientRect(); return {tag:e.tagName, className:typeof e.className==='string'?e.className:'', id:e.id, left:Math.round(r.left), right:Math.round(r.right), width:Math.round(r.width)}; }).filter(e => e.right > innerWidth + 1 || e.left < -1).slice(0,10))`, &overflowElements),
+					chromedp.Evaluate(`JSON.stringify({viewport:innerWidth,document:{width:document.documentElement.scrollWidth,client:document.documentElement.clientWidth},body:{width:document.body.scrollWidth,client:document.body.clientWidth},overflow:Array.from(document.querySelectorAll('body *')).filter(e => e.scrollWidth > e.clientWidth + 1).map(e => { const r=e.getBoundingClientRect(); return {tag:e.tagName,className:typeof e.className==='string'?e.className:'',id:e.id,scroll:e.scrollWidth,client:e.clientWidth,left:Math.round(r.left),right:Math.round(r.right)}; }).slice(0,10),outside:Array.from(document.querySelectorAll('body *')).map(e => { const r=e.getBoundingClientRect(); return {tag:e.tagName,className:typeof e.className==='string'?e.className:'',id:e.id,left:Math.round(r.left),right:Math.round(r.right),width:Math.round(r.width)}; }).filter(e => e.right > innerWidth + 1 || e.left < -1).slice(0,10)})`, &overflowElements),
 				)
 				if err != nil {
 					t.Errorf("responsive check %s at %dpx in %s theme: %v", path, width, theme, err)

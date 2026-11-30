@@ -23,5 +23,6 @@
 - Filter markdown-only/documentation-only branch events while retaining weekly full-history security scans and scheduled/tag-triggered work.
 - Build the `:devel` container only in the Docker pipeline; standalone devel workflows publish rolling platform-binary artifacts.
 - Remove the exact disposable run directory at job completion; do not leave caches or generated outputs in the checkout.
+- Beta tags use the current 14-digit UTC timestamp form `YYYYMMDDHHMMSS-beta`; apply the current AI.md version and release rules to every provider.
 
 For complete details, see AI.md PART 27.

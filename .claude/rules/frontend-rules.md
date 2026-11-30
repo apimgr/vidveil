@@ -14,10 +14,13 @@
 - Apply `word-break: break-all`, `overflow-wrap: break-word`, and monospace styling to specified long strings; use the separate scroll-box treatment for onion/I2P copy targets.
 - Source about/help content from IDEA.md; source privacy, terms, and contact content/settings exactly as PART 16 specifies.
 - Keep every server page useful, complete, secure, localized, and consistent with real routes and behavior.
+- The `/` page and homepage API share one locale-resolved, validated data model; every homepage locale ships the stable keys, including translated section/item values when IDEA.md declares them.
+- Raw owner tokens remain in HttpOnly cookies and are never stored in JavaScript-readable storage. Browser favorite actions use the cookie-authorized same-origin route; `/api/**` remains Bearer-authenticated.
 
 ## KEY RULES
 - Server owns validation, rendering, formatting, and business logic. JavaScript is limited to browser-only enhancements.
 - Follow the page, theme, CSP, responsive breakpoint, form, and no-JS requirements in PART 16.
+- Every `/server/*` page uses the shared page shell and registry-driven hubs; each table scrolls only inside its `.table-wrapper`, and long content must wrap or use its specified scroll-box component.
 - Include the specified 640px small+ and 1280px large-desktop+ responsive breakpoints.
 - Verify layouts at the required narrow mobile widths without using global horizontal clipping to hide overflow.
 

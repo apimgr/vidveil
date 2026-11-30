@@ -611,21 +611,11 @@ async function fetchAPI(endpoint, options = {}) {
         if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS') {
             csrfHeaders['X-CSRF-Token'] = getCsrfToken();
         }
-        var ownerHeaders = {};
-        if (/^\/(?:v1\/)?favorites(?:\/|$)/.test(endpoint)) {
-            try {
-                var ownerToken = window.localStorage.getItem('vidveil_owner_token_ab5213f6');
-                if (ownerToken) ownerHeaders.Authorization = 'Bearer ' + ownerToken;
-            } catch (e) {
-                // The HttpOnly owner cookie keeps web forms usable without localStorage.
-            }
-        }
         const requestOptions = {
             ...options,
             headers: {
                 'Content-Type': 'application/json',
                 ...csrfHeaders,
-                ...ownerHeaders,
                 ...options.headers
             }
         };
@@ -633,14 +623,6 @@ async function fetchAPI(endpoint, options = {}) {
         let response = await fetch(apiURL(apiPath), requestOptions);
 
         if (!response.ok) {
-            if (/^\/(?:v1\/)?favorites(?:\/|$)/.test(endpoint) && (response.status === 401 || response.status === 403)) {
-                try { window.localStorage.removeItem('vidveil_owner_token_ab5213f6'); } catch (e) { /* Cookie-authorized forms remain available. */ }
-                if (ownerHeaders.Authorization) {
-                    var cookieHeaders = { ...requestOptions.headers };
-                    delete cookieHeaders.Authorization;
-                    response = await fetch(apiURL(apiPath), { ...requestOptions, headers: cookieHeaders });
-                }
-            }
             if (!response.ok) throw new Error(`API error: ${response.status}`);
         }
 
@@ -957,7 +939,8 @@ function handleDownloadClick(event, downloadUrl) {
 
 // ============================================================================
 // Favorites are server-owned resources. The owner cookie authorizes browser
-// forms; the optional localStorage token copy authorizes JavaScript API calls.
+// forms; browser enhancements use the same-origin page route and HttpOnly
+// owner cookie rather than exposing bearer credentials to JavaScript.
 // ============================================================================
 (function() {
     'use strict';
@@ -988,19 +971,6 @@ function handleDownloadClick(event, downloadUrl) {
         }
     }
 
-    function ownerToken() {
-        try {
-            return window.localStorage.getItem('vidveil_owner_token_ab5213f6') || '';
-        } catch (e) {
-            return '';
-        }
-    }
-
-    function hasWebOwner() {
-        var el = document.getElementById('favorites-data');
-        return !!el && el.getAttribute('data-has-owner') === '1';
-    }
-
     function webFavoritesRequest(method, fields) {
         var body = new URLSearchParams(fields || {});
         var headers = {'Accept': 'application/json'};
@@ -1028,10 +998,7 @@ function handleDownloadClick(event, downloadUrl) {
     }
 
     function refresh() {
-        var request = ownerToken()
-            ? fetchAPI('/v1/favorites')
-            : webFavoritesRequest('GET');
-        loadPromise = request.then(function(data) {
+        loadPromise = webFavoritesRequest('GET').then(function(data) {
             cache = normalize(data.favorites);
             return cache;
         }).catch(function() {
@@ -1048,15 +1015,6 @@ function handleDownloadClick(event, downloadUrl) {
         var island = loadFromDataIsland();
         if (island) {
             cache = island;
-            return Promise.resolve(cache);
-        }
-        try {
-            if (!window.localStorage.getItem('vidveil_owner_token_ab5213f6')) {
-                cache = [];
-                return Promise.resolve(cache);
-            }
-        } catch (e) {
-            cache = [];
             return Promise.resolve(cache);
         }
         if (loadPromise) {
@@ -1081,16 +1039,9 @@ function handleDownloadClick(event, downloadUrl) {
             thumbnail: video.thumbnail || '',
             source: video.source || ''
         };
-        // A browser create must pass through the frontend route so the server
-        // sets its HttpOnly owner cookie. /api/** remains Bearer-only; the
-        // returned token is only a localStorage convenience for later JS calls.
-        var request = !ownerToken()
-            ? webFavoritesRequest('POST', fields)
-            : fetchAPI('/v1/favorites', {method: 'POST', body: JSON.stringify(fields)});
-        return request.then(function(result) {
-            if (result.owner_token) {
-                try { window.localStorage.setItem('vidveil_owner_token_ab5213f6', result.owner_token); } catch (e) { /* The owner cookie remains authoritative for web forms. */ }
-            }
+        // Browser mutations use the same-origin page route so the server sets
+        // and reads the HttpOnly owner cookie. /api/** stays Bearer-only.
+        return webFavoritesRequest('POST', fields).then(function() {
             return refresh();
         });
     }
@@ -1100,28 +1051,19 @@ function handleDownloadClick(event, downloadUrl) {
         if (!existing) {
             return Promise.resolve();
         }
-        var request = !ownerToken() && hasWebOwner()
-            ? webFavoritesRequest('POST', {_method: 'DELETE', id: String(existing.id)})
-            : fetchAPI('/v1/favorites/' + existing.id, { method: 'DELETE' });
-        return request.then(function() {
+        return webFavoritesRequest('POST', {_method: 'DELETE', id: String(existing.id)}).then(function() {
             return refresh();
         });
     }
 
     function removeById(id) {
-        var request = !ownerToken() && hasWebOwner()
-            ? webFavoritesRequest('POST', {_method: 'DELETE', id: String(id)})
-            : fetchAPI('/v1/favorites/' + id, { method: 'DELETE' });
-        return request.then(function() {
+        return webFavoritesRequest('POST', {_method: 'DELETE', id: String(id)}).then(function() {
             return refresh();
         });
     }
 
     function clear() {
-        var request = !ownerToken() && hasWebOwner()
-            ? webFavoritesRequest('POST', {_method: 'DELETE'})
-            : fetchAPI('/v1/favorites', { method: 'DELETE' });
-        return request.then(function() {
+        return webFavoritesRequest('POST', {_method: 'DELETE'}).then(function() {
             return refresh();
         });
     }
@@ -3228,9 +3170,9 @@ window.addEventListener('offline', function() {
 }());
 
 // Copy button handler (AI.md PART 16: code-block copy button)
-// Handles .copy-btn elements with data-copy attribute or preceding .code-content sibling
+// Handles data-js-copy controls with data-copy or preceding .code-content value.
 document.addEventListener('click', function(e) {
-    var btn = e.target.closest('.copy-btn');
+    var btn = e.target.closest('[data-js-copy]');
     if (!btn) { return; }
     var text = btn.dataset.copy;
     if (!text) {

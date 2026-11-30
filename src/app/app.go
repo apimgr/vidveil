@@ -1310,6 +1310,7 @@ func run(ctx context.Context) error {
 	torStartupComplete := make(chan struct{})
 	torStartAttempted := false
 	configWatcher.OnReload(func(newCfg *config.AppConfig) {
+		srv.RefreshActiveRequestLimit()
 		applySchedulerConfig(sched, newCfg, logger)
 		if err := ipBlockSvc.SetConfig(newCfg.Server.Security.Allowlist, newCfg.Server.Security.BlockedIPs); err != nil {
 			logger.Warn("IP block config reload could not release allowlisted blocks", map[string]interface{}{"error": err.Error()})

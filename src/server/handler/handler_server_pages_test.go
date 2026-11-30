@@ -699,6 +699,39 @@ func TestServerHandler_HelpPage_Returns200(t *testing.T) {
 	}
 }
 
+func TestServerHandler_HelpPage_ShowsPublishedTorAndI2PAccess(t *testing.T) {
+	setRealTemplatesFS(t)
+	h := newServerHandler(t)
+	h.appConfig.Server.Tor.Expose = true
+	h.SetTorService(&testTorChecker{
+		enabled: true,
+		running: true,
+		info:    map[string]interface{}{"onion_address": "vidveil-example.onion"},
+	})
+	h.appConfig.Server.I2P.Expose = true
+	h.SetI2PService(fakeI2PChecker{enabled: true, address: "vidveil-example.b32.i2p"})
+	req := httptest.NewRequest(http.MethodGet, "/server/help", nil)
+	req.Header.Set("User-Agent", "Mozilla/5.0")
+	rr := httptest.NewRecorder()
+	h.HelpPage(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("HelpPage status = %d, want %d: %s", rr.Code, http.StatusOK, rr.Body.String())
+	}
+	for _, want := range []string{
+		`id="tor-access"`, `data-copy="vidveil-example.onion"`,
+		`id="i2p-access"`, `data-copy="vidveil-example.b32.i2p"`,
+		`class="onion-address copy-value"`, `class="i2p-address copy-value"`,
+		"https://www.torproject.org/download/", "https://geti2p.net/en/download", "https://i2pd.website/",
+	} {
+		if !strings.Contains(rr.Body.String(), want) {
+			t.Errorf("help page omits published overlay access detail %q", want)
+		}
+	}
+	if copyButtons := strings.Count(rr.Body.String(), `class="copy-btn"`); copyButtons != 7 || strings.Count(rr.Body.String(), `data-copy=`) != copyButtons || strings.Count(rr.Body.String(), `data-js-copy`) != copyButtons {
+		t.Errorf("help page copy controls = %d buttons, %d copy values and %d JavaScript hooks, want seven of each", copyButtons, strings.Count(rr.Body.String(), `data-copy=`), strings.Count(rr.Body.String(), `data-js-copy`))
+	}
+}
+
 // TermsPage renders the server terms-of-service template.
 func TestServerHandler_TermsPage_Returns200(t *testing.T) {
 	setRealTemplatesFS(t)

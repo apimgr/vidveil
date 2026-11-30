@@ -99,11 +99,15 @@ func TestGeoIPUpstreamDownloads(t *testing.T) {
 	if os.Getenv("VIDVEIL_TEST_GEOIP_UPSTREAM") != "1" {
 		t.Skip("set VIDVEIL_TEST_GEOIP_UPSTREAM=1 to verify live GeoIP release downloads")
 	}
-	base := filepath.Join(os.TempDir(), "apimgr")
-	if err := os.MkdirAll(base, 0o755); err != nil {
-		t.Fatalf("create project temp parent: %v", err)
+	projectTempDir := os.Getenv("PROJECT_TMP_DIR")
+	if projectTempDir == "" {
+		t.Fatal("PROJECT_TMP_DIR must be set to the project-scoped temporary directory")
 	}
-	root, err := os.MkdirTemp(base, "vidveil-")
+	runsDir := filepath.Join(projectTempDir, "runs")
+	if err := os.MkdirAll(runsDir, 0o755); err != nil {
+		t.Fatalf("create project test runs directory: %v", err)
+	}
+	root, err := os.MkdirTemp(runsDir, "geoip-upstream-")
 	if err != nil {
 		t.Fatalf("create project temp directory: %v", err)
 	}

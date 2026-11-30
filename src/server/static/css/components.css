@@ -3136,6 +3136,7 @@ a:focus-visible {
 .page-header .page-title {
     font-size: var(--font-size-3xl);
     margin-block-end: var(--space-2);
+    overflow-wrap: anywhere;
 }
 
 .page-subtitle {
@@ -3940,6 +3941,8 @@ a:focus-visible {
 
 /* Favorites page */
 .favorites-page {
+    width: 100%;
+    min-width: 0;
     max-width: 1400px;
     margin: 0 auto;
     padding: var(--space-6) var(--space-4);
@@ -4399,6 +4402,15 @@ dialog {
 }
 
 /* Tables */
+.table-wrapper {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
 .table {
   width: 100%;
   border-collapse: collapse;
@@ -4531,13 +4543,17 @@ dialog {
   display: flex;
   align-items: center;
   gap: var(--space-2);
+  min-width: 0;
   max-width: 100%;
   margin: var(--space-1) 0;
+  overflow: visible;
+  white-space: normal;
 }
 
 .code-block pre {
   flex: 1;
   min-width: 0;
+  max-width: 100%;
   margin: 0;
   overflow-x: auto;
   white-space: pre;
@@ -4556,6 +4572,10 @@ dialog {
   font-family: 'SF Mono', 'Fira Code', 'Consolas', monospace;
   font-size: var(--font-size-sm);
   -webkit-overflow-scrolling: touch;
+}
+
+code {
+  overflow-wrap: anywhere;
 }
 
 .copy-btn {

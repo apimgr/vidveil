@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -1123,10 +1124,69 @@ type RateLimitClassConfig struct {
 
 // LimitsConfig holds request limit settings
 type LimitsConfig struct {
-	MaxBodySize  string `yaml:"max_body_size"`
-	ReadTimeout  string `yaml:"read_timeout"`
-	WriteTimeout string `yaml:"write_timeout"`
-	IdleTimeout  string `yaml:"idle_timeout"`
+	MaxBodySize       string      `yaml:"max_body_size"`
+	MaxActiveRequests OptionalInt `yaml:"max_active_requests,omitempty"`
+	ReadTimeout       string      `yaml:"read_timeout"`
+	WriteTimeout      string      `yaml:"write_timeout"`
+	IdleTimeout       string      `yaml:"idle_timeout"`
+}
+
+// OptionalInt preserves whether an integer setting was explicitly configured.
+type OptionalInt struct {
+	Value   int
+	Present bool
+	Invalid bool
+}
+
+// UnmarshalYAML preserves malformed scalar values so validation can apply the
+// documented default without discarding the rest of the configuration.
+func (value *OptionalInt) UnmarshalYAML(node *yaml.Node) error {
+	value.Present = true
+	if node.Kind != yaml.ScalarNode || node.Tag != "!!int" {
+		value.Invalid = true
+		return nil
+	}
+	parsed, err := strconv.Atoi(node.Value)
+	if err != nil {
+		value.Invalid = true
+		return nil
+	}
+	value.Value = parsed
+	value.Invalid = false
+	return nil
+}
+
+// MarshalYAML keeps omitted optional values out of generated configuration.
+func (value OptionalInt) MarshalYAML() (any, error) {
+	if !value.Present {
+		return nil, nil
+	}
+	return value.Value, nil
+}
+
+// IsZero lets yaml.v3 omit an unset optional integer.
+func (value OptionalInt) IsZero() bool {
+	return !value.Present
+}
+
+// DefaultMaxActiveRequests returns the CPU-scaled request limit in PART 12.
+func DefaultMaxActiveRequests() int {
+	limit := runtime.NumCPU() * 64
+	if limit < 32 {
+		return 32
+	}
+	if limit > 4096 {
+		return 4096
+	}
+	return limit
+}
+
+// EffectiveMaxActiveRequests returns the configured limit or its CPU default.
+func EffectiveMaxActiveRequests(value OptionalInt) int {
+	if !value.Present || value.Invalid || value.Value < 1 || value.Value > 65536 {
+		return DefaultMaxActiveRequests()
+	}
+	return value.Value
 }
 
 // CompressionConfig holds compression settings
@@ -1595,9 +1655,8 @@ type WebSecurityConfig struct {
 	// fields" default 90.
 	DisclosureWindowDays int `yaml:"disclosure_window_days"`
 	// PolicyText overrides the default /server/security/policy body when set
-	// (config-file-driven per AI.md PART 11 "Security Administration" — there
-	// is no admin web route/API for this content).
-	PolicyText string `yaml:"policy_text"`
+	// through web.security.policy in the config file, per AI.md PART 11.
+	PolicyText string `yaml:"policy"`
 }
 
 // SEOCustomTag holds a custom site verification meta tag per AI.md PART 16
@@ -2956,6 +3015,11 @@ func collectYAMLOverrides(base, overlay *yaml.Node, prefix string, output *[]str
 // Rule: If config setting is invalid, warn and replace with default. Never fail startup.
 func validateConfig(cfg *AppConfig) {
 	defaults := DefaultAppConfig()
+	activeRequests := &cfg.Server.Limits.MaxActiveRequests
+	if activeRequests.Present && (activeRequests.Invalid || activeRequests.Value < 1 || activeRequests.Value > 65536) {
+		fmt.Fprintf(os.Stderr, "Warning: invalid server.limits.max_active_requests, using CPU-scaled default %d\n", DefaultMaxActiveRequests())
+		*activeRequests = OptionalInt{Value: DefaultMaxActiveRequests(), Present: true}
+	}
 	validateDatabaseConfig(&cfg.Server.Database, defaults.Server.Database)
 	validateLLMSConfig(&cfg.Web.LLMS)
 	if cfg.Web.Reports.RateLimitPerMinute <= 0 {

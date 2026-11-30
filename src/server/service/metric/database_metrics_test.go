@@ -4,27 +4,17 @@ package metric_test
 import (
 	"context"
 	"database/sql"
-	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
-	"github.com/apimgr/vidveil/src/paths"
 	"github.com/apimgr/vidveil/src/server/service/database"
 	"github.com/apimgr/vidveil/src/server/service/metric"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 )
 
 func TestRefreshOwnerTokenMetricsCountsOnlyActiveTokens(t *testing.T) {
-	base := filepath.Join(os.TempDir(), paths.ProjectOrg)
-	if err := os.MkdirAll(base, 0755); err != nil {
-		t.Fatal(err)
-	}
-	tempDir, err := os.MkdirTemp(base, paths.ProjectName+"-metrics-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(tempDir) })
+	tempDir := t.TempDir()
 	db, err := database.NewAppDatabase(database.DatabaseConfig{Driver: database.DriverSQLite, Path: filepath.Join(tempDir, "metrics.db")})
 	if err != nil {
 		t.Fatal(err)

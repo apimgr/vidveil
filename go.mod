@@ -32,6 +32,7 @@ require (
 	github.com/shirou/gopsutil/v4 v4.26.8
 	github.com/tdewolff/parse/v2 v2.8.16
 	github.com/tursodatabase/libsql-client-go v0.0.0-20240902231107-85af5b9d094d
+	github.com/yuin/goldmark v1.8.7
 	golang.org/x/crypto v0.58.0
 	golang.org/x/image v0.45.0
 	golang.org/x/net v0.62.0

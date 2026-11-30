@@ -2,7 +2,6 @@
 package config
 
 import (
-	"os"
 	"strings"
 	"testing"
 )
@@ -362,19 +361,7 @@ func TestSecChUaPlatform_AllPlatforms_NoPanic(t *testing.T) {
 // ── LoadAppConfig — config dir not found path ─────────────────────────────────
 
 func TestLoadAppConfig_NonExistentDir_ReturnsDefault(t *testing.T) {
-	base := os.TempDir() + "/apimgr"
-	if err := os.MkdirAll(base, 0755); err != nil {
-		t.Fatalf("create temporary base directory: %v", err)
-	}
-	tmp, err := os.MkdirTemp(base, "vidveil-cfg-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := os.RemoveAll(tmp); err != nil {
-			t.Errorf("remove temporary config directory: %v", err)
-		}
-	})
+	tmp := t.TempDir()
 
 	cfg, _, loadErr := LoadAppConfig(tmp+"/nonexistent", tmp)
 	if cfg == nil {
@@ -386,22 +373,10 @@ func TestLoadAppConfig_NonExistentDir_ReturnsDefault(t *testing.T) {
 // ── SaveAppConfig — round trip ────────────────────────────────────────────────
 
 func TestSaveAppConfig_TempFile_NoPanic(t *testing.T) {
-	base := os.TempDir() + "/apimgr"
-	if err := os.MkdirAll(base, 0755); err != nil {
-		t.Fatalf("create temporary base directory: %v", err)
-	}
-	tmp, err := os.MkdirTemp(base, "vidveil-save-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := os.RemoveAll(tmp); err != nil {
-			t.Errorf("remove temporary config directory: %v", err)
-		}
-	})
+	tmp := t.TempDir()
 
 	cfg := DefaultAppConfig()
-	err = SaveAppConfig(cfg, tmp+"/server.yml")
+	err := SaveAppConfig(cfg, tmp+"/server.yml")
 	if err != nil {
 		t.Errorf("SaveAppConfig: %v", err)
 	}

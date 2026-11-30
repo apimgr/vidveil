@@ -204,6 +204,39 @@ func TestHTTPRedirectHandler_RoutesACMEChallenge(t *testing.T) {
 	}
 }
 
+func TestHTTPRedirectServerHandlerLimitsAndInstruments(t *testing.T) {
+	s := newTestServer(t)
+	s.maxActiveRequests.Store(1)
+	s.activeRequests.Store(1)
+	before := s.metrics.GetRequestsTotal()
+	request := httptest.NewRequest(http.MethodGet, "http://example.com/", nil)
+	request.Host = "example.com"
+	response := httptest.NewRecorder()
+	s.httpRedirectServerHandler("443").ServeHTTP(response, request)
+	if response.Code != http.StatusServiceUnavailable || response.Header().Get("Retry-After") != "1" {
+		t.Fatalf("over-limit redirect response = %d, Retry-After %q; want 503 and 1", response.Code, response.Header().Get("Retry-After"))
+	}
+	if got := s.metrics.GetRequestsTotal(); got != before+1 {
+		t.Fatalf("redirect request total = %d, want %d", got, before+1)
+	}
+}
+
+func TestHTTPRedirectServerHandlerRoutesTorThroughSingleLimit(t *testing.T) {
+	s := newTestServer(t)
+	s.appConfig.Server.Tor.OnionAddress = "vidveil-example.onion"
+	s.maxActiveRequests.Store(1)
+	request := httptest.NewRequest(http.MethodGet, "http://vidveil-example.onion/", nil)
+	request.Host = "vidveil-example.onion"
+	response := httptest.NewRecorder()
+	s.httpRedirectServerHandler("443").ServeHTTP(response, request)
+	if response.Code == http.StatusServiceUnavailable {
+		t.Fatal("Tor request was rejected after being counted twice")
+	}
+	if got := s.activeRequests.Load(); got != 0 {
+		t.Fatalf("active request count after Tor handoff = %d, want 0", got)
+	}
+}
+
 func TestServeHTTPRedirectOn_ServesRedirect(t *testing.T) {
 	s := newTestServer(t)
 	s.SetSSLManager(&fakeTLSProvider{})

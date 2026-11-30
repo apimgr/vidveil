@@ -22,5 +22,6 @@
 - Persistent server runtime state is stored in the database area's `server_state` table; it is not a schema-version table.
 - Platform paths and privilege behavior must follow PART 4 for the target OS.
 - Resolve project temp data under `${TMPDIR:-$HOME/.local/tmp}/{project_org}/{internal_name}/`; use `runs/{run-id}/` for disposable work.
+- Reviewed against the current AI.md revision; its applicable PART 2, 3, and 4 requirements remain authoritative wherever this summary is brief.
 
 For complete details, see AI.md PART 2, 3, 4.

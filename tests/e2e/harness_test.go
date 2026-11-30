@@ -13,6 +13,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/cookiejar"
+	"net/http/httptest"
+	"net/http/httputil"
 	"net/url"
 	"os"
 	"os/exec"
@@ -23,6 +25,7 @@ import (
 
 	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/cdproto/runtime"
+	"github.com/chromedp/cdproto/security"
 	"github.com/chromedp/chromedp"
 )
 
@@ -36,11 +39,12 @@ type suite struct {
 	// localBase is the URL the Go test process uses (Tier 1)
 	localBase string
 	// browserBase is the URL the headless browser uses (Tiers 2 and 3)
-	browserBase string
-	server      *exec.Cmd
-	serverLog   *os.File
-	allocCtx    context.Context
-	allocCancel context.CancelFunc
+	browserBase  string
+	server       *exec.Cmd
+	serverLog    *os.File
+	browserProxy *httptest.Server
+	allocCtx     context.Context
+	allocCancel  context.CancelFunc
 }
 
 var s *suite
@@ -307,14 +311,30 @@ server:
 		return err
 	}
 
-	st.localBase = fmt.Sprintf("http://127.0.0.1:%d", port)
 	host := os.Getenv("E2E_SERVER_HOST")
 	if host == "" {
 		host = "127.0.0.1"
 	}
-	st.browserBase = fmt.Sprintf("http://%s:%d", host, port)
+	st.localBase = fmt.Sprintf("http://127.0.0.1:%d", port)
+	if err := st.waitReady(); err != nil {
+		return err
+	}
+	proxyListener, err := net.Listen("tcp", "0.0.0.0:0")
+	if err != nil {
+		return fmt.Errorf("listen for browser TLS proxy: %w", err)
+	}
+	proxyTarget, err := url.Parse(st.localBase)
+	if err != nil {
+		_ = proxyListener.Close()
+		return err
+	}
+	st.browserProxy = httptest.NewUnstartedServer(httputil.NewSingleHostReverseProxy(proxyTarget))
+	st.browserProxy.Listener = proxyListener
+	st.browserProxy.StartTLS()
+	proxyPort := proxyListener.Addr().(*net.TCPAddr).Port
+	st.browserBase = fmt.Sprintf("https://%s:%d", host, proxyPort)
 
-	return st.waitReady()
+	return nil
 }
 
 func (st *suite) waitReady() error {
@@ -421,6 +441,9 @@ func (st *suite) teardown() {
 	if st.allocCancel != nil {
 		st.allocCancel()
 	}
+	if st.browserProxy != nil {
+		st.browserProxy.Close()
+	}
 	st.stopServer()
 	if st.serverLog != nil {
 		_ = st.serverLog.Close()
@@ -482,14 +505,23 @@ type tab struct {
 }
 
 func newTab(t *testing.T) *tab {
+	return newTabWithTimeout(t, 90*time.Second)
+}
+
+func newTabWithTimeout(t *testing.T, duration time.Duration) *tab {
 	t.Helper()
 	ctx, cancel := chromedp.NewContext(s.allocCtx)
-	timed, timeout := context.WithTimeout(ctx, 90*time.Second)
+	timed, timeout := context.WithTimeout(ctx, duration)
 	browserURL, err := url.Parse(s.browserBase)
 	if err != nil {
 		t.Fatalf("parse browser server URL: %v", err)
 	}
-	if err := chromedp.Run(timed, network.SetCookie("age_verified", "1").WithDomain(browserURL.Hostname()).WithPath("/")); err != nil {
+	if err := chromedp.Run(timed,
+		chromedp.ActionFunc(func(ctx context.Context) error {
+			return security.SetIgnoreCertificateErrors(true).Do(ctx)
+		}),
+		network.SetCookie("age_verified", "1").WithDomain(browserURL.Hostname()).WithPath("/"),
+	); err != nil {
 		t.Fatalf("set E2E age verification cookie: %v", err)
 	}
 

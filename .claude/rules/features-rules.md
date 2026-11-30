@@ -15,6 +15,8 @@
 - Bound background work, retry/backoff, data retention, and resource use as specified.
 - Preserve the last usable GeoIP data on refresh failures and report health accurately.
 - GeoIP presets ship empty and contain only operator-authored country codes; never bundle or auto-apply a regulatory list.
+- GeoIP files come from the four canonical GitHub release assets in PART 19; do not use the retired jsDelivr assets or upstream `.sha256` files. Validate MMDB type, metadata, and known-address lookup before atomic replacement; update each database and freshness marker independently.
+- Release updates use strict stable SemVer ordering, timestamp ordering for beta tags, publication-time selection across beta/stable channels (stable wins ties), and the PART 22 running-build comparison rules.
 - Test restore/update failure paths and preserve recoverable state on errors.
 
 ## KEY RULES

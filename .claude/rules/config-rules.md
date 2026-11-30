@@ -22,5 +22,6 @@
 - No `.env` file may be required for runtime behavior.
 - Keep the frozen `internal_name` stable; project temp paths and persistent runtime paths derive from the canonical project identity, not a random run suffix.
 - Persistent runtime state such as owner-cookie migration deadlines belongs in the `server_state` database table, not configuration.
+- `server.limits.max_active_requests` defaults to `max(32, min(4096, logical CPUs × 64))`; omitted is normal, while present malformed or out-of-range overrides warn once and use that default. Reject excess executing handlers immediately with `503` and `Retry-After: 1`; apply changes by live reload.
 
 For complete details, see AI.md PART 5, 6, 12.

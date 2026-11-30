@@ -8,8 +8,6 @@ import (
 	"expvar"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -48,19 +46,7 @@ func newTestServerWithCfg(t *testing.T, modify func(cfg *config.AppConfig)) *Ser
 	if modify != nil {
 		modify(cfg)
 	}
-	base := filepath.Join(os.TempDir(), "apimgr")
-	if err := os.MkdirAll(base, 0755); err != nil {
-		t.Fatal(err)
-	}
-	tmp, err := os.MkdirTemp(base, "vidveil-srv-cfg-")
-	if err != nil {
-		t.Fatalf("MkdirTemp: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := os.RemoveAll(tmp); err != nil {
-			t.Errorf("remove temp dir: %v", err)
-		}
-	})
+	tmp := t.TempDir()
 	engineMgr := engine.NewEngineManager(cfg)
 	sched := scheduler.NewScheduler()
 	// The scheduler is ALWAYS running in production (AI.md PART 18); start it so
@@ -68,7 +54,7 @@ func newTestServerWithCfg(t *testing.T, modify func(cfg *config.AppConfig)) *Ser
 	sched.Start(context.Background())
 	t.Cleanup(sched.Stop)
 	var logger *logging.AppLogger
-	logger, err = logging.NewAppLogger(cfg)
+	logger, err := logging.NewAppLogger(cfg)
 	if err != nil {
 		logger = nil
 	}

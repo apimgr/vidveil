@@ -18,6 +18,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -108,6 +109,8 @@ type Server struct {
 	metrics            *handler.ServerMetrics
 	serverHandler      *handler.ServerHandler
 	emailService       *email.EmailService
+	activeRequests     atomic.Int64
+	maxActiveRequests  atomic.Int64
 	notifyDispatcher   *notify.Dispatcher
 	brandingImages     *branding.ImageCache
 	brandingCtx        context.Context
@@ -214,6 +217,7 @@ func NewServer(appConfig *config.AppConfig, configDir, dataDir string, engineMgr
 		metrics:            handler.NewMetrics(appConfig, engineMgr),
 		tokenActionLimiter: ratelimit.NewRateLimiter(true, 10, 15*60),
 	}
+	s.maxActiveRequests.Store(int64(config.EffectiveMaxActiveRequests(appConfig.Server.Limits.MaxActiveRequests)))
 	if migrationMgr != nil && migrationMgr.GetAppDatabase() != nil {
 		s.secretsMgr = secret.NewManager(migrationMgr.GetAppDatabase())
 	}
@@ -804,8 +808,7 @@ func (s *Server) setupMiddleware() {
 		return strings.EqualFold(proto, "https")
 	}))
 
-	// 10. Logger — LAST (innermost) per AI.md PART 5/16 spec so logs carry
-	// request_id and only log requests that reached the handler chain.
+	// Logger is LAST (innermost) per AI.md PART 5/16 so logs carry request_id.
 	// NOTE: chi's stock middleware.Logger is intentionally NOT used here — its
 	// DefaultLogFormatter logs r.RemoteAddr directly, which is blind to
 	// X-Forwarded-For/X-Real-IP/CF-Connecting-IP and defeats the trusted-proxy
@@ -813,6 +816,27 @@ func (s *Server) setupMiddleware() {
 	// requestLogMiddleware below reproduces the same console format but sources
 	// the IP through ResolveClientIP so console logs match the access log file.
 	s.router.Use(requestLogMiddleware)
+}
+
+func (s *Server) activeRequestLimitMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.activeRequests.Add(1) > s.maxActiveRequests.Load() {
+			s.activeRequests.Add(-1)
+			w.Header().Set("Retry-After", "1")
+			handler.SendNegotiatedError(w, r, handler.CodeMaintenance, handler.MsgMaintenance)
+			return
+		}
+		defer s.activeRequests.Add(-1)
+		next.ServeHTTP(w, r)
+	})
+}
+
+// RefreshActiveRequestLimit applies the configured limit after a live reload.
+func (s *Server) RefreshActiveRequestLimit() {
+	if s == nil || s.appConfig == nil {
+		return
+	}
+	s.maxActiveRequests.Store(int64(config.EffectiveMaxActiveRequests(s.appConfig.Server.Limits.MaxActiveRequests)))
 }
 
 // writeResponseTimingMiddleware pads state-changing requests to the common
@@ -1362,6 +1386,9 @@ func (s *Server) setupRoutes() {
 
 	// Prometheus labeled HTTP metrics per AI.md PART 20 (REQUIRED)
 	s.router.Use(svcmetrics.InstrumentMiddleware)
+	// Keep saturation responses inside the statistics, access-log, and
+	// Prometheus instrumentation already registered on the router.
+	s.router.Use(s.activeRequestLimitMiddleware)
 
 	// Tor hidden service request counter per AI.md PART 20
 	s.router.Use(torRequestMetricMiddleware)
@@ -2033,13 +2060,26 @@ func (s *Server) ServeHTTPRedirectOn(listener net.Listener, httpsPort string) er
 	idleTimeout := parseDuration(s.appConfig.Server.Limits.IdleTimeout, 120*time.Second)
 
 	redirectSrv := &http.Server{
-		Handler:      s.httpRedirectHandler(httpsPort),
+		Handler:      s.httpRedirectServerHandler(httpsPort),
 		ReadTimeout:  readTimeout,
 		WriteTimeout: writeTimeout,
 		IdleTimeout:  idleTimeout,
 	}
 	s.registerHTTPServer(redirectSrv)
 	return redirectSrv.Serve(listener)
+}
+
+func (s *Server) httpRedirectServerHandler(httpsPort string) http.Handler {
+	observedRedirect := middleware.RequestID(s.securityHeadersMiddleware(requestStatsMiddleware(s.metrics)(requestLogMiddleware(
+		svcmetrics.InstrumentMiddleware(s.activeRequestLimitMiddleware(s.httpRedirectHandler(httpsPort))),
+	))))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if urlvar.IsTorRequest(r) {
+			s.router.ServeHTTP(w, r)
+			return
+		}
+		observedRedirect.ServeHTTP(w, r)
+	})
 }
 
 func (s *Server) registerHTTPServer(server *http.Server) {

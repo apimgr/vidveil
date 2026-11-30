@@ -20,5 +20,6 @@
 - Service management must degrade safely when the target manager is unavailable.
 - Keep service lifecycle work and test runtime data in the resolved OS/project paths; do not create generated binaries or run artifacts in the checkout.
 - Handlers and health checks must receive the resolved OS-specific data path, including when operators use default paths.
+- Reviewed against the current AI.md revision; its applicable PART 23 and 24 requirements remain authoritative wherever this summary is brief.
 
 For complete details, see AI.md PART 23, 24.

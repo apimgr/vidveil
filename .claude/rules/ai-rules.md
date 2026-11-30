@@ -23,6 +23,7 @@
 - Do one coherent task at a time; check requirements every 3–5 changes and do not report completion while required checks remain pending.
 - Treat spec contradictions as template issues; do not silently “improve” the spec.
 - Re-read the live AI.md after it changes during a task; rule summaries never override it.
+- If AI.md is newer than `.claude/rules/`, refresh all rule summaries from the current PARTs before relying on them.
 - Clean only the saved run directory; prune stale runs only after checking for active processes or containers.
 
 For complete details, see AI.md PART 0, 1.

@@ -45,6 +45,7 @@ not features left pending implementation from the current `AI.md`.
 | Outbound  | GitHub Releases for `apimgr/vidveil`            | Scheduled and manual server self-update checks and downloads. The CLI reads release metadata from its configured server. | Existing server version remains installed; failed checks/downloads report an error. |
 | Outbound  | SMTP server (configurable)                    | Security-report notifications and researcher acknowledgements.         | Email delivery reports an error; the server keeps running. |
 | Inbound   | Tor hidden service (when `tor` is present)    | Same routes as the public surface.                                      | Hidden service disabled; clearnet unaffected. |
+| Inbound   | I2P eepsite (when enabled)                    | Same routes as the public surface through the I2P HTTP proxy.            | Eepsite disabled; clearnet unaffected.       |
 
 Analytics are disabled unless configured by the operator, and analytics
 scripts are served only after visitor consent. VidVeil does not contact a
@@ -144,5 +145,9 @@ the sitemap omits visitor-specific pages.
 
 When the `tor` binary is present at startup, VidVeil enables a hidden
 service automatically. Operators can inspect its status and address through
-the server's documented status interfaces. Clearnet routing is unaffected. See
+the server's documented status interfaces. When the I2P service is enabled,
+its published `.b32.i2p` address is available over an I2P HTTP proxy. The
+footer links to the matching access guide, and `/server/help` shows the address
+and connection steps only while the service is running and the address is
+published. Clearnet routing is unaffected. See
 [`admin-guide/security.md`](admin-guide/security.md) for operator detail.

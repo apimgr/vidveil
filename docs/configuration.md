@@ -635,6 +635,8 @@ server:
     global_burst: 240
   limits:
     max_body_size: 10MB
+    # Optional override; omit to use max(32, min(4096, logical CPUs × 64)).
+    # max_active_requests: 128
     read_timeout: 30s
     write_timeout: 30s
     idle_timeout: 120s
@@ -888,7 +890,7 @@ web:
     publish_pgp_key: false
     report_url: ""
     disclosure_window_days: 90
-    policy_text: ""
+    policy: ""
   csp:
     enabled: true
     mode: enforce

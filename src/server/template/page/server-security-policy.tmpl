@@ -13,7 +13,7 @@
         {{if .PolicyText}}
         <section class="section-card" aria-labelledby="security-policy-heading">
         <h2 class="section-card-title" id="security-policy-heading">{{ t "security.policy_window_title" }}</h2>
-        <p>{{.PolicyText}}</p>
+        {{.PolicyText | markdownDocumentToHTML}}
         </section>
         {{else}}
         <section class="section-card" aria-labelledby="security-policy-in-scope-heading">

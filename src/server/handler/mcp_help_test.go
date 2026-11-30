@@ -20,6 +20,9 @@ func TestHelpMCPPageRendersResolvedConnectionGuide(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("HelpMCPPage status = %d, want %d: %s", rr.Code, http.StatusOK, rr.Body.String())
 	}
+	if copyButtons := strings.Count(rr.Body.String(), `class="copy-btn"`); copyButtons != 4 || strings.Count(rr.Body.String(), `data-copy=`) != copyButtons || strings.Count(rr.Body.String(), `data-js-copy`) != copyButtons {
+		t.Errorf("MCP help copy controls = %d buttons, %d copy values and %d JavaScript hooks, want four of each", copyButtons, strings.Count(rr.Body.String(), `data-copy=`), strings.Count(rr.Body.String(), `data-js-copy`))
+	}
 	for _, want := range []string{
 		`id="overview"`, `id="endpoint"`, `id="authentication"`, `id="connect"`,
 		`id="tools"`, `id="limits"`, `id="troubleshooting"`, `id="project"`,

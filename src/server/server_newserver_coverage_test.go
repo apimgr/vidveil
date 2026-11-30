@@ -64,19 +64,7 @@ func newTestServerWithOptions(t *testing.T, configure func(*config.AppConfig)) *
 		configure(cfg)
 	}
 
-	base := filepath.Join(os.TempDir(), "apimgr")
-	if err := os.MkdirAll(base, 0755); err != nil {
-		t.Fatal(err)
-	}
-	tmp, err := os.MkdirTemp(base, "vidveil-server-")
-	if err != nil {
-		t.Fatalf("MkdirTemp: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := os.RemoveAll(tmp); err != nil {
-			t.Errorf("remove temp dir: %v", err)
-		}
-	})
+	tmp := t.TempDir()
 
 	engineMgr := engine.NewEngineManager(cfg)
 	sched := scheduler.NewScheduler()
@@ -85,7 +73,7 @@ func newTestServerWithOptions(t *testing.T, configure func(*config.AppConfig)) *
 	sched.Start(context.Background())
 
 	var logger *logging.AppLogger
-	logger, err = logging.NewAppLogger(cfg)
+	logger, err := logging.NewAppLogger(cfg)
 	if err != nil {
 		logger = nil
 	}
@@ -125,6 +113,64 @@ func TestNewServer_SearchHandlerSet(t *testing.T) {
 	s := newTestServer(t)
 	if s.searchHandler == nil {
 		t.Error("NewServer: searchHandler is nil after setupRoutes")
+	}
+}
+
+func TestActiveRequestLimitRejectsWithoutQueueing(t *testing.T) {
+	s := newTestServer(t)
+	s.maxActiveRequests.Store(1)
+	s.activeRequests.Store(1)
+	called := false
+	limited := s.activeRequestLimitMiddleware(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		called = true
+	}))
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/homepage", nil)
+	request.Header.Set("Accept", "application/json")
+	response := httptest.NewRecorder()
+	limited.ServeHTTP(response, request)
+	if called {
+		t.Fatal("request at the active limit reached the handler")
+	}
+	if response.Code != http.StatusServiceUnavailable || response.Header().Get("Retry-After") != "1" {
+		t.Fatalf("over-limit response = %d, Retry-After %q; want 503 and 1", response.Code, response.Header().Get("Retry-After"))
+	}
+	if s.activeRequests.Load() != 1 {
+		t.Fatalf("active request count after rejection = %d, want existing request count 1", s.activeRequests.Load())
+	}
+}
+
+func TestActiveRequestLimitRejectionIsInstrumented(t *testing.T) {
+	s := newTestServer(t)
+	s.maxActiveRequests.Store(1)
+	s.activeRequests.Store(1)
+	before := s.metrics.GetRequestsTotal()
+	request := httptest.NewRequest(http.MethodGet, "/server/about", nil)
+	request.RemoteAddr = "192.0.2.10:12345"
+	response := httptest.NewRecorder()
+	s.router.ServeHTTP(response, request)
+	if response.Code != http.StatusServiceUnavailable {
+		t.Fatalf("over-limit router response = %d, want 503", response.Code)
+	}
+	if got := s.metrics.GetRequestsTotal(); got != before+1 {
+		t.Fatalf("request total after over-limit response = %d, want %d", got, before+1)
+	}
+}
+
+func TestActiveRequestLimitReleasesSlotAndRefreshes(t *testing.T) {
+	s := newTestServer(t)
+	s.maxActiveRequests.Store(2)
+	called := false
+	limited := s.activeRequestLimitMiddleware(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		called = true
+	}))
+	limited.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
+	if !called || s.activeRequests.Load() != 0 {
+		t.Fatalf("allowed request called=%t, active count=%d; want true and 0", called, s.activeRequests.Load())
+	}
+	s.appConfig.Server.Limits.MaxActiveRequests = config.OptionalInt{Value: 7, Present: true}
+	s.RefreshActiveRequestLimit()
+	if got := s.maxActiveRequests.Load(); got != 7 {
+		t.Fatalf("refreshed active request limit = %d, want 7", got)
 	}
 }
 

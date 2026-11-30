@@ -97,13 +97,10 @@ func buildTestBackupArchive(t *testing.T, manifest BackupManifest, files map[str
 }
 
 // newMaintMgrWithTempDirs creates a MaintenanceManager with fully initialized
-// temp directories. Uses os.MkdirTemp under the project org prefix per spec.
+// temp directories below the test runner's project-scoped run directory.
 func newMaintMgrWithTempDirs(t *testing.T) (*MaintenanceManager, string) {
 	t.Helper()
-	base := filepath.Join(os.TempDir(), "apimgr")
-	if err := os.MkdirAll(base, 0755); err != nil {
-		t.Fatal(err)
-	}
+	base := t.TempDir()
 	tmp, err := os.MkdirTemp(base, "vidveil-")
 	if err != nil {
 		t.Fatal(err)

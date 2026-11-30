@@ -23,5 +23,6 @@
 - `tests/run_tests.sh` is the basic Docker tier; the full application integration script is a separate explicit tier.
 - ReadTheDocs content and project metadata must use the paths and templates in PART 29.
 - Documentation-only branch events are filtered from branch CI; scheduled full-history security scans remain active.
+- Reviewed against the current AI.md revision; its applicable PART 28, 29, and 30 requirements remain authoritative wherever this summary is brief.
 
 For complete details, see AI.md PART 28, 29, 30.

@@ -1,140 +1,107 @@
-// Package markdown renders the small Markdown subset used by project and
-// operator-authored prose into sanitized HTML.
-// Paragraphs, "-" bullet lists, shifted headings, and **bold** are supported —
-// output is always piped through the appropriate sanitizer.
+// Package markdown renders Markdown with Goldmark and sanitizes all output.
 package markdown
 
 import (
-	"html"
+	"bytes"
 	"html/template"
+	"net/url"
 	"strings"
 
 	"github.com/apimgr/vidveil/src/common/sanitize"
+	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/ast"
+	"github.com/yuin/goldmark/extension"
+	"github.com/yuin/goldmark/text"
+	"golang.org/x/net/html"
+	"golang.org/x/net/html/atom"
 )
 
-// ToHTML converts the supported Markdown subset to sanitized HTML.
-// An empty input yields empty output so callers can branch on it in templates.
+// ToHTML converts CommonMark to sanitized HTML using the strict allowlist.
 func ToHTML(src string) template.HTML {
-	return render(src, false, false)
+	return render(src, false)
 }
 
-// ToDocumentHTML renders Markdown with the broader safe document allowlist.
+// ToDocumentHTML converts CommonMark to sanitized document HTML, shifting
+// headings down two levels to preserve the page heading hierarchy.
 func ToDocumentHTML(src string) template.HTML {
-	return render(src, true, true)
+	return render(src, true)
 }
 
-func render(src string, document, shiftHeadings bool) template.HTML {
+func render(src string, document bool) template.HTML {
 	if strings.TrimSpace(src) == "" {
 		return template.HTML("")
 	}
 
-	var b strings.Builder
-	var list []string
-
-	// flushList closes an open bullet list before switching block types
-	flushList := func() {
-		if len(list) == 0 {
-			return
-		}
-		b.WriteString("<ul>")
-		for _, item := range list {
-			b.WriteString("<li>")
-			b.WriteString(inline(item))
-			b.WriteString("</li>")
-		}
-		b.WriteString("</ul>")
-		list = nil
-	}
-
-	var para []string
-
-	// flushPara closes an open paragraph before switching block types
-	flushPara := func() {
-		if len(para) == 0 {
-			return
-		}
-		b.WriteString("<p>")
-		b.WriteString(inline(strings.Join(para, " ")))
-		b.WriteString("</p>")
-		para = nil
-	}
-
-	for _, line := range strings.Split(src, "\n") {
-		trimmed := strings.TrimSpace(line)
-		switch {
-		case trimmed == "":
-			flushPara()
-			flushList()
-		case strings.HasPrefix(trimmed, "- "):
-			flushPara()
-			list = append(list, strings.TrimSpace(strings.TrimPrefix(trimmed, "- ")))
-		case shiftHeadings && markdownHeading(trimmed):
-			flushPara()
-			flushList()
-			level, text := markdownHeadingContent(trimmed)
-			if level > 4 {
-				level = 6
-			} else {
-				level += 2
-			}
-			b.WriteString("<h")
-			b.WriteByte(byte('0' + level))
-			b.WriteByte('>')
-			b.WriteString(inline(text))
-			b.WriteString("</h")
-			b.WriteByte(byte('0' + level))
-			b.WriteByte('>')
-		default:
-			flushList()
-			para = append(para, trimmed)
-		}
-	}
-	flushPara()
-	flushList()
-
+	source := []byte(src)
+	parser := goldmark.New(goldmark.WithExtensions(extension.Table))
+	var output bytes.Buffer
 	if document {
-		return sanitize.Document(b.String())
-	}
-	return sanitize.HTML(b.String())
-}
-
-func markdownHeading(line string) bool {
-	level, _ := markdownHeadingContent(line)
-	return level > 0
-}
-
-func markdownHeadingContent(line string) (int, string) {
-	level := 0
-	for level < len(line) && line[level] == '#' {
-		level++
-	}
-	if level == 0 || level > 6 || level == len(line) || line[level] != ' ' {
-		return 0, ""
-	}
-	return level, strings.TrimSpace(line[level:])
-}
-
-// inline escapes a text run and applies **bold** emphasis.
-func inline(s string) string {
-	escaped := html.EscapeString(s)
-	parts := strings.Split(escaped, "**")
-	if len(parts) < 3 {
-		return escaped
-	}
-
-	var b strings.Builder
-	for i, part := range parts {
-		// Odd indexes sit between a matched pair of delimiters
-		if i%2 == 1 && i < len(parts)-1 {
-			b.WriteString("<strong>")
-			b.WriteString(part)
-			b.WriteString("</strong>")
-			continue
+		doc := parser.Parser().Parse(text.NewReader(source))
+		if err := ast.Walk(doc, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
+			if heading, ok := node.(*ast.Heading); entering && ok {
+				if heading.Level > 4 {
+					heading.Level = 6
+				} else {
+					heading.Level += 2
+				}
+			}
+			return ast.WalkContinue, nil
+		}); err != nil {
+			return sanitize.Document("")
 		}
-		if i%2 == 1 {
-			b.WriteString("**")
+		if err := parser.Renderer().Render(&output, source, doc); err != nil {
+			return sanitize.Document("")
 		}
-		b.WriteString(part)
+		return sanitize.Document(addExternalLinkRel(output.String()))
 	}
-	return b.String()
+	if err := parser.Convert(source, &output); err != nil {
+		return sanitize.HTML("")
+	}
+	return sanitize.HTML(addExternalLinkRel(output.String()))
+}
+
+func addExternalLinkRel(markup string) string {
+	context := &html.Node{Type: html.ElementNode, Data: "div", DataAtom: atom.Div}
+	nodes, err := html.ParseFragment(strings.NewReader(markup), context)
+	if err != nil {
+		return markup
+	}
+	var updateLinks func(*html.Node)
+	updateLinks = func(node *html.Node) {
+		if node.Type == html.ElementNode && node.Data == "a" {
+			for index := range node.Attr {
+				if node.Attr[index].Key != "href" {
+					continue
+				}
+				parsed, parseErr := url.Parse(node.Attr[index].Val)
+				if parseErr == nil && parsed.Host != "" && (parsed.Scheme == "https" || parsed.Scheme == "http") {
+					setLinkRel(node, "noopener noreferrer nofollow ugc")
+				}
+				break
+			}
+		}
+		for child := node.FirstChild; child != nil; child = child.NextSibling {
+			updateLinks(child)
+		}
+	}
+	for _, node := range nodes {
+		updateLinks(node)
+	}
+	var output bytes.Buffer
+	for _, node := range nodes {
+		if err := html.Render(&output, node); err != nil {
+			return markup
+		}
+	}
+	return output.String()
+}
+
+func setLinkRel(node *html.Node, value string) {
+	for index := range node.Attr {
+		if node.Attr[index].Key == "rel" {
+			node.Attr[index].Val = value
+			return
+		}
+	}
+	node.Attr = append(node.Attr, html.Attribute{Key: "rel", Val: value})
 }

@@ -72,13 +72,14 @@ printf '→ Creating isolated network %s\n' "${E2E_NETWORK}"
 timeout -k 30 60 docker network create "${E2E_NETWORK}" >/dev/null
 
 printf '→ Starting headless Chromium sidecar\n'
+# The browser uses an ephemeral TLS proxy so it can accept Secure owner cookies.
 timeout -k 30 60 docker run -d --rm \
   --name "${E2E_CHROME_CONTAINER}" \
   --network "${E2E_NETWORK}" \
   --memory="${E2E_CHROME_MEM}" \
   --cpus="${E2E_CHROME_CPUS}" \
   --shm-size=1g \
-  "${E2E_CHROME_IMAGE}" >/dev/null
+  "${E2E_CHROME_IMAGE}" --ignore-certificate-errors >/dev/null
 
 printf '→ Starting E2E Go runner\n'
 timeout -k 30 60 docker run -d --rm \

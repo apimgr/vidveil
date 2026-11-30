@@ -44,6 +44,9 @@ func TestPageRegistryDrivesHubLinksAndHelpPayload(t *testing.T) {
 	if !strings.Contains(help.Body.String(), `class="theme-toggle-form"`) {
 		t.Error("help page must retain the header theme form")
 	}
+	if copyButtons := strings.Count(help.Body.String(), `class="copy-btn"`); copyButtons != 3 || strings.Count(help.Body.String(), `data-copy=`) != copyButtons || strings.Count(help.Body.String(), `data-js-copy`) != copyButtons {
+		t.Errorf("help page copy controls = %d buttons, %d copy values and %d JavaScript hooks, want three of each", copyButtons, strings.Count(help.Body.String(), `data-copy=`), strings.Count(help.Body.String(), `data-js-copy`))
+	}
 	pages := pagesForHub("help", config.DefaultAppConfig())
 	for _, page := range pages {
 		if got := strings.Count(help.Body.String(), `href="`+page.Path+`"`); got != 1 {

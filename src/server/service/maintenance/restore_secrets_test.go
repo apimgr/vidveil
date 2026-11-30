@@ -46,10 +46,7 @@ func TestRestoreWritesAppSecretsIntoRestoredSQLiteDatabase(t *testing.T) {
 }
 
 func TestWriteApplicationSecretsPreservesExistingRowsWhenOnlyIfEmpty(t *testing.T) {
-	tempRoot := filepath.Join(os.TempDir(), "apimgr")
-	if err := os.MkdirAll(tempRoot, 0755); err != nil {
-		t.Fatal(err)
-	}
+	tempRoot := t.TempDir()
 	dbDir, err := os.MkdirTemp(tempRoot, "vidveil-restore-secrets-")
 	if err != nil {
 		t.Fatal(err)
@@ -99,10 +96,7 @@ func TestWriteApplicationSecretsPreservesExistingRowsWhenOnlyIfEmpty(t *testing.
 }
 
 func TestSeedRemoteDatabaseCopiesNonSecretRowsFromSQLiteSnapshot(t *testing.T) {
-	tempRoot := filepath.Join(os.TempDir(), "apimgr")
-	if err := os.MkdirAll(tempRoot, 0755); err != nil {
-		t.Fatal(err)
-	}
+	tempRoot := t.TempDir()
 	dbDir, err := os.MkdirTemp(tempRoot, "vidveil-restore-seed-")
 	if err != nil {
 		t.Fatal(err)
@@ -151,10 +145,7 @@ func TestSeedRemoteDatabaseCopiesNonSecretRowsFromSQLiteSnapshot(t *testing.T) {
 }
 
 func TestRemoteDatabaseIsEmptyIgnoresReservedSystemOwner(t *testing.T) {
-	tempRoot := filepath.Join(os.TempDir(), "apimgr")
-	if err := os.MkdirAll(tempRoot, 0755); err != nil {
-		t.Fatal(err)
-	}
+	tempRoot := t.TempDir()
 	dbDir, err := os.MkdirTemp(tempRoot, "vidveil-restore-empty-")
 	if err != nil {
 		t.Fatal(err)
@@ -201,10 +192,7 @@ func TestRemoteDatabaseIsEmptyIgnoresReservedSystemOwner(t *testing.T) {
 }
 
 func TestPreserveLiveRestoreKeyMaterialKeepsFilesOutsideArchiveSnapshot(t *testing.T) {
-	tempRoot := filepath.Join(os.TempDir(), "apimgr")
-	if err := os.MkdirAll(tempRoot, 0755); err != nil {
-		t.Fatal(err)
-	}
+	tempRoot := t.TempDir()
 	configDir, err := os.MkdirTemp(tempRoot, "vidveil-restore-key-material-")
 	if err != nil {
 		t.Fatal(err)

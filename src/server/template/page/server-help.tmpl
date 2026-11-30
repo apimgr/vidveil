@@ -3,6 +3,9 @@
 {{end}}
 
 {{define "content"}}
+{{- $bangsCommand := printf "curl %s%s/bangs" .BaseURL .APIBase -}}
+{{- $autocompleteCommand := printf "curl \"%s%s/bangs/autocomplete?q=!p\"" .BaseURL .APIBase -}}
+{{- $apiExamples := printf "curl \"%s%s/search?q=+lesbian+-amateur\"\n\ncurl -H \"Accept: text/event-stream\" \"%s%s/search?q=sunset\"\n\ncurl \"%s%s/search?q=sunset&engines=ph,xv\"\n\ncurl \"%s%s/engines\"\n\ncurl \"%s%s/server/healthz\"\n\ncurl \"%s%s/search.txt?q=sunset\"" .BaseURL .APIBase .BaseURL .APIBase .BaseURL .APIBase .BaseURL .APIBase .BaseURL .APIBase .BaseURL .APIBase -}}
 <div class="container container-md">
         <header class="page-header">
             <h1 class="page-title">{{ t "help.title" }}</h1>
@@ -39,15 +42,17 @@
         <section class="section-card" aria-labelledby="help-available_bangs-heading">
         <h2 class="section-card-title" id="help-available_bangs-heading">{{ t "help.available_bangs" }}</h2>
         <p>{{ t "help.available_bangs_intro_1" }} <a href="{{ path "/search" }}?q=!">{{ t "help.search_page_link" }}</a> {{ t "help.available_bangs_intro_2" }}</p>
-        <pre class="code-block"><code>curl {{.BaseURL}}{{.APIBase}}/bangs</code></pre>
-        <button type="button" class="copy-btn" aria-label="{{ t "action.copy" }}"><span aria-live="polite">{{ t "action.copy" }}</span></button>
+        <div class="code-block"><pre><code>{{$bangsCommand}}</code></pre>
+            <button type="button" class="copy-btn" data-js-copy data-copy="{{$bangsCommand}}" aria-label="{{ t "action.copy" }}"><span aria-live="polite">{{ t "action.copy" }}</span></button>
+        </div>
 
         </section>
         <section class="section-card" aria-labelledby="help-autocomplete-heading">
         <h2 class="section-card-title" id="help-autocomplete-heading">{{ t "help.autocomplete" }}</h2>
         <p>{{ t "help.autocomplete_body" }}</p>
-        <pre class="code-block"><code>curl "{{.BaseURL}}{{.APIBase}}/bangs/autocomplete?q=!p"</code></pre>
-        <button type="button" class="copy-btn" aria-label="{{ t "action.copy" }}"><span aria-live="polite">{{ t "action.copy" }}</span></button>
+        <div class="code-block"><pre><code>{{$autocompleteCommand}}</code></pre>
+            <button type="button" class="copy-btn" data-js-copy data-copy="{{$autocompleteCommand}}" aria-label="{{ t "action.copy" }}"><span aria-live="polite">{{ t "action.copy" }}</span></button>
+        </div>
 
         </section>
         <section class="section-card" aria-labelledby="help-preferences-heading">
@@ -77,11 +82,45 @@
         <p>{{ t "help.thumbnail_proxy_body" }}</p>
 
         </section>
-        <section class="section-card" aria-labelledby="help-tor_hidden_service-heading">
-        <h2 class="section-card-title" id="help-tor_hidden_service-heading">{{ t "help.tor_hidden_service" }}</h2>
-        <p>{{if .TorOnionAddr}}{{ tf "help.tor_reachable" "onion_address" .TorOnionAddr }}{{else}}{{ t "help.tor_auto" }}{{end}}</p>
-
+        {{if and .TorEnabled .TorRunning .OnionAddress}}
+        <section class="section-card tor-access" id="tor-access" aria-labelledby="tor-access-heading">
+            <h2 class="section-card-title" id="tor-access-heading">{{ t "help.tor_hidden_service" }}</h2>
+            <p>{{ tf "help.tor_reachable" "onion_address" .OnionAddress }}</p>
+            <div class="code-block">
+                <code class="code-content">{{.OnionAddress}}</code>
+                <button type="button" class="copy-btn" data-js-copy data-copy="{{.OnionAddress}}" aria-label="{{ t "footer.copy_onion_label" }}">
+                    <span class="copy-icon">&#128203;</span>
+                    <span class="copy-text" aria-live="polite">{{ t "action.copy" }}</span>
+                </button>
+            </div>
+            <ol>
+                <li>{{ t "help.tor_download" }} <a href="https://www.torproject.org/download/" target="_blank" rel="noopener noreferrer">Tor Browser</a>.</li>
+                <li>{{ t "help.tor_connect" }}</li>
+            </ol>
+            <p>{{ t "help.tor_privacy_note" }}</p>
         </section>
+        {{end}}
+
+        {{if and .I2PEnabled .I2PRunning .I2PAddress}}
+        <section class="section-card i2p-access" id="i2p-access" aria-labelledby="i2p-access-heading">
+            <h2 class="section-card-title" id="i2p-access-heading">{{ t "help.i2p_access" }}</h2>
+            <p>{{ t "help.i2p_intro" }}</p>
+            <h3>{{ t "help.i2p_address" }}</h3>
+            <div class="code-block">
+                <code class="code-content">{{.I2PAddress}}</code>
+                <button type="button" class="copy-btn" data-js-copy data-copy="{{.I2PAddress}}" aria-label="{{ t "footer.copy_i2p_label" }}">
+                    <span class="copy-icon">&#128203;</span>
+                    <span class="copy-text" aria-live="polite">{{ t "action.copy" }}</span>
+                </button>
+            </div>
+            <ol>
+                <li>{{ t "help.i2p_install_prefix" }} <a href="https://geti2p.net/en/download" target="_blank" rel="noopener noreferrer">I2P</a> {{ t "help.i2p_or" }} <a href="https://i2pd.website/" target="_blank" rel="noopener noreferrer">i2pd</a> {{ t "help.i2p_install_suffix" }}</li>
+                <li>{{ t "help.i2p_proxy" }}</li>
+                <li>{{ t "help.i2p_open_address" }}</li>
+            </ol>
+            <p>{{ t "help.i2p_privacy_note" }}</p>
+        </section>
+        {{end}}
         <section class="section-card" aria-labelledby="help-age_verification-heading">
         <h2 class="section-card-title" id="help-age_verification-heading">{{ t "help.age_verification" }}</h2>
         <p>{{ t "help.age_verification_body" }}</p>
@@ -119,18 +158,9 @@
         </table></div>
 
         <h3>{{ t "help.examples" }}</h3>
-        <pre class="code-block"><code>curl "{{.BaseURL}}{{.APIBase}}/search?q=+lesbian+-amateur"
-
-curl -H "Accept: text/event-stream" "{{.BaseURL}}{{.APIBase}}/search?q=sunset"
-
-curl "{{.BaseURL}}{{.APIBase}}/search?q=sunset&engines=ph,xv"
-
-curl "{{.BaseURL}}{{.APIBase}}/engines"
-
-curl "{{.BaseURL}}{{.APIBase}}/server/healthz"
-
-curl "{{.BaseURL}}{{.APIBase}}/search.txt?q=sunset"</code></pre>
-        <button type="button" class="copy-btn" aria-label="{{ t "action.copy" }}"><span aria-live="polite">{{ t "action.copy" }}</span></button>
+        <div class="code-block"><pre><code>{{$apiExamples}}</code></pre>
+            <button type="button" class="copy-btn" data-js-copy data-copy="{{$apiExamples}}" aria-label="{{ t "action.copy" }}"><span aria-live="polite">{{ t "action.copy" }}</span></button>
+        </div>
 
         <h3>{{ t "help.api_documentation" }}</h3>
         <p>{{ tf "help.api_documentation_intro" "app_name" .AppName }}</p>

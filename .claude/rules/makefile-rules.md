@@ -19,6 +19,7 @@
 
 ## KEY RULES
 - Local Makefile version precedence and CI version derivation differ; follow the defined precedence exactly.
+- Beta tags use `YYYYMMDDHHMMSS-beta`; never add a `v` prefix to timestamp-based tags.
 - `make test` is the local quality gate and must include every check required by PART 25 and PART 28.
 - Documentation-only changes still require the applicable strict documentation build.
 - Never create checkout `binaries/`, `releases/`, coverage files, logs, or run-specific cache copies.

@@ -262,6 +262,13 @@ func (h *ServerHandler) renderServerTemplate(w http.ResponseWriter, r *http.Requ
 			}
 			return rendered
 		},
+		"markdownDocumentToHTML": func(source string) template.HTML {
+			rendered := markdown.ToDocumentHTML(source)
+			if urlvar.IsTorRequest(r) {
+				return template.HTML(stripExternalAnchorLinks(string(rendered)))
+			}
+			return rendered
+		},
 	})
 
 	// Load layout and partials first

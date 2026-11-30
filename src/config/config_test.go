@@ -93,6 +93,25 @@ func TestWebReportRateLimitConfig(t *testing.T) {
 	}
 }
 
+func TestWebSecurityPolicyConfigKey(t *testing.T) {
+	cfg := DefaultAppConfig()
+	const policy = "## Disclosure policy\n\nReport vulnerabilities privately.\n"
+	if err := yaml.Unmarshal([]byte("web:\n  security:\n    policy: |\n      ## Disclosure policy\n\n      Report vulnerabilities privately.\n"), cfg); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Web.Security.PolicyText != policy {
+		t.Fatalf("configured security policy = %q, want %q", cfg.Web.Security.PolicyText, policy)
+	}
+
+	encoded, err := yaml.Marshal(cfg.Web.Security)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(encoded), "policy:") || strings.Contains(string(encoded), "policy_text:") {
+		t.Fatalf("security policy config key is not canonical: %s", encoded)
+	}
+}
+
 func TestValidatePGPKeyserversRequiresBareHosts(t *testing.T) {
 	cfg := DefaultAppConfig()
 	cfg.Web.Security.Keyservers = []string{"https://keys.openpgp.org"}
@@ -736,12 +755,7 @@ func TestIsValidHost(t *testing.T) {
 
 func TestLoadAndSave(t *testing.T) {
 	// Create temp directory
-	tmpDir := filepath.Join(os.TempDir(), "apimgr-test", "vidveil-config-test")
-	t.Cleanup(func() {
-		if err := os.RemoveAll(tmpDir); err != nil {
-			t.Errorf("remove temporary config directory: %v", err)
-		}
-	})
+	tmpDir := t.TempDir()
 
 	configDir := filepath.Join(tmpDir, "config")
 	dataDir := filepath.Join(tmpDir, "data")

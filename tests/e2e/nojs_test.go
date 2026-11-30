@@ -246,11 +246,9 @@ func TestNoJSFavoritesFlow(t *testing.T) {
 			WithSecure(cookie.Secure).WithHTTPOnly(cookie.HttpOnly))
 	}
 	for _, cookie := range client.Jar.Cookies(baseURL) {
-		if cookie.Name == "csrf_token" {
-			actions = append(actions, network.SetCookie(cookie.Name, cookie.Value).
-				WithDomain(browserURL.Hostname()).WithPath(cookie.Path).
-				WithSecure(cookie.Secure).WithHTTPOnly(cookie.HttpOnly))
-		}
+		actions = append(actions, network.SetCookie(cookie.Name, cookie.Value).
+			WithDomain(browserURL.Hostname()).WithPath(cookie.Path).
+			WithSecure(cookie.Secure).WithHTTPOnly(cookie.HttpOnly))
 	}
 	actions = append(actions,
 		chromedp.Navigate(s.browserBase+"/favorites"),

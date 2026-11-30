@@ -522,6 +522,30 @@ func TestSecurityPages_Render200(t *testing.T) {
 	}
 }
 
+func TestSecurityPolicyPage_RendersConfiguredMarkdownSafely(t *testing.T) {
+	setRealTemplatesFS(t)
+	h := newServerHandler(t)
+	h.appConfig.Web.Security.PolicyText = "## Testing policy\n\n- Report privately\n\n<script>alert(1)</script>"
+	req := httptest.NewRequest(http.MethodGet, "/server/security/policy", nil)
+	req.Header.Set("Accept", "text/html")
+	req.Header.Set("User-Agent", "Mozilla/5.0")
+	rr := httptest.NewRecorder()
+	h.SecurityPolicyPage(rr, req)
+
+	body := rr.Body.String()
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", rr.Code, body)
+	}
+	for _, want := range []string{"<h4>Testing policy</h4>", "<ul>", "<li>Report privately</li>"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("rendered policy omits %q: %s", want, body)
+		}
+	}
+	if strings.Contains(body, "<script>alert(1)</script>") || strings.Contains(body, "## Testing policy") {
+		t.Errorf("configured policy was not safely rendered as Markdown: %s", body)
+	}
+}
+
 // SecurityReportStatusPage returns 404 without a valid tracking id/token, and
 // 200 with a real one created via the store.
 func TestSecurityReportStatusPage(t *testing.T) {

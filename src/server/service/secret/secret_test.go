@@ -8,7 +8,6 @@ import (
 	"context"
 	"database/sql"
 	"github.com/apimgr/vidveil/src/common/dbstore"
-	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -19,10 +18,7 @@ import (
 func setupTestDB(t *testing.T) (*sql.DB, func()) {
 	t.Helper()
 
-	tmpDir := filepath.Join(os.TempDir(), "apimgr", "vidveil-test-"+t.Name())
-	if err := os.MkdirAll(tmpDir, 0755); err != nil {
-		t.Fatalf("create temporary database directory: %v", err)
-	}
+	tmpDir := t.TempDir()
 	dbPath := filepath.Join(tmpDir, "test.db")
 
 	db, err := sql.Open("sqlite", dbPath)
@@ -46,9 +42,6 @@ func setupTestDB(t *testing.T) (*sql.DB, func()) {
 	cleanup := func() {
 		if err := db.Close(); err != nil {
 			t.Errorf("close test database: %v", err)
-		}
-		if err := os.RemoveAll(tmpDir); err != nil {
-			t.Errorf("remove temporary database directory: %v", err)
 		}
 	}
 

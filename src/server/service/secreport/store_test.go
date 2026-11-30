@@ -9,7 +9,6 @@ import (
 	"encoding/hex"
 	"fmt"
 	"github.com/apimgr/vidveil/src/common/dbstore"
-	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -20,15 +19,7 @@ import (
 func setupTestDB(t *testing.T) *sql.DB {
 	t.Helper()
 
-	tmpDir := filepath.Join(os.TempDir(), "apimgr", "vidveil-test-"+t.Name())
-	if err := os.MkdirAll(tmpDir, 0755); err != nil {
-		t.Fatalf("mkdir tempdir: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := os.RemoveAll(tmpDir); err != nil {
-			t.Errorf("remove temporary database directory: %v", err)
-		}
-	})
+	tmpDir := t.TempDir()
 	dbPath := filepath.Join(tmpDir, "test.db")
 
 	db, err := sql.Open("sqlite", dbPath)

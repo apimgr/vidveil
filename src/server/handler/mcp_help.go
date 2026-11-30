@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/apimgr/vidveil/src/config"
+	"github.com/apimgr/vidveil/src/paths"
 	"github.com/apimgr/vidveil/src/server/service/urlvar"
 	"github.com/apimgr/vidveil/src/swagger"
 )
@@ -35,7 +36,7 @@ func (h *ServerHandler) HelpMCPPage(w http.ResponseWriter, r *http.Request) {
 	tools := mcpPublicTools(h.appConfig, r)
 	canonical := h.appConfig.APIBasePath() + "/server/mcp"
 	h.renderServerTemplate(w, r, "server-help-mcp", map[string]interface{}{
-		"MCPProjectName": "vidveil",
+		"MCPProjectName": paths.ProjectName,
 		"MCPURL":         urlvar.BuildURL(r, canonical),
 		"MCPAPIURL":      urlvar.BuildURL(r, "/api/mcp"),
 		"MCPAliasURL":    urlvar.BuildURL(r, "/mcp"),

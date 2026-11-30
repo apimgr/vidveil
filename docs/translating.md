@@ -53,8 +53,9 @@ placeholders, and plural categories in parity with English. For a new language:
 
 1. Add a complete locale file named for its lowercase language code.
 2. Add its language-registry entry with native name, direction, and CLDR plural
-   categories.
-3. Update the supported-language list here and the language count/list in the
+   categories. The registry is the source for the supported set; do not add a
+   separate language list to configuration defaults.
+3. Add the language to this guide and update the language count/list in the
    README in the same change. The count must match the locale files.
 4. Check that long translations wrap at 320, 768, and 1280 px. Review right-to-
    left layout where applicable. Scripts not covered by the system font stack

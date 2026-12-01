@@ -176,13 +176,8 @@ self-healing attempt schedule. The server retries on the configured interval
 and clears maintenance mode when database and file-write checks recover unless
 a positive `server.maintenance.self_healing.max_attempts` limit is reached. An
 exhausted state requires correcting the cause and restarting the service. The
-operator status endpoint includes recovery diagnostics and fix guidance and
-requires the `server.token` as a Bearer token:
-
-```http
-GET https://x.scour.li/api/v1/status
-Authorization: Bearer <server.token>
-```
+health response includes privacy-safe recovery state and fix guidance. There
+is no separate `/api/{api_version}/status` endpoint.
 
 ## Guest preferences
 
@@ -332,9 +327,10 @@ returns recipient addresses. With a valid `security_id` query parameter it
 describes the coordinated-disclosure fields instead. Submit the form in two
 `POST` calls. The first sends the `type`, `form_token`, all fields required for
 that type, and exactly one CAPTCHA proof. It returns a review and a
-`review_token` but does not deliver the report. The second repeats the same
-fields and CAPTCHA proof, adds `review_token` and `confirmed: true`, and then
-delivers the report. Do not send the honeypot `website` field. With `simple`
+`review_token` but does not deliver the report. The second repeats the report
+fields, adds `review_token` and `confirmed: true`, and omits both the CAPTCHA
+proof and honeypot `website` field. The signed review token proves the CAPTCHA
+passed on the first submission. With `simple`
 (default), send `captcha_id` and `captcha_answer`; with `recaptcha` or
 `hcaptcha`, send `captcha_response` containing the provider response. The
 CAPTCHA is required for browser and API submissions. Browser forms include a

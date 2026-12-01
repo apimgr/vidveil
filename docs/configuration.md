@@ -92,6 +92,27 @@ lifetime, and optional idle-owner purge. When `idle_purge_days` is greater
 than zero, the built-in daily scheduler removes tokens for owners with no
 favorites and no token use during that period. Owners with favorites are
 retained. The default value `0` disables purging.
+
+Security data sources are configured in `yaml.d/security.yml`. NVD is
+refreshed by the built-in scheduler; its API key is an optional secret and
+belongs in `secrets.yml`. CPE filtering stays disabled until a verified
+dependency-to-CPE mapping exists. Trivy database updates are optional and
+disabled by default.
+
+```yaml
+data:
+  security_dir: "{data_dir}/security"
+  cve:
+    source: https://services.nvd.nist.gov/rest/json/cves/2.0
+    filter_by_cpe: false
+  trivy:
+    enabled: false
+    source: ghcr.io/aquasecurity/trivy-db:2
+```
+
+To use an NVD API key, set `data.cve.api_key` in `secrets.yml`. When Trivy
+updates are enabled, the server pulls the configured OCI database artifact and
+refreshes it according to its embedded `NextUpdate` metadata.
 `server.pages.help.mcp` is VidVeil-specific Markdown appended to the base guide
 at `/server/help/mcp`; it defaults to the project guidance above and can be
 edited in `yaml.d/pages.yml`.
@@ -470,7 +491,7 @@ server:
       enabled: true
       threshold_percent: 85
       repeat: 24h
-  schedule:
+  scheduler:
     timezone: America/New_York
     catch_up_window: 1h
     tasks:
@@ -517,6 +538,9 @@ server:
       keyserver_retry:
         schedule: '@every 15m'
         enabled: true
+      public_ip_refresh:
+        schedule: '@every 12h'
+        enabled: true
       log_rotation:
         schedule: "0 0 * * *"
         enabled: true
@@ -540,10 +564,10 @@ server:
       domain: ""
       email: ""
       challenge: http-01
-      dns_provider_type: ""
-      dns_provider_key: ""
+      dns_provider: ""
+      dns_credentials: {}
   metrics:
-    enabled: false
+    enabled: true
     root:
       enabled: true
     auth:
@@ -702,7 +726,6 @@ server:
     presets: {}
     content_restrictions: {}
   security:
-    dir: ""
     allowlist: []
     blocked_ips: []
     abuse_detection:
@@ -715,10 +738,6 @@ server:
     blocklists:
       enabled: false
       sources: []
-    cve:
-      enabled: false
-      source: ""
-      filter_by_cpe: false
     encryption_key: <generated on first run>
   backup:
     retention:
@@ -778,6 +797,7 @@ server:
   i2p:
     # This example explicitly disables I2P; omit the key for the runtime default.
     enabled: false
+    expose: false
     binary: ""
     sam_address: 127.0.0.1:7656
     virtual_port: 80
@@ -862,6 +882,14 @@ server:
         description_suffix_sold: This data may be shared with third parties.
     third_party:
       services: []
+data:
+  security_dir: "{data_dir}/security"
+  cve:
+    source: https://services.nvd.nist.gov/rest/json/cves/2.0
+    filter_by_cpe: false
+  trivy:
+    enabled: false
+    source: ghcr.io/aquasecurity/trivy-db:2
 web:
   ui:
     theme: dark

@@ -38,14 +38,8 @@ internal IPs, query strings, or stack traces.
 
 ## Operator Diagnostics
 
-Maintenance diagnostics include raw database and data-directory probe errors,
-so they are not part of the public health response. Operators can retrieve the
-recovery state and fix guidance with the server token:
-
-```http
-GET https://x.scour.li/api/v1/status
-Authorization: Bearer <configured server.token>
-```
+The public health response includes privacy-safe maintenance state and recovery
+guidance. There is no separate `/api/{api_version}/status` endpoint.
 
 Metrics routes are **internal only** and require a per-service bearer token
 by default. An operator can disable token checks with
@@ -88,8 +82,10 @@ What to include:
 - Steps to reproduce or a minimal proof-of-concept.
 - Whether the issue has been disclosed elsewhere.
 
-You should hear back within **3 working days**. We follow coordinated
-disclosure: fix, advisory, release notes, version bump.
+After an accepted report, the form returns a tracking ID. When SMTP delivery
+is available, the researcher receives an acknowledgment containing that ID and
+a one-time status link; the email never includes report contents. See the
+status page for updates.
 
 ## Defense-in-Depth Controls
 

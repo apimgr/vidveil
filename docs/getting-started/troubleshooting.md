@@ -136,8 +136,9 @@ troubleshooting, see the [configuration guide](../configuration.md) and
    - Check from different network
 
 2. **Update engine:**
-   - Use the documented CLI update command.
-   - Check for engine updates
+   - Update the VidVeil server with its documented `--update` command; search
+     engines are included with the server release. The `vidveil-cli` updater
+     updates only the companion client.
 
 3. **View logs:**
    ```bash
@@ -314,14 +315,15 @@ docker run -d \
 
 **Configuration:**
 
-1. **Set trusted proxies:**
+1. **Trust public proxies when needed:** loopback, private, link-local, and
+   listen-subnet proxies are trusted automatically. Add only public proxy
+   addresses or CIDRs to `additional`:
    ```yaml
    # server.yml
    server:
      trusted_proxies:
-       - "10.0.0.0/8"
-       - "172.16.0.0/12"
-       - "192.168.0.0/16"
+       additional:
+         - "203.0.113.10"
    ```
 
 2. **Forward headers:**
@@ -346,8 +348,7 @@ docker run -d \
 # server.yml
 server:
   cors:
-    enabled: true
-    origins:
+    allowed_origins:
       - "https://your-frontend.com"
 ```
 
@@ -391,15 +392,20 @@ tail -f ~/.local/log/apimgr/vidveil/audit.log
 
 Available only when the server is started with `--debug` (or `DEBUG=true` in containerized runs):
 
+Debug mode enables these routes but does not replace authentication. Every
+debug request requires the operator token. Set `SERVER_TOKEN` from the
+protected `server.token` in `secrets.yml` without printing it or putting it in
+shell history.
+
 ```bash
 # CPU profile
-curl -q -LSsf http://127.0.0.1:64893/debug/pprof/profile > cpu.prof
+curl -q -LSsf -H "Authorization: Bearer ${SERVER_TOKEN}" http://127.0.0.1:64893/debug/pprof/profile > cpu.prof
 
 # Memory profile
-curl -q -LSsf http://127.0.0.1:64893/debug/pprof/heap > heap.prof
+curl -q -LSsf -H "Authorization: Bearer ${SERVER_TOKEN}" http://127.0.0.1:64893/debug/pprof/heap > heap.prof
 
 # Goroutines
-curl -q -LSsf http://127.0.0.1:64893/debug/pprof/goroutine?debug=2
+curl -q -LSsf -H "Authorization: Bearer ${SERVER_TOKEN}" 'http://127.0.0.1:64893/debug/pprof/goroutine?debug=2'
 ```
 
 Run Go tools in the Docker toolchain container. To inspect a saved CPU profile

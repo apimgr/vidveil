@@ -36,7 +36,7 @@ https://x.scour.li
 | **Overlay Access** | Tor hidden service support; I2P eepsite enabled in container images and opt-in on bare-metal and VMs |
 | **8 Languages** | English, Arabic, German, Spanish, French, Italian, Japanese, and Chinese |
 | **AI Integration** | OpenAPI-generated MCP tools and configurable `llms.txt` discovery |
-| **GeoIP Policy** | Always-on country policy checks and operator-defined content-ID filtering; no restrictions are enabled by default |
+| **GeoIP Policy** | Always-on country policy checks; content-ID restrictions remain empty because search results are transient |
 | **Traffic Protection** | Configurable request limits, trusted IP allowlists, permanent CIDR blocks, and persistent temporary blocks for request floods |
 | **Operator Management** | Configure through `server.yml`, area files, `secrets.yml`, and the CLI; create, verify, and restore encrypted or unencrypted backups with the maintenance CLI ([backup guide](docs/admin-guide/backup.md)) |
 | **Self-Contained Server** | Assets are embedded; no external runtime service is needed for standard operation |

@@ -299,6 +299,11 @@ GET  https://x.scour.li/api/v1/server/auth/check
 POST https://x.scour.li/api/v1/server/reports/default
 POST https://x.scour.li/api/v1/server/reports/nel
 POST https://x.scour.li/api/v1/server/reports/csp
+POST https://x.scour.li/api/v1/server/reports/deprecation
+POST https://x.scour.li/api/v1/server/reports/intervention
+POST https://x.scour.li/api/v1/server/reports/crash
+POST https://x.scour.li/api/v1/server/reports/error
+GET  https://x.scour.li/api/v1/server/metrics/loki
 GET  https://x.scour.li/api/v1/version
 GET  https://x.scour.li/api/autodiscover
 GET  https://x.scour.li/api/v1/cli/binaries/{filename}
@@ -309,6 +314,12 @@ GET  https://x.scour.li/api/v1/cli/binaries/{filename}
 `markdown`, and each registry-ordered page link contains only `title` and
 `path`. The corresponding server-rendered guide uses the same localized
 content.
+
+The report intake routes accept `application/reports+json`; `csp` also accepts
+legacy `application/csp-report`, and `error` accepts `application/json`. They
+return `204 No Content` and never echo report content. The authenticated
+`/server/metrics/loki` route returns the configured Loki sink's delivery status
+without log content, target URLs, tenant IDs, credentials, or raw errors.
 
 The DPO endpoint always returns `200` with `name`, `email`, and an absolute
 `privacy_url` built from the request's resolved base URL and `/server/privacy`.
@@ -353,12 +364,12 @@ responses use absolute links for the requested domain, XML escaping, `ETag`,
 ## Metrics
 
 When metrics are enabled, the server exposes `/server/metrics/{service}` and
-`/api/v1/server/metrics/{service}` for `prometheus` and `grafana`, along with
+`/api/v1/server/metrics/{service}` for `prometheus`, `grafana`, and `loki`, along with
 the base `/server/metrics` Prometheus endpoint. `/metrics[/{service}]` and
 `/api/metrics[/{service}]` are aliases; the root alias is controlled by
-`server.metrics.root.enabled`. Prometheus and Grafana each require their own
-bearer token by default. Loki is an optional remote log destination configured
-under `server.logs.remote.loki`; it is not a metrics endpoint. Only enable
+`server.metrics.root.enabled`. Each service requires its own bearer token by
+default. The `loki` endpoint returns only outbound sink delivery status; it
+does not expose logs, target URLs, tenant IDs, credentials, or raw errors. Only enable
 `server.metrics.auth.allow_unauthenticated: true` on a firewalled deployment.
 
 ## Agent discovery

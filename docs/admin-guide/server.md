@@ -35,6 +35,21 @@ and task enablement are managed with the scheduler subcommands. Commands that
 change server state require the operator token or root authorization as
 specified by the command's help.
 
+## Server Self-Updates
+
+Use `vidveil --update check` to inspect the configured release channel and
+`vidveil --update yes` to download, verify, and install an available release.
+`vidveil --update rollback` restores the most recent verified prior binary and
+restarts it. Rollback uses the same privilege level and install-path ownership
+checks as installation.
+
+On Unix, a system-installed binary is updated through the privileged staged
+startup flow. A user-installed binary can be updated only when the current
+user owns both the executable and its writable install directory; the command
+does not elevate privileges. Windows services do not install automatically.
+Run `vidveil --update yes` or `vidveil --update rollback` from an elevated
+prompt for a Windows system installation.
+
 `vidveil --status` prints the server, Tor, and I2P status when the server is
 healthy and exits with status `0`. A stopped, starting, degraded, or unhealthy
 server writes the reason to stderr and exits with status `1`.

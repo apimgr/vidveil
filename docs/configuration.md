@@ -103,9 +103,10 @@ GeoIP is always active and updates its databases through the built-in
 scheduler. `server.geoip.presets` stores empty-by-default, operator-authored
 country-code lists. To reuse one, copy its codes into `deny_countries` or
 `allow_countries`; presets never apply automatically. Content restrictions
-use IDs in `video:<canonical_id>` form, where the canonical ID is returned on
-the public search result. Country and content restrictions remain empty by
-default, and unavailable GeoIP data applies none.
+must remain empty because VidVeil has no durable, public,
+user-addressable content records; transient search results are not eligible.
+Country restrictions remain empty by default, and unavailable GeoIP data
+applies no restrictions.
 
 ```yaml
 data:
@@ -212,8 +213,8 @@ increments the dropped-events metric, and writes a rate-limited warning locally
 without forwarding that warning. Transient failures retry with bounded
 exponential backoff. Credentials and configured secrets are redacted before
 events are sent. Access, server, error, audit, and security events are forwarded
-by default; enable `server.logs.debug.enabled` to explicitly opt in to forwarding
-debug events.
+by default; set `server.logs.remote.include_debug: true` to explicitly opt in to
+forwarding debug events.
 
 For Loki, set `server.logs.remote.loki.enabled` and a full `push_url` ending in
 `/loki/api/v1/push`. The sink sends JSON batches with nanosecond timestamps.
@@ -225,7 +226,7 @@ recommended; HTTP is suitable only on a trusted network.
 
 For remote syslog, configure `server.logs.remote.syslog.address` and choose
 `udp`, `tcp`, or `tls`. Messages use RFC 5424. UDP defaults to port 514; TLS
-defaults to 6514. Plain TCP requires an explicit port. Plain UDP and TCP
+defaults to 6514. Plain TCP defaults to port 514 when no port is supplied. Plain UDP and TCP
 provide neither confidentiality nor peer authentication. TLS verifies the peer
 by default, requires TLS 1.2 or newer, and may use a custom CA and mutual TLS
 client certificate. TLS file paths are
@@ -234,9 +235,9 @@ resolved inside `{config_dir}/ssl/`; the client private key must have mode
 their configured paths, with the private key restored as `0600`. In cluster
 mode, provision these files on each node; cluster join does not copy them.
 
-Metrics routes provide Prometheus and Grafana services. Loki is a remote log
-destination configured under `server.logs.remote.loki`, not a metrics service.
-Each metrics service has its own bearer token by default.
+Metrics routes provide Prometheus and Grafana services plus the read-only Loki
+delivery status resource at `/server/metrics/loki`. Each metrics service has
+its own bearer token by default, including Loki status.
 
 ## Branding and SEO Images
 
@@ -802,8 +803,12 @@ server:
       auto_block_ip: true
       auto_alert: true
     blocklists:
-      enabled: false
-      sources: []
+      enabled: true
+      auto_update: true
+      action: reject
+      reject_message: ""
+      log_blocked: true
+      extra_sources: []
     encryption_key: <generated on first run>
   backup:
     retention:

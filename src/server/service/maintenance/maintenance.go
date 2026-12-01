@@ -20,8 +20,10 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"log"
 	"net/http"
 	"os"
+	"os/user"
 	"path"
 	"path/filepath"
 	"runtime"
@@ -39,6 +41,7 @@ import (
 	"github.com/apimgr/vidveil/src/server/service/database"
 	"github.com/apimgr/vidveil/src/server/service/logging"
 	"github.com/apimgr/vidveil/src/server/service/pgp"
+	"github.com/apimgr/vidveil/src/server/service/system"
 	"golang.org/x/crypto/argon2"
 	"golang.org/x/mod/semver"
 	"gopkg.in/yaml.v3"
@@ -2787,6 +2790,15 @@ type stagedUpdateMetadata struct {
 	Version string `json:"version"`
 }
 
+type updateRollbackMetadata struct {
+	Version  string `json:"version"`
+	GOOS     string `json:"goos"`
+	GOARCH   string `json:"goarch"`
+	OwnerUID uint32 `json:"owner_uid"`
+	Mode     uint32 `json:"mode"`
+	SHA256   string `json:"sha256"`
+}
+
 // StageUpdateContext downloads and verifies a release into {data_dir}/update.
 // The privileged startup path independently resolves the release and verifies
 // the staged bytes again before replacing the installed executable.
@@ -2906,7 +2918,26 @@ func readErrUnlessAbsent(err error) error {
 func (m *MaintenanceManager) ApplyStagedUpdateContext(parent context.Context) error {
 	updateDir := filepath.Join(m.paths.Data, "update")
 	metadataPath := filepath.Join(updateDir, "version.json")
-	metadataData, err := os.ReadFile(metadataPath)
+	elevated := updateProcessIsElevated()
+	var expectedUID uint32
+	if elevated {
+		if runtime.GOOS == "windows" {
+			expectedUID = 0
+		} else {
+			serviceUser, lookupErr := user.Lookup(system.ServiceUserName())
+			if lookupErr != nil {
+				return fmt.Errorf("resolve service account for staged update: %w", lookupErr)
+			}
+			uid, parseErr := strconv.ParseUint(serviceUser.Uid, 10, 32)
+			if parseErr != nil {
+				return fmt.Errorf("parse service account UID: %w", parseErr)
+			}
+			expectedUID = uint32(uid)
+		}
+	} else {
+		expectedUID = uint32(os.Geteuid())
+	}
+	metadataData, err := validateStagedMetadataOwnedBy(metadataPath, expectedUID)
 	if os.IsNotExist(err) {
 		return nil
 	}
@@ -2954,26 +2985,350 @@ func (m *MaintenanceManager) ApplyStagedUpdateContext(parent context.Context) er
 		return fmt.Errorf("official release has no binary for %s/%s", runtime.GOOS, runtime.GOARCH)
 	}
 	stagedPath := filepath.Join(updateDir, "vidveil.new")
-	data, err := os.ReadFile(stagedPath)
+	data, err := readStagedUpdateOwnedBy(stagedPath, expectedUID)
 	if err != nil {
 		return fmt.Errorf("read staged update binary: %w", err)
-	}
-	if err := verifyUpdateChecksumContext(ctx, downloadURL, data); err != nil {
-		return fmt.Errorf("root-phase staged update verification failed: %w", err)
 	}
 	executable, err := os.Executable()
 	if err != nil {
 		return fmt.Errorf("resolve running executable: %w", err)
 	}
-	executable, err = filepath.EvalSymlinks(executable)
-	if err != nil {
-		return fmt.Errorf("resolve running executable symlink: %w", err)
+	if elevated {
+		executable, err = filepath.EvalSymlinks(executable)
+		if err != nil {
+			return fmt.Errorf("resolve running executable symlink: %w", err)
+		}
+		if err := requireProtectedInstallDirectory(executable); err != nil {
+			return err
+		}
+	} else {
+		if _, err := requireUserOwnedInstallPath(executable); err != nil {
+			return err
+		}
 	}
-	if err := replaceRunningBinary(executable, stagedPath, data); err != nil {
-		return fmt.Errorf("replace executable with staged update: %w", err)
+	candidatePath, err := protectedUpdateCandidate(filepath.Dir(executable), data)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = removeUpdateCandidate(candidatePath) }()
+	candidateData, err := os.ReadFile(candidatePath)
+	if err != nil {
+		return fmt.Errorf("read protected update candidate: %w", err)
+	}
+	if err := verifyUpdateChecksumContext(ctx, downloadURL, candidateData); err != nil {
+		return fmt.Errorf("protected update candidate checksum verification failed: %w", err)
+	}
+	rollbackBinaryPath, rollbackMetadataPath := updateRollbackPaths(executable, m.paths.Config, elevated)
+	priorRollback, err := readUpdateRollbackSlot(rollbackBinaryPath, rollbackMetadataPath, expectedUID, elevated)
+	if err != nil {
+		return fmt.Errorf("preserve previous update rollback snapshot: %w", err)
+	}
+	if elevated {
+		err = saveUpdateRollbackSnapshot(executable, m.version)
+	} else {
+		err = m.saveUserUpdateRollbackSnapshot(executable, m.version)
+	}
+	if err != nil {
+		return fmt.Errorf("snapshot installed binary before update: %w", err)
+	}
+	if err := replaceRunningBinary(executable, candidatePath, candidateData); err != nil {
+		rollbackErr := restoreUpdateRollbackSlot(rollbackBinaryPath, rollbackMetadataPath, priorRollback)
+		return errors.Join(fmt.Errorf("replace executable with staged update: %w", err), rollbackErr)
 	}
 	if err := os.RemoveAll(updateDir); err != nil {
 		return fmt.Errorf("remove applied staged update: %w", err)
+	}
+	return restartUpdatedExecutable(executable)
+}
+
+type updateRollbackSlot struct {
+	binary   []byte
+	metadata []byte
+	exists   bool
+}
+
+func updateRollbackPaths(executable, configDir string, elevated bool) (string, string) {
+	if elevated {
+		return executable + ".previous", executable + ".previous.json"
+	}
+	rollbackDir := filepath.Join(configDir, "update", "rollback")
+	return filepath.Join(rollbackDir, "vidveil.previous"), filepath.Join(rollbackDir, "vidveil.previous.json")
+}
+
+func readUpdateRollbackSlot(binaryPath, metadataPath string, ownerUID uint32, elevated bool) (updateRollbackSlot, error) {
+	read := readUserRollbackFile
+	if elevated {
+		read = readProtectedRollbackFile
+	}
+	binary, binaryErr := read(binaryPath, ownerUID)
+	metadata, metadataErr := read(metadataPath, ownerUID)
+	if errors.Is(binaryErr, os.ErrNotExist) && errors.Is(metadataErr, os.ErrNotExist) {
+		return updateRollbackSlot{}, nil
+	}
+	if binaryErr != nil || metadataErr != nil {
+		return updateRollbackSlot{}, errors.Join(binaryErr, metadataErr)
+	}
+	return updateRollbackSlot{binary: binary, metadata: metadata, exists: true}, nil
+}
+
+func restoreUpdateRollbackSlot(binaryPath, metadataPath string, prior updateRollbackSlot) error {
+	if prior.exists {
+		return writeUpdateRollbackPair(binaryPath, prior.binary, metadataPath, prior.metadata)
+	}
+	var err error
+	for _, path := range []string{binaryPath, metadataPath} {
+		if removeErr := os.Remove(path); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+			err = errors.Join(err, fmt.Errorf("remove new rollback snapshot: %w", removeErr))
+		}
+	}
+	if err == nil {
+		err = syncUpdateDirectory(filepath.Dir(binaryPath))
+	}
+	return err
+}
+
+func saveUpdateRollbackSnapshot(executable, version string) error {
+	return saveUpdateRollbackSnapshotPaths(executable, version, executable+".previous", executable+".previous.json", 0)
+}
+
+func saveUpdateRollbackSnapshotPaths(executable, version, binaryPath, metadataPath string, expectedOwner uint32) error {
+	info, err := os.Stat(executable)
+	if err != nil {
+		return fmt.Errorf("inspect installed executable: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("installed executable is not a regular file")
+	}
+	data, err := os.ReadFile(executable)
+	if err != nil {
+		return fmt.Errorf("read installed executable for rollback: %w", err)
+	}
+	ownerUID, ownerErr := updateFileOwnerUID(executable, info)
+	if ownerErr != nil {
+		return ownerErr
+	}
+	if ownerUID != expectedOwner {
+		return fmt.Errorf("installed executable owner does not match the update privilege")
+	}
+	digest := sha256.Sum256(data)
+	metadata, err := json.Marshal(updateRollbackMetadata{
+		Version: version, GOOS: runtime.GOOS, GOARCH: runtime.GOARCH,
+		OwnerUID: ownerUID, Mode: uint32(info.Mode().Perm()), SHA256: hex.EncodeToString(digest[:]),
+	})
+	if err != nil {
+		return fmt.Errorf("encode update rollback metadata: %w", err)
+	}
+	if err := writeUpdateRollbackPair(binaryPath, data, metadataPath, metadata); err != nil {
+		return err
+	}
+	return nil
+}
+
+func writeUpdateRollbackPair(binaryPath string, binary []byte, metadataPath string, metadata []byte) (retErr error) {
+	return writeUpdateRollbackPairWith(binaryPath, binary, metadataPath, metadata, os.Rename)
+}
+
+func writeUpdateRollbackPairWith(binaryPath string, binary []byte, metadataPath string, metadata []byte, rename func(string, string) error) (retErr error) {
+	type stagedFile struct {
+		target string
+		data   []byte
+		temp   string
+		backup string
+		moved  bool
+		added  bool
+	}
+	files := []stagedFile{{target: binaryPath, data: binary}, {target: metadataPath, data: metadata}}
+	dir := filepath.Dir(binaryPath)
+	if filepath.Dir(metadataPath) != dir {
+		return fmt.Errorf("rollback files must share a directory")
+	}
+	cleanup := func() {
+		for i := range files {
+			if files[i].temp != "" {
+				_ = os.Remove(files[i].temp)
+			}
+		}
+	}
+	defer cleanup()
+	for i := range files {
+		f, err := os.CreateTemp(dir, ".rollback-stage-*")
+		if err != nil {
+			return fmt.Errorf("create rollback staging file: %w", err)
+		}
+		files[i].temp = f.Name()
+		if err := f.Chmod(0600); err != nil {
+			return errors.Join(fmt.Errorf("secure rollback staging file: %w", err), f.Close())
+		}
+		if err := secureUpdateFile(f.Name()); err != nil {
+			return errors.Join(fmt.Errorf("secure rollback staging ACL: %w", err), f.Close())
+		}
+		if _, err := f.Write(files[i].data); err != nil {
+			return errors.Join(fmt.Errorf("write rollback staging file: %w", err), f.Close())
+		}
+		if err := f.Sync(); err != nil {
+			return errors.Join(fmt.Errorf("sync rollback staging file: %w", err), f.Close())
+		}
+		if err := f.Close(); err != nil {
+			return fmt.Errorf("close rollback staging file: %w", err)
+		}
+	}
+	for i := range files {
+		f, err := os.CreateTemp(dir, ".rollback-prior-*")
+		if err != nil {
+			retErr = fmt.Errorf("reserve rollback backup path: %w", err)
+			break
+		}
+		files[i].backup = f.Name()
+		if err := f.Close(); err != nil {
+			retErr = fmt.Errorf("close rollback backup path: %w", err)
+			break
+		}
+		if err := os.Remove(files[i].backup); err != nil {
+			retErr = fmt.Errorf("prepare rollback backup path: %w", err)
+			break
+		}
+		if err := rename(files[i].target, files[i].backup); err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				retErr = fmt.Errorf("preserve previous rollback file: %w", err)
+				break
+			}
+			files[i].backup = ""
+		} else {
+			files[i].moved = true
+		}
+	}
+	if retErr == nil {
+		for i := range files {
+			if err := rename(files[i].temp, files[i].target); err != nil {
+				retErr = fmt.Errorf("install rollback file: %w", err)
+				break
+			}
+			files[i].temp = ""
+			files[i].added = true
+		}
+	}
+	if retErr != nil {
+		for i := len(files) - 1; i >= 0; i-- {
+			if files[i].added {
+				if err := os.Remove(files[i].target); err != nil && !errors.Is(err, os.ErrNotExist) {
+					retErr = errors.Join(retErr, fmt.Errorf("remove incomplete rollback file: %w", err))
+				}
+			}
+			if files[i].moved {
+				if err := rename(files[i].backup, files[i].target); err != nil {
+					retErr = errors.Join(retErr, fmt.Errorf("restore previous rollback file: %w", err))
+				} else {
+					files[i].backup = ""
+				}
+			}
+		}
+		return retErr
+	}
+	if err := syncUpdateDirectory(dir); err != nil {
+		retErr = fmt.Errorf("sync update rollback directory: %w", err)
+		for i := len(files) - 1; i >= 0; i-- {
+			if files[i].added {
+				if removeErr := os.Remove(files[i].target); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+					retErr = errors.Join(retErr, fmt.Errorf("remove uncommitted rollback file: %w", removeErr))
+				}
+			}
+			if files[i].moved {
+				if restoreErr := rename(files[i].backup, files[i].target); restoreErr != nil {
+					retErr = errors.Join(retErr, fmt.Errorf("restore prior rollback file after sync failure: %w", restoreErr))
+				} else {
+					files[i].backup = ""
+				}
+			}
+		}
+		return retErr
+	}
+	for i := range files {
+		if files[i].backup != "" {
+			if err := os.Remove(files[i].backup); err != nil && !errors.Is(err, os.ErrNotExist) {
+				log.Printf("maintenance: could not remove retired update rollback file: %v", err)
+			}
+		}
+	}
+	return nil
+}
+
+func (m *MaintenanceManager) saveUserUpdateRollbackSnapshot(executable, version string) error {
+	rollbackDir := filepath.Join(m.paths.Config, "update", "rollback")
+	if err := os.MkdirAll(rollbackDir, 0700); err != nil {
+		return fmt.Errorf("create user rollback directory: %w", err)
+	}
+	if err := os.Chmod(rollbackDir, 0700); err != nil {
+		return fmt.Errorf("secure user rollback directory: %w", err)
+	}
+	info, err := os.Stat(rollbackDir)
+	if err != nil {
+		return fmt.Errorf("inspect user rollback directory: %w", err)
+	}
+	ownerUID, err := updateFileOwnerUID(rollbackDir, info)
+	if err != nil || ownerUID != uint32(os.Geteuid()) {
+		return fmt.Errorf("user rollback directory must be owned by the effective user")
+	}
+	return saveUpdateRollbackSnapshotPaths(executable, version,
+		filepath.Join(rollbackDir, "vidveil.previous"), filepath.Join(rollbackDir, "vidveil.previous.json"), uint32(os.Geteuid()))
+}
+
+// RollbackUpdateContext restores the last binary snapshot for this install mode.
+func (m *MaintenanceManager) RollbackUpdateContext(_ context.Context) error {
+	elevated := updateProcessIsElevated()
+	executable, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("resolve running executable: %w", err)
+	}
+	var binaryPath, metadataPath string
+	var metadataData, data []byte
+	var ownerUID uint32
+	if elevated {
+		executable, err = filepath.EvalSymlinks(executable)
+		if err != nil {
+			return fmt.Errorf("resolve running executable symlink: %w", err)
+		}
+		if err := requireProtectedInstallDirectory(executable); err != nil {
+			return err
+		}
+		binaryPath, metadataPath = executable+".previous", executable+".previous.json"
+		metadataData, err = readProtectedRollbackFile(metadataPath, 0)
+		if err == nil {
+			data, err = readProtectedRollbackFile(binaryPath, 0)
+		}
+	} else {
+		ownerUID, err = requireUserOwnedInstallPath(executable)
+		if err != nil {
+			return err
+		}
+		rollbackDir := filepath.Join(m.paths.Config, "update", "rollback")
+		binaryPath, metadataPath = filepath.Join(rollbackDir, "vidveil.previous"), filepath.Join(rollbackDir, "vidveil.previous.json")
+		metadataData, err = readUserRollbackFile(metadataPath, ownerUID)
+		if err == nil {
+			data, err = readUserRollbackFile(binaryPath, ownerUID)
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("read update rollback metadata: %w", err)
+	}
+	var metadata updateRollbackMetadata
+	if err := json.Unmarshal(metadataData, &metadata); err != nil {
+		return fmt.Errorf("decode update rollback metadata: %w", err)
+	}
+	if metadata.GOOS != runtime.GOOS || metadata.GOARCH != runtime.GOARCH || metadata.OwnerUID != ownerUID || metadata.Mode == 0 || metadata.Mode > 0777 || len(metadata.SHA256) != sha256.Size*2 {
+		return fmt.Errorf("update rollback metadata is incompatible")
+	}
+	digest := sha256.Sum256(data)
+	if !strings.EqualFold(hex.EncodeToString(digest[:]), metadata.SHA256) {
+		return fmt.Errorf("update rollback binary digest does not match metadata")
+	}
+	if err := replaceRunningBinary(executable, binaryPath, data); err != nil {
+		return fmt.Errorf("restore update rollback binary: %w", err)
+	}
+	if err := os.Chmod(executable, os.FileMode(metadata.Mode)); err != nil {
+		return fmt.Errorf("restore update rollback permissions: %w", err)
+	}
+	if err := syncUpdateDirectory(filepath.Dir(executable)); err != nil {
+		return fmt.Errorf("sync restored executable directory: %w", err)
 	}
 	return restartUpdatedExecutable(executable)
 }
@@ -3001,7 +3356,7 @@ func writeUpdateFileAtomic(path string, data []byte, mode os.FileMode) (retErr e
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("close staged update: %w", err)
 	}
-	if err := os.Rename(tmpPath, path); err != nil {
+	if err := atomicReplaceUpdateFile(tmpPath, path); err != nil {
 		return fmt.Errorf("install staged update file: %w", err)
 	}
 	return nil
@@ -3022,8 +3377,8 @@ func (m *MaintenanceManager) applyUpdate(ctx context.Context, downloadURL string
 	if downloadURL != "" && downloadURL != info.DownloadURL {
 		return fmt.Errorf("refusing update URL that does not match the selected official release")
 	}
-	if runtime.GOOS == "windows" {
-		return fmt.Errorf("automatic in-place update is unsupported for Windows services")
+	if runtime.GOOS == "windows" && !updateProcessIsElevated() {
+		return fmt.Errorf("windows updates must be run from an elevated prompt")
 	}
 	if err := m.StageUpdateContext(ctx, info.LatestVersion, info.DownloadURL); err != nil {
 		return err

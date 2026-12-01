@@ -44,6 +44,7 @@
                 <dl>
                     <dt>{{ t "healthz.uptime_label" }}</dt><dd>{{.Uptime}}</dd>
                     <dt>{{ t "healthz.mode_label" }}</dt><dd><span class="badge badge-{{.Mode}}">{{.ModeDisplay}}</span></dd>
+                    <dt>{{ t "healthz.database_label" }}</dt><dd>{{.DBType}} ({{.DBLocality}})</dd>
                 </dl>
             </section>
             <section class="section-card" aria-labelledby="health-features-title">

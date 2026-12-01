@@ -861,6 +861,7 @@ type MetricsAuthConfig struct {
 type MetricsTokensConfig struct {
 	Prometheus string `yaml:"prometheus"`
 	Grafana    string `yaml:"grafana"`
+	Loki       string `yaml:"loki"`
 }
 
 // GeoIPConfig holds GeoIP settings per AI.md PART 19
@@ -897,8 +898,9 @@ type LogsConfig struct {
 }
 
 type RemoteLogsConfig struct {
-	Loki   RemoteLokiConfig   `yaml:"loki"`
-	Syslog RemoteSyslogConfig `yaml:"syslog"`
+	IncludeDebug bool               `yaml:"include_debug"`
+	Loki         RemoteLokiConfig   `yaml:"loki"`
+	Syslog       RemoteSyslogConfig `yaml:"syslog"`
 }
 
 type RemoteLokiConfig struct {
@@ -1341,14 +1343,19 @@ type SecurityReportsConfig struct {
 
 // BlocklistsConfig holds IP/domain blocklist settings per PART 11
 type BlocklistsConfig struct {
-	Enabled bool              `yaml:"enabled"`
-	Sources []BlocklistSource `yaml:"sources"`
+	Enabled       bool              `yaml:"enabled"`
+	AutoUpdate    bool              `yaml:"auto_update"`
+	Action        string            `yaml:"action"`
+	RejectMessage string            `yaml:"reject_message"`
+	LogBlocked    bool              `yaml:"log_blocked"`
+	ExtraSources  []BlocklistSource `yaml:"extra_sources"`
 }
 
 // BlocklistSource represents a blocklist source per PART 11
 type BlocklistSource struct {
-	Name string `yaml:"name"`
-	URL  string `yaml:"url"`
+	ID     string `yaml:"id"`
+	URL    string `yaml:"url"`
+	Format string `yaml:"format"`
 	// Type is "ip" or "domain"
 	Type    string `yaml:"type"`
 	Enabled bool   `yaml:"enabled"`
@@ -2098,6 +2105,7 @@ func DefaultAppConfig() *AppConfig {
 				EncryptionKey:  generateToken(32),
 				Reports:        SecurityReportsConfig{RetentionDays: 365},
 				AbuseDetection: AbuseDetectionConfig{RequestFlood: RequestFloodConfig{Multiplier: 10, Window: "60s", BlockDuration: "1h"}, AutoBlockIP: true, AutoAlert: true},
+				Blocklists:     BlocklistsConfig{Enabled: true, AutoUpdate: true, Action: "reject", LogBlocked: true, ExtraSources: []BlocklistSource{}},
 			},
 			Branding: ServerBrandingConfig{
 				Title:           "Vidveil",
@@ -3101,6 +3109,7 @@ func validateConfig(cfg *AppConfig) {
 	validateTorConfig(&cfg.Server.Tor, defaults.Server.Tor)
 	validateI2PConfig(&cfg.Server.I2P, defaults.Server.I2P)
 	validateGeoIPConfig(&cfg.Server.GeoIP, defaults.Server.GeoIP)
+	validateBlocklistsConfig(&cfg.Server.Security.Blocklists, defaults.Server.Security.Blocklists)
 	validateUpdateChannel(&cfg.Server.Update, defaults.Server.Update)
 	validatePGPKeyservers(cfg)
 	validateIPSecurityConfig(&cfg.Server.Security)
@@ -3261,9 +3270,6 @@ func validateRemoteLogsConfig(remote *RemoteLogsConfig, defaults RemoteLogsConfi
 	if remote.Syslog.Enabled {
 		host, port, addressErr := net.SplitHostPort(remote.Syslog.Address)
 		invalid := strings.TrimSpace(remote.Syslog.Address) == "" || strings.ContainsAny(remote.Syslog.Address, "\r\n") || (addressErr != nil && strings.Contains(remote.Syslog.Address, ":") && net.ParseIP(strings.Trim(remote.Syslog.Address, "[]")) == nil)
-		if remote.Syslog.Transport == "tcp" && addressErr != nil {
-			invalid = true
-		}
 		if addressErr == nil {
 			portNumber, portErr := strconv.Atoi(port)
 			if host == "" || portErr != nil || portNumber < 1 || portNumber > 65535 {
@@ -3623,6 +3629,39 @@ func ParseSizeBytes(value string) (uint64, error) {
 	return uint64(bytes), nil
 }
 
+func validateBlocklistsConfig(cfg *BlocklistsConfig, defaults BlocklistsConfig) {
+	if cfg.Action != "reject" && cfg.Action != "drop" {
+		cfg.Action = defaults.Action
+	}
+	if cfg.RejectMessage != "" && (len(cfg.RejectMessage) > 512 || strings.ContainsAny(cfg.RejectMessage, "\r\n")) {
+		cfg.RejectMessage = defaults.RejectMessage
+	}
+	seen := make(map[string]struct{}, len(cfg.ExtraSources))
+	valid := make([]BlocklistSource, 0, len(cfg.ExtraSources))
+	for _, source := range cfg.ExtraSources {
+		if source.Format == "" {
+			source.Format = "auto"
+		}
+		_, duplicate := seen[source.ID]
+		parsed, parseErr := url.Parse(source.URL)
+		ok := regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`).MatchString(source.ID) && source.ID != "firehol_level1" && !duplicate &&
+			(source.Type == "ip" || source.Type == "domain") &&
+			(source.Format == "auto" || source.Format == "plain" || source.Format == "cidr" || source.Format == "hosts") &&
+			(source.Type == "ip" || (source.Format != "cidr" && source.Format != "hosts")) &&
+			parseErr == nil && parsed.Scheme == "https" && parsed.Host != "" && parsed.User == nil
+		if !ok {
+			fmt.Fprintf(os.Stderr, "Warning: invalid blocklist extra source %q; source ignored\n", source.ID)
+			continue
+		}
+		seen[source.ID] = struct{}{}
+		valid = append(valid, source)
+	}
+	cfg.ExtraSources = valid
+	if cfg.ExtraSources == nil {
+		cfg.ExtraSources = append([]BlocklistSource(nil), defaults.ExtraSources...)
+	}
+}
+
 // validateGeoIPConfig rejects malformed policy entries without disabling GeoIP.
 func validateGeoIPConfig(cfg *GeoIPConfig, defaults GeoIPConfig) {
 	for _, field := range []struct {
@@ -3655,12 +3694,9 @@ func validateGeoIPConfig(cfg *GeoIPConfig, defaults GeoIPConfig) {
 	if cfg.ContentRestrictions == nil {
 		cfg.ContentRestrictions = map[string][]string{}
 	}
-	for selector, ids := range cfg.ContentRestrictions {
-		if !validGeoIPSelector(selector) || !validContentIDs(ids) {
-			fmt.Fprintf(os.Stderr, "Warning: invalid geoip.content_restrictions entry %q, using an empty map\n", selector)
-			cfg.ContentRestrictions = map[string][]string{}
-			break
-		}
+	if len(cfg.ContentRestrictions) > 0 {
+		fmt.Fprintln(os.Stderr, "Warning: this project has no eligible durable public content for geoip.content_restrictions; using an empty map")
+		cfg.ContentRestrictions = map[string][]string{}
 	}
 }
 
@@ -3671,29 +3707,6 @@ func validCountryCodes(codes []string) bool {
 		}
 	}
 	return true
-}
-
-func validGeoIPSelector(selector string) bool {
-	return selector == "UNKNOWN" || selector == "TOR" || (len(selector) == 2 && selector[0] >= 'A' && selector[0] <= 'Z' && selector[1] >= 'A' && selector[1] <= 'Z')
-}
-
-func validContentIDs(ids []string) bool {
-	for _, id := range ids {
-		resourceType, canonicalID, found := strings.Cut(id, ":")
-		if !found || resourceType != "video" || canonicalID == "" || strings.Contains(canonicalID, ":") {
-			return false
-		}
-		for _, char := range canonicalID {
-			if !isRFC3986Unreserved(char) {
-				return false
-			}
-		}
-	}
-	return true
-}
-
-func isRFC3986Unreserved(char rune) bool {
-	return (char >= 'a' && char <= 'z') || (char >= 'A' && char <= 'Z') || (char >= '0' && char <= '9') || strings.ContainsRune("-._~", char)
 }
 
 func validateI2PConfig(cfg *I2PConfig, defaults I2PConfig) {

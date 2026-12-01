@@ -25,26 +25,31 @@ const maxReportBodyBytes = 64 * 1024
 // report names to the browser groups emitted by the server.
 func (h *ServerHandler) Reports(w http.ResponseWriter, r *http.Request) {
 	name := chi.URLParam(r, "name")
-	if name != "csp" && name != "nel" && name != "default" {
+	if name != "csp" && name != "nel" && name != "default" && name != "deprecation" && name != "intervention" && name != "crash" && name != "error" {
 		SendError(w, CodeNotFound, MsgNotFound)
 		return
 	}
 	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	wantMediaType := "application/reports+json"
-	if name == "csp" {
-		wantMediaType = "application/csp-report"
+	switch name {
+	case "csp":
+		if mediaType == "application/csp-report" || mediaType == "application/reports+json" {
+			wantMediaType = mediaType
+		} else {
+			wantMediaType = ""
+		}
+	case "error":
+		wantMediaType = "application/json"
 	}
 	if err != nil || mediaType != wantMediaType {
 		SendError(w, CodeUnsupportedMediaType, MsgUnsupportedMediaType)
 		return
 	}
 	switch name {
-	case "default":
-		h.ingestReport(w, r, name, mediaType, "security.browser_report")
-	case "nel":
-		h.ingestReport(w, r, name, mediaType, "security.browser_report")
 	case "csp":
 		h.ingestReport(w, r, name, mediaType, "security.csp_violation")
+	default:
+		h.ingestReport(w, r, name, mediaType, "security.browser_report")
 	}
 }
 

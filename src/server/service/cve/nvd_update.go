@@ -166,7 +166,11 @@ func (s *CVEService) updateNVD(ctx context.Context) error {
 	}
 	filename := filepath.Join(s.dataDir, "nvd.json")
 	records := make(map[string]json.RawMessage)
+	var previousData []byte
+	hadPreviousData := false
 	if cached, readErr := os.ReadFile(filename); readErr == nil {
+		previousData = append([]byte(nil), cached...)
+		hadPreviousData = true
 		if existing, _, decodeErr := decodeNVDRecords(cached); decodeErr == nil {
 			records = existing
 		}
@@ -236,10 +240,20 @@ func (s *CVEService) updateNVD(ctx context.Context) error {
 	if err := atomicWrite(filepath.Join(s.dataDir, "nvd.json"), append(data, '\n')); err != nil {
 		return err
 	}
+	if err := writeLastUpdated(filepath.Join(s.dataDir, ".last_updated"), end); err != nil {
+		if hadPreviousData {
+			if restoreErr := atomicWrite(filename, previousData); restoreErr != nil {
+				return errors.Join(err, fmt.Errorf("restore prior NVD data after freshness-marker failure: %w", restoreErr))
+			}
+		} else if removeErr := os.Remove(filename); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+			return errors.Join(err, fmt.Errorf("remove unmarked first NVD snapshot: %w", removeErr))
+		}
+		return err
+	}
 	s.mu.Lock()
 	s.cveData = items
 	s.mu.Unlock()
-	return writeLastUpdated(filepath.Join(s.dataDir, ".last_updated"), end)
+	return nil
 }
 
 func (s *CVEService) fetchNVDWindow(ctx context.Context, client *http.Client, endpoint *url.URL, apiKey string, interval time.Duration, lastRequest *time.Time, start, end time.Time) (map[string]json.RawMessage, error) {

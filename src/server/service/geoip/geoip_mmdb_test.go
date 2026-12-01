@@ -58,8 +58,8 @@ func TestGeoIPDatabaseSourcesMatchAIMD(t *testing.T) {
 	}{
 		{"origin-asn.mmdb", "ASN (compat=GeoLite2-ASN)", "8.8.8.8"},
 		{"user-country.mmdb", "Country (compat=GeoLite2-Country)", "8.8.8.8"},
-		{"dbip-city-ipv4.mmdb", "city ipv4", "8.8.8.8"},
-		{"dbip-city-ipv6.mmdb", "city ipv6", "2001:4860:4860::8888"},
+		{"dbip-city-ipv4.mmdb", "DBIP-Location (compat=City)", "8.8.8.8"},
+		{"dbip-city-ipv6.mmdb", "DBIP-Location (compat=City)", "2001:4860:4860::8888"},
 	}
 	for _, test := range tests {
 		t.Run(test.path, func(t *testing.T) {

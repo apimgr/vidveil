@@ -885,8 +885,7 @@ func isTextBrowser(r *http.Request) bool {
 func isHttpTool(r *http.Request) bool {
 	ua := r.Header.Get("User-Agent")
 	if ua == "" {
-		// Empty UA = likely HTTP tool
-		return true
+		return false
 	}
 	if len(ua) < 4 {
 		return false

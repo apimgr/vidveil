@@ -4,7 +4,9 @@
 package blocklist
 
 import (
+	"bytes"
 	"context"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -34,6 +36,24 @@ func newBlocklistServiceForTest(t *testing.T) *BlocklistService {
 	}
 }
 
+func TestIsRequestBlockedChecksSubmittedURLAndRestoresBody(t *testing.T) {
+	s := newBlocklistServiceForTest(t)
+	s.domains["blocked.example"] = true
+	body := []byte(`{"url":"https://blocked.example/path","email":"person@safe.example"}`)
+	r := httptest.NewRequest(http.MethodPost, "/api/v1/links", bytes.NewReader(body))
+	r.Header.Set("Content-Type", "application/json")
+	if !s.IsRequestBlocked(r) {
+		t.Fatal("request with a blocked submitted URL was not rejected")
+	}
+	restored, err := io.ReadAll(r.Body)
+	if err != nil {
+		t.Fatalf("read restored body: %v", err)
+	}
+	if !bytes.Equal(restored, body) {
+		t.Fatalf("handler body changed: got %q", restored)
+	}
+}
+
 // ── downloadAndParse ──────────────────────────────────────────────────────────
 
 func TestDownloadAndParse_IPType_Success(t *testing.T) {
@@ -46,7 +66,7 @@ func TestDownloadAndParse_IPType_Success(t *testing.T) {
 
 	s := newBlocklistServiceForTest(t)
 	source := config.BlocklistSource{
-		Name:    "test-ip",
+		ID:      "test-ip",
 		URL:     srv.URL,
 		Type:    "ip",
 		Enabled: true,
@@ -69,7 +89,7 @@ func TestDownloadAndParse_DomainType_Success(t *testing.T) {
 
 	s := newBlocklistServiceForTest(t)
 	source := config.BlocklistSource{
-		Name:    "test-domain",
+		ID:      "test-domain",
 		URL:     srv.URL,
 		Type:    "domain",
 		Enabled: true,
@@ -89,7 +109,7 @@ func TestDownloadAndParse_ServerError(t *testing.T) {
 	defer srv.Close()
 
 	s := newBlocklistServiceForTest(t)
-	source := config.BlocklistSource{Name: "test", URL: srv.URL, Type: "ip"}
+	source := config.BlocklistSource{ID: "test", URL: srv.URL, Type: "ip"}
 	if err := s.downloadAndParse(context.Background(), source); err == nil {
 		t.Error("downloadAndParse on 403: expected error, got nil")
 	}
@@ -97,7 +117,7 @@ func TestDownloadAndParse_ServerError(t *testing.T) {
 
 func TestDownloadAndParse_InvalidURL(t *testing.T) {
 	s := newBlocklistServiceForTest(t)
-	source := config.BlocklistSource{Name: "test", URL: "://bad-url", Type: "ip"}
+	source := config.BlocklistSource{ID: "test", URL: "://bad-url", Type: "ip"}
 	if err := s.downloadAndParse(context.Background(), source); err == nil {
 		t.Error("downloadAndParse invalid URL: expected error, got nil")
 	}
@@ -105,7 +125,7 @@ func TestDownloadAndParse_InvalidURL(t *testing.T) {
 
 func TestDownloadAndParse_ConnRefused(t *testing.T) {
 	s := newBlocklistServiceForTest(t)
-	source := config.BlocklistSource{Name: "test", URL: "http://127.0.0.1:1", Type: "ip"}
+	source := config.BlocklistSource{ID: "test", URL: "http://127.0.0.1:1", Type: "ip"}
 	if err := s.downloadAndParse(context.Background(), source); err == nil {
 		t.Error("downloadAndParse conn refused: expected error, got nil")
 	}
@@ -123,12 +143,14 @@ func TestUpdate_EnabledSingleSource(t *testing.T) {
 
 	appCfg := config.DefaultAppConfig()
 	appCfg.Server.Security.Blocklists.Enabled = true
-	appCfg.Server.Security.Blocklists.Sources = []config.BlocklistSource{
-		{Name: "test", URL: srv.URL, Type: "ip", Enabled: true},
+	appCfg.Server.Security.Blocklists.ExtraSources = []config.BlocklistSource{
+		{ID: "test", URL: srv.URL, Type: "ip", Enabled: true},
 	}
 
 	s := newBlocklistServiceForTest(t)
 	s.appConfig = appCfg
+	s.sourcesOverrideSet = true
+	s.sourcesOverride = appCfg.Server.Security.Blocklists.ExtraSources
 
 	if err := s.Update(context.Background()); err != nil {
 		t.Errorf("Update enabled with source: unexpected error: %v", err)
@@ -143,12 +165,14 @@ func TestUpdate_EnabledSourceDownloadFails(t *testing.T) {
 
 	appCfg := config.DefaultAppConfig()
 	appCfg.Server.Security.Blocklists.Enabled = true
-	appCfg.Server.Security.Blocklists.Sources = []config.BlocklistSource{
-		{Name: "fail-source", URL: srv.URL, Type: "ip", Enabled: true},
+	appCfg.Server.Security.Blocklists.ExtraSources = []config.BlocklistSource{
+		{ID: "fail-source", URL: srv.URL, Type: "ip", Enabled: true},
 	}
 
 	s := newBlocklistServiceForTest(t)
 	s.appConfig = appCfg
+	s.sourcesOverrideSet = true
+	s.sourcesOverride = appCfg.Server.Security.Blocklists.ExtraSources
 
 	err := s.Update(context.Background())
 	if err == nil {

@@ -455,8 +455,8 @@ func TestBuildDateTime_UnknownBuildTime(t *testing.T) {
 
 // ── RenderErrorPage ───────────────────────────────────────────────────────────
 
-// With empty templatesFS, template.ParseFS fails → fallback plain text error.
-func TestRenderErrorPage_EmptyFS_FallsBackToPlainText(t *testing.T) {
+// With empty templatesFS, the hardcoded fallback preserves the requested status.
+func TestRenderErrorPage_EmptyFS_PreservesStatus(t *testing.T) {
 	h := newAPITestHandler()
 	r := httptest.NewRequest(http.MethodGet, "/", nil)
 	w := httptest.NewRecorder()
@@ -466,7 +466,7 @@ func TestRenderErrorPage_EmptyFS_FallsBackToPlainText(t *testing.T) {
 		t.Errorf("RenderErrorPage: status = %d, want 404", w.Code)
 	}
 	body := w.Body.String()
-	if !strings.Contains(body, "NOT FOUND") {
+	if !strings.Contains(body, "Not Found") {
 		t.Errorf("RenderErrorPage: body missing 'Not Found': %s", body)
 	}
 }

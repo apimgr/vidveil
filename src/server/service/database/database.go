@@ -595,6 +595,27 @@ func (d *AppDatabase) Driver() Driver {
 	return d.driver
 }
 
+// Type returns the public-safe database engine family used by health output.
+func (d *AppDatabase) Type() string {
+	if d == nil {
+		return "sqlite"
+	}
+	switch d.driver {
+	case DriverLibSQL:
+		return "libsql"
+	default:
+		return "sqlite"
+	}
+}
+
+// Locality returns only whether the configured database is local or remote.
+func (d *AppDatabase) Locality() string {
+	if d != nil && d.driver == DriverLibSQL {
+		return "remote"
+	}
+	return "local"
+}
+
 // Exec executes a query without returning rows
 // Per AI.md PART 10: All queries MUST have timeouts (10s for writes)
 func (d *AppDatabase) Exec(query string, args ...interface{}) (sql.Result, error) {

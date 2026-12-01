@@ -1646,8 +1646,14 @@ func (h *ServerHandler) APITerms(w http.ResponseWriter, r *http.Request) {
 // duplicated locally rather than shared to avoid an import cycle (package
 // server already imports package handler).
 func writeGuaranteedErrorPage(w http.ResponseWriter, r *http.Request, status int, titleMessage ...string) {
-	title := "Server Error"
-	message := "Something went wrong on our end. Please try again later."
+	title := http.StatusText(status)
+	if title == "" {
+		title = "Server Error"
+	}
+	message := title
+	if status >= http.StatusInternalServerError {
+		message = "Something went wrong on our end. Please try again later."
+	}
 	if len(titleMessage) > 0 && titleMessage[0] != "" {
 		title = titleMessage[0]
 	}
@@ -1657,9 +1663,13 @@ func writeGuaranteedErrorPage(w http.ResponseWriter, r *http.Request, status int
 	accept := r.Header.Get("Accept")
 	wantsJSON := strings.HasPrefix(r.URL.Path, "/api/") || strings.Contains(accept, "application/json")
 	if wantsJSON {
+		code := CodeServerError
+		if status == http.StatusNotFound {
+			code = CodeNotFound
+		}
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(status)
-		_, _ = fmt.Fprintf(w, `{"ok":false,"error":"SERVER_ERROR","message":%q,"details":{}}`+"\n", message)
+		_, _ = fmt.Fprintf(w, `{"ok":false,"error":%q,"message":%q,"details":{}}`+"\n", code, message)
 		return
 	}
 	if strings.Contains(accept, "text/plain") {

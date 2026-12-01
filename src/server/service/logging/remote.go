@@ -44,18 +44,23 @@ type remoteLogEvent struct {
 }
 
 type remotePipeline struct {
-	queueMu    sync.RWMutex
-	sink       string
-	queue      chan remoteLogEvent
-	batchSize  int
-	flushEvery time.Duration
-	send       func([]remoteLogEvent) error
-	done       chan struct{}
-	lastWarn   atomic.Int64
+	queueMu     sync.RWMutex
+	sink        string
+	queue       chan remoteLogEvent
+	batchSize   int
+	flushEvery  time.Duration
+	send        func([]remoteLogEvent) error
+	done        chan struct{}
+	lastWarn    atomic.Int64
+	state       atomic.Value
+	lastSuccess atomic.Int64
+	lastFailure atomic.Value
 }
 
 func newRemotePipeline(sink string, capacity, batchSize int, flushEvery time.Duration, send func([]remoteLogEvent) error) *remotePipeline {
 	p := &remotePipeline{sink: sink, queue: make(chan remoteLogEvent, capacity), batchSize: batchSize, flushEvery: flushEvery, send: send, done: make(chan struct{})}
+	p.state.Store("idle")
+	p.lastFailure.Store("")
 	go p.run()
 	return p
 }
@@ -69,6 +74,16 @@ func (p *remotePipeline) enqueue(event remoteLogEvent) {
 		remoteDroppedEvents.WithLabelValues(p.sink).Inc()
 		p.warn("WARN remote_log.queue_full sink=%s dropped_newest=true\n", p.sink)
 	}
+}
+
+func (p *remotePipeline) deliveryStatus() (string, int, time.Time, string) {
+	state, _ := p.state.Load().(string)
+	failure, _ := p.lastFailure.Load().(string)
+	var succeeded time.Time
+	if stamp := p.lastSuccess.Load(); stamp > 0 {
+		succeeded = time.Unix(0, stamp).UTC()
+	}
+	return state, len(p.queue), succeeded, failure
 }
 
 func (p *remotePipeline) warn(format string, values ...interface{}) {
@@ -104,8 +119,15 @@ func (p *remotePipeline) run() {
 		if len(batch) == 0 {
 			return
 		}
+		p.state.Store("sending")
 		if err := retryRemoteSend(p.send, batch); err != nil {
+			p.state.Store("error")
+			p.lastFailure.Store(remoteFailureCode(err))
 			p.warn("WARN remote_log.delivery_failed sink=%s error=%q\n", p.sink, sanitizeLogText(err.Error()))
+		} else {
+			p.state.Store("idle")
+			p.lastFailure.Store("")
+			p.lastSuccess.Store(time.Now().UTC().UnixNano())
 		}
 		batch = batch[:0]
 	}
@@ -138,6 +160,21 @@ func (p *remotePipeline) run() {
 			flush()
 		}
 	}
+}
+
+func remoteFailureCode(err error) string {
+	var status remoteHTTPStatusError
+	if errors.As(err, &status) {
+		switch {
+		case status.statusCode == http.StatusTooManyRequests:
+			return "http_429"
+		case status.statusCode >= 500:
+			return "http_5xx"
+		default:
+			return "http_4xx"
+		}
+	}
+	return "transport_error"
 }
 
 func retryRemoteSend(send func([]remoteLogEvent) error, batch []remoteLogEvent) error {
@@ -222,9 +259,6 @@ func (l *AppLogger) enqueueRemote(level Level, output, message string, fields ma
 	if output == "server" && level >= LevelError {
 		category = "error"
 	}
-	if category == "debug" && (appConfig == nil || !appConfig.Server.Logs.Debug.Enabled) {
-		return
-	}
 	event := remoteLogEvent{
 		timestamp: timestamp,
 		level:     strings.ToLower(level.String()),
@@ -245,10 +279,26 @@ func remoteCategoryAllowed(category string, cfg *config.AppConfig) bool {
 	case "access", "server", "error", "audit", "security":
 		return true
 	case "debug":
-		return cfg != nil && cfg.Server.Logs.Debug.Enabled
+		return cfg != nil && cfg.Server.Logs.Remote.IncludeDebug
 	default:
 		return false
 	}
+}
+
+// LokiDeliveryStatus exposes only low-risk local delivery state for PART 20.
+func (l *AppLogger) LokiDeliveryStatus() (bool, string, int, time.Time, string) {
+	if l == nil {
+		return false, "disabled", 0, time.Time{}, ""
+	}
+	l.remoteMu.RLock()
+	pipeline := l.lokiSink
+	enabled := l.remoteConfig.Loki.Enabled
+	l.remoteMu.RUnlock()
+	if pipeline == nil || !enabled {
+		return false, "disabled", 0, time.Time{}, ""
+	}
+	state, depth, success, failure := pipeline.deliveryStatus()
+	return true, state, depth, success, failure
 }
 
 func redactRemoteFields(fields map[string]interface{}, cfg *config.AppConfig) map[string]interface{} {
@@ -480,7 +530,7 @@ func newRemoteSyslogTransport(cfg config.RemoteSyslogConfig, configDir string) (
 		case "tls":
 			port = "6514"
 		case "tcp":
-			return nil, errors.New("plain TCP syslog address must include an explicit port")
+			port = "514"
 		}
 		if port == "" {
 			return nil, errors.New("address must include a valid host and port")

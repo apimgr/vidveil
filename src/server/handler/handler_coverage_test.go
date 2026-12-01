@@ -231,12 +231,12 @@ func TestIsHttpTool_Wget(t *testing.T) {
 	}
 }
 
-// TestIsHttpTool_EmptyUA verifies empty UA is treated as HTTP tool.
+// TestIsHttpTool_EmptyUA verifies empty UA follows the browser HTML default.
 func TestIsHttpTool_EmptyUA(t *testing.T) {
 	req := httptest.NewRequest("GET", "/", nil)
 	req.Header.Set("User-Agent", "")
-	if !isHttpTool(req) {
-		t.Error("isHttpTool should return true for empty UA")
+	if isHttpTool(req) {
+		t.Error("isHttpTool should return false for empty UA")
 	}
 }
 
@@ -1160,8 +1160,8 @@ func TestAPIEngineHealth_Returns200(t *testing.T) {
 
 // ── RenderErrorPage + NotFoundHandler + InternalErrorHandler ─────────────────
 
-// TestRenderErrorPage_FallsBackToPlainText verifies the fallback when templatesFS is empty.
-func TestRenderErrorPage_FallsBackToPlainText(t *testing.T) {
+// TestRenderErrorPage_FallbackPreservesStatus verifies the fallback when templatesFS is empty.
+func TestRenderErrorPage_FallbackPreservesStatus(t *testing.T) {
 	h := &SearchHandler{appConfig: createTestConfig()}
 	req := httptest.NewRequest("GET", "/missing", nil)
 	rr := httptest.NewRecorder()
@@ -1171,7 +1171,7 @@ func TestRenderErrorPage_FallsBackToPlainText(t *testing.T) {
 		t.Errorf("RenderErrorPage status = %d, want %d", rr.Code, http.StatusNotFound)
 	}
 	body := rr.Body.String()
-	if !strings.Contains(body, "NOT FOUND") {
+	if !strings.Contains(body, "Not Found") {
 		t.Errorf("RenderErrorPage body missing title: %q", body)
 	}
 }

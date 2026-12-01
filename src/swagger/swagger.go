@@ -386,9 +386,9 @@ func generateSourceSpec(appConfig *config.AppConfig, r *http.Request) string {
 		"200": map[string]interface{}{"description": "Token is valid; response data contains the token kind"},
 		"401": map[string]interface{}{"description": "Bearer token is missing or invalid"},
 	}
-	reportName := pathParameter("name", "Browser report category: csp, nel or default")
-	reportName["schema"] = map[string]interface{}{"type": "string", "enum": []string{"csp", "nel", "default"}}
-	addOperation("/server/reports/{name}", "post", "submitBrowserReport", "Submit a browser report", "Submit a CSP, network error, or default browser report.", []map[string]interface{}{reportName},
+	reportName := pathParameter("name", "Browser report category")
+	reportName["schema"] = map[string]interface{}{"type": "string", "enum": []string{"csp", "nel", "default", "deprecation", "intervention", "crash", "error"}}
+	addOperation("/server/reports/{name}", "post", "submitBrowserReport", "Submit a browser report", "Submit a CSP, network error, browser report, or browser error report.", []map[string]interface{}{reportName},
 		objectBody(map[string]interface{}{}, nil, "application/reports+json"))
 	addOperation("/server/preferences", "get", "getPreferences", "Get preferences", "Return effective guest preferences from cookies.", nil, nil)
 	addOperation("/server/preferences", "post", "savePreferences", "Save preferences", "Apply a partial guest preference update.", nil,

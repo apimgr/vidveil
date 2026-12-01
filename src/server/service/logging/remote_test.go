@@ -168,14 +168,14 @@ func TestRemoteSyslogUDPTransportWritesRFC5424Datagram(t *testing.T) {
 	}
 }
 
-func TestRemoteSyslogRequiresExplicitTCPPortAndPrintableAppName(t *testing.T) {
+func TestRemoteSyslogDefaultsTCPPortAndValidatesAppName(t *testing.T) {
 	tests := []struct {
 		name    string
 		address string
 		appName string
 		wantErr bool
 	}{
-		{name: "missing tcp port", address: "127.0.0.1", appName: "vidveil", wantErr: true},
+		{name: "missing tcp port uses default", address: "127.0.0.1", appName: "vidveil"},
 		{name: "tcp with port", address: "127.0.0.1:514", appName: "vidveil"},
 		{name: "control character app name", address: "127.0.0.1:514", appName: "video\tveil", wantErr: true},
 	}

@@ -115,7 +115,6 @@ func migrateConfigLayout(configPath string) (map[string]string, error) {
 		}
 		doc.root = root
 		removedLegacyMetricsLoki := deletePathValue(root, "server", "metrics", "loki")
-		removedLegacyMetricsLoki = deletePathValue(root, "server", "metrics", "auth", "tokens", "loki") || removedLegacyMetricsLoki
 		if removedLegacyMetricsLoki {
 			changed = true
 		}
@@ -128,6 +127,9 @@ func migrateConfigLayout(configPath string) (map[string]string, error) {
 			if doc.name != "secrets.yml" {
 				changed = true
 			}
+		}
+		if pruneEmptyConfigMaps(root) {
+			changed = true
 		}
 		parts, moved := partitionConfig(root, doc.name)
 		if moved {
@@ -203,6 +205,24 @@ func migrateConfigLayout(configPath string) (map[string]string, error) {
 		}
 	}
 	return pending, nil
+}
+
+func pruneEmptyConfigMaps(root map[string]interface{}) bool {
+	changed := false
+	for key, value := range root {
+		child, ok := value.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		if pruneEmptyConfigMaps(child) {
+			changed = true
+		}
+		if len(child) == 0 {
+			delete(root, key)
+			changed = true
+		}
+	}
+	return changed
 }
 
 var orderedAreaFiles = []string{
@@ -650,6 +670,7 @@ func extractSecretSettings(root map[string]interface{}) map[string]interface{} {
 		{"server", "database", "password"}, {"server", "database", "token"}, {"server", "pages", "contact", "captcha_secret_key"},
 		{"server", "ssl", "letsencrypt", "dns_credentials"}, {"data", "cve", "api_key"}, {"server", "backup", "encryption_password"},
 		{"server", "metrics", "auth", "tokens", "prometheus"}, {"server", "metrics", "auth", "tokens", "grafana"},
+		{"server", "metrics", "auth", "tokens", "loki"},
 		{"server", "logs", "remote", "loki", "auth", "bearer_token"},
 		{"server", "logs", "remote", "loki", "auth", "username"},
 		{"server", "logs", "remote", "loki", "auth", "password"},

@@ -148,11 +148,11 @@ func TestIsHttpToolGoHTTPClient(t *testing.T) {
 	}
 }
 
-// A missing User-Agent header must be treated as an HTTP tool.
+// A missing User-Agent header follows the browser HTML default.
 func TestIsHttpToolNoUA(t *testing.T) {
 	r := httptest.NewRequest("GET", "/", nil)
-	if !IsHttpTool(r) {
-		t.Error("IsHttpTool() = false for missing UA, want true")
+	if IsHttpTool(r) {
+		t.Error("IsHttpTool() = true for missing UA, want false")
 	}
 }
 

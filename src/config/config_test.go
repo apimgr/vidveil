@@ -96,23 +96,20 @@ func TestRemoteLogsDefaultsAndInvalidSettings(t *testing.T) {
 	}
 }
 
-func TestGeoIPContentRestrictionIDsUseDeclaredResourceType(t *testing.T) {
-	if !validContentIDs([]string{"video:0123456789abcdef", "video:result_id-1"}) {
-		t.Fatal("valid video restriction IDs were rejected")
-	}
-	for _, id := range []string{"0123456789abcdef", "favorite:0123456789abcdef", "video:", "video:has space"} {
-		if validContentIDs([]string{id}) {
-			t.Errorf("invalid content restriction ID %q was accepted", id)
-		}
+func TestGeoIPContentRestrictionsAreEmptyWithoutDurablePublicContent(t *testing.T) {
+	cfg := DefaultAppConfig().Server.GeoIP
+	cfg.ContentRestrictions = map[string][]string{"TOR": {"video:transient-result"}}
+	validateGeoIPConfig(&cfg, DefaultAppConfig().Server.GeoIP)
+	if len(cfg.ContentRestrictions) != 0 {
+		t.Fatalf("content restrictions = %#v, want empty map", cfg.ContentRestrictions)
 	}
 }
 
-func TestRemoteSyslogRejectsTCPWithoutPortAndInvalidAppName(t *testing.T) {
+func TestRemoteSyslogAllowsDefaultTCPPortAndRejectsInvalidAppName(t *testing.T) {
 	tests := []struct {
 		name   string
 		config RemoteSyslogConfig
 	}{
-		{name: "TCP requires explicit port", config: RemoteSyslogConfig{Enabled: true, Address: "logs.example", Transport: "tcp", AppName: "vidveil", Facility: "user"}},
 		{name: "port must be in range", config: RemoteSyslogConfig{Enabled: true, Address: "logs.example:65536", Transport: "tcp", AppName: "vidveil", Facility: "user"}},
 		{name: "app name rejects control characters", config: RemoteSyslogConfig{Enabled: true, Address: "logs.example:514", Transport: "tcp", AppName: "video\tveil", Facility: "user"}},
 	}

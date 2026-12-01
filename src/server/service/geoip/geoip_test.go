@@ -84,7 +84,7 @@ func TestGeoIPTorPolicyDoesNotRequireCountryDatabase(t *testing.T) {
 	}
 }
 
-func TestGeoIPContentRestrictionRequiresCountryDatabase(t *testing.T) {
+func TestGeoIPNeverAppliesRestrictionsToTransientSearchResults(t *testing.T) {
 	service := newTestService(t)
 	service.appConfig.Server.GeoIP.ContentRestrictions = map[string][]string{
 		"US": {"video:0123456789abcdef"}, "UNKNOWN": {"video:1111111111111111"}, "TOR": {"video:2222222222222222"},
@@ -116,11 +116,16 @@ func TestGeoIPStartupRefreshesInvalidExistingDatabase(t *testing.T) {
 	if err := os.WriteFile(path, []byte("invalid MMDB"), 0o600); err != nil {
 		t.Fatalf("write invalid database: %v", err)
 	}
+	markerPath := filepath.Join(service.dataDir, "country.last_updated")
+	marker := []byte("2026-01-02T03:04:05Z\n")
+	if err := os.WriteFile(markerPath, marker, 0o600); err != nil {
+		t.Fatalf("write prior freshness marker: %v", err)
+	}
 
 	attemptedCountry := false
 	wantErr := errors.New("upstream unavailable")
 	err := service.downloadIfMissingWith(func(url, destination string) error {
-		if url == CountryURL && destination == path {
+		if url == CountryURL && destination == path+".next" {
 			attemptedCountry = true
 		}
 		return wantErr
@@ -136,5 +141,8 @@ func TestGeoIPStartupRefreshesInvalidExistingDatabase(t *testing.T) {
 	}
 	if content, err := os.ReadFile(path); err != nil || string(content) != "invalid MMDB" {
 		t.Fatalf("failed repair changed the existing database: content=%q err=%v", content, err)
+	}
+	if content, err := os.ReadFile(markerPath); err != nil || string(content) != string(marker) {
+		t.Fatalf("failed repair changed the existing freshness marker: content=%q err=%v", content, err)
 	}
 }

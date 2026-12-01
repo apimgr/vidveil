@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -141,13 +142,14 @@ func (s *CVEService) updateTrivy(ctx context.Context) (retErr error) {
 	if err := validateTrivyDatabase(filepath.Join(stageDir, "trivy.db")); err != nil {
 		return err
 	}
+	updatedAt := time.Now().UTC()
+	if err := atomicWrite(filepath.Join(stageDir, ".last_updated"), []byte(updatedAt.Format(time.RFC3339)+"\n")); err != nil {
+		return fmt.Errorf("write staged trivy freshness marker: %w", err)
+	}
 	if err := replaceTrivyDirectory(stageDir, finalDir); err != nil {
 		return err
 	}
 	stageDir = ""
-	if err := atomicWrite(filepath.Join(finalDir, ".last_updated"), []byte(time.Now().UTC().Format(time.RFC3339)+"\n")); err != nil {
-		return fmt.Errorf("write trivy update marker: %w", err)
-	}
 	s.mu.Lock()
 	s.trivyValid = true
 	s.mu.Unlock()
@@ -250,7 +252,7 @@ func replaceTrivyDirectory(staged, target string) error {
 	}
 	if hadOld {
 		if err := os.RemoveAll(old); err != nil {
-			return fmt.Errorf("remove retired trivy database: %w", err)
+			log.Printf("cve: updated Trivy database but could not remove retired copy: %v", err)
 		}
 	}
 	return nil

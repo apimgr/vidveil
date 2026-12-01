@@ -83,6 +83,10 @@ type IPBlocklistChecker interface {
 	IsBlocked(ipOrDomain string) bool
 }
 
+type RequestDomainBlocklistChecker interface {
+	IsRequestBlocked(*http.Request) bool
+}
+
 // TLSProvider supplies the TLS config and ACME HTTP handler for HTTPS serving
 // per AI.md PART 15. Implemented by the ssl.SSLManager. Kept as a local interface
 // so the server package does not import the ssl package directly.
@@ -1634,7 +1638,7 @@ func (s *Server) setupRoutes() {
 		"getEngineDetails": h.APIEngineDetails, "getServerStats": h.APIStats,
 		"getServerVersion": h.APIVersion, "getServerHealth": h.APIHealthCheck,
 		"getHomepageData": h.APIHomepage,
-		"getServerAbout": server.APIAbout, "getServerPrivacy": server.APIPrivacy, "getServerDPO": server.APIDPO,
+		"getServerAbout":  server.APIAbout, "getServerPrivacy": server.APIPrivacy, "getServerDPO": server.APIDPO,
 		"checkServerToken": s.APIAuthCheck, "getServerContactForm": server.APIContact, "submitServerContact": server.APIContact,
 		"getServerHelp": server.APIHelp, "getServerHelpMCP": server.APIHelpMCP,
 		"getServerTerms": server.APITerms, "getServerSecurity": server.APISecurity,
@@ -2321,8 +2325,28 @@ func (s *Server) blocklistMiddleware(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if ip != "" && checker.IsBlocked(ip) {
-			handler.SendNegotiatedError(w, r, handler.CodeForbidden, i18n.Translate(i18n.DetectLocale(r), "error.ip_blocked"))
+		blocked := ip != "" && checker.IsBlocked(ip)
+		if requestChecker, ok := checker.(RequestDomainBlocklistChecker); ok && !blocked {
+			blocked = requestChecker.IsRequestBlocked(r)
+		}
+		if blocked {
+			policy := s.appConfig.Server.Security.Blocklists
+			if policy.LogBlocked && s.logger != nil {
+				s.logger.Security("blocklist.blocked", ip, map[string]interface{}{"method": r.Method, "route": r.URL.Path})
+			}
+			if policy.Action == "drop" {
+				if hijacker, ok := w.(http.Hijacker); ok {
+					if connection, _, err := hijacker.Hijack(); err == nil {
+						_ = connection.Close()
+						return
+					}
+				}
+			}
+			message := policy.RejectMessage
+			if message == "" {
+				message = i18n.Translate(i18n.DetectLocale(r), "errors.forbidden")
+			}
+			handler.SendNegotiatedError(w, r, handler.CodeForbidden, message)
 			return
 		}
 		next.ServeHTTP(w, r)

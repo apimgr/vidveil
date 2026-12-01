@@ -63,9 +63,9 @@ func IsHttpTool(r *http.Request) bool {
 		}
 	}
 
-	// No User-Agent = likely HTTP tool (non-interactive)
+	// An empty User-Agent follows the browser HTML default.
 	if ua == "" {
-		return true
+		return false
 	}
 
 	return false

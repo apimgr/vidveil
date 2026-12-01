@@ -3,7 +3,10 @@ package blocklist
 
 import (
 	"context"
+	"errors"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -11,6 +14,7 @@ import (
 	"time"
 
 	"github.com/apimgr/vidveil/src/config"
+	"github.com/apimgr/vidveil/src/server/service/health"
 )
 
 // newTestService builds a BlocklistService without touching the filesystem or
@@ -25,11 +29,118 @@ func newTestService(t *testing.T) *BlocklistService {
 	}
 }
 
+func TestUpdateBootstrapsMissingSourcesWhenAutoUpdateDisabled(t *testing.T) {
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests++
+		_, _ = w.Write([]byte("198.51.100.1\n"))
+	}))
+	defer server.Close()
+
+	cfg := config.DefaultAppConfig()
+	cfg.Server.Security.Blocklists.Enabled = true
+	cfg.Server.Security.Blocklists.AutoUpdate = false
+	svc := NewBlocklistService(cfg)
+	svc.dataDir = t.TempDir()
+	svc.sourcesOverride = []config.BlocklistSource{{ID: "bootstrap", Type: "ip", URL: server.URL, Format: "plain", Enabled: true}}
+	svc.sourcesOverrideSet = true
+
+	if !svc.NeedsInitialUpdate() {
+		t.Fatal("missing source did not request its first-run update")
+	}
+	if err := svc.Update(context.Background()); err != nil {
+		t.Fatalf("first-run update failed: %v", err)
+	}
+	if requests != 1 {
+		t.Fatalf("first-run request count = %d, want 1", requests)
+	}
+	if svc.NeedsInitialUpdate() {
+		t.Fatal("successfully loaded source still requests its first-run update")
+	}
+	if err := svc.Update(context.Background()); err != nil {
+		t.Fatalf("disabled scheduled update failed: %v", err)
+	}
+	if requests != 1 {
+		t.Fatalf("auto_update=false allowed a scheduled refresh: request count = %d", requests)
+	}
+}
+
+func TestInstallBlocklistFilesRestoresDataAndMarkerOnMarkerWriteFailure(t *testing.T) {
+	dir := t.TempDir()
+	dataPath := filepath.Join(dir, "source.txt")
+	markerPath := filepath.Join(dir, "source.last_updated")
+	if err := os.WriteFile(dataPath, []byte("old list\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(markerPath, []byte("old marker"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	markerErr := errors.New("marker commit failed")
+	writes := 0
+	write := func(path string, data []byte, mode os.FileMode) error {
+		writes++
+		if writes == 2 {
+			return markerErr
+		}
+		return atomicBlocklistWrite(path, data, mode)
+	}
+	if err := installBlocklistFiles(dataPath, markerPath, []byte("new list\n"), []byte("new marker"), write); !errors.Is(err, markerErr) {
+		t.Fatalf("installBlocklistFiles() error = %v, want marker error", err)
+	}
+	for path, want := range map[string]string{dataPath: "old list\n", markerPath: "old marker"} {
+		got, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read restored file %q: %v", filepath.Base(path), err)
+		}
+		if string(got) != want {
+			t.Errorf("restored %s = %q, want %q", filepath.Base(path), got, want)
+		}
+	}
+}
+
+func TestReloadConfigPreservesLastGoodBlocklistOnInvalidCachedFile(t *testing.T) {
+	configBefore := config.DefaultAppConfig()
+	configBefore.Server.Security.Blocklists.Enabled = true
+	svc := NewBlocklistService(configBefore)
+	svc.dataDir = t.TempDir()
+	dataPath := filepath.Join(svc.dataDir, "firehol_level1.txt")
+	markerPath := filepath.Join(svc.dataDir, "firehol_level1.last_updated")
+	if err := os.WriteFile(dataPath, []byte("198.51.100.1\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(markerPath, []byte(time.Now().UTC().Format(time.RFC3339)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Initialize(); err != nil {
+		t.Fatalf("Initialize() error: %v", err)
+	}
+	registry := health.NewRegistry()
+	svc.RegisterHealthChecks(registry)
+	registry.Refresh()
+	priorChecks := registry.Snapshot()
+
+	if err := os.WriteFile(dataPath, []byte("invalid\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	configAfter := config.DefaultAppConfig()
+	configAfter.Server.Security.Blocklists.Action = "drop"
+	if err := svc.ReloadConfig(configAfter, registry); err == nil {
+		t.Fatal("ReloadConfig() accepted an invalid cached blocklist")
+	}
+	if !svc.IsBlocked("198.51.100.1") {
+		t.Fatal("failed reload discarded the active last-good blocklist")
+	}
+	if got := registry.Snapshot(); !reflect.DeepEqual(got, priorChecks) {
+		t.Fatalf("failed reload changed health checks: got %#v, want %#v", got, priorChecks)
+	}
+}
+
 func TestBlocklistHealthKeysAvoidNormalizedNameCollisions(t *testing.T) {
 	sources := []config.BlocklistSource{
-		{Name: "foo-bar", Enabled: true},
-		{Name: "foo_bar", Enabled: true},
-		{Name: "Disabled", Enabled: false},
+		{ID: "foo-bar", Enabled: true},
+		{ID: "foo_bar", Enabled: true},
+		{ID: "Disabled", Enabled: false},
 	}
 	want := blocklistHealthKeys(sources)
 	if want[0] == "" || want[1] == "" || want[0] == want[1] {
@@ -102,24 +213,24 @@ func TestParseIPLine(t *testing.T) {
 	}{
 		{
 			name:        "plain IPv4",
-			line:        "192.168.1.1",
-			wantIP:      "192.168.1.1",
+			line:        "198.51.100.1",
+			wantIP:      "198.51.100.1",
 			wantIPCount: 1,
 		},
 		{
 			name:         "CIDR block",
-			line:         "10.0.0.0/8",
+			line:         "198.51.100.0/24",
 			wantNetCount: 1,
 		},
 		{
 			name:        "IPv4 with comment",
-			line:        "192.168.1.1 # comment",
-			wantIP:      "192.168.1.1",
+			line:        "198.51.100.1 # comment",
+			wantIP:      "198.51.100.1",
 			wantIPCount: 1,
 		},
 		{
 			name:         "CIDR with comment",
-			line:         "10.0.0.0/8 # comment",
+			line:         "198.51.100.0/24 # comment",
 			wantNetCount: 1,
 		},
 		{
@@ -176,16 +287,14 @@ func TestParseDomainLine(t *testing.T) {
 			wantCount:  1,
 		},
 		{
-			name:       "http URL",
-			line:       "http://example.com",
-			wantDomain: "example.com",
-			wantCount:  1,
+			name:      "URL syntax is skipped",
+			line:      "http://example.com",
+			wantCount: 0,
 		},
 		{
-			name:       "https URL with path",
-			line:       "https://example.com/path/to/something",
-			wantDomain: "example.com",
-			wantCount:  1,
+			name:      "URL with path is skipped",
+			line:      "https://example.com/path/to/something",
+			wantCount: 0,
 		},
 		{
 			name:       "domain with inline comment",
@@ -265,8 +374,7 @@ func TestIsBlocked_IP(t *testing.T) {
 	})
 }
 
-// TestIsBlocked_Domain covers exact domain match, case folding, parent-domain
-// (subdomain) matching, and unblocked domains.
+// TestIsBlocked_Domain covers exact domain and explicit wildcard matching.
 func TestIsBlocked_Domain(t *testing.T) {
 	t.Run("exact domain blocked", func(t *testing.T) {
 		svc := newTestService(t)
@@ -290,8 +398,8 @@ func TestIsBlocked_Domain(t *testing.T) {
 		svc := newTestService(t)
 		svc.domains["example.com"] = true
 
-		if !svc.IsBlocked("www.example.com") {
-			t.Error("expected www.example.com to be blocked when example.com is blocked")
+		if svc.IsBlocked("www.example.com") {
+			t.Error("expected exact domain entry not to match a subdomain")
 		}
 	})
 
@@ -299,8 +407,8 @@ func TestIsBlocked_Domain(t *testing.T) {
 		svc := newTestService(t)
 		svc.domains["example.com"] = true
 
-		if !svc.IsBlocked("sub.example.com") {
-			t.Error("expected sub.example.com to be blocked when example.com is blocked")
+		if svc.IsBlocked("sub.example.com") {
+			t.Error("expected exact domain entry not to match a subdomain")
 		}
 	})
 
@@ -372,10 +480,12 @@ func TestLastUpdate(t *testing.T) {
 		}
 	})
 
-	t.Run("valid RFC3339 timestamp file", func(t *testing.T) {
+	t.Run("latest per-source RFC3339 marker", func(t *testing.T) {
 		svc := newTestService(t)
+		svc.sourcesOverrideSet = true
+		svc.sourcesOverride = []config.BlocklistSource{{ID: "list", Enabled: true}}
 		want := time.Date(2025, 6, 15, 12, 0, 0, 0, time.UTC)
-		tsFile := filepath.Join(svc.dataDir, ".last_updated")
+		tsFile := filepath.Join(svc.dataDir, "list.last_updated")
 		if err := os.WriteFile(tsFile, []byte(want.Format(time.RFC3339)), 0644); err != nil {
 			t.Fatalf("failed to write timestamp: %v", err)
 		}
@@ -388,7 +498,9 @@ func TestLastUpdate(t *testing.T) {
 
 	t.Run("invalid content in timestamp file returns zero time", func(t *testing.T) {
 		svc := newTestService(t)
-		tsFile := filepath.Join(svc.dataDir, ".last_updated")
+		svc.sourcesOverrideSet = true
+		svc.sourcesOverride = []config.BlocklistSource{{ID: "list", Enabled: true}}
+		tsFile := filepath.Join(svc.dataDir, "list.last_updated")
 		if err := os.WriteFile(tsFile, []byte("not-a-timestamp"), 0644); err != nil {
 			t.Fatalf("failed to write timestamp: %v", err)
 		}
@@ -405,7 +517,7 @@ func TestLastUpdate(t *testing.T) {
 func TestLoadBlocklist(t *testing.T) {
 	t.Run("load IP file", func(t *testing.T) {
 		svc := newTestService(t)
-		content := "1.2.3.4\n10.0.0.0/8\n5.6.7.8\n"
+		content := "1.2.3.4\n198.51.100.0/24\n5.6.7.8\n"
 		f := writeTempFile(t, content)
 
 		if err := svc.loadBlocklist(f, "ip"); err != nil {
@@ -474,7 +586,7 @@ func TestLoadBlocklist(t *testing.T) {
 
 	t.Run("mixed IP file with CIDRs comments and blanks", func(t *testing.T) {
 		svc := newTestService(t)
-		content := "# blocklist header\n\n9.9.9.9\n192.168.0.0/16 # LAN\n\n8.8.8.8\n# end\n"
+		content := "# blocklist header\n\n9.9.9.9\n198.51.100.0/24 # TEST-NET\n\n8.8.8.8\n# end\n"
 		f := writeTempFile(t, content)
 
 		if err := svc.loadBlocklist(f, "ip"); err != nil {
@@ -526,11 +638,12 @@ func TestUpdate_EmptySourcesReturnsNil(t *testing.T) {
 	svc := newTestService(t)
 	cfg := config.DefaultAppConfig()
 	cfg.Server.Security.Blocklists.Enabled = true
-	cfg.Server.Security.Blocklists.Sources = nil
+	cfg.Server.Security.Blocklists.ExtraSources = nil
 	svc.appConfig = cfg
 
-	if err := svc.Update(context.Background()); err != nil {
-		t.Fatalf("Update() empty sources: got %v, want nil", err)
+	sources := svc.sources()
+	if len(sources) != 1 || sources[0].ID != "firehol_level1" {
+		t.Fatalf("empty extras must retain the built-in source: %#v", sources)
 	}
 }
 
@@ -540,18 +653,19 @@ func TestUpdate_AllSourcesDisabledWritesTimestamp(t *testing.T) {
 	svc := newTestService(t)
 	cfg := config.DefaultAppConfig()
 	cfg.Server.Security.Blocklists.Enabled = true
-	cfg.Server.Security.Blocklists.Sources = []config.BlocklistSource{
-		{Name: "list1", URL: "http://example.com/1.txt", Type: "ip", Enabled: false},
-		{Name: "list2", URL: "http://example.com/2.txt", Type: "domain", Enabled: false},
+	cfg.Server.Security.Blocklists.ExtraSources = []config.BlocklistSource{
+		{ID: "list1", URL: "http://example.com/1.txt", Type: "ip", Enabled: false},
+		{ID: "list2", URL: "http://example.com/2.txt", Type: "domain", Enabled: false},
 	}
 	svc.appConfig = cfg
 
+	svc.sourcesOverrideSet = true
+	svc.sourcesOverride = cfg.Server.Security.Blocklists.ExtraSources
 	if err := svc.Update(context.Background()); err != nil {
 		t.Fatalf("Update() all-disabled sources: got %v, want nil", err)
 	}
 
-	tsFile := filepath.Join(svc.dataDir, ".last_updated")
-	if _, err := os.Stat(tsFile); os.IsNotExist(err) {
-		t.Error("Update() did not write .last_updated timestamp file")
+	if _, err := os.Stat(filepath.Join(svc.dataDir, "list1.last_updated")); !os.IsNotExist(err) {
+		t.Error("disabled sources must not receive an update marker")
 	}
 }

@@ -679,7 +679,7 @@ func serviceFromRequest(r *http.Request) string {
 	}
 	last := segments[len(segments)-1]
 	switch last {
-	case "prometheus", "grafana":
+	case "prometheus", "grafana", "loki":
 		return last
 	case "metrics":
 		return "prometheus"
@@ -691,7 +691,7 @@ func serviceFromRequest(r *http.Request) string {
 // ServiceHandler returns the AI.md PART 20 metrics HTTP handler for Prometheus
 // and Grafana with per-service bearer-token authentication.
 // The SAME handler is mounted at every alias route — callers never redirect.
-func ServiceHandler(appConfig *config.AppConfig, _ *logging.AppLogger) http.HandlerFunc {
+func ServiceHandler(appConfig *config.AppConfig, logger *logging.AppLogger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if appConfig == nil || !appConfig.Server.Metrics.Enabled {
 			http.NotFound(w, r)
@@ -707,6 +707,8 @@ func ServiceHandler(appConfig *config.AppConfig, _ *logging.AppLogger) http.Hand
 			token = cfg.Auth.Tokens.Prometheus
 		case "grafana":
 			token = cfg.Auth.Tokens.Grafana
+		case "loki":
+			token = cfg.Auth.Tokens.Loki
 		default:
 			http.NotFound(w, r)
 			return
@@ -746,8 +748,32 @@ func ServiceHandler(appConfig *config.AppConfig, _ *logging.AppLogger) http.Hand
 			promhttp.Handler().ServeHTTP(w, r)
 		case "grafana":
 			serveGrafanaDashboard(w)
+		case "loki":
+			serveLokiDeliveryStatus(w, logger)
 		}
 	}
+}
+
+type lokiDeliveryStatus struct {
+	Enabled         bool       `json:"enabled"`
+	State           string     `json:"state"`
+	QueueDepth      int        `json:"queue_depth"`
+	LastSuccessAt   *time.Time `json:"last_success_at"`
+	LastFailureCode *string    `json:"last_failure_code"`
+}
+
+func serveLokiDeliveryStatus(w http.ResponseWriter, logger *logging.AppLogger) {
+	enabled, state, depth, lastSuccess, failure := logger.LokiDeliveryStatus()
+	status := lokiDeliveryStatus{Enabled: enabled, State: state, QueueDepth: depth}
+	if !lastSuccess.IsZero() {
+		utc := lastSuccess.UTC().Format(time.RFC3339)
+		parsed, _ := time.Parse(time.RFC3339, utc)
+		status.LastSuccessAt = &parsed
+	}
+	if failure != "" {
+		status.LastFailureCode = &failure
+	}
+	writeSanitizedJSON(w, status)
 }
 
 // serveGrafanaDashboard writes a complete importable Grafana dashboard JSON

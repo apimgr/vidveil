@@ -598,8 +598,8 @@ func TestMetricsServiceHandler_Grafana_ReturnsJSON(t *testing.T) {
 	}
 }
 
-// Loki is a remote log destination, not a metrics service endpoint.
-func TestMetricsServiceHandler_LokiEndpoint_IsNotAService(t *testing.T) {
+// Loki delivery status is a metrics service endpoint with its own token.
+func TestMetricsServiceHandler_LokiEndpoint_RequiresToken(t *testing.T) {
 	cfg := config.DefaultAppConfig()
 	cfg.Server.Metrics.Enabled = true
 	h := metric.ServiceHandler(cfg, nil)
@@ -609,8 +609,8 @@ func TestMetricsServiceHandler_LokiEndpoint_IsNotAService(t *testing.T) {
 
 	h(rr, req)
 
-	if rr.Code != http.StatusNotFound {
-		t.Errorf("ServiceHandler removed Loki metrics endpoint: status = %d, want 404", rr.Code)
+	if rr.Code != http.StatusForbidden {
+		t.Errorf("ServiceHandler Loki endpoint: status = %d, want 403", rr.Code)
 	}
 }
 

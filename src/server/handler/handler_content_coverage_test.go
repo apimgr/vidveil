@@ -303,9 +303,9 @@ func TestDetectResponseFormat_UnknownUA(t *testing.T) {
 
 func TestDetectResponseFormat_EmptyUA(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
-	// No User-Agent header at all → text/plain
-	if got := detectResponseFormat(req); got != "text/plain" {
-		t.Errorf("detectResponseFormat empty UA = %q, want text/plain", got)
+	// No User-Agent header at all defaults to browser HTML on frontend routes.
+	if got := detectResponseFormat(req); got != "text/html" {
+		t.Errorf("detectResponseFormat empty UA = %q, want text/html", got)
 	}
 }
 

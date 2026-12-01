@@ -62,6 +62,29 @@ func TestRegistryConvertsInvalidStatusToError(t *testing.T) {
 	}
 }
 
+func TestRegistryRemovePrefixKeepsUnrelatedChecks(t *testing.T) {
+	registry := NewRegistry()
+	for _, key := range []string{"database", "blocklist_old", "disk", "blocklist_new"} {
+		if err := registry.Register(key, false, func() string { return StatusOK }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	registry.RemovePrefix("blocklist_")
+	got := registry.Snapshot()
+	want := []CheckResult{{Key: "database"}, {Key: "disk"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("checks after removal = %#v, want %#v", got, want)
+	}
+	if err := registry.Register("blocklist_current", false, func() string { return StatusDegraded }); err != nil {
+		t.Fatalf("register replacement check: %v", err)
+	}
+	registry.Refresh()
+	got = registry.Snapshot()
+	if got[2].Key != "blocklist_current" || got[2].Status != StatusDegraded {
+		t.Fatalf("replacement check = %#v", got[2])
+	}
+}
+
 func TestRegistryCachesStatsInRegistrationOrder(t *testing.T) {
 	registry := NewRegistry()
 	first, second := uint64(4), uint64(9)

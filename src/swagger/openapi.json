@@ -3826,11 +3826,11 @@
     },
     "/api/v1/server/reports/{name}": {
       "post": {
-        "description": "Submit a CSP, network error, or default browser report.",
+        "description": "Submit a CSP, network error, browser report, or browser error report.",
         "operationId": "submitBrowserReport",
         "parameters": [
           {
-            "description": "Browser report category: csp, nel or default",
+            "description": "Browser report category",
             "in": "path",
             "name": "name",
             "required": true,
@@ -3838,7 +3838,11 @@
               "enum": [
                 "csp",
                 "nel",
-                "default"
+                "default",
+                "deprecation",
+                "intervention",
+                "crash",
+                "error"
               ],
               "type": "string"
             }

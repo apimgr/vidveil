@@ -1081,3 +1081,8 @@ to reset the attempt count and resume recovery. Disk-pressure cleanup starts at 
 applies the configured `server.backup.retention` policy. Maintenance entry and
 recovery notifications are controlled independently by `notify.on_enter` and
 `notify.on_exit`.
+
+Enabled blocklist sources with no valid loaded data are fetched during startup
+even when `server.security.blocklists.auto_update` is `false`; that setting
+disables scheduled refreshes after the first usable copy is loaded. A failed
+first fetch leaves the source check degraded and does not prevent startup.

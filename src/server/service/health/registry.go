@@ -5,6 +5,7 @@ package health
 import (
 	"fmt"
 	"regexp"
+	"strings"
 	"sync"
 )
 
@@ -22,6 +23,24 @@ type CheckResult struct {
 	Key      string
 	Status   string
 	Critical bool
+}
+
+// RemovePrefix removes matching checks so a hot-reloaded dynamic dataset can
+// replace its complete health-check set without leaving stale source rows.
+func (r *Registry) RemovePrefix(prefix string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	kept := r.entries[:0]
+	for _, item := range r.entries {
+		if !strings.HasPrefix(item.key, prefix) {
+			kept = append(kept, item)
+		}
+	}
+	r.entries = kept
+	r.byKey = make(map[string]int, len(kept))
+	for index, item := range kept {
+		r.byKey[item.key] = index
+	}
 }
 
 // StatFunc returns one public-safe, non-negative aggregate counter.

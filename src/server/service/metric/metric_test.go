@@ -5,6 +5,7 @@
 package metric
 
 import (
+	"encoding/json"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -522,7 +523,7 @@ func TestServiceFromRequest(t *testing.T) {
 		"/server/metrics":            "prometheus",
 		"/server/metrics/prometheus": "prometheus",
 		"/server/metrics/grafana":    "grafana",
-		"/server/metrics/loki":       "",
+		"/server/metrics/loki":       "loki",
 		"/metrics":                   "prometheus",
 		"/server/metrics/bogus":      "",
 	}
@@ -647,13 +648,43 @@ func TestServiceHandler_Grafana_ReturnsJSONDashboard(t *testing.T) {
 	}
 }
 
-func TestServiceHandler_LokiEndpoint_IsNotAService(t *testing.T) {
+func TestServiceHandler_LokiEndpointRequiresItsOwnToken(t *testing.T) {
 	cfg := newTestAppConfig()
 	req := httptest.NewRequest(http.MethodGet, "/server/metrics/loki", nil)
 	rr := httptest.NewRecorder()
 	ServiceHandler(cfg, nil).ServeHTTP(rr, req)
-	if rr.Code != http.StatusNotFound {
-		t.Errorf("removed loki metrics service status = %d, want 404", rr.Code)
+	if rr.Code != http.StatusForbidden {
+		t.Errorf("loki metrics service status = %d, want 403", rr.Code)
+	}
+}
+
+func TestServiceHandler_LokiStatusUsesExactSafeContract(t *testing.T) {
+	cfg := newTestAppConfig()
+	cfg.Server.Metrics.Auth.AllowUnauthenticated = true
+	req := httptest.NewRequest(http.MethodGet, "/server/metrics/loki", nil)
+	rr := httptest.NewRecorder()
+	ServiceHandler(cfg, nil).ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rr.Code)
+	}
+	if rr.Header().Get("Content-Type") != "application/json" {
+		t.Fatalf("Content-Type = %q", rr.Header().Get("Content-Type"))
+	}
+	var body map[string]interface{}
+	if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode status: %v", err)
+	}
+	want := []string{"enabled", "state", "queue_depth", "last_success_at", "last_failure_code"}
+	if len(body) != len(want) {
+		t.Fatalf("status fields = %#v", body)
+	}
+	for _, key := range want {
+		if _, ok := body[key]; !ok {
+			t.Errorf("missing status field %q", key)
+		}
+	}
+	if body["state"] != "disabled" {
+		t.Errorf("state = %v, want disabled", body["state"])
 	}
 }
 

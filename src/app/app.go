@@ -1294,6 +1294,11 @@ func run(ctx context.Context) error {
 			logger.Warn("initial NVD update could not be queued", map[string]interface{}{"error": err.Error()})
 		}
 	}
+	if blocklistSvc.NeedsInitialUpdate() {
+		if err := sched.RunTaskNow("blocklist_update"); err != nil {
+			logger.Warn("initial blocklist update could not be queued", map[string]interface{}{"error": err.Error()})
+		}
+	}
 	healthRegistry.Refresh()
 	defer sched.Stop()
 
@@ -1322,6 +1327,9 @@ func run(ctx context.Context) error {
 		applySchedulerConfig(sched, newCfg, logger)
 		if err := ipBlockSvc.SetConfig(newCfg.Server.Security.Allowlist, newCfg.Server.Security.BlockedIPs); err != nil {
 			logger.Warn("IP block config reload could not release allowlisted blocks", map[string]interface{}{"error": err.Error()})
+		}
+		if err := blocklistSvc.ReloadConfig(newCfg, healthRegistry); err != nil {
+			logger.Warn("blocklist config reload failed", map[string]interface{}{"error": err.Error()})
 		}
 		smtpConfigMu.Lock()
 		reloadedSMTPHost, reloadedSMTPPort, reloadedSMTPMode, smtpWarnings := email.ResolveSMTPSettings(newCfg.Server.Notifications.Email.SMTP.Host, newCfg.Server.Notifications.Email.SMTP.Port, newCfg.Server.Notifications.Email.SMTP.TLS)
@@ -2101,7 +2109,7 @@ _arguments \
     '--lang[Output language]:code:' \
     '--service[Service command]:command:(start stop restart reload status --install --uninstall --disable)' \
     '--maintenance[Maintenance command]:command:(backup restore update mode setup)' \
-    '--update[Update command]:command:(check yes branch)' \
+    '--update[Update command]:command:(check yes rollback branch)' \
     '1:command:(tor)' \
     '2:tor command:(status validate restart regenerate vanity import-keys help)'
 `, binaryName)
@@ -2128,7 +2136,7 @@ complete -c %s -l color -d 'Color output' -xa 'auto yes no'
 complete -c %s -l lang -d 'Output language'
 complete -c %s -l service -d 'Service command' -xa 'start stop restart reload status --install --uninstall --disable'
 complete -c %s -l maintenance -d 'Maintenance command' -xa 'backup restore update mode setup'
-complete -c %s -l update -d 'Update command' -xa 'check yes branch'
+complete -c %s -l update -d 'Update command' -xa 'check yes rollback branch'
 complete -c %s -n '__fish_use_subcommand' -a tor -d 'Tor hidden service management'
 complete -c %s -n '__fish_seen_subcommand_from tor' -a 'status validate restart regenerate vanity import-keys help'
 `, binaryName, binaryName, binaryName, binaryName, binaryName, binaryName, binaryName, binaryName, binaryName, binaryName, binaryName, binaryName, binaryName, binaryName, binaryName, binaryName, binaryName, binaryName, binaryName, binaryName, binaryName, binaryName, binaryName)
@@ -2140,7 +2148,7 @@ func printPowerShellCompletions(binaryName string) {
     $completions = @(
         '--help', '--version', '--shell', '--config', '--data', '--cache',
         '--log', '--backup', '--pid', '--address', '--port', '--baseurl', '--mode',
-			'--status', '--daemon', '--debug', '--i2p', '--color', '--lang', '--service', '--maintenance', '--update', 'tor'
+			'--status', '--daemon', '--debug', '--i2p', '--color', '--lang', '--service', '--maintenance', '--update', 'check', 'yes', 'rollback', 'branch', 'tor'
     )
     $completions | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
         [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
@@ -2439,6 +2447,13 @@ func handleUpdateCommand(cmd, arg string) {
 		}
 		requestExit(0)
 
+	case "rollback":
+		if err := maint.RollbackUpdateContext(context.Background()); err != nil {
+			fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Update rollback failed: %v\n", err)
+			requestExit(1)
+		}
+		requestExit(0)
+
 	case "yes", "":
 		// Check and perform in-place update with restart
 		fmt.Println("Checking for updates...")
@@ -2461,10 +2476,6 @@ func handleUpdateCommand(cmd, arg string) {
 			fmt.Printf("   Release: %s\n", info.ReleaseURL)
 
 			if info.DownloadURL != "" {
-				if !startedElevated || runtime.GOOS == "windows" {
-					fmt.Fprintf(os.Stderr, "\nUpdate installation requires an elevated Unix process; run 'sudo %s --update yes'.\n", binaryName)
-					requestExit(1)
-				}
 				fmt.Println("\nStaging and verifying update...")
 				if err := maint.StageUpdateContext(context.Background(), info.LatestVersion, info.DownloadURL); err != nil {
 					fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Update failed: %v\n", err)
@@ -2504,6 +2515,7 @@ func handleUpdateCommand(cmd, arg string) {
   %s --update              Check and perform in-place update with restart
   %s --update yes          Same as --update (default)
   %s --update check        Check for updates without installing
+  %s --update rollback     Restore the previous system-installed binary
   %s --update branch <name>  Set update branch (stable, beta, devel)
 
 Update Branches:
@@ -2511,12 +2523,12 @@ Update Branches:
   beta              Pre-release builds (*-beta)
   devel             Rolling development builds
   daily, rolling, dev, development  Aliases for devel
-`, binaryName, binaryName, binaryName, binaryName)
+`, binaryName, binaryName, binaryName, binaryName, binaryName)
 		requestExit(0)
 
 	default:
 		fmt.Printf(terminal.StatusIcon(false)+" Unknown update command: %s\n", cmd)
-		fmt.Printf("\nUsage: %s --update [check|yes|branch <name>|--help]\n\nRun '%s --update --help' for detailed help.\n", binaryName, binaryName)
+		fmt.Printf("\nUsage: %s --update [check|yes|rollback|branch <name>|--help]\n\nRun '%s --update --help' for detailed help.\n", binaryName, binaryName)
 		requestExit(1)
 	}
 }

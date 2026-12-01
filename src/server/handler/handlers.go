@@ -533,15 +533,15 @@ func (h *SearchHandler) registeredHealthStats() []health.StatResult {
 
 func (h *SearchHandler) probeCache() string {
 	rateLimitFallback := h.rateLimitFallback != nil && h.rateLimitFallback()
-	if h.cacheDegraded && !rateLimitFallback {
+	if h.cacheDegraded || rateLimitFallback {
 		return health.StatusError
 	}
-	if h.cacheDegraded || h.searchCache == nil {
+	if h.searchCache == nil {
 		return health.StatusOK
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	if err := h.searchCache.Check(ctx); err != nil && !rateLimitFallback {
+	if err := h.searchCache.Check(ctx); err != nil {
 		return health.StatusError
 	}
 	return health.StatusOK
@@ -2307,6 +2307,9 @@ func detectResponseFormat(r *http.Request) string {
 
 	// 2. Check User-Agent for browser detection
 	ua := r.Header.Get("User-Agent")
+	if ua == "" {
+		return "text/html"
+	}
 
 	// Browser User-Agents (common patterns)
 	browsers := []string{
@@ -2332,13 +2335,7 @@ func detectResponseFormat(r *http.Request) string {
 		}
 	}
 
-	// 4. Empty or unknown User-Agent
-	if ua == "" {
-		// Default to text for programmatic access
-		return "text/plain"
-	}
-
-	// 5. Default: HTML (safest fallback)
+	// 4. Default: HTML (safest fallback)
 	return "text/html"
 }
 
@@ -2409,9 +2406,11 @@ type HealthResponse struct {
 	GoVersion string    `json:"go_version"`
 	Build     BuildInfo `json:"build"`
 
-	Uptime    string `json:"uptime"`
-	Mode      string `json:"mode"`
-	Timestamp string `json:"timestamp"`
+	Uptime     string `json:"uptime"`
+	Mode       string `json:"mode"`
+	DBType     string `json:"db_type"`
+	DBLocality string `json:"db_locality"`
+	Timestamp  string `json:"timestamp"`
 
 	Features FeaturesInfo `json:"features"`
 	Checks   ChecksInfo   `json:"checks"`
@@ -2681,6 +2680,10 @@ func healthStatusFromChecksWithDatasets(checks map[string]string, datasets, crit
 		if check == "degraded" {
 			status = "degraded"
 		} else if check != "ok" {
+			if key == "cache" {
+				status = "degraded"
+				continue
+			}
 			if datasets[key] && !critical[key] {
 				status = "degraded"
 				continue
@@ -2777,6 +2780,7 @@ func (h *SearchHandler) writeFrontendHealthText(w http.ResponseWriter, httpStatu
 		mode = config.NormalizeMode(h.appConfig.Server.Mode)
 	}
 	_, _ = fmt.Fprintf(w, "%-10s %s\n", label("healthz.mode_label")+":", mode)
+	_, _ = fmt.Fprintf(w, "%-10s %s (%s)\n", label("healthz.database_label")+":", h.databaseType(), h.databaseLocality())
 	if maintenanceInfo != nil {
 		_, _ = fmt.Fprintf(w, "%-10s %s\n", label("healthz.maintenance_reason")+":", maintenanceInfo.Reason)
 		_, _ = fmt.Fprintf(w, "%-10s %s\n", label("healthz.maintenance_recovery")+":", localizedMaintenanceMessage(locale, maintenanceInfo))
@@ -2929,6 +2933,8 @@ func (h *SearchHandler) HealthCheck(w http.ResponseWriter, r *http.Request) {
 			},
 			Uptime:      uptime,
 			Mode:        appMode,
+			DBType:      h.databaseType(),
+			DBLocality:  h.databaseLocality(),
 			Timestamp:   timestamp,
 			Maintenance: publicHealthMaintenance(maintenanceInfo),
 			Features: FeaturesInfo{
@@ -2987,6 +2993,20 @@ func (h *SearchHandler) HealthCheck(w http.ResponseWriter, r *http.Request) {
 		// HTML format (default) per AI.md PART 13 with full template
 		h.renderHealthzHTML(w, r, status, httpStatus, appMode, uptime, hostname, timestamp, checks)
 	}
+}
+
+func (h *SearchHandler) databaseType() string {
+	if h != nil && h.store != nil {
+		return h.store.Type()
+	}
+	return "sqlite"
+}
+
+func (h *SearchHandler) databaseLocality() string {
+	if h != nil && h.store != nil {
+		return h.store.Locality()
+	}
+	return "local"
 }
 
 // HealthzHTMLData holds all data for healthz template per AI.md PART 13
@@ -3084,6 +3104,8 @@ type HealthzHTMLData struct {
 	Uptime             string
 	Mode               string
 	ModeDisplay        string
+	DBType             string
+	DBLocality         string
 	Maintenance        *maintenance.MaintenanceStatus
 	MaintenanceMessage string
 
@@ -3236,6 +3258,8 @@ func (h *SearchHandler) renderHealthzHTML(w http.ResponseWriter, r *http.Request
 		BuildDate:   version.BuildTime,
 		Uptime:      uptime,
 		Mode:        appMode,
+		DBType:      h.databaseType(),
+		DBLocality:  h.databaseLocality(),
 		Maintenance: func() *maintenance.MaintenanceStatus { status, _ := h.currentMaintenanceStatus(); return status }(),
 
 		// Checks
@@ -4832,6 +4856,8 @@ func (h *SearchHandler) APIHealthCheck(w http.ResponseWriter, r *http.Request) {
 		},
 		Uptime:      uptime,
 		Mode:        appMode,
+		DBType:      h.databaseType(),
+		DBLocality:  h.databaseLocality(),
 		Timestamp:   timestamp,
 		Maintenance: publicHealthMaintenance(maintenanceInfo),
 		Features: FeaturesInfo{
@@ -5037,6 +5063,17 @@ func (h *SearchHandler) renderTemplate(w http.ResponseWriter, r *http.Request, n
 	if data == nil {
 		data = make(map[string]interface{})
 	}
+	fallbackStatus := http.StatusInternalServerError
+	if name == "error" {
+		if status, ok := data["Code"].(int); ok && status >= 400 && status <= 599 {
+			fallbackStatus = status
+		}
+	}
+	writeFallback := func() {
+		title, _ := data["Title"].(string)
+		message, _ := data["Message"].(string)
+		writeGuaranteedErrorPage(w, r, fallbackStatus, title, message)
+	}
 	data["HideThemeToggle"] = name == "preferences"
 	// Ensure required fields for nav.tmpl
 	if data["ActiveNav"] == nil {
@@ -5112,14 +5149,14 @@ func (h *SearchHandler) renderTemplate(w http.ResponseWriter, r *http.Request, n
 		templateFile = "template/nojs/error.tmpl"
 		templateName = "nojs/error"
 	default:
-		writeGuaranteedErrorPage(w, r, http.StatusInternalServerError)
+		writeFallback()
 		return
 	}
 
 	// Guard against uninitialized template filesystem
 	if templatesFS == nil {
 		log.Printf("page template: templates filesystem not initialized")
-		writeGuaranteedErrorPage(w, r, http.StatusInternalServerError)
+		writeFallback()
 		return
 	}
 
@@ -5304,7 +5341,7 @@ func (h *SearchHandler) renderTemplate(w http.ResponseWriter, r *http.Request, n
 		}
 		if _, err = tmpl.Parse(string(content)); err != nil {
 			log.Printf("page template: parse %s: %v", pf, err)
-			writeGuaranteedErrorPage(w, r, http.StatusInternalServerError)
+			writeFallback()
 			return
 		}
 	}
@@ -5312,13 +5349,13 @@ func (h *SearchHandler) renderTemplate(w http.ResponseWriter, r *http.Request, n
 	content, err := fs.ReadFile(templatesFS, templateFile)
 	if err != nil {
 		log.Printf("page template: read %s: %v", templateFile, err)
-		writeGuaranteedErrorPage(w, r, http.StatusInternalServerError)
+		writeFallback()
 		return
 	}
 
 	if _, err = tmpl.Parse(string(content)); err != nil {
 		log.Printf("page template: parse %s: %v", templateFile, err)
-		writeGuaranteedErrorPage(w, r, http.StatusInternalServerError)
+		writeFallback()
 		return
 	}
 
@@ -5327,7 +5364,7 @@ func (h *SearchHandler) renderTemplate(w http.ResponseWriter, r *http.Request, n
 	var buf bytes.Buffer
 	if err := tmpl.ExecuteTemplate(&buf, templateName, data); err != nil {
 		log.Printf("page template: execute %s: %v", templateName, err)
-		writeGuaranteedErrorPage(w, r, http.StatusInternalServerError)
+		writeFallback()
 		return
 	}
 

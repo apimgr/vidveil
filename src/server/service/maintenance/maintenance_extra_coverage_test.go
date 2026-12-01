@@ -219,6 +219,10 @@ func TestBackupWithOptions_IncludeSSL_ExistsAndIncluded(t *testing.T) {
 
 func TestBackupWithOptions_IncludeSSL_DirMissing_NoPanic(t *testing.T) {
 	m, tmp := newMaintMgrWithTempDirs(t)
+	m.paths.SSL = filepath.Join(m.paths.Config, "ssl")
+	if err := os.WriteFile(filepath.Join(m.paths.Config, "server.yml"), []byte("server: {}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	outFile := filepath.Join(tmp, "backup_nossl.tar.gz")
 
 	err := m.BackupWithOptions(BackupOptions{

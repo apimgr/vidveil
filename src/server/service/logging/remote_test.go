@@ -17,6 +17,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -40,7 +41,9 @@ func TestValidateRemoteLokiConfig(t *testing.T) {
 	}{
 		{name: "valid"},
 		{name: "wrong push path", change: func(cfg *config.RemoteLokiConfig) { cfg.PushURL = "https://logs.example/api/push" }, wantErr: true},
-		{name: "URL credentials", change: func(cfg *config.RemoteLokiConfig) { cfg.PushURL = "https://user:pass@logs.example/loki/api/v1/push" }, wantErr: true},
+		{name: "URL credentials", change: func(cfg *config.RemoteLokiConfig) {
+			cfg.PushURL = (&url.URL{Scheme: "https", User: url.UserPassword("user", "pass"), Host: "logs.example", Path: "/loki/api/v1/push"}).String()
+		}, wantErr: true},
 		{name: "high cardinality label", change: func(cfg *config.RemoteLokiConfig) { cfg.Labels["path"] = "/search" }, wantErr: true},
 		{name: "missing bearer token", change: func(cfg *config.RemoteLokiConfig) { cfg.Auth.Type = "bearer" }, wantErr: true},
 	}

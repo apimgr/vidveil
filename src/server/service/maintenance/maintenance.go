@@ -3306,6 +3306,21 @@ func (m *MaintenanceManager) configuredSyslogTLSFiles() ([]configuredSyslogTLSFi
 	if err != nil {
 		return nil, fmt.Errorf("load merged configuration: %w", err)
 	}
+	configured := []string{
+		cfg.Server.Logs.Remote.Syslog.TLS.CAFile,
+		cfg.Server.Logs.Remote.Syslog.TLS.ClientCertFile,
+		cfg.Server.Logs.Remote.Syslog.TLS.ClientKeyFile,
+	}
+	hasConfiguredFile := false
+	for _, value := range configured {
+		if strings.TrimSpace(value) != "" {
+			hasConfiguredFile = true
+			break
+		}
+	}
+	if !hasConfiguredFile {
+		return nil, nil
+	}
 	sslRoot, err := filepath.Abs(m.paths.SSL)
 	if err != nil {
 		return nil, fmt.Errorf("resolve SSL directory: %w", err)
@@ -3316,11 +3331,6 @@ func (m *MaintenanceManager) configuredSyslogTLSFiles() ([]configuredSyslogTLSFi
 	}
 	if sslInfo.Mode()&os.ModeSymlink != 0 || !sslInfo.IsDir() {
 		return nil, fmt.Errorf("SSL directory %s must be a real directory", sslRoot)
-	}
-	configured := []string{
-		cfg.Server.Logs.Remote.Syslog.TLS.CAFile,
-		cfg.Server.Logs.Remote.Syslog.TLS.ClientCertFile,
-		cfg.Server.Logs.Remote.Syslog.TLS.ClientKeyFile,
 	}
 	unique := make(map[string]struct{}, len(configured))
 	files := make([]configuredSyslogTLSFile, 0, len(configured))

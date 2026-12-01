@@ -61,8 +61,26 @@ func TestGeoIPCountryPoliciesFailOpenWithoutCountryDatabase(t *testing.T) {
 	if service.IsBlockedForRequest("8.8.8.8", false) {
 		t.Fatal("country policy blocked request without Country database")
 	}
-	if service.IsBlockedForRequest("8.8.8.8", true) {
-		t.Fatal("Tor policy blocked request without Country database")
+	if !service.IsBlockedForRequest("8.8.8.8", true) {
+		t.Fatal("explicit Tor deny was skipped without Country database")
+	}
+}
+
+func TestGeoIPTorPolicyDoesNotRequireCountryDatabase(t *testing.T) {
+	for _, test := range []struct {
+		behavior string
+		blocked  bool
+	}{
+		{behavior: "allow", blocked: false},
+		{behavior: "deny", blocked: true},
+	} {
+		t.Run(test.behavior, func(t *testing.T) {
+			service := newTestService(t)
+			service.appConfig.Server.GeoIP.TorBehavior = test.behavior
+			if got := service.IsBlockedForRequest("8.8.8.8", true); got != test.blocked {
+				t.Fatalf("IsBlockedForRequest(Tor) = %t, want %t", got, test.blocked)
+			}
+		})
 	}
 }
 

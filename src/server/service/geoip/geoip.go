@@ -463,8 +463,8 @@ func (s *GeoIPService) IsBlocked(ipStr string) bool {
 }
 
 // IsBlockedForRequest applies configured country, unknown-location, and Tor
-// policies after the Country database availability check, preserving fail-open
-// behavior whenever GeoIP data is unavailable.
+// policies. Tor classification and policy do not depend on Country database
+// availability; country-based decisions preserve fail-open behavior.
 func (s *GeoIPService) IsBlockedForRequest(ipStr string, isTor bool) bool {
 	allowList := s.appConfig.Server.GeoIP.AllowCountries
 	denyList := s.appConfig.Server.GeoIP.DenyCountries
@@ -475,12 +475,6 @@ func (s *GeoIPService) IsBlockedForRequest(ipStr string, isTor bool) bool {
 	}
 
 	if isTor {
-		if !s.countryDatabaseAvailable() {
-			countryDBWarnOnce.Do(func() {
-				log.Printf("geoip: country database unavailable, country blocking skipped")
-			})
-			return false
-		}
 		return torBehavior == "deny"
 	}
 

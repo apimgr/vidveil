@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: MIT
-// PART 11: Security & Logging - CVE/Security Database Service
+// AI.md PART 11: NVD vulnerability data.
 package cve
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -18,17 +19,23 @@ import (
 	"github.com/apimgr/vidveil/src/server/service/health"
 )
 
-// CVEService manages CVE (Common Vulnerabilities and Exposures) database per PART 11
+const maxNVDDataAge = 72 * time.Hour
+
+// CVEService manages the last-known-good NVD vulnerability dataset.
 type CVEService struct {
-	appConfig *config.AppConfig
-	dataDir   string
-	mu        sync.RWMutex
-	// cveData maps CVE-ID to CVE details
-	cveData      map[string]CVEItem
-	updateFailed bool
+	appConfig       *config.AppConfig
+	securityDir     string
+	dataDir         string
+	mu              sync.RWMutex
+	cveData         map[string]CVEItem
+	updateFailed    bool
+	trivyFailed     bool
+	trivyValid      bool
+	requestInterval time.Duration
+	httpClient      *http.Client
 }
 
-// CVEItem represents a CVE entry
+// CVEItem is the searchable subset of a raw NVD CVE record.
 type CVEItem struct {
 	ID          string    `json:"id"`
 	Description string    `json:"description"`
@@ -37,77 +44,54 @@ type CVEItem struct {
 	CVSS        float64   `json:"cvss"`
 	Severity    string    `json:"severity"`
 	References  []string  `json:"references"`
-	// CPEs is Common Platform Enumeration identifiers
-	CPEs []string `json:"cpes"`
+	CPEs        []string  `json:"cpes"`
 }
 
-// NVDResponse represents the NVD JSON feed structure
-type NVDResponse struct {
-	CVEItems []struct {
-		CVE struct {
-			DataMeta struct {
-				ID string `json:"ID"`
-			} `json:"CVE_data_meta"`
-			Description struct {
-				DescriptionData []struct {
-					Value string `json:"value"`
-				} `json:"description_data"`
-			} `json:"description"`
-		} `json:"cve"`
-		PublishedDate    string `json:"publishedDate"`
-		LastModifiedDate string `json:"lastModifiedDate"`
-		Impact           struct {
-			BaseMetricV3 struct {
-				CVSSV3 struct {
-					BaseScore float64 `json:"baseScore"`
-				} `json:"cvssV3"`
-			} `json:"baseMetricV3"`
-		} `json:"impact"`
-		Configurations struct {
-			Nodes []struct {
-				CPEMatch []struct {
-					CPE23URI string `json:"cpe23Uri"`
-				} `json:"cpe_match"`
-			} `json:"nodes"`
-		} `json:"configurations"`
-	} `json:"CVE_Items"`
-}
-
-// NewCVEService creates a new CVE service
+// NewCVEService uses the required {data_dir}/security/cve path.
 func NewCVEService(appConfig *config.AppConfig) *CVEService {
-	// Get data directory per PART 4 (OS-Specific Paths)
-	paths := config.GetAppPaths("", "")
-	dataDir := filepath.Join(paths.Config, "security", "cve")
-
+	securityDir := config.SecurityDataDir(appConfig)
 	return &CVEService{
-		appConfig: appConfig,
-		dataDir:   dataDir,
-		cveData:   make(map[string]CVEItem),
+		appConfig:   appConfig,
+		securityDir: securityDir,
+		dataDir:     filepath.Join(securityDir, "cve"),
+		cveData:     make(map[string]CVEItem),
 	}
 }
 
-// Initialize creates directory structure per PART 11
+// HasData reports whether a valid NVD dataset is currently loaded.
+func (s *CVEService) HasData() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return len(s.cveData) > 0
+}
+
+// HasFreshTrivyData reports whether an enabled Trivy dataset is present and due for refresh.
+func (s *CVEService) HasFreshTrivyData() bool {
+	return s.hasFreshTrivyData(time.Now())
+}
+
+// Initialize loads a cached valid dataset without making startup depend on NVD.
 func (s *CVEService) Initialize() error {
-	if err := os.MkdirAll(s.dataDir, 0755); err != nil {
-		return fmt.Errorf("failed to create CVE directory: %w", err)
-	}
-	if s.appConfig == nil || !s.appConfig.Server.Security.CVE.Enabled {
-		return nil
+	if err := os.MkdirAll(s.dataDir, 0o755); err != nil {
+		return fmt.Errorf("create NVD data directory: %w", err)
 	}
 	filename := filepath.Join(s.dataDir, "nvd.json")
 	if _, err := os.Stat(filename); err == nil {
 		if err := s.loadCVEData(filename); err != nil {
-			return fmt.Errorf("load cached CVE feed: %w", err)
+			return fmt.Errorf("load cached NVD data: %w", err)
 		}
 	} else if !os.IsNotExist(err) {
-		return fmt.Errorf("inspect cached CVE feed: %w", err)
+		return fmt.Errorf("inspect cached NVD data: %w", err)
+	}
+	if s.appConfig != nil && s.appConfig.Data.Trivy.Enabled {
+		s.trivyValid = trivyDataValid(filepath.Join(s.securityDir, "trivy"))
 	}
 	return nil
 }
 
-// RegisterHealthChecks registers the enabled NVD dataset check.
+// RegisterHealthChecks registers NVD as a noncritical dataset check.
 func (s *CVEService) RegisterHealthChecks(registry *health.Registry) {
-	if registry == nil || s.appConfig == nil || !s.appConfig.Server.Security.CVE.Enabled {
+	if registry == nil {
 		return
 	}
 	_ = registry.Register("cve_nvd", false, func() string {
@@ -119,152 +103,87 @@ func (s *CVEService) RegisterHealthChecks(registry *health.Registry) {
 			return health.StatusError
 		}
 		lastUpdate := s.LastUpdate()
-		if lastUpdate.IsZero() {
-			return health.StatusError
-		}
-		if updateFailed || time.Since(lastUpdate) > 72*time.Hour {
+		if updateFailed || lastUpdate.IsZero() || time.Since(lastUpdate) > maxNVDDataAge {
 			return health.StatusDegraded
 		}
 		return health.StatusOK
 	})
-}
-
-// Update downloads and updates CVE database per PART 11
-func (s *CVEService) Update(ctx context.Context) (retErr error) {
-	defer func() {
-		s.mu.Lock()
-		s.updateFailed = retErr != nil
-		s.mu.Unlock()
-	}()
-	if !s.appConfig.Server.Security.CVE.Enabled {
-		return nil
-	}
-
-	source := s.appConfig.Server.Security.CVE.Source
-	if source == "" {
-		// Default NVD source per PART 11 specification
-		source = "https://nvd.nist.gov/feeds/json/cve/1.1/nvdcve-1.1-recent.json.gz"
-	}
-
-	// Download CVE feed
-	if err := s.downloadCVEFeed(ctx, source); err != nil {
-		return fmt.Errorf("failed to download CVE feed: %w", err)
-	}
-
-	// Write timestamp file per PART 11 specification
-	timestampFile := filepath.Join(s.dataDir, ".last_updated")
-	return os.WriteFile(timestampFile, []byte(time.Now().Format(time.RFC3339)), 0644)
-}
-
-// downloadCVEFeed downloads and parses CVE data from NVD
-func (s *CVEService) downloadCVEFeed(ctx context.Context, source string) error {
-	// Create HTTP client with timeout (CVE feeds can be large)
-	client := &http.Client{
-		Timeout: 120 * time.Second,
-	}
-
-	req, err := http.NewRequestWithContext(ctx, "GET", source, nil)
-	if err != nil {
-		return fmt.Errorf("failed to create request: %w", err)
-	}
-
-	resp, err := client.Do(req)
-	if err != nil {
-		return fmt.Errorf("failed to download: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("download failed with status: %d", resp.StatusCode)
-	}
-
-	// Save to file per PART 11 directory structure
-	filename := filepath.Join(s.dataDir, "nvd.json")
-	file, err := os.Create(filename)
-	if err != nil {
-		return fmt.Errorf("failed to create file: %w", err)
-	}
-	defer func() { _ = file.Close() }()
-
-	// Copy response to file
-	if _, err := io.Copy(file, resp.Body); err != nil {
-		return fmt.Errorf("failed to save file: %w", err)
-	}
-	if err := file.Close(); err != nil {
-		return fmt.Errorf("failed to close CVE data file: %w", err)
-	}
-
-	// Parse and load into memory
-	return s.loadCVEData(filename)
-}
-
-// loadCVEData loads CVE data from JSON file
-func (s *CVEService) loadCVEData(filename string) error {
-	file, err := os.Open(filename)
-	if err != nil {
-		return fmt.Errorf("failed to open CVE data: %w", err)
-	}
-	defer func() { _ = file.Close() }()
-
-	var nvdResp NVDResponse
-	if err := json.NewDecoder(file).Decode(&nvdResp); err != nil {
-		return fmt.Errorf("failed to parse CVE data: %w", err)
-	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	// Clear existing data
-	s.cveData = make(map[string]CVEItem)
-
-	// Parse CVE items
-	for _, item := range nvdResp.CVEItems {
-		cveID := item.CVE.DataMeta.ID
-
-		// Get description
-		description := ""
-		if len(item.CVE.Description.DescriptionData) > 0 {
-			description = item.CVE.Description.DescriptionData[0].Value
-		}
-
-		// Get CVSS score
-		cvss := item.Impact.BaseMetricV3.CVSSV3.BaseScore
-
-		// Get severity
-		severity := s.calculateSeverity(cvss)
-
-		// Get CPEs
-		cpes := make([]string, 0)
-		for _, node := range item.Configurations.Nodes {
-			for _, match := range node.CPEMatch {
-				cpes = append(cpes, match.CPE23URI)
+	if s.appConfig != nil && s.appConfig.Data.Trivy.Enabled {
+		_ = registry.Register("trivy_db", false, func() string {
+			s.mu.RLock()
+			failed := s.trivyFailed
+			valid := s.trivyValid
+			s.mu.RUnlock()
+			trivyDir := filepath.Join(s.securityDir, "trivy")
+			if !valid || !trivyFilesPresent(trivyDir) {
+				return health.StatusError
 			}
-		}
-
-		// Filter by CPE if enabled per PART 11 specification
-		if s.appConfig.Server.Security.CVE.FilterByCPE && len(cpes) == 0 {
-			continue
-		}
-
-		// Parse dates
-		published, _ := time.Parse(time.RFC3339, item.PublishedDate)
-		modified, _ := time.Parse(time.RFC3339, item.LastModifiedDate)
-
-		s.cveData[cveID] = CVEItem{
-			ID:          cveID,
-			Description: description,
-			Published:   published,
-			Modified:    modified,
-			CVSS:        cvss,
-			Severity:    severity,
-			CPEs:        cpes,
-		}
+			metadata, err := readTrivyMetadata(trivyDir)
+			if failed || err != nil || time.Since(metadata.UpdatedAt) > maxNVDDataAge || time.Now().After(metadata.NextUpdate) {
+				return health.StatusDegraded
+			}
+			return health.StatusOK
+		})
 	}
+}
 
+func trivyDataValid(dir string) bool {
+	if _, err := readTrivyMetadata(dir); err != nil {
+		return false
+	}
+	return validateTrivyDatabase(filepath.Join(dir, "trivy.db")) == nil
+}
+
+func trivyFilesPresent(dir string) bool {
+	metadata, err := readTrivyMetadata(dir)
+	if err != nil || metadata.Version < 1 {
+		return false
+	}
+	info, err := os.Stat(filepath.Join(dir, "trivy.db"))
+	return err == nil && info.Mode().IsRegular() && info.Size() >= 100 && info.Size() <= trivyDatabaseMax
+}
+
+// loadCVEData validates the stored JSON array before replacing the in-memory index.
+func (s *CVEService) loadCVEData(filename string) error {
+	data, err := os.ReadFile(filename)
+	if err != nil {
+		return fmt.Errorf("read NVD data: %w", err)
+	}
+	records, items, err := decodeNVDRecords(data)
+	if err != nil {
+		return err
+	}
+	if len(records) == 0 {
+		return fmt.Errorf("NVD data contains no valid CVE records")
+	}
+	s.mu.Lock()
+	s.cveData = items
+	s.mu.Unlock()
 	return nil
 }
 
-// calculateSeverity returns severity level based on CVSS score
+func decodeNVDRecords(data []byte) (map[string]json.RawMessage, map[string]CVEItem, error) {
+	var rawRecords []json.RawMessage
+	if err := json.Unmarshal(data, &rawRecords); err != nil {
+		return nil, nil, fmt.Errorf("parse NVD CVE array: %w", err)
+	}
+	if len(rawRecords) == 0 {
+		return nil, nil, fmt.Errorf("NVD CVE array is empty")
+	}
+	records := make(map[string]json.RawMessage, len(rawRecords))
+	items := make(map[string]CVEItem, len(rawRecords))
+	for index, raw := range rawRecords {
+		item, err := parseNVDRecord(raw)
+		if err != nil {
+			return nil, nil, fmt.Errorf("parse NVD record %d: %w", index, err)
+		}
+		records[item.ID] = append(json.RawMessage(nil), raw...)
+		items[item.ID] = item
+	}
+	return records, items, nil
+}
+
+// calculateSeverity maps a CVSS base score to its severity label.
 func (s *CVEService) calculateSeverity(cvss float64) string {
 	switch {
 	case cvss >= 9.0:
@@ -280,65 +199,77 @@ func (s *CVEService) calculateSeverity(cvss float64) string {
 	}
 }
 
-// GetCVE retrieves a specific CVE by ID
+// GetCVE retrieves a specific CVE by ID.
 func (s *CVEService) GetCVE(cveID string) (CVEItem, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-
-	cve, exists := s.cveData[strings.ToUpper(cveID)]
-	return cve, exists
+	item, exists := s.cveData[strings.ToUpper(cveID)]
+	return item, exists
 }
 
-// SearchByCPE searches CVEs affecting a specific CPE
+// SearchByCPE searches indexed CVEs by CPE substring.
 func (s *CVEService) SearchByCPE(cpe string) []CVEItem {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-
-	results := make([]CVEItem, 0)
-	cpeLower := strings.ToLower(cpe)
-
-	for _, cve := range s.cveData {
-		for _, cveCPE := range cve.CPEs {
-			if strings.Contains(strings.ToLower(cveCPE), cpeLower) {
-				results = append(results, cve)
+	needle := strings.ToLower(cpe)
+	var results []CVEItem
+	for _, item := range s.cveData {
+		for _, candidate := range item.CPEs {
+			if strings.Contains(strings.ToLower(candidate), needle) {
+				results = append(results, item)
 				break
 			}
 		}
 	}
-
+	sort.Slice(results, func(i, j int) bool { return results[i].ID < results[j].ID })
 	return results
 }
 
-// GetStats returns CVE database statistics
+// GetStats returns dataset counts without exposing filesystem paths.
 func (s *CVEService) GetStats() map[string]interface{} {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-
-	// Count by severity
 	severityCounts := make(map[string]int)
-	for _, cve := range s.cveData {
-		severityCounts[cve.Severity]++
+	for _, item := range s.cveData {
+		severityCounts[item.Severity]++
 	}
-
-	return map[string]interface{}{
-		"total_cves":  len(s.cveData),
-		"by_severity": severityCounts,
-		"data_dir":    s.dataDir,
-	}
+	return map[string]interface{}{"total_cves": len(s.cveData), "by_severity": severityCounts}
 }
 
-// LastUpdate returns the last update timestamp
+// LastUpdate returns the successful NVD file replacement time.
 func (s *CVEService) LastUpdate() time.Time {
-	timestampFile := filepath.Join(s.dataDir, ".last_updated")
-	data, err := os.ReadFile(timestampFile)
+	data, err := os.ReadFile(filepath.Join(s.dataDir, ".last_updated"))
 	if err != nil {
 		return time.Time{}
 	}
-
-	t, err := time.Parse(time.RFC3339, strings.TrimSpace(string(data)))
+	updated, err := time.Parse(time.RFC3339, strings.TrimSpace(string(data)))
 	if err != nil {
 		return time.Time{}
 	}
+	return updated
+}
 
-	return t
+// Update downloads a full or incremental NVD API snapshot and atomically installs it.
+func (s *CVEService) Update(ctx context.Context) (retErr error) {
+	if err := os.MkdirAll(s.dataDir, 0o755); err != nil {
+		s.mu.Lock()
+		s.updateFailed = true
+		s.mu.Unlock()
+		return fmt.Errorf("create NVD data directory: %w", err)
+	}
+	if s.appConfig == nil {
+		s.mu.Lock()
+		s.updateFailed = true
+		s.mu.Unlock()
+		return fmt.Errorf("NVD configuration is unavailable")
+	}
+	nvdErr := s.updateNVD(ctx)
+	s.mu.Lock()
+	s.updateFailed = nvdErr != nil
+	s.mu.Unlock()
+	trivyErr := s.updateTrivy(ctx)
+	s.mu.Lock()
+	s.trivyFailed = trivyErr != nil
+	s.mu.Unlock()
+	return errors.Join(nvdErr, trivyErr)
 }

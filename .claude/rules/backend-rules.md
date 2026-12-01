@@ -16,11 +16,15 @@
 - Enforce ownership on every private resource operation and apply the authentication/authorization rules from PART 11.
 - Protect secrets at rest, redact sensitive fields, audit security-sensitive operations, and apply required security/privacy headers.
 - Provide the required app-scoped Tor hidden service, with best-effort lifecycle and non-blocking integration; implement I2P per its explicit opt-in/container rules.
+- Keep remote Loki/syslog delivery optional, asynchronous, bounded, and secret-redacted; queue overflow drops the newest event and warns locally without forwarding the warning.
+- Forward the specified log categories only; debug forwarding requires explicit opt-in. Loki labels remain low-cardinality, and remote syslog follows RFC 5424 over UDP, octet-counted TCP, or verified TLS 1.2+.
+- Keep remote Loki credentials in `secrets.yml`; resolve syslog TLS files under `{config_dir}/ssl/`, protect client keys as `0600`, and preserve referenced files at their configured paths in backups/restores.
 
 ## KEY RULES
 - Caching must use the prescribed keys, TTLs, invalidation, headers, and version-change purge behavior.
 - Database concurrency and transaction semantics are defined in PART 10; do not assume SQLite behavior.
 - Persistent non-secret owner-cookie migration deadlines belong in `server_state`; rate-limit identities are HMAC-SHA-256 values, never raw IPs or token prefixes.
+- Configuration reloads must rebuild changed remote log sinks while requests continue without waiting for remote delivery.
 - Metrics bearer tokens are required by default; `allow_unauthenticated` is allowed only behind a trusted internal firewall.
 - Frontend CSRF uses the owner-bound signed double-submit token contract; never replace it with server-side sessions or an unbound token.
 - Runtime update downloads and other disposable project work use unique children of `$PROJECT_TMP_DIR/runs/`; never use bare OS temp paths or cache copies per run.

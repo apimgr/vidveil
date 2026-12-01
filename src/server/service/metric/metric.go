@@ -679,7 +679,7 @@ func serviceFromRequest(r *http.Request) string {
 	}
 	last := segments[len(segments)-1]
 	switch last {
-	case "prometheus", "grafana", "loki":
+	case "prometheus", "grafana":
 		return last
 	case "metrics":
 		return "prometheus"
@@ -688,13 +688,10 @@ func serviceFromRequest(r *http.Request) string {
 	}
 }
 
-// ServiceHandler returns the AI.md PART 20 metrics HTTP handler, dispatching on
-// the {service} path segment (prometheus/grafana/loki) with mandatory per-service
-// bearer-token authentication (constant-time compare, header only). An empty
-// token disables that service (403). logger supplies recent structured log
-// entries for the loki service; nil is treated as an empty log stream.
+// ServiceHandler returns the AI.md PART 20 metrics HTTP handler for Prometheus
+// and Grafana with per-service bearer-token authentication.
 // The SAME handler is mounted at every alias route — callers never redirect.
-func ServiceHandler(appConfig *config.AppConfig, logger *logging.AppLogger) http.HandlerFunc {
+func ServiceHandler(appConfig *config.AppConfig, _ *logging.AppLogger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if appConfig == nil || !appConfig.Server.Metrics.Enabled {
 			http.NotFound(w, r)
@@ -710,8 +707,6 @@ func ServiceHandler(appConfig *config.AppConfig, logger *logging.AppLogger) http
 			token = cfg.Auth.Tokens.Prometheus
 		case "grafana":
 			token = cfg.Auth.Tokens.Grafana
-		case "loki":
-			token = cfg.Auth.Tokens.Loki
 		default:
 			http.NotFound(w, r)
 			return
@@ -751,8 +746,6 @@ func ServiceHandler(appConfig *config.AppConfig, logger *logging.AppLogger) http
 			promhttp.Handler().ServeHTTP(w, r)
 		case "grafana":
 			serveGrafanaDashboard(w)
-		case "loki":
-			serveLokiStreams(w, cfg.Loki, logger)
 		}
 	}
 }
@@ -890,53 +883,6 @@ func grafanaPanelType(title string) string {
 	default:
 		return "timeseries"
 	}
-}
-
-// serveLokiStreams writes recent structured log entries as Loki push-API JSON
-// streams, bounded by loki.max_entries/max_age, per AI.md PART 20. Credentials
-// are always redacted by the logging subsystem before entries are captured.
-func serveLokiStreams(w http.ResponseWriter, lokiCfg config.MetricsLokiConfig, logger *logging.AppLogger) {
-	if logger == nil {
-		writeSanitizedJSON(w, map[string]interface{}{"streams": []interface{}{}})
-		return
-	}
-
-	maxAge := time.Hour
-	if parsed, err := time.ParseDuration(lokiCfg.MaxAge); err == nil && parsed > 0 {
-		maxAge = parsed
-	}
-
-	entries := logger.RecentEntries(lokiCfg.MaxEntries, maxAge)
-
-	// Group entries by their label set (level + output) into Loki streams.
-	type streamKey struct {
-		level  string
-		output string
-	}
-	grouped := make(map[streamKey][][2]string)
-	order := make([]streamKey, 0)
-	for _, e := range entries {
-		key := streamKey{level: e.Level, output: e.Output}
-		if _, ok := grouped[key]; !ok {
-			order = append(order, key)
-		}
-		ns := strconv.FormatInt(e.Timestamp.UnixNano(), 10)
-		grouped[key] = append(grouped[key], [2]string{ns, e.Message})
-	}
-
-	streams := make([]map[string]interface{}, 0, len(order))
-	for _, key := range order {
-		streams = append(streams, map[string]interface{}{
-			"stream": map[string]string{
-				"level":  key.level,
-				"output": key.output,
-				"app":    "vidveil",
-			},
-			"values": grouped[key],
-		})
-	}
-
-	writeSanitizedJSON(w, map[string]interface{}{"streams": streams})
 }
 
 // statusWriter wraps http.ResponseWriter to capture the status code and bytes written.

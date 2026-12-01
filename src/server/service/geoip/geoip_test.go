@@ -2,6 +2,8 @@
 package geoip
 
 import (
+	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -67,7 +69,7 @@ func TestGeoIPCountryPoliciesFailOpenWithoutCountryDatabase(t *testing.T) {
 func TestGeoIPContentRestrictionRequiresCountryDatabase(t *testing.T) {
 	service := newTestService(t)
 	service.appConfig.Server.GeoIP.ContentRestrictions = map[string][]string{
-		"US": {"result-us"}, "UNKNOWN": {"result-unknown"}, "TOR": {"result-tor"},
+		"US": {"video:0123456789abcdef"}, "UNKNOWN": {"video:1111111111111111"}, "TOR": {"video:2222222222222222"},
 	}
 	if got := service.RestrictedContentIDs("8.8.8.8", false); len(got) != 0 {
 		t.Fatalf("missing database applied country restrictions: %v", got)
@@ -84,5 +86,37 @@ func TestNewGeoIPServiceUsesConfiguredDataDirectory(t *testing.T) {
 	want := filepath.Join(cfg.Runtime.DataDir, "security", "geoip")
 	if service.dataDir != want {
 		t.Fatalf("dataDir = %q, want %q", service.dataDir, want)
+	}
+}
+
+func TestGeoIPStartupRefreshesInvalidExistingDatabase(t *testing.T) {
+	service := newTestService(t)
+	path := filepath.Join(service.dataDir, "user-country.mmdb")
+	if err := os.MkdirAll(service.dataDir, 0o755); err != nil {
+		t.Fatalf("create GeoIP data directory: %v", err)
+	}
+	if err := os.WriteFile(path, []byte("invalid MMDB"), 0o600); err != nil {
+		t.Fatalf("write invalid database: %v", err)
+	}
+
+	attemptedCountry := false
+	wantErr := errors.New("upstream unavailable")
+	err := service.downloadIfMissingWith(func(url, destination string) error {
+		if url == CountryURL && destination == path {
+			attemptedCountry = true
+		}
+		return wantErr
+	})
+	if !errors.Is(err, wantErr) {
+		t.Fatalf("downloadIfMissingWith() error = %v, want %v", err, wantErr)
+	}
+	if !attemptedCountry {
+		t.Fatalf("refresh did not attempt invalid Country database at %q", path)
+	}
+	if !service.updateFailed["country"] {
+		t.Fatal("failed repair did not mark the Country database update as failed")
+	}
+	if content, err := os.ReadFile(path); err != nil || string(content) != "invalid MMDB" {
+		t.Fatalf("failed repair changed the existing database: content=%q err=%v", content, err)
 	}
 }

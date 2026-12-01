@@ -1634,9 +1634,6 @@ func (s *Server) setupRoutes() {
 		"getEngineDetails": h.APIEngineDetails, "getServerStats": h.APIStats,
 		"getServerVersion": h.APIVersion, "getServerHealth": h.APIHealthCheck,
 		"getHomepageData": h.APIHomepage,
-		"getOperatorStatus": func(w http.ResponseWriter, r *http.Request) {
-			s.requireOperatorToken(http.HandlerFunc(h.OperatorStatus)).ServeHTTP(w, r)
-		},
 		"getServerAbout": server.APIAbout, "getServerPrivacy": server.APIPrivacy, "getServerDPO": server.APIDPO,
 		"checkServerToken": s.APIAuthCheck, "getServerContactForm": server.APIContact, "submitServerContact": server.APIContact,
 		"getServerHelp": server.APIHelp, "getServerHelpMCP": server.APIHelpMCP,

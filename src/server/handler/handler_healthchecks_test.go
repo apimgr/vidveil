@@ -237,34 +237,6 @@ func TestAPIHealthTextIncludesRegisteredStats(t *testing.T) {
 	}
 }
 
-func TestOperatorStatusIncludesMaintenanceDiagnosticAndFixInstructions(t *testing.T) {
-	h := newHealthyHealthHandler(t)
-	h.SetMaintenanceStatus(&maintenance.MaintenanceStatus{
-		Reason: "database_connection", Diagnostic: "connection refused at private-db:5432", Since: time.Now().UTC(),
-		SelfHealing: maintenance.SelfHealingStatus{Enabled: true, Attempts: 1},
-	})
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/status", nil)
-	req.Header.Set("Accept", "application/json")
-	recorder := httptest.NewRecorder()
-	h.OperatorStatus(recorder, req)
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("operator status code = %d, want 200", recorder.Code)
-	}
-	var response struct {
-		OK   bool `json:"ok"`
-		Data struct {
-			Status          maintenance.MaintenanceStatus `json:"status"`
-			FixInstructions []string                      `json:"fix_instructions"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
-		t.Fatalf("decode operator status: %v", err)
-	}
-	if !response.OK || response.Data.Status.Diagnostic != "connection refused at private-db:5432" || len(response.Data.FixInstructions) == 0 {
-		t.Fatalf("operator diagnostics missing: %#v", response)
-	}
-}
-
 func TestHealthCheck_EnabledI2PFailureIsDegraded(t *testing.T) {
 	h := newHealthyHealthHandler(t)
 	h.SetI2PService(fakeI2PChecker{enabled: true, err: errors.New("probe failed")})

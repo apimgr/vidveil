@@ -938,10 +938,18 @@ func (m *MaintenanceManager) backupWithDatabaseSnapshot(opts BackupOptions, appl
 	}
 
 	// Include SSL certificates if requested
+	syslogTLSFiles, err := m.configuredSyslogTLSFiles()
+	if err != nil {
+		return fmt.Errorf("resolve configured remote syslog TLS files: %w", err)
+	}
 	if opts.IncludeSSL {
 		sslDir := m.paths.SSL
 		if _, err := os.Stat(sslDir); err == nil {
-			files, current, err := m.addDirToTar(tarWriter, sslDir, "ssl", contentHash, opts.BaseFiles)
+			excluded := make([]string, 0, len(syslogTLSFiles))
+			for _, file := range syslogTLSFiles {
+				excluded = append(excluded, file.sourcePath)
+			}
+			files, current, err := m.addDirToTar(tarWriter, sslDir, "ssl", contentHash, opts.BaseFiles, excluded...)
 			if err != nil {
 				return fmt.Errorf("failed to backup ssl: %w", err)
 			}
@@ -949,6 +957,20 @@ func (m *MaintenanceManager) backupWithDatabaseSnapshot(opts BackupOptions, appl
 			currentFiles = append(currentFiles, current...)
 			contents = append(contents, "ssl/")
 		}
+	}
+	for _, file := range syslogTLSFiles {
+		archivePath := filepath.ToSlash(filepath.Join("ssl", file.relativePath))
+		archived, current, err := addSnapshotFileToTar(tarWriter, file.sourcePath, archivePath, opts.BaseFiles, contentHash)
+		if err != nil {
+			return fmt.Errorf("backup configured remote syslog TLS file %s: %w", file.relativePath, err)
+		}
+		if archived != nil {
+			manifestFiles = append(manifestFiles, *archived)
+		}
+		currentFiles = append(currentFiles, current)
+	}
+	if len(syslogTLSFiles) > 0 && !stringSliceContains(contents, "ssl/") {
+		contents = append(contents, "ssl/")
 	}
 
 	// Create manifest
@@ -3257,6 +3279,86 @@ func (m *MaintenanceManager) addDirToTar(tw *tar.Writer, srcDir, prefix string, 
 		return nil
 	})
 	return files, currentFiles, err
+}
+
+type configuredSyslogTLSFile struct {
+	sourcePath   string
+	relativePath string
+}
+
+func stringSliceContains(values []string, target string) bool {
+	for _, value := range values {
+		if value == target {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *MaintenanceManager) configuredSyslogTLSFiles() ([]configuredSyslogTLSFile, error) {
+	configPath := filepath.Join(m.paths.Config, "server.yml")
+	if _, err := os.Stat(configPath); errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	} else if err != nil {
+		return nil, fmt.Errorf("inspect server.yml: %w", err)
+	}
+	cfg, _, err := config.LoadAppConfig(m.paths.Config, m.paths.Data)
+	if err != nil {
+		return nil, fmt.Errorf("load merged configuration: %w", err)
+	}
+	sslRoot, err := filepath.Abs(m.paths.SSL)
+	if err != nil {
+		return nil, fmt.Errorf("resolve SSL directory: %w", err)
+	}
+	sslInfo, err := os.Lstat(sslRoot)
+	if err != nil {
+		return nil, fmt.Errorf("inspect SSL directory: %w", err)
+	}
+	if sslInfo.Mode()&os.ModeSymlink != 0 || !sslInfo.IsDir() {
+		return nil, fmt.Errorf("SSL directory %s must be a real directory", sslRoot)
+	}
+	configured := []string{
+		cfg.Server.Logs.Remote.Syslog.TLS.CAFile,
+		cfg.Server.Logs.Remote.Syslog.TLS.ClientCertFile,
+		cfg.Server.Logs.Remote.Syslog.TLS.ClientKeyFile,
+	}
+	unique := make(map[string]struct{}, len(configured))
+	files := make([]configuredSyslogTLSFile, 0, len(configured))
+	for _, value := range configured {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		value = strings.ReplaceAll(value, "{config_dir}", m.paths.Config)
+		if !filepath.IsAbs(value) {
+			value = filepath.Join(sslRoot, value)
+		}
+		sourcePath, err := filepath.Abs(filepath.Clean(value))
+		if err != nil {
+			return nil, fmt.Errorf("resolve configured TLS path: %w", err)
+		}
+		relative, err := filepath.Rel(sslRoot, sourcePath)
+		if err != nil || relative == "." || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) || filepath.IsAbs(relative) {
+			return nil, fmt.Errorf("configured syslog TLS file must be inside %s", sslRoot)
+		}
+		if _, exists := unique[relative]; exists {
+			continue
+		}
+		if err := ensureRestorePathHasNoSymlinks(sslRoot, sourcePath); err != nil {
+			return nil, fmt.Errorf("unsafe configured TLS path %q: %w", relative, err)
+		}
+		info, err := os.Lstat(sourcePath)
+		if err != nil {
+			return nil, fmt.Errorf("inspect configured TLS file %q: %w", relative, err)
+		}
+		if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("configured syslog TLS path %q must be a regular file", relative)
+		}
+		unique[relative] = struct{}{}
+		files = append(files, configuredSyslogTLSFile{sourcePath: sourcePath, relativePath: relative})
+	}
+	sort.Slice(files, func(i, j int) bool { return files[i].relativePath < files[j].relativePath })
+	return files, nil
 }
 
 func sanitizeBackupConfigYAML(data []byte) ([]byte, error) {

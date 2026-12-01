@@ -231,6 +231,8 @@ type ResultFilterOptions struct {
 
 type restrictedContentIDsContextKey struct{}
 
+const videoContentResourceType = "video"
+
 // WithRestrictedContentIDs carries operator policy into every search path.
 func WithRestrictedContentIDs(ctx context.Context, ids []string) context.Context {
 	if len(ids) == 0 {
@@ -245,7 +247,7 @@ func WithRestrictedContentIDs(ctx context.Context, ids []string) context.Context
 
 func isContentIDRestricted(ctx context.Context, id string) bool {
 	blocked, _ := ctx.Value(restrictedContentIDsContextKey{}).(map[string]struct{})
-	_, found := blocked[id]
+	_, found := blocked[videoContentResourceType+":"+id]
 	return found
 }
 

@@ -3,6 +3,7 @@
 package geoip
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -110,11 +111,7 @@ func applyCityRecord(result *GeoIPResult, record cityRecord) {
 // NewGeoIPService creates a new GeoIP service
 // Per AI.md PART 19: GeoIP databases go in {data_dir}/security/geoip/.
 func NewGeoIPService(appConfig *config.AppConfig) *GeoIPService {
-	dataRoot := appConfig.Runtime.DataDir
-	if dataRoot == "" {
-		dataRoot = config.GetAppPaths("", "").Data
-	}
-	dataDir := filepath.Join(dataRoot, "security", "geoip")
+	dataDir := filepath.Join(config.SecurityDataDir(appConfig), "geoip")
 
 	return &GeoIPService{
 		appConfig:    appConfig,
@@ -142,16 +139,24 @@ func (s *GeoIPService) Initialize() error {
 
 // downloadIfMissing downloads databases that don't exist
 func (s *GeoIPService) downloadIfMissing() error {
+	return s.downloadIfMissingWith(s.downloadFile)
+}
+
+func (s *GeoIPService) downloadIfMissingWith(download func(url, path string) error) error {
 	var updateErr error
 	tryDownload := func(name, database, url, path string) {
 		if _, err := os.Stat(path); err == nil {
-			return
+			if err := validateMMDB(path); err == nil {
+				return
+			} else {
+				log.Printf("geoip: %s database is invalid and will be refreshed: %v", name, err)
+			}
 		} else if !os.IsNotExist(err) {
 			updateErr = errors.Join(updateErr, fmt.Errorf("stat %s database: %w", name, err))
 			s.setUpdateFailed(database, true)
 			return
 		}
-		if err := s.downloadFile(url, path); err != nil {
+		if err := download(url, path); err != nil {
 			updateErr = errors.Join(updateErr, fmt.Errorf("download %s database: %w", name, err))
 			s.setUpdateFailed(database, true)
 			return
@@ -182,11 +187,11 @@ func (s *GeoIPService) setUpdateFailed(database string, failed bool) {
 // downloadFile downloads a file from URL to path
 // Validates the MMDB metadata and known-address lookup before atomically replacing the file.
 func (s *GeoIPService) downloadFile(url, path string) error {
-	return s.downloadFileWithClient(url, path, &http.Client{Timeout: 60 * time.Second})
+	return s.downloadFileWithClient(context.Background(), url, path, &http.Client{Timeout: 60 * time.Second})
 }
 
-func (s *GeoIPService) downloadFileWithClient(url, path string, client *http.Client) error {
-	req, err := http.NewRequest("GET", url, nil)
+func (s *GeoIPService) downloadFileWithClient(ctx context.Context, url, path string, client *http.Client) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return err
 	}
@@ -563,7 +568,10 @@ func (s *GeoIPService) RestrictedContentIDs(ipStr string, isTor bool) []string {
 }
 
 // Update downloads fresh databases
-func (s *GeoIPService) Update() (retErr error) {
+func (s *GeoIPService) Update(ctx context.Context) (retErr error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	type update struct{ url, path, name string }
 	updates := []update{
 		{ASNURL, filepath.Join(s.dataDir, "origin-asn.mmdb"), "asn"},
@@ -598,7 +606,7 @@ func (s *GeoIPService) Update() (retErr error) {
 			staged[i] = ""
 			continue
 		}
-		if err := s.downloadFile(item.url, stagePath); err != nil {
+		if err := s.downloadFileWithClient(ctx, item.url, stagePath, &http.Client{Timeout: 60 * time.Second}); err != nil {
 			updateErr = errors.Join(updateErr, fmt.Errorf("failed to update %s: %w", item.name, err))
 			s.setUpdateFailed(item.name, true)
 			continue

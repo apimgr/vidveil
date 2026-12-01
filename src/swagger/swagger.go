@@ -380,14 +380,6 @@ func generateSourceSpec(appConfig *config.AppConfig, r *http.Request) string {
 		{"required": []string{"h-captcha-response"}},
 	}
 	addOperation("/server/contact", "post", "submitServerContact", "Submit a contact message", "Submit a message to the server contact form; exactly one configured or built-in CAPTCHA response is required.", nil, contactBody)
-	addOperation("/status", "get", "getOperatorStatus", "Get operator status", "Return maintenance diagnostics and recovery guidance. Requires the configured server operator bearer token.", nil, nil)
-	operatorStatus := paths[apiBase+"/status"].(map[string]interface{})["get"].(map[string]interface{})
-	operatorStatus["security"] = []map[string]interface{}{{"BearerAuth": []string{}}}
-	operatorStatus["x-admin-only"] = true
-	operatorStatus["responses"] = map[string]interface{}{
-		"200": map[string]interface{}{"description": "Operator status and maintenance recovery guidance"},
-		"401": map[string]interface{}{"description": "Operator bearer token required"},
-	}
 	authCheck := paths[apiBase+"/server/auth/check"].(map[string]interface{})["get"].(map[string]interface{})
 	authCheck["security"] = []map[string]interface{}{{"BearerAuth": []string{}}}
 	authCheck["responses"] = map[string]interface{}{

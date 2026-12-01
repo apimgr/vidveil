@@ -362,7 +362,7 @@ func TestOperatorRouteDistinguishesValidOwnerToken(t *testing.T) {
 	s.RefreshOperatorTokenHash()
 	called := false
 	route := s.requireOperatorToken(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { called = true }))
-	request := httptest.NewRequest(http.MethodGet, "/api/v1/status", nil)
+	request := httptest.NewRequest(http.MethodGet, "/protected", nil)
 	request.Header.Set("Authorization", "Bearer "+issued.Token)
 	response := httptest.NewRecorder()
 	route.ServeHTTP(response, request)

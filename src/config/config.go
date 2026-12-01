@@ -44,6 +44,7 @@ var llmsMarkdownLinkPattern = regexp.MustCompile(`\]\(([^)]*)\)`)
 // Config holds all application configuration per AI.md spec
 type ServerConfig struct {
 	Server  ServerSettings `yaml:"server"`
+	Data    DataConfig     `yaml:"data"`
 	CLI     CLIConfig      `yaml:"cli"`
 	Output  OutputConfig   `yaml:"output"`
 	Web     WebConfig      `yaml:"web"`
@@ -838,7 +839,6 @@ type MetricsConfig struct {
 	Auth            MetricsAuthConfig `yaml:"auth"`
 	IncludeSystem   bool              `yaml:"include_system"`
 	IncludeRuntime  bool              `yaml:"include_runtime"`
-	Loki            MetricsLokiConfig `yaml:"loki"`
 	DurationBuckets []float64         `yaml:"duration_buckets"`
 	SizeBuckets     []float64         `yaml:"size_buckets"`
 }
@@ -861,13 +861,6 @@ type MetricsAuthConfig struct {
 type MetricsTokensConfig struct {
 	Prometheus string `yaml:"prometheus"`
 	Grafana    string `yaml:"grafana"`
-	Loki       string `yaml:"loki"`
-}
-
-// MetricsLokiConfig controls how much recent log the loki metrics service serves
-type MetricsLokiConfig struct {
-	MaxEntries int    `yaml:"max_entries"`
-	MaxAge     string `yaml:"max_age"`
 }
 
 // GeoIPConfig holds GeoIP settings per AI.md PART 19
@@ -899,7 +892,47 @@ type LogsConfig struct {
 	// AI.md PART 11: auth.log (authentication events, syslog format)
 	Auth AuthLogConfig `yaml:"auth"`
 	// AI.md PART 11: app.log / vidveil.log (general info/warn, logfmt format)
-	App AppLogConfig `yaml:"app"`
+	App    AppLogConfig     `yaml:"app"`
+	Remote RemoteLogsConfig `yaml:"remote"`
+}
+
+type RemoteLogsConfig struct {
+	Loki   RemoteLokiConfig   `yaml:"loki"`
+	Syslog RemoteSyslogConfig `yaml:"syslog"`
+}
+
+type RemoteLokiConfig struct {
+	Enabled       bool              `yaml:"enabled"`
+	PushURL       string            `yaml:"push_url"`
+	TenantID      string            `yaml:"tenant_id"`
+	Auth          RemoteLokiAuth    `yaml:"auth"`
+	Labels        map[string]string `yaml:"labels"`
+	BatchSize     int               `yaml:"batch_size"`
+	FlushInterval string            `yaml:"flush_interval"`
+	QueueCapacity int               `yaml:"queue_capacity"`
+}
+
+type RemoteLokiAuth struct {
+	Type        string `yaml:"type"`
+	BearerToken string `yaml:"bearer_token" json:"-"`
+	Username    string `yaml:"username" json:"-"`
+	Password    string `yaml:"password" json:"-"`
+}
+
+type RemoteSyslogConfig struct {
+	Enabled   bool            `yaml:"enabled"`
+	Address   string          `yaml:"address"`
+	Transport string          `yaml:"transport"`
+	AppName   string          `yaml:"app_name"`
+	Facility  string          `yaml:"facility"`
+	TLS       RemoteSyslogTLS `yaml:"tls"`
+}
+
+type RemoteSyslogTLS struct {
+	VerifyPeer     *bool  `yaml:"verify_peer"`
+	CAFile         string `yaml:"ca_file"`
+	ClientCertFile string `yaml:"client_cert_file"`
+	ClientKeyFile  string `yaml:"client_key_file"`
 }
 
 // LogDefaultsConfig supplies the inherited custom format, rotation, and
@@ -949,6 +982,7 @@ func (logs *LogsConfig) UnmarshalYAML(node *yaml.Node) error {
 }
 
 func defaultLogsConfig() LogsConfig {
+	verifyPeer := true
 	return LogsConfig{
 		Level:    "info",
 		Defaults: LogDefaultsConfig{Rotate: "weekly,50MB", Keep: "none"},
@@ -962,6 +996,10 @@ func defaultLogsConfig() LogsConfig {
 		Security: SecurityLogConfig{Enabled: true, Format: "fail2ban"},
 		Auth:     AuthLogConfig{Enabled: true, Format: "syslog"},
 		App:      AppLogConfig{Enabled: true, Format: "logfmt"},
+		Remote: RemoteLogsConfig{
+			Loki:   RemoteLokiConfig{Auth: RemoteLokiAuth{Type: "none"}, Labels: map[string]string{"service": paths.ProjectName}, BatchSize: 1000, FlushInterval: "1s", QueueCapacity: 10000},
+			Syslog: RemoteSyslogConfig{Transport: "udp", AppName: paths.ProjectName, Facility: "user", TLS: RemoteSyslogTLS{VerifyPeer: &verifyPeer}},
+		},
 	}
 }
 
@@ -1285,7 +1323,6 @@ type SecurityConfig struct {
 	BlockedIPs     []BlockedIPEntry      `yaml:"blocked_ips"`
 	AbuseDetection AbuseDetectionConfig  `yaml:"abuse_detection"`
 	Blocklists     BlocklistsConfig      `yaml:"blocklists"`
-	CVE            CVEConfig             `yaml:"cve"`
 	Reports        SecurityReportsConfig `yaml:"reports"`
 	// EncryptionKey is the canonical 32-byte AES-256-GCM at-rest key (hex-encoded).
 	// Per AI.md PART 11 "Cryptographic Keys": auto-generated on first run and
@@ -1317,11 +1354,24 @@ type BlocklistSource struct {
 	Enabled bool   `yaml:"enabled"`
 }
 
-// CVEConfig holds CVE database settings per PART 11
+// DataConfig holds external security dataset configuration per AI.md PART 11.
+type DataConfig struct {
+	SecurityDir string      `yaml:"security_dir"`
+	CVE         CVEConfig   `yaml:"cve"`
+	Trivy       TrivyConfig `yaml:"trivy"`
+}
+
+// CVEConfig holds NVD API settings per AI.md PART 11.
 type CVEConfig struct {
-	Enabled     bool   `yaml:"enabled"`
 	Source      string `yaml:"source"`
 	FilterByCPE bool   `yaml:"filter_by_cpe"`
+	APIKey      string `yaml:"api_key"`
+}
+
+// TrivyConfig holds optional Trivy vulnerability database settings.
+type TrivyConfig struct {
+	Enabled bool   `yaml:"enabled"`
+	Source  string `yaml:"source"`
 }
 
 // BackupConfig holds backup settings per AI.md PART 21
@@ -2014,6 +2064,11 @@ func DefaultAppConfig() *AppConfig {
 	defaultAPIBase := "/api/" + defaultAPIVersion
 
 	return &AppConfig{
+		Data: DataConfig{
+			SecurityDir: "{data_dir}/security",
+			CVE:         CVEConfig{Source: "https://services.nvd.nist.gov/rest/json/cves/2.0"},
+			Trivy:       TrivyConfig{Enabled: false, Source: "ghcr.io/aquasecurity/trivy-db:2"},
+		},
 		CLI: CLIConfig{BinaryDownload: CLIBinaryDownloadConfig{Dir: "{data_dir}/cli"}},
 		Server: ServerSettings{
 			Port:       defaultPort,
@@ -2136,12 +2191,8 @@ func DefaultAppConfig() *AppConfig {
 					AllowUnauthenticated: false,
 					Tokens:               MetricsTokensConfig{},
 				},
-				IncludeSystem:  true,
-				IncludeRuntime: true,
-				Loki: MetricsLokiConfig{
-					MaxEntries: 1000,
-					MaxAge:     "1h",
-				},
+				IncludeSystem:   true,
+				IncludeRuntime:  true,
 				DurationBuckets: []float64{0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10},
 				SizeBuckets:     []float64{100, 1000, 10000, 100000, 1000000, 10000000},
 			},
@@ -2216,6 +2267,7 @@ func DefaultAppConfig() *AppConfig {
 					Keep:   "none",
 					Rotate: "weekly,50MB",
 				},
+				Remote: defaultLogsConfig().Remote,
 			},
 			RateLimit: RateLimitConfig{
 				Read:         RateLimitClassConfig{Requests: 120, Window: 60},
@@ -3015,12 +3067,14 @@ func collectYAMLOverrides(base, overlay *yaml.Node, prefix string, output *[]str
 // Rule: If config setting is invalid, warn and replace with default. Never fail startup.
 func validateConfig(cfg *AppConfig) {
 	defaults := DefaultAppConfig()
+	validateDataConfig(&cfg.Data, defaults.Data)
 	activeRequests := &cfg.Server.Limits.MaxActiveRequests
 	if activeRequests.Present && (activeRequests.Invalid || activeRequests.Value < 1 || activeRequests.Value > 65536) {
 		fmt.Fprintf(os.Stderr, "Warning: invalid server.limits.max_active_requests, using CPU-scaled default %d\n", DefaultMaxActiveRequests())
 		*activeRequests = OptionalInt{Value: DefaultMaxActiveRequests(), Present: true}
 	}
 	validateDatabaseConfig(&cfg.Server.Database, defaults.Server.Database)
+	validateRemoteLogsConfig(&cfg.Server.Logs.Remote, defaults.Server.Logs.Remote)
 	validateLLMSConfig(&cfg.Web.LLMS)
 	if cfg.Web.Reports.RateLimitPerMinute <= 0 {
 		fmt.Fprintf(os.Stderr, "Warning: invalid web.reports.rate_limit_per_minute, using default %d\n", defaults.Web.Reports.RateLimitPerMinute)
@@ -3174,6 +3228,128 @@ func validateConfig(cfg *AppConfig) {
 	}
 	validateMaintenanceConfig(&cfg.Server.Maintenance, defaults.Server.Maintenance)
 	validateRestoreConfig(&cfg.Server.Restore, defaults.Server.Restore)
+}
+
+func validateRemoteLogsConfig(remote *RemoteLogsConfig, defaults RemoteLogsConfig) {
+	if remote == nil {
+		return
+	}
+	if remote.Loki.Enabled {
+		parsed, err := url.Parse(strings.TrimSpace(remote.Loki.PushURL))
+		invalid := err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.User != nil || !strings.HasSuffix(parsed.Path, "/loki/api/v1/push") || hasCredentialQuery(parsed)
+		interval, intervalErr := time.ParseDuration(remote.Loki.FlushInterval)
+		invalid = invalid || remote.Loki.BatchSize < 1 || remote.Loki.BatchSize > 10000 || remote.Loki.QueueCapacity < remote.Loki.BatchSize || remote.Loki.QueueCapacity > 100000 || intervalErr != nil || interval < 100*time.Millisecond || interval > time.Minute
+		switch remote.Loki.Auth.Type {
+		case "", "none":
+		case "bearer":
+			invalid = invalid || remote.Loki.Auth.BearerToken == "" || strings.ContainsAny(remote.Loki.Auth.BearerToken, "\r\n")
+		case "basic":
+			invalid = invalid || remote.Loki.Auth.Username == "" || remote.Loki.Auth.Password == "" || strings.ContainsAny(remote.Loki.Auth.Username+remote.Loki.Auth.Password, "\r\n")
+		default:
+			invalid = true
+		}
+		for key, value := range remote.Loki.Labels {
+			if (key != "service" && key != "environment") || len(key) == 0 || len(value) > 128 || strings.ContainsAny(value, "\r\n") {
+				invalid = true
+			}
+		}
+		if invalid {
+			fmt.Fprintln(os.Stderr, "Warning: invalid server.logs.remote.loki setting; using disabled defaults")
+			remote.Loki = defaults.Loki
+		}
+	}
+	if remote.Syslog.Enabled {
+		host, port, addressErr := net.SplitHostPort(remote.Syslog.Address)
+		invalid := strings.TrimSpace(remote.Syslog.Address) == "" || strings.ContainsAny(remote.Syslog.Address, "\r\n") || (addressErr != nil && strings.Contains(remote.Syslog.Address, ":") && net.ParseIP(strings.Trim(remote.Syslog.Address, "[]")) == nil)
+		if remote.Syslog.Transport == "tcp" && addressErr != nil {
+			invalid = true
+		}
+		if addressErr == nil {
+			portNumber, portErr := strconv.Atoi(port)
+			if host == "" || portErr != nil || portNumber < 1 || portNumber > 65535 {
+				invalid = true
+			}
+		}
+		if remote.Syslog.Transport != "udp" && remote.Syslog.Transport != "tcp" && remote.Syslog.Transport != "tls" {
+			invalid = true
+		}
+		if _, ok := map[string]bool{"kern": true, "user": true, "mail": true, "daemon": true, "auth": true, "syslog": true, "lpr": true, "news": true, "uucp": true, "clock": true, "authpriv": true, "ftp": true, "ntp": true, "audit": true, "alert": true, "clock2": true, "local0": true, "local1": true, "local2": true, "local3": true, "local4": true, "local5": true, "local6": true, "local7": true}[remote.Syslog.Facility]; !ok {
+			invalid = true
+		}
+		if !validRemoteSyslogAppName(remote.Syslog.AppName) {
+			invalid = true
+		}
+		if invalid {
+			fmt.Fprintln(os.Stderr, "Warning: invalid server.logs.remote.syslog setting; using disabled defaults")
+			remote.Syslog = defaults.Syslog
+		}
+	}
+}
+
+func validRemoteSyslogAppName(value string) bool {
+	if len(value) == 0 || len(value) > 48 {
+		return false
+	}
+	for _, char := range value {
+		if char < 33 || char > 126 || strings.ContainsRune("<>\"[]{}", char) {
+			return false
+		}
+	}
+	return true
+}
+
+func hasCredentialQuery(parsed *url.URL) bool {
+	if parsed == nil {
+		return false
+	}
+	for key := range parsed.Query() {
+		lowerKey := strings.ToLower(key)
+		if strings.Contains(lowerKey, "token") || strings.Contains(lowerKey, "password") || strings.Contains(lowerKey, "secret") || strings.Contains(lowerKey, "key") || strings.Contains(lowerKey, "auth") {
+			return true
+		}
+	}
+	return false
+}
+
+func validateDataConfig(cfg *DataConfig, defaults DataConfig) {
+	cfg.SecurityDir = strings.TrimSpace(cfg.SecurityDir)
+	if cfg.SecurityDir == "" {
+		cfg.SecurityDir = defaults.SecurityDir
+	}
+	cfg.CVE.Source = strings.TrimSpace(cfg.CVE.Source)
+	parsed, err := url.Parse(cfg.CVE.Source)
+	if err != nil || parsed.Scheme != "https" || parsed.Host != "services.nvd.nist.gov" || parsed.Path != "/rest/json/cves/2.0" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+		fmt.Fprintf(os.Stderr, "Warning: invalid data.cve.source; using %s\n", defaults.CVE.Source)
+		cfg.CVE.Source = defaults.CVE.Source
+	}
+	if cfg.CVE.FilterByCPE {
+		fmt.Fprintln(os.Stderr, "Warning: data.cve.filter_by_cpe has no verified dependency mapping; disabling the filter")
+		cfg.CVE.FilterByCPE = false
+	}
+	if strings.TrimSpace(cfg.Trivy.Source) == "" {
+		cfg.Trivy.Source = defaults.Trivy.Source
+	}
+}
+
+// SecurityDataDir resolves the configured root for downloaded security datasets.
+func SecurityDataDir(cfg *AppConfig) string {
+	dataDir := ""
+	securityDir := ""
+	if cfg != nil {
+		dataDir = cfg.Runtime.DataDir
+		securityDir = cfg.Data.SecurityDir
+	}
+	if dataDir == "" {
+		dataDir = GetAppPaths("", "").Data
+	}
+	if securityDir == "" {
+		securityDir = "{data_dir}/security"
+	}
+	securityDir = strings.ReplaceAll(securityDir, "{data_dir}", dataDir)
+	if !filepath.IsAbs(securityDir) {
+		securityDir = filepath.Join(dataDir, securityDir)
+	}
+	return filepath.Clean(securityDir)
 }
 
 func validateDatabaseConfig(cfg *DatabaseConfig, defaults DatabaseConfig) {
@@ -3503,16 +3679,21 @@ func validGeoIPSelector(selector string) bool {
 
 func validContentIDs(ids []string) bool {
 	for _, id := range ids {
-		if len(id) != 16 {
+		resourceType, canonicalID, found := strings.Cut(id, ":")
+		if !found || resourceType != "video" || canonicalID == "" || strings.Contains(canonicalID, ":") {
 			return false
 		}
-		for _, char := range id {
-			if (char < '0' || char > '9') && (char < 'a' || char > 'f') {
+		for _, char := range canonicalID {
+			if !isRFC3986Unreserved(char) {
 				return false
 			}
 		}
 	}
 	return true
+}
+
+func isRFC3986Unreserved(char rune) bool {
+	return (char >= 'a' && char <= 'z') || (char >= 'A' && char <= 'Z') || (char >= '0' && char <= '9') || strings.ContainsRune("-._~", char)
 }
 
 func validateI2PConfig(cfg *I2PConfig, defaults I2PConfig) {

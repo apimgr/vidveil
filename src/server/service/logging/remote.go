@@ -1,0 +1,709 @@
+// SPDX-License-Identifier: MIT
+package logging
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"reflect"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/apimgr/vidveil/src/config"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promauto"
+)
+
+var remoteDroppedEvents = promauto.NewCounterVec(prometheus.CounterOpts{
+	Name: "vidveil_remote_log_dropped_events_total",
+	Help: "Remote log events dropped because a bounded delivery queue was full.",
+}, []string{"sink"})
+
+var remoteLabelName = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]{0,62}$`)
+
+type remoteLogEvent struct {
+	timestamp time.Time
+	level     string
+	category  string
+	message   string
+	fields    map[string]interface{}
+}
+
+type remotePipeline struct {
+	queueMu    sync.RWMutex
+	sink       string
+	queue      chan remoteLogEvent
+	batchSize  int
+	flushEvery time.Duration
+	send       func([]remoteLogEvent) error
+	done       chan struct{}
+	lastWarn   atomic.Int64
+}
+
+func newRemotePipeline(sink string, capacity, batchSize int, flushEvery time.Duration, send func([]remoteLogEvent) error) *remotePipeline {
+	p := &remotePipeline{sink: sink, queue: make(chan remoteLogEvent, capacity), batchSize: batchSize, flushEvery: flushEvery, send: send, done: make(chan struct{})}
+	go p.run()
+	return p
+}
+
+func (p *remotePipeline) enqueue(event remoteLogEvent) {
+	p.queueMu.RLock()
+	defer p.queueMu.RUnlock()
+	select {
+	case p.queue <- event:
+	default:
+		remoteDroppedEvents.WithLabelValues(p.sink).Inc()
+		p.warn("WARN remote_log.queue_full sink=%s dropped_newest=true\n", p.sink)
+	}
+}
+
+func (p *remotePipeline) warn(format string, values ...interface{}) {
+	now := time.Now().UnixNano()
+	last := p.lastWarn.Load()
+	if now-last >= int64(time.Minute) && p.lastWarn.CompareAndSwap(last, now) {
+		fmt.Fprintf(os.Stderr, format, values...)
+	}
+}
+
+func (p *remotePipeline) close() {
+	p.queueMu.Lock()
+	close(p.queue)
+	p.queueMu.Unlock()
+	<-p.done
+}
+
+func closeRemotePipelines(lokiSink, syslogSink *remotePipeline) {
+	if lokiSink != nil {
+		lokiSink.close()
+	}
+	if syslogSink != nil {
+		syslogSink.close()
+	}
+}
+
+func (p *remotePipeline) run() {
+	defer close(p.done)
+	ticker := time.NewTicker(p.flushEvery)
+	defer ticker.Stop()
+	batch := make([]remoteLogEvent, 0, p.batchSize)
+	flush := func() {
+		if len(batch) == 0 {
+			return
+		}
+		if err := retryRemoteSend(p.send, batch); err != nil {
+			p.warn("WARN remote_log.delivery_failed sink=%s error=%q\n", p.sink, sanitizeLogText(err.Error()))
+		}
+		batch = batch[:0]
+	}
+	for {
+		select {
+		case event, ok := <-p.queue:
+			if !ok {
+				for {
+					select {
+					case event, ok := <-p.queue:
+						if !ok {
+							flush()
+							return
+						}
+						batch = append(batch, event)
+						if len(batch) >= p.batchSize {
+							flush()
+						}
+					default:
+						flush()
+						return
+					}
+				}
+			}
+			batch = append(batch, event)
+			if len(batch) >= p.batchSize {
+				flush()
+			}
+		case <-ticker.C:
+			flush()
+		}
+	}
+}
+
+func retryRemoteSend(send func([]remoteLogEvent) error, batch []remoteLogEvent) error {
+	var err error
+	for attempt := 0; attempt < 5; attempt++ {
+		if err = send(batch); err == nil {
+			return nil
+		}
+		var statusErr remoteHTTPStatusError
+		if errors.As(err, &statusErr) && !statusErr.retryable() {
+			return err
+		}
+		if attempt < 4 {
+			time.Sleep(100 * time.Millisecond * time.Duration(1<<attempt))
+		}
+	}
+	return err
+}
+
+func (l *AppLogger) startRemoteSinks() error {
+	return l.ReloadRemoteSinks(l.appConfig)
+}
+
+func (l *AppLogger) ReloadRemoteSinks(appConfig *config.AppConfig) error {
+	if appConfig == nil {
+		return nil
+	}
+	remote := appConfig.Server.Logs.Remote
+	l.remoteMu.RLock()
+	unchanged := reflect.DeepEqual(l.remoteConfig, remote)
+	closed := l.remoteClosed
+	l.remoteMu.RUnlock()
+	if unchanged || closed {
+		return nil
+	}
+	var lokiSink, syslogSink *remotePipeline
+	if remote.Loki.Enabled {
+		cfg := remote.Loki
+		if err := validateRemoteLokiConfig(cfg); err != nil {
+			fmt.Fprintf(os.Stderr, "Warning: invalid server.logs.remote.loki setting; remote sink disabled: %v\n", err)
+		} else {
+			interval, _ := time.ParseDuration(cfg.FlushInterval)
+			lokiSink = newRemotePipeline("loki", cfg.QueueCapacity, cfg.BatchSize, interval, func(batch []remoteLogEvent) error {
+				return sendLokiBatch(cfg, batch)
+			})
+		}
+	}
+	if remote.Syslog.Enabled {
+		cfg := remote.Syslog
+		transport, err := newRemoteSyslogTransport(cfg, appConfig.Runtime.ConfigDir)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Warning: invalid server.logs.remote.syslog setting; remote sink disabled: %v\n", err)
+		} else {
+			syslogSink = newRemotePipeline("syslog", 10000, 100, time.Second, func(batch []remoteLogEvent) error {
+				return transport.send(batch)
+			})
+		}
+	}
+	l.remoteMu.Lock()
+	if l.remoteClosed {
+		l.remoteMu.Unlock()
+		closeRemotePipelines(lokiSink, syslogSink)
+		return nil
+	}
+	oldLokiSink, oldSyslogSink := l.lokiSink, l.syslogSink
+	l.lokiSink, l.syslogSink = lokiSink, syslogSink
+	l.remoteConfig = remote
+	l.remoteMu.Unlock()
+	closeRemotePipelines(oldLokiSink, oldSyslogSink)
+	return nil
+}
+
+func (l *AppLogger) enqueueRemote(level Level, output, message string, fields map[string]interface{}, timestamp time.Time) {
+	l.remoteMu.RLock()
+	lokiSink, syslogSink := l.lokiSink, l.syslogSink
+	appConfig := l.appConfig
+	l.remoteMu.RUnlock()
+	if lokiSink == nil && syslogSink == nil {
+		return
+	}
+	category := output
+	if output == "server" && level >= LevelError {
+		category = "error"
+	}
+	if category == "debug" && (appConfig == nil || !appConfig.Server.Logs.Debug.Enabled) {
+		return
+	}
+	event := remoteLogEvent{
+		timestamp: timestamp,
+		level:     strings.ToLower(level.String()),
+		category:  category,
+		message:   redactRemoteSecrets(message, appConfig),
+		fields:    redactRemoteFields(fields, appConfig),
+	}
+	if lokiSink != nil && remoteCategoryAllowed(category, appConfig) {
+		lokiSink.enqueue(event)
+	}
+	if syslogSink != nil && remoteCategoryAllowed(category, appConfig) {
+		syslogSink.enqueue(event)
+	}
+}
+
+func remoteCategoryAllowed(category string, cfg *config.AppConfig) bool {
+	switch category {
+	case "access", "server", "error", "audit", "security":
+		return true
+	case "debug":
+		return cfg != nil && cfg.Server.Logs.Debug.Enabled
+	default:
+		return false
+	}
+}
+
+func redactRemoteFields(fields map[string]interface{}, cfg *config.AppConfig) map[string]interface{} {
+	cleaned := SanitizeLogFields(fields)
+	if cleaned == nil {
+		return nil
+	}
+	return redactRemoteValue(cleaned, configuredRemoteSecrets(cfg)).(map[string]interface{})
+}
+
+func redactRemoteValue(value interface{}, secrets []string) interface{} {
+	switch typed := value.(type) {
+	case string:
+		return redactConfiguredValues(typed, secrets)
+	case map[string]interface{}:
+		for key, nested := range typed {
+			typed[key] = redactRemoteValue(nested, secrets)
+		}
+	case []interface{}:
+		for index, nested := range typed {
+			typed[index] = redactRemoteValue(nested, secrets)
+		}
+	case []string:
+		for index, nested := range typed {
+			typed[index] = redactConfiguredValues(nested, secrets)
+		}
+	case map[string]string:
+		for key, nested := range typed {
+			typed[key] = redactConfiguredValues(nested, secrets)
+		}
+	}
+	return value
+}
+
+func redactRemoteSecrets(message string, cfg *config.AppConfig) string {
+	return redactConfiguredValues(sanitizeLogText(message), configuredRemoteSecrets(cfg))
+}
+
+func configuredRemoteSecrets(cfg *config.AppConfig) []string {
+	if cfg == nil {
+		return nil
+	}
+	values := []string{
+		cfg.Server.Token,
+		cfg.Server.Security.EncryptionKey,
+		cfg.Server.Notifications.Email.SMTP.Password,
+		cfg.Server.Cache.Password,
+		cfg.Server.Database.Token,
+		cfg.Server.Pages.Contact.CaptchaSecretKey,
+		cfg.Server.Backup.EncryptionPassword,
+		cfg.Data.CVE.APIKey,
+		cfg.Server.Metrics.Auth.Tokens.Prometheus,
+		cfg.Server.Metrics.Auth.Tokens.Grafana,
+		cfg.Server.Logs.Remote.Loki.Auth.BearerToken,
+		cfg.Server.Logs.Remote.Loki.Auth.Username,
+		cfg.Server.Logs.Remote.Loki.Auth.Password,
+	}
+	for _, credential := range cfg.Server.SSL.LetsEncrypt.DNSCredentials {
+		values = append(values, credential)
+	}
+	for _, rawURL := range []string{cfg.Server.Database.URL, cfg.Server.Cache.URL} {
+		if parsed, err := url.Parse(rawURL); err == nil && parsed.User != nil {
+			values = append(values, parsed.User.Username())
+			if password, ok := parsed.User.Password(); ok {
+				values = append(values, password)
+			}
+		}
+	}
+	for _, role := range []map[string]string{
+		cfg.Server.Contact.Admin.Webhooks, cfg.Server.Contact.Security.Webhooks,
+		cfg.Server.Contact.Abuse.Webhooks, cfg.Server.Contact.General.Webhooks,
+	} {
+		for key, value := range role {
+			if strings.HasSuffix(key, "_secret") || strings.Contains(strings.ToLower(key), "webhook") {
+				values = append(values, value)
+			}
+		}
+	}
+	return values
+}
+
+func redactConfiguredValues(text string, secrets []string) string {
+	for _, secret := range secrets {
+		if secret != "" {
+			text = strings.ReplaceAll(text, secret, "[REDACTED]")
+		}
+	}
+	return text
+}
+
+func validateRemoteLokiConfig(cfg config.RemoteLokiConfig) error {
+	parsed, err := url.Parse(strings.TrimSpace(cfg.PushURL))
+	if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.User != nil || !strings.HasSuffix(parsed.Path, "/loki/api/v1/push") {
+		return errors.New("push_url must be an http(s) URL ending in /loki/api/v1/push and must not contain credentials")
+	}
+	for key := range parsed.Query() {
+		lowerKey := strings.ToLower(key)
+		if strings.Contains(lowerKey, "token") || strings.Contains(lowerKey, "password") || strings.Contains(lowerKey, "secret") || strings.Contains(lowerKey, "key") || strings.Contains(lowerKey, "auth") {
+			return errors.New("push_url must not contain credential query parameters")
+		}
+	}
+	if strings.ContainsAny(cfg.TenantID, "\r\n") || len(cfg.TenantID) > 128 {
+		return errors.New("tenant_id must be a single-line value of at most 128 characters")
+	}
+	if cfg.BatchSize < 1 || cfg.BatchSize > 10000 || cfg.QueueCapacity < cfg.BatchSize || cfg.QueueCapacity > 100000 {
+		return errors.New("batch_size and queue_capacity are outside the supported bounds")
+	}
+	interval, err := time.ParseDuration(cfg.FlushInterval)
+	if err != nil || interval < 100*time.Millisecond || interval > time.Minute {
+		return errors.New("flush_interval must be between 100ms and 1m")
+	}
+	switch cfg.Auth.Type {
+	case "", "none":
+	case "bearer":
+		if cfg.Auth.BearerToken == "" || strings.ContainsAny(cfg.Auth.BearerToken, "\r\n") {
+			return errors.New("bearer auth requires bearer_token in secrets.yml")
+		}
+	case "basic":
+		if cfg.Auth.Username == "" || cfg.Auth.Password == "" || strings.ContainsAny(cfg.Auth.Username+cfg.Auth.Password, "\r\n") {
+			return errors.New("basic auth requires username and password in secrets.yml")
+		}
+	default:
+		return errors.New("auth.type must be none, bearer, or basic")
+	}
+	for key, value := range cfg.Labels {
+		if !remoteLabelName.MatchString(key) || (key != "service" && key != "environment") || len(value) > 128 || strings.ContainsAny(value, "\r\n") {
+			return fmt.Errorf("label %q is not an allowed low-cardinality service or environment label", key)
+		}
+	}
+	return nil
+}
+
+type remoteHTTPStatusError struct {
+	statusCode int
+}
+
+func (e remoteHTTPStatusError) Error() string {
+	return fmt.Sprintf("loki push returned HTTP %d", e.statusCode)
+}
+
+func (e remoteHTTPStatusError) retryable() bool {
+	return e.statusCode == http.StatusTooManyRequests || e.statusCode >= http.StatusInternalServerError
+}
+
+type lokiPushRequest struct {
+	Streams []lokiPushStream `json:"streams"`
+}
+
+type lokiPushStream struct {
+	Stream map[string]string `json:"stream"`
+	Values [][2]string       `json:"values"`
+}
+
+func sendLokiBatch(cfg config.RemoteLokiConfig, events []remoteLogEvent) error {
+	grouped := make(map[string]*lokiPushStream)
+	for _, event := range events {
+		labels := make(map[string]string, len(cfg.Labels)+1)
+		for key, value := range cfg.Labels {
+			labels[key] = value
+		}
+		labels["level"] = event.level
+		keyData, _ := json.Marshal(labels)
+		key := string(keyData)
+		stream := grouped[key]
+		if stream == nil {
+			stream = &lokiPushStream{Stream: labels}
+			grouped[key] = stream
+		}
+		line, err := json.Marshal(struct {
+			Category string                 `json:"category"`
+			Message  string                 `json:"message"`
+			Fields   map[string]interface{} `json:"fields,omitempty"`
+		}{event.category, event.message, event.fields})
+		if err != nil {
+			return fmt.Errorf("encode loki log event: %w", err)
+		}
+		stream.Values = append(stream.Values, [2]string{strconv.FormatInt(event.timestamp.UnixNano(), 10), string(line)})
+	}
+	payload := lokiPushRequest{Streams: make([]lokiPushStream, 0, len(grouped))}
+	for _, stream := range grouped {
+		payload.Streams = append(payload.Streams, *stream)
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return fmt.Errorf("encode loki batch: %w", err)
+	}
+	request, err := http.NewRequestWithContext(context.Background(), http.MethodPost, cfg.PushURL, bytes.NewReader(body))
+	if err != nil {
+		return fmt.Errorf("create loki push request: %w", err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	if cfg.TenantID != "" {
+		request.Header.Set("X-Scope-OrgID", cfg.TenantID)
+	}
+	switch cfg.Auth.Type {
+	case "bearer":
+		request.Header.Set("Authorization", "Bearer "+cfg.Auth.BearerToken)
+	case "basic":
+		request.SetBasicAuth(cfg.Auth.Username, cfg.Auth.Password)
+	}
+	client := &http.Client{Timeout: 10 * time.Second}
+	response, err := client.Do(request)
+	if err != nil {
+		return fmt.Errorf("send loki push request: %w", err)
+	}
+	defer func() { _ = response.Body.Close() }()
+	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return remoteHTTPStatusError{statusCode: response.StatusCode}
+	}
+	return nil
+}
+
+type remoteSyslogTransport struct {
+	cfg       config.RemoteSyslogConfig
+	address   string
+	tlsConfig *tls.Config
+}
+
+func newRemoteSyslogTransport(cfg config.RemoteSyslogConfig, configDir string) (*remoteSyslogTransport, error) {
+	if strings.TrimSpace(cfg.Address) == "" {
+		return nil, errors.New("address is required when enabled")
+	}
+	if _, _, err := net.SplitHostPort(cfg.Address); err != nil {
+		port := ""
+		switch cfg.Transport {
+		case "udp":
+			port = "514"
+		case "tls":
+			port = "6514"
+		case "tcp":
+			return nil, errors.New("plain TCP syslog address must include an explicit port")
+		}
+		if port == "" {
+			return nil, errors.New("address must include a valid host and port")
+		}
+		if net.ParseIP(strings.Trim(cfg.Address, "[]")) != nil {
+			cfg.Address = net.JoinHostPort(strings.Trim(cfg.Address, "[]"), port)
+		} else if !strings.Contains(cfg.Address, ":") {
+			cfg.Address = net.JoinHostPort(cfg.Address, port)
+		} else {
+			return nil, fmt.Errorf("address must include a valid host and port: %w", err)
+		}
+	}
+	host, port, err := net.SplitHostPort(cfg.Address)
+	if err != nil || host == "" {
+		return nil, errors.New("address must contain a valid host and port")
+	}
+	portNumber, err := strconv.Atoi(port)
+	if err != nil || portNumber < 1 || portNumber > 65535 {
+		return nil, errors.New("address port must be between 1 and 65535")
+	}
+	switch cfg.Transport {
+	case "udp", "tcp", "tls":
+	default:
+		return nil, errors.New("transport must be udp, tcp, or tls")
+	}
+	if !validRFC5424AppName(cfg.AppName) {
+		return nil, errors.New("app_name must be 1 to 48 printable RFC 5424 characters")
+	}
+	if _, ok := syslogFacilities[cfg.Facility]; !ok {
+		return nil, errors.New("facility must be a recognized syslog facility")
+	}
+	transport := &remoteSyslogTransport{cfg: cfg, address: cfg.Address}
+	if cfg.Transport == "tls" {
+		tlsConfig, err := buildRemoteSyslogTLS(cfg.TLS, configDir, cfg.Address)
+		if err != nil {
+			return nil, err
+		}
+		transport.tlsConfig = tlsConfig
+	}
+	return transport, nil
+}
+
+func validRFC5424AppName(value string) bool {
+	if len(value) == 0 || len(value) > 48 {
+		return false
+	}
+	for _, char := range value {
+		if char < 33 || char > 126 || strings.ContainsRune("<>\"[]{}", char) {
+			return false
+		}
+	}
+	return true
+}
+
+var syslogFacilities = map[string]int{"kern": 0, "user": 1, "mail": 2, "daemon": 3, "auth": 4, "syslog": 5, "lpr": 6, "news": 7, "uucp": 8, "clock": 9, "authpriv": 10, "ftp": 11, "ntp": 12, "audit": 13, "alert": 14, "clock2": 15, "local0": 16, "local1": 17, "local2": 18, "local3": 19, "local4": 20, "local5": 21, "local6": 22, "local7": 23}
+
+func buildRemoteSyslogTLS(cfg config.RemoteSyslogTLS, configDir, address string) (*tls.Config, error) {
+	if configDir == "" {
+		configDir = config.GetAppPaths("", "").Config
+	}
+	sslDir := filepath.Join(configDir, "ssl")
+	verifyPeer := cfg.VerifyPeer == nil || *cfg.VerifyPeer
+	parsedHost, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return nil, fmt.Errorf("parse tls host: %w", err)
+	}
+	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12, ServerName: parsedHost, InsecureSkipVerify: !verifyPeer} // #nosec G402 -- explicit operator opt-out is supported by AI.md.
+	if cfg.CAFile != "" {
+		path, err := resolveSyslogTLSFile(sslDir, cfg.CAFile, false)
+		if err != nil {
+			return nil, err
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil, fmt.Errorf("read custom CA: %w", err)
+		}
+		pool, err := x509.SystemCertPool()
+		if err != nil || pool == nil {
+			pool = x509.NewCertPool()
+		}
+		if !pool.AppendCertsFromPEM(data) {
+			return nil, errors.New("custom CA file contains no valid certificates")
+		}
+		tlsCfg.RootCAs = pool
+	}
+	if cfg.ClientCertFile != "" || cfg.ClientKeyFile != "" {
+		if cfg.ClientCertFile == "" || cfg.ClientKeyFile == "" {
+			return nil, errors.New("client_cert_file and client_key_file must be configured together")
+		}
+		certPath, err := resolveSyslogTLSFile(sslDir, cfg.ClientCertFile, false)
+		if err != nil {
+			return nil, err
+		}
+		keyPath, err := resolveSyslogTLSFile(sslDir, cfg.ClientKeyFile, true)
+		if err != nil {
+			return nil, err
+		}
+		if err := os.Chmod(keyPath, 0600); err != nil {
+			return nil, fmt.Errorf("secure client private key: %w", err)
+		}
+		certificate, err := tls.LoadX509KeyPair(certPath, keyPath)
+		if err != nil {
+			return nil, fmt.Errorf("load client certificate and key: %w", err)
+		}
+		tlsCfg.Certificates = []tls.Certificate{certificate}
+	}
+	return tlsCfg, nil
+}
+
+func resolveSyslogTLSFile(sslDir, configured string, private bool) (string, error) {
+	if strings.ContainsRune(configured, 0) {
+		return "", errors.New("tls file path contains a null byte")
+	}
+	configured = strings.ReplaceAll(configured, "{config_dir}", filepath.Dir(sslDir))
+	path := filepath.Clean(configured)
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(sslDir, path)
+	}
+	relative, err := filepath.Rel(sslDir, path)
+	if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+		return "", errors.New("tls file path escapes {config_dir}/ssl")
+	}
+	rootInfo, err := os.Lstat(sslDir)
+	if err != nil {
+		return "", fmt.Errorf("inspect ssl directory: %w", err)
+	}
+	if rootInfo.Mode()&os.ModeSymlink != 0 || !rootInfo.IsDir() {
+		return "", errors.New("ssl directory must be a real directory")
+	}
+	rootPath, err := filepath.EvalSymlinks(sslDir)
+	if err != nil {
+		return "", fmt.Errorf("resolve ssl directory: %w", err)
+	}
+	resolvedPath, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", fmt.Errorf("resolve tls file: %w", err)
+	}
+	relative, err = filepath.Rel(rootPath, resolvedPath)
+	if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+		return "", errors.New("tls file resolves outside {config_dir}/ssl")
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return "", fmt.Errorf("inspect tls file: %w", err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return "", errors.New("tls files must be regular files, not symbolic links")
+	}
+	if private && info.Mode().Perm() != 0600 {
+		if err := os.Chmod(path, 0600); err != nil {
+			return "", fmt.Errorf("set client key mode 0600: %w", err)
+		}
+	}
+	return path, nil
+}
+
+func (s *remoteSyslogTransport) send(events []remoteLogEvent) (retErr error) {
+	if len(events) == 0 {
+		return nil
+	}
+	var connection net.Conn
+	var err error
+	if s.cfg.Transport == "tls" {
+		dialer := &net.Dialer{Timeout: 5 * time.Second}
+		connection, err = tls.DialWithDialer(dialer, "tcp", s.address, s.tlsConfig)
+	} else {
+		connection, err = net.DialTimeout(s.cfg.Transport, s.address, 5*time.Second)
+	}
+	if err != nil {
+		return fmt.Errorf("connect remote syslog: %w", err)
+	}
+	defer func() {
+		if err := connection.Close(); err != nil {
+			retErr = errors.Join(retErr, fmt.Errorf("close remote syslog connection: %w", err))
+		}
+	}()
+	_ = connection.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	for _, event := range events {
+		message := formatRFC5424(s.cfg, event)
+		if s.cfg.Transport == "udp" {
+			if _, err := connection.Write([]byte(message)); err != nil {
+				return fmt.Errorf("write udp syslog message: %w", err)
+			}
+			continue
+		}
+		frame := strconv.Itoa(len(message)) + " " + message
+		if _, err := io.WriteString(connection, frame); err != nil {
+			return fmt.Errorf("write framed syslog message: %w", err)
+		}
+	}
+	return nil
+}
+
+func formatRFC5424(cfg config.RemoteSyslogConfig, event remoteLogEvent) string {
+	facility := syslogFacilities[cfg.Facility]
+	severity := map[string]int{"error": 3, "warn": 4, "info": 6, "debug": 7}[event.level]
+	if event.category == "security" && strings.Contains(strings.ToLower(event.message), "brute_force") {
+		severity = 2
+	}
+	hostname, err := os.Hostname()
+	if err != nil || hostname == "" || strings.ContainsAny(hostname, " <>\"[]") {
+		hostname = "-"
+	}
+	structured := fmt.Sprintf(`[vidveil category=%q level=%q]`, escapeStructuredValue(event.category), escapeStructuredValue(event.level))
+	message := event.message
+	if len(event.fields) > 0 {
+		if encoded, err := json.Marshal(map[string]interface{}{"message": message, "fields": event.fields}); err == nil {
+			message = string(encoded)
+		}
+	}
+	line := fmt.Sprintf("<%d>1 %s %s %s %d %s %s %s", facility*8+severity, event.timestamp.UTC().Format(time.RFC3339Nano), hostname, cfg.AppName, os.Getpid(), syslogMessageID(event.category), structured, stripLogControl(message))
+	return strings.ReplaceAll(strings.ReplaceAll(line, "\r", " "), "\n", " ")
+}
+
+func escapeStructuredValue(value string) string {
+	value = strings.ReplaceAll(value, `\`, `\\`)
+	value = strings.ReplaceAll(value, `"`, `\"`)
+	return strings.ReplaceAll(value, "]", `\]`)
+}
+
+func syslogMessageID(category string) string {
+	if category == "" {
+		return "VIDVEIL"
+	}
+	return strings.ToUpper(strings.ReplaceAll(category, "-", "_"))
+}

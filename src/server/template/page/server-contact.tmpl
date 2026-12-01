@@ -25,7 +25,7 @@
             <form class="contact-review-form" method="POST" action="{{ path "/server/contact" }}?security_id={{.SecurityID}}">
                 {{if .CSRFToken}}<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">{{end}}
                 <input type="hidden" name="form_token" value="{{.ContactFormToken}}">
-                {{range $key, $value := .FormValues}}{{if and (ne $key "form_token") (ne $key "step") (ne $key "type")}}<input type="hidden" name="{{$key}}" value="{{$value}}">{{end}}{{end}}
+                {{range $key, $value := .FormValues}}{{if and (ne $key "form_token") (ne $key "step") (ne $key "type") (ne $key "website") (ne $key "captcha_id") (ne $key "captcha_answer") (ne $key "captcha_response") (ne $key "g-recaptcha-response") (ne $key "h-captcha-response")}}<input type="hidden" name="{{$key}}" value="{{$value}}">{{end}}{{end}}
                 <input type="hidden" name="type" value="security">
                 <input type="hidden" name="step" value="confirm">
                 <input type="hidden" name="review_token" value="{{.ReviewToken}}">
@@ -35,7 +35,7 @@
             <form method="POST" action="{{ path "/server/contact" }}?security_id={{.SecurityID}}">
                 {{if .CSRFToken}}<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">{{end}}
                 <input type="hidden" name="form_token" value="{{.ContactFormToken}}">
-                {{range $key, $value := .FormValues}}{{if and (ne $key "form_token") (ne $key "step") (ne $key "type")}}<input type="hidden" name="{{$key}}" value="{{$value}}">{{end}}{{end}}
+                {{range $key, $value := .FormValues}}{{if and (ne $key "form_token") (ne $key "step") (ne $key "type") (ne $key "website") (ne $key "captcha_id") (ne $key "captcha_answer") (ne $key "captcha_response") (ne $key "g-recaptcha-response") (ne $key "h-captcha-response")}}<input type="hidden" name="{{$key}}" value="{{$value}}">{{end}}{{end}}
                 <input type="hidden" name="type" value="security">
                 <input type="hidden" name="step" value="edit">
                 <button type="submit" class="btn btn-secondary">{{ t "contact.edit_report" }}</button>
@@ -186,7 +186,7 @@
             <form class="contact-review-form" method="POST" action="{{ path "/server/contact" }}">
                 {{if .CSRFToken}}<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">{{end}}
                 <input type="hidden" name="form_token" value="{{.ContactFormToken}}">
-                {{range $key, $value := .FormValues}}{{if and (ne $key "form_token") (ne $key "step")}}<input type="hidden" name="{{$key}}" value="{{$value}}">{{end}}{{end}}
+                {{range $key, $value := .FormValues}}{{if and (ne $key "form_token") (ne $key "step") (ne $key "website") (ne $key "captcha_id") (ne $key "captcha_answer") (ne $key "captcha_response") (ne $key "g-recaptcha-response") (ne $key "h-captcha-response")}}<input type="hidden" name="{{$key}}" value="{{$value}}">{{end}}{{end}}
                 <input type="hidden" name="step" value="confirm">
                 <input type="hidden" name="review_token" value="{{.ReviewToken}}">
                 <label><input type="checkbox" name="confirmed" value="true" required> {{ t "contact.confirm_truth" }}</label>
@@ -194,7 +194,7 @@
             </form>
             <form method="POST" action="{{ path "/server/contact" }}">
                 {{if .CSRFToken}}<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">{{end}}
-                {{range $key, $value := .FormValues}}{{if ne $key "step"}}<input type="hidden" name="{{$key}}" value="{{$value}}">{{end}}{{end}}
+                {{range $key, $value := .FormValues}}{{if and (ne $key "step") (ne $key "website") (ne $key "captcha_id") (ne $key "captcha_answer") (ne $key "captcha_response") (ne $key "g-recaptcha-response") (ne $key "h-captcha-response")}}<input type="hidden" name="{{$key}}" value="{{$value}}">{{end}}{{end}}
                 <input type="hidden" name="step" value="edit">
                 <button type="submit" class="btn btn-secondary">{{ t "contact.edit_report" }}</button>
             </form>

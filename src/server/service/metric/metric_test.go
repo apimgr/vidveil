@@ -8,7 +8,6 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
@@ -523,7 +522,7 @@ func TestServiceFromRequest(t *testing.T) {
 		"/server/metrics":            "prometheus",
 		"/server/metrics/prometheus": "prometheus",
 		"/server/metrics/grafana":    "grafana",
-		"/server/metrics/loki":       "loki",
+		"/server/metrics/loki":       "",
 		"/metrics":                   "prometheus",
 		"/server/metrics/bogus":      "",
 	}
@@ -542,7 +541,6 @@ func newTestAppConfig() *config.AppConfig {
 	cfg.Server.Metrics.Enabled = true
 	cfg.Server.Metrics.Auth.Tokens.Prometheus = "prom-token"
 	cfg.Server.Metrics.Auth.Tokens.Grafana = "grafana-token"
-	cfg.Server.Metrics.Auth.Tokens.Loki = "loki-token"
 	return cfg
 }
 
@@ -649,17 +647,13 @@ func TestServiceHandler_Grafana_ReturnsJSONDashboard(t *testing.T) {
 	}
 }
 
-func TestServiceHandler_Loki_NilLogger_ReturnsEmptyStreams(t *testing.T) {
+func TestServiceHandler_LokiEndpoint_IsNotAService(t *testing.T) {
 	cfg := newTestAppConfig()
 	req := httptest.NewRequest(http.MethodGet, "/server/metrics/loki", nil)
-	req.Header.Set("Authorization", "Bearer loki-token")
 	rr := httptest.NewRecorder()
 	ServiceHandler(cfg, nil).ServeHTTP(rr, req)
-	if rr.Code != http.StatusOK {
-		t.Errorf("loki service status = %d, want 200", rr.Code)
-	}
-	if got := rr.Body.String(); !strings.Contains(got, `"streams"`) {
-		t.Errorf("loki body = %q, want it to contain \"streams\"", got)
+	if rr.Code != http.StatusNotFound {
+		t.Errorf("removed loki metrics service status = %d, want 404", rr.Code)
 	}
 }
 
@@ -705,19 +699,5 @@ func TestServeGrafanaDashboardWritesJSON(t *testing.T) {
 	}
 	if rr.Body.Len() == 0 {
 		t.Error("serveGrafanaDashboard wrote an empty body")
-	}
-}
-
-// ---- serveLokiStreams ----
-
-func TestServeLokiStreamsNilLogger(t *testing.T) {
-	rr := httptest.NewRecorder()
-	lokiCfg := config.MetricsLokiConfig{MaxEntries: 1000, MaxAge: "1h"}
-	serveLokiStreams(rr, lokiCfg, nil)
-	if ct := rr.Header().Get("Content-Type"); ct != "application/json" {
-		t.Errorf("serveLokiStreams Content-Type = %q, want application/json", ct)
-	}
-	if got := rr.Body.String(); !strings.Contains(got, `"streams"`) {
-		t.Errorf("serveLokiStreams body = %q, want it to contain \"streams\"", got)
 	}
 }

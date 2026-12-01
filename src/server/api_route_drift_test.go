@@ -647,11 +647,10 @@ func TestParseAIMethodRoutesExpandsAliasesAndOptionalSegments(t *testing.T) {
 
 func TestNormalizeContractRouteHandlesVersionRootAndRepresentationSuffix(t *testing.T) {
 	for actual, want := range map[string]string{
-		"/api/v1":                     "/api/{api_version}",
-		"/api/metrics":                "/api/metrics",
-		"/api/v1/server/healthz.txt":  "/api/{api_version}/server/healthz",
-		"/api/v1/server/healthz":      "/api/{api_version}/server/healthz",
-		"/api/v1/server/metrics/loki": "/api/{api_version}/server/metrics/loki",
+		"/api/v1":                    "/api/{api_version}",
+		"/api/metrics":               "/api/metrics",
+		"/api/v1/server/healthz.txt": "/api/{api_version}/server/healthz",
+		"/api/v1/server/healthz":     "/api/{api_version}/server/healthz",
 	} {
 		if got := normalizeContractRoute(actual); got != want {
 			t.Errorf("normalizeContractRoute(%q) = %q, want %q", actual, got, want)

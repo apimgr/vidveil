@@ -299,56 +299,20 @@ func (h *SearchHandler) SetMaintenanceStatus(status *maintenance.MaintenanceStat
 }
 
 func (h *SearchHandler) currentMaintenanceStatus() (*maintenance.MaintenanceStatus, bool) {
-	status, active := h.currentOperatorMaintenanceStatus()
-	if status != nil {
-		status.Diagnostic = ""
-	}
-	return status, active
-}
-
-func (h *SearchHandler) currentOperatorMaintenanceStatus() (*maintenance.MaintenanceStatus, bool) {
 	if status := h.maintenanceStatus.Load(); status != nil {
 		statusCopy := *status
+		statusCopy.Diagnostic = ""
 		return &statusCopy, true
 	}
 	dataDir := h.dataDir
 	if dataDir == "" {
 		dataDir = config.GetAppPaths("", "").Data
 	}
-	return maintenance.ReadMaintenanceStatus(dataDir)
-}
-
-// OperatorStatus returns maintenance diagnostics only after the router's
-// server-token middleware has authenticated the request.
-func (h *SearchHandler) OperatorStatus(w http.ResponseWriter, r *http.Request) {
-	status, active := h.currentOperatorMaintenanceStatus()
-	fixInstructions := []string{
-		"Check the server logs for the database and data-directory probe errors.",
-		"Restore database connectivity and ensure the configured data directory is writable with available disk space.",
+	status, active := maintenance.ReadMaintenanceStatus(dataDir)
+	if status != nil {
+		status.Diagnostic = ""
 	}
-	if status != nil && status.SelfHealing.Exhausted {
-		fixInstructions = append(fixInstructions, "Correct the cause and restart the service to resume recovery attempts.")
-	} else {
-		fixInstructions = append(fixInstructions, "The server exits maintenance mode automatically after its recovery checks pass.")
-	}
-	data := map[string]interface{}{
-		"maintenance":      active,
-		"status":           status,
-		"fix_instructions": fixInstructions,
-	}
-	if getAPIResponseFormat(r) == "text" {
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		_, _ = fmt.Fprintf(w, "maintenance: %t\n", active)
-		if status != nil {
-			_, _ = fmt.Fprintf(w, "reason: %s\ndiagnostic: %s\nsince: %s\nself_healing.enabled: %t\nself_healing.exhausted: %t\nself_healing.attempts: %d\n",
-				status.Reason, status.Diagnostic, status.Since.UTC().Format(time.RFC3339), status.SelfHealing.Enabled, status.SelfHealing.Exhausted, status.SelfHealing.Attempts)
-		}
-		for index, instruction := range fixInstructions {
-			_, _ = fmt.Fprintf(w, "fix.%d: %s\n", index+1, instruction)
-		}
-		return
-	}
-	WriteJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "data": data})
+	return status, active
 }
 
 func (h *SearchHandler) maintenanceRetryAfterSeconds() int {

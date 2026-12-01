@@ -38,6 +38,9 @@ func TestDefaultAppConfig(t *testing.T) {
 	if cfg.Server.Tor.StartupTimeout != 60 {
 		t.Errorf("tor startup timeout = %d, want 60 seconds", cfg.Server.Tor.StartupTimeout)
 	}
+	if cfg.Data.SecurityDir != "{data_dir}/security" || cfg.Data.CVE.Source != "https://services.nvd.nist.gov/rest/json/cves/2.0" || cfg.Data.CVE.FilterByCPE || cfg.Data.Trivy.Enabled {
+		t.Errorf("security data defaults = %+v, want canonical NVD, no unverified CPE filter, and disabled Trivy", cfg.Data)
+	}
 	if !cfg.Web.LLMS.IncludeEndpoints || cfg.Web.LLMS.IncludeSchemas {
 		t.Errorf("llms.txt defaults = %+v, want endpoints/no schemas", cfg.Web.LLMS)
 	}
@@ -73,6 +76,86 @@ func TestDefaultAppConfig(t *testing.T) {
 	}
 	if cfg.Server.Pages.Contact.Antispam.MaxLinks != 10 || cfg.Server.Pages.Contact.Antispam.ReviewMinSeconds != 2 || cfg.Server.Pages.Contact.Antispam.ReviewMaxSeconds != 900 {
 		t.Errorf("contact antispam defaults = %+v, want max_links 10 and review window 2..900 seconds", cfg.Server.Pages.Contact.Antispam)
+	}
+}
+
+func TestRemoteLogsDefaultsAndInvalidSettings(t *testing.T) {
+	cfg := DefaultAppConfig()
+	remote := cfg.Server.Logs.Remote
+	if remote.Loki.Enabled || remote.Loki.BatchSize != 1000 || remote.Loki.FlushInterval != "1s" || remote.Loki.QueueCapacity != 10000 {
+		t.Fatalf("remote Loki defaults = %+v", remote.Loki)
+	}
+	if remote.Syslog.Enabled || remote.Syslog.Transport != "udp" || remote.Syslog.Facility != "user" || remote.Syslog.TLS.VerifyPeer == nil || !*remote.Syslog.TLS.VerifyPeer {
+		t.Fatalf("remote syslog defaults = %+v", remote.Syslog)
+	}
+
+	cfg.Server.Logs.Remote.Loki = RemoteLokiConfig{Enabled: true, PushURL: "http://example.com/not-loki"}
+	validateConfig(cfg)
+	if cfg.Server.Logs.Remote.Loki.Enabled {
+		t.Fatal("invalid remote Loki configuration remained enabled")
+	}
+}
+
+func TestGeoIPContentRestrictionIDsUseDeclaredResourceType(t *testing.T) {
+	if !validContentIDs([]string{"video:0123456789abcdef", "video:result_id-1"}) {
+		t.Fatal("valid video restriction IDs were rejected")
+	}
+	for _, id := range []string{"0123456789abcdef", "favorite:0123456789abcdef", "video:", "video:has space"} {
+		if validContentIDs([]string{id}) {
+			t.Errorf("invalid content restriction ID %q was accepted", id)
+		}
+	}
+}
+
+func TestRemoteSyslogRejectsTCPWithoutPortAndInvalidAppName(t *testing.T) {
+	tests := []struct {
+		name   string
+		config RemoteSyslogConfig
+	}{
+		{name: "TCP requires explicit port", config: RemoteSyslogConfig{Enabled: true, Address: "logs.example", Transport: "tcp", AppName: "vidveil", Facility: "user"}},
+		{name: "port must be in range", config: RemoteSyslogConfig{Enabled: true, Address: "logs.example:65536", Transport: "tcp", AppName: "vidveil", Facility: "user"}},
+		{name: "app name rejects control characters", config: RemoteSyslogConfig{Enabled: true, Address: "logs.example:514", Transport: "tcp", AppName: "video\tveil", Facility: "user"}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			cfg := DefaultAppConfig()
+			cfg.Server.Logs.Remote.Syslog = test.config
+			validateConfig(cfg)
+			if cfg.Server.Logs.Remote.Syslog.Enabled {
+				t.Fatal("invalid remote syslog configuration remained enabled")
+			}
+		})
+	}
+}
+
+func TestSecurityDataDirResolvesConfiguredRoot(t *testing.T) {
+	dataDir := t.TempDir()
+	cfg := DefaultAppConfig()
+	cfg.Runtime.DataDir = dataDir
+	if got, want := SecurityDataDir(cfg), filepath.Join(dataDir, "security"); got != want {
+		t.Fatalf("default SecurityDataDir() = %q, want %q", got, want)
+	}
+	cfg.Data.SecurityDir = "datasets/security"
+	if got, want := SecurityDataDir(cfg), filepath.Join(dataDir, "datasets", "security"); got != want {
+		t.Fatalf("relative SecurityDataDir() = %q, want %q", got, want)
+	}
+}
+
+func TestDataConfigRejectsNonCanonicalNVDEndpoint(t *testing.T) {
+	defaults := DefaultAppConfig().Data
+	for _, source := range []string{
+		"https://services.nvd.nist.gov/",
+		"https://services.nvd.nist.gov/rest/json/cves/2.0/extra",
+		"https://services.nvd.nist.gov/rest/json/cves/2.0?redirect=https://example.com",
+	} {
+		t.Run(source, func(t *testing.T) {
+			cfg := defaults
+			cfg.CVE.Source = source
+			validateDataConfig(&cfg, defaults)
+			if cfg.CVE.Source != defaults.CVE.Source {
+				t.Fatalf("NVD source = %q, want canonical endpoint %q", cfg.CVE.Source, defaults.CVE.Source)
+			}
+		})
 	}
 }
 

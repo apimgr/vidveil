@@ -1,173 +1,209 @@
 // SPDX-License-Identifier: MIT
-// AI.md PART 28: Coverage tests for downloadCVEFeed and Update (enabled path).
-// Uses a local httptest.Server as the CVE feed source — no real network calls.
 package cve
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"sync"
+	"os"
+	"path/filepath"
+	"strconv"
 	"testing"
+	"time"
 
 	"github.com/apimgr/vidveil/src/config"
 )
 
-// minimalNVDJSON is valid NVD feed JSON with zero CVE items.
-const minimalNVDJSON = `{"CVE_Items":[]}`
+type nvdTestRoundTripper func(*http.Request) (*http.Response, error)
 
-// minimalNVDJSONWithItem has one CVE for coverage of the parse loop.
-const minimalNVDJSONWithItem = `{
-  "CVE_Items": [{
-    "cve": {
-      "CVE_data_meta": {"ID": "CVE-2024-0001"},
-      "description": {"description_data": [{"value": "test vuln"}]}
-    },
-    "publishedDate": "2024-01-01T00:00Z",
-    "lastModifiedDate": "2024-01-01T00:00Z",
-    "impact": {"baseMetricV3": {"cvssV3": {"baseScore": 7.5}}},
-    "configurations": {"nodes": [{"cpe_match": [{"cpe23Uri": "cpe:2.3:a:example:app:*:*:*:*:*:*:*:*"}]}]}
-  }]
-}`
+func (f nvdTestRoundTripper) RoundTrip(request *http.Request) (*http.Response, error) {
+	return f(request)
+}
 
-// newCVEServiceForTest constructs a CVEService with a temp dataDir and the
-// given AppConfig (no filesystem side effects outside tempDir).
-func newCVEServiceForTest(t *testing.T, appCfg *config.AppConfig) *CVEService {
+func newCVEServiceForTest(t *testing.T, cfg *config.AppConfig) *CVEService {
 	t.Helper()
-	tmp := t.TempDir()
-	return &CVEService{
-		appConfig: appCfg,
-		dataDir:   tmp,
-		cveData:   make(map[string]CVEItem),
-		mu:        sync.RWMutex{},
+	cfg.Runtime.DataDir = t.TempDir()
+	cfg.Runtime.TestMode = true
+	service := NewCVEService(cfg)
+	if err := service.Initialize(); err != nil {
+		t.Fatalf("initialize CVE service: %v", err)
 	}
+	return service
 }
 
-// ── downloadCVEFeed ───────────────────────────────────────────────────────────
+func nvdTestClient(server *httptest.Server) *http.Client {
+	base, _ := url.Parse(server.URL)
+	return &http.Client{Timeout: 5 * time.Minute, Transport: nvdTestRoundTripper(func(request *http.Request) (*http.Response, error) {
+		clone := request.Clone(request.Context())
+		target := *request.URL
+		target.Scheme = base.Scheme
+		target.Host = base.Host
+		clone.URL = &target
+		return http.DefaultTransport.RoundTrip(clone)
+	})}
+}
 
-func TestDownloadCVEFeed_EmptyItems(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+func nvdTestRecord(id string) string {
+	return fmt.Sprintf(`{"id":%q,"published":"2024-01-01T00:00:00Z","lastModified":"2024-01-02T00:00:00Z","descriptions":[{"lang":"en","value":"test vulnerability"}],"metrics":{"cvssMetricV31":[{"cvssData":{"baseScore":7.5}}]},"references":[{"url":"https://example.test/%s"}],"configurations":[{"nodes":[{"cpeMatch":[{"criteria":"cpe:2.3:a:example:product:*:*:*:*:*:*:*:*"}]}]}]}`, id, id)
+}
+
+func writeNVDTestFile(t *testing.T, svc *CVEService, records ...string) []byte {
+	t.Helper()
+	content := []byte("[" + records[0])
+	for _, record := range records[1:] {
+		content = append(content, ',')
+		content = append(content, record...)
+	}
+	content = append(content, ']')
+	if err := os.MkdirAll(svc.dataDir, 0o755); err != nil {
+		t.Fatalf("create CVE data directory: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(svc.dataDir, "nvd.json"), content, 0o600); err != nil {
+		t.Fatalf("write cached NVD data: %v", err)
+	}
+	return content
+}
+
+func TestNVDUpdatePaginatesAndStoresRawCVEObjects(t *testing.T) {
+	first, second := nvdTestRecord("CVE-2024-0001"), nvdTestRecord("CVE-2024-0002")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("resultsPerPage") != "2000" {
+			t.Errorf("resultsPerPage = %q, want 2000", r.URL.Query().Get("resultsPerPage"))
+		}
+		if r.URL.Query().Has("lastModStartDate") || r.URL.Query().Has("lastModEndDate") {
+			t.Errorf("first run unexpectedly sent incremental filters: %s", r.URL.RawQuery)
+		}
+		start, err := strconv.Atoi(r.URL.Query().Get("startIndex"))
+		if err != nil {
+			t.Errorf("invalid startIndex: %v", err)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
-		if _, err := w.Write([]byte(minimalNVDJSON)); err != nil {
-			t.Errorf("write test response: %v", err)
+		if start == 0 {
+			_, _ = fmt.Fprintf(w, `{"resultsPerPage":2000,"startIndex":0,"totalResults":2,"vulnerabilities":[{"cve":%s}]}`, first)
+			return
 		}
-	}))
-	defer srv.Close()
-
-	appCfg := config.DefaultAppConfig()
-	s := newCVEServiceForTest(t, appCfg)
-	if err := s.downloadCVEFeed(context.Background(), srv.URL); err != nil {
-		t.Errorf("downloadCVEFeed(empty items): unexpected error: %v", err)
-	}
-}
-
-func TestDownloadCVEFeed_WithCVEItem(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		if _, err := w.Write([]byte(minimalNVDJSONWithItem)); err != nil {
-			t.Errorf("write test response: %v", err)
+		if start == 1 {
+			_, _ = fmt.Fprintf(w, `{"resultsPerPage":2000,"startIndex":1,"totalResults":2,"vulnerabilities":[{"cve":%s}]}`, second)
+			return
 		}
+		t.Errorf("unexpected startIndex %d", start)
 	}))
-	defer srv.Close()
+	defer server.Close()
 
-	appCfg := config.DefaultAppConfig()
-	s := newCVEServiceForTest(t, appCfg)
-	if err := s.downloadCVEFeed(context.Background(), srv.URL); err != nil {
-		t.Errorf("downloadCVEFeed(with item): unexpected error: %v", err)
+	cfg := config.DefaultAppConfig()
+	svc := newCVEServiceForTest(t, cfg)
+	svc.httpClient = nvdTestClient(server)
+	svc.requestInterval = time.Nanosecond
+	if err := svc.Update(context.Background()); err != nil {
+		t.Fatalf("Update(): %v", err)
 	}
-	if len(s.cveData) == 0 {
-		t.Error("downloadCVEFeed: expected cveData to be populated")
+	if _, ok := svc.GetCVE("CVE-2024-0001"); !ok {
+		t.Fatal("first NVD record is not searchable")
+	}
+	if item, ok := svc.GetCVE("CVE-2024-0002"); !ok || item.Severity != "HIGH" || len(item.CPEs) != 1 {
+		t.Fatalf("second NVD record = %+v, present=%t", item, ok)
+	}
+	stored, err := os.ReadFile(filepath.Join(svc.dataDir, "nvd.json"))
+	if err != nil {
+		t.Fatalf("read stored NVD array: %v", err)
+	}
+	var raw []json.RawMessage
+	if err := json.Unmarshal(stored, &raw); err != nil || len(raw) != 2 {
+		t.Fatalf("stored NVD data is not a two-record raw CVE array: len=%d err=%v", len(raw), err)
+	}
+	if !svc.LastUpdate().After(time.Now().Add(-time.Minute)) {
+		t.Fatalf("successful update marker is missing or stale: %s", svc.LastUpdate())
 	}
 }
 
-func TestDownloadCVEFeed_ServerError(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusInternalServerError)
-	}))
-	defer srv.Close()
-
-	appCfg := config.DefaultAppConfig()
-	s := newCVEServiceForTest(t, appCfg)
-	if err := s.downloadCVEFeed(context.Background(), srv.URL); err == nil {
-		t.Error("downloadCVEFeed on 500: expected error, got nil")
-	}
-}
-
-func TestDownloadCVEFeed_BadJSON(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		if _, err := w.Write([]byte("not-json")); err != nil {
-			t.Errorf("write test response: %v", err)
+func TestNVDUpdateUsesAPIKeyAndIncrementalWindow(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("apiKey") != "test-key" {
+			t.Errorf("NVD apiKey header = %q", r.Header.Get("apiKey"))
 		}
-	}))
-	defer srv.Close()
-
-	appCfg := config.DefaultAppConfig()
-	s := newCVEServiceForTest(t, appCfg)
-	if err := s.downloadCVEFeed(context.Background(), srv.URL); err == nil {
-		t.Error("downloadCVEFeed bad JSON: expected error, got nil")
-	}
-}
-
-func TestDownloadCVEFeed_InvalidURL(t *testing.T) {
-	appCfg := config.DefaultAppConfig()
-	s := newCVEServiceForTest(t, appCfg)
-	err := s.downloadCVEFeed(context.Background(), "://invalid-url")
-	if err == nil {
-		t.Error("downloadCVEFeed invalid URL: expected error, got nil")
-	}
-}
-
-// ── Update (enabled path, custom source) ─────────────────────────────────────
-
-func TestUpdate_Enabled_Success(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		if _, err := w.Write([]byte(minimalNVDJSON)); err != nil {
-			t.Errorf("write test response: %v", err)
+		if r.URL.Query().Get("lastModStartDate") == "" || r.URL.Query().Get("lastModEndDate") == "" {
+			t.Errorf("incremental NVD filters missing: %s", r.URL.RawQuery)
 		}
+		_, _ = fmt.Fprintf(w, `{"resultsPerPage":2000,"startIndex":0,"totalResults":0,"vulnerabilities":[]}`)
 	}))
-	defer srv.Close()
+	defer server.Close()
 
-	appCfg := config.DefaultAppConfig()
-	appCfg.Server.Security.CVE.Enabled = true
-	appCfg.Server.Security.CVE.Source = srv.URL
-
-	s := newCVEServiceForTest(t, appCfg)
-	if err := s.Update(context.Background()); err != nil {
-		t.Errorf("Update(enabled, mock source): unexpected error: %v", err)
+	cfg := config.DefaultAppConfig()
+	cfg.Data.CVE.APIKey = "test-key"
+	svc := newCVEServiceForTest(t, cfg)
+	svc.httpClient = nvdTestClient(server)
+	svc.requestInterval = time.Nanosecond
+	writeNVDTestFile(t, svc, nvdTestRecord("CVE-2024-0100"))
+	if err := os.WriteFile(filepath.Join(svc.dataDir, ".last_updated"), []byte(time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)), 0o600); err != nil {
+		t.Fatalf("write prior update marker: %v", err)
+	}
+	if err := svc.loadCVEData(filepath.Join(svc.dataDir, "nvd.json")); err != nil {
+		t.Fatalf("load prior NVD cache: %v", err)
+	}
+	if err := svc.Update(context.Background()); err != nil {
+		t.Fatalf("incremental Update(): %v", err)
+	}
+	if _, ok := svc.GetCVE("CVE-2024-0100"); !ok {
+		t.Fatal("incremental update discarded an unchanged CVE")
 	}
 }
 
-func TestUpdate_Enabled_DefaultSourceOverride(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusForbidden)
+func TestNVDUpdateFailurePreservesLastKnownGoodData(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "temporarily unavailable", http.StatusServiceUnavailable)
 	}))
-	defer srv.Close()
-
-	appCfg := config.DefaultAppConfig()
-	appCfg.Server.Security.CVE.Enabled = true
-	// Empty source → falls through to the hardcoded NVD URL which will fail
-	// because the NVD URL is redirected to our 403 server via… wait, it won't be.
-	// Instead, test with a source pointing to the mock that returns 403.
-	appCfg.Server.Security.CVE.Source = srv.URL
-
-	s := newCVEServiceForTest(t, appCfg)
-	err := s.Update(context.Background())
-	if err == nil {
-		t.Error("Update on 403: expected error, got nil")
+	defer server.Close()
+	cfg := config.DefaultAppConfig()
+	svc := newCVEServiceForTest(t, cfg)
+	svc.httpClient = nvdTestClient(server)
+	original := writeNVDTestFile(t, svc, nvdTestRecord("CVE-2024-0200"))
+	oldMarker := time.Now().Add(-time.Hour).UTC().Truncate(time.Second)
+	if err := os.WriteFile(filepath.Join(svc.dataDir, ".last_updated"), []byte(oldMarker.Format(time.RFC3339)), 0o600); err != nil {
+		t.Fatalf("write prior marker: %v", err)
+	}
+	if err := svc.loadCVEData(filepath.Join(svc.dataDir, "nvd.json")); err != nil {
+		t.Fatalf("load prior dataset: %v", err)
+	}
+	if err := svc.Update(context.Background()); err == nil {
+		t.Fatal("Update() succeeded after NVD returned 503")
+	}
+	got, err := os.ReadFile(filepath.Join(svc.dataDir, "nvd.json"))
+	if err != nil || string(got) != string(original) {
+		t.Fatalf("failed update changed nvd.json: err=%v", err)
+	}
+	if !svc.updateFailed {
+		t.Fatal("failed update did not degrade dataset health")
+	}
+	if _, ok := svc.GetCVE("CVE-2024-0200"); !ok {
+		t.Fatal("failed update discarded the last-known-good in-memory record")
+	}
+	if !svc.LastUpdate().Equal(oldMarker) {
+		t.Fatalf("failed update changed marker to %s, want %s", svc.LastUpdate(), oldMarker)
 	}
 }
 
-// Verify URL with empty host produces error from downloadCVEFeed, not a panic.
-func TestDownloadCVEFeed_ConnRefused(t *testing.T) {
-	// Use a port unlikely to be listening.
-	parsed, _ := url.Parse("http://127.0.0.1:1")
-	appCfg := config.DefaultAppConfig()
-	s := newCVEServiceForTest(t, appCfg)
-	err := s.downloadCVEFeed(context.Background(), parsed.String())
-	if err == nil {
-		t.Error("downloadCVEFeed conn refused: expected error, got nil")
+func TestNVDPaginationFailureDoesNotInstallPartialData(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start, _ := strconv.Atoi(r.URL.Query().Get("startIndex"))
+		if start == 0 {
+			_, _ = fmt.Fprintf(w, `{"resultsPerPage":2000,"startIndex":0,"totalResults":2,"vulnerabilities":[{"cve":%s}]}`, nvdTestRecord("CVE-2024-0300"))
+			return
+		}
+		_, _ = fmt.Fprint(w, `{"resultsPerPage":2000,"startIndex":1,"totalResults":2,"vulnerabilities":[]}`)
+	}))
+	defer server.Close()
+	cfg := config.DefaultAppConfig()
+	svc := newCVEServiceForTest(t, cfg)
+	svc.httpClient = nvdTestClient(server)
+	svc.requestInterval = time.Nanosecond
+	if err := svc.Update(context.Background()); err == nil {
+		t.Fatal("Update() accepted incomplete pagination")
+	}
+	if _, err := os.Stat(filepath.Join(svc.dataDir, "nvd.json")); !os.IsNotExist(err) {
+		t.Fatalf("partial NVD data was installed: stat error=%v", err)
 	}
 }

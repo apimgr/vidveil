@@ -175,6 +175,11 @@ func restoreFilesAtomically(files []restoreFileEntry, roots map[string]string) (
 		if err := applyRestoredPermissions(stage.target, projectpath.IsPrivilegedMode()); err != nil {
 			return fmt.Errorf("set restored %s permissions: %w", name, err)
 		}
+		if name == "ssl" {
+			if err := restorePrivateSSLFiles(stage.target, files); err != nil {
+				return fmt.Errorf("set private SSL file permissions: %w", err)
+			}
+		}
 	}
 	committed = true
 
@@ -187,6 +192,33 @@ func restoreFilesAtomically(files []restoreFileEntry, roots map[string]string) (
 			return fmt.Errorf("remove replaced restore data %q: %w", stage.old, err)
 		}
 		stage.old = ""
+	}
+	return nil
+}
+
+func restorePrivateSSLFiles(root string, files []restoreFileEntry) error {
+	for _, file := range files {
+		if file.isDir || !strings.HasPrefix(file.name, "ssl/") || os.FileMode(file.mode).Perm() != 0600 {
+			continue
+		}
+		relative := strings.TrimPrefix(file.name, "ssl/")
+		target, err := resolveRestoreTarget(root, relative)
+		if err != nil {
+			return fmt.Errorf("resolve private SSL entry %q: %w", file.name, err)
+		}
+		if err := ensureRestorePathHasNoSymlinks(root, target); err != nil {
+			return fmt.Errorf("refuse private SSL entry %q: %w", file.name, err)
+		}
+		info, err := os.Lstat(target)
+		if err != nil {
+			return fmt.Errorf("inspect private SSL entry %q: %w", file.name, err)
+		}
+		if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("private SSL entry %q is not a regular file", file.name)
+		}
+		if err := os.Chmod(target, 0600); err != nil {
+			return fmt.Errorf("secure private SSL entry %q: %w", file.name, err)
+		}
 	}
 	return nil
 }

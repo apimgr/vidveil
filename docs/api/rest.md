@@ -353,10 +353,12 @@ responses use absolute links for the requested domain, XML escaping, `ETag`,
 ## Metrics
 
 When metrics are enabled, the server exposes `/server/metrics/{service}` and
-`/api/v1/server/metrics/{service}` for `prometheus`, `grafana`, and `loki`.
-`/metrics/{service}` and `/api/metrics/{service}` are aliases; the root alias
-is controlled by `server.metrics.root.enabled`. Every metrics service requires
-its own bearer token by default. Only enable
+`/api/v1/server/metrics/{service}` for `prometheus` and `grafana`, along with
+the base `/server/metrics` Prometheus endpoint. `/metrics[/{service}]` and
+`/api/metrics[/{service}]` are aliases; the root alias is controlled by
+`server.metrics.root.enabled`. Prometheus and Grafana each require their own
+bearer token by default. Loki is an optional remote log destination configured
+under `server.logs.remote.loki`; it is not a metrics endpoint. Only enable
 `server.metrics.auth.allow_unauthenticated: true` on a firewalled deployment.
 
 ## Agent discovery

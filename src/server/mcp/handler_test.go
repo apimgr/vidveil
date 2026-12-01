@@ -47,8 +47,8 @@ func TestHandlerServesStatelessOpenAPITools(t *testing.T) {
 	operatorRequest.Header.Set("Authorization", "Bearer operator-token")
 	operatorResponse := httptest.NewRecorder()
 	operatorHandler.ServeHTTP(operatorResponse, operatorRequest)
-	if !strings.Contains(operatorResponse.Body.String(), "getOperatorStatus") || strings.Contains(operatorResponse.Body.String(), "restoreServerBackup") || strings.Contains(operatorResponse.Body.String(), "debugEngines") || strings.Contains(operatorResponse.Body.String(), "debugEngine") {
-		t.Fatalf("operator tools/list has the wrong operator-only tools: %s", operatorResponse.Body.String())
+	if strings.Contains(operatorResponse.Body.String(), "getOperatorStatus") || strings.Contains(operatorResponse.Body.String(), "restoreServerBackup") || strings.Contains(operatorResponse.Body.String(), "debugEngines") || strings.Contains(operatorResponse.Body.String(), "debugEngine") {
+		t.Fatalf("operator tools/list exposed a forbidden status or debug tool: %s", operatorResponse.Body.String())
 	}
 
 	debugCfg := config.DefaultAppConfig()
@@ -66,8 +66,8 @@ func TestHandlerServesStatelessOpenAPITools(t *testing.T) {
 	debugOperatorRequest.Header.Set("Authorization", "Bearer operator-token")
 	debugOperatorResponse := httptest.NewRecorder()
 	debugOperatorHandler.ServeHTTP(debugOperatorResponse, debugOperatorRequest)
-	if !strings.Contains(debugOperatorResponse.Body.String(), "getOperatorStatus") || strings.Contains(debugOperatorResponse.Body.String(), "debugEngines") || strings.Contains(debugOperatorResponse.Body.String(), "debugEngine") {
-		t.Fatalf("debug routes were exposed in MCP or operator status was missing: %s", debugOperatorResponse.Body.String())
+	if strings.Contains(debugOperatorResponse.Body.String(), "getOperatorStatus") || strings.Contains(debugOperatorResponse.Body.String(), "debugEngines") || strings.Contains(debugOperatorResponse.Body.String(), "debugEngine") {
+		t.Fatalf("debug routes or the forbidden status operation were exposed in MCP: %s", debugOperatorResponse.Body.String())
 	}
 
 	request := httptest.NewRequest(http.MethodPost, "http://api.example.test/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"searchVideos","arguments":{"q":"needle"}}}`))

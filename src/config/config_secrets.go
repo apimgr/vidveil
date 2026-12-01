@@ -65,7 +65,6 @@ func ensureGeneratedConfigSecrets(configDir string, cfg *AppConfig) error {
 	}{
 		{"server.metrics.auth.tokens.prometheus", &cfg.Server.Metrics.Auth.Tokens.Prometheus},
 		{"server.metrics.auth.tokens.grafana", &cfg.Server.Metrics.Auth.Tokens.Grafana},
-		{"server.metrics.auth.tokens.loki", &cfg.Server.Metrics.Auth.Tokens.Loki},
 	} {
 		if *token.value != "" {
 			continue

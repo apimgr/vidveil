@@ -15,7 +15,7 @@
         {{if .Credits}}
         <ul>
             {{range .Credits}}
-            <li>{{.Name}} ({{.Year}}) — {{.Severity}}</li>
+            <li>{{.Name}} ({{.Year}}) — {{if eq .Severity "critical"}}{{ t "contact.severity_critical" }}{{else if eq .Severity "high"}}{{ t "contact.severity_high" }}{{else if eq .Severity "medium"}}{{ t "contact.severity_medium" }}{{else if eq .Severity "low"}}{{ t "contact.severity_low" }}{{else}}{{ t "contact.severity_informational" }}{{end}}</li>
             {{end}}
         </ul>
         {{else}}

@@ -11,7 +11,7 @@ import (
 func TestMigrateConfigLayoutSplitsAreasAndSecrets(t *testing.T) {
 	configDir := t.TempDir()
 	configPath := filepath.Join(configDir, "server.yml")
-	input := "server:\n  port: \"64900\"\n  branding:\n    title: Example\n  token: operator-secret\n"
+	input := "server:\n  port: \"64900\"\n  branding:\n    title: Example\n  token: operator-secret\n  metrics:\n    auth:\n      tokens:\n        loki: obsolete-metrics-token\n  logs:\n    remote:\n      loki:\n        auth:\n          bearer_token: loki-secret\ndata:\n  cve:\n    api_key: nvd-secret\n"
 	if err := os.WriteFile(configPath, []byte(input), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -22,7 +22,7 @@ func TestMigrateConfigLayoutSplitsAreasAndSecrets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(serverData), "Example") || strings.Contains(string(serverData), "operator-secret") {
+	if strings.Contains(string(serverData), "Example") || strings.Contains(string(serverData), "operator-secret") || strings.Contains(string(serverData), "nvd-secret") || strings.Contains(string(serverData), "obsolete-metrics-token") || strings.Contains(string(serverData), "loki-secret") {
 		t.Fatalf("node config retained moved settings: %s", serverData)
 	}
 	brandingPath := filepath.Join(configDir, "yaml.d", "branding.yml")
@@ -33,13 +33,27 @@ func TestMigrateConfigLayoutSplitsAreasAndSecrets(t *testing.T) {
 	if !strings.Contains(string(brandingData), "Example") {
 		t.Fatalf("branding area missing moved value: %s", brandingData)
 	}
+	metricsData, err := os.ReadFile(filepath.Join(configDir, "yaml.d", "metrics.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(metricsData), "obsolete-metrics-token") || strings.Contains(string(metricsData), "loki:") {
+		t.Fatalf("metrics area retained removed Loki service settings: %s", metricsData)
+	}
 	secretsPath := filepath.Join(configDir, "secrets.yml")
 	secretsData, err := os.ReadFile(secretsPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(secretsData), "operator-secret") {
+	if !strings.Contains(string(secretsData), "operator-secret") || !strings.Contains(string(secretsData), "nvd-secret") || !strings.Contains(string(secretsData), "loki-secret") || strings.Contains(string(secretsData), "obsolete-metrics-token") {
 		t.Fatalf("secrets file missing moved value: %s", secretsData)
+	}
+	logsData, err := os.ReadFile(filepath.Join(configDir, "yaml.d", "logs.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(logsData), "loki-secret") || !strings.Contains(string(logsData), "remote:") {
+		t.Fatalf("logs area retained secret or lost remote settings: %s", logsData)
 	}
 	for _, path := range []string{configPath + ".bak", brandingPath, secretsPath} {
 		info, err := os.Stat(path)

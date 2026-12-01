@@ -485,36 +485,13 @@ if [ "${AUTH_OWNER_KIND}" = owner ]; then
 else
   __fail "Auth check did not accept the primary owner token"
 fi
-OPERATOR_ROUTE="http://localhost:8080/api/v1/status"
-OPERATOR_NO_TOKEN_STATUS=$(__docker_exec "${DOCKER_TEST_CONTAINER}" curl -q -LSs --max-time 10 -o /dev/null -w "%{http_code}" "${OPERATOR_ROUTE}" 2>/dev/null || echo 000)
-if [ "${OPERATOR_NO_TOKEN_STATUS}" = 401 ]; then
-  __pass "Operator route rejects a missing token"
+REMOVED_STATUS_STATUS=$(__docker_exec "${DOCKER_TEST_CONTAINER}" \
+  curl -q -LSs --max-time 10 -o /dev/null -w "%{http_code}" \
+  "http://localhost:8080/api/v1/status" 2>/dev/null || echo 000)
+if [ "${REMOVED_STATUS_STATUS}" = 404 ]; then
+  __pass "Removed legacy status API route is absent"
 else
-  __fail "Operator route missing-token status was ${OPERATOR_NO_TOKEN_STATUS}"
-fi
-OPERATOR_WRONG_TOKEN_STATUS=$(__docker_exec "${DOCKER_TEST_CONTAINER}" curl -q -LSs --max-time 10 -o /dev/null -w "%{http_code}" -H 'Authorization: Bearer invalid-token' "${OPERATOR_ROUTE}" 2>/dev/null || echo 000)
-if [ "${OPERATOR_WRONG_TOKEN_STATUS}" = 401 ]; then
-  __pass "Operator route rejects a wrong token"
-else
-  __fail "Operator route wrong-token status was ${OPERATOR_WRONG_TOKEN_STATUS}"
-fi
-OPERATOR_OWNER_TOKEN_STATUS=$(__docker_exec "${DOCKER_TEST_CONTAINER}" curl -q -LSs --max-time 10 -o /dev/null -w "%{http_code}" -H "Authorization: Bearer ${OWNER_TOKEN}" "${OPERATOR_ROUTE}" 2>/dev/null || echo 000)
-if [ "${OPERATOR_OWNER_TOKEN_STATUS}" = 403 ]; then
-  __pass "Operator route rejects an owner token"
-else
-  __fail "Operator route owner-token status was ${OPERATOR_OWNER_TOKEN_STATUS}"
-fi
-OPERATOR_VALID_TOKEN_STATUS=$(__docker_exec "${DOCKER_TEST_CONTAINER}" curl -q -LSs --max-time 10 -o /dev/null -w "%{http_code}" -H "Authorization: Bearer ${OPERATOR_TOKEN}" "${OPERATOR_ROUTE}" 2>/dev/null || echo 000)
-if [ "${OPERATOR_VALID_TOKEN_STATUS}" = 200 ]; then
-  __pass "Operator route accepts server.token"
-else
-  __fail "Operator route valid-token status was ${OPERATOR_VALID_TOKEN_STATUS}"
-fi
-OPERATOR_QUERY_TOKEN_STATUS=$(__docker_exec "${DOCKER_TEST_CONTAINER}" curl -q -LSs --max-time 10 -o /dev/null -w "%{http_code}" "${OPERATOR_ROUTE}?token=${OPERATOR_TOKEN}" 2>/dev/null || echo 000)
-if [ "${OPERATOR_QUERY_TOKEN_STATUS}" = 401 ]; then
-  __pass "Operator route rejects a query-string token"
-else
-  __fail "Operator route query-token status was ${OPERATOR_QUERY_TOKEN_STATUS}"
+  __fail "Removed legacy status API route returned ${REMOVED_STATUS_STATUS}"
 fi
 
 CLI_BIN="/app/bin/${DOCKER_PROJECT_NAME}-cli"

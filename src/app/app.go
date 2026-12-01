@@ -1021,7 +1021,7 @@ func run(ctx context.Context) error {
 			if appConfig.Runtime.TestMode {
 				return nil
 			}
-			err := geoipSvc.Update()
+			err := geoipSvc.Update(ctx)
 			healthRegistry.Refresh()
 			return err
 		},
@@ -1289,6 +1289,11 @@ func run(ctx context.Context) error {
 	// Start the scheduler only after server handlers and failure notifications
 	// are wired, so startup catch-up runs cannot miss their configured channels.
 	sched.Start(context.Background())
+	if !cveSvc.HasData() || !cveSvc.HasFreshTrivyData() {
+		if err := sched.RunTaskNow("cve_update"); err != nil {
+			logger.Warn("initial NVD update could not be queued", map[string]interface{}{"error": err.Error()})
+		}
+	}
 	healthRegistry.Refresh()
 	defer sched.Stop()
 
@@ -1311,6 +1316,9 @@ func run(ctx context.Context) error {
 	torStartAttempted := false
 	configWatcher.OnReload(func(newCfg *config.AppConfig) {
 		srv.RefreshActiveRequestLimit()
+		if err := logger.ReloadRemoteSinks(newCfg); err != nil {
+			logger.Warn("remote log sink reload failed", map[string]interface{}{"error": err.Error()})
+		}
 		applySchedulerConfig(sched, newCfg, logger)
 		if err := ipBlockSvc.SetConfig(newCfg.Server.Security.Allowlist, newCfg.Server.Security.BlockedIPs); err != nil {
 			logger.Warn("IP block config reload could not release allowlisted blocks", map[string]interface{}{"error": err.Error()})

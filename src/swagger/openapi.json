@@ -4165,49 +4165,6 @@
         "x-listed": true
       }
     },
-    "/api/v1/status": {
-      "get": {
-        "description": "Return maintenance diagnostics and recovery guidance. Requires the configured server operator bearer token.",
-        "operationId": "getOperatorStatus",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "data": {
-                      "type": "object"
-                    },
-                    "message": {
-                      "type": "string"
-                    },
-                    "ok": {
-                      "type": "boolean"
-                    }
-                  },
-                  "required": [
-                    "ok"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Operator status and maintenance recovery guidance"
-          },
-          "401": {
-            "description": "Operator bearer token required"
-          }
-        },
-        "security": [
-          {
-            "OperatorTokenAuth": []
-          }
-        ],
-        "summary": "Get operator status",
-        "x-admin-only": true,
-        "x-listed": false
-      }
-    },
     "/api/v1/version": {
       "get": {
         "description": "Return version, commit, build date, and official site.",

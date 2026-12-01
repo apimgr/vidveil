@@ -114,6 +114,11 @@ func migrateConfigLayout(configPath string) (map[string]string, error) {
 			return nil, fmt.Errorf("parse %s for migration: %w", doc.path, decodeErr)
 		}
 		doc.root = root
+		removedLegacyMetricsLoki := deletePathValue(root, "server", "metrics", "loki")
+		removedLegacyMetricsLoki = deletePathValue(root, "server", "metrics", "auth", "tokens", "loki") || removedLegacyMetricsLoki
+		if removedLegacyMetricsLoki {
+			changed = true
+		}
 		if migrateLegacyKeys(root, pending) {
 			changed = true
 		}
@@ -644,7 +649,11 @@ func extractSecretSettings(root map[string]interface{}) map[string]interface{} {
 		{"server", "notifications", "email", "smtp", "password"}, {"server", "cache", "password"},
 		{"server", "database", "password"}, {"server", "database", "token"}, {"server", "pages", "contact", "captcha_secret_key"},
 		{"server", "ssl", "letsencrypt", "dns_credentials"}, {"data", "cve", "api_key"}, {"server", "backup", "encryption_password"},
-		{"server", "metrics", "auth", "tokens"}, {"server", "contact", "admin", "webhooks"}, {"server", "contact", "security", "webhooks"},
+		{"server", "metrics", "auth", "tokens", "prometheus"}, {"server", "metrics", "auth", "tokens", "grafana"},
+		{"server", "logs", "remote", "loki", "auth", "bearer_token"},
+		{"server", "logs", "remote", "loki", "auth", "username"},
+		{"server", "logs", "remote", "loki", "auth", "password"},
+		{"server", "contact", "admin", "webhooks"}, {"server", "contact", "security", "webhooks"},
 		{"server", "contact", "abuse", "webhooks"}, {"server", "contact", "general", "webhooks"},
 	} {
 		if value, ok := pathValue(root, path...); ok {

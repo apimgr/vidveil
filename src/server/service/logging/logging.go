@@ -833,49 +833,12 @@ type AppLogger struct {
 	auditReportedBroken bool
 	auditGenesis        bool
 	auditMirror         func(AuditEntry) error
-	// recent holds a bounded in-memory ring of structured log entries,
-	// consumed by the Loki metrics service per AI.md PART 20
-	recent []RecentLogEntry
-}
-
-// RecentLogEntry is a single structured log entry captured for the Loki metrics service.
-type RecentLogEntry struct {
-	Timestamp time.Time
-	Level     string
-	Output    string
-	Message   string
-	Fields    map[string]interface{}
-}
-
-// maxRecentLogEntries caps the in-memory ring buffer regardless of config,
-// so an unbounded/misconfigured loki.max_entries cannot exhaust memory.
-const maxRecentLogEntries = 2000
-
-// RecentEntries returns recent log entries newest-last, filtered by maxAge and
-// capped to maxEntries, for the Loki metrics service per AI.md PART 20.
-// maxEntries <= 0 means no cap; maxAge <= 0 means no age filter.
-func (l *AppLogger) RecentEntries(maxEntries int, maxAge time.Duration) []RecentLogEntry {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-
-	var cutoff time.Time
-	if maxAge > 0 {
-		cutoff = time.Now().Add(-maxAge)
-	}
-
-	result := make([]RecentLogEntry, 0, len(l.recent))
-	for _, entry := range l.recent {
-		if !cutoff.IsZero() && entry.Timestamp.Before(cutoff) {
-			continue
-		}
-		result = append(result, entry)
-	}
-
-	if maxEntries > 0 && len(result) > maxEntries {
-		result = result[len(result)-maxEntries:]
-	}
-
-	return result
+	remoteMu            sync.RWMutex
+	lokiSink            *remotePipeline
+	syslogSink          *remotePipeline
+	remoteConfig        config.RemoteLogsConfig
+	remoteClosed        bool
+	remoteCloseOnce     sync.Once
 }
 
 // NewAppLogger creates a new logger
@@ -974,6 +937,10 @@ func NewAppLogger(appConfig *config.AppConfig) (*AppLogger, error) {
 		if err := l.addFileOutput("app", appConfig.Server.Logs.App.Filename, appConfig.Server.Logs.App.Rotate, "logfmt", keep); err != nil {
 			return nil, fmt.Errorf("failed to open app log: %w", err)
 		}
+	}
+	if err := l.startRemoteSinks(); err != nil {
+		l.Close()
+		return nil, err
 	}
 
 	return l, nil
@@ -1116,6 +1083,14 @@ func parseKeepRetention(value string) (int, time.Duration, bool) {
 
 // Close closes all log files
 func (l *AppLogger) Close() {
+	l.remoteCloseOnce.Do(func() {
+		l.remoteMu.Lock()
+		l.remoteClosed = true
+		lokiSink, syslogSink := l.lokiSink, l.syslogSink
+		l.lokiSink, l.syslogSink = nil, nil
+		l.remoteMu.Unlock()
+		closeRemotePipelines(lokiSink, syslogSink)
+	})
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
@@ -1183,17 +1158,6 @@ func (l *AppLogger) log(level Level, output string, message string, fields map[s
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	l.recent = append(l.recent, RecentLogEntry{
-		Timestamp: now,
-		Level:     level.String(),
-		Output:    output,
-		Message:   message,
-		Fields:    fields,
-	})
-	if len(l.recent) > maxRecentLogEntries {
-		l.recent = l.recent[len(l.recent)-maxRecentLogEntries:]
-	}
-
 	w, ok := l.outputs[output]
 	if !ok {
 		return
@@ -1248,6 +1212,7 @@ func (l *AppLogger) log(level Level, output string, message string, fields map[s
 		line = sb.String()
 	}
 
+	l.enqueueRemote(level, output, message, fields, now)
 	_, _ = w.Write([]byte(stripLogControl(line) + "\n"))
 }
 
@@ -1306,9 +1271,7 @@ func nginxLog(remoteAddr, method, path, proto string, status, size int) string {
 // Format is determined by the configured access log format (apache, nginx, json).
 // Default: apache (Apache Combined Log Format).
 func (l *AppLogger) Access(method, path, proto, remoteAddr, referer, userAgent string, status, size int) {
-	if _, ok := l.outputs["access"]; !ok {
-		return
-	}
+	_, localOutputEnabled := l.outputs["access"]
 	referer = outsan.RedactURL(referer)
 
 	// Determine format from config
@@ -1345,11 +1308,14 @@ func (l *AppLogger) Access(method, path, proto, remoteAddr, referer, userAgent s
 		line = apacheLog(remoteAddr, method, path, proto, referer, userAgent, status, size)
 	}
 
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	w := l.outputs["access"]
-	_, _ = w.Write([]byte(stripLogControl(line)))
-	_, _ = w.Write([]byte("\n"))
+	l.enqueueRemote(LevelInfo, "access", "HTTP request", map[string]interface{}{"method": method, "path": path, "status": status, "size": size}, time.Now())
+	if localOutputEnabled {
+		l.mu.Lock()
+		w := l.outputs["access"]
+		_, _ = w.Write([]byte(stripLogControl(line)))
+		_, _ = w.Write([]byte("\n"))
+		l.mu.Unlock()
+	}
 }
 
 // Audit logs an audit event in PART 11-compliant JSON Lines format.
@@ -1424,6 +1390,7 @@ func (l *AppLogger) Audit(event, actorID, actorType, actorIP, result string, det
 		l.mu.Unlock()
 		return
 	}
+	l.enqueueRemote(LevelInfo, "audit", "audit event: "+event, map[string]interface{}{"event": event, "result": result, "actor_type": actorType, "actor_id": actorID, "details": entry.Details}, time.Now())
 	mirror := l.auditMirror
 	l.mu.Unlock()
 	if mirror != nil && event != "audit.mirror_failed" {
@@ -1593,6 +1560,7 @@ func (l *AppLogger) Security(event, remoteAddr string, details map[string]interf
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	_, _ = w.Write([]byte(stripLogControl(line) + "\n"))
+	l.enqueueRemote(LevelWarn, "security", "security event: "+event, map[string]interface{}{"event": event, "remote_addr": maskedIP, "details": details}, time.Now())
 }
 
 // AccessLogMiddleware creates middleware for access logging

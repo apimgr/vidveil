@@ -37,9 +37,7 @@ type BlocklistService struct {
 
 // NewBlocklistService creates a new blocklist service
 func NewBlocklistService(appConfig *config.AppConfig) *BlocklistService {
-	// Get data directory per PART 4 (OS-Specific Paths)
-	paths := config.GetAppPaths("", "")
-	dataDir := filepath.Join(paths.Data, "security", "blocklists")
+	dataDir := filepath.Join(config.SecurityDataDir(appConfig), "blocklists")
 
 	return &BlocklistService{
 		appConfig: appConfig,

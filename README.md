@@ -272,9 +272,9 @@ The canonical frontend health route is `https://x.scour.li/server/healthz`.
 API health is JSON by default; request the `.txt` form or send
 `Accept: text/plain` for text. The root `/healthz` alias is disabled by
 default and has no suffix form.
-During automatic maintenance, operators can retrieve detailed recovery
-diagnostics from `/api/v1/status` with the configured `server.token` Bearer
-credential; public health responses omit raw diagnostic details.
+During automatic maintenance, the health endpoint's `maintenance` object
+provides public-safe recovery state and fix guidance. Detailed diagnostics are
+available in the server log; there is no separate `/api/v1/status` endpoint.
 `server.maintenance.self_healing.max_attempts: 0` retries without a limit. A
 positive limit stops retries after that many failed checks, records an exhausted
 health state, and requires correcting the cause and restarting the service.

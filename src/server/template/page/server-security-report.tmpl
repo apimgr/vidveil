@@ -7,13 +7,13 @@
         <header class="page-header">
             <nav class="breadcrumb" aria-label="{{ t "a11y.breadcrumb" }}"><a href="{{ path "/server/security" }}">{{ t "nav.back_to_security" }}</a></nav>
             <h1 class="page-title">{{ t "security.report_title" }}</h1>
-            <p class="page-lead">{{ t "security.report_status" }}: {{.Status}}</p>
+            <p class="page-lead">{{ t "security.report_status" }} {{ t (printf "security.report_state_%s" .Status) }}</p>
         </header>
 
         <section class="section-card" aria-labelledby="security-report-details-heading">
         <h2 class="section-card-title" id="security-report-details-heading">{{ t "security.report_tracking_id" }}</h2>
         <p><code>{{.TrackingID}}</code></p>
-        <p><strong>{{ t "security.report_status" }}</strong> {{.Status}}</p>
+        <p><strong>{{ t "security.report_status" }}</strong> {{ t (printf "security.report_state_%s" .Status) }}</p>
         <p><strong>{{ t "security.report_submitted" }}</strong> {{.CreatedAt}}</p>
         </section>
 

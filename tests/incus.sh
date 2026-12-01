@@ -335,17 +335,8 @@ else
 fi
 AUTH_OWNER_KIND=$(curl -q -LSsf --max-time 15 -H 'Accept: application/json' -H "Authorization: Bearer ${API_TOKEN}" "$(__base_url)/api/v1/server/auth/check" | jq -r '.data.kind // empty' 2>/dev/null || true)
 __check "auth check accepts a primary owner token" test "$AUTH_OWNER_KIND" = owner
-OPERATOR_ROUTE="$(__base_url)/api/v1/status"
-OPERATOR_NO_TOKEN_STATUS=$(curl -q -LSs --max-time 10 -o /dev/null -w "%{http_code}" "$OPERATOR_ROUTE" 2>/dev/null || echo 000)
-__check "operator route rejects a missing token" test "$OPERATOR_NO_TOKEN_STATUS" = 401
-OPERATOR_WRONG_TOKEN_STATUS=$(curl -q -LSs --max-time 10 -o /dev/null -w "%{http_code}" -H 'Authorization: Bearer invalid-token' "$OPERATOR_ROUTE" 2>/dev/null || echo 000)
-__check "operator route rejects a wrong token" test "$OPERATOR_WRONG_TOKEN_STATUS" = 401
-OPERATOR_OWNER_TOKEN_STATUS=$(curl -q -LSs --max-time 10 -o /dev/null -w "%{http_code}" -H "Authorization: Bearer ${API_TOKEN}" "$OPERATOR_ROUTE" 2>/dev/null || echo 000)
-__check "operator route rejects an owner token" test "$OPERATOR_OWNER_TOKEN_STATUS" = 403
-OPERATOR_VALID_TOKEN_STATUS=$(curl -q -LSs --max-time 10 -o /dev/null -w "%{http_code}" -H "Authorization: Bearer ${OPERATOR_TOKEN}" "$OPERATOR_ROUTE" 2>/dev/null || echo 000)
-__check "operator route accepts server.token" test "$OPERATOR_VALID_TOKEN_STATUS" = 200
-OPERATOR_QUERY_TOKEN_STATUS=$(curl -q -LSs --max-time 10 -o /dev/null -w "%{http_code}" "${OPERATOR_ROUTE}?token=${OPERATOR_TOKEN}" 2>/dev/null || echo 000)
-__check "operator route rejects a query-string token" test "$OPERATOR_QUERY_TOKEN_STATUS" = 401
+REMOVED_STATUS_STATUS=$(curl -q -LSs --max-time 10 -o /dev/null -w "%{http_code}" "$(__base_url)/api/v1/status" 2>/dev/null || echo 000)
+__check "removed legacy status API route is absent" test "$REMOVED_STATUS_STATUS" = 404
 if [ -f "/usr/local/bin/${PROJECT_NAME}-cli" ] && [ -n "$API_TOKEN" ]; then
     CLI_HEALTH_OUTPUT=$("${PROJECT_NAME}-cli" --server "$(__base_url)" --token "$API_TOKEN" health 2>&1 || true)
     case "$CLI_HEALTH_OUTPUT" in *"Server is healthy"*) __pass "CLI health command checks the running server" ;; *) __fail "CLI health command failed" ;; esac
@@ -358,7 +349,7 @@ if [ -f "/usr/local/bin/${PROJECT_NAME}-cli" ] && [ -n "$API_TOKEN" ]; then
 else
     __fail "CLI binary or issued API token is unavailable for the authenticated CLI test"
 fi
-unset API_TOKEN OPERATOR_TOKEN OPERATOR_ROUTE OPERATOR_NO_TOKEN_STATUS OPERATOR_WRONG_TOKEN_STATUS OPERATOR_OWNER_TOKEN_STATUS OPERATOR_VALID_TOKEN_STATUS OPERATOR_QUERY_TOKEN_STATUS CLI_HEALTH_OUTPUT CLI_FAVORITES CLI_BAD_TOKEN_OUTPUT
+unset API_TOKEN OPERATOR_TOKEN REMOVED_STATUS_STATUS CLI_HEALTH_OUTPUT CLI_FAVORITES CLI_BAD_TOKEN_OUTPUT
 
 echo "=== Binary Rename Tests ==="
 # Binaries show the ACTUAL name in --help/--version (not hardcoded)

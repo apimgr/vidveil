@@ -230,6 +230,96 @@ func TestBackupWithOptions_IncludeSSL_DirMissing_NoPanic(t *testing.T) {
 	}
 }
 
+func TestBackupRestoresConfiguredSyslogTLSFilesWithoutIncludeSSL(t *testing.T) {
+	m, tmp := newMaintMgrWithTempDirs(t)
+	setMaintenanceTestDiskSpace(m)
+	m.paths.SSL = filepath.Join(m.paths.Config, "ssl")
+	sslSubdir := filepath.Join(m.paths.SSL, "collector")
+	if err := os.MkdirAll(sslSubdir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string]string{
+		"ca.pem":     "collector ca",
+		"client.pem": "client cert",
+		"client.key": "private key",
+		"unused.pem": "not referenced",
+	} {
+		if err := os.WriteFile(filepath.Join(sslSubdir, name), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(m.paths.Config, "yaml.d"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(m.paths.Config, "server.yml"), []byte("server:\n  port: 8080\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	logs := "server:\n  logs:\n    remote:\n      syslog:\n        tls:\n          ca_file: collector/ca.pem\n          client_cert_file: collector/client.pem\n          client_key_file: collector/client.key\n"
+	if err := os.WriteFile(filepath.Join(m.paths.Config, "yaml.d", "logs.yml"), []byte(logs), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	outFile := filepath.Join(tmp, "backup_syslog_tls.tar.gz")
+	if err := m.BackupWithOptions(BackupOptions{Filename: outFile}); err != nil {
+		t.Fatalf("BackupWithOptions: %v", err)
+	}
+	data, err := os.ReadFile(outFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	archive, err := loadRestoreArchive(data)
+	if err != nil {
+		t.Fatalf("load backup archive: %v", err)
+	}
+	want := map[string]bool{
+		"ssl/collector/ca.pem":     false,
+		"ssl/collector/client.pem": false,
+		"ssl/collector/client.key": false,
+	}
+	for _, file := range archive.files {
+		if _, ok := want[file.name]; ok {
+			want[file.name] = true
+		}
+		if file.name == "ssl/collector/unused.pem" {
+			t.Fatal("backup included an unreferenced SSL file")
+		}
+	}
+	for name, found := range want {
+		if !found {
+			t.Errorf("backup omitted configured syslog TLS file %q", name)
+		}
+	}
+
+	restoreRoot := filepath.Join(tmp, "syslog_tls_restore")
+	m2 := NewMaintenanceManager(filepath.Join(restoreRoot, "config"), filepath.Join(restoreRoot, "data"), "1.0.0")
+	if err := m2.RestoreWithPassword(outFile, ""); err != nil {
+		t.Fatalf("RestoreWithPassword: %v", err)
+	}
+	for name, wantContent := range map[string]string{
+		"ca.pem":     "collector ca",
+		"client.pem": "client cert",
+		"client.key": "private key",
+	} {
+		path := filepath.Join(m2.paths.SSL, "collector", name)
+		content, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read restored %s: %v", name, err)
+		}
+		if string(content) != wantContent {
+			t.Errorf("restored %s = %q, want %q", name, content, wantContent)
+		}
+		if name == "client.key" {
+			info, err := os.Stat(path)
+			if err != nil {
+				t.Fatalf("stat restored client key: %v", err)
+			}
+			if got := info.Mode().Perm(); got != 0600 {
+				t.Errorf("restored client key mode = %04o, want 0600", got)
+			}
+		}
+	}
+}
+
 // ── BackupWithOptions + RestoreWithPassword — encrypted round-trip ───────────
 
 func TestBackupAndRestoreWithPassword_RoundTrip(t *testing.T) {

@@ -245,9 +245,6 @@ func TestGetStats_Empty(t *testing.T) {
 	if len(bySeverity) != 0 {
 		t.Errorf("by_severity: expected empty map, got %v", bySeverity)
 	}
-	if stats["data_dir"] != svc.dataDir {
-		t.Errorf("data_dir: got %v, want %s", stats["data_dir"], svc.dataDir)
-	}
 }
 
 // TestGetStats_Populated verifies that total_cves and by_severity counts are
@@ -325,59 +322,12 @@ func TestLastUpdate_GarbageContent(t *testing.T) {
 // correctly: the CVE is stored with the right description, severity, and CPE.
 func TestLoadCVEData_Valid(t *testing.T) {
 	svc := newTestService(t)
-
-	// appConfig must be non-nil so that FilterByCPE can be read safely.
-	svc.appConfig = config.DefaultAppConfig()
-
-	nvd := NVDResponse{}
-	nvd.CVEItems = []struct {
-		CVE struct {
-			DataMeta struct {
-				ID string `json:"ID"`
-			} `json:"CVE_data_meta"`
-			Description struct {
-				DescriptionData []struct {
-					Value string `json:"value"`
-				} `json:"description_data"`
-			} `json:"description"`
-		} `json:"cve"`
-		PublishedDate    string `json:"publishedDate"`
-		LastModifiedDate string `json:"lastModifiedDate"`
-		Impact           struct {
-			BaseMetricV3 struct {
-				CVSSV3 struct {
-					BaseScore float64 `json:"baseScore"`
-				} `json:"cvssV3"`
-			} `json:"baseMetricV3"`
-		} `json:"impact"`
-		Configurations struct {
-			Nodes []struct {
-				CPEMatch []struct {
-					CPE23URI string `json:"cpe23Uri"`
-				} `json:"cpe_match"`
-			} `json:"nodes"`
-		} `json:"configurations"`
-	}{
-		{},
-	}
-	nvd.CVEItems[0].CVE.DataMeta.ID = "CVE-2024-TEST"
-	nvd.CVEItems[0].CVE.Description.DescriptionData = []struct {
-		Value string `json:"value"`
-	}{{Value: "Test CVE"}}
-	nvd.CVEItems[0].PublishedDate = "2024-01-01T00:00:00Z"
-	nvd.CVEItems[0].LastModifiedDate = "2024-01-02T00:00:00Z"
-	nvd.CVEItems[0].Impact.BaseMetricV3.CVSSV3.BaseScore = 9.1
-	nvd.CVEItems[0].Configurations.Nodes = []struct {
-		CPEMatch []struct {
-			CPE23URI string `json:"cpe23Uri"`
-		} `json:"cpe_match"`
-	}{
-		{CPEMatch: []struct {
-			CPE23URI string `json:"cpe23Uri"`
-		}{{CPE23URI: "cpe:2.3:a:test:product:*"}}},
-	}
-
-	filename := writeTempJSON(t, nvd)
+	filename := writeTempJSON(t, []map[string]interface{}{{
+		"id": "CVE-2024-TEST", "published": "2024-01-01T00:00:00Z", "lastModified": "2024-01-02T00:00:00Z",
+		"descriptions":   []map[string]string{{"lang": "en", "value": "Test CVE"}},
+		"metrics":        map[string]interface{}{"cvssMetricV31": []map[string]interface{}{{"cvssData": map[string]float64{"baseScore": 9.1}}}},
+		"configurations": []map[string]interface{}{{"nodes": []map[string]interface{}{{"cpeMatch": []map[string]string{{"criteria": "cpe:2.3:a:test:product:*"}}}}}},
+	}})
 
 	if err := svc.loadCVEData(filename); err != nil {
 		t.Fatalf("loadCVEData returned unexpected error: %v", err)
@@ -436,13 +386,10 @@ func TestLoadCVEData_InvalidJSON(t *testing.T) {
 
 // TestUpdate_DisabledReturnsNil verifies that Update returns nil without any
 // network activity when CVE is disabled in config.
-func TestUpdate_DisabledReturnsNil(t *testing.T) {
+func TestUpdate_RequiresConfiguration(t *testing.T) {
 	svc := newTestService(t)
-	svc.appConfig = config.DefaultAppConfig()
-	svc.appConfig.Server.Security.CVE.Enabled = false
-
-	if err := svc.Update(context.Background()); err != nil {
-		t.Fatalf("Update() disabled: got %v, want nil", err)
+	if err := svc.Update(context.Background()); err == nil {
+		t.Fatal("Update() without configuration succeeded")
 	}
 }
 

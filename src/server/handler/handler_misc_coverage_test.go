@@ -598,24 +598,19 @@ func TestMetricsServiceHandler_Grafana_ReturnsJSON(t *testing.T) {
 	}
 }
 
-// loki service with a nil logger returns an empty streams array, not an error.
-func TestMetricsServiceHandler_Loki_NilLogger_ReturnsEmptyStreams(t *testing.T) {
+// Loki is a remote log destination, not a metrics service endpoint.
+func TestMetricsServiceHandler_LokiEndpoint_IsNotAService(t *testing.T) {
 	cfg := config.DefaultAppConfig()
 	cfg.Server.Metrics.Enabled = true
-	cfg.Server.Metrics.Auth.Tokens.Loki = "ltoken"
 	h := metric.ServiceHandler(cfg, nil)
 
 	rr := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/server/metrics/loki", nil)
-	req.Header.Set("Authorization", "Bearer ltoken")
 
 	h(rr, req)
 
-	if rr.Code != http.StatusOK {
-		t.Errorf("ServiceHandler loki: status = %d, want 200", rr.Code)
-	}
-	if !strings.Contains(rr.Body.String(), `"streams"`) {
-		t.Errorf("ServiceHandler loki: body missing streams key: %s", rr.Body.String())
+	if rr.Code != http.StatusNotFound {
+		t.Errorf("ServiceHandler removed Loki metrics endpoint: status = %d, want 404", rr.Code)
 	}
 }
 

@@ -9,8 +9,8 @@ if [ "$#" -ne 1 ]; then
   exit 2
 fi
 
-if ! command -v docker >/dev/null 2>&1 || ! command -v curl >/dev/null 2>&1; then
-  echo "ERROR: docker and curl are required to check the image" >&2
+if ! command -v docker >/dev/null 2>&1 || ! command -v curl >/dev/null 2>&1 || ! command -v jq >/dev/null 2>&1; then
+  echo "ERROR: docker, curl, and jq are required to check the image" >&2
   exit 69
 fi
 
@@ -39,7 +39,7 @@ while [ "$CHECK_ATTEMPT" -lt 180 ]; do
   CHECK_ATTEMPT=$((CHECK_ATTEMPT + 1))
   CHECK_HEALTH_JSON="$(curl -q -LSs --connect-timeout 2 --max-time 5 -H 'Accept: application/json' \
     "http://127.0.0.1:${CHECK_HEALTH_PORT}/api/v1/server/healthz" 2>/dev/null || true)"
-  CHECK_LAST_STATUS="$(printf '%s' "$CHECK_HEALTH_JSON" | sed -n 's/.*"tor"[[:space:]]*:[[:space:]]*{[^}]*"status"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
+  CHECK_LAST_STATUS="$(printf '%s' "$CHECK_HEALTH_JSON" | jq -r '.features.tor.status // empty' 2>/dev/null || true)"
   if [ "$CHECK_LAST_STATUS" = healthy ]; then
     echo "Image Tor health check passed: $CHECK_IMAGE_REF"
     exit 0

@@ -112,7 +112,7 @@ func TestSearchWithOperators_ExcludesOperatorRestrictedContentIDs(t *testing.T) 
 	restricted := validResult("amateur video", "https://example.com/restricted")
 	restricted.ID = GenerateResultID(restricted.URL, "mock-content-policy")
 	m := newMgrWithMock("mock-content-policy", []model.VideoResult{allowed, restricted}, nil, true)
-	ctx := WithRestrictedContentIDs(context.Background(), []string{restricted.ID})
+	ctx := WithRestrictedContentIDs(context.Background(), []string{"video:" + restricted.ID})
 
 	resp := m.SearchWithOperators(ctx, "amateur", 1, nil, nil, nil, nil, false, "", 10, ResultFilterOptions{})
 	if resp == nil || len(resp.Data.Results) != 1 || resp.Data.Results[0].URL != allowed.URL {

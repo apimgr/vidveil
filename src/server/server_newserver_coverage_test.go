@@ -446,10 +446,9 @@ func TestServer_MCPAliasesShareStatelessEndpoint(t *testing.T) {
 	for _, credential := range []struct {
 		name  string
 		value string
-		want  bool
 	}{
-		{name: "X-API-Key", value: s.appConfig.Server.Token, want: false},
-		{name: "Authorization", value: "Bearer " + s.appConfig.Server.Token, want: true},
+		{name: "X-API-Key", value: s.appConfig.Server.Token},
+		{name: "Authorization", value: "Bearer " + s.appConfig.Server.Token},
 	} {
 		req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/clientCapabilities":{"sampling":{}},"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}`))
 		req.Header.Set("Content-Type", "application/json")
@@ -459,9 +458,8 @@ func TestServer_MCPAliasesShareStatelessEndpoint(t *testing.T) {
 		req.Header.Set(credential.name, credential.value)
 		rr := httptest.NewRecorder()
 		s.router.ServeHTTP(rr, req)
-		listed := strings.Contains(rr.Body.String(), "getOperatorStatus")
-		if listed != credential.want {
-			t.Errorf("MCP operator tool visibility with %s = %t, want %t", credential.name, listed, credential.want)
+		if strings.Contains(rr.Body.String(), "getOperatorStatus") {
+			t.Errorf("MCP tools/list exposed the forbidden status operation with %s", credential.name)
 		}
 	}
 }

@@ -99,6 +99,14 @@ belongs in `secrets.yml`. CPE filtering stays disabled until a verified
 dependency-to-CPE mapping exists. Trivy database updates are optional and
 disabled by default.
 
+GeoIP is always active and updates its databases through the built-in
+scheduler. `server.geoip.presets` stores empty-by-default, operator-authored
+country-code lists. To reuse one, copy its codes into `deny_countries` or
+`allow_countries`; presets never apply automatically. Content restrictions
+use IDs in `video:<canonical_id>` form, where the canonical ID is returned on
+the public search result. Country and content restrictions remain empty by
+default, and unavailable GeoIP data applies none.
+
 ```yaml
 data:
   security_dir: "{data_dir}/security"
@@ -194,6 +202,41 @@ When `require_auth` is `true`, `GET /api/{api_version}/cli/binaries/{filename}`
 accepts the configured `server.token` only as `Authorization: Bearer {token}`.
 Tokens in query parameters or alternate headers are ignored. No unversioned
 download route is available.
+
+## Remote Log Delivery
+
+Remote log sinks are optional and disabled by default. Local files remain the
+canonical log record. Each sink uses a bounded asynchronous queue, so remote
+network delays do not hold up requests. A full queue drops the newest event,
+increments the dropped-events metric, and writes a rate-limited warning locally
+without forwarding that warning. Transient failures retry with bounded
+exponential backoff. Credentials and configured secrets are redacted before
+events are sent. Access, server, error, audit, and security events are forwarded
+by default; enable `server.logs.debug.enabled` to explicitly opt in to forwarding
+debug events.
+
+For Loki, set `server.logs.remote.loki.enabled` and a full `push_url` ending in
+`/loki/api/v1/push`. The sink sends JSON batches with nanosecond timestamps.
+Labels must remain low-cardinality; request IDs, user IDs, IP addresses, and
+paths are never labels. Optional tenant identity is sent in `X-Scope-OrgID`.
+Choose `none`, `bearer`, or `basic` authentication. The bearer token, username,
+and password are secrets stored only in `secrets.yml`, not in the URL. HTTPS is
+recommended; HTTP is suitable only on a trusted network.
+
+For remote syslog, configure `server.logs.remote.syslog.address` and choose
+`udp`, `tcp`, or `tls`. Messages use RFC 5424. UDP defaults to port 514; TLS
+defaults to 6514. Plain TCP requires an explicit port. Plain UDP and TCP
+provide neither confidentiality nor peer authentication. TLS verifies the peer
+by default, requires TLS 1.2 or newer, and may use a custom CA and mutual TLS
+client certificate. TLS file paths are
+resolved inside `{config_dir}/ssl/`; the client private key must have mode
+`0600`. Backups include only referenced syslog TLS files and restore them to
+their configured paths, with the private key restored as `0600`. In cluster
+mode, provision these files on each node; cluster join does not copy them.
+
+Metrics routes provide Prometheus and Grafana services. Loki is a remote log
+destination configured under `server.logs.remote.loki`, not a metrics service.
+Each metrics service has its own bearer token by default.
 
 ## Branding and SEO Images
 
@@ -575,12 +618,8 @@ server:
       tokens:
         prometheus: ""
         grafana: ""
-        loki: ""
     include_system: true
     include_runtime: true
-    loki:
-      max_entries: 1000
-      max_age: 1h
     duration_buckets:
       - 0.001
       - 0.005
@@ -640,6 +679,33 @@ server:
     app:
       enabled: true
       format: logfmt
+    remote:
+      loki:
+        enabled: false
+        push_url: ""
+        tenant_id: ""
+        auth:
+          type: none
+          bearer_token: ""
+          username: ""
+          password: ""
+        labels:
+          service: "vidveil"
+          environment: ""
+        batch_size: 1000
+        flush_interval: 1s
+        queue_capacity: 10000
+      syslog:
+        enabled: false
+        address: ""
+        transport: udp
+        app_name: "vidveil"
+        facility: user
+        tls:
+          verify_peer: true
+          ca_file: ""
+          client_cert_file: ""
+          client_key_file: ""
   rate_limit:
     read:
       requests: 120

@@ -9,7 +9,7 @@
     <a href="#navigation" class="skip-link">{{ t "a11y.skip_to_nav" }}</a>
     {{template "public/site-banner" .}}
     {{template "public/header" .}}
-    <main class="page-home" id="main-content" role="main">
+    <main class="page-home container" id="main-content" role="main">
         <div class="home-hero">
             <h1 class="page-title home-title">{{.Title}}</h1>
             {{if .Description}}<p class="tagline home-description">{{.Description}}</p>{{end}}

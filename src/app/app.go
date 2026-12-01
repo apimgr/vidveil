@@ -1212,8 +1212,7 @@ func run(ctx context.Context) error {
 			return nil
 		},
 		KeyserverRetry: func(ctx context.Context) error {
-			_, err := pgpPublishCoreWithPublisherContext(ctx, paths.Config, paths.Data, pgp.PublishToKeyserversWithState)
-			return err
+			return pgpKeyserverRetry(ctx, paths.Config, paths.Data)
 		},
 	}); err != nil {
 		logger.Error("failed to register built-in scheduler tasks", map[string]interface{}{"error": err.Error()})
@@ -3296,11 +3295,29 @@ func pgpPublishCore(configDir, dataDir string) (*pgpPublishResult, error) {
 	return pgpPublishCoreWithPublisherContext(context.Background(), configDir, dataDir, pgp.PublishToKeyserversWithState)
 }
 
+func pgpKeyserverRetry(ctx context.Context, configDir, dataDir string) error {
+	return pgpKeyserverRetryWithPublisherContext(ctx, configDir, dataDir, pgp.PublishToKeyserversWithState)
+}
+
+func pgpKeyserverRetryWithPublisherContext(ctx context.Context, configDir, dataDir string, publish func(context.Context, []byte, string, []string, []pgp.KeyserverState) ([]pgp.KeyserverState, []pgp.KeyserverState, error)) error {
+	if _, err := pgp.LoadPublicKey(configDir); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return fmt.Errorf("load public key for keyserver retry: %w", err)
+	}
+	_, err := pgpPublishCoreWithPublisherContextMode(ctx, configDir, dataDir, publish, true)
+	return err
+}
+
 func pgpPublishCoreWithPublisher(configDir, dataDir string, publish func(context.Context, []byte, string, []string, []pgp.KeyserverState) ([]pgp.KeyserverState, []pgp.KeyserverState, error)) (*pgpPublishResult, error) {
 	return pgpPublishCoreWithPublisherContext(context.Background(), configDir, dataDir, publish)
 }
 
 func pgpPublishCoreWithPublisherContext(ctx context.Context, configDir, dataDir string, publish func(context.Context, []byte, string, []string, []pgp.KeyserverState) ([]pgp.KeyserverState, []pgp.KeyserverState, error)) (*pgpPublishResult, error) {
+	return pgpPublishCoreWithPublisherContextMode(ctx, configDir, dataDir, publish, false)
+}
+
+func pgpPublishCoreWithPublisherContextMode(ctx context.Context, configDir, dataDir string, publish func(context.Context, []byte, string, []string, []pgp.KeyserverState) ([]pgp.KeyserverState, []pgp.KeyserverState, error), retryOnly bool) (*pgpPublishResult, error) {
 	appConfig, _, err := config.LoadAppConfig(configDir, dataDir)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load configuration: %w", err)
@@ -3314,6 +3331,13 @@ func pgpPublishCoreWithPublisherContext(ctx context.Context, configDir, dataDir 
 
 	keyservers := appConfig.Web.Security.Keyservers
 	if len(keyservers) == 0 {
+		return &pgpPublishResult{}, nil
+	}
+	previous, err := pgp.LoadKeyserverState(paths.Config)
+	if err != nil {
+		return nil, err
+	}
+	if retryOnly && !hasDueKeyserverRetry(previous, "", keyservers, time.Now()) {
 		return &pgpPublishResult{}, nil
 	}
 
@@ -3332,10 +3356,6 @@ func pgpPublishCoreWithPublisherContext(ctx context.Context, configDir, dataDir 
 	if meta == nil {
 		return nil, fmt.Errorf("keypair metadata is unavailable")
 	}
-	previous, err := pgp.LoadKeyserverState(paths.Config)
-	if err != nil {
-		return nil, err
-	}
 	legacyPublished := make(map[string]struct{}, len(meta.KeyserversPublished))
 	for _, state := range meta.KeyserversPublished {
 		legacyPublished[state.URL] = struct{}{}
@@ -3349,6 +3369,9 @@ func pgpPublishCoreWithPublisherContext(ctx context.Context, configDir, dataDir 
 			state.Fingerprint = meta.Fingerprint
 		}
 		currentState = append(currentState, state)
+	}
+	if retryOnly && !hasDueKeyserverRetry(currentState, meta.Fingerprint, keyservers, time.Now()) {
+		return &pgpPublishResult{}, nil
 	}
 	states, published, pubErr := publish(ctx, pub, meta.Fingerprint, keyservers, currentState)
 	res := &pgpPublishResult{published: published, attempted: len(keyservers)}
@@ -3372,6 +3395,24 @@ func pgpPublishCoreWithPublisherContext(ctx context.Context, configDir, dataDir 
 		return res, pubErr
 	}
 	return res, nil
+}
+
+func hasDueKeyserverRetry(states []pgp.KeyserverState, fingerprint string, keyservers []string, now time.Time) bool {
+	configured := make(map[string]struct{}, len(keyservers))
+	for _, keyserver := range keyservers {
+		if keyserver = strings.TrimSpace(keyserver); keyserver != "" {
+			configured[keyserver] = struct{}{}
+		}
+	}
+	for _, state := range states {
+		if (fingerprint != "" && state.Fingerprint != fingerprint) || !state.PublishedAt.IsZero() || state.Permanent || state.NextAttempt == nil || now.Before(*state.NextAttempt) {
+			continue
+		}
+		if _, ok := configured[strings.TrimSpace(state.URL)]; ok {
+			return true
+		}
+	}
+	return false
 }
 
 // pgpExportPublic writes the armored public key to outPath, or stdout if empty,

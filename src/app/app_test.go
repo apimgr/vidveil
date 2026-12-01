@@ -422,6 +422,84 @@ func TestPgpPublishCore_NoKey(t *testing.T) {
 	}
 }
 
+func TestPgpKeyserverRetry_NoKey(t *testing.T) {
+	base := t.TempDir()
+	configDir := filepath.Join(base, "config")
+	dataDir := filepath.Join(base, "data")
+	if err := os.MkdirAll(configDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := pgpKeyserverRetry(context.Background(), configDir, dataDir); err != nil {
+		t.Fatalf("pgpKeyserverRetry without a public key: %v", err)
+	}
+}
+
+func TestPgpKeyserverRetry_NoPendingAttempt(t *testing.T) {
+	base := t.TempDir()
+	configDir := filepath.Join(base, "config")
+	dataDir := filepath.Join(base, "data")
+	if err := os.MkdirAll(configDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	appConfig, configPath, err := config.LoadAppConfig(configDir, dataDir)
+	if err != nil {
+		t.Fatalf("LoadAppConfig: %v", err)
+	}
+	appConfig.Web.Security.Keyservers = []string{"keys.example"}
+	if err := config.SaveAppConfig(appConfig, configPath); err != nil {
+		t.Fatalf("SaveAppConfig: %v", err)
+	}
+	if err := pgp.WriteKeypair(configDir, &pgp.Keypair{PublicArmored: []byte("test public key")}, []byte("test installation secret")); err != nil {
+		t.Fatalf("WriteKeypair: %v", err)
+	}
+
+	called := false
+	err = pgpKeyserverRetryWithPublisherContext(context.Background(), configDir, dataDir, func(context.Context, []byte, string, []string, []pgp.KeyserverState) ([]pgp.KeyserverState, []pgp.KeyserverState, error) {
+		called = true
+		return nil, nil, nil
+	})
+	if err != nil {
+		t.Fatalf("pgpKeyserverRetry without a pending attempt: %v", err)
+	}
+	if called {
+		t.Fatal("publisher called without a pending keyserver attempt")
+	}
+}
+
+func TestHasDueKeyserverRetry(t *testing.T) {
+	now := time.Date(2026, time.December, 1, 15, 0, 0, 0, time.UTC)
+	due := now.Add(-time.Minute)
+	future := now.Add(time.Minute)
+	published := now.Add(-time.Hour)
+	tests := []struct {
+		name    string
+		state   pgp.KeyserverState
+		servers []string
+		want    bool
+	}{
+		{name: "due retry", state: pgp.KeyserverState{URL: "keys.example", Fingerprint: "current", NextAttempt: &due}, servers: []string{"keys.example"}, want: true},
+		{name: "no pending attempt", state: pgp.KeyserverState{URL: "keys.example", Fingerprint: "current"}, servers: []string{"keys.example"}},
+		{name: "retry not due", state: pgp.KeyserverState{URL: "keys.example", Fingerprint: "current", NextAttempt: &future}, servers: []string{"keys.example"}},
+		{name: "different fingerprint", state: pgp.KeyserverState{URL: "keys.example", Fingerprint: "retired", NextAttempt: &due}, servers: []string{"keys.example"}},
+		{name: "server no longer configured", state: pgp.KeyserverState{URL: "keys.example", Fingerprint: "current", NextAttempt: &due}, servers: []string{"other.example"}},
+		{name: "permanent failure", state: pgp.KeyserverState{URL: "keys.example", Fingerprint: "current", NextAttempt: &due, Permanent: true}, servers: []string{"keys.example"}},
+		{name: "already published", state: pgp.KeyserverState{URL: "keys.example", Fingerprint: "current", NextAttempt: &due, PublishedAt: published}, servers: []string{"keys.example"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := hasDueKeyserverRetry([]pgp.KeyserverState{tt.state}, "current", tt.servers, now); got != tt.want {
+				t.Fatalf("hasDueKeyserverRetry() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
 // TestPgpPublishCore_NoKeyservers verifies publish is a no-op (empty result, no
 // error) when no keyservers are configured.
 func TestPgpPublishCore_NoKeyservers(t *testing.T) {

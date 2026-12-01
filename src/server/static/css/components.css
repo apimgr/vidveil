@@ -292,6 +292,7 @@ html.theme-auto .theme-button .icon-auto {
     align-items: center;
     width: 100%;
     max-width: 600px;
+    margin-inline: auto;
 }
 
 .home-title {

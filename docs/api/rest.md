@@ -261,6 +261,12 @@ DELETE https://x.scour.li/api/v1/favorites
 POST   https://x.scour.li/api/v1/favorites/import
 ```
 
+Favorites import accepts the exported JSON array/object format. It also accepts
+`text/plain` URL lists or `text/html` documents containing anchor links. URL
+imports fetch title, description, and thumbnail metadata from registered,
+available video sources; unsupported hosts and unavailable pages are skipped.
+The response reports `imported` and, for URL imports, `skipped` counts.
+
 `POST` returns `201 Created` with the saved favorite in `data.favorite`. The
 first favorite created without an existing owner token also returns the new
 primary token once in `data.owner_token`; store it securely. Use a linked token

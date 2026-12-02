@@ -1003,7 +1003,7 @@
     },
     "/api/v1/favorites/import": {
       "post": {
-        "description": "Import private favorites from an export payload.",
+        "description": "Import JSON favorites or extract metadata from URLs in plain text or HTML. Unsupported and unavailable sources are skipped.",
         "operationId": "importFavorites",
         "requestBody": {
           "content": {
@@ -1013,6 +1013,10 @@
                   "favorites": {
                     "items": {
                       "properties": {
+                        "description": {
+                          "description": "Result description",
+                          "type": "string"
+                        },
                         "source": {
                           "description": "Canonical source name",
                           "type": "string"
@@ -1043,6 +1047,18 @@
                   "favorites"
                 ],
                 "type": "object"
+              }
+            },
+            "text/html": {
+              "schema": {
+                "description": "HTML document containing video links",
+                "type": "string"
+              }
+            },
+            "text/plain": {
+              "schema": {
+                "description": "Newline-separated video page URLs",
+                "type": "string"
               }
             }
           },

@@ -359,6 +359,7 @@
   "favorites.empty_hint": "使用任意视频上的 <strong>⋮</strong> 菜单即可添加到此页。",
   "favorites.export": "导出",
   "favorites.import": "导入",
+  "favorites.import_urls": "粘贴视频网址或 HTML",
   "favorites.remove": "从收藏中移除",
   "favorites.removed": "已从收藏中移除",
   "favorites.start_search": "开始搜索",

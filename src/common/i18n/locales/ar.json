@@ -359,6 +359,7 @@
   "favorites.empty_hint": "استخدم قائمة <strong>⋮</strong> بجانب أي فيديو لإضافته هنا.",
   "favorites.export": "تصدير",
   "favorites.import": "استيراد",
+  "favorites.import_urls": "الصق روابط الفيديو أو HTML",
   "favorites.remove": "إزالة من المفضلة",
   "favorites.removed": "أُزيل من المفضلة",
   "favorites.start_search": "ابدأ البحث",

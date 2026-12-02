@@ -359,6 +359,7 @@
   "favorites.empty_hint": "動画の <strong>⋮</strong> メニューから、ここに追加できます。",
   "favorites.export": "エクスポート",
   "favorites.import": "インポート",
+  "favorites.import_urls": "動画URLまたはHTMLを貼り付け",
   "favorites.remove": "お気に入りから削除",
   "favorites.removed": "お気に入りから削除しました",
   "favorites.start_search": "検索を開始",

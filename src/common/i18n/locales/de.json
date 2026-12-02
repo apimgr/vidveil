@@ -359,6 +359,7 @@
   "favorites.empty_hint": "Verwenden Sie das <strong>⋮</strong>-Menü bei einem Video, um es hier hinzuzufügen.",
   "favorites.export": "Exportieren",
   "favorites.import": "Importieren",
+  "favorites.import_urls": "Video-URLs oder HTML einfügen",
   "favorites.remove": "Aus Favoriten entfernen",
   "favorites.removed": "Aus Favoriten entfernt",
   "favorites.start_search": "Suche starten",

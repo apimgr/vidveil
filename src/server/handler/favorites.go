@@ -32,12 +32,13 @@ import (
 
 // Favorite is one server-stored favorite row.
 type Favorite struct {
-	ID        int64     `json:"id"`
-	URL       string    `json:"url"`
-	Title     string    `json:"title"`
-	Thumbnail string    `json:"thumbnail,omitempty"`
-	Source    string    `json:"source,omitempty"`
-	CreatedAt time.Time `json:"created_at"`
+	ID          int64     `json:"id"`
+	URL         string    `json:"url"`
+	Title       string    `json:"title"`
+	Description string    `json:"description,omitempty"`
+	Thumbnail   string    `json:"thumbnail,omitempty"`
+	Source      string    `json:"source,omitempty"`
+	CreatedAt   time.Time `json:"created_at"`
 }
 
 // ownerID resolves the owner for a bearer token or owner cookie and issues
@@ -171,10 +172,10 @@ func (h *SearchHandler) listFavorites(ownerID string) ([]Favorite, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	query := `SELECT id, url, title, thumbnail, source, created_at FROM favorites WHERE owner_id = ? ORDER BY created_at DESC`
+	query := `SELECT id, url, title, description, thumbnail, source, created_at FROM favorites WHERE owner_id = ? ORDER BY created_at DESC`
 	args := []any{ownerID}
 	if ownerID == "*" {
-		query = `SELECT id, url, title, thumbnail, source, created_at FROM favorites ORDER BY created_at DESC`
+		query = `SELECT id, url, title, description, thumbnail, source, created_at FROM favorites ORDER BY created_at DESC`
 		args = nil
 	}
 	var out []Favorite
@@ -186,12 +187,13 @@ func (h *SearchHandler) listFavorites(ownerID string) ([]Favorite, error) {
 		defer func() { _ = rows.Close() }()
 		for rows.Next() {
 			var f Favorite
-			var thumb, source sql.NullString
-			if err := rows.Scan(&f.ID, &f.URL, &f.Title, &thumb, &source, &f.CreatedAt); err != nil {
+			var description, thumb, source sql.NullString
+			if err := rows.Scan(&f.ID, &f.URL, &f.Title, &description, &thumb, &source, &f.CreatedAt); err != nil {
 				return err
 			}
 			f.Thumbnail = thumb.String
 			f.Source = source.String
+			f.Description = description.String
 			out = append(out, f)
 		}
 		return rows.Err()
@@ -397,10 +399,11 @@ func (h *SearchHandler) FavoritesExport(w http.ResponseWriter, r *http.Request) 
 // importFavoriteEntry is the shape accepted by FavoritesImport, matching
 // FavoritesExport's output and Favorite's JSON tags.
 type importFavoriteEntry struct {
-	URL       string `json:"url"`
-	Title     string `json:"title"`
-	Thumbnail string `json:"thumbnail"`
-	Source    string `json:"source"`
+	URL         string `json:"url"`
+	Title       string `json:"title"`
+	Description string `json:"description,omitempty"`
+	Thumbnail   string `json:"thumbnail"`
+	Source      string `json:"source"`
 }
 
 // FavoritesImport handles POST /favorites/import — restores favorites from a
@@ -416,27 +419,63 @@ func (h *SearchHandler) FavoritesImport(w http.ResponseWriter, r *http.Request) 
 	if !h.ownerWriteScopeAllowed(w, r) {
 		return
 	}
-	var reader io.Reader = r.Body
-	var uploadedFile io.ReadCloser
-	if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/form-data") {
-		file, _, err := r.FormFile("file")
-		if err != nil {
-			SendNegotiatedError(w, r, "BAD_REQUEST", "favorites file is required")
+	contentType := strings.ToLower(r.Header.Get("Content-Type"))
+	var content []byte
+	if strings.HasPrefix(contentType, "multipart/form-data") {
+		r.Body = http.MaxBytesReader(w, r.Body, maxFavoriteImportBytes)
+		if err := r.ParseMultipartForm(maxFavoriteImportBytes); err != nil {
+			SendNegotiatedError(w, r, "BAD_REQUEST", "invalid import form")
 			return
 		}
-		uploadedFile = file
-		reader = file
-	}
-
-	entries, decodeErr := decodeFavoriteImport(reader)
-	if uploadedFile != nil {
-		if err := uploadedFile.Close(); decodeErr == nil && err != nil {
-			decodeErr = err
+		if r.MultipartForm != nil {
+			defer func() { _ = r.MultipartForm.RemoveAll() }()
+		}
+		if file, _, err := r.FormFile("file"); err == nil {
+			content, err = io.ReadAll(io.LimitReader(file, maxFavoriteImportBytes+1))
+			if closeErr := file.Close(); err == nil {
+				err = closeErr
+			}
+			if err != nil {
+				SendNegotiatedError(w, r, "BAD_REQUEST", "failed to read import file")
+				return
+			}
+		} else {
+			content = []byte(r.FormValue("urls"))
+		}
+	} else {
+		r.Body = http.MaxBytesReader(w, r.Body, maxFavoriteImportBytes)
+		var err error
+		content, err = io.ReadAll(r.Body)
+		if err != nil {
+			SendNegotiatedError(w, r, "BAD_REQUEST", "invalid import body")
+			return
 		}
 	}
-	if decodeErr != nil {
-		SendNegotiatedError(w, r, "BAD_REQUEST", "invalid favorites JSON")
+	if len(content) > maxFavoriteImportBytes {
+		SendNegotiatedError(w, r, "BAD_REQUEST", "favorites import exceeds size limit")
 		return
+	}
+
+	var entries []importFavoriteEntry
+	urlCount := 0
+	trimmed := strings.TrimSpace(string(content))
+	if strings.HasPrefix(trimmed, "[") || strings.HasPrefix(trimmed, "{") || strings.Contains(contentType, "application/json") {
+		var err error
+		entries, err = decodeFavoriteImport(strings.NewReader(trimmed))
+		if err != nil {
+			SendNegotiatedError(w, r, "BAD_REQUEST", "invalid favorites JSON")
+			return
+		}
+	} else {
+		urls, err := parseFavoriteImportURLs(strings.NewReader(string(content)))
+		if err != nil {
+			SendNegotiatedError(w, r, "BAD_REQUEST", "invalid URL or HTML import")
+			return
+		}
+		urlCount = len(urls)
+		ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+		entries = h.importFavoriteURLs(ctx, urls)
+		cancel()
 	}
 	for _, entry := range entries {
 		if entry.URL == "" || entry.Title == "" {
@@ -458,7 +497,7 @@ func (h *SearchHandler) FavoritesImport(w http.ResponseWriter, r *http.Request) 
 	defer cancel()
 	if err := h.store.Write(ctx, func(tx *sql.Tx) error {
 		for _, entry := range entries {
-			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO favorites (owner_id, visitor_id, url, title, thumbnail, source) VALUES (?, ?, ?, ?, ?, ?)`, ownerID, ownerID, entry.URL, entry.Title, entry.Thumbnail, entry.Source); err != nil {
+			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO favorites (owner_id, visitor_id, url, title, description, thumbnail, source) VALUES (?, ?, ?, ?, ?, ?, ?)`, ownerID, ownerID, entry.URL, entry.Title, entry.Description, entry.Thumbnail, entry.Source); err != nil {
 				return err
 			}
 		}
@@ -470,6 +509,9 @@ func (h *SearchHandler) FavoritesImport(w http.ResponseWriter, r *http.Request) 
 
 	if detectResponseFormat(r) == "application/json" || isOurCliClient(r) {
 		result := map[string]interface{}{"imported": len(entries)}
+		if urlCount > 0 {
+			result["skipped"] = urlCount - len(entries)
+		}
 		if ownerToken != "" {
 			result["owner_token"] = ownerToken
 		}

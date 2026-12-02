@@ -17,7 +17,9 @@
                 <a class="btn-secondary btn-sm" href="{{ path "/favorites/export" }}">{{ t "favorites.export" }}</a>
                 <form action="{{ path "/favorites/import" }}" method="post" enctype="multipart/form-data" class="favorites-import-form">
                     {{if .CSRFToken}}<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">{{end}}
-                    <input type="file" name="file" accept=".json" class="favorites-import-input" aria-label="{{ t "favorites.import" }}">
+                    <label for="favorites-import-urls">{{ t "favorites.import_urls" }}</label>
+                    <textarea id="favorites-import-urls" name="urls" rows="4" class="favorites-import-urls" aria-label="{{ t "favorites.import_urls" }}"></textarea>
+                    <input type="file" name="file" accept=".json,.html,.htm,.txt" class="favorites-import-input" aria-label="{{ t "favorites.import" }}">
                     <button type="submit" class="btn-secondary btn-sm" data-loading-text="{{ t "action.importing" }}">{{ t "favorites.import" }}</button>
                 </form>
                 <form action="{{ path "/favorites" }}" method="post" class="favorites-clear-form" data-action="clear-favs-form" data-confirm="{{ t "favorites.confirm_clear" }}">
@@ -51,6 +53,7 @@
                     <div class="video-info">
                         <h2 class="video-title">{{.Title}}</h2>
                         <p class="video-source">{{.Source}}</p>
+                        {{if .Description}}<p class="video-description">{{.Description}}</p>{{end}}
                     </div>
                 </a>
                 <form action="{{ path "/favorites" }}" method="post" class="favorite-remove-form" data-action="remove-fav-form">

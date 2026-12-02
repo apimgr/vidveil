@@ -106,6 +106,9 @@ func (sm *SchemaManager) EnsureSchema() error {
 	if err := sm.ensureFavoriteOwnerColumn(ctx); err != nil {
 		return err
 	}
+	if err := sm.ensureFavoriteDescriptionColumn(ctx); err != nil {
+		return err
+	}
 	if err := sm.ensureAuditMirrorColumns(ctx); err != nil {
 		return err
 	}
@@ -162,6 +165,19 @@ func (sm *SchemaManager) ensureFavoriteOwnerColumn(ctx context.Context) error {
 	}
 	if err := sm.writeExec(ctx, `CREATE INDEX IF NOT EXISTS idx_favorites_owner_id ON favorites(owner_id)`); err != nil {
 		return fmt.Errorf("index favorite owners: %w", err)
+	}
+	return nil
+}
+
+func (sm *SchemaManager) ensureFavoriteDescriptionColumn(ctx context.Context) error {
+	var count int
+	if err := sm.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('favorites') WHERE name = 'description'`).Scan(&count); err != nil {
+		return fmt.Errorf("inspect favorite description schema: %w", err)
+	}
+	if count == 0 {
+		if err := sm.writeExec(ctx, `ALTER TABLE favorites ADD COLUMN description TEXT`); err != nil {
+			return fmt.Errorf("add favorite description column: %w", err)
+		}
 	}
 	return nil
 }
@@ -585,6 +601,7 @@ func (sm *SchemaManager) getSQLiteDDL() []string {
 			visitor_id TEXT NOT NULL,
 			url TEXT NOT NULL,
 			title TEXT NOT NULL,
+			description TEXT,
 			thumbnail TEXT,
 			source TEXT,
 			created_at DATETIME DEFAULT CURRENT_TIMESTAMP,

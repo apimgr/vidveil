@@ -329,7 +329,7 @@ server:
     inbound_quantity: 5
     outbound_quantity: 5
     signature_type: 7
-    bootstrap_timeout: 5m
+    bootstrap_timeout: 300
 ```
 
 Optional analytics is disabled when `server.tracking.type` is empty or `none`.
@@ -535,6 +535,21 @@ server:
       from:
         name: ""
         email: no-reply@<detected domain>
+      events:
+        startup: false
+        shutdown: false
+        backup_complete: false
+        backup_failed: true
+        ssl_expiring: true
+        ssl_renewed: false
+        ssl_renewal_failed: true
+        security_alert: true
+        ip_blocked: false
+        scheduler_error: true
+        update_available: false
+        update_installed: true
+        update_failed: true
+        update_staged: true
     database_error:
       enabled: true
       failures: 3
@@ -630,6 +645,7 @@ server:
       tokens:
         prometheus: ""
         grafana: ""
+        loki: ""
     include_system: true
     include_runtime: true
     duration_buckets:
@@ -887,7 +903,7 @@ server:
     inbound_quantity: 5
     outbound_quantity: 5
     signature_type: 7
-    bootstrap_timeout: 5m
+    bootstrap_timeout: 300
   healthz:
     root:
       enabled: false

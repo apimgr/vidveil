@@ -60,7 +60,13 @@ it with `INCUS_CPU_PRIORITY`.
 `e2e.sh` is the headless-browser suite. Run it on demand after major frontend
 work, before a release, or for beta testing. It is not part of `make test` or
 the commit gate. It covers three tiers: server-rendered HTML, a browser with
-JavaScript disabled, and a full browser with JavaScript enabled.
+JavaScript disabled, and a full browser with JavaScript enabled. The full
+browser tier runs axe-core 4.13.0 against registered pages and the 404 page at
+320, 768, and 1280 pixels in dark and light themes, including WCAG 2.1 AA
+contrast checks. Violations report the rule, impact, help text, selector, and
+failure summary. The pinned script and MPL-2.0 license are under
+`tests/e2e/vendor/`; chromedp injects the script directly, without a Node
+runtime.
 
 Build, unit-test, integration-test, and E2E commands share the per-project Go
 caches at `$PROJECT_TMP_DIR/go/mod/` and `$PROJECT_TMP_DIR/go/build/`, where

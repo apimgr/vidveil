@@ -412,6 +412,10 @@ and in CI.
 Set `E2E_TEST_FILTER=TestName` before `tests/e2e.sh` to run one matching
 browser test.
 
+The browser suite includes pinned axe-core 4.13.0 accessibility and contrast
+checks. Its script and MPL-2.0 license are vendored under `tests/e2e/vendor/`;
+the check runs through chromedp without a Node runtime.
+
 ### Platforms
 
 | OS | Architecture |

@@ -29,44 +29,41 @@ owner_token:       vidveil_owner_token_ab5213f6
 **Features:**
 - **Offline access:** The installable PWA keeps static assets and eligible public information pages available offline, partitioned by the visitor's theme, language, and consent preferences. Private pages and form submissions remain online-only; when no matching public page is cached, the app shows a localized offline message.
 - **Video search:** Search across 27 registered video engines, target available engines with bang shortcuts, and receive results as engines respond. Bang shortcuts reflect current engine availability; disabled or unavailable engines have no usable bang. A failing or rate-limited source must not prevent results from other sources. Search responses use canonical engine names and display names; blank engine selection means all available engines. The `hellporno`, `nonktube`, `pornbox`, `porntube`, `txxx`, and `vjav` sources are unregistered because they currently return access-blocked, cookie-gated, or unrendered pages. Retest these sources before registering them again.
-- **Result discovery:** Refine searches with autocomplete, related searches, source selection, duration and quality filters, sorting, and pagination. Results must match the query's explicit semantic intent; female-only searches such as `lesbian` exclude results identified as including male participants. The server applies preferences, filtering, sorting, and pagination, and reports the aggregate count collected from responding sources rather than only the displayed page. Upstream sites do not consistently expose all-pages hit counts, so this count covers the results returned for the requested upstream page. When a playable video preview is unavailable, use the result thumbnail as the visual preview. The visitor's search-history list is stored in browser `localStorage`, not as a server-side per-visitor history; privacy-filtered recent queries may separately appear in public Atom/RSS feeds. Recent-search entries differing only by case or whitespace are deduplicated.
+- **Result discovery:** Refine searches with autocomplete, related searches, source selection, duration and quality filters, sorting, and pagination. Results must match the query's explicit semantic intent; female-only searches such as `lesbian` exclude results identified as including male participants. The server applies preferences, filtering, sorting, and pagination, and reports the aggregate count collected from responding sources rather than only the displayed page. Upstream sites do not consistently expose all-pages hit counts, so this count covers the results returned for the requested upstream page. When a playable video preview is unavailable, use the result thumbnail as the visual preview. The visitor's recent-search list is private and is not held by the service as per-visitor history; privacy-filtered recent queries may separately appear in public Atom/RSS feeds. Recent-search entries differing only by case or whitespace are deduplicated.
 - **Privacy:** Proxy thumbnails through VidVeil, provide optional analytics only with visitor consent, and disclose that access logs may contain request metadata. The privacy page lists export, correction, and deletion rights when the configured controls support them. Tor visitors can read operator and third-party policy content without following external links out of the network. Public Atom and RSS feeds may include only privacy-filtered query text and timestamps; entries are bounded and are not retained across server restarts.
 - **Private favorites:** Visitors can save, organize, export, import, and clear favorites. Imports accept the exported array or an object containing a `favorites` array, pasted video URLs, HTML containing links, or `.txt` and `.html` files. URL imports fetch page metadata only from registered, available video sources; unavailable pages and unsupported hosts are skipped. Favorites retain the page URL, title, description, thumbnail, and source. Favorites belong to an anonymous owner, are unique by result URL for that owner, and remain private to that owner. A visitor can manage their own favorites without creating a conventional account.
 - **Owner token management:** Owners can restore access to their resources and manage their own primary and linked tokens. A linked token can be used for automation without sharing the primary token.
 - **Preferences:** Visitors can choose appearance, language, search behavior, and result preferences. Preferences are visitor-scoped and do not require an account. The interface supports English, Arabic, German, Spanish, French, Italian, Japanese, and Chinese.
 - **Content safeguards:** GeoIP is always active. Operators may configure request-country policies; the project has no durable public content records, so GeoIP content restrictions remain empty. AI-generated content is filtered by default, with a visitor preference to show it.
-- **Service information:** Visitors can read public information, privacy, help, terms, and security reporting content. Operators can extend the built-in About and Privacy pages, replace Terms and footer branding, and add a localized header fragment; this content is sanitized before display. Search engine metadata and canonical links follow operator SEO settings, and private instances can disable indexing. The report form accepts security reports, terms violations, DMCA notices, and privacy requests; it is not a general support or feedback channel. The service provides a server-rendered homepage and REST, GraphQL, Swagger/OpenAPI, and MCP interfaces for supported search and discovery functions. `GET /api/{api_version}/homepage` returns the same title, description, and sections rendered by `/`.
-- **Homepage content:** The title defaults to `{project_name}` and the English source description is “Search videos across sources with a privacy-first experience.” The homepage has no custom content sections by default. These source strings are localized through the stable homepage translation keys.
-- **Contact and security reports:** Contact messages use server-side shape, signed form-time, CAPTCHA, rate, content, and duplicate checks before delivery. Security reports use the shared shape, form-time, CAPTCHA, and rate checks before report creation. Tor and I2P requests use the built-in challenge and do not share a tunnel-wide per-IP submission limit.
-- **Operator control:** Operators configure the service through node settings, area-specific configuration files, a separate secrets file, and command-line tools. Built-in scheduled tasks retain run state across restarts and can be configured without a browser-based administration product. Database and low-disk alerts are deduplicated, recover automatically, and use email only when SMTP is available. Backups use the configured secret encryption password, scheduled daily incrementals are cumulative from a full archive, and the maintenance CLI can verify an archive before restore. There is no browser-based operator administration product.
-- **Privacy network access:** Tor hidden-service access starts automatically when Tor is installed; outbound Tor routing follows the operator’s server-wide `server.tor.use_network` setting. I2P eepsite hosting is enabled by default in container images and remains opt-in on bare-metal and VM installs. Visitors cannot override either operator setting.
+- **Service information:** Visitors can read public information, privacy, help, terms, and security reporting content. Operators can extend the built-in About and Privacy pages, replace Terms and footer branding, and add a localized header fragment; operator-provided content is displayed safely. Search engine metadata and canonical links follow operator SEO settings, and private instances can disable indexing. The report form accepts security reports, terms violations, DMCA notices, and privacy requests; it is not a general support or feedback channel. The service provides a homepage and REST, GraphQL, Swagger/OpenAPI, and MCP interfaces for supported search and discovery functions.
+- **Homepage content:** The title defaults to `{project_name}` and the English source description is “Search videos across sources with a privacy-first experience.” The homepage has no custom content sections by default.
+- **Contact and security reports:** Contact and security-report submissions are checked for validity and abuse before delivery or creation. Tor and I2P requests use the built-in challenge and do not share a tunnel-wide per-IP submission limit.
+- **Operator control:** Operators configure the service through operator settings and command-line tools. Built-in scheduled tasks retain run state across restarts and can be configured without a browser-based administration product. Storage-health and low-disk alerts are deduplicated, recover automatically, and use email only when SMTP is available. Backups are encrypted and support scheduled daily incrementals. The maintenance CLI can verify an archive before restore. There is no browser-based operator administration product.
+- **Privacy network access:** Tor hidden-service access starts automatically when Tor is installed. Outbound Tor routing follows the operator's server-wide setting. I2P eepsite hosting is enabled by default in container images and remains opt-in on bare-metal and VM installs. Visitors cannot override either operator setting.
 
-**Guest preferences:** These preferences are cookie-only, read per request, and are never stored server-side. Preference export/import includes every valid `vidveil_pref_*` cookie listed here.
+**Guest preferences:** Visitors can personalize how results and pages are presented without creating an account. Preferences are private to each visitor, remain separate from named-user data, and are included in preference export/import.
 
-| Cookie | Allowed values | Default | Export/import |
-|--------|----------------|---------|---------------|
-| `vidveil_pref_grid_density` | `comfortable`, `default`, `compact` | `default` | Included |
-| `vidveil_pref_thumbnail_size` | `small`, `medium`, `large` | `medium` | Included |
-| `vidveil_pref_autoplay_preview` | `0`, `1` | `1` | Included |
-| `vidveil_pref_preview_delay` | `0`, `200`, `500`, `1000` milliseconds | `0` | Included |
-| `vidveil_pref_results_per_page` | `0`, `20`, `50`, `100`; `0` means infinite scroll | `0` | Included |
-| `vidveil_pref_open_new_tab` | `0`, `1` | `1` | Included |
-| `vidveil_pref_preview_first` | `0`, `1` | `1` | Included |
-| `vidveil_pref_show_ai_content` | `0`, `1` | `0` | Included |
-| `vidveil_pref_default_duration` | `any`, `short`, `medium`, `long` | `any` | Included |
-| `vidveil_pref_min_quality` | `0`, `240`, `360`, `480`, `720`, `1080`, `2160` | `360` | Included |
-| `vidveil_pref_default_sort` | `any`, `duration-desc`, `duration-asc`, `views`, `quality` | `any` | Included |
-| `vidveil_pref_min_duration` | `0`, `60`, `180`, `300`, `600`, `1200`, `1800` seconds | `600` | Included |
-| `vidveil_pref_max_history` | `0`, `10`, `25`, `50`, `100`; `0` means unlimited | `0` | Included |
-| `vidveil_pref_auto_clear_history` | `0`, `1`, `7`, `30` days; `0` means never | `0` | Included |
-| `vidveil_pref_engines_selected` | `1` means an explicit selection is active | Unset; all enabled engines | Included |
-| `vidveil_pref_engines` | `none` or a compact `b`-prefixed hexadecimal registry fingerprint and engine-selection bitset (at most 64 characters) | Unset; all enabled engines | Included |
-
-Older per-engine cookies named `vidveil_pref_engine_{name}` accept `0` or `1` and remain readable/importable for compatibility. Older dot-separated engine lists remain readable when they fit the 64-character preference-value limit. Current preference writes use the compact bitset in the engine-selection cookies above; engine names are ordered alphabetically when encoding and decoding it, and a registry fingerprint prevents a changed engine set from silently changing saved selections.
+| Preference | Choices | Default |
+|------------|---------|---------|
+| Result density | Comfortable, default, compact | Default |
+| Thumbnail size | Small, medium, large | Medium |
+| Preview playback | On or off | On |
+| Preview start delay | 0, 200, 500, or 1000 milliseconds | 0 |
+| Results per page | 0 (infinite scrolling), 20, 50, or 100 | Infinite scrolling |
+| Open results in a new tab | On or off | On |
+| Show preview before opening a result | On or off | On |
+| Show AI-generated content | On or off | Off |
+| Default duration filter | Any, short, medium, long | Any |
+| Minimum video quality | Any, 240p, 360p, 480p, 720p, 1080p, or 2160p | 360p |
+| Default result order | Relevance, longest, shortest, most viewed, or highest quality | Relevance |
+| Minimum video duration | 0, 1, 3, 5, 10, 20, or 30 minutes | 10 minutes |
+| Maximum recent searches | Unlimited, 10, 25, 50, or 100 | Unlimited |
+| Clear recent searches after | Never, 1, 7, or 30 days | Never |
+| Search engines | All available engines or a visitor-selected subset | All available engines |
 
 **Non-goals:**
 - Named user accounts, social profiles, organizations, or multi-tenant workspaces.
-- Server-side per-visitor search history or persistent storage of search results. The search-history convenience is stored in the visitor's browser. Short-lived result caching and privacy-filtered public recent-search feeds are separate operational behaviors defined by AI.md.
+- Server-side per-visitor search history or persistent storage of search results. Visitors may keep a private search-history convenience; short-lived result caching and privacy-filtered public recent-search feeds are separate product behaviors.
 - Paid plans, premium features, or advertising-based targeting.
 - A guarantee that any third-party video site remains available or returns complete results.
 
@@ -82,11 +79,11 @@ There are no conventional user accounts. Possession of an owner's valid token id
 ### Data model & sensitivity
 
 - **Video result:** A transient search result has an engine-specific identity, title, source link, thumbnail, source name, and available descriptive metadata such as duration, views, quality, publication date, tags, performer, preview, or download information. Search results are not durable public content records and are ineligible for GeoIP content restrictions.
-- **Engine:** A searchable source has a name, display name, availability, and supported search or media capabilities. The engines API reports `has_preview`, `has_download`, `has_duration`, and `has_views` capability flags. VidVeil registers 27 engines. Individual sources can become unavailable.
-- **Search:** A visitor's search-history list is stored in that visitor's browser, not on the server as per-visitor history. Search terms that pass the required privacy filters may appear as query text and timestamps in bounded public Atom and RSS feeds. Queries and results are otherwise transient service data.
+- **Engine:** A searchable source has a name, display name, availability, and supported search or media capabilities. Visitors can see which media details are available for each source. VidVeil registers 27 engines. Individual sources can become unavailable.
+- **Search:** Search history remains private to the visitor and is not retained by the service as per-visitor history. Search terms that pass the required privacy filters may appear as query text and timestamps in bounded public Atom and RSS feeds. Queries and results are otherwise transient service data.
 - **Favorite:** A visitor-owned saved result can include its source link, title, thumbnail, source, and creation time. Favorites are private to their anonymous owner and persist until that owner removes them or the service data is removed.
 - **Owner token:** A credential grants access to one anonymous owner's private resources. Primary and linked tokens have distinct management roles; tokens are sensitive and must not be exposed in public output.
-- **System ownership:** VidVeil currently has no system-owned product resources: search results are transient and favorites belong to anonymous visitor owners. The database reserves the `system` owner for future server-managed resources; it has no owner token and is excluded from idle-owner deletion.
+- **System ownership:** VidVeil currently has no server-managed private product resources. Search results are transient, and favorites belong to anonymous visitor owners.
 - **Visitor preference:** Appearance, language, and search preferences belong to the visitor's browser and are not tied to a named account.
 - **Operational and compliance information:** Service configuration, security events, backups, certificates, and network identity data may be sensitive. Their handling and retention follow AI.md.
 
@@ -137,7 +134,7 @@ The service must limit the risk of correlating visitors with searches, leaking v
 |----------|-----------------|
 | No conventional user accounts or public profiles | Named accounts would create an unnecessary identity layer for a privacy-focused search service. |
 | Anonymous owner tokens protect private favorites and token management | Visitors need continuity for private resources without registering a named account. |
-| Search history is stored in the visitor's browser, not as server-side per-visitor history | Persistent per-visitor history would increase the amount of sensitive visitor data held by the service. |
+| The service does not retain per-visitor search history | Persistent per-visitor history would increase the amount of sensitive visitor data held by the service. |
 | Recent-search feeds include only privacy-filtered queries and are bounded | A public feed can support discovery without exposing queries that fail the required privacy checks or retaining the feed across restarts. |
 | Thumbnails are served through VidVeil | Direct requests to third-party thumbnail hosts would expose visitor network information. |
 | AI-generated content is filtered by default | Visitors should not be shown such results unless they choose to enable them. |
@@ -158,54 +155,10 @@ The service must limit the risk of correlating visitors with searches, leaking v
 - `GET /api/{api_version}/version`: No authentication; returns the running service version information.
 - `GET /api/{api_version}/proxy/thumbnails`: No authentication; accepts a validated upstream thumbnail URL and returns the proxied image bytes.
 - `GET /api/{api_version}/proxy/videos`: No authentication; accepts a validated supported preview URL and returns proxied media when available.
-- `GET /api/{api_version}/cli/binaries/{filename}`: Public by default, or operator Bearer token when `cli.binary_download.require_auth` is enabled; streams the locally provisioned, SHA-256-verified CLI release binary.
+- `GET /api/{api_version}/cli/binaries/{filename}`: Public by default, or requires an operator token when the operator restricts downloads; returns the available verified CLI release binary.
 - `GET /api/{api_version}/favorites`: Bearer owner token required; returns the authenticated owner's private favorites.
 - `POST /api/{api_version}/favorites`: Bearer owner token when an owner already exists; accepts a favorite and returns the saved favorite, issuing a primary owner token once when creating a new anonymous owner.
 - `DELETE /api/{api_version}/favorites/{id}`: Bearer owner token required; removes the identified favorite belonging to that owner.
 - `DELETE /api/{api_version}/favorites`: Bearer owner token required; clears the authenticated owner's favorites.
 - `POST /api/{api_version}/favorites/import`: Bearer owner token required; accepts an exported favorites array or object, or `text/plain` / `text/html` containing URLs and links from supported video sources. Invalid, unsupported, or unavailable URL entries are skipped.
 - `POST /api/{api_version}/server/reports/{name}`: No authentication; accepts `csp`, `nel`, or `default` browser report payloads with per-IP rate limiting and returns 204.
-
-### UI components
-
-| Component | Block and elements | Variants | States |
-|-----------|--------------------|----------|--------|
-| Search form and discovery | `.search-container`, `.search-form`, `.search-input`, `.search-btn`, `.search-button`, `.search-wrapper`, `.search-header`, `.search-term`, `.searching`, `.bang-code`, `.bang-hint`, `.bang-indicator`, `.bang-name`, `.autocomplete-dropdown`, `.autocomplete-icon`, `.autocomplete-icon--performer`, `.autocomplete-item`, `.search-history`, `.history-clear`, `.history-header`, `.history-item`, `.history-items`, `.history-link`, `.history-remove`, `.history-time`, `.related-searches`, `.related-icon`, `.related-label`, `.related-show-more`, `.related-tag`, `.related-tag--hidden`, `.related-tag--visible`, `.related-tags`, `.related-tags--expanded`, `.source`, `.source-filter-dropdown`, `.source-filter-toggle`, `.source-filter-wrapper`, `.source-option`, `.source-option--special`, `.source-options` | `.search-btn--compact`, `.search-form--compact`, `.search-form--inline`, `.search-form--large`, `.search-input--compact`, `.search-wrapper--compact` | `.active`, `.collapsed`, `.hidden`, `.loading`, `.searching`, `.show`, `.visible` |
-| Search filters | `.filters`, `.filters-content`, `.filters-grid`, `.filters-panel`, `.filters-toggle`, `.filter-count`, `.filter-group`, `.filter-group--sources`, `.filter-label`, `.filter-select` | `.filters-panel--compact` | `.collapsed`, `[open]` |
-| Search results and video cards | `.results`, `.results-grid`, `.results-meta`, `.result-card`, `.result-count`, `.result-info`, `.result-meta`, `.result-source`, `.result-thumbnail`, `.result-title`, `.video-card`, `.video-grid`, `.video-info`, `.video-title`, `.video-meta`, `.video-source`, `.video-description`, `.duration`, `.quality-badge`, `.thumb-container`, `.thumb-preview`, `.thumb-static`, `.thumbs-large`, `.thumbs-small`, `.swipe-hint`, `.no-results`, `.no-more-results`, `.load-more-indicator`, `.infinite-scroll-sentinel`, `.pagination`, `.pagination-container`, `.pagination-link`, `.stat-value` | `.video-card-fav-btn` | `.active`, `.favorited`, `.loading`, `.visible` |
-| Recent search label | `.history-header`, `.history-label` | none | none |
-| Favorites | `.favorite-btn`, `.favorite-remove-form`, `.favorite-toggle-form`, `.favorites-actions`, `.favorites-count`, `.favorites-empty`, `.favorites-empty-hint`, `.favorites-import-form`, `.favorites-import-input`, `.favorites-import-urls`, `.favorites-nojs`, `.favorites-page`, `.favorites-toolbar` | `.video-card-fav-btn--active` | `.favorited`, `.hidden` |
-| Engine status and capabilities | `.engine-actions`, `.engine-action`, `.engine-list`, `.engine-stats`, `.engine-tiers`, `.engine-tiers-info`, `.engine-toggle`, `.stat`, `.stat-item`, `.stat-label`, `.stat-value`, `.tier`, `.tier-description`, `.tier-engines`, `.tier-expand`, `.tier-group`, `.tier-header`, `.tier-info`, `.tier-title`, `.tier-toggle`, `.checks-grid`, `.checks-table`, `.check-item`, `.check-name`, `.check-status`, `.node-list`, `.info-grid`, `.info-row` | none | `.active`, `.collapsed`, `.disabled`, `.loading`, `.selected` |
-| Health and status panels | `.health-footer`, `.health-header`, `.health-meta`, `.health-section`, `.health-status`, `.status-bar`, `.status-card`, `.status-degraded`, `.status-disabled`, `.status-healthy`, `.status-icon`, `.status-starting`, `.status-unhealthy`, `.warning-banner`, `.warning-icon` | none | `.active`, `.loading` |
-| Forms and validation | `.checkbox`, `.field-error`, `.field-hint`, `.field-success`, `.form-actions`, `.form-group--buttons`, `.form-input`, `.form-label`, `.form-select`, `.preferences-form`, `.radio`, `.select`, `.textarea` | none | `.error`, `.success`, `.hidden`, `.disabled` |
-| Buttons and feedback | `.alert-error`, `.alert-info`, `.alert-success`, `.alert-warning`, `.badge-danger`, `.badge-primary`, `.badge-success`, `.btn-file`, `.btn-full`, `.btn-loading`, `.btn-no`, `.btn-spinner`, `.btn-yes`, `.divider`, `.download-link`, `.error-actions`, `.inline-form` | none | `.active`, `.loading`, `.disabled` |
-| Menus, dialogs and overlays | `.card`, `.card-body`, `.card-footer`, `.card-header`, `.card-link`, `.dropdown-arrow`, `.dropdown-divider`, `.dropdown-footer`, `.dropdown-header`, `.modal-backdrop`, `.modal-close`, `.modal-content`, `.modal-dialog`, `.modal-footer`, `.modal-header`, `.modal-title`, `.nav-overlay`, `.nav-panel`, `.nav-panel-close`, `.nav-panel-link`, `.nav-toggle`, `.invite-box`, `.invite-container`, `.invite-title`, `.nav-collapsed`, `.preferences-reset-popover` | none | `.active`, `.collapsed`, `.modal-open`, `[open]` |
-| Notifications and updates | `.auto-refresh`, `.bell-button`, `.bell-icon`, `.notification`, `.notification-content`, `.notification-dot`, `.notification-dropdown`, `.notification-error`, `.notification-icon`, `.notification-info`, `.notification-item`, `.notification-list`, `.notification-message`, `.notification-slide-out`, `.notification-success`, `.notification-time`, `.notification-title`, `.offline-banner`, `.toast-error`, `.toast-info`, `.toast-success`, `.toast-warning`, `.update-banner` | none | `.active`, `.hidden`, `.unread` |
-| Contact, setup and owner-token details | `.contact-review`, `.contact-review-email`, `.owner-token-value`, `.password-strength`, `.password-strength-bar`, `.setup-card`, `.setup-container`, `.setup-header`, `.preference-export-value`, `.logo-preview`, `.logout`, `.username`, `.user-icon`, `.profile-button`, `.profile-dropdown`, `.header-action`, `.header-link`, `.site-brand-logo`, `.mark-all-read`, `.theme-toggle`, `.icon-dark`, `.icon-light`, `.icon-auto`, `.slider`, `.grid-comfortable`, `.grid-compact` | none | `.hidden`, `.loading`, `.show` |
-| Content and page features | `.age-buttons`, `.age-gate`, `.age-gate-box`, `.centered-page-body`, `.content`, `.content-page`, `.error-code`, `.error-message`, `.error-page`, `.error-title`, `.feature-grid`, `.feature-icon`, `.feature-item`, `.feature-name`, `.feature-starting`, `.home-hero`, `.home-title`, `.home-description`, `.initial-loading`, `.inline-links`, `.legal`, `.maintenance`, `.maintenance-page`, `.mcp-endpoint`, `.meta`, `.project-description`, `.search-page`, `.tagline`, `.page-header`, `.section-card`, `.section-card-title` | none | `.initial-loading`, `.loading` |
-| Shared content blocks | `.api-endpoints`, `.api-endpoint`, `.code-block-multi`, `.code-content`, `.code-header`, `.code-input`, `.code-lang`, `.copy-failed`, `.copy-helper-input`, `.list-plain`, `.list-styled`, `.list-styled-spaced`, `.section-description`, `.table`, `.sr-only` | none | `.copied`, `.copy-failed` |
-| Search form control group | `.search-form`, `.search-wrapper`, `.search-input`, `.search-btn` | `.search-form--large`, `.search-form--compact`, `.search-form--inline`, `.search-btn--compact` | `:focus`, `:active`, `:disabled` |
-| Filter group | `.filter-group`, `.filter-label`, `.filter-select` | `.filter-group--sources` | `:focus`, `[aria-expanded]` |
-| Health section | `.health-section`, `.health-section-title`, `.health-section-subtitle`, `.health-status` | none | none |
-| Information grid | `.info-grid`, `.info-label`, `.info-value` | none | none |
-| Statistics grid | `.stats-grid`, `.stat-item`, `.stat-label`, `.stat-value` | none | none |
-| Engine check table | `.checks-table`, `.check-name`, `.check-status` | none | none |
-| Engine feature list | `.feature-list`, `.feature-enabled`, `.feature-disabled` | none | none |
-| Engine node list | `.node-list`, `.node-list-item`, `.node-list-address` | none | none |
-| Form field group | `.form-group`, `.form-group-label`, `.form-input`, `.form-select`, `.form-group-help`, `.form-group-error` | `.form-group--error`, `.form-group--success` | `:focus`, `:user-invalid`, `[aria-invalid]` |
-| Radio and checkbox controls | `.radio`, `.checkbox`, `.check-box`, `.check-label` | none | `:checked`, `:disabled`, `:focus-visible` |
-| Application footer | `.site-footer`, `.site-footer-link`, `.site-footer-nav`, `.site-footer-branding`, `.site-footer-build`, `.site-footer-separator`, `.site-footer-version`, `.footer-onion`, `.footer-i2p` | none | none |
-| Pagination controls | `.pagination`, `.pagination-container`, `.pagination-link`, `.pagination-current` | none | `[aria-current]`, `:disabled` |
-| Video options menu | `.card-menu-container`, `.card-menu`, `.card-menu-item` | none | `[open]`, `:hover`, `:focus-visible` |
-| Search suggestion type | `.suggestion-type`, `.suggestion-type--performer` | `--performer` | none |
-| Large spinner | `.spinner`, `.spinner--lg` | `--lg` | none |
-| Age gate description | `.age-gate-description` | none | none |
-| Initial search loading message | `.initial-loading-message` | none | none |
-| Contact review form | `.contact-review-form` | none | none |
-| Favorites empty state | `.favorites-empty-title` | none | none |
-| Filter option label | `.source-option-label` | none | none |
-| Data table row | `.data-table-row` | none | `:hover` |
-| Card heading | `.card-title`, `.card-subtitle` | none | none |
-| Information code value | `.info-code` | none | none |
-| Plain list item | `.list-plain-item` | none | `:last-child` |
-| Maintenance page content | `.maintenance-title`, `.maintenance-message` | none | none |

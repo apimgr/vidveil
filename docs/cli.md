@@ -354,7 +354,6 @@ When `--config` is provided, the client resolves it like this:
 ```yaml
 server:
   primary: ""
-  cluster: []
   api_version: v1
   timeout: 30s
   retry: 3
@@ -366,7 +365,7 @@ auth:
 
 output:
   format: table    # json, yaml, csv, table, plain
-  color: auto      # auto, always, never
+  color: auto      # auto, yes, no
   pager: auto      # auto, always, never
   quiet: false
   verbose: false
@@ -374,8 +373,8 @@ output:
 logging:
   level: warn
   file: ""
-  max_size: 10MB
-  max_files: 5
+  rotate: weekly,50MB
+  keep: none
 
 cache:
   enabled: true

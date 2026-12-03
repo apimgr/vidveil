@@ -14,6 +14,7 @@
 - Reuse the same project Go module and build caches for build, test, E2E, and CI; never make test-specific or build-specific cache copies.
 - Cover unit behavior, content negotiation, rendered pages with and without JavaScript, integration paths, and required edge/failure cases.
 - Enforce the 60% coverage target and follow the exact Docker/Incus tier split in PART 28.
+- Default test containers to 6g Docker / 6GiB Incus memory; any test Compose stack uses a free runtime-selected 64xxx host port.
 - Keep MkDocs, ReadTheDocs, API/config/security/integration docs, and required theme files current.
 - Use the prescribed translation keys/locales, build-time i18n validation, RTL behavior, and WCAG accessibility checks.
 - Prune stale run directories only after confirming no process or container is using them; keep generated outputs under language-specific paths outside the checkout.

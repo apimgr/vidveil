@@ -23,5 +23,6 @@
 - Every `/server/*` page uses the shared page shell and registry-driven hubs; each table scrolls only inside its `.table-wrapper`, and long content must wrap or use its specified scroll-box component.
 - Include the specified 640px small+ and 1280px large-desktop+ responsive breakpoints.
 - Verify layouts at the required narrow mobile widths without using global horizontal clipping to hide overflow.
+- Cache only eligible public navigation responses under `/__offline/{variant}{path}{query}`; the server supplies the preference-only variant in a header and page meta tag, and the worker never uses `ignoreVary`.
 
 For complete details, see AI.md PART 16.

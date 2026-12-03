@@ -10,6 +10,7 @@
 
 ## CRITICAL - ALWAYS DO
 - Detect platform and privilege state at runtime and follow PART 23’s per-OS escalation and account-selection rules.
+- Detect whether service actions target an installed system service: escalate for system-wide start/stop/restart/reload/disable/uninstall, fail if unavailable, and use user scope only for a user service.
 - Bind privileged resources before dropping privileges where required, then run as the dedicated service account.
 - Provide and maintain service templates for each required init/service manager in PART 24.
 - Set service paths, environment, working directory, permissions, restart behavior, and signal handling exactly as specified.

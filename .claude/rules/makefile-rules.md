@@ -12,6 +12,7 @@
 - Provide the required local build, release, Docker, test, and development targets with the exact semantics in PART 25.
 - Run local toolchain work in the maintained Go container with isolated/project-scoped build caches.
 - Use one stable `${TMPDIR:-$HOME/.local/tmp}/{project_org}/{internal_name}/` root; bind the same `$PROJECT_TMP_DIR/go/mod` and `go/build` caches into every container.
+- Default Docker build/test memory to 6g, matching the full DNS provider test workload.
 - Build all eight required server and client platform targets with CGO disabled.
 - Keep debug artifacts, production release artifacts, metadata, checksums, and versioning in their specified locations and formats.
 - Make clean/remove behavior narrowly scoped to project-generated artifacts.

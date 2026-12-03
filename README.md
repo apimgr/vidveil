@@ -30,6 +30,7 @@ https://x.scour.li
 | **Thumbnail Proxy** | All thumbnails proxied to prevent engine tracking |
 | **Private Favorites** | Save, organize, export, and import favorites; import JSON backups, pasted video URLs, or HTML/text link files with title, description, and thumbnail metadata from supported sources |
 | **Preference Sync** | Visitor preferences stay in browser cookies and can be exported or imported with a shareable URL or code |
+| **Offline Access** | Installable PWA with offline copies of eligible public information pages; private pages and forms are never cached or submitted offline |
 | **Autocomplete** | Bang shortcuts, performer names, and search terms autocomplete |
 | **Related Searches** | Server-generated related search suggestions |
 | **Semantic Search** | AND-based filtering with synonym expansion across 27 categories |
@@ -161,7 +162,7 @@ operator-authored page content are configured in `yaml.d/branding.yml`.
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `MODE` | `production` or `development` | `production` |
+| `MODE` | `production`, `development`, or `debug` | `production` |
 | `LISTEN` | Listen address | `[::]` (dual-stack; `0.0.0.0` selects IPv4 only) |
 | `PORT` | Listen port | Random `64xxx` (`80` in containers) |
 | `CONFIG_DIR` | Config directory | Platform-specific |

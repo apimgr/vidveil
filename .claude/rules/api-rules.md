@@ -12,6 +12,7 @@
 - Implement required health, readiness, version, and operational endpoints with their exact public/private data classifications.
 - Use the API versioning, route structure, status codes, pagination, error, and content-negotiation rules in PART 14.
 - Keep IDEA.md’s route inventory, handler behavior, route registry, Swagger/OpenAPI, and docs synchronized.
+- Treat route registries and settings schemas as the API contract; registration, schema, handler, and generated documentation must agree.
 - Validate TLS configuration, ACME behavior, certificate lifecycle, and challenge inputs per PART 15.
 - Apply the request limits, trusted-proxy, Tor semantics, and base URL rules from PART 12.
 

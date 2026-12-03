@@ -12,7 +12,8 @@
 - Build static server and companion client binaries for all eight required OS/architecture combinations.
 - Embed application assets and follow PART 7’s display, theme, terminal, and banner package requirements.
 - Follow server startup order, graceful shutdown, PID handling, directory validation, output-stream, and exit-code contracts.
-- Support NO_COLOR and the specified CLI display/mode selection and resize behavior.
+- Support NO_COLOR and the specified CLI display/mode selection (`production`, `development`, or `debug`) and resize behavior.
+- User-selected `--config` and `logging.file` paths may be external; never escalate, change their ownership/mode, or create external parent directories. External config paths must already exist and are read-only.
 - Keep runtime update sources, checksum verification, and replacement behavior aligned with AI.md.
 - Server release selection follows PART 22: strict SemVer for stable tags, 14-digit UTC timestamps for beta tags, publication-time comparison across formats, and no update when current-release metadata is missing unless `BUILD_EPOCH` provides the specified baseline.
 - `--status` exits `0` only for healthy and `1` for degraded or unhealthy; the client warns only when server/client major versions differ.

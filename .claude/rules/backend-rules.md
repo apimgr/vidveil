@@ -17,7 +17,9 @@
 - Protect secrets at rest, redact sensitive fields, audit security-sensitive operations, and apply required security/privacy headers.
 - Provide the required app-scoped Tor hidden service, with best-effort lifecycle and non-blocking integration; implement I2P per its explicit opt-in/container rules.
 - Keep remote Loki/syslog delivery optional, asynchronous, bounded, and secret-redacted; queue overflow drops the newest event and warns locally without forwarding the warning.
-- Forward the specified log categories only; debug forwarding requires explicit opt-in. Loki labels remain low-cardinality, and remote syslog follows RFC 5424 over UDP, octet-counted TCP, or verified TLS 1.2+.
+- Forward access/server/error/audit/security events by default; debug forwarding is disabled unless each Loki or syslog sink independently enables `forward_debug`, and only while debug events are being produced. Mode/debug flags alone never enable forwarding.
+- Derive the audit anchor as `{stem}.anchor` beside the configured audit filename, with `{stem}` formed by removing its extension; filename changes start a separate chain.
+- Loki labels remain low-cardinality, and remote syslog follows RFC 5424 over UDP, octet-counted TCP, or verified TLS 1.2+.
 - Keep remote Loki credentials in `secrets.yml`; resolve syslog TLS files under `{config_dir}/ssl/`, protect client keys as `0600`, and preserve referenced files at their configured paths in backups/restores.
 
 ## KEY RULES

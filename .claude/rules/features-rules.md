@@ -17,6 +17,8 @@
 - GeoIP presets ship empty and contain only operator-authored country codes; never bundle or auto-apply a regulatory list.
 - GeoIP files come from the four canonical GitHub release assets in PART 19; do not use the retired jsDelivr assets or upstream `.sha256` files. Validate MMDB type, metadata, and known-address lookup before atomic replacement; update each database and freshness marker independently.
 - Release updates use strict stable SemVer ordering, timestamp ordering for beta tags, publication-time selection across beta/stable channels (stable wins ties), and the PART 22 running-build comparison rules.
+- Reject updater downloads above 64 MiB transferred or 256 MiB decompressed while streaming; `force` bypasses only the hourly throttle.
+- A rolling `devel` release is newer only when its publication time exceeds the running build timestamp by more than one hour.
 - Test restore/update failure paths and preserve recoverable state on errors.
 
 ## KEY RULES

@@ -66,6 +66,7 @@ See [Configuration](configuration.md) for details.
 - Search across 27 registered video engines, with results streamed as sources respond.
 - Use engine bang shortcuts, autocomplete, related searches, filters, and sorting.
 - Keep search history and visitor preferences in the browser; there are no named user accounts.
+- Install VidVeil as a PWA and read eligible public information pages offline; private pages and form submissions remain online-only.
 - Save private favorites under an anonymous owner token and use linked tokens for API clients.
 - Use REST, GraphQL, OpenAPI, and MCP interfaces, plus the companion `vidveil-cli`.
 - Reach the service through its public listener, Tor hidden service, or the optional I2P eepsite.

@@ -12,6 +12,7 @@
 - Maintain equivalent GitHub, GitLab, Gitea, Forgejo, and Jenkins workflows using the prescribed provider syntax.
 - Use the maintained `casjaysdev/go:latest` toolchain for Go jobs; never install tools inline in CI.
 - Pin actions to full SHAs; use least-privilege permissions, secret scanning, workflow-policy checks, vulnerability scans, and image scans.
+- Keep Renovate's version annotation inline after each SHA-pinned `uses:` reference; this is the sole exception to the no-inline-comment rule.
 - Build the required platform matrix; keep release, beta, devel, and Docker tags/metadata aligned with PART 27.
 - Use the stable project temp root and the same per-project Go cache paths used locally; provider-native cache services may persist only those canonical paths.
 - Keep build/release outputs under the project temp language paths. Stage artifacts in the ephemeral workspace only when the provider uploader requires workspace-relative paths.

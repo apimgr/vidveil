@@ -11,6 +11,7 @@
 ## CRITICAL - ALWAYS DO
 - Keep project files and source under the AI.md-defined project root and prescribed `src/`, `docker/`, and runtime paths.
 - Resolve project variables from IDEA.md first, then the documented remote/path fallbacks.
+- Maintainer name defaults to `{project_org}`; leave maintainer email unset and omit it wherever the project has no configured value.
 - Use lowercase, snake_case Go filenames and singular package directories, honoring documented exceptions.
 - Support Linux, macOS, Windows, and FreeBSD on amd64 and arm64.
 - Keep LICENSE.md dependency and embedded-data provenance current.

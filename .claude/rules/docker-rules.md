@@ -15,6 +15,7 @@
 - Keep SQLite files under `/data/db/sqlite/` and apply the specified internal/external port, timezone, and environment defaults.
 - Maintain production, development, and AI test compose variants with the exact isolation and path rules.
 - Bind the canonical project Go cache paths into toolchain containers; keep test volumes and disposable compose files beneath `$PROJECT_TMP_DIR/runs/{run-id}/`.
+- Default Docker test memory to 6g. The test Compose host port comes from a runtime-selected free 64xxx `TEST_HOST_PORT`, never a fixed port.
 
 ## KEY RULES
 - Tor and I2P container detection/defaults are defined in PART 26 and PART 31.

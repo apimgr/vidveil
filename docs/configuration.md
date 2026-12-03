@@ -213,8 +213,11 @@ increments the dropped-events metric, and writes a rate-limited warning locally
 without forwarding that warning. Transient failures retry with bounded
 exponential backoff. Credentials and configured secrets are redacted before
 events are sent. Access, server, error, audit, and security events are forwarded
-by default; set `server.logs.remote.include_debug: true` to explicitly opt in to
-forwarding debug events.
+by default. Debug forwarding is off by default and can be enabled independently
+for each sink with `server.logs.remote.loki.forward_debug` or
+`server.logs.remote.syslog.forward_debug`. It only forwards debug events while
+the application logger is producing them; application mode does not enable
+forwarding by itself.
 
 For Loki, set `server.logs.remote.loki.enabled` and a full `push_url` ending in
 `/loki/api/v1/push`. The sink sends JSON batches with nanosecond timestamps.

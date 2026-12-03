@@ -11,6 +11,7 @@
 
 ## CRITICAL - ALWAYS DO
 - Keep operator settings in the prescribed `server.yml`, `yaml.d/`, and `secrets.yml` configuration sources.
+- Import legacy database-backed secrets only after the database schema is ready: insert missing rows transactionally, then remove old file values so a crash can safely retry.
 - Validate configuration and every input at the authoritative boundary.
 - Apply the specified production/development/debug state priority and security behavior.
 - Apply base URL prefixes consistently to routes and URL generation.

@@ -21,7 +21,7 @@
 - Localized date/time formatting uses the request's configured server timezone, except Tor requests use UTC; code without a request receives an explicit IANA zone.
 
 ## KEY RULES
-- `tests/run_tests.sh` is the basic Docker tier; the full application integration script is a separate explicit tier.
+- `tests/run_tests.sh` runs only the basic Docker tier; `tests/compose.sh` is an optional explicit Compose stack check.
 - ReadTheDocs content and project metadata must use the paths and templates in PART 29.
 - Documentation-only branch events are filtered from branch CI; scheduled full-history security scans remain active.
 - Reviewed against the current AI.md revision; its applicable PART 28, 29, and 30 requirements remain authoritative wherever this summary is brief.

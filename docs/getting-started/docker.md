@@ -34,3 +34,8 @@ The Vidveil config file inside the container is `/config/vidveil/server.yml`.
 - `docker/docker-compose.yml` - production-oriented compose
 - `docker/docker-compose.dev.yml` - development workflow
 - `docker/docker-compose.test.yml` - automated testing workflow
+
+Run the optional test Compose stack with `./tests/compose.sh`. It selects an
+unused host port in the 64xxx range and keeps configuration, data, and Compose
+state in a project-scoped temporary directory. `./tests/run_tests.sh` remains
+the Docker-only basic tier and runs `tests/docker.sh`.

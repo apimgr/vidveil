@@ -181,7 +181,7 @@ troubleshooting, see the [configuration guide](../configuration.md) and
    ```bash
    # Confirm the domain reaches VidVeil over HTTP; a made-up challenge token
    # normally returns 404 because tokens exist only during certificate issuance.
-   curl -q -LI --max-time 10 http://your-domain.example/
+   curl -q -LSsfI --max-time 10 http://your-domain.example/
    ```
    For HTTP-01, allow inbound port 80 and ensure the reverse proxy forwards
    `/.well-known/acme-challenge/` requests to VidVeil unchanged. If issuance is

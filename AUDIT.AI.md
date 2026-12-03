@@ -23,6 +23,12 @@ Started: 2026-12-02
 - [x] Current AI.md changes were missing from applicable rule summaries — refreshed the 13 rule files.
 - [x] Test container memory limits did not match current spec — FIXED to Docker `6g` and Incus `6GiB`.
 - [x] Audit anchor naming, remote log forwarding, system service escalation, devel update threshold, offline cache, and mode completions now follow the checked current PART requirements.
+- [x] PART 1 naming: generic GraphQL request/handler APIs, GUI config/availability, notification constructor, IP block constructor, and security-report status type contradicted the explicit naming table — renamed definitions and in-repo call sites.
+- [x] PART 1 data/docs: dynamic read-cache query used `SELECT *`; several API docs and CLI defaults treated `official_site` as a deployed server URL — fixed to explicit columns and operator-supplied server URLs.
+- [x] PART 1 curl: external connectivity and TLS checks omitted required curl flags — corrected the identified commands.
+- [ ] PART 1 input validation: AI.md lines 4518–4519 require a shared normalizer. The repo has no form/request normalizer; 118 `FormValue` calls are spread across handlers, and JSON input decoders exist in preferences, favorites, batch search, owner-token, and Tor-control endpoints. The only current `type="password"` form control is the pasted owner token, which the spec classifies as ordinary trimmed text. Need finish the exact call-site map and normalize every user text boundary without altering secret handling.
+- [x] PART 1 curl and URL inventory: changed nonconforming test/status curl calls to use the required flags while preserving expected error-status capture; added required flags to generated help examples and GitLab CI curl commands. Runtime docs now use operator-provided service URLs or route-only descriptions; remaining `x.scour.li` references are official-site links only.
+- [x] PART 1 live reload: `ConfigWatcher` fingerprinted config, secrets, and drop-ins but not `{config_dir}/assets/`; asset edits could not trigger branding refresh. Added asset tree content/metadata to the fingerprint and a focused test (not run).
 
 ## Pass 6: Code Flow Trace
 - [x] Offline cache variant flows from server-rendered meta/header through the service worker without exposing raw consent-cookie values — FIXED.
@@ -36,7 +42,7 @@ Started: 2026-12-02
 
 ## Coverage Status
 - [ ] PART 0: reviewed in slices; exhaustive requirement extraction and code comparison remain.
-- [ ] PART 1: read in slices through its architecture, security, naming, documentation, and curl rules; comparisons/fixes in progress, exhaustive coverage not complete.
+- [ ] PART 1: read in slices across its architecture, security, naming, documentation, curl, configuration, and target-audience rules; concrete fixes are recorded above, but the complete user-input boundary map remains.
 - [ ] PART 2
 - [ ] PART 3
 - [ ] PART 4

@@ -33,11 +33,12 @@ do not receive backports unless explicitly noted.
 
 ## Public Endpoints That Help You Stay Secure
 
-- `GET https://x.scour.li/.well-known/security.txt` — machine-readable
-  security contact metadata.
-- `GET https://x.scour.li/server/healthz` — server status, version, build
-  info (no sensitive data).
-- `GET https://x.scour.li/server/contact` — public contact page.
+On a Vidveil deployment, these routes provide security information. Replace
+the route with your instance URL when making a request:
+
+- `GET /.well-known/security.txt` — machine-readable security contact metadata.
+- `GET /server/healthz` — server status, version, build info (no sensitive data).
+- `GET /server/contact` — public contact page.
 
 ## Out of Scope
 

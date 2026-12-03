@@ -32,5 +32,5 @@ current complete list.
 
 ## List All Bangs
 
-View all available bangs at `https://x.scour.li/api/v1/bangs` or use the
+View all available bangs at `/api/v1/bangs` or use the
 autocomplete endpoint described in the [API overview](../api.md).

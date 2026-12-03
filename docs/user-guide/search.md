@@ -4,7 +4,7 @@
 
 Enter your search query in the search box and press Enter.
 
-For the public deployment, start at `https://x.scour.li/`.
+For the public deployment, start at `/`.
 
 ## Filtering Results
 

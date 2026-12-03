@@ -1,6 +1,9 @@
 # REST API
 
-Base URL: `https://x.scour.li/api/v1`
+Route prefix: `/api/v1`
+
+Examples use relative routes. Replace `https://YOUR_SERVER` in runnable
+requests with the deployment URL provided by the server operator.
 
 Public endpoints are available without authentication unless noted otherwise.
 
@@ -38,7 +41,7 @@ in cookies; it does not change server configuration. See
 ## Homepage Content
 
 ```http
-GET https://x.scour.li/api/v1/homepage
+GET /api/v1/homepage
 ```
 
 The response uses the standard success envelope. `data` contains exactly
@@ -70,11 +73,11 @@ homepage data.
 ### JSON Search
 
 ```http
-GET https://x.scour.li/api/v1/search?q={query}&page={page}
+GET /api/v1/search?q={query}&page={page}
 ```
 
 ```bash
-curl -q -LSsf "https://x.scour.li/api/v1/search?q=!ph+amateur&page=1"
+curl -q -LSsf "https://YOUR_SERVER/api/v1/search?q=!ph+amateur&page=1"
 ```
 
 Browser clients may request `display=human` to add localized presentation
@@ -89,7 +92,7 @@ The same endpoint switches to Server-Sent Events when `Accept: text/event-stream
 
 ```bash
 curl -q -LSsfN -H "Accept: text/event-stream" \
-  "https://x.scour.li/api/v1/search?q=test"
+  "https://YOUR_SERVER/api/v1/search?q=test"
 ```
 
 `display_offset` is used by the browser when appending an SSE page so the
@@ -102,26 +105,26 @@ Plain text is available with `Accept: text/plain`:
 
 ```bash
 curl -q -LSsf -H "Accept: text/plain" \
-  "https://x.scour.li/api/v1/search?q=test"
+  "https://YOUR_SERVER/api/v1/search?q=test"
 ```
 
 ### Batch Search
 
 ```http
-POST https://x.scour.li/api/v1/search/batch
+POST /api/v1/search/batch
 ```
 
 ### Supporting search endpoints
 
 ```http
-GET https://x.scour.li/api/v1/bangs
-GET https://x.scour.li/api/v1/bangs/autocomplete?q={partial}
-GET https://x.scour.li/api/v1/engines
-GET https://x.scour.li/api/v1/engines/health
-GET https://x.scour.li/api/v1/engines/{name}
-GET https://x.scour.li/api/v1/stats
-GET https://x.scour.li/api/v1/proxy/thumbnails?url={url}
-GET https://x.scour.li/api/v1/proxy/videos?url={url}
+GET /api/v1/bangs
+GET /api/v1/bangs/autocomplete?q={partial}
+GET /api/v1/engines
+GET /api/v1/engines/health
+GET /api/v1/engines/{name}
+GET /api/v1/stats
+GET /api/v1/proxy/thumbnails?url={url}
+GET /api/v1/proxy/videos?url={url}
 ```
 
 The proxy endpoints validate upstream destinations and return proxied media.
@@ -131,26 +134,26 @@ on the source engine and its supported preview data.
 ## Bangs
 
 ```http
-GET https://x.scour.li/api/v1/bangs
-GET https://x.scour.li/api/v1/bangs/autocomplete?q={partial}
+GET /api/v1/bangs
+GET /api/v1/bangs/autocomplete?q={partial}
 ```
 
 ## Engines
 
 ```http
-GET https://x.scour.li/api/v1/engines
-GET https://x.scour.li/api/v1/engines/health
-GET https://x.scour.li/api/v1/engines/{name}
-GET https://x.scour.li/api/v1/stats
-GET https://x.scour.li/api/v1/version
+GET /api/v1/engines
+GET /api/v1/engines/health
+GET /api/v1/engines/{name}
+GET /api/v1/stats
+GET /api/v1/version
 ```
 
 ## Health
 
 ```http
-GET https://x.scour.li/api/v1/server/healthz
-GET https://x.scour.li/api/v1/server/healthz.txt
-GET https://x.scour.li/server/healthz
+GET /api/v1/server/healthz
+GET /api/v1/server/healthz.txt
+GET /server/healthz
 ```
 
 `/server/healthz` is the canonical frontend health route. The versioned API
@@ -185,10 +188,10 @@ Guest preferences are cookie based and need no API token. The API can read and
 partially update preferences, or export/import them for another device:
 
 ```http
-GET  https://x.scour.li/api/v1/server/preferences
-POST https://x.scour.li/api/v1/server/preferences
-GET  https://x.scour.li/api/v1/server/preferences/sync
-GET  https://x.scour.li/api/v1/server/preferences/sync/import?theme=dark&lang=en
+GET  /api/v1/server/preferences
+POST /api/v1/server/preferences
+GET  /api/v1/server/preferences/sync
+GET  /api/v1/server/preferences/sync/import?theme=dark&lang=en
 ```
 
 `POST /server/preferences` accepts JSON or form fields and applies a partial
@@ -216,9 +219,9 @@ token (`server.token`). The canonical route and both direct aliases accept Strea
 JSON-RPC POST requests; GET and DELETE return 405.
 
 ```http
-POST https://x.scour.li/api/v1/server/mcp
-POST https://x.scour.li/api/mcp
-POST https://x.scour.li/mcp
+POST /api/v1/server/mcp
+POST /api/mcp
+POST /mcp
 Authorization: Bearer {linked-owner-token}
 Content-Type: application/json
 Accept: application/json, text/event-stream
@@ -254,11 +257,11 @@ Favorites are private to an anonymous owner. API requests use a Bearer owner
 token; the browser owner cookie is not accepted by API routes.
 
 ```http
-GET    https://x.scour.li/api/v1/favorites
-POST   https://x.scour.li/api/v1/favorites
-DELETE https://x.scour.li/api/v1/favorites/{id}
-DELETE https://x.scour.li/api/v1/favorites
-POST   https://x.scour.li/api/v1/favorites/import
+GET    /api/v1/favorites
+POST   /api/v1/favorites
+DELETE /api/v1/favorites/{id}
+DELETE /api/v1/favorites
+POST   /api/v1/favorites/import
 ```
 
 Favorites import accepts the exported JSON array/object format. It also accepts
@@ -290,29 +293,29 @@ for automation; only the primary token can manage linked tokens.
 ## Server information and operator endpoints
 
 ```http
-GET  https://x.scour.li/api/v1/server/about
-GET  https://x.scour.li/api/v1/server/privacy
-GET  https://x.scour.li/api/v1/server/dpo
-GET  https://x.scour.li/api/v1/server/help
-GET  https://x.scour.li/api/v1/server/help/mcp
-GET  https://x.scour.li/api/v1/server/terms
-GET  https://x.scour.li/api/v1/server/security
-GET  https://x.scour.li/api/v1/server/security/policy
-GET  https://x.scour.li/api/v1/server/security/thanks
-GET  https://x.scour.li/api/v1/server/contact
-POST https://x.scour.li/api/v1/server/contact
-GET  https://x.scour.li/api/v1/server/auth/check
-POST https://x.scour.li/api/v1/server/reports/default
-POST https://x.scour.li/api/v1/server/reports/nel
-POST https://x.scour.li/api/v1/server/reports/csp
-POST https://x.scour.li/api/v1/server/reports/deprecation
-POST https://x.scour.li/api/v1/server/reports/intervention
-POST https://x.scour.li/api/v1/server/reports/crash
-POST https://x.scour.li/api/v1/server/reports/error
-GET  https://x.scour.li/api/v1/server/metrics/loki
-GET  https://x.scour.li/api/v1/version
-GET  https://x.scour.li/api/autodiscover
-GET  https://x.scour.li/api/v1/cli/binaries/{filename}
+GET  /api/v1/server/about
+GET  /api/v1/server/privacy
+GET  /api/v1/server/dpo
+GET  /api/v1/server/help
+GET  /api/v1/server/help/mcp
+GET  /api/v1/server/terms
+GET  /api/v1/server/security
+GET  /api/v1/server/security/policy
+GET  /api/v1/server/security/thanks
+GET  /api/v1/server/contact
+POST /api/v1/server/contact
+GET  /api/v1/server/auth/check
+POST /api/v1/server/reports/default
+POST /api/v1/server/reports/nel
+POST /api/v1/server/reports/csp
+POST /api/v1/server/reports/deprecation
+POST /api/v1/server/reports/intervention
+POST /api/v1/server/reports/crash
+POST /api/v1/server/reports/error
+GET  /api/v1/server/metrics/loki
+GET  /api/v1/version
+GET  /api/autodiscover
+GET  /api/v1/cli/binaries/{filename}
 ```
 
 `GET /api/{api_version}/server/help` returns `{title, content, format, pages}`.
@@ -383,8 +386,8 @@ does not expose logs, target URLs, tenant IDs, credentials, or raw errors. Only 
 The generated discovery document is served at both locations:
 
 ```http
-GET https://x.scour.li/.well-known/llms.txt
-GET https://x.scour.li/llms.txt
+GET /.well-known/llms.txt
+GET /llms.txt
 ```
 
 The discovery file is always served and has no enable switch. Configure its
@@ -395,7 +398,7 @@ does not advertise metrics or operator-only operations.
 
 ## API Documentation
 
-- OpenAPI UI: `https://x.scour.li/server/docs/swagger`
-- OpenAPI JSON: `https://x.scour.li/api/v1/server/swagger` (alias: `/api/swagger`)
-- GraphQL endpoint: `https://x.scour.li/api/v1/server/graphql` (alias: `/api/graphql`)
-- GraphiQL explorer: `https://x.scour.li/server/docs/graphql`
+- OpenAPI UI: `/server/docs/swagger`
+- OpenAPI JSON: `/api/v1/server/swagger` (alias: `/api/swagger`)
+- GraphQL endpoint: `/api/v1/server/graphql` (alias: `/api/graphql`)
+- GraphiQL explorer: `/server/docs/graphql`

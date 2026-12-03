@@ -75,8 +75,8 @@ See [Configuration](configuration.md) for details.
 
 - [Source repository](https://github.com/apimgr/vidveil)
 - [Official site](https://x.scour.li)
-- [OpenAPI documentation](https://x.scour.li/server/docs/swagger)
-- [GraphiQL explorer](https://x.scour.li/server/docs/graphql)
+- OpenAPI UI: `/server/docs/swagger`
+- GraphiQL explorer: `/server/docs/graphql`
 
 ## License
 

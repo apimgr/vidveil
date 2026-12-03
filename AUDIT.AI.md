@@ -36,7 +36,7 @@ Started: 2026-12-02
 
 ## Coverage Status
 - [ ] PART 0: reviewed in slices; exhaustive requirement extraction and code comparison remain.
-- [ ] PART 1
+- [ ] PART 1: read in slices through its architecture, security, naming, documentation, and curl rules; comparisons/fixes in progress, exhaustive coverage not complete.
 - [ ] PART 2
 - [ ] PART 3
 - [ ] PART 4

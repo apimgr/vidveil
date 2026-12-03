@@ -1,6 +1,6 @@
 # GraphQL API
 
-The versioned endpoint is `https://x.scour.li/api/v1/server/graphql` and
+The versioned endpoint is `/api/v1/server/graphql` and
 accepts POST and query-only GET requests. The unversioned `/api/graphql` alias
 also accepts POST and query-only GET requests. GET parameters are `query`,
 optional JSON `variables`, and optional `operationName`. A GET without `query`
@@ -16,7 +16,7 @@ PART 20's internal metrics endpoints remain outside the GraphQL surface.
 Mutating routes, including contact submissions and preference import, remain
 REST-only.
 
-GraphiQL interface: `https://x.scour.li/server/docs/graphql`
+GraphiQL interface: `/server/docs/graphql`
 
 ## Query fields
 

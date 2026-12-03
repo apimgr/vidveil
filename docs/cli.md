@@ -63,7 +63,7 @@ graphics loader. BSD uses the TUI/CLI build.
 |------|-------------|
 | `--shell <command>` | Shell integration: `completions`, `init`, or `--help` |
 | `--config <file\|path>` | Config file name or path. Bare names resolve inside the platform config directory and default to `.yml`. |
-| `--server <url>` | Server address (default: `https://x.scour.li`) |
+| `--server <url>` | Server address (from config or environment; otherwise set it explicitly) |
 | `--token <token>` | API token for authentication |
 | `--token-file <path>` | Read token from file |
 | `--output <format>` | Output format: `json`, `yaml`, `csv`, `table`, `plain` (default: `table`) |
@@ -353,7 +353,7 @@ When `--config` is provided, the client resolves it like this:
 
 ```yaml
 server:
-  primary: "https://x.scour.li"
+  primary: ""
   cluster: []
   api_version: v1
   timeout: 30s
@@ -401,7 +401,7 @@ In practice:
 2. Environment variables such as `VIDVEIL_SERVER_PRIMARY`, `VIDVEIL_SERVER_TIMEOUT`, `VIDVEIL_TOKEN`, `VIDVEIL_OUTPUT_FORMAT`, `VIDVEIL_OUTPUT_COLOR`, `VIDVEIL_DEBUG`, and compatibility aliases like `VIDVEIL_SERVER` and `VIDVEIL_CLI_TOKEN`
 3. Default `cli.yml` config file
 4. Default token file
-5. Built-in defaults such as `https://x.scour.li` and a 30 second timeout
+5. Built-in defaults such as the 30 second timeout; there is no built-in server URL
 
 ## Token Storage
 

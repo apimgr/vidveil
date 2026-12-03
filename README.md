@@ -110,7 +110,7 @@ sudo mv vidveil-cli-linux-amd64 /usr/local/bin/vidveil-cli
 
 ```bash
 # Connect to server (creates the default cli.yml)
-vidveil-cli --server https://x.scour.li --token YOUR_API_TOKEN
+vidveil-cli --server https://YOUR_SERVER --token YOUR_API_TOKEN
 ```
 
 ### Usage
@@ -201,7 +201,7 @@ for the requested upstream page. Omitting an engine selection searches all
 enabled engines.
 
 ```
-GET https://x.scour.li/api/v1/search?q={query}&page={page}&engines={engines}
+GET /api/v1/search?q={query}&page={page}&engines={engines}
 ```
 
 **Parameters:**
@@ -216,7 +216,7 @@ GET https://x.scour.li/api/v1/search?q={query}&page={page}&engines={engines}
 ### Homepage
 
 ```http
-GET https://x.scour.li/api/v1/homepage
+GET /api/v1/homepage
 ```
 
 Returns the homepage title, description, and sections in the standard success
@@ -241,35 +241,35 @@ envelope. The `/` HTML page renders the same content.
 ### Search Stream (SSE)
 
 ```
-GET https://x.scour.li/api/v1/search?q={query}
+GET /api/v1/search?q={query}
 Accept: text/event-stream
 ```
 
-Returns Server-Sent Events with results as each engine responds. The same `https://x.scour.li/api/v1/search` endpoint switches to SSE mode when the `Accept: text/event-stream` header is present.
+Returns Server-Sent Events with results as each engine responds. The same `/api/v1/search` endpoint switches to SSE mode when the `Accept: text/event-stream` header is present.
 
 ### Bangs
 
 ```
-GET https://x.scour.li/api/v1/bangs
-GET https://x.scour.li/api/v1/bangs/autocomplete?q={partial}
+GET /api/v1/bangs
+GET /api/v1/bangs/autocomplete?q={partial}
 ```
 
 ### Engines
 
 ```
-GET https://x.scour.li/api/v1/engines
-GET https://x.scour.li/api/v1/engines/{name}
+GET /api/v1/engines
+GET /api/v1/engines/{name}
 ```
 
 ### Health
 
 ```
-GET https://x.scour.li/api/v1/server/healthz
-GET https://x.scour.li/api/v1/server/healthz.txt
-GET https://x.scour.li/server/healthz.txt
+GET /api/v1/server/healthz
+GET /api/v1/server/healthz.txt
+GET /server/healthz.txt
 ```
 
-The canonical frontend health route is `https://x.scour.li/server/healthz`.
+The canonical frontend health route is `/server/healthz`.
 API health is JSON by default; request the `.txt` form or send
 `Accept: text/plain` for text. The root `/healthz` alias is disabled by
 default and has no suffix form.
@@ -284,29 +284,29 @@ health state, and requires correcting the cause and restarting the service.
 
 | Endpoint | Description |
 |----------|-------------|
-| `https://x.scour.li/server/about` | Application description and version |
-| `https://x.scour.li/server/privacy` | Configured privacy policy |
-| `https://x.scour.li/server/dpo` | DPO contact and privacy-policy link |
-| `https://x.scour.li/server/help` | Application help |
-| `https://x.scour.li/server/terms` | Terms of service |
-| `https://x.scour.li/server/security` | Security contacts and reporting guidance |
-| `https://x.scour.li/server/security/policy` | Coordinated disclosure policy |
-| `https://x.scour.li/server/security/thanks` | Security researcher acknowledgments |
-| `https://x.scour.li/server/security/report/{tracking_id}` | One-time security report status |
-| `https://x.scour.li/server/healthz` | Public health page |
-| `https://x.scour.li/server/docs/swagger` | Swagger UI |
-| `https://x.scour.li/api/v1/server/swagger` | OpenAPI JSON (`/api/swagger` alias) |
-| `https://x.scour.li/api/v1/server/graphql` | GraphQL endpoint (POST and query-only GET; POST alias at `/api/graphql`) |
-| `https://x.scour.li/server/docs/graphql` | GraphiQL playground |
-| `https://x.scour.li/server/help/mcp` | MCP connection guide |
-| `https://x.scour.li/server/preferences/tokens` | Restore and manage owner tokens |
-| `https://x.scour.li/server/preferences/sync` | Export and import browser preferences |
-| `https://x.scour.li/server/preferences` | Configure visitor preferences |
-| `https://x.scour.li/server/contact` | Contact form and public contact details |
-| `https://x.scour.li/feed.xml` | Atom feed of privacy-filtered recent searches |
-| `https://x.scour.li/rss.xml` | RSS feed of privacy-filtered recent searches |
-| `https://x.scour.li/.well-known/llms.txt` | AI-agent discovery (`/llms.txt` alias) |
-| `https://x.scour.li/mcp` | MCP Streamable HTTP endpoint |
+| `/server/about` | Application description and version |
+| `/server/privacy` | Configured privacy policy |
+| `/server/dpo` | DPO contact and privacy-policy link |
+| `/server/help` | Application help |
+| `/server/terms` | Terms of service |
+| `/server/security` | Security contacts and reporting guidance |
+| `/server/security/policy` | Coordinated disclosure policy |
+| `/server/security/thanks` | Security researcher acknowledgments |
+| `/server/security/report/{tracking_id}` | One-time security report status |
+| `/server/healthz` | Public health page |
+| `/server/docs/swagger` | Swagger UI |
+| `/api/v1/server/swagger` | OpenAPI JSON (`/api/swagger` alias) |
+| `/api/v1/server/graphql` | GraphQL endpoint (POST and query-only GET; POST alias at `/api/graphql`) |
+| `/server/docs/graphql` | GraphiQL playground |
+| `/server/help/mcp` | MCP connection guide |
+| `/server/preferences/tokens` | Restore and manage owner tokens |
+| `/server/preferences/sync` | Export and import browser preferences |
+| `/server/preferences` | Configure visitor preferences |
+| `/server/contact` | Contact form and public contact details |
+| `/feed.xml` | Atom feed of privacy-filtered recent searches |
+| `/rss.xml` | RSS feed of privacy-filtered recent searches |
+| `/.well-known/llms.txt` | AI-agent discovery (`/llms.txt` alias) |
+| `/mcp` | MCP Streamable HTTP endpoint |
 
 ---
 
@@ -327,7 +327,7 @@ Use bang shortcuts to search specific engines:
 
 **Multiple bangs**: `!ph !rt amateur` searches both PornHub and RedTube.
 
-**Full list**: See `https://x.scour.li/api/v1/bangs` for bang shortcuts for the 27 registered engines.
+**Full list**: See `/api/v1/bangs` for bang shortcuts for the 27 registered engines.
 
 ### Supported Engines
 
@@ -336,8 +336,8 @@ The 27 registered engine IDs are `3movs`, `alphaporno`, `anyporn`, `drtuber`,
 `pornhat`, `pornflip`, `pornhub`, `pornone`, `porntop`, `porntrex`,
 `redtube`, `sunporno`, `tnaflix`, `tube8`, `xbabe`, `xhamster`, `xnxx`,
 `xxxymovies`, `xvideos`, `youporn`, and `youjizz`. Current bang shortcuts and runtime
-availability are returned by the [engines API](https://x.scour.li/api/v1/engines)
-and [bangs API](https://x.scour.li/api/v1/bangs).
+availability are returned by the engines API (`/api/v1/engines`) and bangs API
+(`/api/v1/bangs`).
 
 ### Operator Management
 

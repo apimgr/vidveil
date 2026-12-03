@@ -6,7 +6,8 @@ text/plain`; only the listed endpoints expose a `.txt` path. Search also
 supports Server-Sent Events when requested with `Accept: text/event-stream`.
 Errors use the standard error envelope.
 
-When using the public deployment, the base URL is `https://x.scour.li`.
+Examples use relative routes. For a runnable request, replace `https://YOUR_SERVER`
+with the deployment URL provided by the server operator.
 
 ## Detailed Pages
 

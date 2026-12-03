@@ -266,15 +266,20 @@ func (m *Manager) IssuePrimary(ctx context.Context) (IssuedToken, error) {
 
 // Authenticate resolves an active owner token and updates bounded last-use data.
 func (m *Manager) Authenticate(ctx context.Context, raw string) (Principal, error) {
-	return m.authenticate(ctx, raw, true)
+	return m.authenticate(ctx, raw, true, true)
 }
 
 // ValidateOnly checks an owner token without changing last-use metadata.
 func (m *Manager) ValidateOnly(ctx context.Context, raw string) (Principal, error) {
-	return m.authenticate(ctx, raw, false)
+	return m.authenticate(ctx, raw, false, true)
 }
 
-func (m *Manager) authenticate(ctx context.Context, raw string, updateLastUsed bool) (Principal, error) {
+// ValidateReadOnly checks an owner token without updating use data or rewrapping its digest.
+func (m *Manager) ValidateReadOnly(ctx context.Context, raw string) (Principal, error) {
+	return m.authenticate(ctx, raw, false, false)
+}
+
+func (m *Manager) authenticate(ctx context.Context, raw string, updateLastUsed, allowRewrap bool) (Principal, error) {
 	if !isOwnerToken(raw) {
 		return Principal{}, ErrInvalidToken
 	}
@@ -336,7 +341,7 @@ func (m *Manager) authenticate(ctx context.Context, raw string, updateLastUsed b
 	if found == nil || found.owner == "system" || found.revoked.Valid || (found.expires.Valid && found.expires.Int64 <= now) {
 		return Principal{}, ErrInvalidToken
 	}
-	if len(rewrites) > 0 || updateLastUsed && (!found.used.Valid || found.used.Int64 <= now-60) {
+	if allowRewrap && len(rewrites) > 0 || updateLastUsed && (!found.used.Valid || found.used.Int64 <= now-60) {
 		err := m.db.Write(ctx, func(tx *sql.Tx) error {
 			if _, err := tx.ExecContext(ctx, `UPDATE api_tokens SET token_prefix = token_prefix WHERE 0`); err != nil {
 				return err
@@ -344,9 +349,11 @@ func (m *Manager) authenticate(ctx context.Context, raw string, updateLastUsed b
 			if err := secreport.ValidateCurrentEncryptionKey(ctx, tx, currentKey); err != nil {
 				return err
 			}
-			for _, rewrite := range rewrites {
-				if _, err := tx.ExecContext(ctx, `UPDATE api_tokens SET token_hash = ? WHERE `+m.idColumn+` = ?`, rewrite.value, rewrite.id); err != nil {
-					return fmt.Errorf("rewrite owner-token digest %s with current key: %w", rewrite.id, err)
+			if allowRewrap {
+				for _, rewrite := range rewrites {
+					if _, err := tx.ExecContext(ctx, `UPDATE api_tokens SET token_hash = ? WHERE `+m.idColumn+` = ?`, rewrite.value, rewrite.id); err != nil {
+						return fmt.Errorf("rewrite owner-token digest %s with current key: %w", rewrite.id, err)
+					}
 				}
 			}
 			if updateLastUsed && (!found.used.Valid || found.used.Int64 <= now-60) {

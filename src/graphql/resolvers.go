@@ -7,11 +7,12 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/apimgr/vidveil/src/common/httputil"
 	"github.com/apimgr/vidveil/src/server/model"
 	"github.com/apimgr/vidveil/src/server/service/engine"
 )
 
-type queryResolver struct{ handler *Handler }
+type queryResolver struct{ handler *GraphQLHandler }
 
 type searchArgs struct {
 	Query   string
@@ -42,7 +43,8 @@ func (r *queryResolver) Search(ctx context.Context, args searchArgs) (*searchRes
 	if query == "" {
 		return nil, resolverError{code: "BAD_REQUEST", message: "query must not be empty"}
 	}
-	if r.handler.searchRecorder != nil {
+	request, hasRequest := ctx.Value(requestContextKey{}).(*http.Request)
+	if r.handler.searchRecorder != nil && (!hasRequest || !httputil.IsHeadRequest(request)) {
 		r.handler.searchRecorder(query)
 	}
 	var names []string

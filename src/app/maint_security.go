@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/apimgr/vidveil/src/config"
+	"github.com/apimgr/vidveil/src/common/i18n"
 	"github.com/apimgr/vidveil/src/server/service/email"
 	"github.com/apimgr/vidveil/src/server/service/logging"
 	"github.com/apimgr/vidveil/src/server/service/secreport"
@@ -96,7 +97,9 @@ func handleMaintenanceSecurity(arg, configDir, dataDir string) error {
 			from := appConfig.Server.Notifications.Email.From
 			fromAddr := from.Email
 			if fromAddr == "" {
-				fromAddr = "no-reply@" + appConfig.Server.FQDN
+				if fqdn := config.GetFQDN(); fqdn != "" {
+					fromAddr = "no-reply@" + fqdn
+				}
 			}
 			fromName := from.Name
 			if fromName == "" {
@@ -135,7 +138,7 @@ func handleMaintenanceSecurity(arg, configDir, dataDir string) error {
 		return nil
 	case "update":
 		if len(fields) < 2 {
-			return errors.New("usage: --maintenance security update TRACKING_ID [--status STATUS] [--comment TEXT] [--disclosure-date YYYY-MM-DD] [--severity LEVEL]")
+			return errors.New("usage: --maintenance security update TRACKING_ID [--status STATUS] [--comment TEXT] [--disclosure-date YYYY-MM-DD] [--severity LEVEL] [--cve CVE-ID]")
 		}
 		update := secreport.UpdateInput{}
 		for i := 2; i < len(fields); i++ {
@@ -163,6 +166,11 @@ func handleMaintenanceSecurity(arg, configDir, dataDir string) error {
 					return fmt.Errorf("invalid disclosure date %q", value)
 				}
 				update.DisclosureDate = &date
+			case "--cve":
+				if !secreport.ValidateCVEID(value) {
+					return maintenanceSecurityExitError{code: 2, err: fmt.Errorf("invalid CVE identifier %q; expected CVE-YYYY-NNNN", value)}
+				}
+				update.CVEID = &value
 			default:
 				return fmt.Errorf("unknown security update option %q", fields[i])
 			}
@@ -177,24 +185,91 @@ func handleMaintenanceSecurity(arg, configDir, dataDir string) error {
 		if err := logSecurityMaintenance(configDir, dataDir, "security.report_updated", fields[1], map[string]interface{}{"old_status": result.OldStatus, "new_status": result.NewStatus}); err != nil {
 			return err
 		}
-		appConfig, _, configErr := config.LoadAppConfig(configDir, dataDir)
-		if configErr == nil {
-			previousKey, valid, _ := secret.LoadPreviousEncryptionKey(ctx, db, appConfig.Server.Security.EncryptionKey, time.Now().UTC())
-			if !valid {
-				previousKey = ""
-			}
-			if contact, contactErr := secreport.GetContactWithPrevious(ctx, db, fields[1], appConfig.Server.Security.EncryptionKey, previousKey); contactErr == nil && contact.Email != "" {
-				notifier := email.NewEmailService(appConfig)
-				body := "The status of your coordinated-disclosure report has changed.\n\nTracking ID: " + fields[1] + "\nStatus: " + result.NewStatus + "\n"
-				_ = notifier.SendRaw(contact.Email, "Security report status updated - "+fields[1], body)
-			} else if contactErr != nil && !strings.Contains(contactErr.Error(), "has no contact details") {
-				_ = logSecurityMaintenance(configDir, dataDir, "security.decrypt_failed", fields[1], map[string]interface{}{"table": "security_reports", "column": "contact_enc"})
-			}
+		if result.OldStatus != result.NewStatus || result.CVEAssigned {
+			return notifySecurityResearcher(ctx, db, configDir, dataDir, fields[1], result)
 		}
 		return nil
 	default:
 		return fmt.Errorf("unknown security report action %q", fields[0])
 	}
+}
+
+type maintenanceSecurityExitError struct {
+	code int
+	err  error
+}
+
+func (e maintenanceSecurityExitError) Error() string { return e.err.Error() }
+func (e maintenanceSecurityExitError) Unwrap() error { return e.err }
+
+func securityExitCode(err error) int {
+	var exitError maintenanceSecurityExitError
+	if errors.As(err, &exitError) {
+		return exitError.code
+	}
+	return 1
+}
+
+func notifySecurityResearcher(ctx context.Context, db secreport.Store, configDir, dataDir, trackingID string, result *secreport.UpdateResult) error {
+	appConfig, _, err := config.LoadAppConfig(configDir, dataDir)
+	if err != nil {
+		return fmt.Errorf("load security notification settings: %w", err)
+	}
+	previousKey, valid, err := secret.LoadPreviousEncryptionKey(ctx, db, appConfig.Server.Security.EncryptionKey, time.Now().UTC())
+	if err != nil {
+		return fmt.Errorf("load previous security encryption key: %w", err)
+	}
+	if !valid {
+		previousKey = ""
+	}
+	contact, err := secreport.GetContactWithPrevious(ctx, db, trackingID, appConfig.Server.Security.EncryptionKey, previousKey)
+	if err != nil {
+		if strings.Contains(err.Error(), "has no contact details") {
+			return nil
+		}
+		logErr := logSecurityMaintenance(configDir, dataDir, "security.decrypt_failed", trackingID, map[string]interface{}{"table": "security_reports", "column": "contact_enc"})
+		if logErr != nil {
+			return fmt.Errorf("decrypt researcher contact: %v; record audit failure: %w", err, logErr)
+		}
+		return fmt.Errorf("decrypt researcher contact: %w", err)
+	}
+	if contact.Email == "" {
+		return nil
+	}
+
+	notifier := email.NewEmailServiceAt(appConfig, config.GetAppPaths(configDir, dataDir).Config)
+	host, port, tlsMode, warnings := email.ResolveSMTPSettings(appConfig.Server.Notifications.Email.SMTP.Host, appConfig.Server.Notifications.Email.SMTP.Port, appConfig.Server.Notifications.Email.SMTP.TLS)
+	for _, warning := range warnings {
+		fmt.Fprintln(os.Stderr, "WARN:", warning)
+	}
+	if host == "" {
+		host, port = email.AutodetectSMTP(email.SMTPAutodetectHosts(config.GetFQDN()), nil)
+	}
+	if host == "" || email.TestSMTPConfigMode(host, port, tlsMode) != nil {
+		return nil
+	}
+	notifier.SetRuntimeSMTP(host, port)
+	notifier.SetTransportAvailable(true)
+
+	locale := contact.Language
+	if _, ok := i18n.LocaleInfoFor(locale); !ok {
+		locale = i18n.DefaultLocale
+	}
+	vars := map[string]string{
+		"tracking_id": trackingID,
+		"status": result.NewStatus,
+		"status_subject": i18n.TranslateFormat(locale, "email.security_report_status.subject", "app_name", appConfig.Server.Branding.Title),
+		"status_message": i18n.Translate(locale, "email.security_report_status.message"),
+		"tracking_id_label": i18n.Translate(locale, "email.security_report_status.tracking_id"),
+		"status_label": i18n.Translate(locale, "email.security_report_status.status"),
+	}
+	if result.CVEID != "" {
+		vars["cve_line"] = i18n.TranslateFormat(locale, "email.security_report_status.cve", "cve_id", result.CVEID)
+	}
+	if err := notifier.Send("security_report_status", contact.Email, vars); err != nil {
+		return fmt.Errorf("send security report status notice: %w", err)
+	}
+	return nil
 }
 
 func logSecurityMaintenance(configDir, dataDir, event, trackingID string, details map[string]interface{}) error {

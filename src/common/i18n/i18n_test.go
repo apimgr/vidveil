@@ -3,12 +3,16 @@
 package i18n
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"regexp"
 	"sort"
 	"testing"
+	"time"
 )
 
 func TestNew(t *testing.T) {
@@ -137,6 +141,18 @@ func TestLanguageRegistryMatchesEmbeddedLocales(t *testing.T) {
 		if info.NativeName == "" || (info.Direction != "ltr" && info.Direction != "rtl") || len(info.PluralCategories) == 0 {
 			t.Errorf("incomplete locale registry entry: %#v", info)
 		}
+	}
+}
+
+func TestConfiguredAvailableLocalesRestrictRequestMatching(t *testing.T) {
+	translator := newTranslator()
+	translator.SetAvailableLocales([]string{"en", "fr"})
+	request := httptest.NewRequest(http.MethodGet, "/?lang=ja", nil)
+	if got := translator.GetLocale(request); got != DefaultLocale {
+		t.Fatalf("disabled query locale = %q, want English fallback", got)
+	}
+	if got := translator.AvailableLocales(); len(got) != 2 || got[0] != "en" || got[1] != "fr" {
+		t.Fatalf("configured locales = %#v, want [en fr]", got)
 	}
 }
 
@@ -659,7 +675,7 @@ func TestMiddlewareAllPaths(t *testing.T) {
 
 	wrapped := tr.Middleware(noop)
 
-	t.Run("query_param_sets_cookie_and_locale", func(t *testing.T) {
+	t.Run("query_param_is_one_shot_without_consent", func(t *testing.T) {
 		req := httptest.NewRequest("GET", "/?lang=ar", nil)
 		rr := httptest.NewRecorder()
 		wrapped.ServeHTTP(rr, req)
@@ -668,31 +684,39 @@ func TestMiddlewareAllPaths(t *testing.T) {
 			t.Errorf("Middleware ?lang=ar: locale =%q, want ar", got)
 		}
 
-		// Cookie must have been written.
-		found := false
 		for _, c := range rr.Result().Cookies() {
-			if c.Name == "lang" && c.Value == "ar" {
-				if c.HttpOnly {
-					t.Error("lang preference cookie must remain available to browser clients")
-				}
-				found = true
-				break
+			if c.Name == "lang" {
+				t.Error("Middleware wrote lang cookie without preference consent")
 			}
 		}
-		if !found {
-			t.Error("Middleware ?lang=ar: lang cookie not set in response")
+	})
+
+	t.Run("query_param_persists_after_preference_consent", func(t *testing.T) {
+		req := httptest.NewRequest("GET", "/?lang=ar", nil)
+		req.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.QueryEscape(`{"preferences":true}`)})
+		rr := httptest.NewRecorder()
+		wrapped.ServeHTTP(rr, req)
+		for _, c := range rr.Result().Cookies() {
+			if c.Name == "lang" && c.Value == "ar" {
+				if c.HttpOnly || c.MaxAge != 365*24*60*60 {
+					t.Errorf("lang cookie attributes = %+v", c)
+				}
+				return
+			}
 		}
+		t.Error("Middleware did not persist lang after preference consent")
 	})
 
 	t.Run("unknown_query_param_ignored", func(t *testing.T) {
 		req := httptest.NewRequest("GET", "/?lang=xx", nil)
-		req.Header.Set("Accept-Language", "en")
+		req.AddCookie(&http.Cookie{Name: "lang", Value: "ar"})
+		req.Header.Set("Accept-Language", "fr")
 		rr := httptest.NewRecorder()
 		wrapped.ServeHTTP(rr, req)
 
 		locale := rr.Header().Get("X-Got-Locale")
-		if locale == "xx" {
-			t.Error("Middleware: unknown ?lang=xx should not be used as locale")
+		if locale != "en" {
+			t.Errorf("Middleware: unsupported ?lang=xx locale = %q, want en", locale)
 		}
 	})
 
@@ -731,6 +755,7 @@ func TestMiddlewareAllPaths(t *testing.T) {
 
 	t.Run("non_tls_cookie_not_secure", func(t *testing.T) {
 		req := httptest.NewRequest("GET", "/?lang=en", nil)
+		req.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.QueryEscape(`{"preferences":true}`)})
 		rr := httptest.NewRecorder()
 		wrapped.ServeHTTP(rr, req)
 
@@ -794,6 +819,55 @@ func TestLocalesFS(t *testing.T) {
 	}
 }
 
+func TestLocaleJSONHandlerServesOnlyEmbeddedSupportedLocales(t *testing.T) {
+	handler := LocaleJSONHandler()
+	request := httptest.NewRequest(http.MethodGet, "/locales/fr.json", nil)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("supported locale status = %d, want 200", response.Code)
+	}
+	if got := response.Header().Get("Content-Type"); got != "application/json; charset=utf-8" {
+		t.Errorf("locale content type = %q", got)
+	}
+	if got := response.Header().Get("Cache-Control"); got != "public, max-age=3600" {
+		t.Errorf("locale cache policy = %q", got)
+	}
+	want, err := localesFS.ReadFile("locales/fr.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.Body.String() != string(want) {
+		t.Fatal("served locale differs from the embedded locale file")
+	}
+
+	unsupported := httptest.NewRecorder()
+	handler.ServeHTTP(unsupported, httptest.NewRequest(http.MethodGet, "/locales/xx.json", nil))
+	if unsupported.Code != http.StatusNotFound {
+		t.Errorf("unsupported locale status = %d, want 404", unsupported.Code)
+	}
+}
+
+func TestFormatTimeUsesLocaleAndDigits(t *testing.T) {
+	instant := time.Date(2026, time.January, 2, 15, 4, 0, 0, time.UTC)
+	if got := FormatTimeInZone(instant, "de", "UTC"); got != "02.01.2026 15:04" {
+		t.Errorf("German timestamp = %q", got)
+	}
+	if got := FormatTimeInZone(instant, "ar", "UTC"); got != "٠٢/٠١/٢٠٢٦ ٣:٠٤ م" {
+		t.Errorf("Arabic timestamp = %q", got)
+	}
+}
+
+func TestFormatTimeUsesUTCForTorRequests(t *testing.T) {
+	t.Setenv("TZ", "Pacific/Honolulu")
+	instant := time.Date(2026, time.January, 2, 15, 4, 0, 0, time.UTC)
+	request := httptest.NewRequest(http.MethodGet, "/", nil)
+	request = request.WithContext(WithTorRequest(request.Context()))
+	if got := FormatTime(request, instant, "en"); got != "01/02/2026 3:04 PM" {
+		t.Errorf("Tor timestamp = %q", got)
+	}
+}
+
 // TestKeyConsistency enforces the locale integrity requirements from AI.md PART 30.
 func TestKeyConsistency(t *testing.T) {
 	// Load all locale files from the embedded FS
@@ -803,6 +877,7 @@ func TestKeyConsistency(t *testing.T) {
 	}
 
 	locales := make(map[string]map[string]json.RawMessage)
+	localeKeyOrders := make(map[string][]string)
 	for _, e := range entries {
 		if e.IsDir() || len(e.Name()) < 6 {
 			continue
@@ -824,12 +899,19 @@ func TestKeyConsistency(t *testing.T) {
 			continue
 		}
 		locales[lang] = m
+		keys, err := orderedJSONKeys(data)
+		if err != nil {
+			t.Errorf("cannot read key order in locales/%s: %v", name, err)
+			continue
+		}
+		localeKeyOrders[lang] = keys
 	}
 
 	enKeys, ok := locales["en"]
 	if !ok {
 		t.Fatal("en.json not found in embedded locales")
 	}
+	enOrder := localeKeyOrders["en"]
 	for _, required := range []string{"ar", "de", "es", "fr", "it", "ja", "zh"} {
 		if _, exists := locales[required]; !exists {
 			t.Errorf("required locale %s.json is missing", required)
@@ -867,6 +949,9 @@ func TestKeyConsistency(t *testing.T) {
 		if lang == "en" {
 			continue
 		}
+		if got := localeKeyOrders[lang]; !sameStringOrder(got, enOrder) {
+			t.Errorf("locale %s key order differs from en.json", lang)
+		}
 		for _, key := range keys {
 			raw, exists := trans[key]
 			if !exists {
@@ -884,6 +969,49 @@ func TestKeyConsistency(t *testing.T) {
 			}
 		}
 	}
+}
+
+func orderedJSONKeys(data []byte) ([]string, error) {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	token, err := decoder.Token()
+	if err != nil {
+		return nil, err
+	}
+	if token != json.Delim('{') {
+		return nil, fmt.Errorf("expected JSON object")
+	}
+	keys := make([]string, 0)
+	for decoder.More() {
+		token, err = decoder.Token()
+		if err != nil {
+			return nil, err
+		}
+		key, ok := token.(string)
+		if !ok {
+			return nil, fmt.Errorf("expected object key, got %T", token)
+		}
+		keys = append(keys, key)
+		var value json.RawMessage
+		if err := decoder.Decode(&value); err != nil {
+			return nil, err
+		}
+	}
+	if _, err := decoder.Token(); err != nil {
+		return nil, err
+	}
+	return keys, nil
+}
+
+func sameStringOrder(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func sameStringSet(a, b []string) bool {

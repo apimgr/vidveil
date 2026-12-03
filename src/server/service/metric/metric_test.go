@@ -9,11 +9,14 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/apimgr/vidveil/src/common/authpad"
 	"github.com/apimgr/vidveil/src/config"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 )
 
 // ---- Application metrics ----
@@ -351,6 +354,44 @@ func TestInstrumentMiddlewarePassesThrough(t *testing.T) {
 	}
 	if rr.Code != http.StatusOK {
 		t.Errorf("expected status 200, got %d", rr.Code)
+	}
+}
+
+func TestRequestMetricPathUsesRouteTemplateAndBoundsUnmatchedPaths(t *testing.T) {
+	router := chi.NewRouter()
+	var matchedPath, unmatchedPath string
+	router.Get("/api/v1/favorites/{favoriteID}", func(w http.ResponseWriter, r *http.Request) {
+		matchedPath = requestMetricPath(r)
+		w.WriteHeader(http.StatusOK)
+	})
+	router.NotFound(func(w http.ResponseWriter, r *http.Request) {
+		unmatchedPath = requestMetricPath(r)
+		http.NotFound(w, r)
+	})
+	handler := InstrumentMiddleware(router)
+	for _, path := range []string{"/api/v1/favorites/1", "/api/v1/favorites/9223372036854775807"} {
+		handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, path, nil))
+	}
+	if matchedPath != "/api/v1/favorites/:id" {
+		t.Fatalf("matched metric path = %q, want normalized route template", matchedPath)
+	}
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/unregistered/random-value", nil))
+	if unmatchedPath != "/:unmatched" {
+		t.Fatalf("unmatched metric path = %q, want bounded placeholder", unmatchedPath)
+	}
+}
+
+func TestAuthAttemptMiddlewareCountsOneDecisionPerRequest(t *testing.T) {
+	counter := AuthAttemptsTotal.WithLabelValues("owner_token", "success")
+	before := testutil.ToFloat64(counter)
+	handler := AuthAttemptMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		RecordAuthAttempt(r, "owner_token", "success")
+		RecordAuthAttempt(r, "operator_token", "failure")
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
+	if got := testutil.ToFloat64(counter) - before; got != 1 {
+		t.Fatalf("authentication metric delta = %v, want 1", got)
 	}
 }
 
@@ -720,11 +761,49 @@ func TestBuildGrafanaDashboardNotEmpty(t *testing.T) {
 	}
 }
 
+func TestGrafanaDashboardIncludesEveryExportedMetricFamily(t *testing.T) {
+	dashboard := buildGrafanaDashboard()
+	panels, ok := dashboard["panels"].([]grafanaPanel)
+	if !ok {
+		t.Fatalf("dashboard panels have unexpected type %T", dashboard["panels"])
+	}
+	expressions := make([]string, 0, len(panels))
+	for _, panel := range panels {
+		for _, target := range panel.Targets {
+			expressions = append(expressions, target.Expr)
+		}
+	}
+	for _, metricName := range []string{
+		"vidveil_app_info", "vidveil_app_uptime_seconds", "vidveil_app_start_timestamp",
+		"vidveil_http_requests_total", "vidveil_http_request_duration_seconds", "vidveil_http_request_size_bytes", "vidveil_http_response_size_bytes", "vidveil_http_active_requests",
+		"vidveil_db_queries_total", "vidveil_db_query_duration_seconds", "vidveil_db_connections_open", "vidveil_db_connections_in_use", "vidveil_db_errors_total", "vidveil_db_busy_total", "vidveil_db_write_wait_seconds",
+		"vidveil_auth_attempts_total", "vidveil_owner_tokens_active",
+		"vidveil_cache_hits_total", "vidveil_cache_misses_total", "vidveil_cache_evictions_total", "vidveil_cache_size", "vidveil_cache_bytes",
+		"vidveil_scheduler_tasks_total", "vidveil_scheduler_task_duration_seconds", "vidveil_scheduler_tasks_running", "vidveil_scheduler_last_run_timestamp",
+		"vidveil_ratelimit_requests_total", "vidveil_ratelimit_blocked_total", "vidveil_contact_blocked_total",
+		"vidveil_system_cpu_usage_percent", "vidveil_system_memory_usage_percent", "vidveil_system_memory_used_bytes", "vidveil_system_memory_total_bytes", "vidveil_system_disk_usage_percent", "vidveil_system_disk_used_bytes", "vidveil_system_disk_total_bytes",
+		"vidveil_go_goroutines", "vidveil_go_mem_alloc_bytes", "vidveil_go_mem_sys_bytes", "vidveil_go_gc_runs_total", "vidveil_go_gc_pause_total_seconds",
+		"vidveil_tor_enabled", "vidveil_tor_running", "vidveil_tor_circuit_established", "vidveil_tor_requests_total",
+		"vidveil_search_queries_total", "vidveil_search_results", "vidveil_search_duration_seconds", "vidveil_engine_requests_total", "vidveil_engine_errors_total", "vidveil_engine_response_time_seconds",
+	} {
+		found := false
+		for _, expression := range expressions {
+			if strings.Contains(expression, metricName) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("Grafana dashboard does not query metric family %s", metricName)
+		}
+	}
+}
+
 // ---- serveGrafanaDashboard ----
 
 func TestServeGrafanaDashboardWritesJSON(t *testing.T) {
 	rr := httptest.NewRecorder()
-	serveGrafanaDashboard(rr)
+	serveGrafanaDashboard(rr, httptest.NewRequest(http.MethodGet, "/server/metrics/grafana", nil))
 	if ct := rr.Header().Get("Content-Type"); ct != "application/json" {
 		t.Errorf("serveGrafanaDashboard Content-Type = %q, want application/json", ct)
 	}

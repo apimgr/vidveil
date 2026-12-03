@@ -8,7 +8,9 @@ import (
 	"time"
 
 	"github.com/apimgr/vidveil/src/config"
+	svcmetrics "github.com/apimgr/vidveil/src/server/service/metric"
 	"github.com/apimgr/vidveil/src/server/service/logging"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 )
 
 func TestNew(t *testing.T) {
@@ -119,6 +121,31 @@ func TestWindowReset(t *testing.T) {
 	// Should be allowed again
 	if !limiter.Allow(ip) {
 		t.Error("Should be allowed after window reset")
+	}
+}
+
+func TestMiddlewareRecordsPerIPAllowedAndLimitedMetrics(t *testing.T) {
+	limiter := NewRateLimiter(true, 1, 60)
+	defer limiter.Stop()
+	middleware := limiter.Middleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	allowed := svcmetrics.RateLimitRequestsTotal.WithLabelValues("per_ip", "allowed")
+	limited := svcmetrics.RateLimitRequestsTotal.WithLabelValues("per_ip", "limited")
+	blocked := svcmetrics.RateLimitBlockedTotal.WithLabelValues("per_ip")
+	allowedBefore, limitedBefore, blockedBefore := testutil.ToFloat64(allowed), testutil.ToFloat64(limited), testutil.ToFloat64(blocked)
+	for i := 0; i < 2; i++ {
+		response := httptest.NewRecorder()
+		middleware.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/", nil))
+	}
+	if got := testutil.ToFloat64(allowed) - allowedBefore; got != 1 {
+		t.Errorf("per-IP allowed metric delta = %v, want 1", got)
+	}
+	if got := testutil.ToFloat64(limited) - limitedBefore; got != 1 {
+		t.Errorf("per-IP limited metric delta = %v, want 1", got)
+	}
+	if got := testutil.ToFloat64(blocked) - blockedBefore; got != 1 {
+		t.Errorf("per-IP blocked metric delta = %v, want 1", got)
 	}
 }
 

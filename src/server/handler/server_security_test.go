@@ -32,6 +32,26 @@ type securityReportEmailCall struct {
 	vars     map[string]string
 }
 
+func TestSecurityResearcherLanguageUsesCookieAcceptLanguageAndConfiguredDefault(t *testing.T) {
+	settings := config.I18NConfig{DefaultLanguage: "de", AvailableLanguages: []string{"en", "de", "fr"}}
+	request := httptest.NewRequest(http.MethodPost, "/server/security/report", nil)
+	request.AddCookie(&http.Cookie{Name: "lang", Value: "fr"})
+	request.Header.Set("Accept-Language", "de;q=1.0,en;q=0.8")
+	if got := securityResearcherLanguage(request, settings); got != "fr" {
+		t.Fatalf("cookie locale = %q, want fr", got)
+	}
+	request = httptest.NewRequest(http.MethodPost, "/server/security/report", nil)
+	request.Header.Set("Accept-Language", "de;q=1.0,en;q=0.8")
+	if got := securityResearcherLanguage(request, settings); got != "de" {
+		t.Fatalf("Accept-Language locale = %q, want de", got)
+	}
+	request = httptest.NewRequest(http.MethodPost, "/server/security/report", nil)
+	request.Header.Set("Accept-Language", "ja")
+	if got := securityResearcherLanguage(request, settings); got != "de" {
+		t.Fatalf("default locale = %q, want de", got)
+	}
+}
+
 type recordingSecurityReportEmailSender struct {
 	calls       []securityReportEmailCall
 	acknowledge error
@@ -44,7 +64,7 @@ func (s *recordingSecurityReportEmailSender) Send(templateName, to string, vars 
 		copied[key] = value
 	}
 	s.calls = append(s.calls, securityReportEmailCall{template: templateName, to: to, vars: copied})
-	if templateName == "security_report_researcher_ack" {
+	if templateName == "security_report_ack" {
 		return s.acknowledge
 	}
 	return nil
@@ -84,6 +104,14 @@ func TestContactSubmissionSendsOneServerRoutedEmail(t *testing.T) {
 	call := sender.calls[0]
 	if call.to != "contact@example.test" || call.vars["reply_to"] != "alice@example.test" || call.vars["subject"] != "Question" {
 		t.Fatalf("unexpected contact delivery: %#v", call)
+	}
+}
+
+func TestSecurityReportBodyTrimsTextFields(t *testing.T) {
+	got := string(securityReportBody(" high ", " API ", " /search ", " Summary ", " Steps ", " Impact ", " Fix "))
+	want := "Severity: high\nComponent: API\nEndpoint: /search\nSummary: Summary\n\nSteps to reproduce:\nSteps\n\nImpact:\nImpact\n\nSuggested fix:\nFix\n"
+	if got != want {
+		t.Fatalf("securityReportBody() = %q, want %q", got, want)
 	}
 }
 
@@ -410,10 +438,10 @@ func TestSecurityReportSendsSingleMaintainerNoticeAndOptionalAcknowledgment(t *t
 				t.Errorf("maintainer notice must carry only the warning and encrypted attachment: %+v", sender.calls[0])
 			}
 			ack := sender.calls[1]
-			if ack.template != "security_report_researcher_ack" || ack.to != "researcher@example.com" {
+			if ack.template != "security_report_ack" || ack.to != "researcher@example.com" {
 				t.Errorf("researcher acknowledgment = %+v", ack)
 			}
-			if len(ack.vars) != 2 || ack.vars["tracking_id"] == "" || !strings.Contains(ack.vars["report_status_url"], "/server/security/report/") {
+			if len(ack.vars) != 2 || ack.vars["tracking_id"] == "" || !strings.Contains(ack.vars["status_url"], "/server/security/report/") {
 				t.Errorf("acknowledgment variables must contain only tracking_id and status URL: %+v", ack.vars)
 			}
 			if got := strings.Contains(rr.Body.String(), "Check your email"); got != tc.wantEmail {

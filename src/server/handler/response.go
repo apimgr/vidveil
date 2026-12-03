@@ -475,6 +475,24 @@ func sendSuccess(w http.ResponseWriter, status int, data any) {
 }
 
 // SendError sends an error response per AI.md PART 9
+// SendLocalizedError writes a JSON error using a locale key and the request's
+// resolved language.
+func SendLocalizedError(w http.ResponseWriter, r *http.Request, code, key string) {
+	SendError(w, code, i18n.Translate(i18n.DetectLocale(r), key))
+}
+
+// SendNegotiatedLocalizedError writes a translated error in the negotiated
+// response format.
+func SendNegotiatedLocalizedError(w http.ResponseWriter, r *http.Request, code, key string) {
+	SendNegotiatedError(w, r, code, i18n.Translate(i18n.DetectLocale(r), key))
+}
+
+// SendConfiguredError sends an operator-provided error message, which
+// intentionally overrides the translated default per AI.md PART 11.
+func SendConfiguredError(w http.ResponseWriter, r *http.Request, code, message string) {
+	SendNegotiatedError(w, r, code, message)
+}
+
 func SendError(w http.ResponseWriter, code string, message string) {
 	status := ErrorCodeToHTTP(code)
 	w.Header().Set("Cache-Control", "no-store")
@@ -499,7 +517,16 @@ func SendError(w http.ResponseWriter, code string, message string) {
 // content negotiation. Middleware that runs ahead of routing uses this so an
 // /api/** rejection never returns a bare non-canonical body.
 func SendNegotiatedError(w http.ResponseWriter, r *http.Request, code string, message string) {
-	if strings.HasPrefix(r.URL.Path, "/api/") || strings.Contains(r.Header.Get("Accept"), "application/json") {
+	if strings.HasPrefix(r.URL.Path, "/api/") {
+		if getAPIResponseFormat(r) == "text" {
+			w.Header().Set("Cache-Control", "no-store")
+			http.Error(w, message, ErrorCodeToHTTP(code))
+			return
+		}
+		SendError(w, code, message)
+		return
+	}
+	if detectResponseFormat(r) == "application/json" {
 		SendError(w, code, message)
 		return
 	}

@@ -251,7 +251,13 @@ func (s *TorService) Start(ctx context.Context, serverPort int) error {
 				if err != nil {
 					return err
 				}
-				return os.Chown(path, currentUID, currentGID)
+				if d.Type()&os.ModeSymlink != 0 {
+					return fmt.Errorf("refusing Tor symlink path %s", path)
+				}
+				if err := os.Chown(path, currentUID, currentGID); err != nil {
+					return err
+				}
+				return enforceTorPrivatePath(path, d.IsDir())
 			})
 			if err != nil {
 				s.status = TorServiceStatusError
@@ -263,7 +269,6 @@ func (s *TorService) Start(ctx context.Context, serverPort int) error {
 			}
 		}
 	}
-
 	s.logger.Info("Found Tor binary", map[string]interface{}{"path": torPath})
 
 	// Allocate the dedicated PROXY-protocol-aware loopback listener the hidden
@@ -291,6 +296,11 @@ func (s *TorService) Start(ctx context.Context, serverPort int) error {
 	torLogFile := ""
 	if s.logDir != "" {
 		torLogFile = filepath.Join(s.logDir, "tor.log")
+		if err := ensureTorLog(torLogFile); err != nil {
+			_ = proxyLn.Close()
+			s.status = TorServiceStatusError
+			return fmt.Errorf("failed to secure tor log file: %w", err)
+		}
 	}
 	torrcContent := buildTorrc(s.torConfig, siteDir, torBackendPort, torLogFile)
 	if _, err := ensureTorrc(torrcFile, torrcContent); err != nil {
@@ -356,6 +366,21 @@ func (s *TorService) Start(ctx context.Context, serverPort int) error {
 		return fmt.Errorf("failed waiting for onion hostname: %w: %s", err, process.output.String())
 	}
 	s.onionAddress = onionAddress
+	if runtime.GOOS != "windows" {
+		if err := filepath.WalkDir(siteDir, func(path string, d os.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			return enforceTorPrivatePath(path, d.IsDir())
+		}); err != nil {
+			_ = stopTor(process)
+			s.torProcess = nil
+			s.torControl = nil
+			_ = proxyLn.Close()
+			s.status = TorServiceStatusError
+			return fmt.Errorf("secure Tor site files: %w", err)
+		}
+	}
 
 	// Descriptor publication follows bootstrap asynchronously. A timeout or
 	// failed publication is diagnostic only; the hostname is already valid.
@@ -383,7 +408,14 @@ func (s *TorService) Start(ctx context.Context, serverPort int) error {
 	})
 
 	// Per AI.md PART 31 file table: write {data_dir}/tor/tor.pid (0600)
-	s.writePIDFile(process.cmd.Process.Pid)
+	if err := s.writePIDFile(process.cmd.Process.Pid); err != nil {
+		_ = stopTor(process)
+		s.torProcess = nil
+		s.torControl = nil
+		_ = proxyLn.Close()
+		s.status = TorServiceStatusError
+		return fmt.Errorf("write Tor pid file: %w", err)
+	}
 
 	// Initialize the outbound dialer only when server-wide Tor routing is enabled.
 	if s.torConfig != nil && s.torConfig.UseNetwork {
@@ -418,13 +450,20 @@ func (s *TorService) Start(ctx context.Context, serverPort int) error {
 
 // writePIDFile queries the Tor control port for the process PID and writes it
 // to {data_dir}/tor/tor.pid per AI.md PART 31 file table (permissions 0600)
-func (s *TorService) writePIDFile(pid int) {
+func (s *TorService) writePIDFile(pid int) error {
 	pidPath := filepath.Join(s.dataDir, "tor.pid")
 	if err := os.WriteFile(pidPath, []byte(fmt.Sprintf("%d\n", pid)), 0600); err != nil {
-		if s.logger != nil {
-			s.logger.Warn("Failed to write tor.pid", map[string]interface{}{"error": err.Error()})
+		return err
+	}
+	if runtime.GOOS != "windows" {
+		if err := os.Chown(pidPath, os.Getuid(), os.Getgid()); err != nil {
+			return err
 		}
 	}
+	if err := os.Chmod(pidPath, 0600); err != nil {
+		return err
+	}
+	return nil
 }
 
 // monitorProcess monitors Tor and restarts if it crashes per PART 31
@@ -1446,6 +1485,26 @@ func buildTorrc(cfg *config.TorConfig, hsDir string, torBackendPort int, logFile
 	if cfg.VirtualPort > 0 {
 		virtualPort = cfg.VirtualPort
 	}
+	maxCircuits := cfg.MaxCircuits
+	if maxCircuits < 1 {
+		maxCircuits = 32
+	}
+	circuitTimeout := cfg.CircuitTimeout
+	if circuitTimeout < 1 {
+		circuitTimeout = 60
+	}
+	maxStreams := cfg.MaxStreamsPerCircuit
+	if maxStreams < 1 {
+		maxStreams = 100
+	}
+	introPoints := cfg.NumIntroPoints
+	if introPoints < 1 {
+		introPoints = 3
+	}
+	closeCircuitOnLimit := 0
+	if cfg.CloseCircuitOnStreamLimit {
+		closeCircuitOnLimit = 1
+	}
 
 	// Tor log file per AI.md PART 31 storage table: {log_dir}/tor.log
 	var logConfig string
@@ -1487,6 +1546,9 @@ SafeLogging %s
 
 # Circuit management
 MaxCircuitDirtiness 600
+MaxClientCircuitsPending %d
+LearnCircuitBuildTimeout 0
+CircuitBuildTimeout %d
 
 # Bandwidth limits (per second)
 BandwidthRate %s
@@ -1506,6 +1568,9 @@ DirPort 0
 # connection, parsed by the app's dedicated loopback listener.
 HiddenServiceDir %s
 HiddenServiceVersion 3
+HiddenServiceNumIntroductionPoints %d
+HiddenServiceMaxStreams %d
+HiddenServiceMaxStreamsCloseCircuit %d
 HiddenServicePort %d 127.0.0.1:%d
 HiddenServiceExportCircuitID haproxy
 HiddenServiceSingleHopMode 0
@@ -1526,10 +1591,15 @@ DisableDebuggerAttachment 1
 		socksConfig,
 		safeLogging,
 		logConfig,
+		maxCircuits,
+		circuitTimeout,
 		cfg.BandwidthRate,
 		cfg.BandwidthBurst,
 		accountingConfig,
 		hsDir,
+		introPoints,
+		maxStreams,
+		closeCircuitOnLimit,
 		virtualPort,
 		torBackendPort,
 	)
@@ -1542,25 +1612,103 @@ DisableDebuggerAttachment 1
 // safe (and required, since the backend port changes every process start).
 // Returns true if the file did not previously exist.
 func ensureTorrc(torrcPath string, content string) (bool, error) {
-	if err := os.MkdirAll(filepath.Dir(torrcPath), 0700); err != nil {
+	dir := filepath.Dir(torrcPath)
+	if err := os.MkdirAll(dir, 0700); err != nil {
 		return false, fmt.Errorf("create torrc dir: %w", err)
 	}
+	if err := os.Chmod(dir, 0700); err != nil {
+		return false, fmt.Errorf("secure torrc dir: %w", err)
+	}
+	if runtime.GOOS != "windows" {
+		if err := os.Chown(dir, os.Getuid(), os.Getgid()); err != nil {
+			return false, fmt.Errorf("set torrc dir ownership: %w", err)
+		}
+	}
 
-	_, statErr := os.Stat(torrcPath)
+	info, statErr := os.Lstat(torrcPath)
 	existed := statErr == nil
+	if statErr != nil && !os.IsNotExist(statErr) {
+		return false, fmt.Errorf("inspect torrc: %w", statErr)
+	}
+	if existed && !info.Mode().IsRegular() {
+		return false, fmt.Errorf("torrc path is not a regular file")
+	}
 
 	if err := os.WriteFile(torrcPath, []byte(content), 0600); err != nil {
 		return false, fmt.Errorf("write torrc: %w", err)
 	}
 
 	if runtime.GOOS != "windows" {
-		uid := os.Getuid()
-		gid := os.Getgid()
-		_ = os.Chown(torrcPath, uid, gid)
-		_ = os.Chmod(torrcPath, 0600)
+		if err := os.Chown(torrcPath, os.Getuid(), os.Getgid()); err != nil {
+			return false, fmt.Errorf("set torrc ownership: %w", err)
+		}
+	}
+	if err := os.Chmod(torrcPath, 0600); err != nil {
+		return false, fmt.Errorf("secure torrc: %w", err)
 	}
 
 	return !existed, nil
+}
+
+func ensureTorLog(path string) error {
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	if err := file.Close(); err != nil {
+		return err
+	}
+	if runtime.GOOS != "windows" {
+		if err := os.Chown(path, os.Getuid(), os.Getgid()); err != nil {
+			return err
+		}
+	}
+	return os.Chmod(path, 0600)
+}
+
+func enforceTorPrivatePath(path string, directory bool) error {
+	mode := os.FileMode(0600)
+	if directory {
+		mode = 0700
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("refusing Tor symlink path %s", path)
+	}
+	if info.Mode().Perm() != mode {
+		if err := os.Chmod(path, mode); err != nil {
+			if info.Mode().Perm()&0077 != 0 {
+				return fmt.Errorf("secure Tor path %s: %w", path, err)
+			}
+			if writableErr := verifyTorPathWritable(path, directory); writableErr != nil {
+				return fmt.Errorf("verify already-private Tor path %s: %w", path, writableErr)
+			}
+		}
+	}
+	return verifyTorPathWritable(path, directory)
+}
+
+func verifyTorPathWritable(path string, directory bool) error {
+	if directory {
+		file, err := os.CreateTemp(path, ".write-check-*")
+		if err != nil {
+			return err
+		}
+		name := file.Name()
+		if err := file.Close(); err != nil {
+			_ = os.Remove(name)
+			return err
+		}
+		return os.Remove(name)
+	}
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		return err
+	}
+	return file.Close()
 }
 
 // newTorBackendListener allocates the dedicated PROXY-protocol-aware

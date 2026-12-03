@@ -212,6 +212,18 @@ func TestPrintCLIVersionInfo_ContainsBinaryName(t *testing.T) {
 	if !strings.Contains(out, BinaryName) {
 		t.Errorf("PrintCLIVersionInfo output = %q, want BinaryName %q", out, BinaryName)
 	}
+	commitID := CommitID
+	if len(commitID) > 7 {
+		commitID = commitID[:7]
+	}
+	firstLine := strings.SplitN(out, "\n", 2)[0]
+	wantFirstLine := BinaryName + " " + Version + " (" + commitID + ")"
+	if firstLine != wantFirstLine {
+		t.Errorf("PrintCLIVersionInfo first line = %q, want %q", firstLine, wantFirstLine)
+	}
+	if strings.Contains(out, "Commit:") || strings.Contains(out, "Site:") || len(strings.Split(strings.TrimSpace(out), "\n")) != 4 {
+		t.Errorf("PrintCLIVersionInfo output does not match the four-line version contract: %q", out)
+	}
 }
 
 // --- IsServerConfigured ---

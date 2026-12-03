@@ -34,7 +34,7 @@ func TestScheduledBackupFailureUsesDedicatedAdminNotification(t *testing.T) {
 	cfg.Server.Contact.Admin.Webhooks = map[string]string{"generic": webhook.URL}
 	s := &Server{
 		appConfig:        cfg,
-		notifyDispatcher: notify.New(&cfg.Server.Contact, paths.ProjectName, version.GetVersion(), cfg.GetPublicURL()),
+		notifyDispatcher: notify.NewDispatcher(&cfg.Server.Contact, paths.ProjectName, version.GetVersion(), cfg.GetPublicURL()),
 	}
 	task := scheduler.ScheduledTask{ID: "backup_daily", Name: "Daily Backup", NextRun: time.Now().Add(time.Hour)}
 	history := scheduler.TaskHistory{Result: "failed", Error: "disk full"}

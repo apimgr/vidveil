@@ -147,6 +147,20 @@ func TestURLNormalizeMiddleware_NoTrailingSlashPassThrough(t *testing.T) {
 	}
 }
 
+func TestURLNormalizeMiddleware_CollapsesRepeatedSlashes(t *testing.T) {
+	h := URLNormalizeMiddleware(http.HandlerFunc(passHandler))
+	req := httptest.NewRequest(http.MethodGet, "/foo//bar", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("URLNormalize repeated slashes: status = %d, want 200", rec.Code)
+	}
+	if got := rec.Header().Get("X-Path"); got != "/foo/bar" {
+		t.Errorf("URLNormalize repeated slashes: X-Path = %q, want /foo/bar", got)
+	}
+}
+
 func TestURLNormalizeMiddleware_TrailingSlashPreservesQuery(t *testing.T) {
 	h := URLNormalizeMiddleware(http.HandlerFunc(passHandler))
 	req := httptest.NewRequest(http.MethodGet, "/search/?q=test", nil)

@@ -103,11 +103,10 @@ func TestLoadRestoreArchiveEnforcesConfiguredLimits(t *testing.T) {
 		name   string
 		limits RestoreLimits
 	}{
-		{name: "archive size", limits: RestoreLimits{MaxArchiveBytes: uint64(len(data) - 1), MaxExpandedBytes: 4 << 30, MaxFiles: 10000, MaxFileBytes: 512 << 20, MaxRatio: 100}},
-		{name: "expanded size", limits: RestoreLimits{MaxArchiveBytes: 1 << 30, MaxExpandedBytes: 128, MaxFiles: 10000, MaxFileBytes: 512 << 20, MaxRatio: 100}},
-		{name: "file count", limits: RestoreLimits{MaxArchiveBytes: 1 << 30, MaxExpandedBytes: 4 << 30, MaxFiles: 2, MaxFileBytes: 512 << 20, MaxRatio: 100}},
-		{name: "single file", limits: RestoreLimits{MaxArchiveBytes: 1 << 30, MaxExpandedBytes: 4 << 30, MaxFiles: 10000, MaxFileBytes: 128, MaxRatio: 100}},
-		{name: "compression ratio", limits: RestoreLimits{MaxArchiveBytes: 1 << 30, MaxExpandedBytes: 4 << 30, MaxFiles: 10000, MaxFileBytes: 512 << 20, MaxRatio: 1}},
+		{name: "archive size", limits: RestoreLimits{MaxArchiveBytes: uint64(len(data) - 1), MaxExpandedBytes: 4 << 30, MaxFiles: 10000, MaxPathLength: 4096}},
+		{name: "expanded size", limits: RestoreLimits{MaxArchiveBytes: 1 << 30, MaxExpandedBytes: 128, MaxFiles: 10000, MaxPathLength: 4096}},
+		{name: "file count", limits: RestoreLimits{MaxArchiveBytes: 1 << 30, MaxExpandedBytes: 4 << 30, MaxFiles: 2, MaxPathLength: 4096}},
+		{name: "path length", limits: RestoreLimits{MaxArchiveBytes: 1 << 30, MaxExpandedBytes: 4 << 30, MaxFiles: 10000, MaxPathLength: 15}},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -251,5 +250,22 @@ func TestRestoreFilesAtomicallyRollsBackEarlierRootOnFailure(t *testing.T) {
 	got, readErr := os.ReadFile(oldPath)
 	if readErr != nil || string(got) != "old" {
 		t.Fatalf("previous config after rollback = %q, err=%v; want old", got, readErr)
+	}
+}
+
+func TestReadBackupArchiveLimitedEnforcesArchiveBound(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "base.tar.gz")
+	if err := os.WriteFile(path, []byte("archive"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readBackupArchiveLimited(path, 3); err == nil {
+		t.Fatal("oversized base archive was accepted")
+	}
+	got, err := readBackupArchiveLimited(path, 7)
+	if err != nil {
+		t.Fatalf("read exact-limit base archive: %v", err)
+	}
+	if string(got) != "archive" {
+		t.Fatalf("base archive content = %q, want archive", got)
 	}
 }

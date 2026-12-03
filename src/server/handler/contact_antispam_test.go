@@ -105,8 +105,9 @@ func TestContactOriginRequiresSameOriginEvidence(t *testing.T) {
 }
 
 func TestContactLinksMustUseAnApplicationHost(t *testing.T) {
+	t.Setenv("DOMAIN", "vidveil.example")
 	h := NewServerHandler(nil)
-	h.appConfig.Server.FQDN = "vidveil.example"
+	h.appConfig.Server.FQDN = "stale.example"
 	r := httptest.NewRequest(http.MethodPost, "https://vidveil.example/server/contact", nil)
 	if !h.allowedContactLinkHost(r, "vidveil.example") {
 		t.Fatal("application host was rejected")

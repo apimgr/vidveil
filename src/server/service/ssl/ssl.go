@@ -159,7 +159,7 @@ func NewSSLManager(appConfig *config.AppConfig, configDir string) *SSLManager {
 // Certificate lookup follows AI.md PART 15 priority order:
 //  1. /etc/letsencrypt/live/domain/    (literal "domain" dir — system certbot setup)
 //  2. /etc/letsencrypt/live/{fqdn}/    (FQDN-named system certbot dir)
-//  3. {config_dir}/ssl/letsencrypt/{fqdn}/  (app-managed, auto-renews at 7 days)
+//  3. {config_dir}/ssl/letsencrypt/{fqdn}/  (app-managed, auto-renews at 30 days)
 //  4. {config_dir}/ssl/local/{fqdn}/   (user-managed, no auto-renewal)
 func (m *SSLManager) Initialize() error {
 	if !m.appConfig.Server.SSL.Enabled {
@@ -175,7 +175,7 @@ func (m *SSLManager) Initialize() error {
 		_ = m.ValidateDNSProvider()
 	}
 
-	fqdn := m.appConfig.Server.FQDN
+	fqdn := m.appConfig.Server.Host
 
 	if fqdn != "" {
 		// Priority 1: /etc/letsencrypt/live/domain/ (literal "domain" directory)
@@ -236,15 +236,25 @@ func (m *SSLManager) Initialize() error {
 		}
 	}
 
-	// No existing cert found — request via Let's Encrypt or generate self-signed
+	// No existing certificate was found. HTTPS never falls back to a
+	// self-signed certificate because browsers would reject that response.
 	if m.appConfig.Server.SSL.LetsEncrypt.Enabled && fqdn != "" {
 		if config.IsValidSSLHost(fqdn) {
 			return m.RequestCertificate(fqdn)
 		}
-		log.Printf("WARN: domain %q is not valid for Let's Encrypt; using a self-signed certificate", fqdn)
 	}
-
-	return m.generateSelfSigned()
+	paths := []string{
+		"/etc/letsencrypt/live/domain/fullchain.pem and /etc/letsencrypt/live/domain/privkey.pem",
+	}
+	if fqdn != "" {
+		paths = append(paths,
+			filepath.Join("/etc/letsencrypt/live", fqdn, "fullchain.pem")+" and "+filepath.Join("/etc/letsencrypt/live", fqdn, "privkey.pem"),
+			filepath.Join(m.configDir, "ssl", "letsencrypt", fqdn, "fullchain.pem")+" and "+filepath.Join(m.configDir, "ssl", "letsencrypt", fqdn, "privkey.pem"),
+			filepath.Join(m.configDir, "ssl", "local", fqdn, "cert.pem")+" and "+filepath.Join(m.configDir, "ssl", "local", fqdn, "key.pem"),
+		)
+	}
+	paths = append(paths, legacyCert+" and "+legacyKey)
+	return fmt.Errorf("HTTPS is enabled but no valid certificate was found; checked: %s", strings.Join(paths, "; "))
 }
 
 // certExists returns true when both files exist and are readable under dir.
@@ -262,7 +272,7 @@ func (m *SSLManager) loadCertificate(certFile, keyFile string) error {
 	if err != nil {
 		return fmt.Errorf("failed to load certificate: %w", err)
 	}
-	if _, err := validateCertificate(&cert, m.appConfig.Server.FQDN); err != nil {
+	if _, err := validateCertificate(&cert, m.appConfig.Server.Host); err != nil {
 		return err
 	}
 	m.mu.Lock()
@@ -317,7 +327,7 @@ func (m *SSLManager) generateSelfSigned() error {
 		return fmt.Errorf("failed to generate serial number: %w", err)
 	}
 
-	domain := m.appConfig.Server.FQDN
+	domain := m.appConfig.Server.Host
 	if domain == "" {
 		domain, _ = os.Hostname()
 	}
@@ -568,10 +578,9 @@ func (m *SSLManager) RenewCertificate(ctx context.Context) error {
 		return nil
 	}
 
-	domain := m.appConfig.Server.FQDN
+	domain := m.appConfig.Server.Host
 	if domain == "" || !config.IsValidSSLHost(domain) {
-		// Can't renew with Let's Encrypt, regenerate self-signed
-		return m.generateSelfSigned()
+		return fmt.Errorf("cannot renew TLS certificate without a valid server FQDN")
 	}
 
 	if m.appConfig.Server.SSL.LetsEncrypt.Enabled {
@@ -590,7 +599,7 @@ func (m *SSLManager) RenewCertificate(ctx context.Context) error {
 		return nil
 	}
 
-	return m.generateSelfSigned()
+	return fmt.Errorf("cannot renew TLS certificate because Let's Encrypt is disabled")
 }
 
 // HTTP01Handler handles HTTP-01 ACME challenges

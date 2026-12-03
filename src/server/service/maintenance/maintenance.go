@@ -12,6 +12,7 @@ import (
 	"crypto/hmac"
 	cryptoRand "crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
@@ -85,14 +86,13 @@ type RestoreLimits struct {
 	MaxArchiveBytes  uint64
 	MaxExpandedBytes uint64
 	MaxFiles         int
-	MaxFileBytes     uint64
-	MaxRatio         uint64
+	MaxPathLength    int
 }
 
 func DefaultRestoreLimits() RestoreLimits {
 	return RestoreLimits{
-		MaxArchiveBytes: 1 << 30, MaxExpandedBytes: 4 << 30,
-		MaxFiles: 10000, MaxFileBytes: 512 << 20, MaxRatio: 100,
+		MaxArchiveBytes: 20 << 30, MaxExpandedBytes: 50 << 30,
+		MaxFiles: 1000000, MaxPathLength: 4096,
 	}
 }
 
@@ -106,9 +106,6 @@ func RestoreLimitsFromConfig(cfg config.RestoreConfig) (RestoreLimits, error) {
 	if limits.MaxExpandedBytes, err = config.ParseSizeBytes(cfg.MaxExpandedSize); err != nil {
 		return RestoreLimits{}, fmt.Errorf("restore.max_expanded_size: %w", err)
 	}
-	if limits.MaxFileBytes, err = config.ParseSizeBytes(cfg.MaxFileSize); err != nil {
-		return RestoreLimits{}, fmt.Errorf("restore.max_file_size: %w", err)
-	}
 	maxInt64 := uint64(^uint64(0) >> 1)
 	if limits.MaxArchiveBytes > maxInt64-(1<<20) {
 		return RestoreLimits{}, fmt.Errorf("restore.max_archive_size leaves no room for multipart framing")
@@ -119,11 +116,11 @@ func RestoreLimitsFromConfig(cfg config.RestoreConfig) (RestoreLimits, error) {
 	if cfg.MaxFiles < 1 {
 		return RestoreLimits{}, fmt.Errorf("restore.max_files must be at least 1")
 	}
-	if cfg.MaxRatio < 1 {
-		return RestoreLimits{}, fmt.Errorf("restore.max_ratio must be at least 1")
+	if cfg.MaxPathLength < 1 {
+		return RestoreLimits{}, fmt.Errorf("restore.max_path_length must be at least 1")
 	}
 	limits.MaxFiles = cfg.MaxFiles
-	limits.MaxRatio = uint64(cfg.MaxRatio)
+	limits.MaxPathLength = cfg.MaxPathLength
 	return limits, nil
 }
 
@@ -568,7 +565,7 @@ func backupKeyIDForPassword(data []byte, password string) (string, error) {
 	iterations := binary.BigEndian.Uint32(data[25:29])
 	parallelism := binary.BigEndian.Uint32(data[29:33])
 	baseLen := int(binary.BigEndian.Uint16(data[53:55]))
-	if baseLen > 255 || len(data) < 55+baseLen+16 || memoryKiB == 0 || memoryKiB > 1024*1024 || iterations == 0 || iterations > 10 || parallelism == 0 || parallelism > 16 || !validBackupKeyID(data[45:53]) {
+	if baseLen > 255 || len(data) < 55+baseLen+16 || validateBackupKDFParameters(memoryKiB, iterations, parallelism) != nil || !validBackupKeyID(data[45:53]) {
 		return "", fmt.Errorf("invalid encrypted backup header")
 	}
 	base := data[55 : 55+baseLen]
@@ -579,6 +576,13 @@ func backupKeyIDForPassword(data []byte, password string) (string, error) {
 	keyIDMAC := hmac.New(sha256.New, key)
 	_, _ = keyIDMAC.Write([]byte("key-id"))
 	return hex.EncodeToString(keyIDMAC.Sum(nil))[:8], nil
+}
+
+func validateBackupKDFParameters(memoryKiB, iterations, parallelism uint32) error {
+	if memoryKiB < 8192 || memoryKiB > 65536 || iterations < 1 || iterations > 3 || parallelism < 1 || parallelism > 4 || memoryKiB < 8*parallelism {
+		return fmt.Errorf("Argon2id parameters outside supported limits")
+	}
+	return nil
 }
 
 func validBackupKeyID(value []byte) bool {
@@ -761,9 +765,12 @@ func (m *MaintenanceManager) combineIncrementalRestore(backupFile, password, tem
 		return fmt.Errorf("ERR_BASE_CORRUPT: invalid base backup filename")
 	}
 	basePath := filepath.Join(filepath.Dir(backupFile), baseName)
-	baseData, err := os.ReadFile(basePath)
+	baseData, err := readBackupArchiveLimited(basePath, m.limits.MaxArchiveBytes)
 	if err != nil {
-		return fmt.Errorf("ERR_BASE_MISSING: cannot read base backup %q: %w", baseName, err)
+		if os.IsNotExist(err) {
+			return fmt.Errorf("ERR_BASE_MISSING: cannot read base backup %q: %w", baseName, err)
+		}
+		return fmt.Errorf("ERR_BASE_CORRUPT: cannot read base backup %q: %w", baseName, err)
 	}
 	if strings.HasSuffix(baseName, ".enc") {
 		if password == "" {
@@ -801,6 +808,36 @@ func (m *MaintenanceManager) combineIncrementalRestore(backupFile, password, tem
 	sort.Slice(combined, func(i, j int) bool { return combined[i].name < combined[j].name })
 	incremental.files = combined
 	return nil
+}
+
+func readBackupArchiveLimited(path string, maxBytes uint64) (data []byte, retErr error) {
+	if maxBytes == 0 {
+		maxBytes = DefaultRestoreLimits().MaxArchiveBytes
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { retErr = errors.Join(retErr, file.Close()) }()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("inspect base archive: %w", err)
+	}
+	if info.Size() < 0 || uint64(info.Size()) > maxBytes {
+		return nil, fmt.Errorf("base archive exceeds configured maximum of %d bytes", maxBytes)
+	}
+	readLimit := int64(maxBytes)
+	if maxBytes >= uint64(^uint64(0)>>1) {
+		readLimit = int64(^uint64(0)>>1) - 1
+	}
+	data, err = io.ReadAll(io.LimitReader(file, readLimit+1))
+	if err != nil {
+		return nil, fmt.Errorf("read base archive: %w", err)
+	}
+	if uint64(len(data)) > maxBytes {
+		return nil, fmt.Errorf("base archive exceeds configured maximum of %d bytes", maxBytes)
+	}
+	return data, nil
 }
 
 // BackupWithOptions creates a backup with full options per AI.md PART 21
@@ -897,10 +934,28 @@ func (m *MaintenanceManager) backupWithDatabaseSnapshot(opts BackupOptions, appl
 	var contents []string
 	var manifestFiles []BackupFile
 	contentHash := sha256.New()
+	syslogTLSFiles, err := m.configuredSyslogTLSFiles()
+	if err != nil {
+		return fmt.Errorf("resolve configured remote syslog TLS files: %w", err)
+	}
+	cacheTLSFiles, err := m.configuredCacheTLSFiles()
+	if err != nil {
+		return fmt.Errorf("resolve configured cache TLS files: %w", err)
+	}
+	referencedTLSFiles, err := mergeConfiguredTLSFiles(syslogTLSFiles, cacheTLSFiles)
+	if err != nil {
+		return fmt.Errorf("merge configured TLS files: %w", err)
+	}
 
 	// Always include config directory (server.yml, server.db)
 	var currentFiles []BackupFile
-	files, current, err := m.addDirToTar(tarWriter, m.paths.Config, "config", contentHash, opts.BaseFiles, m.databaseCachePath)
+	configExcludes := []string{m.paths.SSL, m.databaseCachePath}
+	for _, file := range syslogTLSFiles {
+		if strings.HasPrefix(file.archivePath, "config/") {
+			configExcludes = append(configExcludes, file.sourcePath)
+		}
+	}
+	files, current, err := m.addDirToTar(tarWriter, m.paths.Config, "config", contentHash, opts.BaseFiles, configExcludes...)
 	if err != nil {
 		return fmt.Errorf("failed to backup config: %w", err)
 	}
@@ -941,15 +996,11 @@ func (m *MaintenanceManager) backupWithDatabaseSnapshot(opts BackupOptions, appl
 	}
 
 	// Include SSL certificates if requested
-	syslogTLSFiles, err := m.configuredSyslogTLSFiles()
-	if err != nil {
-		return fmt.Errorf("resolve configured remote syslog TLS files: %w", err)
-	}
 	if opts.IncludeSSL {
 		sslDir := m.paths.SSL
 		if _, err := os.Stat(sslDir); err == nil {
-			excluded := make([]string, 0, len(syslogTLSFiles))
-			for _, file := range syslogTLSFiles {
+			excluded := make([]string, 0, len(referencedTLSFiles))
+			for _, file := range referencedTLSFiles {
 				excluded = append(excluded, file.sourcePath)
 			}
 			files, current, err := m.addDirToTar(tarWriter, sslDir, "ssl", contentHash, opts.BaseFiles, excluded...)
@@ -961,18 +1012,17 @@ func (m *MaintenanceManager) backupWithDatabaseSnapshot(opts BackupOptions, appl
 			contents = append(contents, "ssl/")
 		}
 	}
-	for _, file := range syslogTLSFiles {
-		archivePath := filepath.ToSlash(filepath.Join("ssl", file.relativePath))
-		archived, current, err := addSnapshotFileToTar(tarWriter, file.sourcePath, archivePath, opts.BaseFiles, contentHash)
+	for _, file := range referencedTLSFiles {
+		archived, current, err := addSnapshotFileToTar(tarWriter, file.sourcePath, file.archivePath, opts.BaseFiles, contentHash)
 		if err != nil {
-			return fmt.Errorf("backup configured remote syslog TLS file %s: %w", file.relativePath, err)
+			return fmt.Errorf("backup configured TLS file %s: %w", file.archivePath, err)
 		}
 		if archived != nil {
 			manifestFiles = append(manifestFiles, *archived)
 		}
 		currentFiles = append(currentFiles, current)
 	}
-	if len(syslogTLSFiles) > 0 && !stringSliceContains(contents, "ssl/") {
+	if hasTLSFileUnderSSL(referencedTLSFiles) && !stringSliceContains(contents, "ssl/") {
 		contents = append(contents, "ssl/")
 	}
 
@@ -1299,7 +1349,7 @@ func (m *MaintenanceManager) encryptBackup(data []byte, password string) ([]byte
 
 func (m *MaintenanceManager) encryptBackupWithBase(data []byte, password, baseName string) ([]byte, error) {
 	const memoryKiB uint32 = 64 * 1024
-	const iterations uint32 = 1
+	const iterations uint32 = 3
 	const parallelism uint32 = 4
 	if len(baseName) > 255 || strings.ContainsAny(baseName, `/\\`) || strings.ContainsRune(baseName, 0) || !utf8.ValidString(baseName) || baseName == "." || baseName == ".." {
 		return nil, fmt.Errorf("invalid backup base filename")
@@ -1364,7 +1414,7 @@ func (m *MaintenanceManager) decryptBackup(data []byte, password string) ([]byte
 	parallelism := binary.BigEndian.Uint32(data[29:33])
 	baseLen := int(binary.BigEndian.Uint16(data[53:55]))
 	headerLen := 55 + baseLen
-	if baseLen > 255 || len(data) < headerLen+16 || memoryKiB == 0 || memoryKiB > 1024*1024 || iterations == 0 || iterations > 10 || parallelism == 0 || parallelism > 16 || !validBackupKeyID(data[45:53]) {
+	if baseLen > 255 || len(data) < headerLen+16 || validateBackupKDFParameters(memoryKiB, iterations, parallelism) != nil || !validBackupKeyID(data[45:53]) {
 		return nil, fmt.Errorf("invalid encrypted backup header")
 	}
 	base := data[55:headerLen]
@@ -1586,7 +1636,7 @@ func (m *MaintenanceManager) TestBackup(backupFile, password string) (result Bac
 	if strings.HasSuffix(backupFile, ".enc") || password != "" {
 		archiveData, err = m.decryptBackup(archiveData, password)
 		if err != nil {
-			return result, fmt.Errorf("decrypt backup: %w", err)
+			return result, fmt.Errorf("password_mismatch: decrypt backup: %w", err)
 		}
 	}
 	tempDir, err := projectpath.NewProjectRunDir("backup-test")
@@ -2316,21 +2366,13 @@ func loadRestoreArchiveWithStore(data []byte, store restoreEntryStore, configure
 	if len(configured) > 0 {
 		limits = configured[0]
 	}
-	if limits.MaxArchiveBytes == 0 || limits.MaxExpandedBytes == 0 || limits.MaxFileBytes == 0 || limits.MaxFiles < 1 || limits.MaxRatio < 1 {
+	if limits.MaxArchiveBytes == 0 || limits.MaxExpandedBytes == 0 || limits.MaxFiles < 1 || limits.MaxPathLength < 1 {
 		return nil, fmt.Errorf("restore limits must all be positive")
 	}
 	if uint64(len(data)) > limits.MaxArchiveBytes {
 		return nil, fmt.Errorf("restore archive exceeds max_archive_size of %d bytes", limits.MaxArchiveBytes)
 	}
-	compressedSize := uint64(len(data))
-	ratioLimit := compressedSize * limits.MaxRatio
-	if compressedSize != 0 && ratioLimit/compressedSize != limits.MaxRatio {
-		ratioLimit = ^uint64(0)
-	}
 	expandedLimit := limits.MaxExpandedBytes
-	if ratioLimit < expandedLimit {
-		expandedLimit = ratioLimit
-	}
 	if expandedLimit >= uint64(^uint64(0)>>1) {
 		return nil, fmt.Errorf("configured restore expanded limit is too large")
 	}
@@ -2362,6 +2404,9 @@ func loadRestoreArchiveWithStore(data []byte, store restoreEntryStore, configure
 		if err := validateArchiveEntryName(header.Name); err != nil {
 			return nil, fmt.Errorf("invalid backup entry %q: %w", header.Name, err)
 		}
+		if len(header.Name) > limits.MaxPathLength {
+			return nil, fmt.Errorf("restore entry path exceeds max_path_length of %d bytes", limits.MaxPathLength)
+		}
 		if header.Mode&0o6000 != 0 {
 			return nil, fmt.Errorf("backup entry %q has setuid or setgid permission bits", header.Name)
 		}
@@ -2373,12 +2418,12 @@ func loadRestoreArchiveWithStore(data []byte, store restoreEntryStore, configure
 			return nil, fmt.Errorf("restore archive exceeds max_files of %d", limits.MaxFiles)
 		}
 		if header.Typeflag == tar.TypeReg {
-			if header.Size < 0 || uint64(header.Size) > limits.MaxFileBytes {
-				return nil, fmt.Errorf("restore entry %q exceeds max_file_size of %d bytes", header.Name, limits.MaxFileBytes)
+			if header.Size < 0 {
+				return nil, fmt.Errorf("restore entry %q has a negative size", header.Name)
 			}
 			entrySize := uint64(header.Size)
-			if entrySize > limits.MaxExpandedBytes-advertisedExpanded || entrySize > ratioLimit-advertisedExpanded {
-				return nil, fmt.Errorf("restore archive exceeds expanded-size or compression-ratio limit")
+			if entrySize > limits.MaxExpandedBytes-advertisedExpanded {
+				return nil, fmt.Errorf("restore archive exceeds max_expanded_size")
 			}
 			advertisedExpanded += entrySize
 		}
@@ -2426,7 +2471,7 @@ func loadRestoreArchiveWithStore(data []byte, store restoreEntryStore, configure
 		archive.files = append(archive.files, entry)
 	}
 	if limitedReader.exceeded {
-		return nil, fmt.Errorf("restore archive exceeds max_expanded_size or max_ratio")
+		return nil, fmt.Errorf("restore archive exceeds max_expanded_size")
 	}
 
 	return archive, nil
@@ -2475,28 +2520,39 @@ func (m *MaintenanceManager) CheckUpdate() (*UpdateInfo, error) {
 // CheckUpdateContext checks the configured release channel using the caller's
 // cancellation signal and a bounded HTTP timeout.
 func (m *MaintenanceManager) CheckUpdateContext(parent context.Context) (*UpdateInfo, error) {
-	ctx, cancel := updateContext(parent)
-	defer cancel()
-	return m.checkUpdate(ctx)
+	return m.CheckUpdateContextWithDefer(parent, 0)
 }
 
-func (m *MaintenanceManager) checkUpdate(ctx context.Context) (*UpdateInfo, error) {
+// CheckUpdateContextWithDefer checks the newest eligible release. Deferral is
+// applied only to scheduled stable and beta channel checks.
+func (m *MaintenanceManager) CheckUpdateContextWithDefer(parent context.Context, deferDays int) (*UpdateInfo, error) {
+	ctx, cancel := updateContext(parent)
+	defer cancel()
+	return m.checkUpdate(ctx, deferDays)
+}
+
+func (m *MaintenanceManager) checkUpdate(ctx context.Context, deferDays int) (*UpdateInfo, error) {
 	branch := m.GetUpdateBranch()
 	currentVersion := strings.TrimPrefix(m.version, "v")
 	releases, err := m.fetchAllReleasesContext(ctx)
 	if err != nil {
 		return nil, err
 	}
+	currentPublishedAt, hasCurrentRelease := currentReleasePublishedAt(releases, currentVersion)
+	if deferDays > 0 && branch != "devel" {
+		cutoff := time.Now().UTC().AddDate(0, 0, -deferDays)
+		eligible := make([]GitHubRelease, 0, len(releases))
+		for _, candidate := range releases {
+			if !candidate.PublishedAt.IsZero() && !candidate.PublishedAt.After(cutoff) {
+				eligible = append(eligible, candidate)
+			}
+		}
+		releases = eligible
+	}
 	release := selectLatestRelease(branch, releases)
 	if release == nil {
-		return &UpdateInfo{CurrentVersion: currentVersion}, nil
+		return &UpdateInfo{CurrentVersion: currentVersion, LatestVersion: currentVersion}, nil
 	}
-	currentRelease, hasCurrentRelease := findReleaseByTag(releases, currentVersion)
-	var currentPublishedAt time.Time
-	if hasCurrentRelease {
-		currentPublishedAt = currentRelease.PublishedAt
-	}
-
 	latestVersion := strings.TrimPrefix(release.TagName, "v")
 
 	info := &UpdateInfo{
@@ -2506,6 +2562,9 @@ func (m *MaintenanceManager) checkUpdate(ctx context.Context) (*UpdateInfo, erro
 		ReleaseURL:      release.HTMLURL,
 		ReleaseNotes:    release.Body,
 		PublishedAt:     release.PublishedAt,
+	}
+	if !info.UpdateAvailable {
+		info.LatestVersion = currentVersion
 	}
 	// Find download URL for current platform
 	platform := fmt.Sprintf("%s_%s", runtime.GOOS, runtime.GOARCH)
@@ -2669,6 +2728,14 @@ func findReleaseByTag(releases []GitHubRelease, tag string) (*GitHubRelease, boo
 	return nil, false
 }
 
+func currentReleasePublishedAt(releases []GitHubRelease, version string) (time.Time, bool) {
+	release, ok := findReleaseByTag(releases, version)
+	if !ok {
+		return time.Time{}, false
+	}
+	return release.PublishedAt, true
+}
+
 // fetchAllReleases fetches all releases (sorted by date, newest first)
 func (m *MaintenanceManager) fetchAllReleases() ([]GitHubRelease, error) {
 	ctx, cancel := updateContext(context.Background())
@@ -2805,6 +2872,15 @@ type updateRollbackMetadata struct {
 func (m *MaintenanceManager) StageUpdateContext(parent context.Context, version, downloadURL string) error {
 	ctx, cancel := updateContext(parent)
 	defer cancel()
+	executable, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("resolve executable before staging update: %w", err)
+	}
+	if pending, err := PendingUpdateArtifactPresent(executable); err != nil {
+		return err
+	} else if pending {
+		return fmt.Errorf("an update is pending readiness or rollback; refusing to stage another version")
+	}
 	version = strings.TrimSpace(strings.TrimPrefix(version, "v"))
 	if !validStagedUpdateVersion(version) || downloadURL == "" || !strings.HasPrefix(downloadURL, "https://") {
 		return fmt.Errorf("invalid staged update release metadata")
@@ -2842,6 +2918,10 @@ func (m *MaintenanceManager) StageUpdateContext(parent context.Context, version,
 		return fmt.Errorf("secure staged update directory: %w", err)
 	}
 	if err := writeUpdateFileAtomic(filepath.Join(updateDir, "vidveil.new"), data, 0755); err != nil {
+		return err
+	}
+	digest := sha256.Sum256(data)
+	if err := writeUpdateFileAtomic(filepath.Join(updateDir, "vidveil.new.sha256"), []byte(hex.EncodeToString(digest[:])+"\n"), 0600); err != nil {
 		return err
 	}
 	metadata, err := json.Marshal(stagedUpdateMetadata{Version: version})
@@ -2895,7 +2975,12 @@ func (m *MaintenanceManager) FailStagedUpdate(cause error) error {
 			readErr = fmt.Errorf("decode failed staged update metadata: %w", err)
 		}
 	}
-	removeErr := os.RemoveAll(updateDir)
+	var removeErr error
+	for _, name := range []string{"vidveil.new", "vidveil.new.sha256", "version.json"} {
+		if err := os.Remove(filepath.Join(updateDir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			removeErr = errors.Join(removeErr, err)
+		}
+	}
 	if cause != nil {
 		m.audit("update.failed", "failure", map[string]interface{}{"version": staged.Version})
 	}
@@ -3006,6 +3091,15 @@ func (m *MaintenanceManager) ApplyStagedUpdateContext(parent context.Context) er
 			return err
 		}
 	}
+	if runtime.GOOS != "windows" {
+		pending, err := PendingUpdateArtifactPresent(executable)
+		if err != nil {
+			return err
+		}
+		if pending {
+			return fmt.Errorf("an update is pending readiness or rollback; refusing to apply another version")
+		}
+	}
 	candidatePath, err := protectedUpdateCandidate(filepath.Dir(executable), data)
 	if err != nil {
 		return err
@@ -3023,6 +3117,15 @@ func (m *MaintenanceManager) ApplyStagedUpdateContext(parent context.Context) er
 	if err != nil {
 		return fmt.Errorf("preserve previous update rollback snapshot: %w", err)
 	}
+	if runtime.GOOS != "windows" && priorRollback.exists {
+		return fmt.Errorf("a previous update snapshot exists without a pending update record; refusing replacement")
+	}
+	if runtime.GOOS != "windows" {
+		readyPath := updateReadyPath(m.paths.Data, metadata.Version)
+		if err := os.Remove(readyPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("clear stale update readiness marker: %w", err)
+		}
+	}
 	if elevated {
 		err = saveUpdateRollbackSnapshot(executable, m.version)
 	} else {
@@ -3031,12 +3134,33 @@ func (m *MaintenanceManager) ApplyStagedUpdateContext(parent context.Context) er
 	if err != nil {
 		return fmt.Errorf("snapshot installed binary before update: %w", err)
 	}
+	if runtime.GOOS != "windows" {
+		if err := writePendingUpdate(pendingUpdatePath(executable), pendingUpdateMetadata{
+			PreviousVersion: m.version, AttemptedVersion: metadata.Version, InstallPath: executable,
+		}); err != nil {
+			return errors.Join(err, restoreUpdateRollbackSlot(rollbackBinaryPath, rollbackMetadataPath, priorRollback))
+		}
+	}
 	if err := replaceRunningBinary(executable, candidatePath, candidateData); err != nil {
 		rollbackErr := restoreUpdateRollbackSlot(rollbackBinaryPath, rollbackMetadataPath, priorRollback)
+		if runtime.GOOS != "windows" {
+			rollbackErr = errors.Join(rollbackErr, removeUpdateFileIfExists(pendingUpdatePath(executable)))
+		}
 		return errors.Join(fmt.Errorf("replace executable with staged update: %w", err), rollbackErr)
 	}
-	if err := os.RemoveAll(updateDir); err != nil {
-		return fmt.Errorf("remove applied staged update: %w", err)
+	if runtime.GOOS == "windows" {
+		if err := os.RemoveAll(updateDir); err != nil {
+			return fmt.Errorf("remove applied staged update: %w", err)
+		}
+		return restartUpdatedExecutable(executable)
+	}
+	for _, name := range []string{"vidveil.new", "vidveil.new.sha256", "version.json"} {
+		if err := os.Remove(filepath.Join(updateDir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("remove applied staged update artifact %s: %w", name, err)
+		}
+	}
+	if err := os.Setenv(updateAttemptEnvName(), metadata.Version); err != nil {
+		return fmt.Errorf("set update attempt marker: %w", err)
 	}
 	return restartUpdatedExecutable(executable)
 }
@@ -3048,11 +3172,7 @@ type updateRollbackSlot struct {
 }
 
 func updateRollbackPaths(executable, configDir string, elevated bool) (string, string) {
-	if elevated {
-		return executable + ".previous", executable + ".previous.json"
-	}
-	rollbackDir := filepath.Join(configDir, "update", "rollback")
-	return filepath.Join(rollbackDir, "vidveil.previous"), filepath.Join(rollbackDir, "vidveil.previous.json")
+	return updateRollbackPathsForInstall(executable)
 }
 
 func readUpdateRollbackSlot(binaryPath, metadataPath string, ownerUID uint32, elevated bool) (updateRollbackSlot, error) {
@@ -3253,23 +3373,8 @@ func writeUpdateRollbackPairWith(binaryPath string, binary []byte, metadataPath 
 }
 
 func (m *MaintenanceManager) saveUserUpdateRollbackSnapshot(executable, version string) error {
-	rollbackDir := filepath.Join(m.paths.Config, "update", "rollback")
-	if err := os.MkdirAll(rollbackDir, 0700); err != nil {
-		return fmt.Errorf("create user rollback directory: %w", err)
-	}
-	if err := os.Chmod(rollbackDir, 0700); err != nil {
-		return fmt.Errorf("secure user rollback directory: %w", err)
-	}
-	info, err := os.Stat(rollbackDir)
-	if err != nil {
-		return fmt.Errorf("inspect user rollback directory: %w", err)
-	}
-	ownerUID, err := updateFileOwnerUID(rollbackDir, info)
-	if err != nil || ownerUID != uint32(os.Geteuid()) {
-		return fmt.Errorf("user rollback directory must be owned by the effective user")
-	}
-	return saveUpdateRollbackSnapshotPaths(executable, version,
-		filepath.Join(rollbackDir, "vidveil.previous"), filepath.Join(rollbackDir, "vidveil.previous.json"), uint32(os.Geteuid()))
+	binaryPath, metadataPath := updateRollbackPathsForInstall(executable)
+	return saveUpdateRollbackSnapshotPaths(executable, version, binaryPath, metadataPath, uint32(os.Geteuid()))
 }
 
 // RollbackUpdateContext restores the last binary snapshot for this install mode.
@@ -3290,7 +3395,7 @@ func (m *MaintenanceManager) RollbackUpdateContext(_ context.Context) error {
 		if err := requireProtectedInstallDirectory(executable); err != nil {
 			return err
 		}
-		binaryPath, metadataPath = executable+".previous", executable+".previous.json"
+		binaryPath, metadataPath = updateRollbackPathsForInstall(executable)
 		metadataData, err = readProtectedRollbackFile(metadataPath, 0)
 		if err == nil {
 			data, err = readProtectedRollbackFile(binaryPath, 0)
@@ -3300,8 +3405,7 @@ func (m *MaintenanceManager) RollbackUpdateContext(_ context.Context) error {
 		if err != nil {
 			return err
 		}
-		rollbackDir := filepath.Join(m.paths.Config, "update", "rollback")
-		binaryPath, metadataPath = filepath.Join(rollbackDir, "vidveil.previous"), filepath.Join(rollbackDir, "vidveil.previous.json")
+		binaryPath, metadataPath = updateRollbackPathsForInstall(executable)
 		metadataData, err = readUserRollbackFile(metadataPath, ownerUID)
 		if err == nil {
 			data, err = readUserRollbackFile(binaryPath, ownerUID)
@@ -3363,7 +3467,7 @@ func writeUpdateFileAtomic(path string, data []byte, mode os.FileMode) (retErr e
 }
 
 func (m *MaintenanceManager) applyUpdate(ctx context.Context, downloadURL string) error {
-	info, err := m.checkUpdate(ctx)
+	info, err := m.checkUpdate(ctx, 0)
 	if err != nil {
 		return err
 	}
@@ -3529,6 +3633,9 @@ func (m *MaintenanceManager) addDirToTar(tw *tar.Writer, srcDir, prefix string, 
 		}
 		for _, excludedPath := range excluded {
 			if filepath.Clean(sourcePath) == filepath.Clean(excludedPath) {
+				if info.IsDir() {
+					return filepath.SkipDir
+				}
 				return nil
 			}
 		}
@@ -3636,9 +3743,37 @@ func (m *MaintenanceManager) addDirToTar(tw *tar.Writer, srcDir, prefix string, 
 	return files, currentFiles, err
 }
 
-type configuredSyslogTLSFile struct {
-	sourcePath   string
-	relativePath string
+type configuredTLSFile struct {
+	sourcePath  string
+	archivePath string
+}
+
+func mergeConfiguredTLSFiles(groups ...[]configuredTLSFile) ([]configuredTLSFile, error) {
+	merged := make([]configuredTLSFile, 0)
+	byArchivePath := make(map[string]string)
+	for _, files := range groups {
+		for _, file := range files {
+			if source, exists := byArchivePath[file.archivePath]; exists {
+				if source != file.sourcePath {
+					return nil, fmt.Errorf("multiple TLS sources map to archive path %q", file.archivePath)
+				}
+				continue
+			}
+			byArchivePath[file.archivePath] = file.sourcePath
+			merged = append(merged, file)
+		}
+	}
+	sort.Slice(merged, func(i, j int) bool { return merged[i].archivePath < merged[j].archivePath })
+	return merged, nil
+}
+
+func hasTLSFileUnderSSL(files []configuredTLSFile) bool {
+	for _, file := range files {
+		if strings.HasPrefix(file.archivePath, "ssl/") {
+			return true
+		}
+	}
+	return false
 }
 
 func stringSliceContains(values []string, target string) bool {
@@ -3650,7 +3785,7 @@ func stringSliceContains(values []string, target string) bool {
 	return false
 }
 
-func (m *MaintenanceManager) configuredSyslogTLSFiles() ([]configuredSyslogTLSFile, error) {
+func (m *MaintenanceManager) configuredSyslogTLSFiles() ([]configuredTLSFile, error) {
 	configPath := filepath.Join(m.paths.Config, "server.yml")
 	if _, err := os.Stat(configPath); errors.Is(err, os.ErrNotExist) {
 		return nil, nil
@@ -3676,19 +3811,23 @@ func (m *MaintenanceManager) configuredSyslogTLSFiles() ([]configuredSyslogTLSFi
 	if !hasConfiguredFile {
 		return nil, nil
 	}
+	configRoot, err := filepath.Abs(m.paths.Config)
+	if err != nil {
+		return nil, fmt.Errorf("resolve config directory: %w", err)
+	}
 	sslRoot, err := filepath.Abs(m.paths.SSL)
 	if err != nil {
 		return nil, fmt.Errorf("resolve SSL directory: %w", err)
 	}
-	sslInfo, err := os.Lstat(sslRoot)
+	configInfo, err := os.Lstat(configRoot)
 	if err != nil {
-		return nil, fmt.Errorf("inspect SSL directory: %w", err)
+		return nil, fmt.Errorf("inspect config directory: %w", err)
 	}
-	if sslInfo.Mode()&os.ModeSymlink != 0 || !sslInfo.IsDir() {
-		return nil, fmt.Errorf("SSL directory %s must be a real directory", sslRoot)
+	if configInfo.Mode()&os.ModeSymlink != 0 || !configInfo.IsDir() {
+		return nil, fmt.Errorf("config directory %s must be a real directory", configRoot)
 	}
 	unique := make(map[string]struct{}, len(configured))
-	files := make([]configuredSyslogTLSFile, 0, len(configured))
+	files := make([]configuredTLSFile, 0, len(configured))
 	for _, value := range configured {
 		value = strings.TrimSpace(value)
 		if value == "" {
@@ -3702,27 +3841,106 @@ func (m *MaintenanceManager) configuredSyslogTLSFiles() ([]configuredSyslogTLSFi
 		if err != nil {
 			return nil, fmt.Errorf("resolve configured TLS path: %w", err)
 		}
-		relative, err := filepath.Rel(sslRoot, sourcePath)
-		if err != nil || relative == "." || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) || filepath.IsAbs(relative) {
-			return nil, fmt.Errorf("configured syslog TLS file must be inside %s", sslRoot)
+		relativeConfig, err := filepath.Rel(configRoot, sourcePath)
+		if err != nil || relativeConfig == "." || relativeConfig == ".." || strings.HasPrefix(relativeConfig, ".."+string(filepath.Separator)) || filepath.IsAbs(relativeConfig) {
+			return nil, fmt.Errorf("configured syslog TLS file must be inside %s", configRoot)
 		}
-		if _, exists := unique[relative]; exists {
+		if _, exists := unique[sourcePath]; exists {
 			continue
 		}
-		if err := ensureRestorePathHasNoSymlinks(sslRoot, sourcePath); err != nil {
-			return nil, fmt.Errorf("unsafe configured TLS path %q: %w", relative, err)
+		if err := ensureRestorePathHasNoSymlinks(configRoot, sourcePath); err != nil {
+			return nil, fmt.Errorf("unsafe configured TLS path %q: %w", relativeConfig, err)
 		}
 		info, err := os.Lstat(sourcePath)
 		if err != nil {
-			return nil, fmt.Errorf("inspect configured TLS file %q: %w", relative, err)
+			return nil, fmt.Errorf("inspect configured TLS file %q: %w", relativeConfig, err)
 		}
 		if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
-			return nil, fmt.Errorf("configured syslog TLS path %q must be a regular file", relative)
+			return nil, fmt.Errorf("configured syslog TLS path %q must be a regular file", relativeConfig)
 		}
-		unique[relative] = struct{}{}
-		files = append(files, configuredSyslogTLSFile{sourcePath: sourcePath, relativePath: relative})
+		archivePath := filepath.ToSlash(filepath.Join("config", relativeConfig))
+		if relativeSSL, relErr := filepath.Rel(sslRoot, sourcePath); relErr == nil && relativeSSL != "." && relativeSSL != ".." && !strings.HasPrefix(relativeSSL, ".."+string(filepath.Separator)) && !filepath.IsAbs(relativeSSL) {
+			archivePath = filepath.ToSlash(filepath.Join("ssl", relativeSSL))
+		}
+		unique[sourcePath] = struct{}{}
+		files = append(files, configuredTLSFile{sourcePath: sourcePath, archivePath: archivePath})
 	}
-	sort.Slice(files, func(i, j int) bool { return files[i].relativePath < files[j].relativePath })
+	sort.Slice(files, func(i, j int) bool { return files[i].archivePath < files[j].archivePath })
+	return files, nil
+}
+
+func (m *MaintenanceManager) configuredCacheTLSFiles() ([]configuredTLSFile, error) {
+	configPath := filepath.Join(m.paths.Config, "server.yml")
+	if _, err := os.Stat(configPath); errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	} else if err != nil {
+		return nil, fmt.Errorf("inspect server.yml: %w", err)
+	}
+	cfg, _, err := config.LoadAppConfig(m.paths.Config, m.paths.Data)
+	if err != nil {
+		return nil, fmt.Errorf("load merged configuration: %w", err)
+	}
+	configured := []string{cfg.Server.Cache.TLSCA, cfg.Server.Cache.TLSCert, cfg.Server.Cache.TLSKey}
+	hasConfiguredFile := false
+	for _, value := range configured {
+		if strings.TrimSpace(value) != "" {
+			hasConfiguredFile = true
+			break
+		}
+	}
+	if !hasConfiguredFile {
+		return nil, nil
+	}
+	sslRoot, err := filepath.Abs(m.paths.SSL)
+	if err != nil {
+		return nil, fmt.Errorf("resolve SSL directory: %w", err)
+	}
+	sslInfo, err := os.Lstat(sslRoot)
+	if err != nil {
+		return nil, fmt.Errorf("inspect SSL directory: %w", err)
+	}
+	if sslInfo.Mode()&os.ModeSymlink != 0 || !sslInfo.IsDir() {
+		return nil, fmt.Errorf("SSL directory %s must be a real directory", sslRoot)
+	}
+	files := make([]configuredTLSFile, 0, len(configured))
+	seen := make(map[string]struct{}, len(configured))
+	for _, value := range configured {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		if strings.ContainsRune(value, '\x00') {
+			return nil, fmt.Errorf("configured cache TLS path contains a null byte")
+		}
+		sourcePath := value
+		if !filepath.IsAbs(sourcePath) {
+			sourcePath = filepath.Join(sslRoot, sourcePath)
+		}
+		sourcePath, err = filepath.Abs(filepath.Clean(sourcePath))
+		if err != nil {
+			return nil, fmt.Errorf("resolve configured cache TLS path: %w", err)
+		}
+		relative, err := filepath.Rel(sslRoot, sourcePath)
+		if err != nil || relative == "." || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) || filepath.IsAbs(relative) {
+			return nil, fmt.Errorf("configured cache TLS file must be inside %s", sslRoot)
+		}
+		if _, exists := seen[sourcePath]; exists {
+			continue
+		}
+		if err := ensureRestorePathHasNoSymlinks(sslRoot, sourcePath); err != nil {
+			return nil, fmt.Errorf("unsafe configured cache TLS path %q: %w", relative, err)
+		}
+		info, err := os.Lstat(sourcePath)
+		if err != nil {
+			return nil, fmt.Errorf("inspect configured cache TLS file %q: %w", relative, err)
+		}
+		if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("configured cache TLS path %q must be a regular file", relative)
+		}
+		seen[sourcePath] = struct{}{}
+		files = append(files, configuredTLSFile{sourcePath: sourcePath, archivePath: filepath.ToSlash(filepath.Join("ssl", relative))})
+	}
+	sort.Slice(files, func(i, j int) bool { return files[i].archivePath < files[j].archivePath })
 	return files, nil
 }
 
@@ -3856,6 +4074,87 @@ type UpdateInfo struct {
 	PublishedAt     time.Time
 }
 
+// UpdateCheckState is the last successful release-channel check consumed by --status.
+type UpdateCheckState struct {
+	Channel        string
+	CurrentVersion string
+	LatestVersion  string
+	Available      bool
+	CheckedAt      time.Time
+}
+
+// RecordUpdateCheck stores a successful manual or scheduled update check.
+func (m *MaintenanceManager) RecordUpdateCheck(ctx context.Context, info *UpdateInfo, checkedAt time.Time) error {
+	if m.appDB == nil {
+		return fmt.Errorf("update check database is unavailable")
+	}
+	if info == nil {
+		return fmt.Errorf("update check result is nil")
+	}
+	latestVersion := info.LatestVersion
+	if latestVersion == "" {
+		latestVersion = info.CurrentVersion
+	}
+	available := 0
+	if info.UpdateAvailable {
+		available = 1
+	}
+	return m.appDB.Write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO update_check_state (id, channel, current_version, latest_version, available, checked_at) VALUES ('server', ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET channel = excluded.channel, current_version = excluded.current_version, latest_version = excluded.latest_version, available = excluded.available, checked_at = excluded.checked_at`, m.GetUpdateBranch(), info.CurrentVersion, latestVersion, available, checkedAt.UTC().Unix())
+		if err != nil {
+			return fmt.Errorf("persist update check result: %w", err)
+		}
+		return nil
+	})
+}
+
+// ReadUpdateCheckState returns the last successful release-channel check.
+func (m *MaintenanceManager) ReadUpdateCheckState(ctx context.Context) (*UpdateCheckState, error) {
+	if m.appDB == nil {
+		return nil, fmt.Errorf("update check database is unavailable")
+	}
+	var state UpdateCheckState
+	var available int
+	var checkedAt int64
+	err := m.appDB.Read(ctx, func(readCtx context.Context, reader dbstore.Reader) error {
+		if err := reader.QueryRowContext(readCtx, `SELECT channel, current_version, latest_version, available, checked_at FROM update_check_state WHERE id = 'server'`).Scan(&state.Channel, &state.CurrentVersion, &state.LatestVersion, &available, &checkedAt); err != nil {
+			return err
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	state.Available = available != 0
+	state.CheckedAt = time.Unix(checkedAt, 0).UTC()
+	return &state, nil
+}
+
+// ClaimUpdateAvailableNotification returns true once for each newly available
+// release version and records the last version in persistent server state.
+func (m *MaintenanceManager) ClaimUpdateAvailableNotification(ctx context.Context, releaseVersion string) (bool, error) {
+	if m.appDB == nil {
+		return false, fmt.Errorf("update notification state database is unavailable")
+	}
+	claimed := false
+	err := m.appDB.Write(ctx, func(tx *sql.Tx) error {
+		var prior string
+		err := tx.QueryRowContext(ctx, `SELECT value FROM server_state WHERE key = 'update_notified_version'`).Scan(&prior)
+		if err == nil && prior == releaseVersion {
+			return nil
+		}
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO server_state (key, value, updated_at) VALUES ('update_notified_version', ?, CURRENT_TIMESTAMP) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP`, releaseVersion)
+		if err == nil {
+			claimed = true
+		}
+		return err
+	})
+	return claimed, err
+}
+
 // GitHubRelease represents a GitHub release
 type GitHubRelease struct {
 	TagName     string        `json:"tag_name"`
@@ -3920,6 +4219,9 @@ func isNewerRelease(latest, current string, publishedAt, currentPublishedAt time
 		baseline = currentPublishedAt.Unix()
 	} else {
 		baseline = buildEpoch
+	}
+	if latest == "devel" {
+		return baseline > 0 && publishedAt.After(time.Unix(baseline, 0).Add(time.Hour))
 	}
 	return baseline > 0 && publishedAt.Unix() > baseline
 }

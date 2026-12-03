@@ -184,14 +184,49 @@ func TestLoadRestoreArchiveRejectsTraversal(t *testing.T) {
 }
 
 func TestLoadRestoreArchiveRejectsSpecialIgnoredEntries(t *testing.T) {
-	payload := buildSpecialArchive(t, &tar.Header{
-		Name:     "other/link",
-		Typeflag: tar.TypeSymlink,
-		Linkname: "../../outside",
-		Mode:     0o777,
-	})
-	if _, err := loadRestoreArchive(payload); err == nil || !strings.Contains(err.Error(), "unsupported special file type") {
-		t.Fatalf("loadRestoreArchive error = %v, want unsupported special file type", err)
+	for _, test := range []struct {
+		name string
+		typeflag byte
+	}{
+		{name: "symbolic link", typeflag: tar.TypeSymlink},
+		{name: "hard link", typeflag: tar.TypeLink},
+		{name: "character device", typeflag: tar.TypeChar},
+		{name: "block device", typeflag: tar.TypeBlock},
+		{name: "fifo", typeflag: tar.TypeFifo},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			payload := buildSpecialArchive(t, &tar.Header{
+				Name:     "other/special",
+				Typeflag: test.typeflag,
+				Linkname: "../../outside",
+				Mode:     0o777,
+			})
+			if _, err := loadRestoreArchive(payload); err == nil || !strings.Contains(err.Error(), "unsupported special file type") {
+				t.Fatalf("loadRestoreArchive error = %v, want unsupported special file type", err)
+			}
+		})
+	}
+}
+
+func TestLoadRestoreArchiveRejectsSetuidAndSetgidEntries(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		mode int64
+	}{
+		{name: "setuid", mode: 0o4755},
+		{name: "setgid", mode: 0o2755},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			payload := buildSpecialArchive(t, &tar.Header{
+				Name:     "config/server.yml",
+				Typeflag: tar.TypeReg,
+				Mode:     test.mode,
+				Size:     0,
+			})
+			if _, err := loadRestoreArchive(payload); err == nil || !strings.Contains(err.Error(), "setuid or setgid") {
+				t.Fatalf("loadRestoreArchive error = %v, want setuid/setgid rejection", err)
+			}
+		})
 	}
 }
 

@@ -4,6 +4,8 @@ package cmd
 import (
 	"io"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"gopkg.in/yaml.v3"
@@ -351,28 +353,13 @@ func TestGetCLITimeoutSecondsFromEnv(t *testing.T) {
 	})
 }
 
-func TestGetCLIDefaultServerAddress(t *testing.T) {
-	t.Run("empty official site returns empty", func(t *testing.T) {
-		orig := OfficialSite
-		t.Cleanup(func() { OfficialSite = orig })
-		OfficialSite = ""
-
-		got := getCLIDefaultServerAddress()
-		if got != "" {
-			t.Fatalf("default server address = %q, want empty", got)
-		}
-	})
-
-	t.Run("set official site is returned", func(t *testing.T) {
-		orig := OfficialSite
-		t.Cleanup(func() { OfficialSite = orig })
-		OfficialSite = "https://example.com"
-
-		got := getCLIDefaultServerAddress()
-		if got != "https://example.com" {
-			t.Fatalf("default server address = %q, want %q", got, "https://example.com")
-		}
-	})
+func TestCLIHelpServerDefaultDoesNotUseOfficialSite(t *testing.T) {
+	originalSite := OfficialSite
+	t.Cleanup(func() { OfficialSite = originalSite })
+	OfficialSite = "https://example.com"
+	if got := GetCLIHelpServerDefault(); got == OfficialSite {
+		t.Fatalf("CLI server default exposed OfficialSite %q", got)
+	}
 }
 
 func TestIsCLITUIEnabled(t *testing.T) {
@@ -440,7 +427,7 @@ func TestPrintCLIVersionInfo_WithoutSite(t *testing.T) {
 	os.Stdout = old
 }
 
-// TestPrintCLIVersionInfo_WithSite verifies the OfficialSite != "" branch.
+// TestPrintCLIVersionInfo_WithSite verifies optional site metadata is omitted.
 func TestPrintCLIVersionInfo_WithSite(t *testing.T) {
 	origSite := OfficialSite
 	t.Cleanup(func() { OfficialSite = origSite })
@@ -454,10 +441,14 @@ func TestPrintCLIVersionInfo_WithSite(t *testing.T) {
 	if err := w.Close(); err != nil {
 		t.Fatalf("close version output pipe: %v", err)
 	}
-	if _, err := io.ReadAll(r); err != nil {
+	output, err := io.ReadAll(r)
+	if err != nil {
 		t.Fatalf("read version output: %v", err)
 	}
 	os.Stdout = old
+	if strings.Contains(string(output), "Site:") || strings.Contains(string(output), "https://example.com") {
+		t.Fatalf("version output includes optional site metadata: %s", output)
+	}
 }
 
 // ── EnsureCLIConfigFilePermissions ───────────────────────────────────────────
@@ -474,22 +465,21 @@ func TestEnsureCLIConfigFilePermissions_NonExistent(t *testing.T) {
 // TestEnsureCLIConfigFilePermissions_InsecurePermissions verifies that a file
 // with group/world-readable bits set triggers an error.
 func TestEnsureCLIConfigFilePermissions_InsecurePermissions(t *testing.T) {
-	f, err := os.CreateTemp("", "vidveil-cfg-test-*.yml")
-	if err != nil {
-		t.Fatalf("creating temp file: %v", err)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	originalConfigPath := cliConfigFilePath
+	cliConfigFilePath = ""
+	t.Cleanup(func() { cliConfigFilePath = originalConfigPath })
+	configFilePath := getCLIConfigFilePath()
+	if err := os.MkdirAll(filepath.Dir(configFilePath), 0700); err != nil {
+		t.Fatalf("creating temporary config directory: %v", err)
 	}
-	t.Cleanup(func() {
-		if err := os.Remove(f.Name()); err != nil {
-			t.Errorf("remove temporary config file: %v", err)
-		}
-	})
-	if err := f.Close(); err != nil {
-		t.Fatalf("close temporary config file: %v", err)
+	if err := os.WriteFile(configFilePath, []byte("server:\n  primary: https://example.com\n"), 0600); err != nil {
+		t.Fatalf("creating temporary config file: %v", err)
 	}
-	if err := os.Chmod(f.Name(), 0o644); err != nil {
+	if err := os.Chmod(configFilePath, 0o644); err != nil {
 		t.Fatalf("chmod: %v", err)
 	}
-	if err := EnsureCLIConfigFilePermissions(f.Name()); err == nil {
+	if err := EnsureCLIConfigFilePermissions(configFilePath); err == nil {
 		t.Error("expected error for insecure config permissions, got nil")
 	}
 }

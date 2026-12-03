@@ -13,10 +13,10 @@ import (
 	"github.com/apimgr/vidveil/src/client/api"
 	paths "github.com/apimgr/vidveil/src/client/paths"
 	"github.com/apimgr/vidveil/src/common/i18n"
+	"github.com/apimgr/vidveil/src/config"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"golang.org/x/term"
-	"gopkg.in/yaml.v3"
 )
 
 // Setup wizard constants
@@ -430,7 +430,7 @@ func SaveSetupWizardConfig(serverURL, token string, saveToFile bool, setAsDefaul
 	writeConfig := func(path string) error {
 		var fileCLIConfig CLIConfig
 		if data, err := os.ReadFile(path); err == nil {
-			if err := yaml.Unmarshal(data, &fileCLIConfig); err != nil {
+			if err := config.UnmarshalConfigYAML(data, &fileCLIConfig); err != nil {
 				return fmt.Errorf("%s %s: %w", i18n.Translate(resolveCLILanguage(), "cli.setup.parse_config_failed"), path, err)
 			}
 		} else if !os.IsNotExist(err) {

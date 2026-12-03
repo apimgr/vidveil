@@ -233,6 +233,19 @@ func TestServiceWorkerUsesBuildStampedPrecacheURLs(t *testing.T) {
 	if strings.Contains(body, "  '/',") {
 		t.Error("service worker must not precache the root navigation")
 	}
+	for _, required := range []string{
+		"const STATIC_CACHE_MAX_BYTES = 50 * 1024 * 1024",
+		"const STATIC_CACHE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000",
+		"navigator.storage.estimate()",
+		"cachedStaticResponse(cache, request)",
+		"cacheStaticResponse(cache, request, response)",
+		"if (url.pathname.startsWith('/api/')) return",
+		"X-Offline-Variant",
+	} {
+		if !strings.Contains(body, required) {
+			t.Errorf("service worker response missing offline-cache requirement %q", required)
+		}
+	}
 }
 
 func TestNewServer_WindowRateLimiterSet(t *testing.T) {

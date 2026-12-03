@@ -2,14 +2,19 @@
 package server
 
 import (
+	"encoding/json"
 	"expvar"
 	"fmt"
 	"html/template"
 	"net/http"
 	"net/http/pprof"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 
+	"github.com/apimgr/vidveil/src/common/httputil"
+	"github.com/apimgr/vidveil/src/common/i18n"
 	"github.com/apimgr/vidveil/src/config"
 	"github.com/apimgr/vidveil/src/mode"
 	"github.com/apimgr/vidveil/src/server/handler"
@@ -28,7 +33,7 @@ func (s *Server) registerDebugRoutes(r chi.Router) {
 
 		// pprof endpoints
 		r.HandleFunc("/pprof/", pprof.Index)
-		r.HandleFunc("/pprof/cmdline", pprof.Cmdline)
+		r.HandleFunc("/pprof/cmdline", s.handleDebugCmdline)
 		r.HandleFunc("/pprof/profile", pprof.Profile)
 		r.HandleFunc("/pprof/symbol", pprof.Symbol)
 		r.HandleFunc("/pprof/trace", pprof.Trace)
@@ -40,7 +45,7 @@ func (s *Server) registerDebugRoutes(r chi.Router) {
 		r.Handle("/pprof/threadcreate", pprof.Handler("threadcreate"))
 
 		// expvar
-		r.Handle("/vars", expvar.Handler())
+		r.HandleFunc("/vars", s.handleDebugVars)
 
 		// Custom debug endpoints
 		r.Get("/config", s.handleDebugConfig)
@@ -55,6 +60,44 @@ func (s *Server) registerDebugRoutes(r chi.Router) {
 		r.Get("/engines", s.handleDebugEngines)
 		r.Get("/engine/{name}", s.handleDebugEngine)
 	})
+}
+
+func (s *Server) handleDebugCmdline(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	name := filepath.Base(os.Args[0])
+	if _, err := fmt.Fprint(w, name); err != nil {
+		http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.server"), http.StatusInternalServerError)
+	}
+}
+
+func (s *Server) handleDebugVars(w http.ResponseWriter, r *http.Request) {
+	values := make(map[string]json.RawMessage)
+	var marshalErr error
+	expvar.Do(func(kv expvar.KeyValue) {
+		if marshalErr != nil || kv.Key == "cmdline" {
+			return
+		}
+		encoded := json.RawMessage(kv.Value.String())
+		if !json.Valid(encoded) {
+			marshalErr = fmt.Errorf("encode expvar %s: invalid JSON value", kv.Key)
+			return
+		}
+		values[kv.Key] = encoded
+	})
+	cmdline, err := json.Marshal([]string{filepath.Base(os.Args[0])})
+	if err != nil {
+		http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.server"), http.StatusInternalServerError)
+		return
+	}
+	values["cmdline"] = cmdline
+	if marshalErr != nil {
+		http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.server"), http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	if err := json.NewEncoder(w).Encode(values); err != nil {
+		http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.server"), http.StatusInternalServerError)
+	}
 }
 
 type debugGalleryView struct {
@@ -75,7 +118,7 @@ type debugGalleryFrame struct {
 
 func (s *Server) handleDebugError500(w http.ResponseWriter, r *http.Request) {
 	if s.searchHandler == nil {
-		handler.SendNegotiatedError(w, r, handler.CodeServerError, handler.MsgServerError)
+		handler.SendNegotiatedLocalizedError(w, r, handler.CodeServerError, "error.server")
 		return
 	}
 	s.searchHandler.InternalErrorHandler(w, r)
@@ -83,11 +126,11 @@ func (s *Server) handleDebugError500(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDebugComponents(w http.ResponseWriter, r *http.Request) {
 	prefix := strings.TrimRight(urlvar.GetPathPrefix(r), "/")
-	theme := r.URL.Query().Get("theme")
+	theme := httputil.QueryTextValue(r, "theme")
 	if theme != "light" && theme != "auto" {
 		theme = "dark"
 	}
-	direction := r.URL.Query().Get("dir")
+	direction := httputil.QueryTextValue(r, "dir")
 	if direction != "rtl" {
 		direction = "ltr"
 	}
@@ -95,7 +138,7 @@ func (s *Server) handleDebugComponents(w http.ResponseWriter, r *http.Request) {
 		Prefix:      prefix,
 		Theme:       theme,
 		Dir:         direction,
-		Frame:       r.URL.Query().Get("gallery") == "1",
+		Frame:       httputil.QueryTextValue(r, "gallery") == "1",
 		ButtonSizes: []string{"sm", "lg", "xl"},
 		InputSizes:  []string{"sm", "lg"},
 	}
@@ -110,7 +153,7 @@ func (s *Server) handleDebugComponents(w http.ResponseWriter, r *http.Request) {
 	}
 	tmpl, err := template.ParseFS(embeddedFS, "template/debug/components.tmpl")
 	if err != nil {
-		http.Error(w, "Component gallery is unavailable", http.StatusInternalServerError)
+		http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.server"), http.StatusInternalServerError)
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -156,7 +199,7 @@ func (s *Server) handleDebugRoutes(w http.ResponseWriter, r *http.Request) {
 		})
 		return nil
 	}); err != nil {
-		http.Error(w, "Unable to list routes", http.StatusInternalServerError)
+		http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.server"), http.StatusInternalServerError)
 		return
 	}
 
@@ -247,7 +290,7 @@ func (s *Server) handleDebugGoroutines(w http.ResponseWriter, r *http.Request) {
 // handleDebugEngines tests all engines with a query and shows detailed filtering stats
 // Usage: /debug/engines?q=teen+lesbians (default query: "test")
 func (s *Server) handleDebugEngines(w http.ResponseWriter, r *http.Request) {
-	query := r.URL.Query().Get("q")
+	query := httputil.QueryTextValue(r, "q")
 	if query == "" {
 		query = "test"
 	}
@@ -261,8 +304,8 @@ func (s *Server) handleDebugEngines(w http.ResponseWriter, r *http.Request) {
 // handleDebugEngine tests a single engine and returns raw results
 // Usage: /debug/engine/xvideos?q=test
 func (s *Server) handleDebugEngine(w http.ResponseWriter, r *http.Request) {
-	engineName := chi.URLParam(r, "name")
-	query := r.URL.Query().Get("q")
+	engineName := httputil.PathTextValue(chi.URLParam(r, "name"))
+	query := httputil.QueryTextValue(r, "q")
 	if query == "" {
 		query = "test"
 	}

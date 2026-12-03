@@ -49,6 +49,149 @@ func NewServiceManager(appName, binaryPath, configDir, dataDir string) *ServiceM
 	return newServiceManagerWithOrg(appName, "apimgr", frozenInternalName, binaryPath, configDir, dataDir)
 }
 
+// SystemServiceInstalled reports whether this service has a system-wide
+// installation that requires administrator privileges to manage.
+func (sm *ServiceManager) SystemServiceInstalled() bool {
+	switch runtime.GOOS {
+	case "linux":
+		switch {
+		case sm.hasSystemd():
+			for _, dir := range []string{"/etc/systemd/system", "/usr/lib/systemd/system", "/lib/systemd/system"} {
+				if pathExists(filepath.Join(dir, sm.internalName+".service")) {
+					return true
+				}
+			}
+		case sm.hasOpenRC(), sm.hasSysVInit():
+			return pathExists(filepath.Join("/etc/init.d", sm.internalName))
+		case sm.hasRunit():
+			return pathExists(filepath.Join("/etc/sv", sm.internalName))
+		case sm.hasS6():
+			return pathExists(filepath.Join("/etc/s6/sv", sm.internalName))
+		}
+	case "darwin":
+		return pathExists(filepath.Join("/Library/LaunchDaemons", sm.plistName+".plist"))
+	case "freebsd", "openbsd", "netbsd":
+		return pathExists(filepath.Join("/usr/local/etc/rc.d", sm.internalName))
+	case "windows":
+		return exec.Command("sc", "query", sm.internalName).Run() == nil
+	}
+	return false
+}
+
+// SupportsUpdateRestart reports whether this installed service is supervised
+// so exit 75 causes the required automatic restart.
+func (sm *ServiceManager) SupportsUpdateRestart() bool {
+	manager := ""
+	installed := false
+	switch runtime.GOOS {
+	case "linux":
+		if sm.hasSystemd() {
+			manager = "systemd"
+			for _, dir := range []string{"/etc/systemd/system", "/usr/lib/systemd/system", "/lib/systemd/system"} {
+				installed = installed || pathExists(filepath.Join(dir, sm.internalName+".service"))
+			}
+			if home, err := os.UserHomeDir(); err == nil {
+				installed = installed || pathExists(filepath.Join(home, ".config", "systemd", "user", sm.internalName+".service"))
+			}
+		} else if sm.hasRunit() {
+			manager = "runit"
+			installed = pathExists(filepath.Join("/etc/sv", sm.internalName)) || pathExists(filepath.Join("/var/service", sm.internalName))
+		} else if sm.hasS6() {
+			manager = "s6"
+			_, _, err := sm.s6ServicePath()
+			installed = err == nil
+		} else if sm.hasOpenRC() {
+			manager = "openrc"
+			installed = pathExists(filepath.Join("/etc/init.d", sm.internalName))
+		} else if sm.hasSysVInit() {
+			manager = "sysv"
+			installed = pathExists(filepath.Join("/etc/init.d", sm.internalName))
+		}
+	case "darwin":
+		manager = "launchd"
+		plist, err := sm.launchdPlistPath()
+		installed = err == nil && pathExists(plist)
+	case "freebsd", "openbsd", "netbsd":
+		manager = "rc.d"
+		installed = pathExists(filepath.Join("/usr/local/etc/rc.d", sm.internalName))
+	case "windows":
+		manager = "windows_service"
+		installed = exec.Command("sc", "query", sm.internalName).Run() == nil
+	}
+	return updateRestartPolicySupported(runtime.GOOS, manager, installed)
+}
+
+func updateRestartPolicySupported(goos, manager string, installed bool) bool {
+	if !installed {
+		return false
+	}
+	switch goos {
+	case "linux":
+		return manager == "systemd" || manager == "runit" || manager == "s6"
+	case "darwin":
+		return manager == "launchd"
+	case "freebsd":
+		return manager == "rc.d"
+	default:
+		return false
+	}
+}
+
+// SuggestedStartCommand detects the installed service backend and returns the
+// corresponding start command without executing it.
+func (sm *ServiceManager) SuggestedStartCommand() (string, bool) {
+	switch runtime.GOOS {
+	case "linux":
+		if sm.hasSystemd() {
+			if !IsRunningAsRoot() {
+				if homeDir, err := os.UserHomeDir(); err == nil && pathExists(filepath.Join(homeDir, ".config", "systemd", "user", sm.internalName+".service")) {
+					return "systemctl --user start " + sm.internalName, true
+				}
+			}
+			for _, dir := range []string{"/etc/systemd/system", "/usr/lib/systemd/system", "/lib/systemd/system"} {
+				if pathExists(filepath.Join(dir, sm.internalName+".service")) {
+					return "systemctl start " + sm.internalName, true
+				}
+			}
+		}
+		if sm.hasOpenRC() && pathExists(filepath.Join("/etc/init.d", sm.internalName)) {
+			return "rc-service " + sm.internalName + " start", true
+		}
+		if sm.hasRunit() && pathExists(filepath.Join("/etc/sv", sm.internalName)) {
+			return "sv start " + sm.internalName, true
+		}
+		if sm.hasS6() {
+			if servicePath, _, err := sm.s6ServicePath(); err == nil && pathExists(servicePath) {
+				return "s6-svc -u " + shellQuote(servicePath), true
+			}
+		}
+		if sm.hasSysVInit() && pathExists(filepath.Join("/etc/init.d", sm.internalName)) {
+			return "service " + sm.internalName + " start", true
+		}
+	case "darwin":
+		if plistPath, err := sm.launchdPlistPath(); err == nil && pathExists(plistPath) {
+			prefix := ""
+			if IsRunningAsRoot() {
+				prefix = "sudo "
+			}
+			return prefix + "launchctl load " + shellQuote(plistPath), true
+		}
+	case "freebsd", "openbsd", "netbsd":
+		if pathExists(filepath.Join("/usr/local/etc/rc.d", sm.internalName)) {
+			return "service " + sm.internalName + " start", true
+		}
+	case "windows":
+		if exec.Command("sc", "query", sm.internalName).Run() == nil {
+			return "sc start " + sm.internalName, true
+		}
+	}
+	return "", false
+}
+
+func shellQuote(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'"
+}
+
 // newServiceManagerWithOrg creates a service manager with explicit org/internal names
 // Per AI.md PART 24: plist_name = io.github.{project_org}.{internal_name}
 func newServiceManagerWithOrg(appName, projectOrg, internalName, binaryPath, configDir, dataDir string) *ServiceManager {
@@ -953,9 +1096,6 @@ func (sm *ServiceManager) hasOpenRC() bool {
 	if _, err := os.Stat("/run/openrc"); err != nil {
 		return false
 	}
-	if _, err := exec.LookPath("openrc-run"); err == nil {
-		return true
-	}
 	_, err := os.Stat("/sbin/openrc-run")
 	return err == nil
 }
@@ -1005,7 +1145,7 @@ func (sm *ServiceManager) installLinux() error {
 	if sm.hasSysVInit() {
 		return sm.installSysVInit()
 	}
-	return fmt.Errorf("no supported init system found (systemd, OpenRC, SysVinit, or runit)")
+	return fmt.Errorf("no supported init system found (systemd, OpenRC, runit, s6, or SysVinit)")
 }
 
 // createLinuxUser creates system user per AI.md PART 23
@@ -1077,20 +1217,28 @@ func (sm *ServiceManager) installSystemd() error {
 
 func (sm *ServiceManager) systemdUnit() string {
 	paths := appPath.GetAppPaths(sm.configDir, sm.dataDir)
-	readWritePaths := make([]string, 0, 7)
-	for _, dir := range []string{
+	writeDirs := []string{
 		paths.Config,
 		paths.Data,
 		paths.Cache,
 		paths.Log,
 		paths.Backup,
-		filepath.Dir(appPath.GetDefaultPIDFile(true)),
+		filepath.Dir(paths.PIDFile),
 		appPath.GetMaintenanceLockDir(paths.Data),
-	} {
+	}
+	readWritePaths := make([]string, 0, 7)
+	installArgs := []string{"/usr/bin/install", "-d", "-m", "0755"}
+	seenDirs := make(map[string]struct{}, len(writeDirs))
+	for _, dir := range writeDirs {
 		if dir != "" {
+			if _, seen := seenDirs[dir]; !seen {
+				seenDirs[dir] = struct{}{}
+				installArgs = append(installArgs, escapeSystemdPath(dir))
+			}
 			readWritePaths = append(readWritePaths, "ReadWritePaths=-"+escapeSystemdPath(dir))
 		}
 	}
+	execStartPre := strings.Join(installArgs, " ")
 
 	return fmt.Sprintf(`[Unit]
 Description=%s service
@@ -1105,7 +1253,7 @@ Restart=on-failure
 RestartSec=5
 StandardOutput=journal
 StandardError=journal
-ExecStartPre=+/usr/bin/install -d -m 0755 /etc/%s/%s /var/lib/%s/%s /var/cache/%s/%s /var/log/%s/%s /var/run/%s/%s
+ExecStartPre=+%s
 
 # Security hardening (binary drops privileges after port binding)
 ProtectSystem=true
@@ -1118,11 +1266,7 @@ ReadWritePaths=-/usr/local/bin
 WantedBy=multi-user.target
 
 	`, sm.appName, sm.projectOrg, sm.appName, sm.binaryPath,
-		sm.projectOrg, sm.internalName,
-		sm.projectOrg, sm.internalName,
-		sm.projectOrg, sm.internalName,
-		sm.projectOrg, sm.internalName,
-		sm.projectOrg, sm.internalName,
+		execStartPre,
 		strings.Join(readWritePaths, "\n"))
 }
 
@@ -1746,23 +1890,6 @@ func (sm *ServiceManager) uninstallWindows(confirmed bool) error {
 		return fmt.Errorf("delete Windows service: %w", err)
 	}
 	return sm.removeProjectDataAndAccount(true)
-}
-
-// DetectEscalation detects available privilege escalation methods per AI.md PART 23
-func DetectEscalation() string {
-	switch runtime.GOOS {
-	case "linux", "darwin", "freebsd", "openbsd", "netbsd":
-		// Check in priority order per AI.md
-		for _, cmd := range []string{"sudo", "doas", "pkexec"} {
-			if _, err := exec.LookPath(cmd); err == nil {
-				return cmd
-			}
-		}
-	case "windows":
-		// Windows uses UAC elevation
-		return "runas"
-	}
-	return ""
 }
 
 // IsRunningAsRoot checks if running as root/administrator

@@ -7,6 +7,8 @@
 package server
 
 import (
+	"encoding/json"
+	"os"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -22,6 +24,41 @@ import (
 	"github.com/apimgr/vidveil/src/server/service/engine"
 	"github.com/apimgr/vidveil/src/server/service/scheduler"
 )
+
+func TestDebugCommandLineRedactsArguments(t *testing.T) {
+	original := os.Args
+	os.Args = []string{"/usr/local/bin/vidveil", "--token", "secret-value"}
+	t.Cleanup(func() { os.Args = original })
+
+	recorder := httptest.NewRecorder()
+	(&Server{}).handleDebugCmdline(recorder, httptest.NewRequest(http.MethodGet, "/debug/pprof/cmdline", nil))
+	if got := recorder.Body.String(); got != "vidveil" {
+		t.Fatalf("command line output = %q, want binary name only", got)
+	}
+}
+
+func TestDebugVarsRedactsCommandLineArguments(t *testing.T) {
+	original := os.Args
+	os.Args = []string{"/usr/local/bin/vidveil", "--token", "secret-value"}
+	t.Cleanup(func() { os.Args = original })
+
+	recorder := httptest.NewRecorder()
+	(&Server{}).handleDebugVars(recorder, httptest.NewRequest(http.MethodGet, "/debug/vars", nil))
+	var values map[string]json.RawMessage
+	if err := json.Unmarshal(recorder.Body.Bytes(), &values); err != nil {
+		t.Fatalf("debug vars response is invalid JSON: %v", err)
+	}
+	var command []string
+	if err := json.Unmarshal(values["cmdline"], &command); err != nil {
+		t.Fatalf("debug vars cmdline is invalid: %v", err)
+	}
+	if len(command) != 1 || command[0] != "vidveil" {
+		t.Fatalf("debug vars cmdline = %#v, want binary name only", command)
+	}
+	if strings.Contains(recorder.Body.String(), "secret-value") {
+		t.Fatal("debug vars response exposed a process argument")
+	}
+}
 
 // ── mock MigrationManager ─────────────────────────────────────────────────────
 

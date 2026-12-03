@@ -2,7 +2,7 @@
 # Development address - http://localhost:64580
 # Per AI.md PART 26: Uses temp directory workflow - MUST use image, not build
 
-name: vidveil-dev
+name: vidveil
 
 x-logging: &default-logging
   options:
@@ -22,13 +22,13 @@ services:
       MODE: development
       PORT: 80
       DEBUG: true
-      TZ: America/New_York
+      TZ: ${TZ:-America/New_York}
     volumes:
-      - './volumes/config:/config:z'
-      - './volumes/data:/data:z'
+      - './volumes/config:/config'
+      - './volumes/data:/data'
     ports:
       # Development: accessible from all interfaces, no 172.17.0.1 bind
-      - '64580:80'
+      - '${HOST_PORT:-64580}:80'
     healthcheck:
       test: ['CMD', '/usr/local/bin/vidveil', '--status']
       interval: 10s
@@ -36,9 +36,9 @@ services:
       retries: 3
       start_period: 90s
     networks:
-      - vidveil-dev
+      - vidveil
 
 networks:
-  vidveil-dev:
-    name: vidveil-dev
+  vidveil:
+    name: vidveil
     external: false

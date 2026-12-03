@@ -1,14 +1,3 @@
-Subject: Server Stopped - {app_name}
+Subject: {localized_subject}
 ---
-SERVER STOPPED
-
-From: {app_name} ({fqdn})
-Time: {timestamp}
-
-The server stopped after {reason}.
-Version: {version}
-Mode: {mode}
-Host: {hostname}
-
-{app_name}
-{app_url}
+{localized_body}

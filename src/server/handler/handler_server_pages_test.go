@@ -243,9 +243,9 @@ func TestHealthz_TextBrowserGetsNoJSTemplate(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/server/healthz", nil)
 	req.Header.Set("User-Agent", "Lynx/2.9.0")
 	response := httptest.NewRecorder()
-	h.renderHealthzHTML(response, req, "healthy", http.StatusOK, "development", "1h", "localhost", time.Now().Format(time.RFC3339), map[string]string{
+	h.renderHealthzHTML(response, req, "healthy", http.StatusOK, "development", "1h", time.Now().Format(time.RFC3339), map[string]string{
 		"database": "ok", "cache": "ok", "disk": "ok", "scheduler": "ok",
-	})
+	}, nil)
 	body := response.Body.String()
 	for _, match := range regexp.MustCompile(`<script\b([^>]*)>`).FindAllStringSubmatch(body, -1) {
 		attrs := strings.ToLower(match[1])
@@ -599,7 +599,7 @@ func TestServerHandler_ContactSubmit_DispatchesGeneral(t *testing.T) {
 	contact := &config.ContactConfig{
 		General: config.ContactRoleConfig{Webhooks: map[string]string{"generic": ts.URL}},
 	}
-	h.SetNotifyDispatcher(notify.New(contact, "vidveil", "1.0.0", ts.URL))
+	h.SetNotifyDispatcher(notify.NewDispatcher(contact, "vidveil", "1.0.0", ts.URL))
 
 	form := url.Values{"name": {"Alice"}, "email": {"alice@example.test"}, "subject": {"hello"}, "message": {"world"}, "type": {"privacy"}, "request_kind": {"export"}}
 	rr := submitAndConfirmHTMLContact(t, h, "/server/contact", form)
@@ -634,7 +634,7 @@ func TestServerHandler_ContactSubmit_MissingFieldsError(t *testing.T) {
 	contact := &config.ContactConfig{
 		General: config.ContactRoleConfig{Webhooks: map[string]string{"generic": ts.URL}},
 	}
-	h.SetNotifyDispatcher(notify.New(contact, "vidveil", "1.0.0", ts.URL))
+	h.SetNotifyDispatcher(notify.NewDispatcher(contact, "vidveil", "1.0.0", ts.URL))
 
 	form := simpleCaptchaFormValues(t, h, httptest.NewRequest(http.MethodGet, "/server/contact", nil)) + "&subject=hello"
 	req := httptest.NewRequest(http.MethodPost, "/server/contact", strings.NewReader(form))
@@ -673,7 +673,7 @@ func TestServerHandler_ContactSubmit_HoneypotSilentlySucceeds(t *testing.T) {
 	contact := &config.ContactConfig{
 		General: config.ContactRoleConfig{Webhooks: map[string]string{"generic": ts.URL}},
 	}
-	h.SetNotifyDispatcher(notify.New(contact, "vidveil", "1.0.0", ts.URL))
+	h.SetNotifyDispatcher(notify.NewDispatcher(contact, "vidveil", "1.0.0", ts.URL))
 
 	form := url.Values{"name": {"Bot"}, "email": {"bot@example.test"}, "subject": {"hello"}, "message": {"world"}, "type": {"privacy"}, "request_kind": {"export"}, "website": {"iamabot"}}
 	rr := submitAndConfirmHTMLContact(t, h, "/server/contact", form)

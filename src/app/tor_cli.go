@@ -149,6 +149,14 @@ func readHostnameFile(siteDir string) string {
 	return strings.TrimSpace(string(data))
 }
 
+func readI2PHostname(dataDir string) string {
+	data, err := os.ReadFile(filepath.Join(dataDir, "i2p", "site", "hostname"))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(data))
+}
+
 // resolveServerAddr resolves the running server's loopback address the same
 // way --status resolves it: PORT overrides the configured server port.
 func resolveServerAddr(configDir, dataDir string) string {
@@ -180,6 +188,7 @@ type healthzI2P struct {
 	Enabled  bool   `json:"enabled"`
 	Running  bool   `json:"running"`
 	Status   string `json:"status"`
+	State    string `json:"state"`
 	Hostname string `json:"hostname"`
 	Provider string `json:"provider"`
 }

@@ -28,6 +28,25 @@ jobs:
       build_epoch: ${{ steps.set.outputs.build_epoch }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Verify immutable beta tag
+        run: |
+          ref="${GITHUB_REF}"
+          if [[ "$ref" != refs/tags/* ]]; then
+            echo "::error::beta.yml requires an existing tag ref; received '$ref'."
+            exit 1
+          fi
+          tag="${ref#refs/tags/}"
+          if [[ ! "$tag" =~ ^[0-9]{14}-beta$ ]]; then
+            echo "::error::Beta tag '$tag' must use YYYYMMDDHHMMSS-beta."
+            exit 1
+          fi
+          tag_commit=$(git rev-parse "refs/tags/$tag^{commit}")
+          if [ "$tag_commit" != "$(git rev-parse HEAD)" ]; then
+            echo "::error::Beta tag '$tag' does not point at the checked-out commit."
+            exit 1
+          fi
       - name: Compute version
         id: set
         run: |
@@ -231,7 +250,7 @@ jobs:
 
       - name: Create source archive
         run: |
-          tar --exclude='.git' --exclude='.github' --exclude='.gitea' --exclude='binaries' --exclude='releases' --exclude='ci-artifacts' --exclude='*.tar.gz' -czf "$PROJECT_TMP_DIR/go/release/${{ env.PROJECT_NAME }}-${{ env.VERSION }}-source.tar.gz" .
+          tar --exclude='.git' --exclude='.github' --exclude='.gitea' --exclude='.forgejo' --exclude='binaries' --exclude='releases' --exclude='ci-artifacts' --exclude='*.tar.gz' -czf "$PROJECT_TMP_DIR/go/release/${{ env.PROJECT_NAME }}-${{ env.VERSION }}-source.tar.gz" .
 
       # SBOM tooling lives in the build image — never install it on the runner
       - name: Generate SBOM (CycloneDX)

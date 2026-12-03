@@ -102,8 +102,8 @@ type Dispatcher struct {
 // target URL, per AI.md PART 12 (rate-limited so a broken receiver doesn't flood logs).
 const failLogInterval = 5 * time.Minute
 
-// New creates a Dispatcher. Call Update when the config changes (hot-reload safe).
-func New(contact *config.ContactConfig, projectName, projectVersion, appURL string) *Dispatcher {
+// NewDispatcher creates a Dispatcher. Call Update when the config changes (hot-reload safe).
+func NewDispatcher(contact *config.ContactConfig, projectName, projectVersion, appURL string) *Dispatcher {
 	d := &Dispatcher{
 		projectName:    projectName,
 		projectVersion: projectVersion,

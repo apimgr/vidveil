@@ -61,6 +61,9 @@ func (p *RedTubeParser) Parse(s *goquery.Selection) *VideoItem {
 	if item.Thumbnail == "" {
 		item.Thumbnail = firstSrcsetURL(ExtractAttr(img, "data-srcset", "srcset"))
 	}
+	if item.Thumbnail == "" {
+		item.Thumbnail = ExtractAttr(s.Find("video").First(), "poster")
+	}
 	if item.Thumbnail != "" && !strings.HasPrefix(item.Thumbnail, "data:") {
 		item.Thumbnail = MakeAbsoluteURL(item.Thumbnail, p.BaseURL)
 	}
@@ -69,13 +72,15 @@ func (p *RedTubeParser) Parse(s *goquery.Selection) *VideoItem {
 	previewNodes := []*goquery.Selection{
 		img,
 		source,
+		s.Find("video").First(),
+		s.Find("video source").First(),
 		s.Find(".video_thumb_image").First(),
 		s.Find("a.video_link, a.tm_video_link").First(),
 		titleElem,
 		s,
 	}
 	for _, node := range previewNodes {
-		item.PreviewURL = ExtractAttr(node, "data-mediabook", "data-preview", "data-trailer")
+		item.PreviewURL = ExtractAttr(node, "data-mediabook", "data-preview", "data-trailer", "data-video-preview", "data-preview-src", "data-preview-video", "data-trailer-url")
 		if item.PreviewURL != "" {
 			break
 		}

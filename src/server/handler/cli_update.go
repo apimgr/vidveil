@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/apimgr/vidveil/src/common/httputil"
 	"github.com/apimgr/vidveil/src/config"
 	paths "github.com/apimgr/vidveil/src/paths"
 	"github.com/go-chi/chi/v5"
@@ -200,41 +201,41 @@ func (h *SearchHandler) cliVersions() map[string]cliVersionMetadata {
 // CLIBinaryDownload streams an operator-provisioned, checksum-verified CLI release file.
 func (h *SearchHandler) CLIBinaryDownload(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
-		SendNegotiatedError(w, r, "BAD_REQUEST", "GET is required")
+		SendNegotiatedLocalizedError(w, r, "BAD_REQUEST", "error.invalid_input")
 		return
 	}
-	filename := chi.URLParam(r, "filename")
+	filename := httputil.PathTextValue(chi.URLParam(r, "filename"))
 	if _, ok := cliPlatformFromRouteName(filename); !ok {
-		SendNegotiatedError(w, r, "NOT_FOUND", "CLI binary not found")
+		SendNegotiatedLocalizedError(w, r, "NOT_FOUND", "error.not_found")
 		return
 	}
 	platform, _ := cliPlatformFromRouteName(filename)
 	snapshot, ok := h.cliVersionSnapshot(platform)
 	if !ok {
-		SendNegotiatedError(w, r, "NOT_FOUND", "CLI binary is not available for this platform")
+		SendNegotiatedLocalizedError(w, r, "NOT_FOUND", "error.not_found")
 		return
 	}
 	path := filepath.Join(h.cliBinaryDir(), filename)
 	file, err := os.Open(path)
 	if err != nil {
-		SendNegotiatedError(w, r, "NOT_FOUND", "CLI binary is not available for this platform")
+		SendNegotiatedLocalizedError(w, r, "NOT_FOUND", "error.not_found")
 		return
 	}
 	defer func() { _ = file.Close() }()
 	info, err := file.Stat()
 	if err != nil || !info.Mode().IsRegular() {
-		SendNegotiatedError(w, r, "NOT_FOUND", "CLI binary is not available for this platform")
+		SendNegotiatedLocalizedError(w, r, "NOT_FOUND", "error.not_found")
 		return
 	}
 	if info.Size() != snapshot.Size || !info.ModTime().Equal(snapshot.ModTime) {
 		h.refreshCLIVersions(true)
-		SendNegotiatedError(w, r, "NOT_FOUND", "CLI binary is not available for this platform")
+		SendNegotiatedLocalizedError(w, r, "NOT_FOUND", "error.not_found")
 		return
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename=%q`, filename))
 	w.Header().Set("Content-Length", fmt.Sprint(info.Size()))
-	if h.ownerAudit != nil {
+	if h.ownerAudit != nil && !httputil.IsHeadRequest(r) {
 		clientIP := getClientIP(r)
 		h.ownerAudit.Audit("cli.update_started", "cli", "client", clientIP, "success", map[string]interface{}{
 			"os_arch": platform, "version": snapshot.Metadata.Version, "client_ip": clientIP,

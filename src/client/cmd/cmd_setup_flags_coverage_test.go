@@ -61,7 +61,7 @@ func TestSaveSetupWizardConfig_SavesNamedAndDefaultProfiles(t *testing.T) {
 		cliConfig = originalConfig
 		cliConfigHasSavedServerAddress = originalSaved
 	})
-	cliConfigFilePath = filepath.Join(tmp, "profiles", "staging.yml")
+	cliConfigFilePath = filepath.Join(filepath.Dir(paths.ResolveConfigFilePath("")), "profiles", "staging.yml")
 	cliConfig = &CLIConfig{}
 	if err := SaveSetupWizardConfig("https://setup.example", "secret-token", true, true); err != nil {
 		t.Fatal(err)
@@ -486,9 +486,9 @@ func TestParseCLIGlobalFlags_ColorFlag(t *testing.T) {
 	orig := colorFlag
 	t.Cleanup(func() { colorFlag = orig })
 
-	ParseCLIGlobalFlags([]string{"--color", "always"})
-	if colorFlag != "always" {
-		t.Errorf("--color: colorFlag = %q, want 'always'", colorFlag)
+	ParseCLIGlobalFlags([]string{"--color", "yes"})
+	if colorFlag != "yes" {
+		t.Errorf("--color: colorFlag = %q, want 'yes'", colorFlag)
 	}
 }
 
@@ -506,6 +506,17 @@ func TestParseCLIGlobalFlags_TimeoutFlag(t *testing.T) {
 	ParseCLIGlobalFlags([]string{"--timeout", "60"})
 	if requestTimeoutSeconds != 60 {
 		t.Errorf("--timeout: requestTimeoutSeconds = %d, want 60", requestTimeoutSeconds)
+	}
+}
+
+func TestParseCLIGlobalFlags_InvalidTimeoutIsUsageError(t *testing.T) {
+	origErr := cliFlagParseError
+	t.Cleanup(func() { cliFlagParseError = origErr })
+	for _, value := range []string{"abc", "0", "-1"} {
+		ParseCLIGlobalFlags([]string{"--timeout", value})
+		if ExitCodeForError(cliFlagParseError) != ExitUsage {
+			t.Errorf("--timeout %q exit code = %d, want %d", value, ExitCodeForError(cliFlagParseError), ExitUsage)
+		}
 	}
 }
 
@@ -578,18 +589,29 @@ func TestParseCLIGlobalFlags_OutputNoValue_Skips(t *testing.T) {
 	ParseCLIGlobalFlags([]string{"--output"})
 }
 
-func TestParseCLIGlobalFlags_ColorNoValue_Skips(t *testing.T) {
-	orig := colorFlag
-	t.Cleanup(func() { colorFlag = orig })
+func TestParseCLIGlobalFlags_ColorNoValueIsUsageError(t *testing.T) {
+	origErr := cliFlagParseError
+	t.Cleanup(func() { cliFlagParseError = origErr })
 	ParseCLIGlobalFlags([]string{"--color"})
+	if ExitCodeForError(cliFlagParseError) != ExitUsage {
+		t.Fatalf("--color without a value exit code = %d, want %d", ExitCodeForError(cliFlagParseError), ExitUsage)
+	}
 }
 
-func TestParseCLIGlobalFlags_LangNoValue_Skips(t *testing.T) {
+func TestParseCLIGlobalFlags_LangNoValueIsUsageError(t *testing.T) {
+	origErr := cliFlagParseError
+	t.Cleanup(func() { cliFlagParseError = origErr })
 	ParseCLIGlobalFlags([]string{"--lang"})
+	if ExitCodeForError(cliFlagParseError) != ExitUsage {
+		t.Fatalf("--lang without a value exit code = %d, want %d", ExitCodeForError(cliFlagParseError), ExitUsage)
+	}
 }
 
-func TestParseCLIGlobalFlags_TimeoutNoValue_Skips(t *testing.T) {
-	orig := requestTimeoutSeconds
-	t.Cleanup(func() { requestTimeoutSeconds = orig })
+func TestParseCLIGlobalFlags_TimeoutNoValueIsUsageError(t *testing.T) {
+	origErr := cliFlagParseError
+	t.Cleanup(func() { cliFlagParseError = origErr })
 	ParseCLIGlobalFlags([]string{"--timeout"})
+	if ExitCodeForError(cliFlagParseError) != ExitUsage {
+		t.Fatalf("--timeout without a value exit code = %d, want %d", ExitCodeForError(cliFlagParseError), ExitUsage)
+	}
 }

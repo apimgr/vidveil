@@ -5,6 +5,7 @@ package cmd
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"strings"
 	"text/tabwriter"
@@ -174,7 +175,7 @@ func probeEngineByName(name, query string) EngineProbeResult {
 	result.FieldStats = api.CountSearchResultFields(searchResp.Results)
 
 	// Try to get engine info for capabilities
-	if infoURL := fmt.Sprintf("%s/engines/%s", apiClient.GetAPIBaseURL(), name); infoURL != "" {
+	if infoURL := fmt.Sprintf("%s/engines/%s", apiClient.GetAPIBaseURL(), url.PathEscape(name)); infoURL != "" {
 		if resp, err := apiClient.FetchURLResponseBytes(infoURL); err == nil {
 			var info struct {
 				Ok   bool `json:"ok"`

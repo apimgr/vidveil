@@ -18,11 +18,11 @@ func TestCanUseANSI_NilEnvNoColor_ReturnsFalseOrTrue(t *testing.T) {
 	_ = result
 }
 
-func TestCanUseANSI_NilEnv_NOCOLORSet_ReturnsFalse(t *testing.T) {
+func TestCanUseANSI_NilEnv_NOCOLORSetDoesNotEnableNonTTY(t *testing.T) {
 	t.Setenv("NO_COLOR", "1")
 	result := CanUseANSI(nil)
 	if result {
-		t.Error("CanUseANSI(nil, NO_COLOR=1): expected false")
+		t.Error("CanUseANSI(nil, NO_COLOR=1): expected false for non-TTY stdout")
 	}
 }
 
@@ -34,12 +34,12 @@ func TestCanUseANSI_DumbTerminal_ReturnsFalse(t *testing.T) {
 	}
 }
 
-func TestCanUseANSI_NormalTerminal_NOCOLORSet_ReturnsFalse(t *testing.T) {
+func TestCanUseANSI_NormalTerminal_NOCOLORSetStillAllowsTerminalControls(t *testing.T) {
 	t.Setenv("NO_COLOR", "1")
 	env := &display.DisplayEnv{TerminalType: "xterm-256color", IsTerminal: true}
 	result := CanUseANSI(env)
-	if result {
-		t.Error("CanUseANSI(normal terminal, NO_COLOR=1): expected false")
+	if !result {
+		t.Error("CanUseANSI(normal terminal, NO_COLOR=1): expected true")
 	}
 }
 

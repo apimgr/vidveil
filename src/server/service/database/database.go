@@ -96,6 +96,11 @@ func queryLabels(query string) (operation, table string) {
 			}
 		}
 	}
+	switch operation {
+	case "select", "insert", "update", "delete":
+	default:
+		operation = "other"
+	}
 	table = "unknown"
 	if m := queryTableRe.FindStringSubmatch(trimmed); len(m) == 2 {
 		table = strings.ToLower(m[1])

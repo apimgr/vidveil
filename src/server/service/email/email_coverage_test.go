@@ -39,7 +39,6 @@ func TestNewEmailService_TemplateDirNonEmpty(t *testing.T) {
 
 func TestSend_DisabledReturnsError(t *testing.T) {
 	cfg := config.DefaultAppConfig()
-	cfg.Server.Notifications.Email.Enabled = false
 	svc := &EmailService{appConfig: cfg, templateDir: t.TempDir()}
 	err := svc.Send("security_alert", "user@example.com", nil)
 	if err == nil {
@@ -182,6 +181,7 @@ func TestEffectiveEmailConfig_EnvVarOverridesFromName(t *testing.T) {
 }
 
 func TestEffectiveEmailConfig_FallsBackFromAddrToFQDN(t *testing.T) {
+	t.Setenv("DOMAIN", "myserver.example.com")
 	cfg := config.DefaultAppConfig()
 	cfg.Server.Notifications.Email.From.Email = ""
 	cfg.Server.FQDN = "myserver.example.com"

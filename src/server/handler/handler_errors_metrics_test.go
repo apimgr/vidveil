@@ -92,22 +92,22 @@ func TestAppError_WithRequestID_ReturnsChain(t *testing.T) {
 	}
 }
 
-func TestAppError_Write_StatusCode(t *testing.T) {
+func TestSendError_StatusCode(t *testing.T) {
 	e := NewAppError(CodeNotFound, MsgNotFound)
 	rr := httptest.NewRecorder()
-	e.Write(rr)
+	SendError(rr, e.Code, e.Message)
 	if rr.Code != http.StatusNotFound {
-		t.Errorf("AppError.Write() status = %d, want %d", rr.Code, http.StatusNotFound)
+		t.Errorf("SendError status = %d, want %d", rr.Code, http.StatusNotFound)
 	}
 }
 
-func TestAppError_Write_BodyContainsCode(t *testing.T) {
+func TestSendError_WritesBody(t *testing.T) {
 	e := NewAppError(CodeBadRequest, MsgBadRequest)
 	rr := httptest.NewRecorder()
-	e.Write(rr)
+	SendError(rr, e.Code, e.Message)
 	body := rr.Body.String()
 	if body == "" {
-		t.Error("AppError.Write() body should not be empty")
+		t.Error("SendError body should not be empty")
 	}
 }
 
@@ -828,6 +828,7 @@ func TestSearchPage_WithMetrics_IncrementsCounter(t *testing.T) {
 // ── SecurityTxt — empty contact path (line 1478-1479) ────────────────────────
 
 func TestSecurityTxt_EmptyContact_UsesDefaultFQDN(t *testing.T) {
+	t.Setenv("DOMAIN", "vidveil.example.com")
 	cfg := createTestConfig()
 	cfg.Web.Security.Contact = ""
 	cfg.Server.FQDN = "vidveil.example.com"

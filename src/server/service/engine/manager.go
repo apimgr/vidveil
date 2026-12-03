@@ -12,6 +12,7 @@ import (
 
 	"github.com/apimgr/vidveil/src/config"
 	"github.com/apimgr/vidveil/src/server/model"
+	svcmetrics "github.com/apimgr/vidveil/src/server/service/metric"
 )
 
 // EngineManager manages all search engines
@@ -324,11 +325,16 @@ func (m *EngineManager) SearchWithOperators(ctx context.Context, query string, p
 		wg.Add(1)
 		go func(e SearchEngine) {
 			defer wg.Done()
+			engineName := e.Name()
+			engineStart := time.Now()
+			svcmetrics.EngineRequestsTotal.WithLabelValues(engineName).Inc()
 			defer func() {
 				if rec := recover(); rec != nil {
-					log.Printf("[engine] panic in %s.Search: %v", e.Name(), rec)
+					svcmetrics.EngineErrorsTotal.WithLabelValues(engineName).Inc()
+					svcmetrics.EngineResponseTime.WithLabelValues(engineName).Observe(time.Since(engineStart).Seconds())
+					log.Printf("[engine] panic in %s.Search: %v", engineName, rec)
 					resultsChan <- engineResult{
-						engine: e.Name(),
+						engine: engineName,
 						err:    fmt.Errorf("engine panic: %v", rec),
 					}
 				}
@@ -337,12 +343,15 @@ func (m *EngineManager) SearchWithOperators(ctx context.Context, query string, p
 			// budget (Search.EngineTimeouts override or the global
 			// Search.EngineTimeout), keeping the fan-out resilient per AI.md's
 			// graceful-degradation-across-engines principle.
-			engCtx, cancel := context.WithTimeout(fanCtx, m.engineTimeout(e.Name()))
+			engCtx, cancel := context.WithTimeout(fanCtx, m.engineTimeout(engineName))
 			defer cancel()
-			engineStart := time.Now()
 			results, err := e.Search(engCtx, query, page)
+			svcmetrics.EngineResponseTime.WithLabelValues(engineName).Observe(time.Since(engineStart).Seconds())
+			if err != nil {
+				svcmetrics.EngineErrorsTotal.WithLabelValues(engineName).Inc()
+			}
 			resultsChan <- engineResult{
-				engine:         e.Name(),
+				engine:         engineName,
 				results:        results,
 				err:            err,
 				responseTimeMS: time.Since(engineStart).Milliseconds(),

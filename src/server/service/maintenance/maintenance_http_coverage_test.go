@@ -71,6 +71,21 @@ func newMaintManagerTmp(t *testing.T, version string) *MaintenanceManager {
 	return NewMaintenanceManager(cfg, data, version)
 }
 
+func TestCurrentReleasePublishedAtUsesUnfilteredReleaseList(t *testing.T) {
+	currentPublished := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	currentPublishedAt, found := currentReleasePublishedAt([]GitHubRelease{
+		{TagName: "20261201120000-beta", Prerelease: true, PublishedAt: currentPublished},
+		{TagName: "v1.2.3", PublishedAt: currentPublished.Add(-40 * 24 * time.Hour)},
+	}, "20261201120000-beta")
+	if !found || !currentPublishedAt.Equal(currentPublished) {
+		t.Fatalf("current release published_at = %s, found=%t; want %s", currentPublishedAt, found, currentPublished)
+	}
+	olderStable := currentPublished.Add(-40 * 24 * time.Hour)
+	if isNewerRelease("1.2.3", "20261201120000-beta", olderStable, currentPublishedAt, found, 1) {
+		t.Fatal("older stable release was treated as newer after defer filtering")
+	}
+}
+
 // ── fetchLatestRelease ────────────────────────────────────────────────────────
 
 func TestFetchLatestRelease_Success(t *testing.T) {

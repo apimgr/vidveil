@@ -31,6 +31,13 @@ func auditLineHash(line []byte) string {
 	return hex.EncodeToString(hash[:])
 }
 
+// AuditAnchorPath returns the configured audit log's adjacent anchor path.
+func AuditAnchorPath(logPath string) string {
+	base := filepath.Base(logPath)
+	stem := strings.TrimSuffix(base, filepath.Ext(base))
+	return filepath.Join(filepath.Dir(logPath), stem+".anchor")
+}
+
 // AuditLogIntegrity reports the current audit file's verified chain status in
 // the operator-facing compliance report without exposing entry contents.
 func AuditLogIntegrity(logPath, anchorPath string) string {

@@ -33,6 +33,8 @@ import (
 	"time"
 
 	"github.com/apimgr/vidveil/src/common/authpad"
+	"github.com/apimgr/vidveil/src/common/httputil"
+	"github.com/apimgr/vidveil/src/common/i18n"
 	"github.com/apimgr/vidveil/src/config"
 	"github.com/apimgr/vidveil/src/server/handler"
 	mcpserver "github.com/apimgr/vidveil/src/server/mcp"
@@ -51,8 +53,12 @@ func newCSRFMiddleware(cfg config.CSRFConfig, logger *logging.AppLogger, secretM
 				next.ServeHTTP(w, r)
 				return
 			}
+		if httputil.IsHeadRequest(r) {
+			next.ServeHTTP(w, r)
+			return
+		}
 			if secretManager == nil {
-				http.Error(w, "CSRF protection is unavailable", http.StatusInternalServerError)
+				http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.server"), http.StatusInternalServerError)
 				return
 			}
 
@@ -71,7 +77,7 @@ func newCSRFMiddleware(cfg config.CSRFConfig, logger *logging.AppLogger, secretM
 				var err error
 				csrfSecret, err = secretManager.Get(r.Context(), secret.CSRFTokenSecret)
 				if err != nil {
-					http.Error(w, "CSRF protection is unavailable", http.StatusInternalServerError)
+					http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.server"), http.StatusInternalServerError)
 					return
 				}
 				if tokenValid {
@@ -80,7 +86,7 @@ func newCSRFMiddleware(cfg config.CSRFConfig, logger *logging.AppLogger, secretM
 						return csrfSignedTokenValid(existingToken, key, ownerToken)
 					})
 					if err != nil {
-						http.Error(w, "CSRF protection is unavailable", http.StatusInternalServerError)
+						http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.server"), http.StatusInternalServerError)
 						return
 					}
 				}
@@ -104,7 +110,7 @@ func newCSRFMiddleware(cfg config.CSRFConfig, logger *logging.AppLogger, secretM
 					// (empty) URL query alone and permanently block the multipart
 					// fallback (FormValue only self-parses when r.Form == nil),
 					// causing every multipart CSRF submission to be rejected.
-					submitted = r.FormValue(csrfTokenCookieName)
+					submitted = httputil.FormTextValue(r, csrfTokenCookieName)
 				}
 				// Constant-time comparison per AI.md PART 11 (CSRF tokens are credentials).
 				if !csrfCanonicalToken(submitted) || !csrfCanonicalToken(existingToken) || subtle.ConstantTimeCompare([]byte(submitted), []byte(existingToken)) != 1 {
@@ -118,10 +124,10 @@ func newCSRFMiddleware(cfg config.CSRFConfig, logger *logging.AppLogger, secretM
 			// Ensure a CSRF cookie is always present on the response.
 			// Reissue when missing or revoked; otherwise keep the token stable.
 			token := existingToken
-			if !tokenValid {
+			if !tokenValid && !httputil.IsHeadRequest(r) {
 				token = csrfSignedTokenFrom(rand.Reader, csrfSecret, csrfOwnerToken(r))
 				if token == "" {
-					http.Error(w, "CSRF protection is unavailable", http.StatusInternalServerError)
+					http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.server"), http.StatusInternalServerError)
 					return
 				}
 				http.SetCookie(w, &http.Cookie{

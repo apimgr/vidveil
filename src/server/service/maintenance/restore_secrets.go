@@ -92,7 +92,10 @@ func (m *MaintenanceManager) prepareRestoredSecrets(files []restoreFileEntry, te
 		if len(currentSecrets) == 0 {
 			// The remote database has rows but no app_secrets. Keep it authoritative
 			// rather than importing an archive into an already-used database.
-			filtered = filterRestoreKeyMaterial(filtered)
+			filtered, err = preserveLiveRestoreKeyMaterial(filterRestoreKeyMaterial(filtered), m.paths.Config)
+			if err != nil {
+				return nil, nil, err
+			}
 			return filtered, func() error { return nil }, nil
 		}
 		currentMeta, err := pgp.GetKeypairMeta(m.appDB)
@@ -162,12 +165,22 @@ func (m *MaintenanceManager) prepareRestoredSecrets(files []restoreFileEntry, te
 const restoreDatabaseBatchSize = 500
 
 var restoreDatabaseTables = []string{
-	"owners", "settings", "scheduler_tasks", "scheduler_history", "captcha_challenges",
+	"rate_limits", "ip_blocks", "server_state", "settings", "update_check_state",
+	"owners", "scheduler_tasks", "scheduler_history", "captcha_challenges",
 	"notifications", "pgp_keypair", "security_reports", "security_thanks", "favorites",
 	"api_tokens", "health_stats", "health_request_buckets", "audit_log",
 }
 
 func remoteDatabaseIsEmpty(db *database.AppDatabase) (bool, error) {
+	var secretCount int
+	if err := db.Read(context.Background(), func(ctx context.Context, reader dbstore.Reader) error {
+		return reader.QueryRowContext(ctx, "SELECT COUNT(*) FROM app_secrets").Scan(&secretCount)
+	}); err != nil {
+		return false, err
+	}
+	if secretCount != 0 {
+		return false, nil
+	}
 	for _, table := range restoreDatabaseTables {
 		remoteTable := restoreRemoteTableName(db.Driver(), table)
 		var count int

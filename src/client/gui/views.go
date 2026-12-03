@@ -31,7 +31,7 @@ var guiCommandScreens = []string{"search", "engines", "bangs", "probe", "health"
 const GUIAPIResponseMaxBytes = 32768
 
 type guiSession struct {
-	cfg    *Config
+	cfg    *GUIConfig
 	app    *app.App
 	theme  *material3.Theme
 	api    *api.APIClient

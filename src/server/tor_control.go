@@ -4,6 +4,9 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
+	"mime"
 	"net"
 	"net/http"
 	"os"
@@ -13,6 +16,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/apimgr/vidveil/src/common/httputil"
 	"github.com/apimgr/vidveil/src/server/handler"
 	"github.com/apimgr/vidveil/src/server/service/tor"
 )
@@ -92,6 +96,9 @@ func requireLoopback(next http.HandlerFunc) http.HandlerFunc {
 // never advertised via FeaturesInfo (AI.md PART 31).
 func (s *Server) registerTorControlRoutes(r chi.Router) {
 	r.Route("/server/tor", func(r chi.Router) {
+		r.MethodNotAllowed(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.NotFound(w, r)
+		}))
 		r.Get("/status", requireLoopback(s.handleTorControlStatus))
 		r.Post("/validate", requireLoopback(s.handleTorControlValidate))
 		r.Post("/restart", requireLoopback(s.handleTorControlRestart))
@@ -103,19 +110,19 @@ func (s *Server) registerTorControlRoutes(r chi.Router) {
 	})
 }
 
-func (s *Server) sendTorControlError(w http.ResponseWriter, operation string, err error) {
+func (s *Server) sendTorControlError(w http.ResponseWriter, r *http.Request, operation string, err error) {
 	if s.logger != nil {
 		s.logger.Error("Tor control operation failed", map[string]interface{}{
 			"operation": operation,
 			"error":     err.Error(),
 		})
 	}
-	handler.SendError(w, "SERVER_ERROR", "Tor control operation failed")
+	handler.SendLocalizedError(w, r, "SERVER_ERROR", "error.server")
 }
 
 func (s *Server) handleTorControlStatus(w http.ResponseWriter, r *http.Request) {
 	if s.torControl == nil {
-		handler.SendError(w, "NOT_FOUND", "tor control not available")
+		handler.SendLocalizedError(w, r, "NOT_FOUND", "error.not_found")
 		return
 	}
 	handler.SendOK(w, s.torControl.GetControlStatus())
@@ -123,43 +130,58 @@ func (s *Server) handleTorControlStatus(w http.ResponseWriter, r *http.Request) 
 
 func (s *Server) handleTorControlValidate(w http.ResponseWriter, r *http.Request) {
 	if s.torControl == nil {
-		handler.SendError(w, "NOT_FOUND", "tor control not available")
+		handler.SendLocalizedError(w, r, "NOT_FOUND", "error.not_found")
 		return
 	}
 	result := s.torControl.TestConnection()
-	handler.SendOK(w, result)
+	errors := make([]map[string]string, 0)
+	if !result.Connected {
+		errors = append(errors, map[string]string{"field": "tor", "message": result.Message})
+	}
+	handler.SendOK(w, map[string]interface{}{
+		"valid":  result.Connected,
+		"errors": errors,
+	})
 }
 
 func (s *Server) handleTorControlRestart(w http.ResponseWriter, r *http.Request) {
 	if s.torControl == nil {
-		handler.SendError(w, "NOT_FOUND", "tor control not available")
+		handler.SendLocalizedError(w, r, "NOT_FOUND", "error.not_found")
 		return
 	}
 	if err := s.torControl.Restart(r.Context()); err != nil {
-		s.sendTorControlError(w, "restart", err)
+		if s.logger != nil {
+			s.logger.Error("Tor control operation failed", map[string]interface{}{"operation": "restart", "error": err.Error()})
+		}
+		handler.SendLocalizedError(w, r, "SERVER_ERROR", "error.server")
 		return
 	}
-	handler.SendOK(w, map[string]interface{}{"message": "tor restarted"})
+	handler.SendOK(w, map[string]interface{}{
+		"restarted":     true,
+		"onion_address": s.torControl.GetOnionAddress(),
+	})
 }
 
 func (s *Server) handleTorControlRegenerate(w http.ResponseWriter, r *http.Request) {
 	if s.torControl == nil {
-		handler.SendError(w, "NOT_FOUND", "tor control not available")
+		handler.SendLocalizedError(w, r, "NOT_FOUND", "error.not_found")
 		return
 	}
 	var req struct {
 		Confirm bool `json:"confirm"`
 	}
 	if err := decodeTorControlRequest(w, r, &req); err != nil || !req.Confirm {
-		handler.SendError(w, "VALIDATION_FAILED", "confirm=true is required")
+		handler.SendLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
 		return
 	}
+	previousAddress := s.torControl.GetOnionAddress()
 	if err := s.torControl.RegenerateAddress(); err != nil {
-		s.sendTorControlError(w, "regenerate", err)
+		s.sendTorControlError(w, r, "regenerate", err)
 		return
 	}
 	handler.SendOK(w, map[string]interface{}{
-		"onion_address": s.torControl.GetOnionAddress(),
+		"onion_address":    s.torControl.GetOnionAddress(),
+		"previous_address": previousAddress,
 	})
 }
 
@@ -170,30 +192,30 @@ type torVanityStartRequest struct {
 
 func (s *Server) handleTorControlVanityStart(w http.ResponseWriter, r *http.Request) {
 	if s.torControl == nil {
-		handler.SendError(w, "NOT_FOUND", "tor control not available")
+		handler.SendLocalizedError(w, r, "NOT_FOUND", "error.not_found")
 		return
 	}
 	var req torVanityStartRequest
 	if err := decodeTorControlRequest(w, r, &req); err != nil || req.Prefix == "" || len(req.Prefix) > 6 {
-		handler.SendError(w, "VALIDATION_FAILED", "prefix must contain 1 to 6 base32 characters")
+		handler.SendLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
 		return
 	}
 	for _, char := range strings.ToLower(req.Prefix) {
 		if !strings.ContainsRune("abcdefghijklmnopqrstuvwxyz234567", char) {
-			handler.SendError(w, "VALIDATION_FAILED", "prefix must contain 1 to 6 base32 characters")
+			handler.SendLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
 			return
 		}
 	}
 	if req.Workers < 0 || req.Workers > runtime.NumCPU() {
-		handler.SendError(w, "VALIDATION_FAILED", "workers must be between 1 and the logical CPU count")
+		handler.SendLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
 		return
 	}
 	if err := s.torControl.GenerateVanityAddress(req.Prefix, req.Workers); err != nil {
 		if strings.Contains(err.Error(), "already running") {
-			handler.SendError(w, "CONFLICT", err.Error())
+			handler.SendLocalizedError(w, r, "CONFLICT", "error.generic")
 			return
 		}
-		s.sendTorControlError(w, "vanity_start", err)
+		s.sendTorControlError(w, r, "vanity_start", err)
 		return
 	}
 	status := s.torControl.GetVanityStatus()
@@ -207,7 +229,7 @@ func (s *Server) handleTorControlVanityStart(w http.ResponseWriter, r *http.Requ
 
 func (s *Server) handleTorControlVanityApply(w http.ResponseWriter, r *http.Request) {
 	if s.torControl == nil {
-		handler.SendError(w, "NOT_FOUND", "tor control not available")
+		handler.SendLocalizedError(w, r, "NOT_FOUND", "error.not_found")
 		return
 	}
 	var req struct {
@@ -215,19 +237,19 @@ func (s *Server) handleTorControlVanityApply(w http.ResponseWriter, r *http.Requ
 		Confirm bool   `json:"confirm"`
 	}
 	if err := decodeTorControlRequest(w, r, &req); err != nil || !req.Confirm {
-		handler.SendError(w, "VALIDATION_FAILED", "confirm=true is required")
+		handler.SendLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
 		return
 	}
 	if err := s.torControl.ApplyVanityAddress(req.Address); err != nil {
 		if strings.Contains(err.Error(), "ambiguous") {
-			handler.SendError(w, "CONFLICT", err.Error())
+			handler.SendLocalizedError(w, r, "CONFLICT", "error.generic")
 			return
 		}
 		if strings.Contains(err.Error(), "no matching vanity candidate") {
-			handler.SendError(w, "NOT_FOUND", err.Error())
+			handler.SendLocalizedError(w, r, "NOT_FOUND", "error.not_found")
 			return
 		}
-		s.sendTorControlError(w, "vanity_apply", err)
+		s.sendTorControlError(w, r, "vanity_apply", err)
 		return
 	}
 	handler.SendOK(w, map[string]interface{}{
@@ -237,7 +259,7 @@ func (s *Server) handleTorControlVanityApply(w http.ResponseWriter, r *http.Requ
 
 func (s *Server) handleTorControlVanityStop(w http.ResponseWriter, r *http.Request) {
 	if s.torControl == nil {
-		handler.SendError(w, "NOT_FOUND", "tor control not available")
+		handler.SendLocalizedError(w, r, "NOT_FOUND", "error.not_found")
 		return
 	}
 	status := s.torControl.GetVanityStatus()
@@ -253,39 +275,53 @@ type torImportKeysRequest struct {
 }
 
 func decodeTorControlRequest(w http.ResponseWriter, r *http.Request, target interface{}) error {
+	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || mediaType != "application/json" {
+		return http.ErrNotSupported
+	}
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16*1024))
 	decoder.DisallowUnknownFields()
-	return decoder.Decode(target)
+	if err := decoder.Decode(target); err != nil {
+		return err
+	}
+	var trailing interface{}
+	if err := decoder.Decode(&trailing); err != io.EOF {
+		if err == nil {
+			return errors.New("request body contains multiple JSON values")
+		}
+		return err
+	}
+	return httputil.NormalizeTextFields(target)
 }
 
 func (s *Server) handleTorControlImportKeys(w http.ResponseWriter, r *http.Request) {
 	if s.torControl == nil {
-		handler.SendError(w, "NOT_FOUND", "tor control not available")
+		handler.SendLocalizedError(w, r, "NOT_FOUND", "error.not_found")
 		return
 	}
 	var req torImportKeysRequest
 	if err := decodeTorControlRequest(w, r, &req); err != nil {
-		handler.SendError(w, "VALIDATION_FAILED", "absolute key directory path and confirm=true are required")
+		handler.SendLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
 		return
 	}
 	req.Path = strings.TrimSpace(req.Path)
 	if !req.Confirm || !filepath.IsAbs(req.Path) {
-		handler.SendError(w, "VALIDATION_FAILED", "absolute key directory path and confirm=true are required")
+		handler.SendLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
 		return
 	}
 	keyDir := filepath.Clean(req.Path)
 	info, err := os.Stat(keyDir)
 	if err != nil || !info.IsDir() {
-		handler.SendError(w, "VALIDATION_FAILED", "key directory is unavailable")
+		handler.SendLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
 		return
 	}
 	secretKey, err := os.ReadFile(filepath.Join(keyDir, "hs_ed25519_secret_key"))
 	if err != nil || len(secretKey) < 64 {
-		handler.SendError(w, "VALIDATION_FAILED", "key directory has no valid secret key")
+		handler.SendLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
 		return
 	}
 	if err := s.torControl.ImportKeys(secretKey); err != nil {
-		s.sendTorControlError(w, "import_keys", err)
+		s.sendTorControlError(w, r, "import_keys", err)
 		return
 	}
 	handler.SendOK(w, map[string]interface{}{

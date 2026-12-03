@@ -12,7 +12,7 @@
     {{template "public/header" .}}
     <main class="page-home container container-lg" id="main-content" role="main">
         <div class="home-hero">
-        <h1 class="page-title home-title">{{.Title}}</h1>
+        <h1 class="page-title home-title">{{ t "nav.home" }}</h1>
         {{if .Description}}<p class="home-description">{{.Description}}</p>{{end}}
         <form action="{{ path "/search" }}" method="get" class="search-form search-form--large" role="search" aria-label="{{ t "a11y.video_search" }}">
             <label for="search-input" class="visually-hidden">{{ t "a11y.search_query" }}</label>

@@ -5,10 +5,6 @@ contact_links:
     url: https://github.com/apimgr/vidveil/tree/main/docs
     about: User and admin guides for self-hosting and configuring VidVeil.
 
-  - name: Public health & contact
-    url: https://x.scour.li/server/contact
-    about: General contact and status page.
-
   - name: Security vulnerability
     url: https://github.com/apimgr/vidveil/security/advisories/new
     about: Report a security issue PRIVATELY. Do not file a public bug for vulnerabilities — see SECURITY.md.

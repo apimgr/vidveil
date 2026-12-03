@@ -20,8 +20,10 @@ import (
 	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
+	"golang.org/x/text/language"
 
 	"github.com/apimgr/vidveil/src/common/authpad"
+	"github.com/apimgr/vidveil/src/common/httputil"
 	"github.com/apimgr/vidveil/src/common/i18n"
 	"github.com/apimgr/vidveil/src/common/markdown"
 	"github.com/apimgr/vidveil/src/common/theme"
@@ -428,7 +430,9 @@ func (h *ServerHandler) renderServerTemplate(w http.ResponseWriter, r *http.Requ
 		for key, value := range h.captchaTemplateData(r) {
 			data[key] = value
 		}
-		data["ContactFormToken"] = h.issueContactFormToken(r)
+		if !httputil.IsHeadRequest(r) {
+			data["ContactFormToken"] = h.issueContactFormToken(r)
+		}
 	}
 	r = withOperatorVariables(r, data)
 	injectSEOData(r, h.appConfig, data)
@@ -536,9 +540,9 @@ func (h *ServerHandler) ConsentSubmit(w http.ResponseWriter, r *http.Request) {
 
 	// Accept enables configured optional preferences, decline disables them,
 	// and save persists the explicit preferences-page category toggle.
-	choice := r.PostFormValue("choice")
-	prefs := choice == "accept" || (choice == "save" && (r.PostFormValue("preferences") == "1" || r.PostFormValue("preferences") == "on"))
-	analytics := choice == "accept" || (choice == "save" && (r.PostFormValue("analytics") == "1" || r.PostFormValue("analytics") == "on"))
+	choice := httputil.PostFormTextValue(r, "choice")
+	prefs := choice == "accept" || (choice == "save" && (httputil.PostFormTextValue(r, "preferences") == "1" || httputil.PostFormTextValue(r, "preferences") == "on"))
+	analytics := choice == "accept" || (choice == "save" && (httputil.PostFormTextValue(r, "analytics") == "1" || httputil.PostFormTextValue(r, "analytics") == "on"))
 	value := fmt.Sprintf(`{"essential":true,"preferences":%t,"analytics":%t,"timestamp":%d}`, prefs, analytics, time.Now().Unix())
 
 	// Secure flag when the request arrived over HTTPS (directly or via proxy)
@@ -583,7 +587,7 @@ func (h *ServerHandler) CCPASubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	optOut := r.PostFormValue("choice") == "opt-out"
+	optOut := httputil.PostFormTextValue(r, "choice") == "opt-out"
 	secure := r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
 	cookie := &http.Cookie{
 		Name:     "ccpa_opt_out",
@@ -617,10 +621,10 @@ func (h *ServerHandler) ContactPage(w http.ResponseWriter, r *http.Request) {
 // both the GET link in security.txt and the form's action URL) or, failing
 // that, a submitted form field.
 func (h *ServerHandler) securityIDFromRequest(r *http.Request) string {
-	if id := r.URL.Query().Get("security_id"); id != "" {
+	if id := httputil.QueryTextValue(r, "security_id"); id != "" {
 		return id
 	}
-	return r.FormValue("security_id")
+	return httputil.FormTextValue(r, "security_id")
 }
 
 // validSecurityID re-validates the security_id server-side per AI.md PART 11
@@ -682,9 +686,9 @@ func (h *ServerHandler) securityComponentOptions() []string {
 // adjacent "component_other" free-text field when the dropdown value is
 // "other" (AI.md PART 11: "'Other' allows free text").
 func resolveSecurityComponent(r *http.Request) string {
-	component := r.FormValue("component")
+	component := httputil.FormTextValue(r, "component")
 	if component == "other" {
-		return strings.TrimSpace(r.FormValue("component_other"))
+		return strings.TrimSpace(httputil.FormTextValue(r, "component_other"))
 	}
 	return component
 }
@@ -695,11 +699,11 @@ func securityContactLengthError(r *http.Request) string {
 		max   int
 	}{{"name", 100}, {"email", 254}, {"component_other", 255}, {"endpoint", 2048}, {"summary", 200}, {"steps", 10000}, {"impact", 5000}, {"suggested_fix", 5000}, {"credit_handle", 100}}
 	for _, limit := range limits {
-		if runeLength(strings.TrimSpace(r.FormValue(limit.field))) > limit.max {
+		if runeLength(strings.TrimSpace(httputil.FormTextValue(r, limit.field))) > limit.max {
 			return limit.field
 		}
 	}
-	gpg := strings.TrimSpace(r.FormValue("researcher_gpg"))
+	gpg := strings.TrimSpace(httputil.FormTextValue(r, "researcher_gpg"))
 	maxGPG := 16384
 	if strings.HasPrefix(strings.ToLower(gpg), "https://") {
 		maxGPG = 2048
@@ -707,20 +711,20 @@ func securityContactLengthError(r *http.Request) string {
 	if runeLength(gpg) > maxGPG {
 		return "researcher_gpg"
 	}
-	if strings.TrimSpace(r.FormValue("credit_preference")) == "handle" && strings.TrimSpace(r.FormValue("credit_handle")) == "" {
+	if strings.TrimSpace(httputil.FormTextValue(r, "credit_preference")) == "handle" && strings.TrimSpace(httputil.FormTextValue(r, "credit_handle")) == "" {
 		return "credit_handle"
 	}
 	return ""
 }
 
 func securityContactValidationError(r *http.Request) string {
-	if _, err := mail.ParseAddress(strings.TrimSpace(r.FormValue("email"))); err != nil {
+	if _, err := mail.ParseAddress(strings.TrimSpace(httputil.FormTextValue(r, "email"))); err != nil {
 		return "email"
 	}
-	if value := strings.ToLower(strings.TrimSpace(r.FormValue("severity"))); value != "critical" && value != "high" && value != "medium" && value != "low" && value != "informational" {
+	if value := strings.ToLower(strings.TrimSpace(httputil.FormTextValue(r, "severity"))); value != "critical" && value != "high" && value != "medium" && value != "low" && value != "informational" {
 		return "severity"
 	}
-	switch strings.TrimSpace(r.FormValue("credit_preference")) {
+	switch strings.TrimSpace(httputil.FormTextValue(r, "credit_preference")) {
 	case "real_name", "handle", "anonymous", "none":
 	default:
 		return "credit_preference"
@@ -753,6 +757,13 @@ func storedSecurityCreditPreference(preference string) string {
 }
 
 func securityReportBody(severity, component, endpoint, summary, steps, impact, suggestedFix string) []byte {
+	severity = strings.TrimSpace(severity)
+	component = strings.TrimSpace(component)
+	endpoint = strings.TrimSpace(endpoint)
+	summary = strings.TrimSpace(summary)
+	steps = strings.TrimSpace(steps)
+	impact = strings.TrimSpace(impact)
+	suggestedFix = strings.TrimSpace(suggestedFix)
 	var body strings.Builder
 	fmt.Fprintf(&body, "Severity: %s\nComponent: %s\n", severity, component)
 	if endpoint != "" {
@@ -818,7 +829,7 @@ func (h *ServerHandler) renderContactSuccess(w http.ResponseWriter, r *http.Requ
 // renderContactError re-renders the contact form with a validation error.
 func (h *ServerHandler) renderContactError(w http.ResponseWriter, r *http.Request, msg string) {
 	_, fqdn, _ := urlvar.GetURLVars(r)
-	contactType := r.FormValue("type")
+	contactType := httputil.FormTextValue(r, "type")
 	if !containsString(h.contactTypes(false), contactType) {
 		contactType = ""
 	}
@@ -887,7 +898,7 @@ func (h *ServerHandler) handleSecurityReportSubmit(w http.ResponseWriter, r *htt
 		h.renderSecurityContactFeedback(w, r, securityID, "Please submit the form from this site.", "error")
 		return
 	}
-	step := strings.TrimSpace(r.FormValue("step"))
+	step := strings.TrimSpace(httputil.FormTextValue(r, "step"))
 	if step == "" {
 		step = "submit"
 	}
@@ -897,7 +908,7 @@ func (h *ServerHandler) handleSecurityReportSubmit(w http.ResponseWriter, r *htt
 	}
 	if h.contactIsBanned(r) {
 		h.contactBlock(r, "banned")
-		writeContactBanned(w, false)
+		writeContactBanned(w, r, false)
 		return
 	}
 	if reason := h.contactShapeError(r, true); reason != "" {
@@ -910,7 +921,7 @@ func (h *ServerHandler) handleSecurityReportSubmit(w http.ResponseWriter, r *htt
 	if step == "submit" && h.contactHoneypotFilled(r) {
 		flags = "d"
 		if h.contactBlock(r, "honeypot") {
-			writeContactBanned(w, false)
+			writeContactBanned(w, r, false)
 			return
 		}
 	} else if step == "submit" {
@@ -944,7 +955,7 @@ func (h *ServerHandler) handleSecurityReportSubmit(w http.ResponseWriter, r *htt
 	if step == "confirm" {
 		var valid bool
 		flags, valid = h.validContactReviewToken(r)
-		if !valid || r.FormValue("confirmed") != "true" {
+		if !valid || httputil.FormTextValue(r, "confirmed") != "true" {
 			h.contactBlock(r, "review")
 			token := h.issueContactReviewToken(r, "")
 			h.renderServerTemplate(w, r, "server-contact", map[string]interface{}{
@@ -966,16 +977,16 @@ func (h *ServerHandler) handleSecurityReportSubmit(w http.ResponseWriter, r *htt
 		return
 	}
 
-	name := strings.TrimSpace(r.FormValue("name"))
-	email := strings.TrimSpace(r.FormValue("email"))
+	name := strings.TrimSpace(httputil.FormTextValue(r, "name"))
+	email := strings.TrimSpace(httputil.FormTextValue(r, "email"))
 	component := resolveSecurityComponent(r)
-	severity := r.FormValue("severity")
-	summary := r.FormValue("summary")
-	steps := r.FormValue("steps")
-	impact := r.FormValue("impact")
-	creditPref := r.FormValue("credit_preference")
+	severity := httputil.FormTextValue(r, "severity")
+	summary := httputil.FormTextValue(r, "summary")
+	steps := httputil.FormTextValue(r, "steps")
+	impact := httputil.FormTextValue(r, "impact")
+	creditPref := httputil.FormTextValue(r, "credit_preference")
 	if name == "" || email == "" || component == "" || severity == "" || summary == "" ||
-		steps == "" || impact == "" || creditPref == "" || r.FormValue("disclosure_agreement") == "" {
+		steps == "" || impact == "" || creditPref == "" || httputil.FormTextValue(r, "disclosure_agreement") == "" {
 		w = withResponseStatus(w, http.StatusBadRequest)
 		h.renderServerTemplate(w, r, "server-contact", map[string]interface{}{
 			"SecurityMode":          true,
@@ -1007,12 +1018,13 @@ func (h *ServerHandler) handleSecurityReportSubmit(w http.ResponseWriter, r *htt
 	}
 
 	disclosureDays := h.defaultDisclosureDays()
-	if v, err := strconv.Atoi(r.FormValue("disclosure_days")); err == nil && v > 0 {
+	if v, err := strconv.Atoi(httputil.FormTextValue(r, "disclosure_days")); err == nil && v > 0 {
 		disclosureDays = v
 	}
 
-	endpoint := strings.TrimSpace(r.FormValue("endpoint"))
-	suggestedFix := strings.TrimSpace(r.FormValue("suggested_fix"))
+	endpoint := strings.TrimSpace(httputil.FormTextValue(r, "endpoint"))
+	suggestedFix := strings.TrimSpace(httputil.FormTextValue(r, "suggested_fix"))
+	researcherGPG := strings.TrimSpace(httputil.FormTextValue(r, "researcher_gpg"))
 	idWindow, validID := h.securityIDWindow(r, securityID)
 	if !validID {
 		h.renderSecurityContactFeedback(w, r, securityID, "Invalid form submission.", "error")
@@ -1026,11 +1038,12 @@ func (h *ServerHandler) handleSecurityReportSubmit(w http.ResponseWriter, r *htt
 		Component:                component,
 		Body:                     body,
 		ResearcherEmail:          email,
-		ResearcherGPGFingerprint: r.FormValue("researcher_gpg"),
-		CVERequested:             r.FormValue("cve_requested") != "",
+		ResearcherLanguage:       securityResearcherLanguage(r, h.appConfig.Server.I18N),
+		ResearcherGPGFingerprint: researcherGPG,
+		CVERequested:             httputil.FormTextValue(r, "cve_requested") != "",
 		DisclosureWindowDays:     disclosureDays,
 		CreditPreference:         storedSecurityCreditPreference(creditPref),
-		CreditName:               securityCreditName(creditPref, name, r.FormValue("credit_handle")),
+		CreditName:               securityCreditName(creditPref, name, httputil.FormTextValue(r, "credit_handle")),
 		AppVersion:               version.GetVersion(),
 		CommitHash:               version.GetVersionInfo()["commit"],
 	})
@@ -1049,7 +1062,7 @@ func (h *ServerHandler) handleSecurityReportSubmit(w http.ResponseWriter, r *htt
 	}
 
 	h.notifyMaintainer(submission, severity, component)
-	acknowledgmentSent := h.acknowledgeResearcher(r, email, r.FormValue("researcher_gpg"), submission.TrackingID, submission.ReportToken)
+	acknowledgmentSent := h.acknowledgeResearcher(r, email, researcherGPG, submission.TrackingID, submission.ReportToken)
 
 	h.logSecurityEvent("security.report_received", r, map[string]interface{}{
 		"tracking_id": submission.TrackingID,
@@ -1067,6 +1080,34 @@ func (h *ServerHandler) handleSecurityReportSubmit(w http.ResponseWriter, r *htt
 	})
 }
 
+func securityResearcherLanguage(r *http.Request, settings config.I18NConfig) string {
+	available := make([]language.Tag, 0, len(settings.AvailableLanguages))
+	for _, code := range settings.AvailableLanguages {
+		available = append(available, language.Make(code))
+	}
+	if cookie, err := r.Cookie("lang"); err == nil {
+		if info, ok := i18n.LocaleInfoFor(strings.ToLower(strings.TrimSpace(cookie.Value))); ok {
+			for _, code := range settings.AvailableLanguages {
+				if code == info.Code {
+					return info.Code
+				}
+			}
+		}
+	}
+	if len(available) > 0 {
+		if tags, _, err := language.ParseAcceptLanguage(r.Header.Get("Accept-Language")); err == nil && len(tags) > 0 {
+			_, index, confidence := language.NewMatcher(available).Match(tags...)
+			if confidence != language.No && index >= 0 && index < len(settings.AvailableLanguages) {
+				return settings.AvailableLanguages[index]
+			}
+		}
+	}
+	if _, ok := i18n.LocaleInfoFor(settings.DefaultLanguage); ok {
+		return settings.DefaultLanguage
+	}
+	return i18n.DefaultLocale
+}
+
 // notifyMaintainer sends the report ciphertext to the configured security
 // contact, using PGP in the message body or AES-GCM as a ciphertext attachment.
 func (h *ServerHandler) notifyMaintainer(submission *secreport.Submission, severity, component string) {
@@ -1080,7 +1121,11 @@ func (h *ServerHandler) notifyMaintainer(submission *secreport.Submission, sever
 	if to == "" {
 		return
 	}
-	subject := fmt.Sprintf("[Security Report] %s - %s (%s)", severity, component, submission.TrackingID)
+	locale := h.appConfig.Server.I18N.DefaultLanguage
+	if _, ok := i18n.LocaleInfoFor(locale); !ok {
+		locale = i18n.DefaultLocale
+	}
+	subject := i18n.TranslateFormat(locale, "email.security_report_maintainer.subject", "severity", severity, "component", component, "tracking_id", submission.TrackingID)
 	if submission.BodyAlgorithm == secreport.EncryptionMethodPGP {
 		if err := h.emailSvc.SendRaw(to, subject, string(submission.EncryptedBody)); err != nil {
 			log.Printf("security report: send PGP-encrypted maintainer notification: %v", err)
@@ -1091,7 +1136,7 @@ func (h *ServerHandler) notifyMaintainer(submission *secreport.Submission, sever
 		log.Printf("security report: unknown encrypted body algorithm %q; maintainer notice skipped", submission.BodyAlgorithm)
 		return
 	}
-	warning := "The security report is attached as AES-256-GCM ciphertext. Decrypt it with the configured server.security.encryption_key. The attachment contains no plaintext fallback."
+	warning := i18n.Translate(locale, "email.security_report_maintainer.aes_warning")
 	filename := "security-report-" + submission.TrackingID + ".aesgcm"
 	if err := h.emailSvc.SendRawAttachment(to, subject, warning, filename, "application/octet-stream", submission.EncryptedBody); err != nil {
 		log.Printf("security report: send AES-encrypted maintainer attachment: %v", err)
@@ -1106,8 +1151,8 @@ func (h *ServerHandler) acknowledgeResearcher(r *http.Request, to, rawResearcher
 	}
 	statusURL := urlvar.BuildURL(r, "/server/security/report/"+trackingID) + "?token=" + reportToken
 	vars := map[string]string{
-		"tracking_id":       trackingID,
-		"report_status_url": statusURL,
+		"tracking_id": trackingID,
+		"status_url":  statusURL,
 	}
 	if rawResearcherKey != "" {
 		pub, err := secreport.ResolveResearcherKey(rawResearcherKey)
@@ -1115,19 +1160,20 @@ func (h *ServerHandler) acknowledgeResearcher(r *http.Request, to, rawResearcher
 			log.Printf("security report: resolve researcher acknowledgment key: %v", err)
 			return false
 		}
-		plaintext := fmt.Sprintf("Tracking ID: %s\nStatus URL: %s\n", trackingID, statusURL)
+		plaintext := "Security report received.\n\nTracking ID: " + trackingID + "\nStatus URL: " + statusURL + "\n"
 		encrypted, err := pgp.EncryptMessageToPublicKey(pub, []byte(plaintext))
 		if err != nil {
 			log.Printf("security report: encrypt researcher acknowledgment: %v", err)
 			return false
 		}
-		if err := h.emailSvc.SendRaw(to, "Security report received - "+trackingID, string(encrypted)); err != nil {
+		subject := "Security Report Received - " + h.appConfig.Server.Branding.Title
+		if err := h.emailSvc.SendRaw(to, subject, string(encrypted)); err != nil {
 			log.Printf("security report: send researcher acknowledgment: %v", err)
 			return false
 		}
 		return true
 	}
-	if err := h.emailSvc.Send("security_report_researcher_ack", to, vars); err != nil {
+	if err := h.emailSvc.Send("security_report_ack", to, vars); err != nil {
 		log.Printf("security report: send researcher acknowledgment (plaintext fallback): %v", err)
 		return false
 	}
@@ -1308,7 +1354,7 @@ func (h *ServerHandler) APISecurityThanks(w http.ResponseWriter, r *http.Request
 	}
 	entries, err := secreport.ListThanks(r.Context(), h.db)
 	if err != nil {
-		SendError(w, CodeServerError, "Could not load security acknowledgments")
+		SendLocalizedError(w, r, CodeServerError, "error.server")
 		return
 	}
 	data := make([]map[string]string, 0, len(entries))
@@ -1336,8 +1382,8 @@ func (h *ServerHandler) SecurityReportStatusPage(w http.ResponseWriter, r *http.
 	// email link); prevent it leaking onward through a Referer header on any
 	// outbound link/asset this page might render, and never log the URL.
 	w.Header().Set("Referrer-Policy", "no-referrer")
-	trackingID := chi.URLParam(r, "tracking_id")
-	token := r.URL.Query().Get("token")
+	trackingID := httputil.PathTextValue(chi.URLParam(r, "tracking_id"))
+	token := httputil.QueryTextValue(r, "token")
 	if h.db == nil || trackingID == "" || token == "" {
 		authpad.Wait(start)
 		http.NotFound(w, r)
@@ -1512,28 +1558,28 @@ func (h *ServerHandler) APIContact(w http.ResponseWriter, r *http.Request) {
 
 func (h *ServerHandler) apiSecurityReportSubmit(w http.ResponseWriter, r *http.Request, securityID string) {
 	if field := securityContactLengthError(r); field != "" {
-		SendError(w, CodeValidation, "Field is too long: "+field)
+		SendLocalizedError(w, r, CodeValidation, "error.invalid_input")
 		return
 	}
 	if field := securityContactValidationError(r); field != "" {
-		SendError(w, CodeValidation, "Invalid value for "+field)
+		SendLocalizedError(w, r, CodeValidation, "error.invalid_input")
 		return
 	}
-	name := strings.TrimSpace(r.FormValue("name"))
-	email := strings.TrimSpace(r.FormValue("email"))
+	name := strings.TrimSpace(httputil.FormTextValue(r, "name"))
+	email := strings.TrimSpace(httputil.FormTextValue(r, "email"))
 	component := resolveSecurityComponent(r)
-	severity := r.FormValue("severity")
-	summary := r.FormValue("summary")
-	steps := r.FormValue("steps")
-	impact := r.FormValue("impact")
-	creditPref := r.FormValue("credit_preference")
+	severity := httputil.FormTextValue(r, "severity")
+	summary := httputil.FormTextValue(r, "summary")
+	steps := httputil.FormTextValue(r, "steps")
+	impact := httputil.FormTextValue(r, "impact")
+	creditPref := httputil.FormTextValue(r, "credit_preference")
 	if name == "" || email == "" || component == "" || severity == "" || summary == "" ||
-		steps == "" || impact == "" || creditPref == "" || r.FormValue("disclosure_agreement") == "" {
-		SendError(w, CodeValidation, "name, email, component, severity, summary, steps, impact, credit_preference, and disclosure_agreement are required")
+		steps == "" || impact == "" || creditPref == "" || httputil.FormTextValue(r, "disclosure_agreement") == "" {
+		SendLocalizedError(w, r, CodeValidation, "error.invalid_input")
 		return
 	}
 	if _, err := mail.ParseAddress(email); err != nil {
-		SendError(w, CodeValidation, "A valid email address is required")
+		SendLocalizedError(w, r, CodeValidation, "error.invalid_input")
 		return
 	}
 	if reason := h.contactRateError(r); reason != "" {
@@ -1542,15 +1588,16 @@ func (h *ServerHandler) apiSecurityReportSubmit(w http.ResponseWriter, r *http.R
 	}
 
 	disclosureDays := h.defaultDisclosureDays()
-	if v, err := strconv.Atoi(r.FormValue("disclosure_days")); err == nil && v > 0 {
+	if v, err := strconv.Atoi(httputil.FormTextValue(r, "disclosure_days")); err == nil && v > 0 {
 		disclosureDays = v
 	}
 
-	endpoint := strings.TrimSpace(r.FormValue("endpoint"))
-	suggestedFix := strings.TrimSpace(r.FormValue("suggested_fix"))
+	endpoint := strings.TrimSpace(httputil.FormTextValue(r, "endpoint"))
+	suggestedFix := strings.TrimSpace(httputil.FormTextValue(r, "suggested_fix"))
+	researcherGPG := strings.TrimSpace(httputil.FormTextValue(r, "researcher_gpg"))
 	idWindow, validID := h.securityIDWindow(r, securityID)
 	if !validID {
-		SendError(w, CodeValidation, "Invalid security report identifier")
+		SendLocalizedError(w, r, CodeValidation, "error.invalid_input")
 		return
 	}
 	body := securityReportBody(severity, component, endpoint, summary, steps, impact, suggestedFix)
@@ -1561,23 +1608,24 @@ func (h *ServerHandler) apiSecurityReportSubmit(w http.ResponseWriter, r *http.R
 		Component:                component,
 		Body:                     body,
 		ResearcherEmail:          email,
-		ResearcherGPGFingerprint: r.FormValue("researcher_gpg"),
-		CVERequested:             r.FormValue("cve_requested") != "",
+		ResearcherLanguage:       securityResearcherLanguage(r, h.appConfig.Server.I18N),
+		ResearcherGPGFingerprint: researcherGPG,
+		CVERequested:             httputil.FormTextValue(r, "cve_requested") != "",
 		DisclosureWindowDays:     disclosureDays,
 		CreditPreference:         storedSecurityCreditPreference(creditPref),
-		CreditName:               securityCreditName(creditPref, name, r.FormValue("credit_handle")),
+		CreditName:               securityCreditName(creditPref, name, httputil.FormTextValue(r, "credit_handle")),
 		AppVersion:               version.GetVersion(),
 		CommitHash:               version.GetVersionInfo()["commit"],
 	})
 	if err != nil {
 		h.releaseContactRate(r)
 		log.Printf("security report: create: %v", err)
-		SendError(w, CodeServerError, "Unable to process security report")
+		SendLocalizedError(w, r, CodeServerError, "error.server")
 		return
 	}
 
 	h.notifyMaintainer(submission, severity, component)
-	h.acknowledgeResearcher(r, email, r.FormValue("researcher_gpg"), submission.TrackingID, submission.ReportToken)
+	h.acknowledgeResearcher(r, email, researcherGPG, submission.TrackingID, submission.ReportToken)
 
 	h.logSecurityEvent("security.report_received", r, map[string]interface{}{
 		"tracking_id": submission.TrackingID,

@@ -10,8 +10,10 @@ import (
 	"time"
 
 	"github.com/apimgr/vidveil/src/common/dbstore"
+	"github.com/apimgr/vidveil/src/common/httputil"
 	"github.com/apimgr/vidveil/src/common/i18n"
 	"github.com/apimgr/vidveil/src/server/service/apitoken"
+	svcmetrics "github.com/apimgr/vidveil/src/server/service/metric"
 	"github.com/apimgr/vidveil/src/server/service/urlvar"
 )
 
@@ -35,7 +37,6 @@ type ownerTokenPageItem struct {
 type OwnerTokenReveal struct {
 	ID      string
 	Primary bool
-	Token   string
 }
 
 type ownerTokenRevealContextKey struct{}
@@ -79,13 +80,35 @@ func (h *SearchHandler) OwnerTokensPage(w http.ResponseWriter, r *http.Request) 
 		"token-renamed": "owner_tokens.notice_renamed",
 		"token-revoked": "owner_tokens.notice_revoked",
 	}
-	if key, ok := noticeKeys[r.URL.Query().Get("notice")]; ok {
+	if key, ok := noticeKeys[httputil.QueryTextValue(r, "notice")]; ok {
 		data["Notice"] = i18n.Translate(i18n.DetectLocale(r), key)
 	}
 	if h.tokenManager != nil {
 		if cookie, err := r.Cookie(apitoken.OwnerCookieName); err == nil {
-			if principal, authErr := h.tokenManager.Authenticate(r.Context(), cookie.Value); authErr == nil && principal.Kind == "primary" {
+			var principal apitoken.Principal
+			var authErr error
+			if httputil.IsHeadRequest(r) {
+				principal, authErr = h.tokenManager.ValidateReadOnly(r.Context(), cookie.Value)
+			} else {
+				principal, authErr = h.tokenManager.Authenticate(r.Context(), cookie.Value)
+			}
+			status := "failure"
+			if authErr == nil {
+				status = "success"
+			}
+			svcmetrics.RecordAuthAttempt(r, "owner_token", status)
+			if authErr == nil && principal.Kind == "primary" {
 				reveal, _ := r.Context().Value(ownerTokenRevealContextKey{}).(OwnerTokenReveal)
+				revealedToken := ""
+				if reveal.Primary {
+					revealedToken, authErr = h.tokenManager.Reveal(r.Context(), principal, principal.TokenID)
+				} else if reveal.ID != "" {
+					revealedToken, authErr = h.tokenManager.Reveal(r.Context(), principal, reveal.ID)
+				}
+				if authErr != nil {
+					writeGuaranteedErrorPage(w, r, http.StatusInternalServerError)
+					return
+				}
 				primary, metaErr := h.tokenManager.PrimaryMetadata(r.Context(), principal)
 				if metaErr != nil {
 					writeGuaranteedErrorPage(w, r, http.StatusInternalServerError)
@@ -121,7 +144,7 @@ func (h *SearchHandler) OwnerTokensPage(w http.ResponseWriter, r *http.Request) 
 				}
 				if reveal.Primary {
 					item := data["PrimaryToken"].(ownerTokenPageItem)
-					item.Revealed = reveal.Token
+					item.Revealed = revealedToken
 					data["PrimaryToken"] = item
 				}
 				items := make([]ownerTokenPageItem, 0, len(linked))
@@ -147,7 +170,7 @@ func (h *SearchHandler) OwnerTokensPage(w http.ResponseWriter, r *http.Request) 
 						RevokeURL: fmt.Sprintf("%s/server/preferences/tokens/%s/revoke", ownerTokenPathPrefix(r), token.ID),
 					}
 					if !reveal.Primary && reveal.ID == token.ID {
-						item.Revealed = reveal.Token
+						item.Revealed = revealedToken
 					}
 					items = append(items, item)
 				}

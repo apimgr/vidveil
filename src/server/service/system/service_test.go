@@ -177,6 +177,7 @@ var validEscalation = map[string]bool{
 	"sudo":   true,
 	"doas":   true,
 	"pkexec": true,
+	"osascript": true,
 	"runas":  true,
 	"":       true,
 }
@@ -196,7 +197,7 @@ func TestDetectEscalation_NoPanic(t *testing.T) {
 func TestDetectEscalation_ValidReturnValues(t *testing.T) {
 	got := DetectEscalation()
 	if !validEscalation[got] {
-		t.Errorf("DetectEscalation() = %q, want one of: sudo, doas, pkexec, runas, or empty string", got)
+		t.Errorf("DetectEscalation() = %q, want a documented escalation method or empty string", got)
 	}
 }
 
@@ -306,8 +307,7 @@ func TestHasOpenRC_NoPanic(t *testing.T) {
 	sm.hasOpenRC()
 }
 
-// TestHasOpenRC_ReturnsBool verifies the value is consistent with the binary
-// detection logic (PATH lookup or /sbin/openrc-run).
+// TestHasOpenRC_ReturnsBool verifies that OpenRC detection returns a boolean.
 func TestHasOpenRC_ReturnsBool(t *testing.T) {
 	sm := NewServiceManager("test", "/tmp/test", t.TempDir(), t.TempDir())
 	_ = sm.hasOpenRC()
@@ -623,9 +623,9 @@ func TestIsRunningInContainer_KubernetesSvcHostReturnsTrue(t *testing.T) {
 // known value or empty string without panicking.
 func TestDetectEscalation_ReturnsStringOrEmpty(t *testing.T) {
 	got := DetectEscalation()
-	valid := map[string]bool{"sudo": true, "doas": true, "pkexec": true, "runas": true, "": true}
+	valid := map[string]bool{"sudo": true, "doas": true, "pkexec": true, "osascript": true, "runas": true, "": true}
 	if !valid[got] {
-		t.Errorf("DetectEscalation() = %q, want sudo|doas|pkexec|runas|empty", got)
+		t.Errorf("DetectEscalation() = %q, want a documented escalation method or empty", got)
 	}
 }
 

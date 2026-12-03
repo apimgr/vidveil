@@ -36,7 +36,7 @@ func TestGUIAPIRequestPersistsAndRedactsNewOwnerToken(t *testing.T) {
 	defer server.Close()
 
 	savedToken := ""
-	session := &guiSession{cfg: &Config{Language: "en"}, api: api.NewAPIClient(server.URL, "", 5, "v1")}
+	session := &guiSession{cfg: &GUIConfig{Language: "en"}, api: api.NewAPIClient(server.URL, "", 5, "v1")}
 	session.api.SetOwnerTokenSaver(func(token string) error {
 		savedToken = token
 		return nil
@@ -62,7 +62,7 @@ func TestGUIAPIRequestPersistsLinkedTokenWithoutDisplayingIt(t *testing.T) {
 	defer server.Close()
 
 	tokenPath := t.TempDir() + "/linked-token"
-	session := &guiSession{cfg: &Config{Language: "en"}, api: api.NewAPIClient(server.URL, "", 5, "v1")}
+	session := &guiSession{cfg: &GUIConfig{Language: "en"}, api: api.NewAPIClient(server.URL, "", 5, "v1")}
 	rows, err := session.requestAPIRoute(http.MethodPost, "/api/v1/auth/tokens/reveal", "{}", tokenPath, "")
 	if err != nil {
 		t.Fatalf("requestAPIRoute(): %v", err)
@@ -88,7 +88,7 @@ func TestGUIAPIRequestSavesBinaryAndReturnsNonJSONErrors(t *testing.T) {
 		_, _ = fmt.Fprint(w, "binary")
 	}))
 	defer server.Close()
-	session := &guiSession{cfg: &Config{Language: "en"}, api: api.NewAPIClient(server.URL, "", 5, "v1")}
+	session := &guiSession{cfg: &GUIConfig{Language: "en"}, api: api.NewAPIClient(server.URL, "", 5, "v1")}
 	outputPath := t.TempDir() + "/response.bin"
 	rows, err := session.requestAPIRoute(http.MethodGet, "/api/v1/proxy/file", "", "", outputPath)
 	if err != nil {
@@ -109,7 +109,7 @@ func TestGUIAPIRequestSavesBinaryAndReturnsNonJSONErrors(t *testing.T) {
 }
 
 func TestGUIUsesConfiguredLocaleForLabels(t *testing.T) {
-	session := &guiSession{cfg: &Config{Language: "es"}}
+	session := &guiSession{cfg: &GUIConfig{Language: "es"}}
 	if got := session.translate("screen.search"); got != "Buscar" {
 		t.Fatalf("Spanish search label = %q, want Buscar", got)
 	}
@@ -136,7 +136,7 @@ func TestGUISetupChecksServerAndOnlyChecksConfiguredToken(t *testing.T) {
 	}))
 	defer server.Close()
 
-	session := &guiSession{cfg: &Config{Language: "en", APIVersion: "v1"}}
+	session := &guiSession{cfg: &GUIConfig{Language: "en", APIVersion: "v1"}}
 	_, version, err := session.validateServerConnection(server.URL, "")
 	if err != nil || version == nil || version.Version != "1.2.3" {
 		t.Fatalf("connection without token: version=%#v err=%v", version, err)

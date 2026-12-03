@@ -325,9 +325,9 @@ func databaseValidationForPath(path string) (databaseValidation, error) {
 	case "user-country.mmdb":
 		return databaseValidation{databaseType: "Country (compat=GeoLite2-Country)", address: "8.8.8.8"}, nil
 	case "dbip-city-ipv4.mmdb":
-		return databaseValidation{databaseType: "DBIP-Location (compat=City)", address: "8.8.8.8"}, nil
+		return databaseValidation{databaseType: "city ipv4", address: "8.8.8.8"}, nil
 	case "dbip-city-ipv6.mmdb":
-		return databaseValidation{databaseType: "DBIP-Location (compat=City)", address: "2001:4860:4860::8888"}, nil
+		return databaseValidation{databaseType: "city ipv6", address: "2001:4860:4860::8888"}, nil
 	default:
 		return databaseValidation{}, fmt.Errorf("unrecognized GeoIP database file %q", name)
 	}
@@ -695,6 +695,38 @@ func (s *GeoIPService) LastUpdate() time.Time {
 	return latest
 }
 
+// GetDatabaseInfo returns public metadata for the currently loaded databases.
+func (s *GeoIPService) GetDatabaseInfo() (map[string]any, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	databases := make([]map[string]any, 0, 4)
+	for _, item := range []struct {
+		file   string
+		reader *maxminddb.Reader
+	}{
+		{file: "origin-asn.mmdb", reader: s.asnDB},
+		{file: "user-country.mmdb", reader: s.countryDB},
+		{file: "dbip-city-ipv4.mmdb", reader: s.cityDB},
+		{file: "dbip-city-ipv6.mmdb", reader: s.cityDBv6},
+	} {
+		if item.reader == nil {
+			continue
+		}
+		info, err := os.Stat(filepath.Join(s.dataDir, item.file))
+		if err != nil {
+			return nil, fmt.Errorf("inspect GeoIP database %s: %w", item.file, err)
+		}
+		metadata := item.reader.Metadata
+		databases = append(databases, map[string]any{
+			"file":          item.file,
+			"database_type": metadata.DatabaseType,
+			"build_epoch":   metadata.BuildEpoch,
+			"size":          info.Size(),
+		})
+	}
+	return map[string]any{"databases": databases}, nil
+}
+
 // RegisterHealthChecks registers each fixed GeoIP database as an
 // optional, public-safe cached health check per AI.md PART 13.
 func (s *GeoIPService) RegisterHealthChecks(registry *health.Registry) {
@@ -715,7 +747,7 @@ func (s *GeoIPService) RegisterHealthChecks(registry *health.Registry) {
 		name := database.name
 		markerName := database.marker
 		path := filepath.Join(s.dataDir, database.path)
-		_ = registry.Register(database.key, false, func() string {
+		if err := registry.Register(database.key, false, func() string {
 			s.mu.RLock()
 			loaded := false
 			switch name {
@@ -743,7 +775,9 @@ func (s *GeoIPService) RegisterHealthChecks(registry *health.Registry) {
 				return health.StatusDegraded
 			}
 			return health.StatusOK
-		})
+		}); err != nil {
+			log.Printf("geoip: register health check %s: %v", database.key, err)
+		}
 	}
 }
 

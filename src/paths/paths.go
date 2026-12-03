@@ -49,7 +49,7 @@ func pathOverride(explicit, envName, fallback string) string {
 // stale $HOME (e.g. the invoking sudo user's /root), which is what
 // produced the CLI/server directory-ownership collision this caches
 // against.
-var startupIsRoot = os.Geteuid() == 0
+var startupIsRoot = privilegedModeAtStartup()
 
 // IsPrivilegedMode reports the process's cached startup privilege mode —
 // whether system (privileged) or user paths apply — fixed for the process

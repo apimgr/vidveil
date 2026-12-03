@@ -17,15 +17,21 @@ const (
 	// ExitGeneral indicates an unclassified failure
 	ExitGeneral = 1
 	// ExitConfig indicates a configuration problem
-	ExitConfig = 2
+	ExitConfig = 78
 	// ExitConnection indicates the server could not be reached
-	ExitConnection = 3
+	ExitConnection = 69
 	// ExitAuth indicates the supplied credentials were rejected
-	ExitAuth = 4
+	ExitAuth = 77
 	// ExitNotFound indicates the requested resource does not exist
-	ExitNotFound = 5
+	ExitNotFound = 66
 	// ExitUsage indicates bad arguments or flags
-	ExitUsage = 64
+	ExitUsage = 2
+	// ExitInvalidInput indicates malformed input or server validation failure.
+	ExitInvalidInput = 65
+	// ExitIO indicates a local file or device I/O failure.
+	ExitIO = 74
+	// ExitTemporary indicates a failure that may succeed after a retry.
+	ExitTemporary = 75
 )
 
 // ExitError wraps an error with an explicit AI.md PART 32 exit code.
@@ -71,6 +77,10 @@ func ExitCodeForError(err error) int {
 			return ExitAuth
 		case http.StatusNotFound:
 			return ExitNotFound
+		case http.StatusBadRequest, http.StatusUnprocessableEntity:
+			return ExitInvalidInput
+		case http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+			return ExitConnection
 		}
 		return ExitGeneral
 	}

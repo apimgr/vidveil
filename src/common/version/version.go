@@ -7,12 +7,11 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
 )
 
 var (
 	// Version is the application version
-	// Loaded from release.txt, git tag, or defaults to "dev"
+	// Set by the build; defaults to "dev" for local development.
 	Version = "dev"
 
 	// CommitID is the git commit hash
@@ -33,55 +32,6 @@ var (
 	GOARCH = runtime.GOARCH
 )
 
-func init() {
-	// Try to load version from release.txt in project root
-	// Per AI.md PART 13
-	if v := loadVersionFromFile(); v != "" {
-		Version = v
-	}
-}
-
-// loadVersionFromFile reads version from release.txt
-// Searches: current dir, parent dirs, executable dir
-func loadVersionFromFile() string {
-	// Try current directory first
-	if v := readVersionFile("release.txt"); v != "" {
-		return v
-	}
-
-	// Try executable directory
-	if exe, err := os.Executable(); err == nil {
-		exeDir := filepath.Dir(exe)
-		if v := readVersionFile(filepath.Join(exeDir, "release.txt")); v != "" {
-			return v
-		}
-	}
-
-	// Try parent directories (up to 3 levels)
-	dir, _ := os.Getwd()
-	for i := 0; i < 3; i++ {
-		if v := readVersionFile(filepath.Join(dir, "release.txt")); v != "" {
-			return v
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			break
-		}
-		dir = parent
-	}
-
-	return ""
-}
-
-// readVersionFile reads and trims version from file
-func readVersionFile(path string) string {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(data))
-}
-
 // GetVersion returns the current version string
 // Per AI.md PART 1: "Get()" alone is ambiguous - get what?
 func GetVersion() string {
@@ -92,17 +42,23 @@ func GetVersion() string {
 // Per AI.md PART 13: --version Output (no v prefix); binary name from os.Args[0]
 func GetFullVersion() string {
 	binaryName := filepath.Base(os.Args[0])
-	result := fmt.Sprintf("%s %s\nCommit: %s\nBuilt: %s\nGo: %s\nOS/Arch: %s/%s",
-		binaryName, Version, CommitID, BuildTime, GoVersion, GOOS, GOARCH)
-	if OfficialSite != "" {
-		result += fmt.Sprintf("\nSite: %s", OfficialSite)
-	}
+	result := fmt.Sprintf("%s %s (%s)\nBuilt: %s\nGo: %s\nOS/Arch: %s/%s",
+		binaryName, Version, GetShortCommitID(), BuildTime, GoVersion, GOOS, GOARCH)
 	return result
 }
 
 // GetShortVersion returns version string (no v prefix per AI.md version rules)
 func GetShortVersion() string {
 	return Version
+}
+
+// GetShortCommitID returns the build commit identity in the seven-character
+// form used by the command-line version output.
+func GetShortCommitID() string {
+	if len(CommitID) > 7 {
+		return CommitID[:7]
+	}
+	return CommitID
 }
 
 // AssetStamp returns the asset version-busting stamp per AI.md PART 9:

@@ -11,7 +11,7 @@
     {{template "public/header" .}}
     <main class="page-home container" id="main-content" role="main">
         <div class="home-hero">
-            <h1 class="page-title home-title">{{.Title}}</h1>
+            <h1 class="page-title home-title">{{ t "nav.home" }}</h1>
             {{if .Description}}<p class="tagline home-description">{{.Description}}</p>{{end}}
 
             {{/* Large search form - consistent with nav search styling */}}

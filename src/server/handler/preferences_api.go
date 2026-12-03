@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/apimgr/vidveil/src/common/httputil"
 	"github.com/apimgr/vidveil/src/common/i18n"
 	"github.com/apimgr/vidveil/src/server/service/urlvar"
 )
@@ -240,7 +241,7 @@ func (h *SearchHandler) PreferencesAPISet(w http.ResponseWriter, r *http.Request
 	if strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
 		var input map[string]json.RawMessage
 		if err := json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&input); err != nil {
-			SendError(w, "VALIDATION_FAILED", "Invalid preference payload")
+			SendLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
 			return
 		}
 		for key, raw := range input {
@@ -249,16 +250,17 @@ func (h *SearchHandler) PreferencesAPISet(w http.ResponseWriter, r *http.Request
 				values.Add(key, "")
 				continue
 			}
-			values.Add(key, value)
+			values.Add(key, httputil.NormalizeTextValue(value))
 		}
 	} else {
 		if err := r.ParseForm(); err == nil {
 			values = r.PostForm
 		}
 	}
+	httputil.NormalizeFormValues(values)
 	result := h.applyPreferences(w, r, values)
 	if len(result.Applied) == 0 {
-		SendError(w, "VALIDATION_FAILED", "No valid preferences were supplied")
+		SendLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
 		return
 	}
 	SendOK(w, result)

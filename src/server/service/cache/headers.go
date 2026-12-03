@@ -6,6 +6,7 @@ package cache
 import (
 	"net/http"
 
+	"github.com/apimgr/vidveil/src/common/httputil"
 	"github.com/apimgr/vidveil/src/common/version"
 )
 
@@ -49,7 +50,7 @@ func SetCacheHeaders(w http.ResponseWriter, r *http.Request, contentType Content
 	case ContentStatic:
 		// Immutable ONLY when the request's ?v= equals the running build stamp
 		// per PART 9 asset version-busting; otherwise revalidate every time.
-		if r != nil && r.URL.Query().Get("v") == version.AssetStamp() {
+		if r != nil && httputil.QueryTextValue(r, "v") == version.AssetStamp() {
 			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 		} else {
 			w.Header().Set("Cache-Control", "no-cache")

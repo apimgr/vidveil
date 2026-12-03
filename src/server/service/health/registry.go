@@ -15,7 +15,8 @@ const (
 	StatusError    = "error"
 )
 
-var keyPattern = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
+var checkKeyPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]*$`)
+var statKeyPattern = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 
 type CheckFunc func() string
 
@@ -71,16 +72,31 @@ type Registry struct {
 	byKey    map[string]int
 	stats    []statEntry
 	statKeys map[string]struct{}
+	hooks    map[string]func()
 }
 
 func NewRegistry() *Registry {
-	return &Registry{byKey: make(map[string]int), statKeys: make(map[string]struct{})}
+	return &Registry{byKey: make(map[string]int), statKeys: make(map[string]struct{}), hooks: make(map[string]func())}
+}
+
+// SetRefreshHook registers a callback invoked after each refresh has published
+// its checks and statistics. A key replaces an earlier callback with that key.
+func (r *Registry) SetRefreshHook(key string, callback func()) {
+	if key == "" || callback == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.hooks == nil {
+		r.hooks = make(map[string]func())
+	}
+	r.hooks[key] = callback
 }
 
 // RegisterStat registers a public-safe aggregate stat callback once. Values
 // are sampled when the cached health snapshot is refreshed, never per request.
 func (r *Registry) RegisterStat(key string, value StatFunc) error {
-	if !keyPattern.MatchString(key) {
+	if !statKeyPattern.MatchString(key) {
 		return fmt.Errorf("invalid health stat key %q", key)
 	}
 	switch key {
@@ -112,7 +128,7 @@ func (r *Registry) Stats() []StatResult {
 }
 
 func (r *Registry) Register(key string, critical bool, check CheckFunc) error {
-	if !keyPattern.MatchString(key) {
+	if !checkKeyPattern.MatchString(key) {
 		return fmt.Errorf("invalid health check key %q", key)
 	}
 	if check == nil {
@@ -150,7 +166,6 @@ func (r *Registry) Refresh() {
 		stats[i].last = stats[i].value()
 	}
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	for _, updated := range entries {
 		if index, exists := r.byKey[updated.key]; exists {
 			r.entries[index].status = updated.status
@@ -163,6 +178,14 @@ func (r *Registry) Refresh() {
 				break
 			}
 		}
+	}
+	hooks := make([]func(), 0, len(r.hooks))
+	for _, hook := range r.hooks {
+		hooks = append(hooks, hook)
+	}
+	r.mu.Unlock()
+	for _, hook := range hooks {
+		hook()
 	}
 }
 

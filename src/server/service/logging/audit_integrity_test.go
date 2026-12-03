@@ -3,26 +3,52 @@ package logging
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"io"
 	"os"
 	"path/filepath"
 	"regexp"
 	"testing"
+	"time"
 )
 
+func mustGenerateAuditID(t *testing.T) string {
+	t.Helper()
+	id, err := generateAuditID()
+	if err != nil {
+		t.Fatalf("generateAuditID() error: %v", err)
+	}
+	return id
+}
+
 func TestGenerateAuditIDUsesULIDFormat(t *testing.T) {
-	id := generateAuditID()
+	id := mustGenerateAuditID(t)
 	if matched, _ := regexp.MatchString(`^[0-7][0-9A-HJKMNP-TV-Z]{25}$`, id); !matched {
 		t.Fatalf("audit ID %q is not a ULID", id)
+	}
+}
+
+func TestGenerateAuditIDReportsRandomnessFailure(t *testing.T) {
+	id, err := generateAuditIDFrom(bytes.NewReader([]byte{1, 2, 3}), time.UnixMilli(1))
+	if err == nil || id != "" {
+		t.Fatalf("generateAuditIDFrom() = (%q, %v), want empty ID and randomness error", id, err)
+	}
+}
+
+func TestAuditAnchorPathUsesConfiguredFilenameStem(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "security-events.jsonl")
+	want := filepath.Join(filepath.Dir(path), "security-events.anchor")
+	if got := AuditAnchorPath(path); got != want {
+		t.Fatalf("AuditAnchorPath(%q) = %q, want %q", path, got, want)
 	}
 }
 
 func TestInspectAuditChainVerifiesLineHashes(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "audit.log")
 	anchor := filepath.Join(filepath.Dir(path), "audit.anchor")
-	first, _ := json.Marshal(AuditEntry{ID: generateAuditID(), Prev: zeroAuditHash})
-	second, _ := json.Marshal(AuditEntry{ID: generateAuditID(), Prev: auditLineHash(first)})
+	first, _ := json.Marshal(AuditEntry{ID: mustGenerateAuditID(t), Prev: zeroAuditHash})
+	second, _ := json.Marshal(AuditEntry{ID: mustGenerateAuditID(t), Prev: auditLineHash(first)})
 	content := append(append(append([]byte(nil), first...), '\n'), second...)
 	content = append(content, '\n')
 	if err := os.WriteFile(path, content, 0600); err != nil {
@@ -32,7 +58,7 @@ func TestInspectAuditChainVerifiesLineHashes(t *testing.T) {
 	if issue != nil || last != auditLineHash(second) {
 		t.Fatalf("inspect valid chain = (%q, %#v)", last, issue)
 	}
-	broken, _ := json.Marshal(AuditEntry{ID: generateAuditID(), Prev: zeroAuditHash})
+	broken, _ := json.Marshal(AuditEntry{ID: mustGenerateAuditID(t), Prev: zeroAuditHash})
 	content = append(append(append([]byte(nil), first...), '\n'), append(broken, '\n')...)
 	if err := os.WriteFile(path, content, 0600); err != nil {
 		t.Fatal(err)
@@ -47,7 +73,7 @@ func TestAuditLogIntegrityReportsCountAndBrokenLocation(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "audit.log")
 	anchor := filepath.Join(dir, "audit.anchor")
-	entry, _ := json.Marshal(AuditEntry{ID: generateAuditID(), Prev: zeroAuditHash})
+	entry, _ := json.Marshal(AuditEntry{ID: mustGenerateAuditID(t), Prev: zeroAuditHash})
 	if err := os.WriteFile(path, append(entry, '\n'), 0600); err != nil {
 		t.Fatal(err)
 	}

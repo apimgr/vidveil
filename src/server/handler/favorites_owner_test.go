@@ -4,12 +4,14 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/apimgr/vidveil/src/server/service/apitoken"
 	"github.com/apimgr/vidveil/src/server/service/database"
 )
@@ -236,5 +238,82 @@ func TestFavoritesAPIUsesBearerOnlyAndCreatesOwnerToken(t *testing.T) {
 	h.FavoritesAPIList(listed, list)
 	if listed.Code != http.StatusOK || !strings.Contains(listed.Body.String(), "Saved video") {
 		t.Fatalf("Bearer API list = %d %q", listed.Code, listed.Body.String())
+	}
+}
+
+func TestFavoritesAPIRemoveAndClear(t *testing.T) {
+	schema, err := database.NewSchemaManager(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = schema.Close() }()
+	if err := schema.EnsureSchema(); err != nil {
+		t.Fatal(err)
+	}
+	manager, err := apitoken.NewManager(schema.GetAppDatabase(), strings.Repeat("34", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, err := manager.IssuePrimary(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newAPITestHandler()
+	h.SetDatabase(schema.GetAppDatabase())
+	h.SetOwnerTokenManager(manager)
+
+	add := func(url, title string) int64 {
+		t.Helper()
+		request := httptest.NewRequest(http.MethodPost, "/api/v1/favorites", strings.NewReader(fmt.Sprintf(`{"url":%q,"title":%q}`, url, title)))
+		request.Header.Set("Authorization", "Bearer "+owner.Token)
+		request.Header.Set("Content-Type", "application/json")
+		response := httptest.NewRecorder()
+		h.FavoritesAPIAdd(response, request)
+		if response.Code != http.StatusCreated {
+			t.Fatalf("add favorite %q: status = %d, body = %s", title, response.Code, response.Body.String())
+		}
+		var result struct {
+			Data struct {
+				Favorite Favorite `json:"favorite"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+			t.Fatalf("decode added favorite: %v", err)
+		}
+		return result.Data.Favorite.ID
+	}
+
+	firstID := add("https://example.test/first", "First favorite")
+	add("https://example.test/second", "Second favorite")
+	router := chi.NewRouter()
+	router.Delete("/api/v1/favorites/{id}", h.FavoritesAPIRemove)
+	router.Delete("/api/v1/favorites", h.FavoritesAPIClear)
+	remove := httptest.NewRequest(http.MethodDelete, "/api/v1/favorites/"+fmt.Sprint(firstID), nil)
+	remove.Header.Set("Authorization", "Bearer "+owner.Token)
+	removed := httptest.NewRecorder()
+	router.ServeHTTP(removed, remove)
+	if removed.Code != http.StatusOK {
+		t.Fatalf("remove favorite: status = %d, body = %s", removed.Code, removed.Body.String())
+	}
+
+	list := httptest.NewRequest(http.MethodGet, "/api/v1/favorites", nil)
+	list.Header.Set("Authorization", "Bearer "+owner.Token)
+	listed := httptest.NewRecorder()
+	h.FavoritesAPIList(listed, list)
+	if listed.Code != http.StatusOK || strings.Contains(listed.Body.String(), "First favorite") || !strings.Contains(listed.Body.String(), "Second favorite") {
+		t.Fatalf("favorites after remove: status = %d, body = %s", listed.Code, listed.Body.String())
+	}
+
+	clear := httptest.NewRequest(http.MethodDelete, "/api/v1/favorites", nil)
+	clear.Header.Set("Authorization", "Bearer "+owner.Token)
+	cleared := httptest.NewRecorder()
+	router.ServeHTTP(cleared, clear)
+	if cleared.Code != http.StatusOK {
+		t.Fatalf("clear favorites: status = %d, body = %s", cleared.Code, cleared.Body.String())
+	}
+	listed = httptest.NewRecorder()
+	h.FavoritesAPIList(listed, list)
+	if listed.Code != http.StatusOK || !strings.Contains(listed.Body.String(), `"favorites": []`) {
+		t.Fatalf("favorites after clear: status = %d, body = %s", listed.Code, listed.Body.String())
 	}
 }

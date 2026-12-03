@@ -83,7 +83,10 @@ func TestIsNewerRelease(t *testing.T) {
 		{name: "newer stable semver", latest: "1.2.4", current: "1.2.3", want: true},
 		{name: "older stable version", latest: "1.2.3", current: "1.2.4", want: false},
 		{name: "same version is current", latest: "1.2.3", current: "1.2.3", want: false},
-		{name: "devel release compares to matching stable release publication", latest: "devel", current: "1.2.3", currentAt: currentPublished, hasCurrent: true, buildEpoch: published.Unix() + 1, want: true},
+		{name: "devel exact one hour after current publication is not newer", latest: "devel", current: "1.2.3", currentAt: currentPublished, hasCurrent: true, buildEpoch: published.Unix() + 1, want: false},
+		{name: "devel more than one hour after current publication is newer", latest: "devel", current: "1.2.3", currentAt: currentPublished.Add(-time.Second), hasCurrent: true, buildEpoch: published.Unix() + 1, want: true},
+		{name: "devel exact one hour after build epoch is not newer", latest: "devel", current: "1.2.3", buildEpoch: currentPublished.Unix(), want: false},
+		{name: "devel more than one hour after build epoch is newer", latest: "devel", current: "1.2.3", buildEpoch: currentPublished.Add(-time.Second).Unix(), want: true},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

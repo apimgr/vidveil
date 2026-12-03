@@ -559,6 +559,58 @@ func TestVerifyBackup_IncrementalChecksItsBase(t *testing.T) {
 	}
 }
 
+func TestCombineIncrementalRestoreRejectsMissingOrCorruptBase(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		baseExists bool
+		baseHash   string
+		wantError  string
+	}{
+		{name: "missing base", wantError: "ERR_BASE_MISSING"},
+		{name: "manifest checksum mismatch", baseExists: true, baseHash: strings.Repeat("0", 64), wantError: "ERR_BASE_CORRUPT"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			backupDir := t.TempDir()
+			incrementalPath := filepath.Join(backupDir, "vidveil-daily.tar.gz")
+			baseName := "vidveil_backup_2026-01-01.tar.gz"
+			baseData := buildTestBackupArchive(t, BackupManifest{Version: "1"}, map[string]string{
+				"config/server.yml": "base",
+			})
+			baseArchive, err := loadRestoreArchive(baseData)
+			if err != nil {
+				t.Fatalf("read base manifest: %v", err)
+			}
+			if test.baseExists {
+				if err := os.WriteFile(filepath.Join(backupDir, baseName), baseData, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			baseHash := baseArchive.manifest.SHA256
+			if test.baseHash != "" {
+				baseHash = test.baseHash
+			}
+			incrementalData := buildTestBackupArchive(t, BackupManifest{
+				Version:   "1",
+				Type:      "incremental",
+				BaseBackup: baseName,
+				BaseSHA256: baseHash,
+			}, map[string]string{"config/server.yml": "incremental"})
+			if err := os.WriteFile(incrementalPath, incrementalData, 0600); err != nil {
+				t.Fatal(err)
+			}
+			incremental, err := loadRestoreArchive(incrementalData)
+			if err != nil {
+				t.Fatalf("read incremental archive: %v", err)
+			}
+			manager := newTestManager(t)
+			err = manager.combineIncrementalRestore(incrementalPath, "", t.TempDir(), incremental)
+			if err == nil || !strings.Contains(err.Error(), test.wantError) {
+				t.Fatalf("combineIncrementalRestore error = %v, want %s", err, test.wantError)
+			}
+		})
+	}
+}
+
 // ── RestoreWithPassword / Restore ─────────────────────────────────────────────
 
 func TestRestoreWithPassword_RestoresFromBackup(t *testing.T) {

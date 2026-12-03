@@ -65,7 +65,7 @@ func newFQDNManager(t *testing.T, fqdn string) *SSLManager {
 	t.Helper()
 	cfg := config.DefaultAppConfig()
 	cfg.Server.SSL.Enabled = true
-	cfg.Server.FQDN = fqdn
+	cfg.Server.Host = fqdn
 	cfg.Server.SSL.LetsEncrypt.Enabled = false
 	return &SSLManager{
 		appConfig:     cfg,
@@ -117,7 +117,7 @@ func TestInitialize_LoadsLegacyFlatCert(t *testing.T) {
 	cfg := config.DefaultAppConfig()
 	cfg.Server.SSL.Enabled = true
 	cfg.Server.SSL.CertPath = src.certPath
-	cfg.Server.FQDN = ""
+	cfg.Server.Host = ""
 	cfg.Server.SSL.LetsEncrypt.Enabled = false
 	m := &SSLManager{
 		appConfig:     cfg,
@@ -287,19 +287,18 @@ func TestRenewCertificate_FreshCertNoOp(t *testing.T) {
 	}
 }
 
-func TestRenewCertificate_RegeneratesSelfSignedWhenNoCert(t *testing.T) {
-	// No cert loaded and no valid FQDN: NeedsRenewal is true, IsValidSSLHost is
-	// false, so RenewCertificate regenerates a self-signed cert.
+func TestRenewCertificateWithoutLetsEncryptFailsWhenNoCert(t *testing.T) {
+	// No app-managed certificate can be renewed when Let's Encrypt is disabled.
 	m := newEnabledSSLManager(t)
-	m.appConfig.Server.FQDN = ""
+	m.appConfig.Server.Host = ""
 	m.appConfig.Server.SSL.LetsEncrypt.Enabled = false
-	if err := m.RenewCertificate(context.Background()); err != nil {
-		t.Fatalf("RenewCertificate should regenerate self-signed, got: %v", err)
+	if err := m.RenewCertificate(context.Background()); err == nil {
+		t.Fatal("RenewCertificate without a host and Let's Encrypt should fail")
 	}
 	m.mu.RLock()
 	loaded := m.certificate
 	m.mu.RUnlock()
-	if loaded == nil {
-		t.Error("RenewCertificate should have generated a self-signed certificate")
+	if loaded != nil {
+		t.Error("RenewCertificate must not generate a self-signed certificate")
 	}
 }

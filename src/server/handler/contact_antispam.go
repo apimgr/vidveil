@@ -22,6 +22,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/apimgr/vidveil/src/common/httputil"
+	"github.com/apimgr/vidveil/src/common/i18n"
+	"github.com/apimgr/vidveil/src/config"
 	"github.com/apimgr/vidveil/src/server/service/metric"
 	"github.com/apimgr/vidveil/src/server/service/urlvar"
 )
@@ -63,7 +66,7 @@ func (h *ServerHandler) checkContactRate(r *http.Request, count bool) string {
 	}
 	ip := urlvar.ResolveClientIP(r)
 	isOverlay := urlvar.GlobalResolver().IsOverlayRequest(r)
-	email := strings.ToLower(strings.TrimSpace(r.FormValue("email")))
+	email := strings.ToLower(strings.TrimSpace(httputil.FormTextValue(r, "email")))
 	now := time.Now()
 	h.contactMu.Lock()
 	defer h.contactMu.Unlock()
@@ -129,7 +132,7 @@ func (h *ServerHandler) checkContactRate(r *http.Request, count bool) string {
 
 func (h *ServerHandler) releaseContactRate(r *http.Request) {
 	ip := urlvar.ResolveClientIP(r)
-	email := strings.ToLower(strings.TrimSpace(r.FormValue("email")))
+	email := strings.ToLower(strings.TrimSpace(httputil.FormTextValue(r, "email")))
 	isOverlay := urlvar.GlobalResolver().IsOverlayRequest(r)
 	h.contactMu.Lock()
 	defer h.contactMu.Unlock()
@@ -169,7 +172,7 @@ func (h *ServerHandler) duplicateContact(r *http.Request) bool {
 	if cfg.DuplicateWindowHours <= 0 {
 		return false
 	}
-	input := normalizeContact(r.FormValue("email")) + "\x00" + normalizeContact(r.FormValue("subject")) + "\x00" + normalizeContact(r.FormValue("message"))
+	input := normalizeContact(httputil.FormTextValue(r, "email")) + "\x00" + normalizeContact(httputil.FormTextValue(r, "subject")) + "\x00" + normalizeContact(httputil.FormTextValue(r, "message"))
 	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(input)))
 	now := time.Now()
 	h.contactMu.Lock()
@@ -187,7 +190,7 @@ func (h *ServerHandler) duplicateContact(r *http.Request) bool {
 }
 
 func (h *ServerHandler) forgetContactDuplicate(r *http.Request) {
-	input := normalizeContact(r.FormValue("email")) + "\x00" + normalizeContact(r.FormValue("subject")) + "\x00" + normalizeContact(r.FormValue("message"))
+	input := normalizeContact(httputil.FormTextValue(r, "email")) + "\x00" + normalizeContact(httputil.FormTextValue(r, "subject")) + "\x00" + normalizeContact(httputil.FormTextValue(r, "message"))
 	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(input)))
 	h.contactMu.Lock()
 	defer h.contactMu.Unlock()
@@ -213,14 +216,14 @@ func (h *ServerHandler) contactFormFailure(w http.ResponseWriter, r *http.Reques
 		} else if reason == "captcha" {
 			WriteJSON(w, http.StatusBadRequest, APIResponse{OK: false, Error: CodeValidation, Message: "Captcha is invalid or expired", Details: map[string]interface{}{"field": "captcha", "captcha": h.apiCaptchaDescriptor(r)}})
 		} else if status429 {
-			SendError(w, CodeRateLimited, "Too many submissions. Please try again later.")
+			SendLocalizedError(w, r, CodeRateLimited, "error.rate_limited")
 		} else {
-			SendError(w, CodeValidation, "Your message could not be sent")
+			SendLocalizedError(w, r, CodeValidation, "error.invalid_input")
 		}
 		return
 	}
 	if status429 {
-		http.Error(w, "Too many submissions. Please try again later.", http.StatusTooManyRequests)
+		http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.rate_limited"), http.StatusTooManyRequests)
 	} else if reason == "fill_time" {
 		w = withResponseStatus(w, http.StatusBadRequest)
 		h.renderContactFailure(w, r, "Please wait a moment and submit again")
@@ -233,13 +236,13 @@ func (h *ServerHandler) contactFormFailure(w http.ResponseWriter, r *http.Reques
 	}
 }
 
-func writeContactBanned(w http.ResponseWriter, api bool) {
+func writeContactBanned(w http.ResponseWriter, r *http.Request, api bool) {
 	w.Header().Set("Retry-After", "3600")
 	if api {
-		SendError(w, CodeRateLimited, "Too many submissions. Please try again later.")
+		SendLocalizedError(w, r, CodeRateLimited, "error.rate_limited")
 		return
 	}
-	http.Error(w, "Too many submissions. Please try again later.", http.StatusTooManyRequests)
+	http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.rate_limited"), http.StatusTooManyRequests)
 }
 
 func (h *ServerHandler) issueContactFormToken(r *http.Request) string {
@@ -266,7 +269,7 @@ func (h *ServerHandler) validContactFormToken(r *http.Request) bool {
 }
 
 func (h *ServerHandler) contactFormTokenFailure(r *http.Request) string {
-	parts := strings.Split(r.FormValue("form_token"), ".")
+	parts := strings.Split(httputil.FormTextValue(r, "form_token"), ".")
 	if len(parts) != 3 || len(parts[2]) != 64 || !validContactNonce(parts[1]) {
 		return "fill_time"
 	}
@@ -321,7 +324,7 @@ func (h *ServerHandler) issueContactReviewToken(r *http.Request, flags string) s
 }
 
 func (h *ServerHandler) validContactReviewToken(r *http.Request) (string, bool) {
-	parts := strings.Split(r.FormValue("review_token"), ".")
+	parts := strings.Split(httputil.FormTextValue(r, "review_token"), ".")
 	if len(parts) != 4 || len(parts[3]) != 64 || !validContactNonce(parts[1]) || parts[2] != "" && parts[2] != "d" || h.secretsMgr == nil {
 		return "", false
 	}
@@ -600,6 +603,7 @@ func evictOldestContactBan(entries map[string]time.Time) {
 }
 
 func (h *ServerHandler) contactShapeError(r *http.Request, security bool) string {
+	httputil.NormalizeFormValues(r.Form)
 	if !utf8.ValidString(r.Form.Encode()) {
 		return "shape"
 	}
@@ -620,7 +624,7 @@ func (h *ServerHandler) contactShapeError(r *http.Request, security bool) string
 			"dmca":    {"reported_url", "copyrighted_work", "good_faith", "accuracy", "signature"},
 			"privacy": {"request_kind"},
 		}
-		fields, ok := fieldsByType[strings.TrimSpace(r.FormValue("type"))]
+		fields, ok := fieldsByType[strings.TrimSpace(httputil.FormTextValue(r, "type"))]
 		if !ok {
 			return "shape"
 		}
@@ -628,7 +632,7 @@ func (h *ServerHandler) contactShapeError(r *http.Request, security bool) string
 			allowed[field] = true
 		}
 	}
-	step := strings.TrimSpace(r.FormValue("step"))
+	step := strings.TrimSpace(httputil.FormTextValue(r, "step"))
 	if step != "" && step != "submit" && step != "confirm" && step != "edit" {
 		return "shape"
 	}
@@ -651,7 +655,7 @@ func (h *ServerHandler) contactShapeError(r *http.Request, security bool) string
 	if security {
 		required = []string{"name", "email", "component", "severity", "summary", "steps", "impact", "credit_preference", "disclosure_agreement"}
 	} else {
-		switch r.FormValue("type") {
+		switch httputil.FormTextValue(r, "type") {
 		case "abuse":
 			required = append(required, "reported_url", "reason")
 		case "dmca":
@@ -663,29 +667,29 @@ func (h *ServerHandler) contactShapeError(r *http.Request, security bool) string
 		}
 	}
 	for _, key := range required {
-		if strings.TrimSpace(r.FormValue(key)) == "" {
+		if strings.TrimSpace(httputil.FormTextValue(r, key)) == "" {
 			return "shape"
 		}
 	}
 	for _, key := range []string{"name", "email"} {
-		for _, ch := range r.FormValue(key) {
+		for _, ch := range httputil.FormTextValue(r, key) {
 			if unicode.IsControl(ch) {
 				return "shape"
 			}
 		}
 	}
-	for _, ch := range r.FormValue("subject") {
+	for _, ch := range httputil.FormTextValue(r, "subject") {
 		if unicode.IsControl(ch) {
 			return "shape"
 		}
 	}
-	if email := r.FormValue("email"); email != "" && (strings.ContainsAny(email, ",;<>")) {
+	if email := httputil.FormTextValue(r, "email"); email != "" && (strings.ContainsAny(email, ",;<>")) {
 		return "shape"
 	}
-	if r.FormValue("name") == "" || r.FormValue("email") == "" {
+	if httputil.FormTextValue(r, "name") == "" || httputil.FormTextValue(r, "email") == "" {
 		return "shape"
 	}
-	_, err := mail.ParseAddress(r.FormValue("email"))
+	_, err := mail.ParseAddress(httputil.FormTextValue(r, "email"))
 	if err != nil {
 		return "shape"
 	}
@@ -693,16 +697,16 @@ func (h *ServerHandler) contactShapeError(r *http.Request, security bool) string
 }
 
 func (h *ServerHandler) contactHoneypotFilled(r *http.Request) bool {
-	return h.appConfig.Server.Pages.Contact.Antispam.Honeypot && r.FormValue("website") != ""
+	return h.appConfig.Server.Pages.Contact.Antispam.Honeypot && httputil.FormTextValue(r, "website") != ""
 }
 
 func (h *ServerHandler) contactContentError(r *http.Request) string {
 	cfg := h.appConfig.Server.Pages.Contact.Antispam
-	if strings.EqualFold(r.FormValue("type"), "security") {
+	if strings.EqualFold(httputil.FormTextValue(r, "type"), "security") {
 		return ""
 	}
-	name, subject, message := r.FormValue("name"), r.FormValue("subject"), r.FormValue("message")
-	contentFields := []string{name, subject, message, r.FormValue("reported_url"), r.FormValue("reason"), r.FormValue("copyrighted_work"), r.FormValue("signature"), r.FormValue("request_kind")}
+	name, subject, message := httputil.FormTextValue(r, "name"), httputil.FormTextValue(r, "subject"), httputil.FormTextValue(r, "message")
+	contentFields := []string{name, subject, message, httputil.FormTextValue(r, "reported_url"), httputil.FormTextValue(r, "reason"), httputil.FormTextValue(r, "copyrighted_work"), httputil.FormTextValue(r, "signature"), httputil.FormTextValue(r, "request_kind")}
 	content := strings.Join(contentFields, " ")
 	if cfg.RejectMarkup {
 		decoded := content
@@ -731,7 +735,7 @@ func (h *ServerHandler) contactContentError(r *http.Request) string {
 			return "content"
 		}
 	}
-	_, address, _ := strings.Cut(strings.ToLower(r.FormValue("email")), "@")
+	_, address, _ := strings.Cut(strings.ToLower(httputil.FormTextValue(r, "email")), "@")
 	for _, domain := range cfg.BlockedEmailDomains {
 		if strings.EqualFold(address, domain) || strings.HasSuffix(address, "."+strings.ToLower(domain)) {
 			return "content"
@@ -775,7 +779,7 @@ func (h *ServerHandler) allowedContactLinkHost(r *http.Request, host string) boo
 		}
 	}
 	add(fqdn)
-	add(h.appConfig.Server.FQDN)
+	add(config.GetFQDN())
 	for _, domain := range urlvar.GetAllDomains() {
 		add(domain)
 	}

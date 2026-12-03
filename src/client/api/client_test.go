@@ -234,6 +234,13 @@ func TestGetAPIBaseURL_AlternateVersion(t *testing.T) {
 	}
 }
 
+func TestGetAPIBaseURL_EscapesConfiguredVersionAsPathSegment(t *testing.T) {
+	client := NewAPIClient("https://example.com", "test", 30, "v1/../../private")
+	if got, want := client.GetAPIBaseURL(), "https://example.com/api/v1%2F..%2F..%2Fprivate"; got != want {
+		t.Fatalf("GetAPIBaseURL() = %q, want %q", got, want)
+	}
+}
+
 // --- Exported constants ---
 
 // TestConstants_Defaults verifies the exported default constants have the

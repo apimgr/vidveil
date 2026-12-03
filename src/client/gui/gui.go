@@ -32,8 +32,8 @@ import (
 	"github.com/apimgr/vidveil/src/common/theme"
 )
 
-// Config holds the configuration passed to the GUI launcher.
-type Config struct {
+// GUIConfig holds the configuration passed to the GUI launcher.
+type GUIConfig struct {
 	ServerURL        string
 	Token            string
 	APIVersion       string
@@ -52,9 +52,9 @@ type Config struct {
 	ApplyUpdate      func() error
 }
 
-// IsAvailable reports whether a native GUI can be launched in the current environment.
+// IsGUIAvailable reports whether a native GUI can be launched in the current environment.
 // Remote sessions (SSH/Mosh) never have GUI even when DISPLAY is set.
-func IsAvailable() bool {
+func IsGUIAvailable() bool {
 	env := display.DetectDisplayEnv()
 	return env.HasDisplay && !env.IsSSH && !env.IsMosh
 }
@@ -62,9 +62,9 @@ func IsAvailable() bool {
 // Launch opens the gogpu/ui window. gogpu/ui is pure Go, zero CGO (via
 // goffi's runtime dlopen) and cross-platform — the same code runs unmodified
 // on Linux (X11/Wayland), macOS, and Windows. BSD has no backend yet, so
-// IsAvailable/caps.GUISupported must already be false there and this
+// IsGUIAvailable/caps.GUISupported must already be false there and this
 // function must never be reached on freebsd/netbsd/openbsd.
-func Launch(cfg *Config) error {
+func Launch(cfg *GUIConfig) error {
 	title := cfg.BinaryName
 	if title == "" {
 		title = "vidveil-cli"

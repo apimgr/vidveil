@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/pprof"
 
+	"github.com/apimgr/vidveil/src/common/httputil"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -41,6 +42,6 @@ func debugPprofTrace(w http.ResponseWriter, r *http.Request) {
 
 // DebugPprofHandler serves specific pprof handlers by name
 func DebugPprofHandler(w http.ResponseWriter, r *http.Request) {
-	name := chi.URLParam(r, "name")
+	name := httputil.PathTextValue(chi.URLParam(r, "name"))
 	pprof.Handler(name).ServeHTTP(w, r)
 }

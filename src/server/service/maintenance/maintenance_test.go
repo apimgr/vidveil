@@ -6,6 +6,9 @@ package maintenance
 import (
 	"bytes"
 	"encoding/binary"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -130,6 +133,9 @@ func TestEncryptedBackupHeaderAndBaseAreAuthenticated(t *testing.T) {
 	if string(enc[:5]) != "BKUP1" || string(enc[45:53]) == "" {
 		t.Fatalf("encrypted backup header is invalid: %q", enc[:55])
 	}
+	if memory, iterations, parallel := binary.BigEndian.Uint32(enc[21:25]), binary.BigEndian.Uint32(enc[25:29]), binary.BigEndian.Uint32(enc[29:33]); memory != 65536 || iterations != 3 || parallel != 4 {
+		t.Fatalf("Argon2id header parameters = %d/%d/%d, want 65536/3/4", memory, iterations, parallel)
+	}
 	baseLen := int(binary.BigEndian.Uint16(enc[53:55]))
 	if baseLen != len("full.tar.gz.enc") || string(enc[55:55+baseLen]) != "full.tar.gz.enc" {
 		t.Fatalf("base metadata = len %d, value %q", baseLen, enc[55:55+baseLen])
@@ -155,6 +161,37 @@ func TestDecryptBackupRejectsOversizedBaseHeaderBeforeKDF(t *testing.T) {
 	}
 }
 
+func TestEncryptedBackupRejectsOutOfRangeKDFParameters(t *testing.T) {
+	cases := []struct {
+		name       string
+		memory     uint32
+		iterations uint32
+		parallel   uint32
+	}{
+		{name: "memory below minimum", memory: 8191, iterations: 1, parallel: 1},
+		{name: "memory above maximum", memory: 65537, iterations: 1, parallel: 1},
+		{name: "iterations above maximum", memory: 8192, iterations: 4, parallel: 1},
+		{name: "parallelism above maximum", memory: 8192, iterations: 1, parallel: 5},
+		{name: "memory below parallelism floor", memory: 8, iterations: 1, parallel: 2},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			data := make([]byte, 55+16)
+			copy(data[:5], "BKUP1")
+			binary.BigEndian.PutUint32(data[21:25], test.memory)
+			binary.BigEndian.PutUint32(data[25:29], test.iterations)
+			binary.BigEndian.PutUint32(data[29:33], test.parallel)
+			copy(data[45:53], "0123abcd")
+			if _, err := newTestManager(t).decryptBackup(data, "password"); err == nil {
+				t.Fatal("decrypt accepted out-of-range Argon2id parameters")
+			}
+			if _, err := backupKeyIDForPassword(data, "password"); err == nil {
+				t.Fatal("key ID inspection accepted out-of-range Argon2id parameters")
+			}
+		})
+	}
+}
+
 func TestEncryptBackupTwoCallsDifferentOutput(t *testing.T) {
 	m := newTestManager(t)
 	data := []byte("same data every time")
@@ -165,6 +202,22 @@ func TestEncryptBackupTwoCallsDifferentOutput(t *testing.T) {
 	}
 	if bytes.Equal(enc1, enc2) {
 		t.Error("two encryptions of the same data must produce different ciphertext (random salt/nonce)")
+	}
+}
+
+func TestTestBackupReportsPasswordMismatch(t *testing.T) {
+	m := newTestManager(t)
+	archive, err := m.encryptBackup([]byte("encrypted archive payload"), "correct-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "archive.tar.gz.enc")
+	if err := os.WriteFile(path, archive, 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = m.TestBackup(path, "wrong-password")
+	if err == nil || !strings.Contains(err.Error(), "password_mismatch") {
+		t.Fatalf("TestBackup error = %v, want password_mismatch", err)
 	}
 }
 
@@ -258,5 +311,11 @@ func TestVerifySQLiteIntegrityValidMagicReturnsNil(t *testing.T) {
 	copy(magic, "SQLite format 3\x00")
 	if err := verifySQLiteIntegrity(magic); err != nil {
 		t.Errorf("expected nil error for valid SQLite magic header: %v", err)
+	}
+}
+
+func TestValidateArchiveEntryNameRejectsNUL(t *testing.T) {
+	if err := validateArchiveEntryName("config/server\x00.yml"); err == nil {
+		t.Fatal("validateArchiveEntryName accepted an entry containing NUL")
 	}
 }

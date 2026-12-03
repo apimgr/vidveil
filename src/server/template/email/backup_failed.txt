@@ -1,16 +1,3 @@
-Subject: Backup Failed - {app_name}
+Subject: {localized_subject}
 ---
-BACKUP FAILED
-
-From: {app_name} ({fqdn})
-Time: {timestamp}
-
-A backup operation failed.
-
-Error: {error}
-
-Please check your server logs.
-
---
-{app_name}
-{app_url}
+{localized_body}

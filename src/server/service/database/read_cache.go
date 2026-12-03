@@ -378,15 +378,15 @@ func (c *readCache) syncTable(ctx context.Context, tx *sql.Tx, remote *sql.DB, d
 	} else if err != sql.ErrNoRows {
 		return err
 	}
-	changedQuery := `SELECT * FROM ` + quoteIdentifier(remoteTable)
+	selectedColumns := make([]string, len(columns))
+	for index, column := range columns {
+		selectedColumns[index] = quoteIdentifier(column)
+	}
+	changedQuery := `SELECT ` + strings.Join(selectedColumns, `, `) + ` FROM ` + quoteIdentifier(remoteTable)
 	if updatedAt != "" && !initial && watermark != "" {
 		changedQuery += ` WHERE ` + quoteIdentifier(updatedAt) + ` >= ?`
 	}
-	if updatedAt != "" && !initial && watermark != "" {
-		changedQuery = translateDatabaseQuery(changedQuery, driver)
-	} else {
-		changedQuery = translateDatabaseQuery(changedQuery, driver)
-	}
+	changedQuery = translateDatabaseQuery(changedQuery, driver)
 	args := []any(nil)
 	if updatedAt != "" && !initial && watermark != "" {
 		args = append(args, watermark)

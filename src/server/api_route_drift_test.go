@@ -485,10 +485,10 @@ func assertInternalRoutesExcluded(t *testing.T, srv *Server, inventory routeInve
 		}
 	}
 
-	gql := graphql.NewHandler(srv.appConfig, srv.engineMgr)
+	gql := graphql.NewGraphQLHandler(srv.appConfig, srv.engineMgr)
 	introspection := httptest.NewRecorder()
 	gqlRequest := httptest.NewRequest(http.MethodPost, srv.appConfig.APIBasePath()+"/server/graphql", strings.NewReader(`{"query":"{ __schema { queryType { fields { name } } } }"}`))
-	gql.Handle(introspection, gqlRequest)
+	gql.HandleGraphQLRequest(introspection, gqlRequest)
 	var schema struct {
 		Data struct {
 			Schema struct {

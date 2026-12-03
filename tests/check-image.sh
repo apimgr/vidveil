@@ -30,14 +30,14 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 CHECK_OUTBOUND=true
-if ! curl -q -LSsf --connect-timeout 3 --max-time 5 https://check.torproject.org/ -o /dev/null 2>/dev/null; then
+if ! curl -q -LSsff --connect-timeout 3 --max-time 5 https://check.torproject.org/ -o /dev/null 2>/dev/null; then
   CHECK_OUTBOUND=false
 fi
 CHECK_LAST_STATUS=""
 CHECK_ATTEMPT=0
 while [ "$CHECK_ATTEMPT" -lt 180 ]; do
   CHECK_ATTEMPT=$((CHECK_ATTEMPT + 1))
-  CHECK_HEALTH_JSON="$(curl -q -LSs --connect-timeout 2 --max-time 5 -H 'Accept: application/json' \
+  CHECK_HEALTH_JSON="$(curl -q -LSsf --connect-timeout 2 --max-time 5 -H 'Accept: application/json' \
     "http://127.0.0.1:${CHECK_HEALTH_PORT}/api/v1/server/healthz" 2>/dev/null || true)"
   CHECK_LAST_STATUS="$(printf '%s' "$CHECK_HEALTH_JSON" | jq -r '.features.tor.status // empty' 2>/dev/null || true)"
   if [ "$CHECK_LAST_STATUS" = healthy ]; then

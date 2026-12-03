@@ -30,6 +30,183 @@ func newHealthyHealthHandler(t *testing.T) *SearchHandler {
 	return h
 }
 
+func TestHealthFeatureFieldsFollowCanonicalOrder(t *testing.T) {
+	encoded, err := json.Marshal(FeaturesInfo{
+		Tor:   TorInfo{},
+		I2P:   I2PInfo{},
+		GeoIP: "active",
+		Cache: CacheInfo{},
+	})
+	if err != nil {
+		t.Fatalf("marshal health features: %v", err)
+	}
+	value := string(encoded)
+	positions := []int{
+		strings.Index(value, `"tor"`),
+		strings.Index(value, `"i2p"`),
+		strings.Index(value, `"geoip"`),
+		strings.Index(value, `"cache"`),
+	}
+	for index, position := range positions {
+		if position < 0 || (index > 0 && position <= positions[index-1]) {
+			t.Fatalf("health feature JSON order = %s, want tor, i2p, geoip, cache", value)
+		}
+	}
+	i2pPosition := strings.Index(value, `"i2p"`)
+	i2pEnd := strings.Index(value[i2pPosition:], `},`)
+	i2p := value[i2pPosition : i2pPosition+i2pEnd+1]
+	i2pFields := []string{`"enabled"`, `"running"`, `"state"`, `"status"`, `"hostname"`, `"provider"`}
+	last := -1
+	for _, field := range i2pFields {
+		position := strings.Index(i2p, field)
+		if position <= last {
+			t.Fatalf("I2P feature JSON = %s, field %s is out of canonical order", i2p, field)
+		}
+		last = position
+	}
+}
+
+func TestFormatHealthUptimeUsesCompactUnits(t *testing.T) {
+	tests := []struct {
+		name string
+		age  time.Duration
+		want string
+	}{
+		{name: "seconds", age: 45 * time.Second, want: "45s"},
+		{name: "minutes", age: 24*time.Minute + 59*time.Second, want: "24m"},
+		{name: "hours", age: 2*time.Hour + 16*time.Minute + 59*time.Second, want: "2h 16m"},
+		{name: "days", age: 25*time.Hour + 4*time.Minute + 59*time.Second, want: "1d 1h 4m"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := formatHealthUptime(test.age); got != test.want {
+				t.Errorf("formatHealthUptime(%s) = %q, want %q", test.age, got, test.want)
+			}
+		})
+	}
+}
+
+func TestHealthRoutesShareCachedSnapshotBytes(t *testing.T) {
+	originalStart := serverStartTime
+	fixedNow := time.Date(2026, time.December, 3, 12, 0, 0, 0, time.UTC)
+	serverStartTime = fixedNow.Add(-2*time.Hour - 16*time.Minute - 59*time.Second)
+	t.Cleanup(func() { serverStartTime = originalStart })
+
+	h := newHealthyHealthHandler(t)
+	h.SetHealthRegistry(health.NewRegistry())
+	h.refreshHealthSnapshotAt(fixedNow)
+
+	frontend := httptest.NewRecorder()
+	frontendRequest := httptest.NewRequest(http.MethodGet, "/server/healthz", nil)
+	frontendRequest.Header.Set("Accept", "application/json")
+	h.HealthCheck(frontend, frontendRequest)
+	api := httptest.NewRecorder()
+	apiRequest := httptest.NewRequest(http.MethodGet, "/api/v1/server/healthz", nil)
+	apiRequest.Header.Set("Accept", "application/json")
+	h.APIHealthCheck(api, apiRequest)
+
+	if frontend.Code != api.Code || frontend.Body.String() != api.Body.String() {
+		t.Fatalf("health route snapshots differ: frontend=(%d) %s api=(%d) %s", frontend.Code, frontend.Body.String(), api.Code, api.Body.String())
+	}
+	var response HealthResponse
+	if err := json.Unmarshal(frontend.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode shared health snapshot: %v", err)
+	}
+	if response.Timestamp != "2026-12-03T12:00:00Z" || response.Uptime != "2h 16m" {
+		t.Fatalf("snapshot timestamp/uptime = %q/%q, want 2026-12-03T12:00:00Z/2h 16m", response.Timestamp, response.Uptime)
+	}
+}
+
+func TestHealthSnapshotOnlySamplesActiveConnectionsPerRequest(t *testing.T) {
+	h := newHealthyHealthHandler(t)
+	h.SetMetrics(NewMetrics(nil, nil))
+	h.SetHealthRegistry(health.NewRegistry())
+	h.refreshHealthSnapshotAt(time.Date(2026, time.December, 3, 12, 0, 0, 0, time.UTC))
+
+	request := httptest.NewRequest(http.MethodGet, "/server/healthz", nil)
+	request.Header.Set("Accept", "application/json")
+	first := httptest.NewRecorder()
+	h.HealthCheck(first, request)
+	h.metrics.IncrementActiveConnections()
+	second := httptest.NewRecorder()
+	apiRequest := httptest.NewRequest(http.MethodGet, "/api/v1/server/healthz", nil)
+	apiRequest.Header.Set("Accept", "application/json")
+	h.APIHealthCheck(second, apiRequest)
+
+	if !strings.Contains(first.Body.String(), `"active_connections": 0`) || !strings.Contains(second.Body.String(), `"active_connections": 1`) {
+		t.Fatalf("active connection samples = %q then %q, want 0 then 1", first.Body.String(), second.Body.String())
+	}
+	normalized := strings.Replace(second.Body.String(), `"active_connections": 1`, `"active_connections": 0`, 1)
+	if first.Body.String() != normalized {
+		t.Fatalf("non-volatile health snapshot fields changed between requests: first=%s second=%s", first.Body.String(), second.Body.String())
+	}
+}
+
+func TestHealthSnapshotHidesOverlayHostnamesUntilHealthy(t *testing.T) {
+	h := newHealthyHealthHandler(t)
+	h.appConfig.Server.I2P.Expose = true
+	h.SetI2PService(fakeI2PChecker{enabled: true, state: "starting", address: "private-startup-address.b32.i2p", err: errors.New("private diagnostic")})
+	response := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "/server/healthz", nil)
+	request.Header.Set("Accept", "application/json")
+	h.HealthCheck(response, request)
+	var body HealthResponse
+	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode health response: %v", err)
+	}
+	if body.Features.I2P.Status != "starting" || body.Features.I2P.Hostname != "" {
+		t.Fatalf("starting I2P health = status %q hostname %q; want starting and empty", body.Features.I2P.Status, body.Features.I2P.Hostname)
+	}
+	if strings.Contains(response.Body.String(), "private diagnostic") || strings.Contains(response.Body.String(), "private-startup-address") {
+		t.Fatalf("health response disclosed private overlay detail: %s", response.Body.String())
+	}
+}
+
+type failedHealthWhileRunningI2PChecker struct{ fakeI2PChecker }
+
+func (failedHealthWhileRunningI2PChecker) IsRunning() bool { return true }
+
+func (failedHealthWhileRunningI2PChecker) CheckHealth(context.Context) error {
+	return errors.New("provider health check failed")
+}
+
+func TestHealthOverlayRunningMeansHealthyService(t *testing.T) {
+	h := newHealthyHealthHandler(t)
+	h.SetI2PService(failedHealthWhileRunningI2PChecker{fakeI2PChecker{
+	enabled: true, state: "running", address: "private.b32.i2p",
+	}})
+	request := httptest.NewRequest(http.MethodGet, "/server/healthz", nil)
+	request.Header.Set("Accept", "application/json")
+	response := httptest.NewRecorder()
+	h.HealthCheck(response, request)
+	var body HealthResponse
+	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode health response: %v", err)
+	}
+	if body.Features.I2P.Running || body.Features.I2P.Status != "unavailable" || body.Checks.I2P != "degraded" {
+		t.Fatalf("I2P failed health state = running:%t status:%q check:%q; want false/unavailable/degraded", body.Features.I2P.Running, body.Features.I2P.Status, body.Checks.I2P)
+	}
+}
+
+func TestHealthTorIgnoresStaleConnectedStatusWithoutRunningService(t *testing.T) {
+	h := newHealthyHealthHandler(t)
+	h.SetTorService(&testTorChecker{
+		enabled: true,
+		info:    map[string]interface{}{"status": "connected", "hostname": "private.onion"},
+	})
+	request := httptest.NewRequest(http.MethodGet, "/server/healthz", nil)
+	request.Header.Set("Accept", "application/json")
+	response := httptest.NewRecorder()
+	h.HealthCheck(response, request)
+	var body HealthResponse
+	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode health response: %v", err)
+	}
+	if body.Features.Tor.Running || body.Features.Tor.Status != "unavailable" || body.Checks.Tor != "degraded" || body.Features.Tor.Hostname != "" {
+		t.Fatalf("Tor stale status = running:%t status:%q check:%q hostname:%q; want false/unavailable/degraded/empty", body.Features.Tor.Running, body.Features.Tor.Status, body.Checks.Tor, body.Features.Tor.Hostname)
+	}
+}
+
 type fakeI2PChecker struct {
 	enabled bool
 	address string

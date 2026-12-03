@@ -22,12 +22,13 @@ import (
 	"sync"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
-
 	"github.com/apimgr/vidveil/src/common/authpad"
 	"github.com/apimgr/vidveil/src/common/dbstore"
+	"github.com/apimgr/vidveil/src/common/i18n"
 	"github.com/apimgr/vidveil/src/common/outsan"
 	"github.com/apimgr/vidveil/src/config"
 	"github.com/apimgr/vidveil/src/server/service/logging"
@@ -36,32 +37,19 @@ import (
 	gomem "github.com/shirou/gopsutil/v4/mem"
 )
 
-// uuidPathSegment matches a UUID path segment (any version).
-var uuidPathSegment = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+var routePatternParameter = regexp.MustCompile(`\{[^/{}]+\}`)
 
-// numericPathSegment matches a purely numeric path segment (resource IDs).
-var numericPathSegment = regexp.MustCompile(`^\d+$`)
-
-// longHexPathSegment matches long hex tokens (SHA hashes, opaque IDs).
-var longHexPathSegment = regexp.MustCompile(`^[0-9a-fA-F]{16,}$`)
-
-// normalizePath replaces high-cardinality path segments (UUIDs, numeric IDs,
-// long hex tokens) with ":id" so Prometheus label cardinality stays bounded
-// per AI.md PART 20 (path label must be normalized, never raw r.URL.Path).
-func normalizePath(p string) string {
-	if p == "" {
-		return "/"
-	}
-	segments := strings.Split(p, "/")
-	for i, seg := range segments {
-		if seg == "" {
-			continue
+// requestMetricPath uses Chi's matched route to keep metric labels finite;
+// unmatched or non-router requests share one label instead of exposing paths.
+func requestMetricPath(r *http.Request) string {
+	if routeContext := chi.RouteContext(r.Context()); routeContext != nil {
+		pattern := routeContext.RoutePattern()
+		if pattern == "" || strings.Contains(pattern, "*") {
+			return "/:unmatched"
 		}
-		if uuidPathSegment.MatchString(seg) || numericPathSegment.MatchString(seg) || longHexPathSegment.MatchString(seg) {
-			segments[i] = ":id"
-		}
+		return routePatternParameter.ReplaceAllString(pattern, ":id")
 	}
-	return strings.Join(segments, "/")
+	return "/:unmatched"
 }
 
 func ConfigureHTTPBuckets(duration, size []float64) error {
@@ -725,7 +713,7 @@ func ServiceHandler(appConfig *config.AppConfig, logger *logging.AppLogger) http
 			}
 			// Empty token = that service disabled per AI.md PART 20.
 			if token == "" {
-				AuthAttemptsTotal.WithLabelValues("bearer_token", "disabled").Inc()
+				RecordAuthAttempt(r, "metrics_token", "failure")
 				deny()
 				return
 			}
@@ -736,20 +724,20 @@ func ServiceHandler(appConfig *config.AppConfig, logger *logging.AppLogger) http
 			providedHash := sha256.Sum256([]byte(header))
 			expectedHash := sha256.Sum256([]byte(expected))
 			if subtle.ConstantTimeCompare(providedHash[:], expectedHash[:]) != 1 {
-				AuthAttemptsTotal.WithLabelValues("bearer_token", "failure").Inc()
+				RecordAuthAttempt(r, "metrics_token", "failure")
 				deny()
 				return
 			}
-			AuthAttemptsTotal.WithLabelValues("bearer_token", "success").Inc()
+			RecordAuthAttempt(r, "metrics_token", "success")
 		}
 
 		switch service {
 		case "prometheus":
 			promhttp.Handler().ServeHTTP(w, r)
 		case "grafana":
-			serveGrafanaDashboard(w)
+			serveGrafanaDashboard(w, r)
 		case "loki":
-			serveLokiDeliveryStatus(w, logger)
+			serveLokiDeliveryStatus(w, r, logger)
 		}
 	}
 }
@@ -762,7 +750,7 @@ type lokiDeliveryStatus struct {
 	LastFailureCode *string    `json:"last_failure_code"`
 }
 
-func serveLokiDeliveryStatus(w http.ResponseWriter, logger *logging.AppLogger) {
+func serveLokiDeliveryStatus(w http.ResponseWriter, r *http.Request, logger *logging.AppLogger) {
 	enabled, state, depth, lastSuccess, failure := logger.LokiDeliveryStatus()
 	status := lokiDeliveryStatus{Enabled: enabled, State: state, QueueDepth: depth}
 	if !lastSuccess.IsZero() {
@@ -773,21 +761,21 @@ func serveLokiDeliveryStatus(w http.ResponseWriter, logger *logging.AppLogger) {
 	if failure != "" {
 		status.LastFailureCode = &failure
 	}
-	writeSanitizedJSON(w, status)
+	writeSanitizedJSON(w, r, status)
 }
 
 // serveGrafanaDashboard writes a complete importable Grafana dashboard JSON
 // definition covering every metric category, datasource left as a template
 // variable, per AI.md PART 20.
-func serveGrafanaDashboard(w http.ResponseWriter) {
+func serveGrafanaDashboard(w http.ResponseWriter, r *http.Request) {
 	dashboard := buildGrafanaDashboard()
-	writeSanitizedJSON(w, dashboard)
+	writeSanitizedJSON(w, r, dashboard)
 }
 
-func writeSanitizedJSON(w http.ResponseWriter, data any) {
+func writeSanitizedJSON(w http.ResponseWriter, r *http.Request, data any) {
 	output, err := json.MarshalIndent(outsan.Sanitize(data, config.IsProductionMode()), "", "  ")
 	if err != nil {
-		http.Error(w, "Failed to encode response", http.StatusInternalServerError)
+		http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.server"), http.StatusInternalServerError)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -827,12 +815,16 @@ func buildGrafanaDashboard() map[string]interface{} {
 		expr  string
 	}
 	specs := []panelSpec{
+		{"Application Info", "vidveil_app_info"},
 		{"Application Uptime", "vidveil_app_uptime_seconds"},
+		{"Application Start Time", "vidveil_app_start_timestamp"},
 		{"HTTP Requests Total", "rate(vidveil_http_requests_total[5m])"},
 		{"HTTP Request Duration", "histogram_quantile(0.95, rate(vidveil_http_request_duration_seconds_bucket[5m]))"},
+		{"HTTP Request Bytes", "rate(vidveil_http_request_size_bytes_sum[5m])"},
 		{"HTTP Response Bytes", "rate(vidveil_http_response_size_bytes_sum[5m])"},
 		{"Active HTTP Requests", "vidveil_http_active_requests"},
 		{"Database Queries Total", "rate(vidveil_db_queries_total[5m])"},
+		{"Database Query Duration", "histogram_quantile(0.95, rate(vidveil_db_query_duration_seconds_bucket[5m]))"},
 		{"Database Errors Total", "rate(vidveil_db_errors_total[5m])"},
 		{"Database Connections Open", "vidveil_db_connections_open"},
 		{"Database Connections In Use", "vidveil_db_connections_in_use"},
@@ -843,20 +835,36 @@ func buildGrafanaDashboard() map[string]interface{} {
 		{"Cache Bytes", "vidveil_cache_bytes"},
 		{"Cache Evictions", "rate(vidveil_cache_evictions_total[5m])"},
 		{"Scheduler Tasks Total", "rate(vidveil_scheduler_tasks_total[5m])"},
+		{"Scheduler Task Duration", "histogram_quantile(0.95, rate(vidveil_scheduler_task_duration_seconds_bucket[5m]))"},
 		{"Scheduler Tasks Running", "vidveil_scheduler_tasks_running"},
+		{"Scheduler Last Run", "vidveil_scheduler_last_run_timestamp"},
 		{"System CPU Usage", "vidveil_system_cpu_usage_percent"},
 		{"System Memory Usage", "vidveil_system_memory_usage_percent"},
+		{"System Memory Used", "vidveil_system_memory_used_bytes"},
+		{"System Memory Total", "vidveil_system_memory_total_bytes"},
 		{"System Disk Usage", "vidveil_system_disk_usage_percent"},
+		{"System Disk Used", "vidveil_system_disk_used_bytes"},
+		{"System Disk Total", "vidveil_system_disk_total_bytes"},
 		{"Go Goroutines", "vidveil_go_goroutines"},
 		{"Go Heap Allocation", "vidveil_go_mem_alloc_bytes"},
+		{"Go Runtime Memory", "vidveil_go_mem_sys_bytes"},
+		{"Go GC Runs", "rate(vidveil_go_gc_runs_total[5m])"},
 		{"Go GC Pause Time", "rate(vidveil_go_gc_pause_total_seconds[5m])"},
 		{"Authentication Attempts", "rate(vidveil_auth_attempts_total[5m])"},
 		{"Active Owner Tokens", "vidveil_owner_tokens_active"},
 		{"Rate Limited Requests", "rate(vidveil_ratelimit_requests_total{status=\"limited\"}[5m])"},
+		{"Rate Limit Blocks", "rate(vidveil_ratelimit_blocked_total[5m])"},
+		{"Blocked Contact Submissions", "rate(vidveil_contact_blocked_total[5m])"},
 		{"Tor State", "vidveil_tor_running"},
+		{"Tor Enabled", "vidveil_tor_enabled"},
+		{"Tor Circuit Established", "vidveil_tor_circuit_established"},
+		{"Tor Requests", "rate(vidveil_tor_requests_total[5m])"},
 		{"Search Queries Total", "rate(vidveil_search_queries_total[5m])"},
 		{"Search Duration", "histogram_quantile(0.95, rate(vidveil_search_duration_seconds_bucket[5m]))"},
 		{"Search Results (p95)", "histogram_quantile(0.95, rate(vidveil_search_results_bucket[5m]))"},
+		{"Engine Requests", "rate(vidveil_engine_requests_total[5m])"},
+		{"Engine Errors", "rate(vidveil_engine_errors_total[5m])"},
+		{"Engine Response Time", "histogram_quantile(0.95, rate(vidveil_engine_response_time_seconds_bucket[5m]))"},
 	}
 
 	panels := make([]grafanaPanel, 0, len(specs))
@@ -984,6 +992,35 @@ type countedRequestBody struct {
 	read int64
 }
 
+type authAttemptContextKey struct{}
+
+type authAttemptState struct {
+	once sync.Once
+}
+
+// AuthAttemptMiddleware installs request-local deduplication for authentication
+// metrics, preventing multiple middleware checks from counting the same attempt.
+func AuthAttemptMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		state := &authAttemptState{}
+		r = r.WithContext(context.WithValue(r.Context(), authAttemptContextKey{}, state))
+		next.ServeHTTP(w, r)
+	})
+}
+
+// RecordAuthAttempt records at most one authentication decision per request.
+func RecordAuthAttempt(r *http.Request, method, status string) {
+	if r == nil {
+		return
+	}
+	state, ok := r.Context().Value(authAttemptContextKey{}).(*authAttemptState)
+	if !ok {
+		AuthAttemptsTotal.WithLabelValues(method, status).Inc()
+		return
+	}
+	state.once.Do(func() { AuthAttemptsTotal.WithLabelValues(method, status).Inc() })
+}
+
 func (body *countedRequestBody) Read(p []byte) (int, error) {
 	n, err := body.ReadCloser.Read(p)
 	body.read += int64(n)
@@ -1006,7 +1043,7 @@ func InstrumentMiddleware(next http.Handler) http.Handler {
 				sw.status = http.StatusInternalServerError
 			}
 			method := r.Method
-			path := normalizePath(r.URL.Path)
+			path := requestMetricPath(r)
 			status := strconv.Itoa(sw.status)
 			HTTPRequestsTotal.WithLabelValues(method, path, status).Inc()
 			HTTPRequestDuration.WithLabelValues(method, path).Observe(time.Since(start).Seconds())

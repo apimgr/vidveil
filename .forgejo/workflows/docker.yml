@@ -32,7 +32,7 @@ env:
 jobs:
   build-standard:
     runs-on: ubuntu-26.04
-    if: forgejo.event_name != 'schedule'
+    if: forgejo.ref == 'refs/heads/main' || startsWith(forgejo.ref, 'refs/tags/v') || endsWith(forgejo.ref, '-beta')
     permissions:
       contents: read
       packages: write
@@ -65,6 +65,7 @@ jobs:
       - name: Set build info
         run: |
           echo "COMMIT_ID=$(git rev-parse --short=7 HEAD)" >> "$FORGEJO_ENV"
+          echo "VERSION=$(git rev-parse --short=7 HEAD)" >> "$FORGEJO_ENV"
           # OFFICIAL_SITE (optional): site.txt wins; otherwise use repository secrets or leave empty
           if [ -f site.txt ]; then
             echo "OFFICIAL_SITE=$(cat site.txt)" >> "$FORGEJO_ENV"
@@ -93,16 +94,13 @@ jobs:
           # Use self-hosted registry URL
           TAGS="${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ env.COMMIT_ID }}"
 
-          if [[ "${{ env.IS_TAG }}" == "true" ]]; then
+          if [[ "$FORGEJO_REF" == refs/tags/*-beta ]]; then
+            TAGS="$TAGS,${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:beta"
+          elif [[ "${{ env.IS_TAG }}" == "true" ]]; then
             # Release tag - version, latest, YYMM
             TAGS="$TAGS,${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ env.VERSION }}"
             TAGS="$TAGS,${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest"
             TAGS="$TAGS,${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ env.YYMM }}"
-          else
-            # Beta branch also gets beta tag
-            if [[ "$FORGEJO_REF" == refs/heads/beta ]]; then
-              TAGS="$TAGS,${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:beta"
-            fi
           fi
 
           echo "tags=$TAGS" >> "$FORGEJO_OUTPUT"
@@ -126,8 +124,12 @@ jobs:
             org.opencontainers.image.vendor=apimgr
             org.opencontainers.image.authors=apimgr
             org.opencontainers.image.title=${{ env.PROJECT_NAME }}
+            maintainer=apimgr
+            org.opencontainers.image.schema-version=${{ env.VERSION }}
+            org.opencontainers.image.vcs-type=Git
+            com.github.containers.toolbox=false
             org.opencontainers.image.base.name=${{ env.PROJECT_NAME }}
-            org.opencontainers.image.description=${{ env.PROJECT_NAME }} - standard image (alpine)
+            org.opencontainers.image.description=${{ env.PROJECT_NAME }} - privacy-respecting meta search engine for adult video content
             org.opencontainers.image.version=${{ env.VERSION }}
             org.opencontainers.image.created=${{ env.BUILD_DATE }}
             org.opencontainers.image.revision=${{ env.COMMIT_ID }}
@@ -139,8 +141,12 @@ jobs:
             manifest:org.opencontainers.image.vendor=apimgr
             manifest:org.opencontainers.image.authors=apimgr
             manifest:org.opencontainers.image.title=${{ env.PROJECT_NAME }}
+            manifest:maintainer=apimgr
+            manifest:org.opencontainers.image.schema-version=${{ env.VERSION }}
+            manifest:org.opencontainers.image.vcs-type=Git
+            manifest:com.github.containers.toolbox=false
             manifest:org.opencontainers.image.base.name=${{ env.PROJECT_NAME }}
-            manifest:org.opencontainers.image.description=${{ env.PROJECT_NAME }} - standard image (alpine)
+            manifest:org.opencontainers.image.description=${{ env.PROJECT_NAME }} - privacy-respecting meta search engine for adult video content
             manifest:org.opencontainers.image.version=${{ env.VERSION }}
             manifest:org.opencontainers.image.created=${{ env.BUILD_DATE }}
             manifest:org.opencontainers.image.revision=${{ env.COMMIT_ID }}
@@ -208,6 +214,7 @@ jobs:
           provenance: false
           tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:devel
           build-args: |
+            VERSION=${{ env.VERSION }}
             BUILD_DATE=${{ env.BUILD_DATE }}
             BUILD_EPOCH=${{ env.BUILD_EPOCH }}
             COMMIT_ID=${{ env.COMMIT_ID }}
@@ -216,8 +223,13 @@ jobs:
             org.opencontainers.image.vendor=apimgr
             org.opencontainers.image.authors=apimgr
             org.opencontainers.image.title=${{ env.PROJECT_NAME }}
+            maintainer=apimgr
+            org.opencontainers.image.schema-version=${{ env.COMMIT_ID }}
+            org.opencontainers.image.vcs-type=Git
+            com.github.containers.toolbox=false
             org.opencontainers.image.base.name=${{ env.PROJECT_NAME }}
-            org.opencontainers.image.description=${{ env.PROJECT_NAME }} - development image (alpine, debug mode)
+            org.opencontainers.image.version=${{ env.COMMIT_ID }}
+            org.opencontainers.image.description=${{ env.PROJECT_NAME }} - privacy-respecting meta search engine for adult video content
             org.opencontainers.image.created=${{ env.BUILD_DATE }}
             org.opencontainers.image.revision=${{ env.COMMIT_ID }}
             org.opencontainers.image.url=${{ forgejo.server_url }}/${{ forgejo.repository }}
@@ -228,8 +240,13 @@ jobs:
             manifest:org.opencontainers.image.vendor=apimgr
             manifest:org.opencontainers.image.authors=apimgr
             manifest:org.opencontainers.image.title=${{ env.PROJECT_NAME }}
+            manifest:maintainer=apimgr
+            manifest:org.opencontainers.image.schema-version=${{ env.COMMIT_ID }}
+            manifest:org.opencontainers.image.vcs-type=Git
+            manifest:com.github.containers.toolbox=false
             manifest:org.opencontainers.image.base.name=${{ env.PROJECT_NAME }}
-            manifest:org.opencontainers.image.description=${{ env.PROJECT_NAME }} - development image (alpine, debug mode)
+            manifest:org.opencontainers.image.version=${{ env.COMMIT_ID }}
+            manifest:org.opencontainers.image.description=${{ env.PROJECT_NAME }} - privacy-respecting meta search engine for adult video content
             manifest:org.opencontainers.image.created=${{ env.BUILD_DATE }}
             manifest:org.opencontainers.image.revision=${{ env.COMMIT_ID }}
             manifest:org.opencontainers.image.url=${{ forgejo.server_url }}/${{ forgejo.repository }}

@@ -275,6 +275,21 @@ func parseGenericVideoItem(s *goquery.Selection, baseURL, sourceName, sourceDisp
 			}
 		}
 	}
+	if r.Thumbnail == "" {
+		r.Thumbnail = parser.ExtractAttr(s.Find("video").First(), "poster")
+	}
+	if r.Thumbnail == "" {
+		pictureSource := s.Find("picture source").First()
+		r.Thumbnail = parser.ExtractAttr(pictureSource, "data-src", "src")
+		if r.Thumbnail == "" {
+			if srcset := parser.ExtractAttr(pictureSource, "data-srcset", "srcset"); srcset != "" {
+				r.Thumbnail = strings.TrimSpace(strings.Split(srcset, ",")[0])
+				if fields := strings.Fields(r.Thumbnail); len(fields) > 0 {
+					r.Thumbnail = fields[0]
+				}
+			}
+		}
+	}
 	r.Thumbnail = resolveSourceURL(baseURL, r.Thumbnail)
 
 	// Find preview URL - common data attributes for video preview/rollover.
@@ -283,7 +298,7 @@ func parseGenericVideoItem(s *goquery.Selection, baseURL, sourceName, sourceDisp
 		"data-mediabook", "data-preview", "data-video-preview", "data-rollover",
 		"data-preview-url", "data-gif", "data-webm", "data-mp4",
 		"data-thumb-url", "data-trailer", "data-teaser",
-		"data-preview-custom",
+		"data-preview-custom", "data-preview-src", "data-preview-video", "data-trailer-url",
 	}
 	// Check on the container element
 	for _, attr := range previewAttrs {
@@ -307,6 +322,20 @@ func parseGenericVideoItem(s *goquery.Selection, baseURL, sourceName, sourceDisp
 			if preview := parser.ExtractAttr(link, attr); preview != "" {
 				r.PreviewURL = resolveSourceURL(baseURL, preview)
 				break
+			}
+		}
+	}
+	if r.PreviewURL == "" {
+		video := s.Find("video").First()
+		for _, attr := range previewAttrs {
+			if preview := parser.ExtractAttr(video, attr); preview != "" {
+				r.PreviewURL = resolveSourceURL(baseURL, preview)
+				break
+			}
+		}
+		if r.PreviewURL == "" {
+			if preview := parser.ExtractAttr(video.Find("source").First(), "data-src", "data-preview-src"); preview != "" {
+				r.PreviewURL = resolveSourceURL(baseURL, preview)
 			}
 		}
 	}

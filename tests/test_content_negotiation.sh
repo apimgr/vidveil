@@ -45,28 +45,67 @@ run_curl() {
 }
 
 # Test an endpoint returns 2xx with a given Accept header
-# mode: "" (default) or "browser" (send a browser User-Agent). Passed as a real arg — never as a shell-quoted
-# string blob, which word-splits incorrectly when re-expanded unquoted.
+# mode: "" (default) or "browser" (send a browser User-Agent). cookie is an
+# optional Cookie header for routes protected by age verification.
 test_accept() {
   local description="$1"
   local accept="$2"
   local url="${BASE_URL}$3"
   local mode="${4:-}"
+  local cookie="${5:-}"
 
-  local status
-  local -a curl_args=(-q -LSs -o /dev/null -w "%{http_code}" -H "Accept: ${accept}")
+  local response status content_type expected_type
+  local -a curl_args=(-q -LSs -o /dev/null -w $'%{http_code}\t%{content_type}' -H "Accept: ${accept}")
   if [ "$mode" = "browser" ]; then
     curl_args+=(-H "User-Agent: Mozilla/5.0")
   fi
-  status=$(run_curl "${curl_args[@]}" "${url}" || echo "000")
+  if [ -n "$cookie" ]; then
+    curl_args+=(-b "$cookie")
+  fi
+  response=$(run_curl "${curl_args[@]}" "${url}" || true)
+  status="${response%%$'\t'*}"
+  content_type="${response#*$'\t'}"
   case "$status" in
     2[0-9][0-9] | 3[0-9][0-9])
-      pass "${description} [Accept: ${accept}] → ${status}"
+      expected_type="${accept%%,*}"
+      case "${content_type%%;*}" in
+        "${expected_type}") pass "${description} [Accept: ${accept}] → ${status} (${content_type})" ;;
+        *) fail "${description} [Accept: ${accept}] → ${status} (Content-Type ${content_type}, expected ${expected_type})" ;;
+      esac
       ;;
     *)
       fail "${description} [Accept: ${accept}] → ${status} (expected 2xx)"
       ;;
   esac
+}
+
+# Test an expected error response still honors the requested representation.
+test_error_accept() {
+  local description="$1"
+  local accept="$2"
+  local method="$3"
+  local path="$4"
+  local expected_status="$5"
+  local body="${6:-}"
+  local response status content_type expected_type
+  local -a curl_args=(-q -LSs -o /dev/null -w $'%{http_code}\t%{content_type}' -H "Accept: ${accept}" -X "${method}")
+
+  if [ -n "${body}" ]; then
+    curl_args+=(-H 'Content-Type: application/json' --data-binary "${body}")
+  fi
+  response=$(run_curl "${curl_args[@]}" "${BASE_URL}${path}" || true)
+  status="${response%%$'\t'*}"
+  content_type="${response#*$'\t'}"
+  expected_type="${accept%%,*}"
+  case "|${expected_status}|" in
+    *"|${status}|"*) status_matches=true ;;
+    *) status_matches=false ;;
+  esac
+  if [ "${status_matches}" = true ] && [ "${content_type%%;*}" = "${expected_type}" ]; then
+    pass "${description} [Accept: ${accept}] → ${status} (${content_type})"
+  else
+    fail "${description} [Accept: ${accept}] → ${status} (${content_type}); expected ${expected_status} and ${expected_type}"
+  fi
 }
 
 # Test a .txt URL returns 2xx
@@ -75,7 +114,7 @@ test_txt() {
   local path="$2"
 
   local status
-  status=$(run_curl -q -LSs -o /dev/null -w "%{http_code}" "${BASE_URL}${path}" || echo "000")
+  status=$(run_curl -q -LSsf -o /dev/null -w "%{http_code}" "${BASE_URL}${path}" || true)
   case "$status" in
     2[0-9][0-9] | 3[0-9][0-9])
       pass "${description} → ${status}"
@@ -87,21 +126,25 @@ test_txt() {
 }
 
 # Test that response body contains a pattern
-# mode: see test_accept() above — "" or "browser".
+# mode and cookie: see test_accept() above.
 test_body() {
   local description="$1"
   local accept="$2"
   local path="$3"
   local pattern="$4"
   local mode="${5:-}"
+  local cookie="${6:-}"
 
   local body
   local -a curl_args=(-q -LSsf -H "Accept: ${accept}")
   if [ "$mode" = "browser" ]; then
     curl_args+=(-H "User-Agent: Mozilla/5.0")
   fi
+  if [ -n "$cookie" ]; then
+    curl_args+=(-b "$cookie")
+  fi
   body=$(run_curl "${curl_args[@]}" "${BASE_URL}${path}" || echo "")
-  if echo "$body" | grep -qi -- "$pattern"; then
+  if grep -qi -- "$pattern" <<<"$body"; then
     pass "${description} [Accept: ${accept}] body matches '${pattern}'"
   else
     fail "${description} [Accept: ${accept}] body does not match '${pattern}' (got: ${body:0:100})"
@@ -118,14 +161,16 @@ echo
 # ---------------------------------------------------------------------------
 info "Frontend routes — text/html and text/plain"
 
-test_body "/" "text/html" "/" "<!DOCTYPE html\|<html" "browser"
-test_accept "/" "text/plain" "/"
-test_body "/search" "text/html" "/search?q=test" "<!DOCTYPE html\|<html" "browser"
-test_accept "/search" "text/plain" "/search?q=test"
-test_accept "/server/preferences" "text/html" "/server/preferences" "browser"
-test_accept "/server/preferences" "text/plain" "/server/preferences"
-test_accept "/favorites" "text/html" "/favorites" "browser"
-test_accept "/favorites" "text/plain" "/favorites"
+test_body "/" "text/html" "/" "<!DOCTYPE html\|<html" "browser" "age_verified=1"
+test_accept "/" "text/plain" "/" "" "age_verified=1"
+test_body "/" "application/json" "/" '"ok"' "" "age_verified=1"
+test_body "/search" "text/html" "/search?q=test" "<!DOCTYPE html\|<html" "browser" "age_verified=1"
+test_accept "/search" "text/plain" "/search?q=test" "" "age_verified=1"
+test_accept "/server/preferences" "text/html" "/server/preferences" "browser" "age_verified=1"
+test_accept "/server/preferences" "text/plain" "/server/preferences" "" "age_verified=1"
+test_accept "/favorites" "text/html" "/favorites" "browser" "age_verified=1"
+test_accept "/favorites" "text/plain" "/favorites" "" "age_verified=1"
+test_body "/favorites" "application/json" "/favorites" '"ok"' "" "age_verified=1"
 test_accept "/age-verify" "text/html" "/age-verify"
 test_accept "/age-verify" "text/plain" "/age-verify"
 test_accept "/server/about" "text/html" "/server/about" "browser"
@@ -161,6 +206,10 @@ info "API routes — application/json and text/plain"
 
 test_body "/api/v1/engines" "application/json" "/api/v1/engines" '"ok"'
 test_accept "/api/v1/engines" "text/plain" "/api/v1/engines"
+test_accept "/api/v1/homepage" "application/json" "/api/v1/homepage"
+test_accept "/api/v1/homepage" "text/plain" "/api/v1/homepage"
+test_accept "/api/v1/engines/health" "application/json" "/api/v1/engines/health"
+test_accept "/api/v1/engines/health" "text/plain" "/api/v1/engines/health"
 test_body "/api/v1/bangs" "application/json" "/api/v1/bangs" '"ok"'
 test_accept "/api/v1/bangs" "text/plain" "/api/v1/bangs"
 test_body "/api/v1/bangs/autocomplete" "application/json" "/api/v1/bangs/autocomplete?q=!p" '"ok"'
@@ -169,6 +218,22 @@ test_body "/api/v1/stats" "application/json" "/api/v1/stats" '"ok"'
 test_accept "/api/v1/stats" "text/plain" "/api/v1/stats"
 test_body "/api/v1/version" "application/json" "/api/v1/version" '"version"\|"ok"'
 test_accept "/api/v1/version" "text/plain" "/api/v1/version"
+test_error_accept "Search missing query" "application/json" "GET" "/api/v1/search" "400"
+test_error_accept "Search missing query" "text/plain" "GET" "/api/v1/search" "400"
+test_error_accept "Batch search rejects an empty batch" "application/json" "POST" "/api/v1/search/batch" "400" '{"queries":[]}'
+test_error_accept "Batch search rejects an empty batch" "text/plain" "POST" "/api/v1/search/batch" "400" '{"queries":[]}'
+test_error_accept "Engine detail rejects an unknown engine" "application/json" "GET" "/api/v1/engines/vidveil-test-missing" "404"
+test_error_accept "Engine detail rejects an unknown engine" "text/plain" "GET" "/api/v1/engines/vidveil-test-missing" "404"
+test_error_accept "Thumbnail proxy rejects a missing URL" "application/json" "GET" "/api/v1/proxy/thumbnails" "400"
+test_error_accept "Thumbnail proxy error honors text representation" "text/plain" "GET" "/api/v1/proxy/thumbnails" "400"
+test_error_accept "Video proxy rejects a missing URL" "application/json" "GET" "/api/v1/proxy/videos" "400"
+test_error_accept "Video proxy error honors text representation" "text/plain" "GET" "/api/v1/proxy/videos" "400"
+test_error_accept "CLI download rejects an invalid filename" "application/json" "GET" "/api/v1/cli/binaries/invalid" "404"
+test_error_accept "CLI download error honors text representation" "text/plain" "GET" "/api/v1/cli/binaries/invalid" "404"
+test_error_accept "Favorites list requires an owner token" "application/json" "GET" "/api/v1/favorites" "401"
+test_error_accept "Favorites list requires an owner token" "text/plain" "GET" "/api/v1/favorites" "401"
+test_error_accept "Favorites import requires an owner token" "application/json" "POST" "/api/v1/favorites/import" "401"
+test_error_accept "Favorites import requires an owner token" "text/plain" "POST" "/api/v1/favorites/import" "401"
 test_body "/api/v1/server/healthz" "application/json" "/api/v1/server/healthz" '"status"\|"ok"'
 test_accept "/api/v1/server/healthz" "text/plain" "/api/v1/server/healthz"
 test_body "/api/v1/server/about" "application/json" "/api/v1/server/about" '"ok"'
@@ -183,8 +248,74 @@ test_body "/api/healthz" "application/json" "/api/healthz" '"status"\|"ok"'
 test_accept "/api/healthz" "text/plain" "/api/healthz"
 test_body "/server/healthz" "application/json" "/server/healthz" '"status"\|"ok"'
 test_accept "/server/healthz" "text/plain" "/server/healthz"
+test_accept "/server/healthz" "text/html" "/server/healthz" "browser"
 test_body "/api/autodiscover" "application/json" "/api/autodiscover" '"data"'
 test_accept "/api/autodiscover" "text/plain" "/api/autodiscover"
+
+# Route-registry read operations with a stable, local response. The search
+# endpoints are excluded here because they invoke external video providers;
+# their failure and representation paths are covered separately. Owner/service
+# authenticated routes are tested in the token E2E flow and their missing-token
+# rejection is asserted below.
+public_api_reads=(
+  "/api/v1"
+  "/api/v1/engines/pornhub"
+  "/api/v1/server/dpo"
+  "/api/v1/server/contact"
+  "/api/v1/server/terms"
+  "/api/v1/server/security"
+  "/api/v1/server/security/policy"
+  "/api/v1/server/security/thanks"
+  "/api/v1/server/preferences"
+  "/api/v1/server/preferences/sync"
+  "/api/v1/server/preferences/sync/import?theme=dark&lang=en"
+)
+for route in "${public_api_reads[@]}"; do
+  test_accept "${route}" "application/json" "${route}"
+  test_accept "${route}" "text/plain" "${route}"
+done
+
+# These routes are explicitly non-text or conditional in the route registry:
+# Swagger spec and GraphQL/MCP set SkipText; metrics require service auth and
+# are configuration-gated; proxy and CLI routes stream binary data. Check the
+# auth gate for the read-only token routes here; their authorized lifecycle is
+# covered by the browser/API owner-token E2E scenarios.
+test_error_accept "Server auth check requires a bearer token" "application/json" "GET" "/api/v1/server/auth/check" "401"
+test_error_accept "Server auth check requires a bearer token" "text/plain" "GET" "/api/v1/server/auth/check" "401"
+test_error_accept "Owner token list requires a bearer token" "application/json" "GET" "/api/v1/server/preferences/tokens" "401"
+test_error_accept "Owner token list requires a bearer token" "text/plain" "GET" "/api/v1/server/preferences/tokens" "401"
+
+# Every owner-authenticated mutation is checked at the auth boundary. The
+# request intentionally has no credential, so no state can be changed.
+owner_routes=(
+  "POST|/api/v1/favorites/import"
+  "DELETE|/api/v1/favorites/1"
+  "DELETE|/api/v1/favorites"
+  "POST|/api/v1/server/preferences/tokens"
+  "POST|/api/v1/server/preferences/tokens/primary/reveal"
+  "POST|/api/v1/server/preferences/tokens/primary/rotate"
+  "DELETE|/api/v1/server/preferences/tokens/primary"
+  "POST|/api/v1/server/preferences/tokens/1/reveal"
+  "POST|/api/v1/server/preferences/tokens/1/rotate"
+  "PATCH|/api/v1/server/preferences/tokens/1"
+  "DELETE|/api/v1/server/preferences/tokens/1"
+)
+for route in "${owner_routes[@]}"; do
+  method="${route%%|*}"
+  path="${route#*|}"
+  test_error_accept "Owner route ${method} ${path} requires a bearer token" "application/json" "${method}" "${path}" "401|429"
+  test_error_accept "Owner route ${method} ${path} requires a bearer token" "text/plain" "${method}" "${path}" "401|429"
+done
+
+# Stable validation failures exercise public write routes without sending
+# email, creating reports, or persisting preferences.
+test_error_accept "Contact submission rejects an empty form" "application/json" "POST" "/api/v1/server/contact" "400"
+test_error_accept "Contact submission rejects an empty form" "text/plain" "POST" "/api/v1/server/contact" "400"
+test_error_accept "Preferences reject an empty update" "application/json" "POST" "/api/v1/server/preferences" "400" '{}'
+test_error_accept "Preferences reject an empty update" "text/plain" "POST" "/api/v1/server/preferences" "400" '{}'
+
+test_accept "OpenAPI document" "application/json" "/api/v1/server/swagger"
+test_accept "GraphQL GET query" "application/json" "/api/v1/server/graphql?query=%7B%20health%20%7B%20status%20%7D%20%7D"
 
 echo
 
@@ -197,7 +328,7 @@ test_txt "robots.txt" "/robots.txt"
 test_txt "humans.txt" "/humans.txt"
 test_txt "security.txt" "/.well-known/security.txt"
 # pgp-key.asc returns 404 until a PGP keypair is generated (per AI.md PART 11)
-PGP_STATUS=$(run_curl -s -o /dev/null -w "%{http_code}" "${BASE_URL}/.well-known/pgp-key.asc" || echo "000")
+PGP_STATUS=$(run_curl -q -LSs -o /dev/null -w "%{http_code}" "${BASE_URL}/.well-known/pgp-key.asc" || true)
 if [ "$PGP_STATUS" = "200" ] || [ "$PGP_STATUS" = "404" ]; then
   pass ".well-known/pgp-key.asc (HTTP ${PGP_STATUS})"
 else
@@ -206,14 +337,14 @@ fi
 
 # Only the AI.md-allowlisted .well-known files are served — everything else
 # (including change-password and vidveil.json) must 404 (PART 14 allowlist).
-CHANGEPW_STATUS=$(run_curl -s -o /dev/null -w "%{http_code}" "${BASE_URL}/.well-known/change-password" || echo "000")
+CHANGEPW_STATUS=$(run_curl -q -LSs -o /dev/null -w "%{http_code}" "${BASE_URL}/.well-known/change-password" || true)
 if [ "$CHANGEPW_STATUS" = "404" ]; then
   pass ".well-known/change-password not allowlisted (HTTP 404)"
 else
   fail ".well-known/change-password (expected 404, got ${CHANGEPW_STATUS})"
 fi
 
-VIDVEILJSON_STATUS=$(run_curl -s -o /dev/null -w "%{http_code}" "${BASE_URL}/.well-known/vidveil.json" || echo "000")
+VIDVEILJSON_STATUS=$(run_curl -q -LSs -o /dev/null -w "%{http_code}" "${BASE_URL}/.well-known/vidveil.json" || true)
 if [ "$VIDVEILJSON_STATUS" = "404" ]; then
   pass ".well-known/vidveil.json not allowlisted (HTTP 404)"
 else
@@ -228,6 +359,15 @@ test_txt "/api/v1/search.txt" "/api/v1/search.txt?q=test"
 test_txt "/manifest.json" "/manifest.json"
 test_txt "/sw.js" "/sw.js"
 test_txt "/sitemap.xml" "/sitemap.xml"
+
+REPORT_STATUS=$(run_curl -q -LSs -o /dev/null -w "%{http_code}" \
+  -H 'Content-Type: application/reports+json' --data-binary '[]' \
+  "${BASE_URL}/api/v1/server/reports/default" || true)
+if [ "${REPORT_STATUS}" = "204" ]; then
+  pass "Browser report intake accepts a JSON report (HTTP 204)"
+else
+  fail "Browser report intake (expected HTTP 204, got ${REPORT_STATUS})"
+fi
 
 echo
 

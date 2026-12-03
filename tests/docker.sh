@@ -35,7 +35,7 @@ if ! command -v docker >/dev/null 2>&1; then
 fi
 DOCKER_TEST_SUFFIX="$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8)"
 DOCKER_TEST_CONTAINER="${DOCKER_PROJECT_NAME}-${DOCKER_TEST_SUFFIX}"
-DOCKER_MEM="${DOCKER_MEM:-4g}"
+DOCKER_MEM="${DOCKER_MEM:-6g}"
 DOCKER_CPUS="${DOCKER_CPUS:-2}"
 DOCKER_CPU_SHARES="${DOCKER_CPU_SHARES:-256}"
 DOCKER_TIMEOUT="${DOCKER_TIMEOUT:-3600}"
@@ -51,7 +51,10 @@ DOCKER_TESTS_RUN=0
 DOCKER_TESTS_PASSED=0
 DOCKER_TESTS_FAILED=0
 
-DOCKER_TMP_ROOT="${TMPDIR:-${HOME}/.local/tmp}"
+DOCKER_TMP_ROOT="$(realpath -m "${TMPDIR:-${HOME}/.local/tmp}")"
+case "${DOCKER_TMP_ROOT}/" in
+  "${DOCKER_PROJECT_ROOT}/"*) DOCKER_TMP_ROOT="${HOME}/.local/tmp" ;;
+esac
 DOCKER_PROJECT_TMP_DIR="${DOCKER_TMP_ROOT}/${DOCKER_PROJECT_ORG}/${DOCKER_INTERNAL_NAME}"
 mkdir -p "${DOCKER_PROJECT_TMP_DIR}/runs" "${DOCKER_PROJECT_TMP_DIR}/go/mod" "${DOCKER_PROJECT_TMP_DIR}/go/build"
 DOCKER_TEMP_DIR="$(mktemp -d "${DOCKER_PROJECT_TMP_DIR}/runs/${DOCKER_INTERNAL_NAME}-XXXXXX")"
@@ -62,12 +65,22 @@ touch "${DOCKER_CONTAINER_REGISTRY}"
 mkdir -p "${DOCKER_TEMP_DIR}/config" "${DOCKER_TEMP_DIR}/data"
 mkdir -p "${DOCKER_TEMP_DIR}/tmp"
 chmod 0700 "${DOCKER_TEMP_DIR}/config" "${DOCKER_TEMP_DIR}/data"
+mkdir -p "${DOCKER_TEMP_DIR}/config/yaml.d"
 cat >"${DOCKER_TEMP_DIR}/config/server.yml" <<'EOF'
+server: {}
+EOF
+cat >"${DOCKER_TEMP_DIR}/config/yaml.d/tor.yml" <<'EOF'
 server:
   tor:
     expose: true
+EOF
+cat >"${DOCKER_TEMP_DIR}/config/yaml.d/i2p.yml" <<'EOF'
+server:
   i2p:
     expose: true
+EOF
+cat >"${DOCKER_TEMP_DIR}/config/yaml.d/security.yml" <<'EOF'
+server:
   rate_limit:
     read:
       requests: 5000
@@ -76,6 +89,9 @@ server:
       requests: 5000
       window: 60
     health:
+      requests: 5000
+      window: 60
+    strict:
       requests: 5000
       window: 60
     auth_failures:
@@ -153,7 +169,7 @@ __docker_exec() {
 }
 
 __health_json() {
-  __docker_exec "${DOCKER_TEST_CONTAINER}" curl -q -LSsf --max-time 10 \
+  __docker_exec "${DOCKER_TEST_CONTAINER}" curl -q -LSsff --max-time 10 \
     -H 'Accept: application/json' "http://localhost:8080/server/healthz"
 }
 
@@ -190,7 +206,7 @@ __check_overlay_health() {
     return
   fi
 
-  if ! __docker_exec "${DOCKER_TEST_CONTAINER}" curl -q -fsS --connect-timeout 3 --max-time 5 \
+  if ! __docker_exec "${DOCKER_TEST_CONTAINER}" curl -q -LSsff --connect-timeout 3 --max-time 5 \
     https://check.torproject.org/ -o /dev/null 2>/dev/null; then
     if [ "${REQUIRE_OVERLAY:-0}" = 1 ]; then
       __fail "${overlay} health cannot be verified because outbound network access is unavailable"
@@ -228,7 +244,13 @@ __check_overlay_health() {
     else
       __fail "Tor is not running"
     fi
-    address="$(__overlay_value tor hostname)"
+    for _ in $(seq 1 "${wait_seconds}"); do
+      address="$(__overlay_value tor hostname)"
+      if [[ "${address}" =~ ^[a-z2-7]{56}\.onion$ ]]; then
+        break
+      fi
+      sleep 1
+    done
     if [[ "${address}" =~ ^[a-z2-7]{56}\.onion$ ]]; then
       __pass "Tor hostname is a v3 onion address"
     else
@@ -272,7 +294,7 @@ __test_endpoint() {
   local response
   local status
 
-  response=$(__docker_exec "${DOCKER_TEST_CONTAINER}" curl -q -LSs --max-time 30 -w "\n%{http_code}" -X "${method}" "http://localhost:8080${endpoint}" 2>/dev/null || echo "000")
+  response=$(__docker_exec "${DOCKER_TEST_CONTAINER}" curl -q -LSsf --max-time 30 -w "\n%{http_code}" -X "${method}" "http://localhost:8080${endpoint}" 2>/dev/null || true)
   status=$(printf '%s\n' "$response" | tail -n1)
 
   if [ "$status" = "$expected_status" ]; then
@@ -402,7 +424,7 @@ __info "Waiting for server to be ready..."
 DOCKER_RETRIES=60
 DOCKER_SERVER_READY=false
 while [ "$DOCKER_RETRIES" -gt 0 ]; do
-  DOCKER_HEALTH_STATUS=$(__docker_exec "${DOCKER_TEST_CONTAINER}" curl -q -LSs -o /dev/null -w "%{http_code}" "http://localhost:8080/server/healthz" 2>/dev/null || true)
+  DOCKER_HEALTH_STATUS=$(__docker_exec "${DOCKER_TEST_CONTAINER}" curl -q -LSsf -o /dev/null -w "%{http_code}" "http://localhost:8080/server/healthz" 2>/dev/null || true)
   if [ "${DOCKER_HEALTH_STATUS}" = 200 ]; then
     DOCKER_SERVER_READY=true
     break
@@ -449,19 +471,19 @@ if [[ "${OPERATOR_TOKEN}" =~ ^adm_[A-Za-z0-9]{32}$ ]]; then
 else
   __fail "Operator token is missing or malformed in secrets.yml"
 fi
-AUTH_MISSING_STATUS=$(__docker_exec "${DOCKER_TEST_CONTAINER}" curl -q -LSs -o /dev/null -w "%{http_code}" "http://localhost:8080/api/v1/server/auth/check" 2>/dev/null || echo "000")
+AUTH_MISSING_STATUS=$(__docker_exec "${DOCKER_TEST_CONTAINER}" curl -q -LSsf -o /dev/null -w "%{http_code}" "http://localhost:8080/api/v1/server/auth/check" 2>/dev/null || true)
 if [ "${AUTH_MISSING_STATUS}" = 401 ]; then
   __pass "Auth check rejects missing bearer token"
 else
   __fail "Auth check missing-token status was ${AUTH_MISSING_STATUS}"
 fi
-AUTH_INVALID_STATUS=$(__docker_exec "${DOCKER_TEST_CONTAINER}" curl -q -LSs -o /dev/null -w "%{http_code}" -H 'Authorization: Bearer invalid-token' "http://localhost:8080/api/v1/server/auth/check" 2>/dev/null || echo "000")
+AUTH_INVALID_STATUS=$(__docker_exec "${DOCKER_TEST_CONTAINER}" curl -q -LSsf -o /dev/null -w "%{http_code}" -H 'Authorization: Bearer invalid-token' "http://localhost:8080/api/v1/server/auth/check" 2>/dev/null || true)
 if [ "${AUTH_INVALID_STATUS}" = 401 ]; then
   __pass "Auth check rejects invalid bearer token"
 else
   __fail "Auth check invalid-token status was ${AUTH_INVALID_STATUS}"
 fi
-AUTH_OPERATOR_KIND=$(__docker_exec "${DOCKER_TEST_CONTAINER}" curl -q -LSsf -H 'Accept: application/json' -H "Authorization: Bearer ${OPERATOR_TOKEN}" "http://localhost:8080/api/v1/server/auth/check" | __docker_exec -i "${DOCKER_TEST_CONTAINER}" jq -r '.data.kind // empty' 2>/dev/null || true)
+AUTH_OPERATOR_KIND=$(__docker_exec "${DOCKER_TEST_CONTAINER}" curl -q -LSsff -H 'Accept: application/json' -H "Authorization: Bearer ${OPERATOR_TOKEN}" "http://localhost:8080/api/v1/server/auth/check" | __docker_exec -i "${DOCKER_TEST_CONTAINER}" jq -r '.data.kind // empty' 2>/dev/null || true)
 if [ "${AUTH_OPERATOR_KIND}" = operator ]; then
   __pass "Auth check accepts server.token"
 else
@@ -470,7 +492,7 @@ fi
 
 # Issue one isolated owner token through the documented public endpoint for
 # authenticated CLI coverage; keep it out of stdout and never persist it.
-OWNER_TOKEN_RESPONSE=$(__docker_exec "${DOCKER_TEST_CONTAINER}" curl -q -LSs --max-time 30 -H 'Accept: application/json' -w "\n%{http_code}" -X POST "http://localhost:8080/api/v1/server/preferences/tokens/primary" 2>/dev/null || true)
+OWNER_TOKEN_RESPONSE=$(__docker_exec "${DOCKER_TEST_CONTAINER}" curl -q -LSsf --max-time 30 -H 'Accept: application/json' -w "\n%{http_code}" -X POST "http://localhost:8080/api/v1/server/preferences/tokens/primary" 2>/dev/null || true)
 OWNER_TOKEN_STATUS=$(printf '%s\n' "${OWNER_TOKEN_RESPONSE}" | tail -n1)
 OWNER_TOKEN=$(printf '%s\n' "${OWNER_TOKEN_RESPONSE}" | sed '$d' | __docker_exec -i "${DOCKER_TEST_CONTAINER}" jq -r '.data.owner_token // empty' 2>/dev/null || true)
 unset OWNER_TOKEN_RESPONSE
@@ -479,15 +501,15 @@ if [ "${OWNER_TOKEN_STATUS}" = 201 ] && [[ "${OWNER_TOKEN}" =~ ^own_[A-Za-z0-9]{
 else
   __fail "Primary owner-token issuance did not return a valid token"
 fi
-AUTH_OWNER_KIND=$(__docker_exec "${DOCKER_TEST_CONTAINER}" curl -q -LSsf -H 'Accept: application/json' -H "Authorization: Bearer ${OWNER_TOKEN}" "http://localhost:8080/api/v1/server/auth/check" | __docker_exec -i "${DOCKER_TEST_CONTAINER}" jq -r '.data.kind // empty' 2>/dev/null || true)
+AUTH_OWNER_KIND=$(__docker_exec "${DOCKER_TEST_CONTAINER}" curl -q -LSsff -H 'Accept: application/json' -H "Authorization: Bearer ${OWNER_TOKEN}" "http://localhost:8080/api/v1/server/auth/check" | __docker_exec -i "${DOCKER_TEST_CONTAINER}" jq -r '.data.kind // empty' 2>/dev/null || true)
 if [ "${AUTH_OWNER_KIND}" = owner ]; then
   __pass "Auth check accepts primary owner token"
 else
   __fail "Auth check did not accept the primary owner token"
 fi
 REMOVED_STATUS_STATUS=$(__docker_exec "${DOCKER_TEST_CONTAINER}" \
-  curl -q -LSs --max-time 10 -o /dev/null -w "%{http_code}" \
-  "http://localhost:8080/api/v1/status" 2>/dev/null || echo 000)
+  curl -q -LSsf --max-time 10 -o /dev/null -w "%{http_code}" \
+  "http://localhost:8080/api/v1/status" 2>/dev/null || true)
 if [ "${REMOVED_STATUS_STATUS}" = 404 ]; then
   __pass "Removed legacy status API route is absent"
 else
@@ -543,7 +565,7 @@ __test_endpoint GET "/api/healthz" "200" "API unversioned health alias"
 __test_endpoint GET "/api/autodiscover" "200" "API autodiscover"
 
 # Engine detail — use a known engine or expect 404 gracefully
-ENGINE_STATUS=$(__docker_exec "${DOCKER_TEST_CONTAINER}" curl -q -LSs -o /dev/null -w "%{http_code}" "http://localhost:8080/api/v1/engines/google" 2>/dev/null || echo "000")
+ENGINE_STATUS=$(__docker_exec "${DOCKER_TEST_CONTAINER}" curl -q -LSsf -o /dev/null -w "%{http_code}" "http://localhost:8080/api/v1/engines/google" 2>/dev/null || true)
 if [ "$ENGINE_STATUS" = "200" ] || [ "$ENGINE_STATUS" = "404" ]; then
   __pass "Engine detail endpoint reachable (HTTP $ENGINE_STATUS)"
 else
@@ -566,7 +588,7 @@ __test_endpoint GET "/humans.txt" "200" "humans.txt"
 __test_endpoint GET "/sitemap.xml" "200" "sitemap.xml"
 __test_endpoint GET "/.well-known/security.txt" "200" "security.txt"
 # pgp-key.asc returns 404 until a PGP keypair is generated (per AI.md PART 11)
-PGP_STATUS=$(__docker_exec "${DOCKER_TEST_CONTAINER}" curl -q -LSs -o /dev/null -w "%{http_code}" "http://localhost:8080/.well-known/pgp-key.asc" 2>/dev/null || echo "000")
+PGP_STATUS=$(__docker_exec "${DOCKER_TEST_CONTAINER}" curl -q -LSsf -o /dev/null -w "%{http_code}" "http://localhost:8080/.well-known/pgp-key.asc" 2>/dev/null || true)
 if [ "$PGP_STATUS" = "200" ] || [ "$PGP_STATUS" = "404" ]; then
   __pass "pgp-key.asc (HTTP $PGP_STATUS)"
 else
@@ -588,7 +610,7 @@ __test_endpoint GET "/server/help" "200" "Help page"
 
 # Step 12: Test SSE streaming
 __info "Testing SSE streaming endpoint..."
-SSE_OUTPUT=$(__docker_exec "${DOCKER_TEST_CONTAINER}" timeout 10 curl -q -LSsfN -H "Accept: text/event-stream" "http://localhost:8080/api/v1/search?q=test" 2>/dev/null || true)
+SSE_OUTPUT=$(__docker_exec "${DOCKER_TEST_CONTAINER}" timeout 10 curl -q -LSsffN -H "Accept: text/event-stream" "http://localhost:8080/api/v1/search?q=test" 2>/dev/null || true)
 
 if grep -qE -- "(data:|event:)" <<<"$SSE_OUTPUT"; then
   __pass "SSE streaming - SSE format correct"
@@ -606,7 +628,7 @@ else
   __info "SSE streaming - done message not received (engines may have timed out)"
 fi
 
-SSE_BANG=$(__docker_exec "${DOCKER_TEST_CONTAINER}" timeout 5 curl -q -LSsfN -H "Accept: text/event-stream" "http://localhost:8080/api/v1/search?q=!ph+test" 2>/dev/null || true)
+SSE_BANG=$(__docker_exec "${DOCKER_TEST_CONTAINER}" timeout 5 curl -q -LSsffN -H "Accept: text/event-stream" "http://localhost:8080/api/v1/search?q=!ph+test" 2>/dev/null || true)
 if grep -q -- "data:" <<<"$SSE_BANG"; then
   __pass "SSE streaming - with bang shortcuts"
 else
@@ -628,15 +650,15 @@ __test_endpoint GET "/api/v1/search" "400" "Search without query 400"
 
 # Step 14: Test batch search (POST)
 __info "Testing POST endpoints..."
-CSRF_TOKEN=$(__docker_exec "${DOCKER_TEST_CONTAINER}" curl -q -LSsf -D - -o /dev/null \
+CSRF_TOKEN=$(__docker_exec "${DOCKER_TEST_CONTAINER}" curl -q -LSsff -D - -o /dev/null \
   "http://localhost:8080/server/healthz" 2>/dev/null |
   sed -n 's/^Set-Cookie: csrf_token=\([^;]*\).*/\1/ip' | tr -d '\r')
-BATCH_STATUS=$(__docker_exec "${DOCKER_TEST_CONTAINER}" curl -q -LSs -o /dev/null -w "%{http_code}" -X POST \
+BATCH_STATUS=$(__docker_exec "${DOCKER_TEST_CONTAINER}" curl -q -LSsf -o /dev/null -w "%{http_code}" -X POST \
   -H "Content-Type: application/json" \
   -H "Cookie: csrf_token=${CSRF_TOKEN}" \
   -H "X-CSRF-Token: ${CSRF_TOKEN}" \
   -d '{"queries":[{"q":"test"}]}' \
-  "http://localhost:8080/api/v1/search/batch" 2>/dev/null || echo "000")
+  "http://localhost:8080/api/v1/search/batch" 2>/dev/null || true)
 if [ "$BATCH_STATUS" = "200" ] || [ "$BATCH_STATUS" = "202" ]; then
   __pass "Batch search endpoint (HTTP $BATCH_STATUS)"
 else

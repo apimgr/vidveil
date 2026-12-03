@@ -1,14 +1,3 @@
-Subject: SSL Certificate Expiring - {app_name}
+Subject: {localized_subject}
 ---
-Hello,
-
-Your SSL certificate for {domain} is expiring soon.
-
-Expires in: {expires_in} days
-Expiry date: {expiry_date}
-
-Please renew your certificate.
-
---
-{app_name}
-{app_url}
+{localized_body}

@@ -63,7 +63,12 @@ DEBUG_CLI_LDFLAGS := \
 DEBUG_GCFLAGS := all=-N -l
 
 # Stable project-scoped temp root and shared Go caches.
+TMPDIR_ABS := $(abspath $(TMPDIR))
+ifneq ($(filter $(CURDIR) $(CURDIR)/%,$(TMPDIR_ABS)),)
+TMP_ROOT ?= $(HOME)/.local/tmp
+else
 TMP_ROOT ?= $(if $(TMPDIR),$(TMPDIR),$(HOME)/.local/tmp)
+endif
 PROJECT_TMP_DIR ?= $(TMP_ROOT)/$(PROJECT_ORG)/$(INTERNAL_NAME)
 BINDIR := $(PROJECT_TMP_DIR)/go/bin
 RELDIR := $(PROJECT_TMP_DIR)/go/release
@@ -78,9 +83,10 @@ PLATFORMS ?= linux/amd64,linux/arm64,darwin/amd64,darwin/arm64,windows/amd64,win
 
 # Registry for Docker target
 REGISTRY ?= ghcr.io/$(PROJECT_ORG)/$(PROJECT_NAME)
+PLATFORM_REPO_URL := https://github.com/$(PROJECT_ORG)/$(PROJECT_NAME)
 
 # Resource limits for build containers (AI.md PART 25)
-DOCKER_MEM  ?= 4g
+DOCKER_MEM  ?= 8g
 DOCKER_CPUS ?= 2
 DOCKER_CPU_SHARES ?= 256
 DOCKER_TIMEOUT ?= 3600
@@ -94,14 +100,16 @@ GO_DOCKER_RUN = timeout -k 30 $(DOCKER_TIMEOUT) docker run --rm --no-healthcheck
 	--memory=$(DOCKER_MEM) --cpus=$(DOCKER_CPUS) --cpu-shares=$(DOCKER_CPU_SHARES) \
 	-v "$(PWD):/app" \
 	-v "$(PROJECT_TMP_DIR):$(PROJECT_TMP_DIR)" \
+	-v "$(GO_CACHE):/usr/local/share/go/pkg/mod" \
+	-v "$(GO_BUILD):/usr/local/share/go/cache" \
 	-v "$$RUN_DIR:$$RUN_DIR" \
 	-w /app \
 	-e CGO_ENABLED=0 \
 	-e PROJECT_TMP_DIR=$(PROJECT_TMP_DIR) \
 	-e RUN_DIR=$$RUN_DIR \
 	-e TMPDIR=$$RUN_DIR \
-	-e GOMODCACHE=$(GO_CACHE) \
-	-e GOCACHE=$(GO_BUILD) \
+	-e GOMODCACHE=/usr/local/share/go/pkg/mod \
+	-e GOCACHE=/usr/local/share/go/cache \
 	-e GOFLAGS=-buildvcs=false
 
 # Standard Go Docker command (per AI.md PART 25 — includes image for simple go commands)
@@ -154,7 +162,8 @@ release:
 			if [ -d src/client ]; then GOOS=$$OS GOARCH=$$ARCH go build $(BUILD_FLAGS) -ldflags "$$CLI_LDFLAGS" -o $(RELDIR_IN_CONTAINER)/$(PROJECT_NAME)-cli-$$OS-$$ARCH$$EXT ./src/client; fi; \
 		done'; \
 	echo "$(VERSION)" > "$(RELDIR)/version.txt"; \
-	tar --exclude='.git' --exclude='.github' --exclude='.gitea' \
+	tar --exclude='.git' --exclude='.github' --exclude='.gitea' --exclude='.forgejo' \
+		--exclude='binaries' --exclude='releases' \
 		--exclude='*.tar.gz' \
 		-C "$(PWD)" -czf "$(RELDIR)/$(PROJECT_NAME)-$(VERSION)-source.tar.gz" .; \
 	(cd "$(RELDIR)" && FILES="$$(ls -1 | LC_ALL=C sort | sed '/^sha256\.txt$$/d; /^sha512\.txt$$/d')" && sha256sum $$FILES > sha256.txt && sha512sum $$FILES > sha512.txt); \
@@ -181,15 +190,15 @@ docker:
 		--label "org.opencontainers.image.authors=$(PROJECT_ORG)" \
 		--label "org.opencontainers.image.title=$(PROJECT_NAME)" \
 		--label "org.opencontainers.image.base.name=$(PROJECT_NAME)" \
-		--label "org.opencontainers.image.description=$(PROJECT_NAME) - privacy-respecting meta search engine" \
+		--label "org.opencontainers.image.description=$(PROJECT_NAME) - privacy-respecting meta search engine for adult video content" \
 		--label "org.opencontainers.image.licenses=MIT" \
 		--label "org.opencontainers.image.created=$(BUILD_DATE)" \
 		--label "org.opencontainers.image.version=$(VERSION)" \
 		--label "org.opencontainers.image.schema-version=$(VERSION)" \
 		--label "org.opencontainers.image.revision=$(COMMIT_ID)" \
-		--label "org.opencontainers.image.url=https://github.com/$(PROJECT_ORG)/$(PROJECT_NAME)" \
-		--label "org.opencontainers.image.source=https://github.com/$(PROJECT_ORG)/$(PROJECT_NAME)" \
-		--label "org.opencontainers.image.documentation=https://github.com/$(PROJECT_ORG)/$(PROJECT_NAME)" \
+		--label "org.opencontainers.image.url=$(PLATFORM_REPO_URL)" \
+		--label "org.opencontainers.image.source=$(PLATFORM_REPO_URL)" \
+		--label "org.opencontainers.image.documentation=$(PLATFORM_REPO_URL)" \
 		--label "org.opencontainers.image.vcs-type=Git" \
 		--label "com.github.containers.toolbox=false" \
 		--annotation "maintainer=$(PROJECT_ORG)" \
@@ -197,7 +206,7 @@ docker:
 		--annotation "org.opencontainers.image.vendor=$(PROJECT_ORG)" \
 		--annotation "org.opencontainers.image.authors=$(PROJECT_ORG)" \
 		--annotation "org.opencontainers.image.base.name=$(PROJECT_NAME)" \
-		--annotation "org.opencontainers.image.description=$(PROJECT_NAME) - privacy-respecting meta search engine" \
+		--annotation "org.opencontainers.image.description=$(PROJECT_NAME) - privacy-respecting meta search engine for adult video content" \
 		--annotation "org.opencontainers.image.schema-version=$(VERSION)" \
 		--annotation "org.opencontainers.image.vcs-type=Git" \
 		--annotation "com.github.containers.toolbox=false" \
@@ -205,9 +214,9 @@ docker:
 		--annotation "org.opencontainers.image.created=$(BUILD_DATE)" \
 		--annotation "org.opencontainers.image.version=$(VERSION)" \
 		--annotation "org.opencontainers.image.revision=$(COMMIT_ID)" \
-		--annotation "org.opencontainers.image.url=https://github.com/$(PROJECT_ORG)/$(PROJECT_NAME)" \
-		--annotation "org.opencontainers.image.source=https://github.com/$(PROJECT_ORG)/$(PROJECT_NAME)" \
-		--annotation "org.opencontainers.image.documentation=https://github.com/$(PROJECT_ORG)/$(PROJECT_NAME)" \
+		--annotation "org.opencontainers.image.url=$(PLATFORM_REPO_URL)" \
+		--annotation "org.opencontainers.image.source=$(PLATFORM_REPO_URL)" \
+		--annotation "org.opencontainers.image.documentation=$(PLATFORM_REPO_URL)" \
 		-t $(REGISTRY):$(VERSION) \
 		-t $(REGISTRY):latest \
 		.
@@ -258,7 +267,7 @@ test:
 	RUN_DIR=$$(mktemp -d "$(PROJECT_TMP_DIR)/runs/$(INTERNAL_NAME)-XXXXXX"); \
 	trap 'rm -r -- "$$RUN_DIR"' EXIT; \
 	echo "Running tests with coverage..."; \
-	$(GO_DOCKER_RUN) casjaysdev/go:latest sh -c 'set -eu; go mod download; go run ./src/specgen --check --output-dir "$$RUN_DIR/generated-api"; go vet ./...; staticcheck ./...; govulncheck ./...; shellcheck tests/*.sh; shfmt -d -i 2 -ci tests/*.sh; \
+	$(GO_DOCKER_RUN) casjaysdev/go:latest sh -c 'set -eu; go mod download; go run ./src/specgen --check --output-dir "$$RUN_DIR/generated-api"; go vet ./...; staticcheck ./...; GOMEMLIMIT=4GiB govulncheck ./...; shellcheck tests/*.sh; shfmt -d -i 2 -ci tests/*.sh; \
 		COVDIR="$$RUN_DIR/coverage"; \
 		mkdir -p "$$COVDIR/data"; \
 		TMPDIR="$$RUN_DIR" go test -cover ./... -args -test.gocoverdir="$$COVDIR/data"; \

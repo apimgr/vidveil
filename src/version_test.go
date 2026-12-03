@@ -26,11 +26,11 @@ func TestBuildEpoch(t *testing.T) {
 }
 
 func TestBuildDate(t *testing.T) {
-	if got := buildDate(0); got != "unknown" {
-		t.Fatalf("buildDate(0) = %q, want unknown", got)
+	if got := buildDate(0); got != "N/A" {
+		t.Fatalf("buildDate(0) = %q, want N/A", got)
 	}
-	if got := buildDate(-1); got != "unknown" {
-		t.Fatalf("buildDate(-1) = %q, want unknown", got)
+	if got := buildDate(-1); got != "N/A" {
+		t.Fatalf("buildDate(-1) = %q, want N/A", got)
 	}
 	if got := buildDate(1765112713); got != "2025-12-07T13:05:13Z" {
 		t.Fatalf("buildDate(valid epoch) = %q", got)

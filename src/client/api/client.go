@@ -470,7 +470,7 @@ func (c *APIClient) GetBaseURL() string {
 
 // GetAPIBaseURL returns the versioned API base URL.
 func (c *APIClient) GetAPIBaseURL() string {
-	return fmt.Sprintf("%s/api/%s", c.baseURL, c.apiVersion)
+	return fmt.Sprintf("%s/api/%s", c.baseURL, url.PathEscape(c.apiVersion))
 }
 
 // FetchURLResponseBytes performs a GET request and returns response body as bytes

@@ -293,51 +293,45 @@ func IsElevated() bool {
 // canEscalate checks if user can escalate privileges per AI.md PART 23
 // Returns true if user has sudo access (passwordless or with password)
 func canEscalate() bool {
-	// Already elevated
-	if IsElevated() {
-		return true
-	}
+	return IsElevated() || DetectEscalation() != ""
+}
 
-	// Check sudo -n (non-interactive) to see if user has passwordless sudo
-	cmd := exec.Command("sudo", "-n", "true")
-	if cmd.Run() == nil {
-		// Has passwordless sudo
-		return true
-	}
-
-	// Check if user is in sudo/wheel/admin group (can sudo with password)
-	u, err := user.Current()
-	if err != nil {
-		return false
-	}
-
-	groups, err := u.GroupIds()
-	if err != nil {
-		return false
-	}
-
-	for _, gid := range groups {
-		group, err := user.LookupGroupId(gid)
-		if err != nil {
-			continue
-		}
-		if group.Name == "sudo" || group.Name == "wheel" || group.Name == "admin" {
-			// Can sudo with password
-			return true
+func DetectEscalation() string {
+	if _, err := exec.LookPath("sudo"); err == nil {
+		if exec.Command("sudo", "-n", "true").Run() == nil || ((runtime.GOOS == "linux" || runtime.GOOS == "darwin") && userInAdminGroup()) {
+			return "sudo"
 		}
 	}
+	if doasPermitted() {
+		return "doas"
+	}
+	if runtime.GOOS == "linux" && hasGraphicalSession() {
+		if _, err := exec.LookPath("pkexec"); err == nil {
+			return "pkexec"
+		}
+	}
+	if runtime.GOOS == "darwin" && hasGraphicalSession() {
+		return "osascript"
+	}
+	return ""
+}
 
-	// Check for doas as alternative per AI.md PART 23 (BSD/Alpine escalation
-	// tool). execElevated() below is willing to use doas whenever it is on
-	// PATH, so canEscalate() must report the same capability here — a doas
-	// binary present is treated as sufficient, matching the sudo -n check
-	// above (doas has no standard non-interactive probe equivalent to
-	// `sudo -n true`, so presence on PATH is the best available signal).
-	if _, err := exec.LookPath("doas"); err == nil {
+func doasPermitted() bool {
+	if _, err := exec.LookPath("doas"); err != nil {
+		return false
+	}
+	if exec.Command("doas", "-n", "true").Run() == nil {
 		return true
 	}
+	return exec.Command("doas", "-C", "/etc/doas.conf", "true").Run() == nil
+}
 
-	return false
+func hasGraphicalSession() bool {
+	if runtime.GOOS == "darwin" {
+		output, err := exec.Command("launchctl", "managername").Output()
+		return err == nil && strings.TrimSpace(string(output)) == "Aqua"
+	}
+	return os.Getenv("DISPLAY") != "" || os.Getenv("WAYLAND_DISPLAY") != ""
 }
 
 // HandleEscalation prompts user and re-executes with elevated privileges per AI.md PART 23
@@ -379,14 +373,43 @@ func HandleEscalation(action string, locales ...string) error {
 
 // execElevated re-executes the current process with elevated privileges
 func execElevated(args []string) error {
-	// Find sudo or doas
+	// Prefer a detected permission path so an unrelated installed tool does not
+	// mask a configured alternative.
 	var elevateCmd string
 	if _, err := exec.LookPath("sudo"); err == nil {
-		elevateCmd = "sudo"
-	} else if _, err := exec.LookPath("doas"); err == nil {
+		if exec.Command("sudo", "-n", "true").Run() == nil || ((runtime.GOOS == "linux" || runtime.GOOS == "darwin") && userInAdminGroup()) {
+			elevateCmd = "sudo"
+		}
+	}
+	if elevateCmd == "" && doasPermitted() {
 		elevateCmd = "doas"
-	} else {
-		return fmt.Errorf("no privilege escalation tool found (sudo or doas)")
+	}
+	if elevateCmd == "" && runtime.GOOS == "linux" && hasGraphicalSession() {
+		if _, err := exec.LookPath("pkexec"); err == nil {
+			elevateCmd = "pkexec"
+		}
+	}
+	if elevateCmd == "" && runtime.GOOS == "darwin" && hasGraphicalSession() {
+		if err := runWithOSAScript(args); err != nil {
+			return fmt.Errorf("macOS administrator prompt failed: %w", err)
+		}
+		os.Exit(0)
+	}
+	if elevateCmd == "" {
+		if !hasInteractiveTerminal() {
+			return fmt.Errorf("no permitted privilege escalation method is available")
+		}
+		commandLine := make([]string, 0, len(args))
+		for _, arg := range args {
+			commandLine = append(commandLine, shellQuote(arg))
+		}
+		cmd := exec.Command("su", "-c", strings.Join(commandLine, " "))
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+		if err := cmd.Run(); err != nil {
+			return fmt.Errorf("su escalation failed: %w", err)
+		}
+		os.Exit(0)
+		return nil
 	}
 
 	// Build command: sudo/doas <current binary> <args...>
@@ -403,4 +426,41 @@ func execElevated(args []string) error {
 	// Exit after elevated command completes
 	os.Exit(0)
 	return nil
+}
+
+func runWithOSAScript(args []string) error {
+	script := `on run argv
+set commandText to ""
+repeat with itemValue in argv
+set commandText to commandText & quoted form of (contents of itemValue) & " "
+end repeat
+do shell script commandText with administrator privileges
+end run`
+	commandArgs := append([]string{"-e", script, "--"}, args...)
+	cmd := exec.Command("osascript", commandArgs...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	return cmd.Run()
+}
+
+func hasInteractiveTerminal() bool {
+	info, err := os.Stdin.Stat()
+	return err == nil && info.Mode()&os.ModeCharDevice != 0
+}
+
+func userInAdminGroup() bool {
+	u, err := user.Current()
+	if err != nil {
+		return false
+	}
+	groups, err := u.GroupIds()
+	if err != nil {
+		return false
+	}
+	for _, gid := range groups {
+		group, err := user.LookupGroupId(gid)
+		if err == nil && (group.Name == "sudo" || group.Name == "wheel" || group.Name == "admin") {
+			return true
+		}
+	}
+	return false
 }

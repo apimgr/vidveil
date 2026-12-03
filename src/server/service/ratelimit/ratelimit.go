@@ -361,8 +361,8 @@ func (l *RateLimiter) Middleware(next http.Handler) http.Handler {
 			// Prometheus rate-limit metrics per AI.md PART 20 (REQUIRED).
 			// Labels use the limit type (global/per_ip/per_user/per_endpoint), never a raw IP.
 			// Raw IP is logged to structured logs above; metrics track aggregates only.
-			svcmetrics.RateLimitRequestsTotal.WithLabelValues("global", "limited").Inc()
-			svcmetrics.RateLimitBlockedTotal.WithLabelValues("global").Inc()
+			svcmetrics.RateLimitRequestsTotal.WithLabelValues("per_ip", "limited").Inc()
+			svcmetrics.RateLimitBlockedTotal.WithLabelValues("per_ip").Inc()
 			retryAfter := int(l.window.Seconds())
 			w.Header().Set("Retry-After", itoa(retryAfter))
 			w.Header().Set("Content-Type", "application/json")
@@ -375,6 +375,7 @@ func (l *RateLimiter) Middleware(next http.Handler) http.Handler {
 			_, _ = w.Write(append(body, '\n'))
 			return
 		}
+		svcmetrics.RateLimitRequestsTotal.WithLabelValues("per_ip", "allowed").Inc()
 
 		next.ServeHTTP(w, r)
 	})

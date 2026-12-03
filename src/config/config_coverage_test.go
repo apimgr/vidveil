@@ -2,6 +2,8 @@
 package config
 
 import (
+	"net"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -78,12 +80,12 @@ func TestGenerateToken(t *testing.T) {
 // TestFindUnusedPort verifies that findUnusedPort returns a valid port in the expected range or the fallback.
 func TestFindUnusedPort(t *testing.T) {
 	port := findUnusedPort()
-	// Valid result is either a port in the scan range or the defined fallback
+	// Valid result is within the inclusive random-port range.
 	if port <= 0 {
 		t.Errorf("findUnusedPort() = %d, want a positive integer", port)
 	}
-	if port < 64000 || port > 65000 {
-		t.Errorf("findUnusedPort() = %d, want value in [64000, 65000]", port)
+	if port < 64000 || port > 64999 {
+		t.Errorf("findUnusedPort() = %d, want value in [64000, 64999]", port)
 	}
 }
 
@@ -145,6 +147,30 @@ func TestIsValidHostSpecTable(t *testing.T) {
 	}
 }
 
+
+func TestFirstPublicInterfaceIPHonorsInterfacePriorityAndExclusions(t *testing.T) {
+	addresses := []detectedInterfaceAddress{
+		{name: "docker0", up: true, ip: net.ParseIP("8.8.8.10")},
+		{name: "wlan0", up: true, ip: net.ParseIP("1.1.1.20")},
+		{name: "eth0", up: true, ip: net.ParseIP("192.168.1.20")},
+		{name: "eth1", up: true, ip: net.ParseIP("8.8.8.30")},
+		{name: "eth2", up: false, ip: net.ParseIP("8.8.8.40")},
+	}
+	if got := firstPublicInterfaceIP(addresses, 4); got != "8.8.8.30" {
+		t.Errorf("firstPublicInterfaceIP(IPv4) = %q, want wired public address", got)
+	}
+}
+
+func TestFirstPublicInterfaceIPHonorsIPv6Exclusions(t *testing.T) {
+	addresses := []detectedInterfaceAddress{
+		{name: "eth0", up: true, ip: net.ParseIP("fc00::1")},
+		{name: "eth1", up: true, ip: net.ParseIP("2001:4860:4860::8888")},
+	}
+	if got := firstPublicInterfaceIP(addresses, 6); got != "2001:4860:4860::8888" {
+		t.Errorf("firstPublicInterfaceIP(IPv6) = %q, want public IPv6 address", got)
+	}
+}
+
 // TestGetGlobalIPv4_ReturnsStringOrEmpty verifies getGlobalIPv4 returns either a
 // valid IPv4 string or empty string — never panics.
 func TestGetGlobalIPv4_ReturnsStringOrEmpty(t *testing.T) {
@@ -170,12 +196,12 @@ func TestGetGlobalIPv6_ReturnsStringOrEmpty(t *testing.T) {
 	}
 }
 
-// TestGetDisplayHost_ReturnsNonEmpty verifies GetDisplayHost always returns a non-empty string.
-func TestGetDisplayHost_ReturnsNonEmpty(t *testing.T) {
-	cfg := DefaultAppConfig()
-	got := GetDisplayHost(cfg)
-	if got == "" {
-		t.Error("GetDisplayHost: returned empty string")
+// TestGetDisplayHostNeverReturnsLoopback verifies display-host detection does not guess localhost.
+func TestGetDisplayHostNeverReturnsLoopback(t *testing.T) {
+	t.Setenv("DOMAIN", "localhost")
+	got := GetDisplayHost(DefaultAppConfig())
+	if got == "localhost" || got == "127.0.0.1" || got == "0.0.0.0" {
+		t.Errorf("GetDisplayHost returned non-public fallback %q", got)
 	}
 }
 
@@ -188,11 +214,12 @@ func TestGetFQDN_WithDomainEnv(t *testing.T) {
 	}
 }
 
-// TestGetFQDN_FallsBackToHostname verifies GetFQDN never returns empty.
-func TestGetFQDN_FallsBackToHostname(t *testing.T) {
+// TestGetFQDN_FallsBackToDetectedSources verifies configured host resolution.
+func TestGetFQDN_FallsBackToDetectedSources(t *testing.T) {
+	t.Setenv("DOMAIN", "")
 	got := GetFQDN()
-	if got == "" {
-		t.Error("GetFQDN: returned empty string")
+	if got == "localhost" {
+		t.Error("GetFQDN returned localhost")
 	}
 }
 
@@ -203,6 +230,20 @@ func TestValidateConfig_InvalidPort(t *testing.T) {
 	validateConfig(cfg)
 	if cfg.Server.Port == "99999" {
 		t.Error("validateConfig: should replace invalid port 99999")
+	}
+}
+
+func TestValidateConfig_EmptyPortGetsRandomDefault(t *testing.T) {
+	cfg := DefaultAppConfig()
+	defaultPort := cfg.Server.Port
+	cfg.Server.Port = ""
+	validateConfig(cfg)
+	if cfg.Server.Port == defaultPort {
+		return
+	}
+	port, err := strconv.Atoi(cfg.Server.Port)
+	if err != nil || port < 64000 || port > 64999 {
+		t.Fatalf("empty server.port default = %q, want the application default or a random port in [64000, 64999]", cfg.Server.Port)
 	}
 }
 
@@ -268,21 +309,20 @@ func TestValidateConfig_NonJSONAuditFormat(t *testing.T) {
 
 // ── GetDisplayHost — loopback and dev-TLD paths ───────────────────────────────
 
-// When DOMAIN is a loopback, GetDisplayHost tries getGlobalIPv6/IPv4 then falls back.
-func TestGetDisplayHost_LoopbackDomain_FallsBack(t *testing.T) {
+// A loopback or development domain is replaced by a public IP, or omitted if unavailable.
+func TestGetDisplayHost_LoopbackDomainDoesNotLeak(t *testing.T) {
 	t.Setenv("DOMAIN", "localhost")
 	result := GetDisplayHost(DefaultAppConfig())
-	if result == "" {
-		t.Error("GetDisplayHost(loopback): expected non-empty fallback")
+	if result == "localhost" || result == "127.0.0.1" {
+		t.Errorf("GetDisplayHost(loopback) = %q", result)
 	}
 }
 
-// When DOMAIN is a dev TLD, GetDisplayHost tries IP resolution then falls back.
-func TestGetDisplayHost_DevTLD_FallsBack(t *testing.T) {
+func TestGetDisplayHost_DevTLDDoesNotLeak(t *testing.T) {
 	t.Setenv("DOMAIN", "myhost.local")
 	result := GetDisplayHost(DefaultAppConfig())
-	if result == "" {
-		t.Error("GetDisplayHost(.local): expected non-empty fallback")
+	if result == "myhost.local" {
+		t.Errorf("GetDisplayHost(.local) = %q", result)
 	}
 }
 

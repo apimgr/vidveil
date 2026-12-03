@@ -434,91 +434,167 @@ func (s *Scheduler) RecoverInterruptedTasks() error {
 	if s.db == nil {
 		return nil
 	}
-	s.mu.RLock()
-	tasks := make([]ScheduledTask, 0, len(s.tasks))
-	for _, task := range s.tasks {
-		tasks = append(tasks, *task)
-	}
-	s.mu.RUnlock()
 	now := s.now()
-	for i := range tasks {
-		task := &tasks[i]
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		var owner sql.NullString
-		var lockedAt sql.NullInt64
-		var status sql.NullString
-		err := s.db.Read(ctx, func(readCtx context.Context, db dbstore.Reader) error {
-			return db.QueryRowContext(readCtx, `SELECT locked_by, locked_at, last_status FROM scheduler_tasks WHERE id = ?`, task.ID).Scan(&owner, &lockedAt, &status)
-		})
-		cancel()
-		if err == sql.ErrNoRows || (err == nil && status.String != "running") {
+	rows, err := s.readRecoveryRows()
+	if err != nil {
+		return err
+	}
+	for _, row := range rows {
+		if !schedulerStatusNeedsRecovery(row.status) {
 			continue
 		}
-		if err != nil {
-			return fmt.Errorf("read scheduler recovery state for %q: %w", task.ID, err)
-		}
-		lockOwner := ""
-		lockTime := time.Time{}
-		if owner.Valid {
-			lockOwner = owner.String
-		}
-		if lockedAt.Valid {
-			lockTime = time.Unix(lockedAt.Int64, 0)
-		}
-		lease := 2 * task.timeout
-		if lease < 10*time.Minute {
-			lease = 10 * time.Minute
-		}
-		stale := lockOwner == "" || lockTime.IsZero() || now.Sub(lockTime) > lease || lockOwner == s.taskLockOwner(false)
-		if pid, ok := schedulerCLIPID(lockOwner); ok && !schedulerProcessAlive(pid) {
-			stale = true
-		}
-		if pid, ok := schedulerNodePID(lockOwner); ok && !schedulerProcessAlive(pid) {
-			stale = true
-		}
-		if !stale {
-			s.mu.Lock()
-			if current := s.tasks[task.ID]; current != nil {
-				current.LastResult = "running"
-				current.lockedBy = lockOwner
-				current.lockedAt = lockTime
-			}
-			s.mu.Unlock()
+		lease := s.recoveryLease(row.id)
+		if !schedulerRecoveryLockIsStale(row, now, lease, s.taskLockOwner(false)) {
+			s.preserveLiveRecoveryLock(row)
 			continue
 		}
-		ctx, cancel = context.WithTimeout(context.Background(), 10*time.Second)
-		var result sql.Result
-		err = s.db.Write(ctx, func(tx *sql.Tx) error {
-			query := `UPDATE scheduler_tasks SET last_status = 'interrupted', next_run = ?, locked_by = NULL, locked_at = NULL WHERE id = ? AND last_status = 'running' AND locked_by = ?`
-			args := []interface{}{now.UTC().Unix(), task.ID, lockOwner}
-			if lockOwner == "" {
-				query = `UPDATE scheduler_tasks SET last_status = 'interrupted', next_run = ?, locked_by = NULL, locked_at = NULL WHERE id = ? AND last_status = 'running' AND locked_by IS NULL`
-				args = args[:2]
-			}
-			var err error
-			result, err = tx.ExecContext(ctx, query, args...)
+		if err := s.markSchedulerTaskInterrupted(row, now); err != nil {
 			return err
-		})
-		cancel()
-		if err != nil {
-			return fmt.Errorf("recover interrupted scheduler task %q: %w", task.ID, err)
-		}
-		affected, err := result.RowsAffected()
-		if err != nil {
-			return fmt.Errorf("read scheduler recovery result for %q: %w", task.ID, err)
-		}
-		if affected == 1 {
-			s.mu.Lock()
-			if current := s.tasks[task.ID]; current != nil {
-				current.LastResult = "interrupted"
-				current.NextRun = now
-				current.lockedBy = ""
-				current.lockedAt = time.Time{}
-			}
-			s.mu.Unlock()
 		}
 	}
 	return nil
+}
+
+type schedulerRecoveryRow struct {
+	id       string
+	status   sql.NullString
+	lockedBy sql.NullString
+	lockedAt sql.NullInt64
+}
+
+func (s *Scheduler) readRecoveryRows() ([]schedulerRecoveryRow, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var recoveryRows []schedulerRecoveryRow
+	err := s.db.Read(ctx, func(readCtx context.Context, db dbstore.Reader) error {
+		rows, err := db.QueryContext(readCtx, `SELECT id, last_status, locked_by, locked_at FROM scheduler_tasks`)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var row schedulerRecoveryRow
+			if err := rows.Scan(&row.id, &row.status, &row.lockedBy, &row.lockedAt); err != nil {
+				return err
+			}
+			recoveryRows = append(recoveryRows, row)
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read scheduler recovery rows: %w", err)
+	}
+	return recoveryRows, nil
+}
+
+func schedulerStatusNeedsRecovery(status sql.NullString) bool {
+	if !status.Valid {
+		return false
+	}
+	switch status.String {
+	case "success", "failed", "running", "skipped", "interrupted":
+		return status.String == "running"
+	default:
+		return true
+	}
+}
+
+func (s *Scheduler) recoveryLease(taskID string) time.Duration {
+	s.mu.RLock()
+	task := s.tasks[taskID]
+	var timeout time.Duration
+	if task != nil {
+		timeout = task.timeout
+	}
+	s.mu.RUnlock()
+	if timeout <= 0 {
+		timeout = time.Hour
+	}
+	lease := 2 * timeout
+	if lease < 10*time.Minute {
+		return 10 * time.Minute
+	}
+	return lease
+}
+
+func schedulerRecoveryLockIsStale(row schedulerRecoveryRow, now time.Time, lease time.Duration, ownNode string) bool {
+	owner := ""
+	if row.lockedBy.Valid {
+		owner = row.lockedBy.String
+	}
+	lockedAt := time.Time{}
+	if row.lockedAt.Valid {
+		lockedAt = time.Unix(row.lockedAt.Int64, 0)
+	}
+	stale := owner == "" || lockedAt.IsZero() || now.Sub(lockedAt) > lease || owner == ownNode
+	if pid, ok := schedulerCLIPID(owner); ok && !schedulerProcessAlive(pid) {
+		stale = true
+	}
+	if pid, ok := schedulerNodePID(owner); ok && !schedulerProcessAlive(pid) {
+		stale = true
+	}
+	return stale
+}
+
+func (s *Scheduler) preserveLiveRecoveryLock(row schedulerRecoveryRow) {
+	if !row.status.Valid || row.status.String != "running" {
+		return
+	}
+	s.mu.Lock()
+	if current := s.tasks[row.id]; current != nil {
+		current.LastResult = "running"
+		current.lockedBy = row.lockedBy.String
+		if row.lockedAt.Valid {
+			current.lockedAt = time.Unix(row.lockedAt.Int64, 0)
+		}
+	}
+	s.mu.Unlock()
+}
+
+func (s *Scheduler) markSchedulerTaskInterrupted(row schedulerRecoveryRow, now time.Time) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var result sql.Result
+	err := s.db.Write(ctx, func(tx *sql.Tx) error {
+		var err error
+		result, err = tx.ExecContext(ctx, `UPDATE scheduler_tasks
+			SET last_status = 'interrupted', next_run = ?, locked_by = NULL, locked_at = NULL
+			WHERE id = ? AND last_status IS ? AND locked_by IS ? AND locked_at IS ?`,
+			now.UTC().Unix(), row.id, nullableStringValue(row.status), nullableStringValue(row.lockedBy), nullableInt64Value(row.lockedAt))
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("recover scheduler task %q: %w", row.id, err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("read scheduler recovery result for %q: %w", row.id, err)
+	}
+	if affected == 1 {
+		s.mu.Lock()
+		if current := s.tasks[row.id]; current != nil {
+			current.LastResult = "interrupted"
+			current.NextRun = now
+			current.lockedBy = ""
+			current.lockedAt = time.Time{}
+		}
+		s.mu.Unlock()
+	}
+	return nil
+}
+
+func nullableStringValue(value sql.NullString) interface{} {
+	if !value.Valid {
+		return nil
+	}
+	return value.String
+}
+
+func nullableInt64Value(value sql.NullInt64) interface{} {
+	if !value.Valid {
+		return nil
+	}
+	return value.Int64
 }
 
 func schedulerCLIPID(owner string) (int, bool) {
@@ -790,9 +866,15 @@ type cronExpr struct {
 func (c *cronExpr) Next(t time.Time) time.Time {
 	// Advance by one second so we never return t itself
 	t = t.Add(time.Second).Truncate(time.Second)
+	if t.Second() != 0 {
+		t = t.Add(time.Minute - time.Duration(t.Second())*time.Second)
+	}
 	// Search up to 4 years to avoid infinite loop on impossible expressions
 	limit := t.Add(4 * 365 * 24 * time.Hour)
 	for t.Before(limit) {
+		if t.Second() == 0 && skippedCronMinute(c, t) {
+			return t
+		}
 		if !inList(c.months, int(t.Month())) {
 			t = time.Date(t.Year(), t.Month()+1, 1, 0, 0, 0, 0, t.Location())
 			continue
@@ -809,9 +891,48 @@ func (c *cronExpr) Next(t time.Time) time.Time {
 			t = t.Add(time.Minute).Truncate(time.Minute)
 			continue
 		}
-		return t.Truncate(time.Minute)
+		candidate := t.Truncate(time.Minute)
+		if repeatedCronMinute(candidate) {
+			t = candidate.Add(time.Minute)
+			continue
+		}
+		return candidate
 	}
 	return time.Time{}
+}
+
+func repeatedCronMinute(candidate time.Time) bool {
+	year, month, day := candidate.Date()
+	hour, minute, _ := candidate.Clock()
+	for offset := time.Minute; offset <= 3*time.Hour; offset += time.Minute {
+		previous := candidate.Add(-offset)
+		previousYear, previousMonth, previousDay := previous.Date()
+		previousHour, previousMinute, _ := previous.Clock()
+		if previousYear == year && previousMonth == month && previousDay == day && previousHour == hour && previousMinute == minute {
+			return true
+		}
+		if previousYear != year || previousMonth != month || previousDay != day {
+			break
+		}
+	}
+	return false
+}
+
+func skippedCronMinute(schedule *cronExpr, current time.Time) bool {
+	previous := current.Add(-time.Second)
+	_, currentOffset := current.Zone()
+	_, previousOffset := previous.Zone()
+	if currentOffset <= previousOffset {
+		return false
+	}
+	previousWall := time.Date(previous.Year(), previous.Month(), previous.Day(), previous.Hour(), previous.Minute(), 0, 0, time.UTC)
+	currentWall := time.Date(current.Year(), current.Month(), current.Day(), current.Hour(), current.Minute(), 0, 0, time.UTC)
+	for wall := previousWall.Add(time.Minute); wall.Before(currentWall); wall = wall.Add(time.Minute) {
+		if inList(schedule.months, int(wall.Month())) && inList(schedule.doms, wall.Day()) && inList(schedule.dows, int(wall.Weekday())) && inList(schedule.hours, wall.Hour()) && inList(schedule.minutes, wall.Minute()) {
+			return true
+		}
+	}
+	return false
 }
 
 // inList reports whether v is in the sorted list
@@ -1251,7 +1372,7 @@ func (s *Scheduler) runTaskWithOwner(task *ScheduledTask, owner string) {
 	status := "success"
 	var retryLog map[string]interface{}
 	if err != nil {
-		status = "failed"
+		status = "error"
 		task.LastResult = "failed"
 		task.LastError = err.Error()
 		task.FailCount++
@@ -1471,7 +1592,7 @@ func (s *Scheduler) DisableTask(taskID string) error {
 func criticalSchedulerTask(taskID string) bool {
 	switch taskID {
 	case "ssl_renewal", "security_cleanup", "keyserver_retry", "token_cleanup", "ip_block_cleanup",
-		"log_rotation", "healthcheck_self", "tor_health", "i2p_health":
+		"log_rotation", "healthcheck_self", "health_probe", "tor_health", "i2p_health":
 		return true
 	default:
 		return false
@@ -1613,7 +1734,7 @@ func (s *Scheduler) Stats() map[string]interface{} {
 
 // BuiltinTaskFuncs holds all built-in task functions per AI.md PART 26
 type BuiltinTaskFuncs struct {
-	// ssl.renewal - Daily, renew certs 7 days before expiry
+	// ssl_renewal - Daily, renew certs when 30 days or fewer remain.
 	SSLRenewal TaskFunc
 	// geoip.update - Weekly, update GeoIP databases
 	GeoIPUpdate TaskFunc
@@ -1633,8 +1754,8 @@ type BuiltinTaskFuncs struct {
 	BackupHourly TaskFunc
 	// healthcheck.self - Every 5 minutes, self-health check
 	HealthcheckSelf TaskFunc
-	// DatasetHealthRefresh - Every minute, refresh cached dataset health checks.
-	DatasetHealthRefresh TaskFunc
+	// HealthProbe - Every 30 seconds, refresh cached health checks.
+	HealthProbe TaskFunc
 	// tor.health - Every 10 minutes, check Tor connectivity
 	TorHealth TaskFunc
 	// i2p_health - Every 10 minutes per AI.md PART 18: registered whenever I2P
@@ -1644,6 +1765,8 @@ type BuiltinTaskFuncs struct {
 	UpdateCheck TaskFunc
 	// keyserver_retry - Every 15 minutes, resume due durable PGP keyserver submissions.
 	KeyserverRetry TaskFunc
+	// public_ip_refresh - Refresh interface-derived public addresses every 12 hours.
+	PublicIPRefresh TaskFunc
 }
 
 // RegisterBuiltinTasks registers all built-in scheduled tasks per AI.md
@@ -1666,9 +1789,9 @@ func (s *Scheduler) RegisterBuiltinTasks(funcs BuiltinTaskFuncs) error {
 		return nil
 	}
 
-	// ssl_renewal - Daily at 03:00 per AI.md PART 18 (renews if within 7 days of expiry)
+	// ssl_renewal - Daily at 03:00 per AI.md PART 18 (30-day renewal window)
 	if err := register("ssl_renewal", "SSL Certificate Renewal",
-		"Check and renew SSL certificates if needed (7 days before expiry)",
+		"Check and renew SSL certificates when 30 days or fewer remain",
 		"0 3 * * *", funcs.SSLRenewal); err != nil {
 		return err
 	}
@@ -1739,9 +1862,9 @@ func (s *Scheduler) RegisterBuiltinTasks(funcs BuiltinTaskFuncs) error {
 		"@every 5m", funcs.HealthcheckSelf); err != nil {
 		return err
 	}
-	if err := register("dataset_health_refresh", "Dataset Health Refresh",
-		"Refresh cached dataset and dependency health checks",
-		"@every 1m", funcs.DatasetHealthRefresh); err != nil {
+	if err := register("health_probe", "Health Probe",
+		"Refresh cached core and dataset health checks",
+		"@every 30s", funcs.HealthProbe); err != nil {
 		return err
 	}
 
@@ -1766,6 +1889,10 @@ func (s *Scheduler) RegisterBuiltinTasks(funcs BuiltinTaskFuncs) error {
 	}
 	if err := register("keyserver_retry", "PGP Keyserver Retry",
 		"Retry due public key submissions to configured keyservers", "@every 15m", funcs.KeyserverRetry); err != nil {
+		return err
+	}
+	if err := register("public_ip_refresh", "Public IP Refresh",
+		"Refresh interface-derived public IP addresses", "@every 12h", funcs.PublicIPRefresh); err != nil {
 		return err
 	}
 	return nil

@@ -5,8 +5,10 @@ package cache
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"fmt"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -56,6 +58,9 @@ type CacheConfig struct {
 	// TLS settings per AI.md PART 12
 	TLS           bool `yaml:"tls"`
 	TLSSkipVerify bool `yaml:"tls_skip_verify"`
+	TLSCA         string
+	TLSCert       string
+	TLSKey        string
 	// Connection pool per AI.md PART 12
 	PoolSize int `yaml:"pool_size"`
 	MinIdle  int `yaml:"min_idle"`
@@ -356,8 +361,38 @@ func NewValkeyCache(cfg CacheConfig, ttl time.Duration) (*ValkeyCache, error) {
 	if cfg.MinIdle > 0 {
 		opts.MinIdleConns = cfg.MinIdle
 	}
-	if cfg.TLS && opts.TLSConfig == nil {
-		opts.TLSConfig = &tls.Config{InsecureSkipVerify: cfg.TLSSkipVerify}
+	if cfg.TLS || cfg.TLSCA != "" || cfg.TLSCert != "" || cfg.TLSKey != "" {
+		tlsConfig := &tls.Config{InsecureSkipVerify: cfg.TLSSkipVerify}
+		if opts.TLSConfig != nil {
+			tlsConfig = opts.TLSConfig.Clone()
+			tlsConfig.InsecureSkipVerify = cfg.TLSSkipVerify
+		}
+		if cfg.TLSCA != "" {
+			caPEM, err := os.ReadFile(cfg.TLSCA)
+			if err != nil {
+				return nil, fmt.Errorf("read cache TLS CA file: %w", err)
+			}
+			pool, err := x509.SystemCertPool()
+			if err != nil || pool == nil {
+				pool = x509.NewCertPool()
+			}
+			if !pool.AppendCertsFromPEM(caPEM) {
+				return nil, fmt.Errorf("cache TLS CA file contains no certificates")
+			}
+			tlsConfig.RootCAs = pool
+			tlsConfig.InsecureSkipVerify = false
+		}
+		if (cfg.TLSCert == "") != (cfg.TLSKey == "") {
+			return nil, fmt.Errorf("cache TLS client certificate and key must be configured together")
+		}
+		if cfg.TLSCert != "" {
+			certificate, err := tls.LoadX509KeyPair(cfg.TLSCert, cfg.TLSKey)
+			if err != nil {
+				return nil, fmt.Errorf("load cache TLS client certificate: %w", err)
+			}
+			tlsConfig.Certificates = append(tlsConfig.Certificates, certificate)
+		}
+		opts.TLSConfig = tlsConfig
 	}
 
 	client := redis.NewClient(opts)
@@ -547,12 +582,10 @@ var _ SearchResultCache = (*ValkeyCache)(nil)
 
 // WarmCacheData holds pre-computed data for cache warming per AI.md PART 9
 type WarmCacheData struct {
-	// BlocklistHashes contains blocklist IP/domain hashes for fast lookup
-	BlocklistHashes []string
-	// GeoIPInfo contains GeoIP database metadata (version, update date)
-	GeoIPInfo map[string]string
-	// EngineStatus contains engine availability status
-	EngineStatus map[string]bool
+	// BlocklistSummary contains per-source counts and freshness, never rules.
+	BlocklistSummary map[string]any
+	// GeoIPInfo contains database metadata, never database contents.
+	GeoIPInfo map[string]any
 }
 
 // WarmableCache extends SearchResultCache with warming capability
@@ -560,6 +593,31 @@ type WarmableCache interface {
 	SearchResultCache
 	// Warm pre-populates cache with frequently accessed data
 	Warm(ctx context.Context, data WarmCacheData) error
+}
+
+type warmCacheEntry struct {
+	key   string
+	value []byte
+	ttl   time.Duration
+}
+
+func marshalWarmCacheData(data WarmCacheData) ([]warmCacheEntry, error) {
+	entries := make([]warmCacheEntry, 0, 2)
+	if len(data.BlocklistSummary) > 0 {
+		value, err := json.Marshal(data.BlocklistSummary)
+		if err != nil {
+			return nil, fmt.Errorf("encode blocklist cache summary: %w", err)
+		}
+		entries = append(entries, warmCacheEntry{key: "security:blocklist", value: value, ttl: time.Hour})
+	}
+	if len(data.GeoIPInfo) > 0 {
+		value, err := json.Marshal(data.GeoIPInfo)
+		if err != nil {
+			return nil, fmt.Errorf("encode GeoIP cache metadata: %w", err)
+		}
+		entries = append(entries, warmCacheEntry{key: "geoip:info", value: value, ttl: 7 * 24 * time.Hour})
+	}
+	return entries, nil
 }
 
 // Warm pre-populates the in-memory cache with startup data per AI.md PART 9
@@ -583,23 +641,16 @@ func (v *ValkeyCache) Warm(ctx context.Context, data WarmCacheData) error {
 	}
 	v.mu.RUnlock()
 
-	pipe := v.client.Pipeline()
-
-	// Store GeoIP metadata with 7-day TTL
-	if len(data.GeoIPInfo) > 0 {
-		key := v.prefix + "geoip:info"
-		jsonData, _ := json.Marshal(data.GeoIPInfo)
-		pipe.Set(ctx, key, jsonData, 7*24*time.Hour)
+	entries, err := marshalWarmCacheData(data)
+	if err != nil {
+		return err
 	}
-
-	// Store engine status with 5-minute TTL
-	if len(data.EngineStatus) > 0 {
-		key := v.prefix + "engines:status"
-		jsonData, _ := json.Marshal(data.EngineStatus)
-		pipe.Set(ctx, key, jsonData, 5*time.Minute)
+	pipe := v.client.Pipeline()
+	for _, entry := range entries {
+		pipe.Set(ctx, v.prefix+entry.key, entry.value, entry.ttl)
 	}
 
 	// Execute pipeline
-	_, err := pipe.Exec(ctx)
+	_, err = pipe.Exec(ctx)
 	return err
 }

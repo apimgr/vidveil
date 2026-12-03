@@ -17,10 +17,10 @@ import (
 // is NOT embedded via ldflags, it is derived from BuildEpoch at process start.
 var (
 	ProjectName  = "vidveil"
-	Version      = "dev"
-	CommitID     = "unknown"
+	Version      = "devel"
+	CommitID     = "N/A"
 	BuildEpoch   = "0"
-	BuildDate    = "unknown"
+	BuildDate    = "N/A"
 	OfficialSite = ""
 )
 
@@ -47,8 +47,7 @@ func main() {
 	cmd.OfficialSite = OfficialSite
 	cmd.BinaryName = filepath.Base(os.Args[0])
 
-	// AI.md PART 32: failures exit with the classified code (2 config,
-	// 3 connection, 4 auth, 5 not found, 64 usage), not a blanket 1
+	// AI.md PART 32: failures exit with the classified shared code, not a blanket 1.
 	if err := cmd.ExecuteCLI(); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(cmd.ExitCodeForError(err))

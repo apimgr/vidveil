@@ -23,10 +23,12 @@ func TestIsPrivilegedModeIsStableAcrossCalls(t *testing.T) {
 	if first != second {
 		t.Errorf("IsPrivilegedMode() not stable across calls: %v then %v", first, second)
 	}
-	// No privilege drop has occurred in the test process, so the cached
-	// startup value must still match the live EUID check.
-	if want := os.Geteuid() == 0; first != want {
-		t.Errorf("IsPrivilegedMode() = %v, want %v (matches process EUID)", first, want)
+	// Unix privilege mode is based on the startup EUID. Windows uses its
+	// elevated process token instead.
+	if runtime.GOOS != "windows" {
+		if want := os.Geteuid() == 0; first != want {
+			t.Errorf("IsPrivilegedMode() = %v, want %v (matches process EUID)", first, want)
+		}
 	}
 }
 

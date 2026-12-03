@@ -53,12 +53,18 @@ func TestGetFQDN_DomainEnvOverride(t *testing.T) {
 	}
 }
 
-func TestGetFQDN_NoDomainReturnsNonEmpty(t *testing.T) {
-	// With DOMAIN cleared, resolution falls through hostname/IP detection and
-	// must always return a non-empty value (worst case "localhost").
-	t.Setenv("DOMAIN", "")
-	if got := GetFQDN(); got == "" {
-		t.Error("GetFQDN returned empty string with no DOMAIN override")
+func TestDefaultAppConfigHostUsesResolvedDomain(t *testing.T) {
+	t.Setenv("DOMAIN", "tls.example.com")
+	cfg := DefaultAppConfig()
+	if cfg.Server.Host != "tls.example.com" {
+		t.Fatalf("server.host = %q, want resolved DOMAIN", cfg.Server.Host)
+	}
+}
+
+func TestGetFQDN_LoopbackDomainDoesNotLeak(t *testing.T) {
+	t.Setenv("DOMAIN", "localhost")
+	if got := GetFQDN(); got == "localhost" {
+		t.Error("GetFQDN must not manufacture localhost")
 	}
 }
 

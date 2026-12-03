@@ -561,6 +561,21 @@ func TestRedTubeParse_PreviewOnAnchorAndProtocolRelativeMedia(t *testing.T) {
 	}
 }
 
+func TestRedTubeParse_VideoPosterAndLazyPreviewSource(t *testing.T) {
+	p := NewRedTubeParser()
+	html := `<li class="thumbnail-card"><a class="video_link" href="/video/69"><span class="video-title-text">Poster Preview Test</span><video poster="//ei.rdtcdn.com/thumb.jpg"><source data-preview-src="//ei.rdtcdn.com/preview.mp4"></video></a></li>`
+	item := p.Parse(newDoc(html).Find(p.ItemSelector()).First())
+	if item == nil {
+		t.Fatal("RedTube parser returned nil for current video-card markup")
+	}
+	if item.Thumbnail != "https://ei.rdtcdn.com/thumb.jpg" {
+		t.Errorf("thumbnail = %q, want RedTube video poster", item.Thumbnail)
+	}
+	if item.PreviewURL != "https://ei.rdtcdn.com/preview.mp4" {
+		t.Errorf("preview URL = %q, want RedTube lazy preview source", item.PreviewURL)
+	}
+}
+
 func TestRedTubeParse_CurrentGridMarkupUsesSourceSet(t *testing.T) {
 	p := NewRedTubeParser()
 	html := `<ul class="videos_grid"><li id="video_123" data-video-id="123">

@@ -3,12 +3,14 @@ package config
 
 import (
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/apimgr/vidveil/src/common/i18n"
 	"gopkg.in/yaml.v3"
 )
 
@@ -37,6 +39,9 @@ func TestDefaultAppConfig(t *testing.T) {
 	}
 	if cfg.Server.Tor.StartupTimeout != 60 {
 		t.Errorf("tor startup timeout = %d, want 60 seconds", cfg.Server.Tor.StartupTimeout)
+	}
+	if !cfg.Server.Metrics.Enabled || !cfg.Server.Metrics.Root.Enabled || cfg.Server.Metrics.Auth.AllowUnauthenticated {
+		t.Errorf("metrics defaults = %+v, want enabled endpoints, root alias, and token authentication", cfg.Server.Metrics)
 	}
 	if cfg.Data.SecurityDir != "{data_dir}/security" || cfg.Data.CVE.Source != "https://services.nvd.nist.gov/rest/json/cves/2.0" || cfg.Data.CVE.FilterByCPE || cfg.Data.Trivy.Enabled {
 		t.Errorf("security data defaults = %+v, want canonical NVD, no unverified CPE filter, and disabled Trivy", cfg.Data)
@@ -79,13 +84,127 @@ func TestDefaultAppConfig(t *testing.T) {
 	}
 }
 
+func TestDefaultSearchAndEngineConfig(t *testing.T) {
+	cfg := DefaultAppConfig()
+	if cfg.Search.ConcurrentRequests != 10 || cfg.Search.MinDurationSeconds != 600 || cfg.Search.ThumbnailCacheTTL != 1440 {
+		t.Fatalf("search defaults = %+v", cfg.Search)
+	}
+	if !cfg.Search.AIFilter.Enabled || !cfg.Search.AIFilter.AllowUserOverride || len(cfg.Search.AIFilter.Keywords) == 0 {
+		t.Fatalf("AI content filter defaults = %+v", cfg.Search.AIFilter)
+	}
+	if cfg.Engines.UserAgent.OS != "windows" || cfg.Engines.UserAgent.Version != "11" || cfg.Engines.UserAgent.Browser != "chrome" || cfg.Engines.UserAgent.BrowserVersion != "131" {
+		t.Fatalf("engine user agent defaults = %+v", cfg.Engines.UserAgent)
+	}
+}
+
+func TestDefaultScheduleConfig(t *testing.T) {
+	schedule := DefaultAppConfig().Server.Schedule
+	if schedule.Timezone != "America/New_York" || schedule.CatchUpWindow != "1h" {
+		t.Fatalf("schedule defaults = %+v", schedule)
+	}
+	if schedule.Tasks["keyserver_retry"].Schedule != "@every 15m" || !schedule.Tasks["keyserver_retry"].Enabled {
+		t.Fatalf("keyserver retry schedule = %+v", schedule.Tasks["keyserver_retry"])
+	}
+	if schedule.Tasks["health_probe"].Schedule != "@every 30s" || !schedule.Tasks["health_probe"].Enabled {
+		t.Fatalf("health probe schedule = %+v", schedule.Tasks["health_probe"])
+	}
+	if schedule.Tasks["geoip_update"].RetryOnFail || schedule.Tasks["geoip_update"].RetryDelay != "" {
+		t.Fatalf("geoip retry defaults = %+v", schedule.Tasks["geoip_update"])
+	}
+	for _, taskID := range []string{"blocklist_update", "cve_update"} {
+		if !schedule.Tasks[taskID].RetryOnFail || schedule.Tasks[taskID].RetryDelay != "1h" {
+			t.Fatalf("%s retry defaults = %+v", taskID, schedule.Tasks[taskID])
+		}
+	}
+}
+
+func TestDefaultContactConfig(t *testing.T) {
+	contact := defaultContactConfig("example.test")
+	if contact.Admin.Email != "admin@example.test" || contact.Security.Email != "security@example.test" {
+		t.Fatalf("contact defaults = %+v", contact)
+	}
+	if contact.Abuse.Email != "" || contact.General.Email != "" || len(contact.Admin.Webhooks) != 0 || len(contact.Security.Webhooks) != 0 {
+		t.Fatalf("optional contact defaults = %+v", contact)
+	}
+}
+
+func TestDefaultNotificationsConfig(t *testing.T) {
+	notifications := defaultNotificationsConfig("example.test")
+	if notifications.Email.SMTP.Port != 587 || notifications.Email.SMTP.TLS != "auto" || notifications.Email.From.Email != "no-reply@example.test" {
+		t.Fatalf("email defaults = %+v", notifications.Email)
+	}
+	if !notifications.DatabaseError.Enabled || notifications.DatabaseError.Failures != 3 || !notifications.DiskLow.Enabled {
+		t.Fatalf("service notification defaults = %+v", notifications)
+	}
+	if notifications.Email.Events.Startup || notifications.Email.Events.Shutdown || notifications.Email.Events.BackupComplete || notifications.Email.Events.IPBlocked || notifications.Email.Events.UpdateAvailable {
+		t.Fatalf("optional email events default on: %+v", notifications.Email.Events)
+	}
+	if !notifications.Email.Events.BackupFailed || !notifications.Email.Events.SSLExpiring || !notifications.Email.Events.SSLRenewalFailed || !notifications.Email.Events.SecurityAlert || !notifications.Email.Events.SchedulerError || !notifications.Email.Events.UpdateInstalled || !notifications.Email.Events.UpdateFailed || !notifications.Email.Events.UpdateStaged {
+		t.Fatalf("required email events default off: %+v", notifications.Email.Events)
+	}
+}
+
+func TestI18NConfigDefaultsAndInvalidLocaleFallback(t *testing.T) {
+	cfg := DefaultAppConfig()
+	if cfg.Server.I18N.DefaultLanguage != "en" || len(cfg.Server.I18N.AvailableLanguages) != len(i18n.SupportedLanguageRegistry) {
+		t.Fatalf("i18n defaults = %#v", cfg.Server.I18N)
+	}
+	hasJapanese, hasChinese := false, false
+	for _, language := range cfg.Server.I18N.AvailableLanguages {
+		hasJapanese = hasJapanese || language == "ja"
+		hasChinese = hasChinese || language == "zh"
+	}
+	if !hasJapanese || !hasChinese {
+		t.Fatalf("default enabled languages omit embedded locales: %#v", cfg.Server.I18N.AvailableLanguages)
+	}
+	for _, locale := range i18n.SupportedLanguageRegistry {
+		found := false
+		for _, enabled := range cfg.Server.I18N.AvailableLanguages {
+			found = found || enabled == locale.Code
+		}
+		if !found {
+			t.Errorf("default enabled languages omit registry locale %q", locale.Code)
+		}
+	}
+
+	cfg.Server.I18N = I18NConfig{DefaultLanguage: "en", AvailableLanguages: []string{"en", "es", "fr", "de", "it", "ar"}}
+	validateConfig(cfg)
+	if len(cfg.Server.I18N.AvailableLanguages) != 6 {
+		t.Fatalf("valid six-language override was not preserved: %#v", cfg.Server.I18N.AvailableLanguages)
+	}
+	cfg.Server.I18N = I18NConfig{DefaultLanguage: "en", AvailableLanguages: []string{"en", "es", "fr", "de", "it"}}
+	validateConfig(cfg)
+	if len(cfg.Server.I18N.AvailableLanguages) != len(i18n.SupportedLanguageRegistry) {
+		t.Fatalf("override below the six-language minimum did not restore defaults: %#v", cfg.Server.I18N.AvailableLanguages)
+	}
+
+	cfg.Server.I18N = I18NConfig{DefaultLanguage: "xx", AvailableLanguages: []string{"en", "xx"}}
+	validateConfig(cfg)
+	if cfg.Server.I18N.DefaultLanguage != "en" || len(cfg.Server.I18N.AvailableLanguages) == 0 {
+		t.Fatalf("invalid i18n settings were not reset: %#v", cfg.Server.I18N)
+	}
+}
+
+func TestUnmarshalConfigYAMLUsesFlexibleBooleanValues(t *testing.T) {
+	cfg := DefaultAppConfig()
+	if err := UnmarshalConfigYAML([]byte("server:\n  daemonize: OUI\n  pidfile: maybe\n"), cfg); err != nil {
+		t.Fatalf("UnmarshalConfigYAML() error: %v", err)
+	}
+	if !cfg.Server.Daemonize {
+		t.Error("truthy YAML boolean alias was not accepted")
+	}
+	if !cfg.Server.PIDFile {
+		t.Error("invalid YAML boolean did not preserve the default")
+	}
+}
+
 func TestRemoteLogsDefaultsAndInvalidSettings(t *testing.T) {
 	cfg := DefaultAppConfig()
 	remote := cfg.Server.Logs.Remote
-	if remote.Loki.Enabled || remote.Loki.BatchSize != 1000 || remote.Loki.FlushInterval != "1s" || remote.Loki.QueueCapacity != 10000 {
+	if remote.Loki.Enabled || remote.Loki.ForwardDebug || remote.Loki.BatchSize != 1000 || remote.Loki.FlushInterval != "1s" || remote.Loki.QueueCapacity != 10000 {
 		t.Fatalf("remote Loki defaults = %+v", remote.Loki)
 	}
-	if remote.Syslog.Enabled || remote.Syslog.Transport != "udp" || remote.Syslog.Facility != "user" || remote.Syslog.TLS.VerifyPeer == nil || !*remote.Syslog.TLS.VerifyPeer {
+	if remote.Syslog.Enabled || remote.Syslog.ForwardDebug || remote.Syslog.Transport != "udp" || remote.Syslog.Facility != "user" || remote.Syslog.TLS.VerifyPeer == nil || !*remote.Syslog.TLS.VerifyPeer {
 		t.Fatalf("remote syslog defaults = %+v", remote.Syslog)
 	}
 
@@ -278,6 +397,27 @@ func TestValidateTorConfigStartupTimeoutRange(t *testing.T) {
 	}
 }
 
+func TestValidateI2PBootstrapTimeoutUsesSeconds(t *testing.T) {
+	defaults := DefaultI2PConfig()
+	if defaults.BootstrapTimeout != 300 {
+		t.Fatalf("default I2P bootstrap timeout = %d, want 300 seconds", defaults.BootstrapTimeout)
+	}
+	for _, value := range []int{30, 600} {
+		cfg := I2PConfig{BootstrapTimeout: value}
+		validateI2PConfig(&cfg, defaults)
+		if cfg.BootstrapTimeout != value {
+			t.Errorf("valid timeout %d normalized to %d", value, cfg.BootstrapTimeout)
+		}
+	}
+	for _, value := range []int{0, 29, 601} {
+		cfg := I2PConfig{BootstrapTimeout: value}
+		validateI2PConfig(&cfg, defaults)
+		if cfg.BootstrapTimeout != defaults.BootstrapTimeout {
+			t.Errorf("invalid timeout %d normalized to %d, want %d", value, cfg.BootstrapTimeout, defaults.BootstrapTimeout)
+		}
+	}
+}
+
 func TestNormalizeUpdateChannel(t *testing.T) {
 	cases := map[string]string{
 		"":              "stable",
@@ -444,7 +584,7 @@ func TestParseSizeBytes(t *testing.T) {
 }
 
 func TestValidateRestoreConfigUsesSpecDefaults(t *testing.T) {
-	cfg := RestoreConfig{MaxArchiveSize: "bad", MaxExpandedSize: "0", MaxFiles: 0, MaxFileSize: "-1G", MaxRatio: 0}
+	cfg := RestoreConfig{MaxArchiveSize: "bad", MaxExpandedSize: "0", MaxFiles: 0, MaxPathLength: 0}
 	defaults := DefaultRestoreConfig()
 	validateRestoreConfig(&cfg, defaults)
 	if cfg != defaults {
@@ -452,13 +592,34 @@ func TestValidateRestoreConfigUsesSpecDefaults(t *testing.T) {
 	}
 }
 
+func TestValidateMetricsConfigResetsInvalidHistogramBuckets(t *testing.T) {
+	defaults := DefaultAppConfig().Server.Metrics
+	for _, invalid := range [][]float64{
+		nil,
+		{},
+		{0.1, 0.1},
+		{0.1, 0.05},
+		{-1},
+		{math.NaN()},
+		{math.Inf(1)},
+	} {
+		cfg := defaults
+		cfg.DurationBuckets = invalid
+		cfg.SizeBuckets = invalid
+		validateMetricsConfig(&cfg, defaults)
+		if !reflect.DeepEqual(cfg.DurationBuckets, defaults.DurationBuckets) || !reflect.DeepEqual(cfg.SizeBuckets, defaults.SizeBuckets) {
+			t.Fatalf("invalid buckets %v were not reset to metric defaults", invalid)
+		}
+	}
+}
+
 func TestRestoreAndCLIMinimumConfigurationKeys(t *testing.T) {
 	cfg := DefaultAppConfig()
-	contents := []byte("server:\n  restore:\n    max_archive_size: 2G\n    max_expanded_size: 6G\n    max_files: 20000\n    max_file_size: 1G\n    max_ratio: 80\n  update:\n    cli_min_version: 1.2.3\n")
+	contents := []byte("server:\n  restore:\n    max_archive_size: 22GB\n    max_expanded_size: 52GB\n    max_files: 2000000\n    max_path_length: 8192\n  update:\n    cli_min_version: 1.2.3\n")
 	if err := yaml.Unmarshal(contents, cfg); err != nil {
 		t.Fatalf("unmarshal config: %v", err)
 	}
-	if cfg.Server.Restore != (RestoreConfig{MaxArchiveSize: "2G", MaxExpandedSize: "6G", MaxFiles: 20000, MaxFileSize: "1G", MaxRatio: 80}) {
+	if cfg.Server.Restore != (RestoreConfig{MaxArchiveSize: "22GB", MaxExpandedSize: "52GB", MaxFiles: 2000000, MaxPathLength: 8192}) {
 		t.Fatalf("restore config = %+v", cfg.Server.Restore)
 	}
 	if cfg.Server.Update.CLIMinVersion != "1.2.3" {
@@ -853,6 +1014,27 @@ func TestLoadAndSave(t *testing.T) {
 	if configPath == "" {
 		t.Fatal("LoadAppConfig() returned empty config path")
 	}
+	for _, token := range []struct {
+		name  string
+		value string
+	}{
+		{name: "prometheus", value: cfg.Server.Metrics.Auth.Tokens.Prometheus},
+		{name: "grafana", value: cfg.Server.Metrics.Auth.Tokens.Grafana},
+		{name: "loki", value: cfg.Server.Metrics.Auth.Tokens.Loki},
+	} {
+		if token.value == "" {
+			t.Fatalf("LoadAppConfig() did not generate the %s metrics token", token.name)
+		}
+	}
+	secrets, err := os.ReadFile(filepath.Join(configDir, "secrets.yml"))
+	if err != nil {
+		t.Fatalf("read generated secrets: %v", err)
+	}
+	for _, tokenName := range []string{"prometheus", "grafana", "loki"} {
+		if !strings.Contains(string(secrets), tokenName) {
+			t.Errorf("generated secrets do not contain %s metrics token", tokenName)
+		}
+	}
 
 	// Verify config file was created
 	if _, err := os.Stat(configPath); os.IsNotExist(err) {
@@ -873,6 +1055,9 @@ func TestLoadAndSave(t *testing.T) {
 
 	if cfg2.Server.Branding.Title != "Test Title" {
 		t.Errorf("Expected title 'Test Title', got '%s'", cfg2.Server.Branding.Title)
+	}
+	if cfg2.Server.Metrics.Auth.Tokens != cfg.Server.Metrics.Auth.Tokens {
+		t.Errorf("metrics service tokens changed across reload: got %+v, want original token set", cfg2.Server.Metrics.Auth.Tokens)
 	}
 }
 
@@ -960,26 +1145,17 @@ func TestParseBool(t *testing.T) {
 	}
 }
 
-// TestMustParseBool verifies correct value on valid input and panic on invalid input.
-func TestMustParseBool(t *testing.T) {
-	if got := MustParseBool("yes", false); got != true {
-		t.Errorf("MustParseBool(\"yes\", false) = %v, want true", got)
+// TestParseBoolOrDefault verifies invalid configuration falls back safely.
+func TestParseBoolOrDefault(t *testing.T) {
+	if got := ParseBoolOrDefault("test.enabled", "yes", false); !got {
+		t.Error("ParseBoolOrDefault valid truthy value = false, want true")
 	}
-	if got := MustParseBool("no", true); got != false {
-		t.Errorf("MustParseBool(\"no\", true) = %v, want false", got)
+	if got := ParseBoolOrDefault("test.enabled", "no", true); got {
+		t.Error("ParseBoolOrDefault valid falsy value = true, want false")
 	}
-	// Empty string returns the default without panic
-	if got := MustParseBool("", true); got != true {
-		t.Errorf("MustParseBool(\"\", true) = %v, want true", got)
+	if got := ParseBoolOrDefault("test.enabled", "maybe", true); !got {
+		t.Error("ParseBoolOrDefault invalid value did not use the true default")
 	}
-
-	// Invalid input must panic
-	defer func() {
-		if r := recover(); r == nil {
-			t.Error("MustParseBool with invalid input did not panic")
-		}
-	}()
-	MustParseBool("maybe", false)
 }
 
 // TestIsFalsy verifies that falsy strings return true and truthy/empty/invalid return false.
@@ -1087,30 +1263,24 @@ func TestIsValidSSLHost(t *testing.T) {
 	}
 }
 
-// TestGetPublicURL covers FQDN set, address empty, and address 0.0.0.0.
+// TestGetPublicURL uses detected host inputs and omits unresolved origins.
 func TestGetPublicURL(t *testing.T) {
 	cfg := DefaultAppConfig()
 	cfg.Server.Port = "8080"
-
-	// FQDN set — uses https
-	cfg.Server.FQDN = "example.com"
-	if got := cfg.GetPublicURL(); got != "https://example.com" {
-		t.Errorf("GetPublicURL with FQDN: got %q, want %q", got, "https://example.com")
+	cfg.Server.FQDN = "stale.example.com"
+	t.Setenv("DOMAIN", "public.example.com,alt.example.com")
+	if got := cfg.GetPublicURL(); got != "http://public.example.com:8080" {
+		t.Errorf("GetPublicURL = %q, want detected primary domain", got)
 	}
-
-	// FQDN empty, Address empty — falls back to localhost
-	cfg.Server.FQDN = ""
-	cfg.Server.Address = ""
-	got := cfg.GetPublicURL()
-	if got != "http://localhost:8080" {
-		t.Errorf("GetPublicURL with empty address: got %q, want %q", got, "http://localhost:8080")
+	cfg.Server.SSL.Enabled = true
+	if got := cfg.GetPublicURL(); got != "https://public.example.com:8080" {
+		t.Errorf("GetPublicURL with TLS = %q, want HTTPS URL", got)
 	}
-
-	// Address 0.0.0.0 — also falls back to localhost
-	cfg.Server.Address = "0.0.0.0"
-	got = cfg.GetPublicURL()
-	if got != "http://localhost:8080" {
-		t.Errorf("GetPublicURL with 0.0.0.0: got %q, want %q", got, "http://localhost:8080")
+	if got := buildPublicURL("", "http", "8080", "/prefix/"); got != "" {
+		t.Errorf("buildPublicURL unresolved host = %q, want empty", got)
+	}
+	if got := buildPublicURL("2001:4860:4860::8888", "https", "443", "/prefix/"); got != "https://[2001:4860:4860::8888]/prefix" {
+		t.Errorf("buildPublicURL IPv6 = %q", got)
 	}
 }
 
@@ -1122,12 +1292,21 @@ func TestGetFQDNWithEnv(t *testing.T) {
 	}
 }
 
-// TestGetFQDNWithoutEnv verifies that GetFQDN returns a non-empty string when DOMAIN is unset.
-func TestGetFQDNWithoutEnv(t *testing.T) {
-	t.Setenv("DOMAIN", "")
-	got := GetFQDN()
-	if got == "" {
-		t.Error("GetFQDN without DOMAIN env returned empty string")
+// TestResolveFQDNFromSourcesLeavesUnresolvedHostEmpty verifies no guessed localhost URL host.
+func TestResolveFQDNFromSourcesLeavesUnresolvedHostEmpty(t *testing.T) {
+	if got := resolveFQDNFromSources("", "localhost", "127.0.0.1", "", ""); got != "" {
+		t.Errorf("unresolved FQDN = %q, want empty", got)
+	}
+	if got := resolveFQDNFromSources("first.example.com, second.example.com", "", "", "", ""); got != "first.example.com" {
+		t.Errorf("DOMAIN primary = %q, want first entry", got)
+	}
+	if got := resolveFQDNFromSources("localhost,public.example.com", "", "", "", ""); got != "public.example.com" {
+		t.Errorf("DOMAIN with loopback entry = %q, want first usable domain", got)
+	}
+	for _, host := range []string{"localhost.", "127.0.0.1:8080", "[::1]"} {
+		if !isLoopback(host) {
+			t.Errorf("isLoopback(%q) = false, want true", host)
+		}
 	}
 }
 
@@ -1160,6 +1339,29 @@ func TestNewWatcherExistingFile(t *testing.T) {
 	}
 	if w.lastFingerprint != configFilesFingerprint(tmp.Name()) {
 		t.Errorf("NewWatcher existing file did not store the current fingerprint")
+	}
+}
+
+func TestConfigFilesFingerprintTracksAssets(t *testing.T) {
+	configDir := t.TempDir()
+	configPath := filepath.Join(configDir, "server.yml")
+	if err := os.WriteFile(configPath, []byte("server: {}\n"), 0o600); err != nil {
+		t.Fatalf("write config file: %v", err)
+	}
+	assetsDir := filepath.Join(configDir, "assets")
+	if err := os.Mkdir(assetsDir, 0o700); err != nil {
+		t.Fatalf("create assets directory: %v", err)
+	}
+	assetPath := filepath.Join(assetsDir, "logo.png")
+	if err := os.WriteFile(assetPath, []byte("first version"), 0o600); err != nil {
+		t.Fatalf("write asset: %v", err)
+	}
+	firstFingerprint := configFilesFingerprint(configPath)
+	if err := os.WriteFile(assetPath, []byte("second version"), 0o600); err != nil {
+		t.Fatalf("update asset: %v", err)
+	}
+	if firstFingerprint == configFilesFingerprint(configPath) {
+		t.Fatal("config fingerprint did not change when an asset changed")
 	}
 }
 
@@ -1228,6 +1430,22 @@ func TestWatcherReload(t *testing.T) {
 	}
 }
 
+func TestWatcherReloadUsesFlexibleYAMLBooleans(t *testing.T) {
+	tmpDir := t.TempDir()
+	configPath := filepath.Join(tmpDir, "server.yml")
+	if err := os.WriteFile(configPath, []byte("web:\n  csp:\n    enabled: non\n"), 0600); err != nil {
+		t.Fatalf("write server.yml: %v", err)
+	}
+	cfg := DefaultAppConfig()
+	watcher := NewWatcher(configPath, cfg)
+	if err := watcher.Reload(); err != nil {
+		t.Fatalf("Reload(): %v", err)
+	}
+	if cfg.Web.CSP.Enabled {
+		t.Fatal("CSP enabled = true after reloading falsy alias 'non', want false")
+	}
+}
+
 func TestWatcherReloadKeepsRestartRequiredSettingsActive(t *testing.T) {
 	tmpDir := t.TempDir()
 	configPath := filepath.Join(tmpDir, "server.yml")
@@ -1258,7 +1476,7 @@ func TestWatcherReloadKeepsRestartRequiredSettingsActive(t *testing.T) {
 	if !active.PendingRestart {
 		t.Fatal("PendingRestart = false, want true")
 	}
-	wantReasons := []string{"server.port", "server.address", "server.ssl", "server.database", "server.daemonize", "server.pidfile"}
+	wantReasons := []string{"server.port", "server.address", "server.ssl.cert_path", "server.database", "server.daemonize", "server.pidfile"}
 	if !reflect.DeepEqual(active.RestartReasons, wantReasons) {
 		t.Errorf("RestartReasons = %v, want %v", active.RestartReasons, wantReasons)
 	}

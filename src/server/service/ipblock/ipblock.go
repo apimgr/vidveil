@@ -50,7 +50,7 @@ func (s *Service) SetDatabase(ctx context.Context, db *database.AppDatabase) err
 	return s.CleanupExpired(ctx)
 }
 
-func New(ctx context.Context, db *database.AppDatabase, allow []config.AllowlistEntry, blocked []config.BlockedIPEntry) (*Service, error) {
+func NewIPBlockService(ctx context.Context, db *database.AppDatabase, allow []config.AllowlistEntry, blocked []config.BlockedIPEntry) (*Service, error) {
 	s := &Service{db: db}
 	if err := s.SetConfig(allow, blocked); err != nil {
 		return nil, err

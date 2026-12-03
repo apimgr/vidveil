@@ -241,6 +241,18 @@ func TestRemoteSyslogTCPUsesOctetCounting(t *testing.T) {
 	}
 }
 
+func TestFormatRFC5424MapsTraceToDebugSeverity(t *testing.T) {
+	line := formatRFC5424(config.RemoteSyslogConfig{AppName: "vidveil", Facility: "user"}, remoteLogEvent{
+		timestamp: time.Date(2026, time.December, 3, 12, 0, 0, 0, time.UTC),
+		level:     "trace",
+		category:  "debug",
+		message:   "trace event",
+	})
+	if !strings.HasPrefix(line, "<15>1 ") {
+		t.Fatalf("trace severity header = %q, want RFC5424 user/debug PRI <15>", line)
+	}
+}
+
 func TestRemoteSyslogTLSLoadsCustomCAAndSecuresClientKey(t *testing.T) {
 	configDir := t.TempDir()
 	sslDir := filepath.Join(configDir, "ssl", "collector")
@@ -317,9 +329,10 @@ func TestResolveSyslogTLSFileRejectsSymlinkEscape(t *testing.T) {
 func TestRedactRemoteFieldsRedactsConfiguredSecretsRecursively(t *testing.T) {
 	cfg := config.DefaultAppConfig()
 	cfg.Server.Token = "adm-secret-value"
-	fields := redactRemoteFields(map[string]interface{}{"details": map[string]interface{}{"value": "token=adm-secret-value"}}, cfg)
+	cfg.Server.Metrics.Auth.Tokens.Loki = "loki-metrics-secret"
+	fields := redactRemoteFields(map[string]interface{}{"details": map[string]interface{}{"value": "token=adm-secret-value; loki=loki-metrics-secret"}}, cfg)
 	nested := fields["details"].(map[string]interface{})
-	if got := nested["value"]; got != "token=[REDACTED]" {
+	if got := nested["value"]; got != "token=[REDACTED]; loki=[REDACTED]" {
 		t.Errorf("nested remote field = %q, want redacted configured token", got)
 	}
 }
@@ -348,4 +361,16 @@ func TestReloadRemoteSinksAppliesFileConfigChanges(t *testing.T) {
 		t.Fatal("remote Loki sink remained enabled after config reload")
 	}
 	logger.Close()
+}
+
+func TestRemoteCategoryAllowedUsesPerSinkDebugOptIn(t *testing.T) {
+	if remoteCategoryAllowed("debug", false) {
+		t.Fatal("debug events were allowed without sink opt-in")
+	}
+	if !remoteCategoryAllowed("debug", true) {
+		t.Fatal("debug events were not allowed with sink opt-in")
+	}
+	if !remoteCategoryAllowed("audit", false) {
+		t.Fatal("audit events were blocked without debug opt-in")
+	}
 }

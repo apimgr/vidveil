@@ -123,6 +123,9 @@ func newTestServerWithTorControl(tc TorControl) (*Server, *chi.Mux) {
 
 func doLoopback(r *chi.Mux, method, path, body string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	req.RemoteAddr = "127.0.0.1:54321"
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, req)
@@ -189,6 +192,23 @@ func TestRegisterTorControlRoutes_LoopbackReachesHandler(t *testing.T) {
 	}
 }
 
+func TestTorControlMethodMismatchReturnsNotFound(t *testing.T) {
+	_, r := newTestServerWithTorControl(&fakeTorControl{enabled: true})
+	for _, remote := range []bool{false, true} {
+		recorder := httptest.NewRecorder()
+		request := httptest.NewRequest(http.MethodPut, "/server/tor/status", nil)
+		if remote {
+			request.RemoteAddr = "192.0.2.10:12345"
+		} else {
+			request.RemoteAddr = "127.0.0.1:12345"
+		}
+		r.ServeHTTP(recorder, request)
+		if recorder.Code != http.StatusNotFound {
+			t.Errorf("remote=%t wrong method returned %d, want 404", remote, recorder.Code)
+		}
+	}
+}
+
 // ── handleTorControlStatus ───────────────────────────────────────────────────
 
 func TestHandleTorControlStatus_NilControl(t *testing.T) {
@@ -238,8 +258,17 @@ func TestHandleTorControlValidate_Success(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("validate = %d, want 200", rec.Code)
 	}
-	if !strings.Contains(rec.Body.String(), "reachable") {
-		t.Errorf("validate body missing message: %q", rec.Body.String())
+	var response struct {
+		Data struct {
+			Valid  bool                `json:"valid"`
+			Errors []map[string]string `json:"errors"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode validate response: %v", err)
+	}
+	if !response.Data.Valid || len(response.Data.Errors) != 0 {
+		t.Errorf("validate response missing contract fields: %q", rec.Body.String())
 	}
 }
 
@@ -254,14 +283,23 @@ func TestHandleTorControlRestart_NilControl(t *testing.T) {
 }
 
 func TestHandleTorControlRestart_Success(t *testing.T) {
-	tc := &fakeTorControl{}
+	tc := &fakeTorControl{onionAddress: "exampleonion.onion"}
 	_, r := newTestServerWithTorControl(tc)
 	rec := doLoopback(r, http.MethodPost, "/server/tor/restart", "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("restart = %d, want 200", rec.Code)
 	}
-	if !strings.Contains(rec.Body.String(), "tor restarted") {
-		t.Errorf("restart body missing success message: %q", rec.Body.String())
+	var response struct {
+		Data struct {
+			Restarted    bool   `json:"restarted"`
+			OnionAddress string `json:"onion_address"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode restart response: %v", err)
+	}
+	if !response.Data.Restarted || response.Data.OnionAddress == "" {
+		t.Errorf("restart response missing contract fields: %q", rec.Body.String())
 	}
 }
 
@@ -272,7 +310,11 @@ func TestHandleTorControlRestart_Error(t *testing.T) {
 	if rec.Code != http.StatusInternalServerError {
 		t.Errorf("restart error = %d, want 500", rec.Code)
 	}
-	if strings.Contains(rec.Body.String(), "tor is not enabled") || !strings.Contains(rec.Body.String(), "Tor control operation failed") {
+	var response map[string]interface{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode restart error: %v", err)
+	}
+	if strings.Contains(rec.Body.String(), "tor is not enabled") || response["error"] != "SERVER_ERROR" {
 		t.Errorf("restart error response must hide internal details: %q", rec.Body.String())
 	}
 }
@@ -307,7 +349,12 @@ func TestTorControlOperationErrorsHideInternalDetails(t *testing.T) {
 		if rec.Code != http.StatusInternalServerError {
 			t.Errorf("%s %s status = %d, want 500", request.method, request.path, rec.Code)
 		}
-		if strings.Contains(rec.Body.String(), privateDetail) || !strings.Contains(rec.Body.String(), "Tor control operation failed") {
+		var response map[string]interface{}
+		if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+			t.Errorf("%s %s decode error: %v", request.method, request.path, err)
+			continue
+		}
+		if strings.Contains(rec.Body.String(), privateDetail) || response["error"] != "SERVER_ERROR" {
 			t.Errorf("%s %s exposed internal error details: %q", request.method, request.path, rec.Body.String())
 		}
 	}
@@ -343,7 +390,7 @@ func TestHandleTorControlRegenerate_NilControl(t *testing.T) {
 }
 
 func TestHandleTorControlRegenerate_Success(t *testing.T) {
-	tc := &fakeTorControl{}
+	tc := &fakeTorControl{onionAddress: "previous.onion"}
 	_, r := newTestServerWithTorControl(tc)
 	rec := doLoopback(r, http.MethodPost, "/server/tor/regenerate", `{"confirm":true}`)
 	if rec.Code != http.StatusOK {
@@ -351,6 +398,17 @@ func TestHandleTorControlRegenerate_Success(t *testing.T) {
 	}
 	if !strings.Contains(rec.Body.String(), "regenerated.onion") {
 		t.Errorf("regenerate body missing new address: %q", rec.Body.String())
+	}
+	var response struct {
+		Data struct {
+			PreviousAddress string `json:"previous_address"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode regenerate response: %v", err)
+	}
+	if response.Data.PreviousAddress != "previous.onion" {
+		t.Errorf("regenerate body missing previous address: %q", rec.Body.String())
 	}
 }
 

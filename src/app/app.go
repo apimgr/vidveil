@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
+	"crypto/tls"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -19,6 +20,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -57,8 +59,17 @@ import (
 	"github.com/apimgr/vidveil/src/server/service/ssl"
 	"github.com/apimgr/vidveil/src/server/service/system"
 	"github.com/apimgr/vidveil/src/server/service/tor"
+	"github.com/apimgr/vidveil/src/server/service/urlvar"
 	signalpkg "github.com/apimgr/vidveil/src/server/signal"
+	"github.com/apimgr/vidveil/src/svcmgr"
 )
+
+func setPGPKeyURLFromDetectedHost(appConfig *config.AppConfig) {
+	appConfig.Web.Security.PGPKeyURL = ""
+	if publicURL := appConfig.GetPublicURL(); publicURL != "" {
+		appConfig.Web.Security.PGPKeyURL = strings.TrimRight(publicURL, "/") + "/.well-known/pgp-key.asc"
+	}
+}
 
 func pingDatabaseForRecovery(db *database.AppDatabase) error {
 	if db == nil {
@@ -98,6 +109,13 @@ func appendConfiguredBaseURL(displayURL, baseURL string) string {
 		return displayURL
 	}
 	return strings.TrimRight(displayURL, "/") + "/" + strings.Trim(baseURL, "/")
+}
+
+func startupBannerURLs(displayURL string) []string {
+	if strings.TrimSpace(displayURL) == "" {
+		return nil
+	}
+	return []string{displayURL}
 }
 
 func probeDataDirectoryWrite(dataDir string) error {
@@ -192,6 +210,16 @@ func applySchedulerConfig(sched *scheduler.Scheduler, appConfig *config.AppConfi
 			logger.Warn("failed to apply configured scheduler task state", map[string]interface{}{"task_id": id, "enabled": enabled, "error": err.Error()})
 		}
 	}
+}
+
+func registeredSchedulerTaskIDs(sched *scheduler.Scheduler) []string {
+	tasks := sched.ListTasks()
+	ids := make([]string, 0, len(tasks))
+	for _, task := range tasks {
+		ids = append(ids, task.ID)
+	}
+	sort.Strings(ids)
+	return ids
 }
 
 func handleSchedulerCommand(sched *scheduler.Scheduler, args []string, appConfig *config.AppConfig, configPath string, logger *logging.AppLogger) int {
@@ -427,22 +455,22 @@ func parseUpdateArgs(rest []string) (cmd, arg string, consumed int) {
 	return cmd, arg, consumed
 }
 
-// applyPortOverride sets cfg.Server.Port from an explicit port value
+// applyPortOverride sets the configured server port from an explicit port value
 // (--port flag or PORT env var) and persists the change to
 // server.yml immediately. Per AI.md PART 5 Port Rules: "Once a port is
 // selected (randomly or specified), it is saved to server.yml and persists
 // across restarts" - so an explicit override must be written to disk right
 // away, not only the randomly-generated first-run port. Returns true if the
 // config file was rewritten.
-func applyPortOverride(cfg *config.AppConfig, port, configPath string) (bool, error) {
-	priorPort := cfg.Server.Port
+func applyPortOverride(appConfig *config.AppConfig, port, configPath string) (bool, error) {
+	priorPort := appConfig.Server.Port
 	if port != "" {
-		cfg.Server.Port = port
+		appConfig.Server.Port = port
 	}
-	if cfg.Server.Port == priorPort {
+	if appConfig.Server.Port == priorPort {
 		return false, nil
 	}
-	if err := config.SaveAppConfig(cfg, configPath); err != nil {
+	if err := config.SaveAppConfig(appConfig, configPath); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -476,7 +504,6 @@ func Run(ctx context.Context, serverConfig config.ServerConfig) (runErr error) {
 		serverConfig.Server.Tor.Expose = false
 		serverConfig.Server.I2P.Enabled = false
 		serverConfig.Server.SSL.Enabled = false
-		serverConfig.Server.Notifications.Email.Enabled = false
 	}
 	loadedServerConfig = &serverConfig
 	defer func() {
@@ -507,6 +534,148 @@ func Run(ctx context.Context, serverConfig config.ServerConfig) (runErr error) {
 		requestExit(75)
 	}
 	return runErr
+}
+
+func dispatchRuntimeCommand(sub []string, configDir, dataDir, serviceLanguage string) bool {
+	if len(sub) == 0 {
+		return false
+	}
+	rest := sub[1:]
+	switch sub[0] {
+	case "--status":
+		requestExit(checkStatus())
+		return true
+	case "--shell":
+		dispatchShellCommand(rest)
+		return true
+	case "--service":
+		if len(rest) == 0 {
+			fmt.Fprintln(os.Stderr, serviceText(cliOutputLocale(serviceLanguage, configDir, dataDir), "cli.service.dispatch_usage"))
+			requestExit(2)
+		}
+		handleServiceCommand(rest[0], configDir, dataDir, serviceLanguage)
+		return true
+	case "--update":
+		command, argument, _ := parseUpdateArgs(rest)
+		handleUpdateCommand(command, argument)
+		return true
+	case "--maintenance":
+		return dispatchMaintenanceCommand(rest, configDir, dataDir)
+	default:
+		return false
+	}
+}
+
+func dispatchShellCommand(arguments []string) {
+	if len(arguments) == 0 {
+		fmt.Fprintln(os.Stderr, "Usage: --shell [completions|init] [SHELL]")
+		requestExit(2)
+		return
+	}
+	shell := ""
+	if len(arguments) > 1 && !strings.HasPrefix(arguments[1], "-") {
+		shell = arguments[1]
+	}
+	handleShellCommand(arguments[0], shell)
+	requestExit(0)
+}
+
+func dispatchMaintenanceCommand(arguments []string, configDir, dataDir string) bool {
+	if len(arguments) == 0 {
+		return false
+	}
+	if arguments[0] == "tor" {
+		requestExit(handleTorCommand(arguments[1:], configDir, dataDir))
+		return true
+	}
+	if arguments[0] == "scheduler" {
+		return false
+	}
+	if arguments[0] == "update" {
+		command, argument, _ := parseUpdateArgs(arguments[1:])
+		handleUpdateCommand(command, argument)
+		return true
+	}
+	maintenanceArgument := ""
+	if (arguments[0] == "data" || arguments[0] == "security" || arguments[0] == "email" || (arguments[0] == "backup" && len(arguments) > 1 && arguments[1] == "test")) && len(arguments) > 1 {
+		maintenanceArgument = strings.Join(arguments[1:], " ")
+	} else if len(arguments) > 1 && !strings.HasPrefix(arguments[1], "--") {
+		maintenanceArgument = arguments[1]
+	}
+	handleMaintenanceCommand(arguments[0], maintenanceArgument, configDir, dataDir)
+	return true
+}
+
+func applyLoadedRuntimeConfig(appConfig *config.AppConfig, runtimeConfig config.RuntimeConfig, configPath, mode string) string {
+	appConfig.Runtime = runtimeConfig
+	appConfig.Runtime.ConfigPath = configPath
+	if appConfig.Runtime.Address == "" {
+		appConfig.Runtime.Address = appConfig.Server.Address
+	}
+	if appConfig.Runtime.Port == "" {
+		appConfig.Runtime.Port = appConfig.Server.Port
+	}
+	if appConfig.Runtime.Mode == "" {
+		appConfig.Runtime.Mode = appConfig.Server.Mode
+	}
+	if runtimeConfig.TestMode {
+		appConfig.Server.Tor.UseNetwork = false
+		appConfig.Server.Tor.Expose = false
+		appConfig.Server.I2P.Enabled = false
+		appConfig.Server.SSL.Enabled = false
+	}
+	if mode == "" {
+		mode = appConfig.Server.Mode
+	}
+	return mode
+}
+
+func applyServerOverrides(appConfig *config.AppConfig, address, port, baseURL, mode, configPath string) error {
+	if address != "" {
+		appConfig.Server.Address = address
+	}
+	_, portErr := applyPortOverride(appConfig, port, configPath)
+	if baseURL != "" {
+		appConfig.Server.BaseURL = baseURL
+	} else if appConfig.Server.BaseURL == "" {
+		appConfig.Server.BaseURL = "/"
+	}
+	if mode != "" {
+		appConfig.Server.Mode = config.NormalizeMode(mode)
+	} else if appConfig.Server.Mode == "" {
+		appConfig.Server.Mode = "production"
+	} else {
+		appConfig.Server.Mode = config.NormalizeMode(appConfig.Server.Mode)
+	}
+	return portErr
+}
+
+func startupDirectoriesToOwn(paths *config.AppPaths, i2pEnabled bool) []string {
+	dbDir := config.GetDatabaseDir(paths.Data)
+	torDataDir := filepath.Join(paths.Data, "tor")
+	directories := []string{
+		paths.Config,
+		paths.Data,
+		dbDir,
+		paths.Cache,
+		paths.Log,
+		paths.Backup,
+		filepath.Join(paths.Data, "update"),
+		pathpkg.GetMaintenanceLockDir(paths.Data),
+		torDataDir,
+		filepath.Join(torDataDir, "site"),
+	}
+	if runtime.GOOS == "linux" && paths.PIDFile == pathpkg.GetDefaultPIDFile(true) {
+		directories = append(directories, filepath.Dir(paths.PIDFile))
+	}
+	if i2pEnabled {
+		directories = append(directories,
+			filepath.Join(paths.Config, "i2p"),
+			filepath.Join(paths.Data, "i2p"),
+			filepath.Join(paths.Data, "i2p", "site"),
+		)
+	}
+	return directories
 }
 
 func run(ctx context.Context) error {
@@ -624,87 +793,10 @@ func run(ctx context.Context) error {
 	setPathEnv("BASEURL", baseURL)
 	setPathEnv("LANG", langFlag)
 
-	// Per AI.md PARTS 8/22/31: sub-command dispatch. Each verb runs its handler
-	// and exits; only a bare server invocation falls through to start the server.
-	if len(sub) > 0 {
-		rest := sub[1:]
-		switch sub[0] {
-		case "--status":
-			requestExit(checkStatus())
-
-		case "--shell":
-			// Per AI.md PART 8: --shell completions [SHELL] | --shell init [SHELL].
-			if len(rest) == 0 {
-				fmt.Fprintln(os.Stderr, "Usage: --shell [completions|init] [SHELL]")
-				requestExit(1)
-			}
-			shell := ""
-			if len(rest) > 1 && !strings.HasPrefix(rest[1], "-") {
-				shell = rest[1]
-			}
-			handleShellCommand(rest[0], shell)
-			requestExit(0)
-
-		case "--service":
-			if len(rest) == 0 {
-				fmt.Fprintln(os.Stderr, serviceText(cliOutputLocale(serviceLanguage, configDir, dataDir), "cli.service.dispatch_usage"))
-				requestExit(1)
-			}
-			handleServiceCommand(rest[0], configDir, dataDir, serviceLanguage)
-			return nil
-
-		case "--update":
-			// AI.md PART 22: --update [check|yes|branch {stable|beta|devel}].
-			uCmd, uArg, _ := parseUpdateArgs(rest)
-			handleUpdateCommand(uCmd, uArg)
-			return nil
-
-		case "--maintenance":
-			// A bare --maintenance with no sub-command falls through to a normal
-			// server start (matches the prior parser).
-			if len(rest) > 0 {
-				if rest[0] == "tor" {
-					// AI.md PART 31: --maintenance tor commands control the
-					// process-owned Tor instance through the loopback channel.
-					requestExit(handleTorCommand(rest[1:], configDir, dataDir))
-				}
-				if rest[0] == "scheduler" {
-					// Dispatch after the normal service graph registers the exact same
-					// task callbacks used by the long-running server.
-					break
-				}
-				// Per AI.md PART 22: "--maintenance update [cmd]" is an alias for
-				// "--update [cmd]".
-				if rest[0] == "update" {
-					uCmd, uArg, _ := parseUpdateArgs(rest[1:])
-					handleUpdateCommand(uCmd, uArg)
-					return nil
-				}
-				// Per AI.md PART 21: no --password flag; the password is prompted
-				// interactively, so only a non-flag operand is taken here.
-				maintArg := ""
-				if (rest[0] == "data" || rest[0] == "security" || rest[0] == "email" || (rest[0] == "backup" && len(rest) > 1 && rest[1] == "test")) && len(rest) > 1 {
-					maintArg = strings.Join(rest[1:], " ")
-				} else if len(rest) > 1 && !strings.HasPrefix(rest[1], "--") {
-					maintArg = rest[1]
-				}
-				handleMaintenanceCommand(rest[0], maintArg, configDir, dataDir)
-				return nil
-			}
-		}
-	}
-
-	var stagedUpdateErr error
-	if startedElevated && runtime.GOOS != "windows" {
-		paths := config.GetAppPaths(configDir, dataDir)
-		maint := maintenance.NewMaintenanceManager(paths.Config, paths.Data, version.GetVersion())
-		maint.SetBuildEpoch(buildEpoch())
-		if err := maint.ApplyStagedUpdateContext(ctx); err != nil {
-			if cleanupErr := maint.FailStagedUpdate(err); cleanupErr != nil {
-				err = errors.Join(err, cleanupErr)
-			}
-			stagedUpdateErr = err
-		}
+	// Subcommands that need the running scheduler return false until the
+	// server graph has registered the same task callbacks as normal startup.
+	if dispatchRuntimeCommand(sub, configDir, dataDir, serviceLanguage) {
+		return nil
 	}
 
 	peekConfigDir := configDir
@@ -739,28 +831,8 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("failed to load configuration: %w", err)
 	}
-	appConfig.Runtime = runtimeConfig
-	appConfig.Runtime.ConfigPath = configPath
-	if appConfig.Runtime.Address == "" {
-		appConfig.Runtime.Address = appConfig.Server.Address
-	}
-	if appConfig.Runtime.Port == "" {
-		appConfig.Runtime.Port = appConfig.Server.Port
-	}
-	if appConfig.Runtime.Mode == "" {
-		appConfig.Runtime.Mode = appConfig.Server.Mode
-	}
-	if testMode {
-		appConfig.Server.Tor.UseNetwork = false
-		appConfig.Server.Tor.Expose = false
-		appConfig.Server.I2P.Enabled = false
-		appConfig.Server.SSL.Enabled = false
-		appConfig.Server.Notifications.Email.Enabled = false
-	}
+	modeStr = applyLoadedRuntimeConfig(appConfig, runtimeConfig, configPath, modeStr)
 	loadedServerConfig = appConfig
-	if modeStr == "" {
-		modeStr = appConfig.Server.Mode
-	}
 	mode.InitializeAppModeWithDebugOverride(modeStr, debug, runtimeConfig.DebugSet)
 	svcmetrics.InitMetricsAppInfo(version.GetVersion(), version.CommitID, version.BuildTime, runtime.Version())
 	if err := svcmetrics.ConfigureHTTPBuckets(appConfig.Server.Metrics.DurationBuckets, appConfig.Server.Metrics.SizeBuckets); err != nil {
@@ -774,6 +846,14 @@ func run(ctx context.Context) error {
 
 	// Get paths early so we can override log directory
 	paths := config.GetAppPaths(configDir, dataDir)
+	updateAttempt := maintenance.PendingUpdateAttemptFromEnvironment()
+	updateManager := maintenance.NewMaintenanceManager(paths.Config, paths.Data, version.GetVersion())
+	updateManager.SetBuildEpoch(buildEpoch())
+	updateReadiness, err := updateManager.BeginUpdateReadiness(updateAttempt)
+	if err != nil {
+		return fmt.Errorf("start update readiness watchdog: %w", err)
+	}
+	defer updateReadiness.Stop()
 
 	// Ensure system user/group and set directory ownership per AI.md PART 23
 	// "Binary handles EVERYTHING else: directories, permissions, user/group, Tor, etc."
@@ -785,31 +865,7 @@ func run(ctx context.Context) error {
 	// owned by the service user before privilege drop, not created later
 	// by the Tor goroutine (which raced the drop and caused permission
 	// errors on the hidden-service key file).
-	dbDir := config.GetDatabaseDir(paths.Data)
-	torDataDir := filepath.Join(paths.Data, "tor")
-	torSiteDir := filepath.Join(torDataDir, "site")
-	dirsToOwn := []string{
-		paths.Config,
-		paths.Data,
-		dbDir,
-		paths.Cache,
-		paths.Log,
-		paths.Backup,
-		filepath.Join(paths.Data, "update"),
-		pathpkg.GetMaintenanceLockDir(paths.Data),
-		torDataDir,
-		torSiteDir,
-	}
-	if runtime.GOOS == "linux" && paths.PIDFile == pathpkg.GetDefaultPIDFile(true) {
-		dirsToOwn = append(dirsToOwn, filepath.Dir(paths.PIDFile))
-	}
-	if appConfig.Server.I2P.Enabled {
-		dirsToOwn = append(dirsToOwn,
-			filepath.Join(paths.Config, "i2p"),
-			filepath.Join(paths.Data, "i2p"),
-			filepath.Join(paths.Data, "i2p", "site"),
-		)
-	}
+	dirsToOwn := startupDirectoriesToOwn(paths, appConfig.Server.I2P.Enabled)
 	if !testMode {
 		uid, gid, err := system.EnsureSystemUser(appName, dirsToOwn)
 		if err != nil {
@@ -848,27 +904,9 @@ func run(ctx context.Context) error {
 		defer func() { _ = signalpkg.RemovePIDFile(pidFile) }()
 	}
 
-	// Override with command line flags
-	if address != "" {
-		appConfig.Server.Address = address
-	}
-	if _, err := applyPortOverride(appConfig, port, configPath); err != nil {
+	// Apply command line overrides after config and runtime paths are resolved.
+	if err := applyServerOverrides(appConfig, address, port, baseURL, modeStr, configPath); err != nil {
 		fmt.Fprintf(os.Stderr, terminal.WarningIcon()+" Failed to persist port to config: %v\n", err)
-	}
-	// Per AI.md PART 12: CLI --baseurl overrides server.baseurl config value.
-	if baseURL != "" {
-		appConfig.Server.BaseURL = baseURL
-	} else if appConfig.Server.BaseURL == "" {
-		appConfig.Server.BaseURL = "/"
-	}
-
-	// Apply mode (CLI > env > config, normalized)
-	if modeStr != "" {
-		appConfig.Server.Mode = config.NormalizeMode(modeStr)
-	} else if appConfig.Server.Mode == "" {
-		appConfig.Server.Mode = "production"
-	} else {
-		appConfig.Server.Mode = config.NormalizeMode(appConfig.Server.Mode)
 	}
 
 	// Initialize database per AI.md PART 10
@@ -929,9 +967,6 @@ func run(ctx context.Context) error {
 	logger.SetAuditMirror(func(entry logging.AuditEntry) error {
 		return migrationMgr.InsertAuditMirror(context.Background(), entry)
 	})
-	if stagedUpdateErr != nil {
-		logger.Error("staged update could not be installed; continuing with current binary", map[string]interface{}{"error": stagedUpdateErr.Error()})
-	}
 	logger.ReportAuditChainIssue()
 	defer logger.Close()
 	for _, key := range appConfig.GeneratedSecretKeys {
@@ -970,7 +1005,7 @@ func run(ctx context.Context) error {
 	if !databaseReady {
 		ipBlockDB = nil
 	}
-	ipBlockSvc, err := ipblock.New(context.Background(), ipBlockDB, appConfig.Server.Security.Allowlist, appConfig.Server.Security.BlockedIPs)
+	ipBlockSvc, err := ipblock.NewIPBlockService(context.Background(), ipBlockDB, appConfig.Server.Security.Allowlist, appConfig.Server.Security.BlockedIPs)
 	if err != nil {
 		return fmt.Errorf("initialize IP block service: %w", err)
 	}
@@ -1005,14 +1040,23 @@ func run(ctx context.Context) error {
 	}
 
 	// Register all built-in tasks per AI.md PART 18
+	urlvar.RefreshPublicIP()
+	var cacheWarmServer *server.Server
+	serviceManager := svcmgr.NewServiceManager(appName, "", paths.Config, paths.Data)
 	if err := sched.RegisterBuiltinTasks(scheduler.BuiltinTaskFuncs{
 		SSLRenewal: func(ctx context.Context) error {
 			// SSL certificate renewal check per PART 15
 			if !appConfig.Server.SSL.Enabled {
 				return nil
 			}
+			certInfo, certInfoErr := sslSvc.GetCertInfo()
+			if certInfoErr == nil && cacheWarmServer != nil {
+				cacheWarmServer.NotifySSLExpiring(certInfo.Domain, certInfo.DaysLeft, certInfo.NotAfter)
+			}
 			if sslSvc.NeedsRenewal() {
-				return sslSvc.RenewCertificate(ctx)
+				if err := sslSvc.RenewCertificate(ctx); err != nil {
+					return err
+				}
 			}
 			return nil
 		},
@@ -1023,12 +1067,22 @@ func run(ctx context.Context) error {
 			}
 			err := geoipSvc.Update(ctx)
 			healthRegistry.Refresh()
+			if err == nil && cacheWarmServer != nil {
+				if warmErr := cacheWarmServer.WarmDatasetCache(ctx); warmErr != nil {
+					logger.Warn("dataset cache warming failed after GeoIP update", map[string]interface{}{"error": warmErr.Error()})
+				}
+			}
 			return err
 		},
 		BlocklistUpdate: func(ctx context.Context) error {
 			// IP/domain blocklist update per PART 11
 			err := blocklistSvc.Update(ctx)
 			healthRegistry.Refresh()
+			if err == nil && cacheWarmServer != nil {
+				if warmErr := cacheWarmServer.WarmDatasetCache(ctx); warmErr != nil {
+					logger.Warn("dataset cache warming failed after blocklist update", map[string]interface{}{"error": warmErr.Error()})
+				}
+			}
 			return err
 		},
 		CVEUpdate: func(ctx context.Context) error {
@@ -1037,7 +1091,7 @@ func run(ctx context.Context) error {
 			healthRegistry.Refresh()
 			return err
 		},
-		DatasetHealthRefresh: func(context.Context) error {
+		HealthProbe: func(context.Context) error {
 			healthRegistry.Refresh()
 			return svcmetrics.RefreshOwnerTokenMetrics(store)
 		},
@@ -1089,8 +1143,17 @@ func run(ctx context.Context) error {
 			if err != nil {
 				return err
 			}
+			removedViewNonces, err := cleanupExpired(`DELETE FROM token_view_nonces WHERE nonce IN (
+				SELECT nonce FROM token_view_nonces WHERE expires_at <= ? LIMIT ?
+			)`, "token view nonces", time.Now().Unix())
+			if err != nil {
+				return err
+			}
 			if removed > 0 {
 				logger.Info("expired API tokens removed", map[string]interface{}{"count": removed})
+			}
+			if removedViewNonces > 0 {
+				logger.Debug("expired token view nonces removed", map[string]interface{}{"count": removedViewNonces})
 			}
 			if removedChallenges > 0 {
 				logger.Info("expired CAPTCHA challenges removed", map[string]interface{}{"count": removedChallenges})
@@ -1116,7 +1179,7 @@ func run(ctx context.Context) error {
 			maint.SetLogger(logger)
 			maint.SetLogger(logger)
 			retention := appConfig.Server.Backup.Retention
-			return maint.BackupDailyFull(maintenance.BackupOptions{
+			if err := maint.BackupDailyFull(maintenance.BackupOptions{
 				Password:       appConfig.Server.Backup.EncryptionPassword,
 				IncludeData:    true,
 				MaxBackups:     retention.MaxBackups,
@@ -1125,7 +1188,18 @@ func run(ctx context.Context) error {
 				KeepYearly:     retention.KeepYearly,
 				MaxTotalSize:   retention.MaxTotalSize,
 				ComplianceMode: appConfig.Server.Compliance.IsEnabled(),
-			})
+			}); err != nil {
+				return err
+			}
+			backups, err := maint.ListBackups()
+			if err != nil {
+				logger.Warn("could not read completed backup metadata", map[string]interface{}{"error": err.Error()})
+				return nil
+			}
+			if len(backups) > 0 && cacheWarmServer != nil {
+				cacheWarmServer.NotifyBackupComplete(backups[0].Filename, backups[0].SizeHuman)
+			}
+			return nil
 		},
 		BackupHourly: func(ctx context.Context) error {
 			// Hourly incremental backup per AI.md PART 18/21 (disabled by default)
@@ -1137,7 +1211,18 @@ func run(ctx context.Context) error {
 			maint.SetDatabase(store)
 			maint.SetDiskThreshold(appConfig.Server.Maintenance.Cleanup.DiskThreshold)
 			maint.SetLogger(logger)
-			return maint.BackupIncrementalWithPassword("", appConfig.Server.Backup.EncryptionPassword)
+			if err := maint.BackupIncrementalWithPassword("", appConfig.Server.Backup.EncryptionPassword); err != nil {
+				return err
+			}
+			backups, err := maint.ListBackups()
+			if err != nil {
+				logger.Warn("could not read completed backup metadata", map[string]interface{}{"error": err.Error()})
+				return nil
+			}
+			if len(backups) > 0 && cacheWarmServer != nil {
+				cacheWarmServer.NotifyBackupComplete(backups[0].Filename, backups[0].SizeHuman)
+			}
+			return nil
 		},
 		HealthcheckSelf: func(ctx context.Context) error {
 			// Self health check per PART 13
@@ -1175,36 +1260,54 @@ func run(ctx context.Context) error {
 			// Notify-only unless update.auto_install is true; honors update.defer_days
 			maint := maintenance.NewMaintenanceManager(paths.Config, paths.Data, version.GetVersion())
 			maint.SetBuildEpoch(buildEpoch())
-			info, err := maint.CheckUpdateContext(ctx)
+			maint.SetDatabase(store)
+			deferDays := appConfig.Server.Update.DeferDays
+			info, err := maint.CheckUpdateContextWithDefer(ctx, deferDays)
 			if err != nil {
 				return fmt.Errorf("update check: %w", err)
+			}
+			if err := maint.RecordUpdateCheck(ctx, info, time.Now().UTC()); err != nil {
+				return fmt.Errorf("persist update check: %w", err)
 			}
 			if !info.UpdateAvailable {
 				return nil
 			}
-			// Apply defer_days gate: skip releases younger than defer_days
-			deferDays := appConfig.Server.Update.DeferDays
-			if deferDays > 0 && !info.PublishedAt.IsZero() {
-				cutoff := info.PublishedAt.AddDate(0, 0, deferDays)
-				if time.Now().Before(cutoff) {
-					return nil
-				}
+			claimed, claimErr := maint.ClaimUpdateAvailableNotification(ctx, info.LatestVersion)
+			if claimErr != nil {
+				return fmt.Errorf("claim update notification: %w", claimErr)
 			}
-			// Notify via structured log — event consumed by the email/webhook notification path
-			logger.Info("update available", map[string]interface{}{
-				"current": info.CurrentVersion,
-				"latest":  info.LatestVersion,
-				"url":     info.ReleaseURL,
-			})
+			manualCommand := "vidveil --update yes"
+			if runtime.GOOS == "windows" {
+				manualCommand += " from an elevated prompt"
+			} else if !startedElevated && serviceManager.SystemServiceInstalled() {
+				manualCommand = "sudo " + manualCommand
+			}
+			if claimed {
+				if cacheWarmServer != nil {
+					cacheWarmServer.NotifyUpdateAvailable(info.CurrentVersion, info.LatestVersion, maint.GetUpdateBranch(), manualCommand)
+				}
+				logger.Warn("update available", map[string]interface{}{
+					"current": info.CurrentVersion,
+					"latest":  info.LatestVersion,
+					"url":     info.ReleaseURL,
+				})
+			}
 			// Auto-install only when explicitly configured
 			if appConfig.Server.Update.AutoInstall {
 				if !startedElevated || runtime.GOOS == "windows" {
 					maint.RecordUpdateSkipped(info.LatestVersion, "not_elevated")
-					logger.Info("update install skipped; run vidveil --update yes with elevated privileges", map[string]interface{}{"version": info.LatestVersion})
+					logger.Info("update install skipped; use the manual update command", map[string]interface{}{"version": info.LatestVersion, "command": manualCommand})
 					return nil
 				}
 				if err := maint.StageUpdateContext(ctx, info.LatestVersion, info.DownloadURL); err != nil {
 					return err
+				}
+				if !serviceManager.SupportsUpdateRestart() {
+					if cacheWarmServer != nil {
+						cacheWarmServer.NotifyUpdateStaged(info.LatestVersion)
+					}
+					logger.Info("update staged; manual service restart required", map[string]interface{}{"version": info.LatestVersion})
+					return nil
 				}
 				logger.Info("update staged; requesting supervised restart", map[string]interface{}{"version": info.LatestVersion})
 				signalpkg.RequestUpdateRestart()
@@ -1213,6 +1316,10 @@ func run(ctx context.Context) error {
 		},
 		KeyserverRetry: func(ctx context.Context) error {
 			return pgpKeyserverRetry(ctx, paths.Config, paths.Data)
+		},
+		PublicIPRefresh: func(context.Context) error {
+			urlvar.RefreshPublicIP()
+			return nil
 		},
 	}); err != nil {
 		logger.Error("failed to register built-in scheduler tasks", map[string]interface{}{"error": err.Error()})
@@ -1230,6 +1337,7 @@ func run(ctx context.Context) error {
 
 	// Create server with migration manager, scheduler, and logger per AI.md PART 11
 	srv := server.NewServer(appConfig, configDir, dataDir, engineMgr, migrationMgr, sched, logger)
+	cacheWarmServer = srv
 	if !databaseReady {
 		now := time.Now().UTC()
 		retryInterval, parseErr := time.ParseDuration(appConfig.Server.Maintenance.SelfHealing.RetryInterval)
@@ -1280,13 +1388,55 @@ func run(ctx context.Context) error {
 
 	// Set blocklist service for IP/domain blocklist middleware per AI.md PART 11
 	srv.SetBlocklistService(blocklistSvc)
+	if err := srv.WarmDatasetCache(context.Background()); err != nil {
+		logger.Warn("initial dataset cache warming failed", map[string]interface{}{"error": err.Error()})
+	}
 	srv.SetIPBlockService(ipBlockSvc)
+	updateManager.SetLogger(logger)
+	if runtime.GOOS != "windows" && startedElevated {
+		recovery, recoveryErr := updateManager.RecoverPendingUpdate(updateAttempt)
+		if recoveryErr != nil {
+			srv.NotifyUpdateFailure("unknown", "unknown", "recovery", "pending update recovery failed; the backup was retained for manual recovery")
+			return fmt.Errorf("recover pending update: %w", recoveryErr)
+		}
+		if recovery != nil && recovery.Installed {
+			srv.NotifyUpdateInstalled(recovery.PreviousVersion, recovery.AttemptedVersion)
+		}
+		if recovery != nil && recovery.RolledBack {
+			srv.NotifyUpdateFailure(recovery.PreviousVersion, recovery.AttemptedVersion, recovery.FailureStage, recovery.Reason)
+			if err := updateManager.RestartAfterUpdate(); err != nil {
+				return fmt.Errorf("restart restored update binary: %w", err)
+			}
+			return fmt.Errorf("restored previous update binary; restart did not replace this process")
+		}
+		if startedElevated {
+			if err := updateManager.ApplyStagedUpdateContext(ctx); err != nil {
+				cleanupErr := updateManager.FailStagedUpdate(err)
+				updateErr := errors.Join(err, cleanupErr)
+				currentExecutable, resolveErr := os.Executable()
+				if resolveErr == nil && startedElevated {
+					currentExecutable, resolveErr = filepath.EvalSymlinks(currentExecutable)
+				}
+				pending, pendingErr := false, resolveErr
+				if pendingErr == nil {
+					pending, pendingErr = maintenance.PendingUpdateArtifactPresent(currentExecutable)
+				}
+				if pendingErr != nil || pending {
+					srv.NotifyUpdateFailure("unknown", "unknown", "replacement", "the verified replacement is pending recovery; the service will stop and recover on its next start")
+					return errors.Join(updateErr, pendingErr)
+				}
+				srv.NotifyUpdateFailure(version.GetVersion(), "unknown", "verification", "the update could not be verified or installed; the current version remains active")
+				logger.Error("staged update could not be installed; continuing with current binary", map[string]interface{}{"error": updateErr.Error()})
+			}
+		}
+	}
 
 	// Wire SSL manager for HTTPS serving and ACME challenges per AI.md PART 15
 	srv.SetSSLManager(sslSvc)
 
 	// Start the scheduler only after server handlers and failure notifications
 	// are wired, so startup catch-up runs cannot miss their configured channels.
+	logger.Info("starting scheduler", map[string]interface{}{"registered_tasks": registeredSchedulerTaskIDs(sched)})
 	sched.Start(context.Background())
 	if !cveSvc.HasData() || !cveSvc.HasFreshTrivyData() {
 		if err := sched.RunTaskNow("cve_update"); err != nil {
@@ -1312,13 +1462,17 @@ func run(ctx context.Context) error {
 	configWatcher := config.NewWatcher(configPath, appConfig)
 	var torConfigMu sync.Mutex
 	var torRestartMu sync.Mutex
+	var i2pConfigMu sync.Mutex
 	var smtpConfigMu sync.Mutex
 	lastSMTPHost, lastSMTPPort, lastSMTPMode, _ := email.ResolveSMTPSettings(appConfig.Server.Notifications.Email.SMTP.Host, appConfig.Server.Notifications.Email.SMTP.Port, appConfig.Server.Notifications.Email.SMTP.TLS)
 	lastTorConfig := appConfig.Server.Tor
+	lastI2PConfig := appConfig.Server.I2P
 	lastOperatorToken := appConfig.Server.Token
 	torStartupComplete := make(chan struct{})
+	i2pStartupComplete := make(chan struct{})
 	torStartAttempted := false
 	configWatcher.OnReload(func(newCfg *config.AppConfig) {
+		defer srv.RefreshHealthSnapshot()
 		srv.RefreshActiveRequestLimit()
 		if err := logger.ReloadRemoteSinks(newCfg); err != nil {
 			logger.Warn("remote log sink reload failed", map[string]interface{}{"error": err.Error()})
@@ -1336,25 +1490,19 @@ func run(ctx context.Context) error {
 			logger.Warn(warning, nil)
 		}
 		if reloadedSMTPHost == "" {
-			reloadedSMTPHost, reloadedSMTPPort = email.AutodetectSMTP(email.SMTPAutodetectHosts(newCfg.Server.FQDN), nil)
-			if reloadedSMTPHost != "" {
-				newCfg.Server.Notifications.Email.SMTP.Host = reloadedSMTPHost
-				newCfg.Server.Notifications.Email.SMTP.Port = reloadedSMTPPort
-				if err := config.SaveAppConfig(newCfg, configPath); err != nil {
-					logger.Warn("could not save detected smtp settings after configuration reload", map[string]interface{}{"error": err.Error()})
-				}
-			}
+			reloadedSMTPHost, reloadedSMTPPort = email.AutodetectSMTP(email.SMTPAutodetectHosts(config.GetFQDN()), nil)
 		}
+		srv.SetRuntimeSMTP(reloadedSMTPHost, reloadedSMTPPort)
 		smtpConfigChanged := reloadedSMTPHost != lastSMTPHost || reloadedSMTPPort != lastSMTPPort || reloadedSMTPMode != lastSMTPMode
 		lastSMTPHost, lastSMTPPort, lastSMTPMode = reloadedSMTPHost, reloadedSMTPPort, reloadedSMTPMode
 		if reloadedSMTPHost == "" {
-			newCfg.Server.Notifications.Email.Enabled = false
+			srv.SetEmailTransportAvailable(false)
 			logger.Warn("email.configured=false; no SMTP server is available", nil)
 		} else if err := email.TestSMTPConfigMode(reloadedSMTPHost, reloadedSMTPPort, reloadedSMTPMode); err != nil {
-			newCfg.Server.Notifications.Email.Enabled = false
+			srv.SetEmailTransportAvailable(false)
 			logger.Warn("smtp connection test failed after configuration reload; email features disabled", map[string]interface{}{"host": reloadedSMTPHost, "port": reloadedSMTPPort, "error": err.Error()})
 		} else {
-			newCfg.Server.Notifications.Email.Enabled = true
+			srv.SetEmailTransportAvailable(true)
 		}
 		if smtpConfigChanged && email.SMTPTLSVerificationSkipped(reloadedSMTPHost) && reloadedSMTPMode != "none" {
 			logger.Info("SMTP host "+reloadedSMTPHost+" is a private address: TLS certificate verification skipped", nil)
@@ -1366,6 +1514,10 @@ func run(ctx context.Context) error {
 		torChanged := !reflect.DeepEqual(lastTorConfig, newCfg.Server.Tor)
 		lastTorConfig = newCfg.Server.Tor
 		torConfigMu.Unlock()
+		i2pConfigMu.Lock()
+		i2pChanged := !reflect.DeepEqual(lastI2PConfig, newCfg.Server.I2P)
+		lastI2PConfig = newCfg.Server.I2P
+		i2pConfigMu.Unlock()
 		if torChanged {
 			go func() {
 				<-torStartupComplete
@@ -1381,6 +1533,24 @@ func run(ctx context.Context) error {
 				svcmetrics.SetTorState(torSvc.IsEnabled(), torSvc.IsRunning(),
 					torSvc.GetStatus() == tor.TorServiceStatusConnected)
 				serveTorProxy(torSvc.GetProxyListener())
+			}()
+		}
+		if i2pChanged {
+			reloadedI2PConfig := newCfg.Server.I2P
+			go func() {
+				<-i2pStartupComplete
+				oldListener := i2pSvc.Listener()
+				if err := i2pSvc.UpdateConfig(context.Background(), reloadedI2PConfig); err != nil {
+					logger.Warn("I2P restart after configuration reload failed", map[string]interface{}{"error": err.Error()})
+					return
+				}
+				appConfig.Server.I2P.Address = i2pSvc.Address()
+				newListener := i2pSvc.Listener()
+				if oldListener == nil && newListener != nil {
+					if err := srv.ServeOn(newListener); err != nil && err != http.ErrServerClosed {
+						logger.Warn("I2P backend listener failed after configuration reload", map[string]interface{}{"error": err.Error()})
+					}
+				}
 			}()
 		}
 		if operatorTokenChanged {
@@ -1459,13 +1629,34 @@ func run(ctx context.Context) error {
 		fmt.Printf(terminal.UserIcon()+" Dropped privileges to %s\n", appName)
 	}
 
-	i2pStartupComplete := make(chan struct{})
 	if appConfig.Server.I2P.Enabled {
 		go func() {
 			defer close(i2pStartupComplete)
-			if err := i2pSvc.Start(i2pCtx); err != nil {
+			var startErr error
+			for attempt, delay := range [...]time.Duration{0, 30 * time.Second, 60 * time.Second, 120 * time.Second} {
+				if attempt > 0 {
+					if startErr == nil || i2pSvc.State() != "error" || !strings.Contains(startErr.Error(), "i2pd SAM startup timed out") {
+						break
+					}
+					timer := time.NewTimer(delay)
+					select {
+					case <-i2pCtx.Done():
+						if !timer.Stop() {
+							<-timer.C
+						}
+						return
+					case <-timer.C:
+					}
+				}
+				startErr = i2pSvc.Start(i2pCtx)
+				if startErr == nil {
+					break
+				}
+				logger.Warn("I2P eepsite startup attempt failed", map[string]interface{}{"attempt": attempt + 1, "error": startErr.Error()})
+			}
+			if startErr != nil {
 				if i2pCtx.Err() == nil {
-					logger.Warn("I2P eepsite unavailable", map[string]interface{}{"error": err.Error()})
+					logger.Warn("I2P eepsite unavailable", map[string]interface{}{"error": startErr.Error()})
 				}
 				return
 			}
@@ -1542,7 +1733,7 @@ func run(ctx context.Context) error {
 		// Per AI.md PART 8: Display Rules
 		// - Never show: 0.0.0.0, 127.0.0.1, localhost
 		// - Show only: One address, the most relevant
-		displayAddr := getDisplayAddress(appConfig)
+		displayAddr := getDisplayAddress(appConfig, primaryPort)
 
 		// Console output per AI.md PART 7
 		// First run = settings table is empty (no config rows exist yet)
@@ -1561,10 +1752,10 @@ func run(ctx context.Context) error {
 			// Per PART 17: Test configured SMTP on every startup
 			if err := email.TestSMTPConfigMode(smtpHost, smtpPort, smtpTLSMode); err == nil {
 				smtpInfo = fmt.Sprintf("%s:%d", smtpHost, smtpPort)
-				appConfig.Server.Notifications.Email.Enabled = true
+				srv.SetEmailTransportAvailable(true)
 			} else {
 				// Per PART 17: On failure disable email, log a warning, keep running, retry next startup
-				appConfig.Server.Notifications.Email.Enabled = false
+				srv.SetEmailTransportAvailable(false)
 				logger.Warn("smtp connection test failed, email features disabled until next startup", map[string]interface{}{
 					"host":  smtpHost,
 					"port":  smtpPort,
@@ -1572,25 +1763,17 @@ func run(ctx context.Context) error {
 				})
 			}
 		} else {
-			// Per PART 17: Auto-detect on first run if no host configured
-			detectedHost, detectedPort := email.AutodetectSMTP(email.SMTPAutodetectHosts(appConfig.Server.FQDN), nil)
+			// Auto-detect a transient relay when no host is configured.
+			detectedHost, detectedPort := email.AutodetectSMTP(email.SMTPAutodetectHosts(config.GetFQDN()), nil)
 			if detectedHost != "" && detectedPort > 0 {
+				smtpHost = detectedHost
+				srv.SetRuntimeSMTP(detectedHost, detectedPort)
+				srv.SetEmailTransportAvailable(true)
 				smtpInfo = fmt.Sprintf("%s:%d (auto)", detectedHost, detectedPort)
-				appConfig.Server.Notifications.Email.SMTP.Host = detectedHost
-				appConfig.Server.Notifications.Email.SMTP.Port = detectedPort
-				appConfig.Server.Notifications.Email.Enabled = true
-				// Per PART 17: Persist the detected host:port to server.yml
-				if err := config.SaveAppConfig(appConfig, configPath); err != nil {
-					logger.Warn("could not save detected smtp settings to server.yml", map[string]interface{}{
-						"host":  detectedHost,
-						"port":  detectedPort,
-						"error": err.Error(),
-					})
-				}
 			}
 		}
 		if smtpHost == "" {
-			appConfig.Server.Notifications.Email.Enabled = false
+			srv.SetEmailTransportAvailable(false)
 			logger.Warn("email.configured=false; no SMTP server is available", nil)
 		}
 		if smtpHost != "" && email.SMTPTLSVerificationSkipped(smtpHost) && smtpTLSMode != "none" {
@@ -1605,11 +1788,16 @@ func run(ctx context.Context) error {
 		if primaryIsHTTPS {
 			proto = "https"
 		}
-		displayURL := proto + "://" + displayAddr
-		if primaryPort == "80" || primaryPort == "443" {
-			displayURL = proto + "://" + config.GetDisplayHost(appConfig)
+		displayURL := ""
+		if displayAddr != "" {
+			displayURL = proto + "://" + displayAddr
+			if primaryPort == "80" || primaryPort == "443" {
+				displayURL = proto + "://" + config.GetDisplayHost(appConfig)
+			}
+			displayURL = appendConfiguredBaseURL(displayURL, appConfig.Server.BaseURL)
+		} else {
+			logger.Warn("public host unresolved; omitting startup URL", nil)
 		}
-		displayURL = appendConfiguredBaseURL(displayURL, appConfig.Server.BaseURL)
 
 		// Print responsive startup banner per AI.md PART 7
 		var forceColor *bool
@@ -1627,7 +1815,7 @@ func run(ctx context.Context) error {
 			Version:         version.GetVersion(),
 			AppMode:         appConfig.Server.Mode,
 			StartupDatetime: formatServerStartupTime(time.Now()),
-			URLs:            []string{displayURL},
+			URLs:            startupBannerURLs(displayURL),
 			OnionAddress:    onionAddress,
 			I2PAddress:      i2pAddress,
 			SMTPAddress:     smtpInfo,
@@ -1671,10 +1859,36 @@ func run(ctx context.Context) error {
 			}
 		}
 		if httpsListener != nil {
-			if err := srv.ServeTLSOn(httpsListener); err != nil && err != http.ErrServerClosed {
-				serverErrors <- fmt.Errorf("HTTPS server: %w", err)
+			go func() {
+				if err := srv.ServeTLSOn(httpsListener); err != nil && err != http.ErrServerClosed {
+					serverErrors <- fmt.Errorf("HTTPS server: %w", err)
+				}
+			}()
+		}
+		if updateReadiness != nil {
+			readyListener := httpListener
+			useTLS := false
+			if httpsListener != nil {
+				readyListener = httpsListener
+				useTLS = true
+			}
+			if err := waitForLocalUpdateReadiness(readyListener, useTLS, maintenance.UpdateReadinessTimeout); err != nil {
+				serverErrors <- fmt.Errorf("update candidate readiness: %w", err)
+				return
+			}
+			if err := updateReadiness.MarkReady(); err != nil {
+				serverErrors <- fmt.Errorf("mark update candidate ready: %w", err)
+				return
 			}
 		}
+		if loadedServerConfig != nil && loadedServerConfig.Runtime.Ready != nil {
+			select {
+			case <-loadedServerConfig.Runtime.Ready:
+			default:
+				close(loadedServerConfig.Runtime.Ready)
+			}
+		}
+		srv.NotifyLifecycle(false, "")
 	}()
 
 	// DB health monitor — auto-enters/exits maintenance mode per AI.md PART 5/6.
@@ -1690,10 +1904,12 @@ func run(ctx context.Context) error {
 				healInterval = maintenance.MaintenanceRetryInterval
 			}
 			inMaintenance := false
+			recoveredAfterRestart := false
 			var maintenanceSince time.Time
 			var healingAttempts uint64
 			if persisted, active := maintenance.ReadMaintenanceStatus(dataDir); active && persisted != nil && (persisted.Reason == "database_connection" || persisted.Reason == "file_write") {
 				inMaintenance = true
+				recoveredAfterRestart = databaseReady
 				maintenanceSince = persisted.Since
 			}
 			for {
@@ -1777,7 +1993,11 @@ func run(ctx context.Context) error {
 					if exitErr := maintMgr.SetMaintenanceMode(false); exitErr == nil {
 						inMaintenance = false
 						srv.SetMaintenanceStatus(nil)
-						srv.NotifyMaintenance(false, "database and file checks recovered", time.Since(maintenanceSince))
+						recoveryCause := "self_healing"
+						if recoveredAfterRestart {
+							recoveryCause = "operator_restart"
+						}
+						srv.NotifyMaintenance(false, recoveryCause, time.Since(maintenanceSince))
 						fmt.Println("[INFO] Health restored — exiting maintenance mode")
 					}
 				}
@@ -1836,6 +2056,11 @@ func run(ctx context.Context) error {
 	if err := srv.Shutdown(ctx); err != nil {
 		return fmt.Errorf("server shutdown: %w", err)
 	}
+	shutdownReason := "signal"
+	if signalpkg.IsUpdateRestart(sig) {
+		shutdownReason = "update restart"
+	}
+	srv.NotifyLifecycle(true, shutdownReason)
 	if signalpkg.IsUpdateRestart(sig) {
 		return errStagedUpdateRestart
 	}
@@ -1896,25 +2121,20 @@ func printVersion() {
 	// Use main.go build variables per AI.md PART 13: --version Output
 	// Per AI.md PART 8: Use actual binary name, not hardcoded
 	binaryName := filepath.Base(os.Args[0])
-	fmt.Printf("%s %s\n", binaryName, version.GetVersion())
-	fmt.Printf("Commit: %s\n", version.CommitID)
+	fmt.Printf("%s %s (%s)\n", binaryName, version.GetVersion(), version.GetShortCommitID())
 	fmt.Printf("Built: %s\n", version.BuildTime)
 	fmt.Printf("Go: %s\n", runtime.Version())
 	fmt.Printf("OS/Arch: %s/%s\n", runtime.GOOS, runtime.GOARCH)
-	if version.OfficialSite != "" {
-		fmt.Printf("Site: %s\n", version.OfficialSite)
-	}
 }
 
 func checkStatus() int {
-	// Per AI.md PART 31 CLI: exact --status output format
-	// Server Status / Port / Mode / Uptime + Tor Hidden Service section
+	// Per AI.md PART 31 CLI: server, Tor, and I2P lifecycle status.
 	appPaths := config.GetAppPaths("", "")
 
 	// Try to load config to check if initialized
 	statusConfig, _, err := config.LoadAppConfig("", "")
 	if err != nil {
-		return reportStatusFailure(fmt.Sprintf("server is not initialized (config dir: %s)", appPaths.Config))
+		return reportStatusFailure("Unknown", fmt.Sprintf("server is not initialized (config dir: %s)", appPaths.Config))
 	}
 
 	// Resolve the effective port the same way the running server does
@@ -1934,28 +2154,38 @@ func checkStatus() int {
 	addr := net.JoinHostPort("127.0.0.1", statusPort)
 	conn, err := net.DialTimeout("tcp", addr, 2*time.Second)
 	if err != nil {
-		return reportStatusFailure(fmt.Sprintf("server is stopped on port %s", statusPort))
+		return reportStatusFailure("Stopped", fmt.Sprintf("server is stopped on port %s", statusPort))
 	}
 	_ = conn.Close()
 
 	// Server is listening - query /server/healthz for mode, uptime, and Tor status
 	health := queryHealthz(addr)
 	if health == nil {
-		return reportStatusFailure(fmt.Sprintf("server health endpoint is unavailable on port %s", statusPort))
-	}
-	if !strings.EqualFold(strings.TrimSpace(health.Status), "healthy") {
-		status := strings.TrimSpace(health.Status)
-		if status == "" {
-			status = "unknown"
-		}
-		return reportStatusFailure(fmt.Sprintf("server health is %s", status))
+		fmt.Println("Server Status: Running")
+		fmt.Printf("  Port: %s\n", statusPort)
+		fmt.Println("  Health: unknown")
+		displayPersistedUpdateStatus(statusConfig, appPaths.Config, appPaths.Data)
+		return reportStatusError(fmt.Sprintf("server health endpoint is unavailable on port %s", statusPort))
 	}
 
 	fmt.Println("Server Status: Running")
 	fmt.Printf("  Port: %s\n", statusPort)
 	fmt.Printf("  Mode: %s\n", health.Mode)
 	fmt.Printf("  Uptime: %s\n", health.Uptime)
+	healthStatus := strings.ToLower(strings.TrimSpace(health.Status))
+	if healthStatus == "" {
+		healthStatus = "unknown"
+	}
+	fmt.Printf("  Health: %s\n", healthStatus)
 	fmt.Println()
+	healthFailure := ""
+	if !strings.EqualFold(strings.TrimSpace(health.Status), "healthy") {
+		status := strings.TrimSpace(health.Status)
+		if status == "" {
+			status = "unknown"
+		}
+		healthFailure = fmt.Sprintf("server health is %s", status)
+	}
 
 	// Per AI.md PART 31: Tor status field is Connected/disabled + onion address
 	t := health.Features.Tor
@@ -1969,24 +2199,121 @@ func checkStatus() int {
 		fmt.Println("Tor Hidden Service: Disabled")
 	}
 	i2p := health.Features.I2P
-	switch {
-	case i2p.Running:
-		fmt.Printf("\nI2P Eepsite: Running (%s)\n", i2p.Provider)
-		fmt.Printf("  Address: %s\n", i2p.Hostname)
-	case !i2p.Enabled:
-		fmt.Println("\nI2P Eepsite: Disabled")
-	case i2p.Status == "error:no_provider" || i2p.Provider == "none":
-		fmt.Println("\nI2P Eepsite: No Provider")
+	i2pState := i2p.State
+	if i2pState == "" {
+		switch {
+		case !i2p.Enabled:
+			i2pState = "disabled"
+		case i2p.Running:
+			i2pState = "running"
+		case i2p.Provider == "none":
+			i2pState = "no_provider"
+		default:
+			i2pState = "error"
+		}
+	}
+	switch i2pState {
+	case "disabled", "no_provider", "starting", "building", "error":
+		fmt.Printf("\nI2P Eepsite: %s\n", i2pState)
+	case "running":
+		if i2p.Provider == "" || i2p.Provider == "none" {
+			fmt.Println("\nI2P Eepsite: error")
+			break
+		}
+		fmt.Printf("\nI2P Eepsite: running (%s)\n", i2p.Provider)
+		address := i2p.Hostname
+		if address == "" {
+			address = readI2PHostname(appPaths.Data)
+		}
+		if address != "" {
+			fmt.Printf("  Address: %s\n", address)
+		}
 	default:
-		fmt.Println("\nI2P Eepsite: Error")
+		fmt.Println("\nI2P Eepsite: error")
+	}
+	displayPersistedUpdateStatus(statusConfig, appPaths.Config, appPaths.Data)
+	if healthFailure != "" {
+		return reportStatusError(healthFailure)
 	}
 	return 0
 }
 
-func reportStatusFailure(reason string) int {
+func displayPersistedUpdateStatus(appConfig *config.AppConfig, configDir, dataDir string) {
+	manager, err := openConfiguredSchemaManager(appConfig, configDir, dataDir)
+	if err != nil {
+		fmt.Println("\nUpdate Status: unknown")
+		return
+	}
+	defer func() { _ = manager.Close() }()
+	if err := manager.EnsureSchema(); err != nil {
+		fmt.Println("\nUpdate Status: unknown")
+		return
+	}
+	maint := maintenance.NewMaintenanceManager(configDir, dataDir, version.GetVersion())
+	maint.SetDatabase(manager.GetAppDatabase())
+	ctx, cancel := context.WithTimeout(context.Background(), database.TimeoutSimpleSelect)
+	defer cancel()
+	state, stateErr := maint.ReadUpdateCheckState(ctx)
+	var taskStatus, taskError string
+	queryErr := manager.GetAppDatabase().Read(ctx, func(readCtx context.Context, reader dbstore.Reader) error {
+		return reader.QueryRowContext(readCtx, `SELECT status, COALESCE(error, '') FROM scheduler_history WHERE task_id = 'update_check' ORDER BY started_at DESC LIMIT 1`).Scan(&taskStatus, &taskError)
+	})
+	if queryErr != nil {
+		taskStatus = ""
+	}
+	status := "unknown"
+	fresh := false
+	if stateErr == nil && state != nil {
+		checkAge := time.Since(state.CheckedAt)
+		fresh = checkAge >= 0 && checkAge <= 48*time.Hour && state.CurrentVersion == version.GetVersion()
+	}
+	if fresh {
+		if state.Available {
+			status = "available"
+		} else {
+			status = "current"
+		}
+	}
+	fmt.Printf("\nUpdate Status: %s\n", status)
+	if stateErr == nil && state != nil {
+		fmt.Printf("  Last successful check: %s\n", state.CheckedAt.Format(time.RFC3339))
+	}
+	if taskStatus == "failed" || taskStatus == "error" {
+		fmt.Printf("  Latest update_check task: failed (%s)\n", taskError)
+	}
+}
+
+func reportStatusFailure(status, reason string) int {
+	fmt.Printf("Server Status: %s\n", status)
+	return reportStatusError(reason)
+}
+
+func reportStatusError(reason string) int {
 	name := filepath.Base(os.Args[0])
 	fmt.Fprintf(os.Stderr, "%s: %s\n", name, reason)
 	return 1
+}
+
+func persistManualUpdateCheck(configDir, dataDir string, maint *maintenance.MaintenanceManager, info *maintenance.UpdateInfo) error {
+	appConfig, _, err := config.LoadAppConfig(configDir, dataDir)
+	if err != nil {
+		return fmt.Errorf("load update-check configuration: %w", err)
+	}
+	manager, err := openConfiguredSchemaManager(appConfig, configDir, dataDir)
+	if err != nil {
+		return fmt.Errorf("open update-check database: %w", err)
+	}
+	defer func() { _ = manager.Close() }()
+	if err := manager.EnsureSchema(); err != nil {
+		return fmt.Errorf("initialize update-check database: %w", err)
+	}
+	maint.SetDatabase(manager.GetAppDatabase())
+	ctx, cancel := context.WithTimeout(context.Background(), database.TimeoutSimpleSelect)
+	defer cancel()
+	if err := maint.RecordUpdateCheck(ctx, info, time.Now().UTC()); err != nil {
+		return fmt.Errorf("persist update-check result: %w", err)
+	}
+	return nil
 }
 
 // handleShellCommand handles --shell completions and --shell init per PART 8
@@ -2099,7 +2426,7 @@ _arguments \
     '--address[Listen address]:address:' \
     '--port[Listen port]:port:' \
     '--baseurl[URL path prefix]:path:' \
-    '--mode[Application mode]:mode:(production development)' \
+    '--mode[Application mode]:mode:(production development debug)' \
     '--status[Show status]' \
     '--daemon[Run as daemon]' \
     '--debug[Enable debug mode]' \
@@ -2108,7 +2435,7 @@ _arguments \
     '--lang[Output language]:code:' \
     '--service[Service command]:command:(start stop restart reload status --install --uninstall --disable)' \
     '--maintenance[Maintenance command]:command:(backup restore update mode setup)' \
-    '--update[Update command]:command:(check yes rollback branch)' \
+    '--update[Update command]:command:(check yes branch)' \
     '1:command:(tor)' \
     '2:tor command:(status validate restart regenerate vanity import-keys help)'
 `, binaryName)
@@ -2127,7 +2454,7 @@ complete -c %s -l pid -d 'PID file' -r
 complete -c %s -l address -d 'Listen address'
 complete -c %s -l port -d 'Listen port'
 complete -c %s -l baseurl -d 'URL path prefix'
-complete -c %s -l mode -d 'Application mode' -xa 'production development'
+complete -c %s -l mode -d 'Application mode' -xa 'production development debug'
 complete -c %s -l status -d 'Show status'
 complete -c %s -l daemon -d 'Run as daemon'
 complete -c %s -l debug -d 'Enable debug mode'
@@ -2135,7 +2462,7 @@ complete -c %s -l color -d 'Color output' -xa 'auto yes no'
 complete -c %s -l lang -d 'Output language'
 complete -c %s -l service -d 'Service command' -xa 'start stop restart reload status --install --uninstall --disable'
 complete -c %s -l maintenance -d 'Maintenance command' -xa 'backup restore update mode setup'
-complete -c %s -l update -d 'Update command' -xa 'check yes rollback branch'
+complete -c %s -l update -d 'Update command' -xa 'check yes branch'
 complete -c %s -n '__fish_use_subcommand' -a tor -d 'Tor hidden service management'
 complete -c %s -n '__fish_seen_subcommand_from tor' -a 'status validate restart regenerate vanity import-keys help'
 `, binaryName, binaryName, binaryName, binaryName, binaryName, binaryName, binaryName, binaryName, binaryName, binaryName, binaryName, binaryName, binaryName, binaryName, binaryName, binaryName, binaryName, binaryName, binaryName, binaryName, binaryName, binaryName, binaryName)
@@ -2147,7 +2474,7 @@ func printPowerShellCompletions(binaryName string) {
     $completions = @(
         '--help', '--version', '--shell', '--config', '--data', '--cache',
         '--log', '--backup', '--pid', '--address', '--port', '--baseurl', '--mode',
-			'--status', '--daemon', '--debug', '--i2p', '--color', '--lang', '--service', '--maintenance', '--update', 'check', 'yes', 'rollback', 'branch', 'tor'
+			'--status', '--daemon', '--debug', '--i2p', '--color', '--lang', '--service', '--maintenance', '--update', 'check', 'yes', 'branch', 'tor'
     )
     $completions | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
         [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
@@ -2158,7 +2485,7 @@ func printPowerShellCompletions(binaryName string) {
 
 func handleServiceCommand(cmd, configDir, dataDir, language string) {
 	locale := cliOutputLocale(language, configDir, dataDir)
-	// Per AI.md PART 23 and PART 24: Use system.NewServiceManager which creates system user
+	// Per AI.md PART 23 and PART 24: use the canonical OS service manager.
 	// Get binary path
 	binaryPath, err := os.Executable()
 	if err != nil {
@@ -2181,8 +2508,17 @@ func handleServiceCommand(cmd, configDir, dataDir, language string) {
 		appName = "vidveil"
 	}
 
-	// Use system.NewServiceManager which handles user creation per AI.md PART 23
-	svc := system.NewServiceManager(appName, binaryPath, appPaths.Config, appPaths.Data)
+	// The canonical OS service manager handles user creation per AI.md PART 23.
+	svc := svcmgr.NewServiceManager(appName, binaryPath, appPaths.Config, appPaths.Data)
+	if !system.IsElevated() && svc.SystemServiceInstalled() {
+		switch cmd {
+		case "start", "stop", "restart", "reload", "--disable":
+			if err := system.HandleEscalation(serviceText(locale, "cli.service.managing_system"), locale); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				requestExit(1)
+			}
+		}
+	}
 
 	// Capture raw binary name for user-facing help text (not the service name)
 	binaryName := filepath.Base(os.Args[0])
@@ -2268,9 +2604,11 @@ func handleServiceCommand(cmd, configDir, dataDir, language string) {
 			requestExit(0)
 		}
 
-		// Per AI.md PART 23: Check escalation before service uninstall
-		if err := system.HandleEscalation(serviceText(locale, "cli.service.uninstalling"), locale); err != nil {
-			fmt.Fprintf(os.Stderr, "Using the current user's service scope: %v\n", err)
+		if !system.IsElevated() && svc.SystemServiceInstalled() {
+			if err := system.HandleEscalation(serviceText(locale, "cli.service.managing_system"), locale); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				requestExit(1)
+			}
 		}
 
 		fmt.Println(serviceText(locale, "cli.service.uninstalling"))
@@ -2379,7 +2717,7 @@ func serviceConfigLanguage(configDir, dataDir string) string {
 	if err != nil {
 		return ""
 	}
-	var cfg struct {
+	var loadedConfiguration struct {
 		Lang   string `yaml:"lang"`
 		Server struct {
 			I18N struct {
@@ -2387,16 +2725,75 @@ func serviceConfigLanguage(configDir, dataDir string) string {
 			} `yaml:"i18n"`
 		} `yaml:"server"`
 	}
-	if err := yaml.Unmarshal(data, &cfg); err != nil {
+	if err := yaml.Unmarshal(data, &loadedConfiguration); err != nil {
 		return ""
 	}
-	if cfg.Lang != "" && cfg.Lang != "auto" {
-		return cfg.Lang
+	if loadedConfiguration.Lang != "" && loadedConfiguration.Lang != "auto" {
+		return loadedConfiguration.Lang
 	}
-	if strings.EqualFold(cfg.Server.I18N.DefaultLanguage, "auto") {
+	if strings.EqualFold(loadedConfiguration.Server.I18N.DefaultLanguage, "auto") {
 		return ""
 	}
-	return cfg.Server.I18N.DefaultLanguage
+	return loadedConfiguration.Server.I18N.DefaultLanguage
+}
+
+func localUpdateHealthURL(listener net.Listener, useTLS bool) (string, error) {
+	address, ok := listener.Addr().(*net.TCPAddr)
+	if !ok || address.Port < 1 {
+		return "", fmt.Errorf("update readiness requires a bound TCP listener")
+	}
+	host := "127.0.0.1"
+	if address.IP != nil && !address.IP.IsUnspecified() {
+		host = address.IP.String()
+	} else if address.IP != nil && address.IP.To4() == nil {
+		host = "::1"
+	}
+	protocol := "http"
+	if useTLS {
+		protocol = "https"
+	}
+	return protocol + "://" + net.JoinHostPort(host, strconv.Itoa(address.Port)) + "/server/healthz.json", nil
+}
+
+func waitForLocalUpdateReadiness(listener net.Listener, useTLS bool, timeout time.Duration) error {
+	url, err := localUpdateHealthURL(listener, useTLS)
+	if err != nil {
+		return err
+	}
+	transport := &http.Transport{Proxy: nil}
+	if useTLS {
+		// This client is only used for the loopback startup probe. The listener's
+		// certificate is still verified by every external client.
+		transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+	}
+	client := &http.Client{Transport: transport, Timeout: 2 * time.Second}
+	defer transport.CloseIdleConnections()
+	deadline := time.Now().Add(timeout)
+	var lastErr error
+	for time.Now().Before(deadline) {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		request, requestErr := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+		if requestErr == nil {
+			request.Header.Set("Accept", "application/json")
+			response, err := client.Do(request)
+			requestErr = err
+			if response != nil {
+				_ = response.Body.Close()
+				if response.StatusCode == http.StatusOK {
+					cancel()
+					return nil
+				}
+				requestErr = fmt.Errorf("health endpoint returned HTTP %d", response.StatusCode)
+			}
+		}
+		cancel()
+		if requestErr == nil {
+			requestErr = errors.New("health endpoint did not return a successful response")
+		}
+		lastErr = requestErr
+		time.Sleep(250 * time.Millisecond)
+	}
+	return fmt.Errorf("local health check did not pass within %s: %w", timeout, lastErr)
 }
 
 func serviceText(locale, key string, replacements ...string) string {
@@ -2434,6 +2831,10 @@ func handleUpdateCommand(cmd, arg string) {
 			fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Update check failed: %v\n", err)
 			requestExit(1)
 		}
+		if err := persistManualUpdateCheck(configDir, dataDir, maint, info); err != nil {
+			fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Update check failed: %v\n", err)
+			requestExit(1)
+		}
 
 		fmt.Printf("Latest version:  %s\n", info.LatestVersion)
 
@@ -2443,13 +2844,6 @@ func handleUpdateCommand(cmd, arg string) {
 			fmt.Println("\n   Run 'vidveil --update' to download and install")
 		} else {
 			fmt.Println(terminal.StatusIcon(true) + " Already up to date")
-		}
-		requestExit(0)
-
-	case "rollback":
-		if err := maint.RollbackUpdateContext(context.Background()); err != nil {
-			fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Update rollback failed: %v\n", err)
-			requestExit(1)
 		}
 		requestExit(0)
 
@@ -2496,9 +2890,8 @@ func handleUpdateCommand(cmd, arg string) {
 		// Set update branch, normalizing accepted aliases to the canonical name.
 		branch, valid := config.NormalizeUpdateChannel(arg)
 		if arg == "" || !valid {
-			fmt.Printf(terminal.StatusIcon(false)+" Invalid branch: %s\n", arg)
-			fmt.Println("   Valid branches: stable, beta, devel (aliases: daily, rolling, dev, development)")
-			requestExit(1)
+			fmt.Fprintf(os.Stderr, "Error: invalid update branch %q; valid branches are stable, beta, devel (aliases: daily, rolling, dev, development)\n", arg)
+			requestExit(2)
 		}
 
 		if err := maint.SetUpdateBranch(branch); err != nil {
@@ -2514,7 +2907,6 @@ func handleUpdateCommand(cmd, arg string) {
   %s --update              Check and perform in-place update with restart
   %s --update yes          Same as --update (default)
   %s --update check        Check for updates without installing
-  %s --update rollback     Restore the previous system-installed binary
   %s --update branch <name>  Set update branch (stable, beta, devel)
 
 Update Branches:
@@ -2522,13 +2914,12 @@ Update Branches:
   beta              Pre-release builds (*-beta)
   devel             Rolling development builds
   daily, rolling, dev, development  Aliases for devel
-`, binaryName, binaryName, binaryName, binaryName, binaryName)
+`, binaryName, binaryName, binaryName, binaryName)
 		requestExit(0)
 
 	default:
-		fmt.Printf(terminal.StatusIcon(false)+" Unknown update command: %s\n", cmd)
-		fmt.Printf("\nUsage: %s --update [check|yes|rollback|branch <name>|--help]\n\nRun '%s --update --help' for detailed help.\n", binaryName, binaryName)
-		requestExit(1)
+		fmt.Fprintf(os.Stderr, "Error: unknown update command %q\nUsage: %s --update [check|yes|branch <stable|beta|devel>|--help]\nRun '%s --update --help' for detailed help.\n", cmd, binaryName, binaryName)
+		requestExit(2)
 	}
 }
 
@@ -2564,6 +2955,30 @@ func promptLine(prompt string) string {
 	reader := bufio.NewReader(os.Stdin)
 	line, _ := reader.ReadString('\n')
 	return strings.TrimSpace(line)
+}
+
+func backupTestPassword(files []string) (string, error) {
+	envName := strings.ToUpper(pathpkg.ProjectName) + "_BACKUP_PASSWORD"
+	needsPassword := false
+	for _, file := range files {
+		if strings.HasSuffix(file, ".enc") {
+			needsPassword = true
+			break
+		}
+	}
+	if !needsPassword {
+		return "", nil
+	}
+	if password, exists := os.LookupEnv(envName); exists {
+		if password == "" {
+			return "", fmt.Errorf("%s is set but empty", envName)
+		}
+		return password, nil
+	}
+	if !term.IsTerminal(int(os.Stdin.Fd())) {
+		return "", fmt.Errorf("backup test requires %s or an interactive terminal to enter the backup password", envName)
+	}
+	return promptPassword("Enter backup password: "), nil
 }
 
 func handleMaintenanceCommand(cmd, arg, configDir, dataDir string) {
@@ -2605,15 +3020,18 @@ func handleMaintenanceCommand(cmd, arg, configDir, dataDir string) {
 					requestExit(1)
 				}
 			}
+			password, passwordErr := backupTestPassword(backupFiles)
+			if passwordErr != nil {
+				fmt.Fprintln(os.Stderr, passwordErr)
+				requestExit(1)
+			}
+			failed := false
 			for _, file := range backupFiles {
-				result, testErr := maint.TestBackup(file, "")
-				if testErr != nil && strings.Contains(testErr.Error(), "password required") {
-					if !term.IsTerminal(int(os.Stdin.Fd())) {
-						fmt.Fprintln(os.Stderr, "Backup test requires an interactive terminal to enter the backup password.")
-						requestExit(1)
-					}
-					result, testErr = maint.TestBackup(file, promptPassword("Enter backup password: "))
+				filePassword := password
+				if !strings.HasSuffix(file, ".enc") {
+					filePassword = ""
 				}
+				result, testErr := maint.TestBackup(file, filePassword)
 				fmt.Printf("Backup: %s\n", result.Filename)
 				fmt.Printf("Archive checksum: %t\n", result.ChecksumVerified)
 				fmt.Printf("Manifest and content: %t\n", result.ManifestVerified)
@@ -2621,9 +3039,13 @@ func handleMaintenanceCommand(cmd, arg, configDir, dataDir string) {
 				fmt.Printf("PGP keypair: %t\n", result.PGPKeypairVerified)
 				if testErr != nil {
 					fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Backup test failed: %v\n", testErr)
-					requestExit(1)
+					failed = true
+				} else {
+					fmt.Println(terminal.StatusIcon(true) + " Backup test passed.")
 				}
-				fmt.Println(terminal.StatusIcon(true) + " Backup test passed.")
+			}
+			if failed {
+				requestExit(1)
 			}
 			return
 		}
@@ -2682,6 +3104,21 @@ func handleMaintenanceCommand(cmd, arg, configDir, dataDir string) {
 			fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" %v\n", err)
 			requestExit(1)
 		}
+		paths := config.GetAppPaths(configDir, dataDir)
+		binaryName := filepath.Base(os.Args[0])
+		if err := restorePreflight(paths.PIDFile, binaryName); err != nil {
+			fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" %v\n", err)
+			requestExit(1)
+		}
+		if arg == "" {
+			fmt.Println("Restoring from most recent backup...")
+			if promptLine("Type RESTORE to confirm: ") != "RESTORE" {
+				fmt.Println("Restore cancelled.")
+				return
+			}
+		} else {
+			fmt.Printf("Restoring from %s...\n", arg)
+		}
 		appConfig, _, err := config.LoadAppConfig(configDir, dataDir)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Failed to load configuration: %v\n", err)
@@ -2715,22 +3152,9 @@ func handleMaintenanceCommand(cmd, arg, configDir, dataDir string) {
 			maint.SetDatabase(dbManager.GetAppDatabase())
 		}
 
-		if arg == "" {
-			fmt.Println("Restoring from most recent backup...")
-		} else {
-			fmt.Printf("Restoring from %s...\n", arg)
-		}
 		// Per AI.md PART 21: no --password flag - only prompt interactively if the
 		// backup turns out to be encrypted (avoids prompting for plaintext backups).
-		paths := config.GetAppPaths(configDir, dataDir)
-		binaryPath, err := os.Executable()
-		if err != nil {
-			fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Resolve server binary: %v\n", err)
-			requestExit(1)
-		}
-		binaryName := filepath.Base(os.Args[0])
-		controller := system.NewServiceManager(binaryName, binaryPath, paths.Config, paths.Data)
-		err = restoreWithServiceLifecycle(controller, paths.PIDFile, binaryName, func() error {
+		err = func() error {
 			err := maint.RestoreWithPassword(arg, "")
 			if err != nil && strings.Contains(err.Error(), "password required") {
 				password := promptPassword("Enter backup password: ")
@@ -2746,11 +3170,14 @@ func handleMaintenanceCommand(cmd, arg, configDir, dataDir string) {
 				cancel()
 			}
 			return err
-		})
+		}()
 		if err != nil {
 			fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Restore operation failed: %v\n", err)
 			requestExit(1)
 		}
+		controller := svcmgr.NewServiceManager(binaryName, "", paths.Config, paths.Data)
+		command, detected := controller.SuggestedStartCommand()
+		fmt.Println(restoreCompletionMessage(command, detected))
 
 	case "mode":
 		// Per AI.md PART 5 "Sensitive Operations": --maintenance mode requires
@@ -2852,7 +3279,7 @@ func handleMaintenanceCommand(cmd, arg, configDir, dataDir string) {
 	case "security":
 		if err := handleMaintenanceSecurity(arg, configDir, dataDir); err != nil {
 			fmt.Fprintln(os.Stderr, terminal.StatusIcon(false)+" "+err.Error())
-			requestExit(1)
+			requestExit(securityExitCode(err))
 		}
 
 	case "email":
@@ -3087,7 +3514,7 @@ func pgpGenerateCore(configDir, dataDir string) (kp *pgp.Keypair, identityName, 
 	}
 
 	appConfig.Web.Security.PublishPGPKey = true
-	appConfig.Web.Security.PGPKeyURL = strings.TrimRight(appConfig.GetPublicURL(), "/") + "/.well-known/pgp-key.asc"
+	setPGPKeyURLFromDetectedHost(appConfig)
 	if err := config.SaveAppConfig(appConfig, configPath); err != nil {
 		fmt.Fprintf(os.Stderr, terminal.WarningIcon()+" Keypair generated but failed to update config: %v\n", err)
 	}
@@ -3234,7 +3661,7 @@ func pgpRotateCore(configDir, dataDir string) (*pgpRotateResult, error) {
 	archiveDir := filepath.Join(pgp.SecurityDir(paths.Config), pgp.RetiredPrivateKeyFile)
 
 	appConfig.Web.Security.PublishPGPKey = true
-	appConfig.Web.Security.PGPKeyURL = strings.TrimRight(appConfig.GetPublicURL(), "/") + "/.well-known/pgp-key.asc"
+	setPGPKeyURLFromDetectedHost(appConfig)
 	if err := config.SaveAppConfig(appConfig, configPath); err != nil {
 		fmt.Fprintf(os.Stderr, terminal.WarningIcon()+" Keypair rotated but failed to update config: %v\n", err)
 	}
@@ -3697,7 +4124,7 @@ func pgpImportCore(configDir, dataDir, inPath string, confirmMismatch func(expec
 	}
 
 	appConfig.Web.Security.PublishPGPKey = true
-	appConfig.Web.Security.PGPKeyURL = strings.TrimRight(appConfig.GetPublicURL(), "/") + "/.well-known/pgp-key.asc"
+	setPGPKeyURLFromDetectedHost(appConfig)
 	if err := config.SaveAppConfig(appConfig, configPath); err != nil {
 		fmt.Fprintf(os.Stderr, terminal.WarningIcon()+" Key imported but failed to update config: %v\n", err)
 	}
@@ -4000,7 +4427,7 @@ func printComplianceDataSummary(dataDir string, appConfig *config.AppConfig) {
 	if !filepath.IsAbs(auditPath) {
 		auditPath = filepath.Join(paths.Log, auditPath)
 	}
-	fmt.Printf("Audit log integrity: %s\n", logging.AuditLogIntegrity(auditPath, filepath.Join(filepath.Dir(auditPath), "audit.anchor")))
+	fmt.Printf("Audit log integrity: %s\n", logging.AuditLogIntegrity(auditPath, logging.AuditAnchorPath(auditPath)))
 }
 
 // isDBFirstRun returns true if the settings table has no rows, indicating first run.
@@ -4193,7 +4620,11 @@ func initializeRecoveredDatabase(ctx context.Context, manager *database.SchemaMa
 	return apitoken.NormalizeLegacyHashes(tokenCtx, store, appConfig.Server.Security.EncryptionKey)
 }
 
-func getDisplayAddress(serverConfig *config.AppConfig) string {
-	// Per AI.md PART 8: Never show 0.0.0.0, 127.0.0.1, localhost, etc.
-	return net.JoinHostPort(config.GetDisplayHost(serverConfig), serverConfig.Server.Port)
+func getDisplayAddress(serverConfig *config.AppConfig, listenPort string) string {
+	// Per AI.md PART 8, omit the URL when no public host resolves.
+	host := config.GetDisplayHost(serverConfig)
+	if host == "" {
+		return ""
+	}
+	return net.JoinHostPort(host, listenPort)
 }

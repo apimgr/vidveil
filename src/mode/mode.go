@@ -12,7 +12,7 @@ import (
 )
 
 var (
-	currentMode  = Production
+	currentMode  = AppModeProduction
 	debugEnabled = false
 )
 
@@ -21,20 +21,20 @@ var (
 type AppMode int
 
 const (
-	// Production mode (default) - secure defaults, minimal logging
-	Production AppMode = iota
-	// Development mode - relaxed security, verbose logging
-	Development
-	// Debug mode - explicit diagnostics mode with development behavior.
-	Debug
+	// AppModeProduction mode (default) - secure defaults, minimal logging
+	AppModeProduction AppMode = iota
+	// AppModeDevelopment mode - relaxed security, verbose logging
+	AppModeDevelopment
+	// AppModeDebug mode - explicit diagnostics mode with development behavior.
+	AppModeDebug
 )
 
 // String returns the mode as a string
 func (m AppMode) String() string {
 	switch m {
-	case Development:
+	case AppModeDevelopment:
 		return "development"
-	case Debug:
+	case AppModeDebug:
 		return "debug"
 	default:
 		return "production"
@@ -47,18 +47,18 @@ func (m AppMode) String() string {
 func SetAppMode(m string) {
 	switch strings.ToLower(m) {
 	case "dev", "devel", "development":
-		currentMode = Development
+		currentMode = AppModeDevelopment
 	case "debug":
-		currentMode = Debug
+		currentMode = AppModeDebug
 		SetDebug(true)
 	default:
-		currentMode = Production
+		currentMode = AppModeProduction
 	}
 	updateProfilingSettings()
 }
 
 // SetDebug enables or disables debug mode
-// Debug mode enables pprof endpoints, verbose logging, etc.
+// AppModeDebug mode enables pprof endpoints, verbose logging, etc.
 func SetDebug(enabled bool) {
 	debugEnabled = enabled
 	updateProfilingSettings()
@@ -86,22 +86,22 @@ func CurrentAppMode() AppMode {
 // IsAppModeDevelopment returns true if in development mode
 // Per AI.md PART 1: Boolean functions must be specific about what they check
 func IsAppModeDevelopment() bool {
-	return currentMode == Development
+	return currentMode == AppModeDevelopment
 }
 
 // IsAppModeDebug returns true only when the distinct debug mode is selected.
 func IsAppModeDebug() bool {
-	return currentMode == Debug
+	return currentMode == AppModeDebug
 }
 
 // IsAppModeProduction returns true if in production mode
 // Per AI.md PART 1: Boolean functions must be specific about what they check
 func IsAppModeProduction() bool {
-	return currentMode == Production
+	return currentMode == AppModeProduction
 }
 
 // IsDebugEnabled returns true if debug mode is enabled (--debug or DEBUG=true)
-// Debug mode is separate from development mode
+// AppModeDebug mode is separate from development mode
 // Per AI.md PART 1: "IsDebug" is ambiguous - debug what?
 func IsDebugEnabled() bool {
 	return debugEnabled
@@ -124,10 +124,9 @@ func SetAppModeFromEnv() {
 	if m := os.Getenv("MODE"); m != "" {
 		SetAppMode(m)
 	}
-	// An explicitly set DEBUG (truthy OR falsy) always wins over the MODE=debug
-	// alias; if DEBUG is unset the alias-derived value is preserved.
-	if v, set := os.LookupEnv("DEBUG"); set {
-		SetDebug(config.IsTruthy(v))
+	// A non-empty DEBUG value overrides the MODE=debug default; empty counts as unset.
+	if v, set := os.LookupEnv("DEBUG"); set && v != "" {
+		SetDebug(config.ParseBoolOrDefault("DEBUG", v, debugEnabled))
 	}
 }
 
@@ -148,17 +147,17 @@ func InitializeAppModeWithDebugOverride(modeFlag string, debugFlag, debugFlagSet
 	modeIsDebug := strings.EqualFold(strings.TrimSpace(selectedMode), "debug")
 	switch strings.ToLower(strings.TrimSpace(selectedMode)) {
 	case "dev", "devel", "development":
-		currentMode = Development
+		currentMode = AppModeDevelopment
 	case "debug":
-		currentMode = Debug
+		currentMode = AppModeDebug
 	default:
-		currentMode = Production
+		currentMode = AppModeProduction
 	}
 
 	if debugFlagSet {
 		debugEnabled = debugFlag
-	} else if debugValue, set := os.LookupEnv("DEBUG"); set {
-		debugEnabled = config.IsTruthy(debugValue)
+	} else if debugValue, set := os.LookupEnv("DEBUG"); set && debugValue != "" {
+		debugEnabled = config.ParseBoolOrDefault("DEBUG", debugValue, modeIsDebug)
 	} else {
 		debugEnabled = modeIsDebug
 	}
@@ -168,7 +167,7 @@ func InitializeAppModeWithDebugOverride(modeFlag string, debugFlag, debugFlagSet
 // ConsoleIcon returns an emoji icon for the current mode
 // Used for console output per AI.md
 func ConsoleIcon() string {
-	if currentMode == Debug {
+	if currentMode == AppModeDebug {
 		return "🐛"
 	}
 	if IsAppModeProduction() {

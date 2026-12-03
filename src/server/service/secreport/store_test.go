@@ -43,11 +43,13 @@ func setupTestDB(t *testing.T) *sql.DB {
 		body_enc BLOB NOT NULL,
 		body_alg VARCHAR(16) NOT NULL,
 		contact_enc BLOB,
+		researcher_language VARCHAR(255) NOT NULL DEFAULT 'en',
 		credit_pref VARCHAR(8) NOT NULL DEFAULT 'no',
 		credit_name VARCHAR(100),
 		researcher_comment TEXT NOT NULL DEFAULT '',
 		disclosure_date DATE,
 		cve_requested BOOLEAN NOT NULL DEFAULT FALSE,
+		cve_id VARCHAR(32),
 		token_hash VARCHAR(64) NOT NULL,
 		token_last_used DATE,
 		created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -239,6 +241,37 @@ func TestDisclosureCreatesPersistentThanksAndForwardOnlyLifecycle(t *testing.T) 
 	entries, err = ListThanks(ctx, reportTestStore(db))
 	if err != nil || len(entries) != 1 {
 		t.Fatalf("thanks entry did not survive report retention: %#v, %v", entries, err)
+	}
+}
+
+func TestUpdateReportValidatesAndStoresCVEAssignment(t *testing.T) {
+	db := setupTestDB(t)
+	ctx := context.Background()
+	now := time.Date(2026, 11, 24, 3, 0, 0, 0, time.UTC)
+	sub, err := CreateReport(ctx, reportTestStore(db), t.TempDir(), testEncryptionKeyHex(t), Input{
+		IDWindow: windowIndex(now), Severity: "high", Component: "parser", Body: []byte("details"),
+	})
+	if err != nil {
+		t.Fatalf("CreateReport: %v", err)
+	}
+	invalid := "CVE-26-123"
+	if _, err := UpdateReport(ctx, reportTestStore(db), sub.TrackingID, UpdateInput{CVEID: &invalid}, now); err == nil {
+		t.Fatal("UpdateReport accepted malformed CVE id")
+	}
+	cveID := "CVE-2026-12345"
+	result, err := UpdateReport(ctx, reportTestStore(db), sub.TrackingID, UpdateInput{CVEID: &cveID}, now)
+	if err != nil {
+		t.Fatalf("UpdateReport CVE assignment: %v", err)
+	}
+	if !result.CVEAssigned || result.CVEID != cveID {
+		t.Fatalf("UpdateReport result = %#v, want new CVE assignment", result)
+	}
+	var stored string
+	if err := db.QueryRow(`SELECT cve_id FROM security_reports WHERE tracking_id = ?`, sub.TrackingID).Scan(&stored); err != nil {
+		t.Fatalf("read stored CVE id: %v", err)
+	}
+	if stored != cveID {
+		t.Fatalf("stored CVE id = %q, want %q", stored, cveID)
 	}
 }
 

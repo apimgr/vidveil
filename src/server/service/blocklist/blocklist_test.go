@@ -2,14 +2,18 @@
 package blocklist
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -136,22 +140,48 @@ func TestReloadConfigPreservesLastGoodBlocklistOnInvalidCachedFile(t *testing.T)
 	}
 }
 
-func TestBlocklistHealthKeysAvoidNormalizedNameCollisions(t *testing.T) {
+func TestBlocklistHealthKeysPreserveSourceIDs(t *testing.T) {
 	sources := []config.BlocklistSource{
 		{ID: "foo-bar", Enabled: true},
 		{ID: "foo_bar", Enabled: true},
 		{ID: "Disabled", Enabled: false},
 	}
-	want := blocklistHealthKeys(sources)
-	if want[0] == "" || want[1] == "" || want[0] == want[1] {
-		t.Fatalf("colliding source names produced non-unique keys: %#v", want)
-	}
-	if want[2] != "" {
-		t.Fatalf("disabled source received health key %q", want[2])
-	}
+	want := []string{"blocklist_foo-bar", "blocklist_foo_bar", ""}
 	if got := blocklistHealthKeys(sources); !reflect.DeepEqual(got, want) {
-		t.Fatalf("health keys are not stable: got %#v, want %#v", got, want)
+		t.Fatalf("blocklistHealthKeys() = %#v, want %#v", got, want)
 	}
+}
+
+func TestBlocklistHostsFormatAcceptsAddressWithoutHostname(t *testing.T) {
+	parsed := newParsedBlocklist()
+	valid, skipped, err := parsed.parse([]byte("198.51.100.7\n"), config.BlocklistSource{Type: "ip", Format: "hosts"}, nil)
+	if err != nil || valid != 1 || skipped != 0 || !parsed.ipBlocks["198.51.100.7"] {
+		t.Fatalf("hosts parse = valid %d, skipped %d, error %v, addresses %#v", valid, skipped, err, parsed.ipBlocks)
+	}
+}
+
+func TestReadBlocklistResponseEnforcesTransferAndExpansionLimits(t *testing.T) {
+	t.Run("transferred", func(t *testing.T) {
+		response := &http.Response{Body: io.NopCloser(strings.NewReader("01234567890"))}
+		if _, err := readBlocklistResponse(response, 10, 20); !errors.Is(err, errBlocklistTooLarge) {
+			t.Fatalf("readBlocklistResponse() error = %v, want too-large error", err)
+		}
+	})
+
+	t.Run("expanded gzip", func(t *testing.T) {
+		var compressed bytes.Buffer
+		writer := gzip.NewWriter(&compressed)
+		if _, err := io.WriteString(writer, strings.Repeat("x", 21)); err != nil {
+			t.Fatal(err)
+		}
+		if err := writer.Close(); err != nil {
+			t.Fatal(err)
+		}
+		response := &http.Response{Body: io.NopCloser(bytes.NewReader(compressed.Bytes())), Header: http.Header{"Content-Encoding": []string{"gzip"}}}
+		if _, err := readBlocklistResponse(response, 100, 20); !errors.Is(err, errBlocklistTooLarge) {
+			t.Fatalf("readBlocklistResponse() error = %v, want too-large error", err)
+		}
+	})
 }
 
 // TestNewBlocklistService_Smoke verifies that NewBlocklistService returns a
@@ -667,5 +697,47 @@ func TestUpdate_AllSourcesDisabledWritesTimestamp(t *testing.T) {
 
 	if _, err := os.Stat(filepath.Join(svc.dataDir, "list1.last_updated")); !os.IsNotExist(err) {
 		t.Error("disabled sources must not receive an update marker")
+	}
+}
+
+func TestGetCacheSummaryContainsCountsAndFreshnessOnly(t *testing.T) {
+	svc := newTestService(t)
+	cfg := config.DefaultAppConfig()
+	cfg.Server.Security.Blocklists.Enabled = true
+	cfg.Server.Security.Blocklists.ExtraSources = []config.BlocklistSource{{ID: "extra", Type: "ip", Enabled: true}}
+	svc.appConfig = cfg
+	updated := time.Date(2026, time.December, 2, 12, 0, 0, 0, time.UTC)
+	svc.sourceData = map[string]*parsedBlocklist{
+		"extra": {
+			ipBlocks: map[string]bool{"192.0.2.1": true},
+			subnets:  []*net.IPNet{{}},
+			domains:  map[string]bool{"example.test": true},
+		},
+	}
+	svc.loadedAt = map[string]time.Time{"extra": updated}
+	svc.lastError = map[string]string{"extra": "too_large"}
+
+	summary := svc.GetCacheSummary()
+	if summary["total_rules"] != 3 {
+		t.Fatalf("total_rules = %v, want 3", summary["total_rules"])
+	}
+	sources, ok := summary["sources"].([]map[string]any)
+	if !ok {
+		t.Fatalf("sources has type %T, want []map[string]any", summary["sources"])
+	}
+	var extra map[string]any
+	for _, source := range sources {
+		if source["id"] == "extra" {
+			extra = source
+		}
+	}
+	if extra == nil || extra["rule_count"] != 3 || extra["updated_at"] != updated.Format(time.RFC3339) {
+		t.Fatalf("extra source summary = %#v", extra)
+	}
+	if extra["last_error"] != "too_large" {
+		t.Fatalf("last_error = %v, want too_large", extra["last_error"])
+	}
+	if _, hasRules := extra["rules"]; hasRules {
+		t.Fatal("cache summary exposed blocklist rules")
 	}
 }

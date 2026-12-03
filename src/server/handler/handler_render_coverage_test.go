@@ -258,8 +258,8 @@ func TestRenderHealthzHTML_EmptyFS_Returns500(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
 
 	h.renderHealthzHTML(rr, req, "healthy", http.StatusOK, "development",
-		"0s", "localhost", time.Now().Format(time.RFC3339),
-		map[string]string{"database": "ok", "cache": "ok", "disk": "ok", "scheduler": "ok"})
+		"0s", time.Now().Format(time.RFC3339),
+		map[string]string{"database": "ok", "cache": "ok", "disk": "ok", "scheduler": "ok"}, nil)
 
 	if rr.Code != http.StatusInternalServerError {
 		t.Errorf("renderHealthzHTML empty FS: status = %d, want 500", rr.Code)
@@ -470,8 +470,8 @@ func TestRenderHealthzHTML_UnhealthyStatus_Returns500(t *testing.T) {
 	rr := httptest.NewRecorder()
 
 	h.renderHealthzHTML(rr, req, "unhealthy", http.StatusServiceUnavailable,
-		"production", "2h30m", "testhost", "2024-06-15T10:30:00Z",
-		map[string]string{"database": "unhealthy", "cache": "degraded"})
+		"production", "2h30m", "2024-06-15T10:30:00Z",
+		map[string]string{"database": "unhealthy", "cache": "degraded"}, nil)
 
 	if rr.Code == http.StatusOK {
 		t.Error("renderHealthzHTML unhealthy+production: should not return 200 with empty FS")
@@ -486,8 +486,8 @@ func TestRenderHealthzHTML_DegradedStatus_Returns500(t *testing.T) {
 	rr := httptest.NewRecorder()
 
 	h.renderHealthzHTML(rr, req, "degraded", http.StatusOK,
-		"development", "1h", "testhost", "not-a-timestamp",
-		map[string]string{"disk": "degraded"})
+		"development", "1h", "not-a-timestamp",
+		map[string]string{"disk": "degraded"}, nil)
 
 	if rr.Code == http.StatusOK {
 		t.Error("renderHealthzHTML degraded+development: should not return 200 with empty FS")
@@ -505,8 +505,8 @@ func TestRenderHealthzHTML_ProductionMode_Returns500(t *testing.T) {
 	rr := httptest.NewRecorder()
 
 	h.renderHealthzHTML(rr, req, "healthy", http.StatusOK,
-		"production", "72h", "prod-server", "2024-06-15T10:30:00Z",
-		map[string]string{"scheduler": "healthy"})
+		"production", "72h", "2024-06-15T10:30:00Z",
+		map[string]string{"scheduler": "healthy"}, nil)
 
 	if rr.Code == http.StatusOK {
 		t.Error("renderHealthzHTML healthy+production+branding: should not return 200 with empty FS")
@@ -674,8 +674,8 @@ func TestRenderHealthzHTML_WithMetrics_CoversMetricsClosures(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
 
 	h.renderHealthzHTML(rr, req, "healthy", http.StatusOK, "production",
-		"1h30m", "testhost", "2026-01-01T00:00:00Z",
-		map[string]string{"database": "ok", "cache": "ok"})
+		"1h30m", "2026-01-01T00:00:00Z",
+		map[string]string{"database": "ok", "cache": "ok"}, nil)
 
 	// Template fails (empty FS) but metrics closures were called
 	if rr.Code == http.StatusOK {
@@ -695,8 +695,8 @@ func TestRenderHealthzHTML_WithTorRunning_CoversTorLines(t *testing.T) {
 	req := httptest.NewRequest("GET", "/healthz", nil)
 
 	h.renderHealthzHTML(rr, req, "healthy", http.StatusOK, "production",
-		"1h", "testhost", "2026-01-01T00:00:00Z",
-		map[string]string{"database": "ok"})
+		"1h", "2026-01-01T00:00:00Z",
+		map[string]string{"database": "ok"}, nil)
 
 	// Template fails but Tor running branch (lines 1406-1412) IS covered
 }
@@ -713,8 +713,8 @@ func TestRenderHealthzHTML_WithTorStarting_CoversStartingLines(t *testing.T) {
 	req := httptest.NewRequest("GET", "/healthz", nil)
 
 	h.renderHealthzHTML(rr, req, "healthy", http.StatusOK, "production",
-		"1h", "testhost", "2026-01-01T00:00:00Z",
-		map[string]string{"database": "ok"})
+		"1h", "2026-01-01T00:00:00Z",
+		map[string]string{"database": "ok"}, nil)
 
 	// Covers IsStarting()=true → lines 1413-1416
 }
@@ -731,8 +731,8 @@ func TestRenderHealthzHTML_WithTorNotRunning_CoversUnhealthyLine(t *testing.T) {
 	req := httptest.NewRequest("GET", "/healthz", nil)
 
 	h.renderHealthzHTML(rr, req, "healthy", http.StatusOK, "development",
-		"1h", "testhost", "2026-01-01T00:00:00Z",
-		map[string]string{"database": "ok"})
+		"1h", "2026-01-01T00:00:00Z",
+		map[string]string{"database": "ok"}, nil)
 
 	// Covers else branch (lines 1417-1418) — TorStatus = "unhealthy"
 }

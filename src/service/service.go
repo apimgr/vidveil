@@ -1,13 +1,25 @@
 // SPDX-License-Identifier: MIT
-// Package service provides system service management (systemd, launchd, Windows Service)
-// This is a re-export package that wraps src/server/service/system/service
+// Package service exposes Vidveil's project-specific search service contract.
 package service
 
-import "github.com/apimgr/vidveil/src/server/service/system"
+import "github.com/apimgr/vidveil/src/server/service/engine"
 
-// Re-export main types and functions
-type ServiceManager = system.ServiceManager
-
-var (
-	NewServiceManager = system.NewServiceManager
+const (
+	FeaturePagination       = engine.FeaturePagination
+	FeatureSorting          = engine.FeatureSorting
+	FeatureFiltering        = engine.FeatureFiltering
+	FeatureThumbnailPreview = engine.FeatureThumbnailPreview
 )
+
+type (
+	Capabilities             = engine.Capabilities
+	CircuitResetter          = engine.CircuitResetter
+	ConfigurableSearchEngine = engine.ConfigurableSearchEngine
+	Feature                  = engine.Feature
+	HealthTracker            = engine.HealthTracker
+	SearchEngine             = engine.SearchEngine
+	TorClientProvider        = engine.TorClientProvider
+	TorConfigurableEngine    = engine.TorConfigurableEngine
+)
+
+var NewBaseEngine = engine.NewBaseEngine

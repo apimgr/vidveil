@@ -72,7 +72,7 @@ func TestHomepageAPIAndHTMLShareCanonicalContent(t *testing.T) {
 	body := pageResponse.Body.String()
 	for _, expected := range []string{
 		`<main class="page-home container" id="main-content" role="main">`,
-		`<h1 class="page-title home-title">` + payload.Data.Title + `</h1>`,
+		`<h1 class="page-title home-title">` + i18n.Translate("es", "nav.home") + `</h1>`,
 		`<p class="tagline home-description">` + payload.Data.Description + `</p>`,
 		`<form action="/search" method="get"`,
 		`name="q"`,

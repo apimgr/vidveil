@@ -25,7 +25,9 @@ import (
 	"time"
 
 	"github.com/apimgr/vidveil/src/common/dbstore"
+	"github.com/apimgr/vidveil/src/common/httputil"
 	"github.com/apimgr/vidveil/src/server/service/apitoken"
+	svcmetrics "github.com/apimgr/vidveil/src/server/service/metric"
 	"github.com/apimgr/vidveil/src/server/service/urlvar"
 	"github.com/go-chi/chi/v5"
 )
@@ -48,9 +50,44 @@ func (h *SearchHandler) ownerID(w http.ResponseWriter, r *http.Request, create b
 		log.Printf("owner token manager is unavailable while resolving favorite ownership")
 		return "", ""
 	}
+	if httputil.IsHeadRequest(r) {
+		if create {
+			return "", ""
+		}
+		if header := r.Header.Get("Authorization"); strings.HasPrefix(header, "Bearer ") {
+			raw := strings.TrimSpace(strings.TrimPrefix(header, "Bearer "))
+			if h.isOperatorToken(raw) {
+				svcmetrics.RecordAuthAttempt(r, "operator_token", "success")
+				return "*", ""
+			}
+			principal, err := h.tokenManager.ValidateReadOnly(r.Context(), raw)
+			if err == nil {
+				svcmetrics.RecordAuthAttempt(r, "owner_token", "success")
+				return principal.OwnerID, ""
+			}
+			svcmetrics.RecordAuthAttempt(r, "owner_token", "failure")
+			return "", ""
+		}
+		if apiOnly {
+			if !create {
+				svcmetrics.RecordAuthAttempt(r, "owner_token", "failure")
+			}
+			return "", ""
+		}
+		if cookie, err := r.Cookie(apitoken.OwnerCookieName); err == nil && cookie.Value != "" {
+			principal, authErr := h.tokenManager.ValidateReadOnly(r.Context(), cookie.Value)
+			if authErr == nil && principal.Kind == "primary" {
+				svcmetrics.RecordAuthAttempt(r, "owner_token", "success")
+				return principal.OwnerID, ""
+			}
+			svcmetrics.RecordAuthAttempt(r, "owner_token", "failure")
+		}
+		return "", ""
+	}
 	if header := r.Header.Get("Authorization"); strings.HasPrefix(header, "Bearer ") {
 		raw := strings.TrimSpace(strings.TrimPrefix(header, "Bearer "))
 		if h.isOperatorToken(raw) {
+			svcmetrics.RecordAuthAttempt(r, "operator_token", "success")
 			if create {
 				return h.issuePrimaryOwner(w, r, apiOnly)
 			}
@@ -58,22 +95,27 @@ func (h *SearchHandler) ownerID(w http.ResponseWriter, r *http.Request, create b
 		}
 		principal, err := h.tokenManager.Authenticate(r.Context(), raw)
 		if err == nil {
+			svcmetrics.RecordAuthAttempt(r, "owner_token", "success")
 			return principal.OwnerID, ""
 		}
+		svcmetrics.RecordAuthAttempt(r, "owner_token", "failure")
 		return "", ""
 	}
 	if apiOnly {
 		if create {
 			return h.issuePrimaryOwner(w, r, true)
 		}
+		svcmetrics.RecordAuthAttempt(r, "owner_token", "failure")
 		return "", ""
 	}
 	if c, err := r.Cookie(apitoken.OwnerCookieName); err == nil && c.Value != "" {
 		principal, authErr := h.tokenManager.Authenticate(r.Context(), c.Value)
 		if authErr == nil && principal.Kind == "primary" {
+			svcmetrics.RecordAuthAttempt(r, "owner_token", "success")
 			h.setOwnerCookie(w, c.Value)
 			return principal.OwnerID, ""
 		}
+		svcmetrics.RecordAuthAttempt(r, "owner_token", "failure")
 		http.SetCookie(w, &http.Cookie{Name: apitoken.OwnerCookieName, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: true, SameSite: http.SameSiteStrictMode})
 	}
 	legacy, _ := r.Cookie("visitor_id")
@@ -113,8 +155,9 @@ func (h *SearchHandler) ownerWriteScopeAllowed(w http.ResponseWriter, r *http.Re
 	if err != nil || principal.Scope != "read" {
 		return true
 	}
+	svcmetrics.RecordAuthAttempt(r, "owner_token", "success")
 	SetBearerChallenge(w, "insufficient_scope")
-	SendError(w, "FORBIDDEN", "Token scope does not allow resource changes")
+	SendLocalizedError(w, r, "FORBIDDEN", "error.forbidden")
 	return false
 }
 
@@ -141,7 +184,7 @@ func sendFavoriteBearerFailure(w http.ResponseWriter, r *http.Request) {
 	} else {
 		SetBearerChallenge(w, "")
 	}
-	SendError(w, "UNAUTHORIZED", "Authentication required")
+	SendLocalizedError(w, r, "UNAUTHORIZED", "error.unauthorized")
 }
 
 func (h *SearchHandler) issuePrimaryOwner(w http.ResponseWriter, r *http.Request, apiOnly bool) (string, string) {
@@ -312,38 +355,38 @@ func (h *SearchHandler) FavoritesSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := r.ParseForm(); err != nil {
-		SendError(w, "BAD_REQUEST", "invalid form data")
+		SendLocalizedError(w, r, "BAD_REQUEST", "error.invalid_input")
 		return
 	}
 	if !h.ownerWriteScopeAllowed(w, r) {
 		return
 	}
 
-	ownerID, newToken := h.ownerID(w, r, r.FormValue("_method") != "DELETE", false)
+	ownerID, newToken := h.ownerID(w, r, httputil.FormTextValue(r, "_method") != "DELETE", false)
 	if ownerID == "" {
-		SendNegotiatedError(w, r, ownerIdentityFailureCode(r), "failed to establish owner identity")
+		SendNegotiatedLocalizedError(w, r, ownerIdentityFailureCode(r), "error.generic")
 		return
 	}
 
 	var opErr error
-	switch r.FormValue("_method") {
+	switch httputil.FormTextValue(r, "_method") {
 	case "DELETE":
-		if idStr := r.FormValue("id"); idStr != "" {
+		if idStr := httputil.FormTextValue(r, "id"); idStr != "" {
 			if id, err := strconv.ParseInt(idStr, 10, 64); err == nil {
 				opErr = h.removeFavorite(ownerID, id)
 			}
-		} else if url := r.FormValue("url"); url != "" {
+		} else if url := httputil.FormTextValue(r, "url"); url != "" {
 			opErr = h.removeFavoriteByURL(ownerID, url)
 		} else {
 			opErr = h.clearFavorites(ownerID)
 		}
 	default:
-		opErr = h.addFavorite(ownerID, r.FormValue("url"), r.FormValue("title"), r.FormValue("thumbnail"), r.FormValue("source"))
+		opErr = h.addFavorite(ownerID, httputil.FormTextValue(r, "url"), httputil.FormTextValue(r, "title"), httputil.FormTextValue(r, "thumbnail"), httputil.FormTextValue(r, "source"))
 	}
 
 	if detectResponseFormat(r) == "application/json" || isOurCliClient(r) {
 		if opErr != nil {
-			SendError(w, "SERVER_ERROR", "failed to update favorites")
+			SendLocalizedError(w, r, "SERVER_ERROR", "error.server")
 			return
 		}
 		result := map[string]interface{}{"message": "ok"}
@@ -354,7 +397,7 @@ func (h *SearchHandler) FavoritesSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if opErr != nil {
-		SendNegotiatedError(w, r, "SERVER_ERROR", "failed to update favorites")
+		SendNegotiatedLocalizedError(w, r, "SERVER_ERROR", "error.server")
 		return
 	}
 	if newToken != "" {
@@ -372,7 +415,7 @@ func (h *SearchHandler) FavoritesSave(w http.ResponseWriter, r *http.Request) {
 	// same-origin relative path is ever honored (open-redirect guard);
 	// safeLocalRedirect also rejects protocol-relative "//host" and "/\host".
 	redirectTo := "/favorites"
-	if rt := safeLocalRedirect(r.FormValue("redirect")); rt != "/" {
+	if rt := safeLocalRedirect(httputil.FormTextValue(r, "redirect")); rt != "/" {
 		redirectTo = rt
 	}
 	http.Redirect(w, r, redirectTo, http.StatusFound)
@@ -383,12 +426,12 @@ func (h *SearchHandler) FavoritesSave(w http.ResponseWriter, r *http.Request) {
 func (h *SearchHandler) FavoritesExport(w http.ResponseWriter, r *http.Request) {
 	ownerID, _ := h.ownerID(w, r, false, false)
 	if ownerID == "" {
-		SendError(w, "FORBIDDEN", "A valid owner token is required")
+		SendLocalizedError(w, r, "FORBIDDEN", "error.forbidden")
 		return
 	}
 	favs, err := h.listFavorites(ownerID)
 	if err != nil {
-		SendNegotiatedError(w, r, "SERVER_ERROR", "failed to export favorites")
+		SendNegotiatedLocalizedError(w, r, "SERVER_ERROR", "error.server")
 		return
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -419,12 +462,21 @@ func (h *SearchHandler) FavoritesImport(w http.ResponseWriter, r *http.Request) 
 	if !h.ownerWriteScopeAllowed(w, r) {
 		return
 	}
+	apiOnly := strings.HasPrefix(r.URL.Path, "/api/")
+	var ownerID, ownerToken string
+	if apiOnly {
+		ownerID, _ = h.apiOwnerID(w, r, false)
+		if ownerID == "" {
+			sendFavoriteBearerFailure(w, r)
+			return
+		}
+	}
 	contentType := strings.ToLower(r.Header.Get("Content-Type"))
 	var content []byte
 	if strings.HasPrefix(contentType, "multipart/form-data") {
 		r.Body = http.MaxBytesReader(w, r.Body, maxFavoriteImportBytes)
 		if err := r.ParseMultipartForm(maxFavoriteImportBytes); err != nil {
-			SendNegotiatedError(w, r, "BAD_REQUEST", "invalid import form")
+			SendNegotiatedLocalizedError(w, r, "BAD_REQUEST", "error.invalid_input")
 			return
 		}
 		if r.MultipartForm != nil {
@@ -436,23 +488,23 @@ func (h *SearchHandler) FavoritesImport(w http.ResponseWriter, r *http.Request) 
 				err = closeErr
 			}
 			if err != nil {
-				SendNegotiatedError(w, r, "BAD_REQUEST", "failed to read import file")
+				SendNegotiatedLocalizedError(w, r, "BAD_REQUEST", "error.invalid_input")
 				return
 			}
 		} else {
-			content = []byte(r.FormValue("urls"))
+			content = []byte(httputil.FormTextValue(r, "urls"))
 		}
 	} else {
 		r.Body = http.MaxBytesReader(w, r.Body, maxFavoriteImportBytes)
 		var err error
 		content, err = io.ReadAll(r.Body)
 		if err != nil {
-			SendNegotiatedError(w, r, "BAD_REQUEST", "invalid import body")
+			SendNegotiatedLocalizedError(w, r, "BAD_REQUEST", "error.invalid_input")
 			return
 		}
 	}
 	if len(content) > maxFavoriteImportBytes {
-		SendNegotiatedError(w, r, "BAD_REQUEST", "favorites import exceeds size limit")
+		SendNegotiatedLocalizedError(w, r, "BAD_REQUEST", "error.invalid_input")
 		return
 	}
 
@@ -463,13 +515,13 @@ func (h *SearchHandler) FavoritesImport(w http.ResponseWriter, r *http.Request) 
 		var err error
 		entries, err = decodeFavoriteImport(strings.NewReader(trimmed))
 		if err != nil {
-			SendNegotiatedError(w, r, "BAD_REQUEST", "invalid favorites JSON")
+			SendNegotiatedLocalizedError(w, r, "BAD_REQUEST", "error.invalid_input")
 			return
 		}
 	} else {
 		urls, err := parseFavoriteImportURLs(strings.NewReader(string(content)))
 		if err != nil {
-			SendNegotiatedError(w, r, "BAD_REQUEST", "invalid URL or HTML import")
+			SendNegotiatedLocalizedError(w, r, "BAD_REQUEST", "error.invalid_input")
 			return
 		}
 		urlCount = len(urls)
@@ -479,18 +531,19 @@ func (h *SearchHandler) FavoritesImport(w http.ResponseWriter, r *http.Request) 
 	}
 	for _, entry := range entries {
 		if entry.URL == "" || entry.Title == "" {
-			SendNegotiatedError(w, r, "VALIDATION_FAILED", "each favorite requires a URL and title")
+			SendNegotiatedLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
 			return
 		}
 	}
-	apiOnly := strings.HasPrefix(r.URL.Path, "/api/")
-	ownerID, ownerToken := h.ownerID(w, r, true, apiOnly)
+	if !apiOnly {
+		ownerID, ownerToken = h.ownerID(w, r, true, false)
+	}
 	if ownerID == "" {
-		SendNegotiatedError(w, r, ownerIdentityFailureCode(r), "A valid owner token is required")
+		SendNegotiatedLocalizedError(w, r, ownerIdentityFailureCode(r), "error.generic")
 		return
 	}
 	if h.store == nil {
-		SendNegotiatedError(w, r, "SERVER_ERROR", "failed to import favorites")
+		SendNegotiatedLocalizedError(w, r, "SERVER_ERROR", "error.server")
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
@@ -503,7 +556,7 @@ func (h *SearchHandler) FavoritesImport(w http.ResponseWriter, r *http.Request) 
 		}
 		return nil
 	}); err != nil {
-		SendNegotiatedError(w, r, "SERVER_ERROR", "failed to import favorites")
+		SendNegotiatedLocalizedError(w, r, "SERVER_ERROR", "error.server")
 		return
 	}
 
@@ -556,6 +609,9 @@ func decodeFavoriteImport(reader io.Reader) ([]importFavoriteEntry, error) {
 	if err := decoder.Decode(&trailing); err != io.EOF {
 		return nil, fmt.Errorf("favorites JSON must contain one value")
 	}
+	if err := httputil.NormalizeTextFields(&entries); err != nil {
+		return nil, fmt.Errorf("normalize favorite text fields: %w", err)
+	}
 	return entries, nil
 }
 
@@ -568,8 +624,11 @@ func (h *SearchHandler) FavoritesAPIList(w http.ResponseWriter, r *http.Request)
 	}
 	favs, err := h.listFavorites(ownerID)
 	if err != nil {
-		SendError(w, "SERVER_ERROR", "failed to load favorites")
+		SendLocalizedError(w, r, "SERVER_ERROR", "error.server")
 		return
+	}
+	if favs == nil {
+		favs = []Favorite{}
 	}
 	SendOK(w, map[string]interface{}{"favorites": favs})
 }
@@ -581,11 +640,15 @@ func (h *SearchHandler) FavoritesAPIAdd(w http.ResponseWriter, r *http.Request) 
 	}
 	var in importFavoriteEntry
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		SendError(w, "BAD_REQUEST", "invalid JSON body")
+		SendLocalizedError(w, r, "BAD_REQUEST", "error.invalid_input")
+		return
+	}
+	if err := httputil.NormalizeTextFields(&in); err != nil {
+		SendLocalizedError(w, r, "BAD_REQUEST", "error.invalid_input")
 		return
 	}
 	if strings.TrimSpace(in.URL) == "" || strings.TrimSpace(in.Title) == "" {
-		SendError(w, "VALIDATION_FAILED", "url and title are required")
+		SendLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
 		return
 	}
 	ownerID, raw := h.apiOwnerID(w, r, true)
@@ -594,16 +657,16 @@ func (h *SearchHandler) FavoritesAPIAdd(w http.ResponseWriter, r *http.Request) 
 			sendFavoriteBearerFailure(w, r)
 			return
 		}
-		SendError(w, ownerIdentityFailureCode(r), "failed to establish owner identity")
+		SendLocalizedError(w, r, ownerIdentityFailureCode(r), "error.generic")
 		return
 	}
 	if err := h.addFavorite(ownerID, in.URL, in.Title, in.Thumbnail, in.Source); err != nil {
-		SendError(w, "VALIDATION_FAILED", "url and title are required")
+		SendLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
 		return
 	}
 	favorites, err := h.listFavorites(ownerID)
 	if err != nil {
-		SendError(w, "SERVER_ERROR", "failed to load created favorite")
+		SendLocalizedError(w, r, "SERVER_ERROR", "error.server")
 		return
 	}
 	var favorite *Favorite
@@ -614,7 +677,7 @@ func (h *SearchHandler) FavoritesAPIAdd(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	if favorite == nil {
-		SendError(w, "SERVER_ERROR", "created favorite could not be loaded")
+		SendLocalizedError(w, r, "SERVER_ERROR", "error.server")
 		return
 	}
 	result := map[string]interface{}{"favorite": favorite}
@@ -629,9 +692,9 @@ func (h *SearchHandler) FavoritesAPIRemove(w http.ResponseWriter, r *http.Reques
 	if !h.ownerWriteScopeAllowed(w, r) {
 		return
 	}
-	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	id, err := strconv.ParseInt(httputil.PathTextValue(chi.URLParam(r, "id")), 10, 64)
 	if err != nil {
-		SendError(w, "BAD_REQUEST", "invalid id")
+		SendLocalizedError(w, r, "BAD_REQUEST", "error.invalid_input")
 		return
 	}
 	ownerID, _ := h.apiOwnerID(w, r, false)
@@ -640,7 +703,7 @@ func (h *SearchHandler) FavoritesAPIRemove(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if err := h.removeFavorite(ownerID, id); err != nil {
-		SendError(w, "SERVER_ERROR", "failed to remove favorite")
+		SendLocalizedError(w, r, "SERVER_ERROR", "error.server")
 		return
 	}
 	SendOK(w, map[string]interface{}{"message": "removed"})
@@ -657,7 +720,7 @@ func (h *SearchHandler) FavoritesAPIClear(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if err := h.clearFavorites(ownerID); err != nil {
-		SendError(w, "SERVER_ERROR", "failed to clear favorites")
+		SendLocalizedError(w, r, "SERVER_ERROR", "error.server")
 		return
 	}
 	SendOK(w, map[string]interface{}{"message": "cleared"})

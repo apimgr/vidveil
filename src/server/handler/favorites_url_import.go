@@ -84,7 +84,11 @@ func parseFavoriteImportURLs(reader io.Reader) ([]string, error) {
 func (h *SearchHandler) importFavoriteURLs(ctx context.Context, urls []string) []importFavoriteEntry {
 	entries := make([]importFavoriteEntry, 0, len(urls))
 	for _, raw := range urls {
-		entry, ok := h.fetchFavoriteMetadata(ctx, raw)
+		fetch := h.favoriteMetadataFetcher
+		if fetch == nil {
+			fetch = h.fetchFavoriteMetadata
+		}
+		entry, ok := fetch(ctx, raw)
 		if ok {
 			entries = append(entries, entry)
 		}

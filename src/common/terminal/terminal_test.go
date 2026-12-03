@@ -4,8 +4,11 @@
 package terminal
 
 import (
+	"os"
 	"strings"
 	"testing"
+
+	"golang.org/x/term"
 )
 
 // resetColorConfig restores both global color and emoji modes to Auto after each test.
@@ -15,6 +18,20 @@ func resetColorConfig(t *testing.T) {
 		SetColorMode(ColorModeAuto)
 		SetEmojiMode(ColorModeAuto)
 	})
+}
+
+func expectedEmojiOutput(emoji, fallback string) string {
+	if EmojiEnabled() {
+		return emoji
+	}
+	return fallback
+}
+
+func expectedStyleOutput(text, code string) string {
+	if StyleEnabled() {
+		return code + text + ANSIReset
+	}
+	return text
 }
 
 // --- ParseColorFlag ---
@@ -57,14 +74,15 @@ func TestParseColorFlagAuto(t *testing.T) {
 
 // --- SetColorMode / ColorEnabled ---
 
-// ColorModeAlways forces ColorEnabled to true regardless of environment.
+// ColorModeAlways forces color only when stdout is a terminal.
 func TestColorEnabledAlways(t *testing.T) {
 	resetColorConfig(t)
 	t.Setenv("NO_COLOR", "1")
 	t.Setenv("TERM", "dumb")
 	SetColorMode(ColorModeAlways)
-	if !ColorEnabled() {
-		t.Error("ColorEnabled() = false after SetColorMode(Always), want true")
+	want := term.IsTerminal(int(os.Stdout.Fd()))
+	if got := ColorEnabled(); got != want {
+		t.Errorf("ColorEnabled() = %v after SetColorMode(Always), want %v for output stream", got, want)
 	}
 }
 
@@ -169,8 +187,10 @@ func TestStyleEnabledNever(t *testing.T) {
 func TestStyleEnabledAlways(t *testing.T) {
 	resetColorConfig(t)
 	SetColorMode(ColorModeAlways)
-	if !StyleEnabled() {
-		t.Error("StyleEnabled() = false after SetColorMode(Always), want true")
+	t.Setenv("TERM", "xterm-256color")
+	want := term.IsTerminal(int(os.Stdout.Fd()))
+	if got := StyleEnabled(); got != want {
+		t.Errorf("StyleEnabled() = %v after SetColorMode(Always), want %v for output stream", got, want)
 	}
 }
 
@@ -215,7 +235,10 @@ func TestColorEnabled(t *testing.T) {
 	resetColorConfig(t)
 	SetColorMode(ColorModeAlways)
 	got := Color("hello", ANSIRed)
-	want := ANSIRed + "hello" + ANSIReset
+	want := "hello"
+	if ColorEnabled() {
+		want = ANSIRed + "hello" + ANSIReset
+	}
 	if got != want {
 		t.Errorf("Color() with enabled color = %q, want %q", got, want)
 	}
@@ -226,7 +249,10 @@ func TestColorEmptyText(t *testing.T) {
 	resetColorConfig(t)
 	SetColorMode(ColorModeAlways)
 	got := Color("", ANSIGreen)
-	want := ANSIGreen + "" + ANSIReset
+	want := ""
+	if ColorEnabled() {
+		want = ANSIGreen + ANSIReset
+	}
 	if got != want {
 		t.Errorf("Color() with empty text = %q, want %q", got, want)
 	}
@@ -249,7 +275,7 @@ func TestStyleEnabled(t *testing.T) {
 	resetColorConfig(t)
 	SetColorMode(ColorModeAlways)
 	got := Style("world", ANSIBold)
-	want := ANSIBold + "world" + ANSIReset
+	want := expectedStyleOutput("world", ANSIBold)
 	if got != want {
 		t.Errorf("Style() with enabled styling = %q, want %q", got, want)
 	}
@@ -262,10 +288,10 @@ func TestBoldEnabled(t *testing.T) {
 	resetColorConfig(t)
 	SetColorMode(ColorModeAlways)
 	got := Bold("text")
-	if !strings.Contains(got, ANSIBold) {
+	if StyleEnabled() && !strings.Contains(got, ANSIBold) {
 		t.Errorf("Bold() = %q, want string containing ANSIBold", got)
 	}
-	if !strings.Contains(got, "text") {
+	if !strings.Contains(got, "text") || (!StyleEnabled() && got != "text") {
 		t.Errorf("Bold() = %q, missing original text", got)
 	}
 }
@@ -284,7 +310,7 @@ func TestDimEnabled(t *testing.T) {
 	resetColorConfig(t)
 	SetColorMode(ColorModeAlways)
 	got := Dim("text")
-	if !strings.Contains(got, ANSIDim) {
+	if StyleEnabled() && !strings.Contains(got, ANSIDim) {
 		t.Errorf("Dim() = %q, want string containing ANSIDim", got)
 	}
 }
@@ -294,7 +320,7 @@ func TestItalicEnabled(t *testing.T) {
 	resetColorConfig(t)
 	SetColorMode(ColorModeAlways)
 	got := Italic("text")
-	if !strings.Contains(got, ANSIItalic) {
+	if StyleEnabled() && !strings.Contains(got, ANSIItalic) {
 		t.Errorf("Italic() = %q, want string containing ANSIItalic", got)
 	}
 }
@@ -304,7 +330,7 @@ func TestUnderlineEnabled(t *testing.T) {
 	resetColorConfig(t)
 	SetColorMode(ColorModeAlways)
 	got := Underline("text")
-	if !strings.Contains(got, ANSIUnderline) {
+	if StyleEnabled() && !strings.Contains(got, ANSIUnderline) {
 		t.Errorf("Underline() = %q, want string containing ANSIUnderline", got)
 	}
 }
@@ -330,8 +356,11 @@ func TestColorHelpersEnabled(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			got := c.fn("x")
-			if !strings.Contains(got, c.code) {
+			if ColorEnabled() && !strings.Contains(got, c.code) {
 				t.Errorf("%s() = %q, want string containing %q", c.name, got, c.code)
+			}
+			if !ColorEnabled() && got != "x" {
+				t.Errorf("%s() in non-color output = %q, want plain text", c.name, got)
 			}
 			if !strings.Contains(got, "x") {
 				t.Errorf("%s() = %q, missing original text", c.name, got)
@@ -370,8 +399,8 @@ func TestColorHelpersDisabled(t *testing.T) {
 func TestEmojiReturnedWhenEnabled(t *testing.T) {
 	resetColorConfig(t)
 	SetEmojiMode(ColorModeAlways)
-	if got := Emoji("🚀", ">>"); got != "🚀" {
-		t.Errorf("Emoji() enabled = %q, want %q", got, "🚀")
+	if got, want := Emoji("🚀", ">>"), expectedEmojiOutput("🚀", ">>"); got != want {
+		t.Errorf("Emoji() enabled = %q, want %q", got, want)
 	}
 }
 
@@ -401,8 +430,8 @@ func TestStatusIconSuccess(t *testing.T) {
 	resetColorConfig(t)
 	SetEmojiMode(ColorModeAlways)
 	got := StatusIcon(true)
-	if got != "✅" {
-		t.Errorf("StatusIcon(true) with emoji on = %q, want %q", got, "✅")
+	if want := expectedEmojiOutput("✅", "[OK]"); got != want {
+		t.Errorf("StatusIcon(true) with emoji on = %q, want %q", got, want)
 	}
 
 	SetEmojiMode(ColorModeNever)
@@ -417,8 +446,8 @@ func TestStatusIconFailure(t *testing.T) {
 	resetColorConfig(t)
 	SetEmojiMode(ColorModeAlways)
 	got := StatusIcon(false)
-	if got != "❌" {
-		t.Errorf("StatusIcon(false) with emoji on = %q, want %q", got, "❌")
+	if want := expectedEmojiOutput("❌", "[FAIL]"); got != want {
+		t.Errorf("StatusIcon(false) with emoji on = %q, want %q", got, want)
 	}
 
 	SetEmojiMode(ColorModeNever)
@@ -455,8 +484,8 @@ func TestIconHelpers(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name+"/enabled", func(t *testing.T) {
 			SetEmojiMode(ColorModeAlways)
-			if got := c.fn(); got != c.emoji {
-				t.Errorf("%s() emoji on = %q, want %q", c.name, got, c.emoji)
+			if got, want := c.fn(), expectedEmojiOutput(c.emoji, c.fallback); got != want {
+				t.Errorf("%s() emoji on = %q, want %q", c.name, got, want)
 			}
 		})
 		t.Run(c.name+"/disabled", func(t *testing.T) {
@@ -793,7 +822,10 @@ func TestColorResetSuffix(t *testing.T) {
 	resetColorConfig(t)
 	SetColorMode(ColorModeAlways)
 	got := Color("x", ANSIBlue)
-	if !strings.HasSuffix(got, ANSIReset) {
+	if ColorEnabled() && !strings.HasSuffix(got, ANSIReset) {
 		t.Errorf("Color() result does not end with ANSIReset: %q", got)
+	}
+	if !ColorEnabled() && got != "x" {
+		t.Errorf("Color() for non-terminal output = %q, want plain text", got)
 	}
 }

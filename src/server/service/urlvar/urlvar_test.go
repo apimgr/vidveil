@@ -914,6 +914,13 @@ func TestGetPublicIP_ReturnsStringOrEmpty(t *testing.T) {
 	_ = ip
 }
 
+func TestRefreshPublicIPUpdatesCachedValue(t *testing.T) {
+	refreshed := RefreshPublicIP()
+	if cached := getPublicIP(); cached != refreshed {
+		t.Fatalf("getPublicIP() = %q after refresh, want %q", cached, refreshed)
+	}
+}
+
 // ── SetAppConfig ──────────────────────────────────────────────────────────────
 
 func TestSetAppConfig_StoresConfig(t *testing.T) {

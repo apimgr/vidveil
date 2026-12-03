@@ -258,8 +258,8 @@ func TestCheckStatusExitAndStreams(t *testing.T) {
 		wantStderr string
 	}{
 		{name: "healthy", statusCode: http.StatusOK, health: "healthy", wantExit: 0, wantStdout: "Server Status: Running"},
-		{name: "degraded", statusCode: http.StatusOK, health: "degraded", wantExit: 1, wantStderr: "server health is degraded"},
-		{name: "unhealthy", statusCode: http.StatusServiceUnavailable, health: "unhealthy", wantExit: 1, wantStderr: "server health is unhealthy"},
+		{name: "degraded", statusCode: http.StatusOK, health: "degraded", wantExit: 1, wantStdout: "Health: degraded", wantStderr: "server health is degraded"},
+		{name: "unhealthy", statusCode: http.StatusServiceUnavailable, health: "unhealthy", wantExit: 1, wantStdout: "Health: unhealthy", wantStderr: "server health is unhealthy"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			mux := http.NewServeMux()

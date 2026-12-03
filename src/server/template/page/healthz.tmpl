@@ -30,6 +30,10 @@
                 <p>{{ t "healthz.maintenance_manual" }}</p>
                 {{end}}
                 {{end}}
+                {{if .PendingRestart}}
+                <h3>{{ t "healthz.restart_label" }} {{ t "healthz.restart_required" }}</h3>
+                <ul>{{range .RestartReasons}}<li><code>{{.}}</code></li>{{end}}</ul>
+                {{end}}
             </section>
             <section class="section-card" aria-labelledby="health-version-title">
                 <h2 class="section-card-title" id="health-version-title">{{ t "healthz.version_title" }}</h2>

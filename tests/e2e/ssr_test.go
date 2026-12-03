@@ -82,12 +82,20 @@ func TestServerPageAccessibilityMarkup(t *testing.T) {
 			var controls []map[string]string
 			var controlNodes []*html.Node
 			var headings []int
+			var focusable []*html.Node
+			landmarks := map[string]bool{}
 			pageTitleCount := 0
 			walkHTML(doc, func(node *html.Node) {
 				if node.Type != html.ElementNode {
 					return
 				}
 				attrs := htmlAttrs(node)
+				if node.Data == "main" || node.Data == "nav" {
+					landmarks[node.Data] = true
+				}
+				if isFocusableHTML(node, attrs) {
+					focusable = append(focusable, node)
+				}
 				if node.Data == "img" && !hasHTMLAttr(node, "alt") {
 					t.Errorf("%s has an image without alt text", pagePath)
 				}
@@ -109,6 +117,12 @@ func TestServerPageAccessibilityMarkup(t *testing.T) {
 					}
 				}
 			})
+			if !landmarks["main"] || !landmarks["nav"] {
+				t.Errorf("%s must contain main and navigation landmarks", pagePath)
+			}
+			if len(focusable) < 2 || htmlAttrs(focusable[0])["href"] != "#main-content" || htmlAttrs(focusable[1])["href"] != "#navigation" {
+				t.Errorf("%s must begin keyboard navigation with main-content and navigation skip links", pagePath)
+			}
 			if len(headings) == 0 || headings[0] != 1 {
 				t.Errorf("%s must begin its heading hierarchy with h1, got %v", pagePath, headings)
 			}
@@ -142,6 +156,21 @@ func TestServerPageAccessibilityMarkup(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func isFocusableHTML(node *html.Node, attrs map[string]string) bool {
+	if node.Type != html.ElementNode || hasHTMLAttr(node, "disabled") || strings.EqualFold(attrs["type"], "hidden") {
+		return false
+	}
+	if _, ok := attrs["tabindex"]; ok {
+		return attrs["tabindex"] != "-1"
+	}
+	switch node.Data {
+	case "a", "button", "input", "select", "textarea":
+		return node.Data != "a" || attrs["href"] != ""
+	default:
+		return false
 	}
 }
 

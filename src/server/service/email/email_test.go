@@ -2,12 +2,15 @@
 package email
 
 import (
+	"bufio"
 	"io"
 	"mime"
 	"mime/multipart"
+	"net"
 	"net/mail"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/apimgr/vidveil/src/config"
 )
@@ -143,6 +146,171 @@ func TestSMTPTLSVerificationSkipsOnlyPrivateIPLiterals(t *testing.T) {
 	}
 }
 
+func TestAutoTLSModeUsesImplicitTLSOnlyOn465(t *testing.T) {
+	for _, test := range []struct {
+		port int
+		want string
+	}{
+		{port: 25, want: "auto-starttls"},
+		{port: 587, want: "auto-starttls"},
+		{port: 2525, want: "auto-starttls"},
+		{port: 465, want: "tls"},
+	} {
+		if got := resolveAutoTLSMode("auto", test.port); got != test.want {
+			t.Errorf("auto mode on port %d = %q, want %q", test.port, got, test.want)
+		}
+	}
+}
+
+func TestAutoTLSHandshakeStartsPlainAndUpgradesOnlyWhenOffered(t *testing.T) {
+	for _, offerStartTLS := range []bool{false, true} {
+		t.Run(map[bool]string{false: "plain_when_unavailable", true: "upgrade_when_offered"}[offerStartTLS], func(t *testing.T) {
+			listener, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = listener.Close() }()
+			seen := make(chan string, 1)
+			go func() {
+				conn, acceptErr := listener.Accept()
+				if acceptErr != nil {
+					seen <- "accept error: " + acceptErr.Error()
+					return
+				}
+				defer func() { _ = conn.Close() }()
+				_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+				_, _ = io.WriteString(conn, "220 localhost ESMTP\r\n")
+				reader := bufio.NewReader(conn)
+				hello, readErr := reader.ReadString('\n')
+				if readErr != nil {
+					seen <- "read EHLO: " + readErr.Error()
+					return
+				}
+				if !strings.HasPrefix(hello, "EHLO ") {
+					seen <- "unexpected first command: " + hello
+					return
+				}
+				if offerStartTLS {
+					_, _ = io.WriteString(conn, "250-localhost\r\n250-STARTTLS\r\n250 SIZE 1000\r\n")
+					command, commandErr := reader.ReadString('\n')
+					if commandErr != nil || !strings.EqualFold(strings.TrimSpace(command), "STARTTLS") {
+						seen <- "missing STARTTLS command: " + command
+						return
+					}
+					_, _ = io.WriteString(conn, "220 begin TLS\r\n")
+					first, readErr := reader.ReadByte()
+					if readErr != nil {
+						seen <- "read TLS record: " + readErr.Error()
+						return
+					}
+					seen <- string([]byte{first})
+					return
+				}
+				_, _ = io.WriteString(conn, "250 localhost\r\n")
+				command, commandErr := reader.ReadString('\n')
+				if commandErr == nil {
+					_, _ = io.WriteString(conn, "221 bye\r\n")
+				}
+				seen <- "plain EHLO: " + command
+			}()
+
+			port := listener.Addr().(*net.TCPAddr).Port
+			connected := testSMTPConnectionMode("127.0.0.1", port, "auto")
+			result := <-seen
+			if offerStartTLS {
+				if connected {
+					t.Fatal("handshake unexpectedly succeeded without completing TLS")
+				}
+				if result != string([]byte{0x16}) {
+					t.Fatalf("first post-STARTTLS byte = %q, want TLS record byte 0x16", result)
+				}
+				return
+			}
+			if !connected {
+				t.Fatalf("plain SMTP handshake failed; server observed %q", result)
+			}
+			if !strings.HasPrefix(result, "plain EHLO: ") {
+				t.Fatalf("server observation = %q, want plain EHLO", result)
+			}
+		})
+	}
+}
+
+func TestRequiredSTARTTLSFailsWhenServerDoesNotOfferIt(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = listener.Close() }()
+	commandSeen := make(chan string, 1)
+	go func() {
+		conn, acceptErr := listener.Accept()
+		if acceptErr != nil {
+			commandSeen <- "accept error: " + acceptErr.Error()
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+		_, _ = io.WriteString(conn, "220 localhost ESMTP\r\n")
+		reader := bufio.NewReader(conn)
+		if _, readErr := reader.ReadString('\n'); readErr != nil {
+			commandSeen <- "read EHLO: " + readErr.Error()
+			return
+		}
+		_, _ = io.WriteString(conn, "250 localhost\r\n")
+		command, readErr := reader.ReadString('\n')
+		if readErr == nil {
+			_, _ = io.WriteString(conn, "221 bye\r\n")
+		}
+		commandSeen <- strings.TrimSpace(command)
+	}()
+	port := listener.Addr().(*net.TCPAddr).Port
+	if testSMTPConnectionMode("127.0.0.1", port, "starttls") {
+		t.Fatal("required STARTTLS unexpectedly succeeded without an advertised extension")
+	}
+	if command := <-commandSeen; command != "QUIT" {
+		t.Fatalf("command after EHLO = %q, want clean QUIT without plaintext fallback", command)
+	}
+}
+
+func TestSMTPAuthIsNeverSentWithoutTLS(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = listener.Close() }()
+	commandSeen := make(chan string, 1)
+	go func() {
+		conn, acceptErr := listener.Accept()
+		if acceptErr != nil {
+			commandSeen <- "accept error: " + acceptErr.Error()
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+		_, _ = io.WriteString(conn, "220 localhost ESMTP\r\n")
+		reader := bufio.NewReader(conn)
+		if _, readErr := reader.ReadString('\n'); readErr != nil {
+			commandSeen <- "read EHLO: " + readErr.Error()
+			return
+		}
+		_, _ = io.WriteString(conn, "250 localhost\r\n")
+		command, readErr := reader.ReadString('\n')
+		if readErr == nil {
+			_, _ = io.WriteString(conn, "221 bye\r\n")
+		}
+		commandSeen <- strings.TrimSpace(command)
+	}()
+	port := listener.Addr().(*net.TCPAddr).Port
+	err = (&EmailService{}).deliverSMTPWithTimeout("127.0.0.1", port, "username", "password", "from@example.test", "to@example.test", "auto", []byte("message"), 3*time.Second)
+	if err == nil {
+		t.Fatal("SMTP send unexpectedly succeeded without TLS")
+	}
+	if command := <-commandSeen; command != "QUIT" {
+		t.Fatalf("command after EHLO = %q, want QUIT and no AUTH", command)
+	}
+}
+
 // --- parseTemplate ---
 
 func TestParseTemplate_ValidFormat(t *testing.T) {
@@ -215,18 +383,21 @@ func TestParseTemplate_MultilineBody(t *testing.T) {
 
 func TestSecurityReportResearcherAcknowledgmentContainsOnlyTrackingIDAndStatusURL(t *testing.T) {
 	svc := newTestEmailService(t)
-	template, err := svc.getTemplate("security_report_researcher_ack")
+	template, err := svc.getTemplate("security_report_ack")
 	if err != nil {
 		t.Fatalf("get acknowledgment template: %v", err)
 	}
 	_, body := svc.parseTemplate(template)
 	body = svc.applyVars(body, map[string]string{
-		"tracking_id":       "sec_0123456789abcdef",
-		"report_status_url": "https://example.com/server/security/report/sec_0123456789abcdef?token=secret",
+		"tracking_id": "sec_0123456789abcdef",
+		"status_url":  "https://example.com/server/security/report/sec_0123456789abcdef?token=secret",
+		"ack_intro":   "Received.", "status_url_label": "Status URL:", "tracking_id_label": "Tracking ID:",
 	})
-	want := "Tracking ID: sec_0123456789abcdef\nStatus URL: https://example.com/server/security/report/sec_0123456789abcdef?token=secret"
-	if body != want {
-		t.Fatalf("acknowledgment body = %q, want only tracking ID and status URL %q", body, want)
+	if !strings.Contains(body, "Tracking ID: sec_0123456789abcdef") || !strings.Contains(body, "Status URL: https://example.com/server/security/report/sec_0123456789abcdef?token=secret") {
+		t.Fatalf("acknowledgment body does not include only the tracking link: %q", body)
+	}
+	if strings.Contains(body, "report body") || strings.Contains(body, "secret report") {
+		t.Fatalf("acknowledgment leaked report content: %q", body)
 	}
 }
 
@@ -317,17 +488,18 @@ func TestGetGlobalVars_HTTPSSchemeWhenSSLEnabled(t *testing.T) {
 	}
 }
 
-func TestGetGlobalVars_HTTPSSchemeWhenLetsEncryptEnabled(t *testing.T) {
+func TestGetGlobalVars_LetsEncryptDoesNotEnableTLSByItself(t *testing.T) {
 	svc := newTestEmailService(t)
 	svc.appConfig.Server.SSL.Enabled = false
 	svc.appConfig.Server.SSL.LetsEncrypt.Enabled = true
 	vars := svc.getGlobalVars()
-	if !strings.HasPrefix(vars["app_url"], "https://") {
-		t.Errorf("app_url = %q, want https:// prefix when LetsEncrypt enabled", vars["app_url"])
+	if !strings.HasPrefix(vars["app_url"], "http://") {
+		t.Errorf("app_url = %q, want http:// while server.ssl.enabled is false", vars["app_url"])
 	}
 }
 
 func TestGetGlobalVars_OmitsPort80(t *testing.T) {
+	t.Setenv("DOMAIN", "example.com")
 	svc := newTestEmailService(t)
 	svc.appConfig.Server.SSL.Enabled = false
 	svc.appConfig.Server.Port = "80"
@@ -339,6 +511,7 @@ func TestGetGlobalVars_OmitsPort80(t *testing.T) {
 }
 
 func TestGetGlobalVars_OmitsPort443(t *testing.T) {
+	t.Setenv("DOMAIN", "example.com")
 	svc := newTestEmailService(t)
 	svc.appConfig.Server.SSL.Enabled = true
 	svc.appConfig.Server.Port = "443"
@@ -350,6 +523,7 @@ func TestGetGlobalVars_OmitsPort443(t *testing.T) {
 }
 
 func TestGetGlobalVars_IncludesCustomPort(t *testing.T) {
+	t.Setenv("DOMAIN", "example.com")
 	svc := newTestEmailService(t)
 	svc.appConfig.Server.SSL.Enabled = false
 	svc.appConfig.Server.Port = "8080"

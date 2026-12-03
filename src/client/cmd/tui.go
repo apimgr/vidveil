@@ -5,6 +5,7 @@ package cmd
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -46,6 +47,26 @@ var tuiCommandOrder = []string{TUICommandSearch, TUICommandEngines, TUICommandBa
 
 func tuiTranslate(locale, key string) string {
 	return i18n.Translate(locale, "tui."+key)
+}
+
+func tuiErrorMessage(err error) string {
+	if err == nil {
+		return ""
+	}
+	var statusError *api.StatusError
+	if errors.As(err, &statusError) {
+		body, redactErr := api.RedactTokenFields([]byte(statusError.Body))
+		if redactErr == nil {
+			var response struct {
+				Message string `json:"message"`
+			}
+			if json.Unmarshal(body, &response) == nil && response.Message != "" {
+				return response.Message
+			}
+		}
+		return fmt.Sprintf("server returned %d", statusError.StatusCode)
+	}
+	return err.Error()
 }
 
 // TUIStyles holds lipgloss styles derived from theme.ColorPalette
@@ -656,7 +677,7 @@ func (m TUIModel) View() string {
 			viewBuilder.WriteString(tuiStyles.Status.Render(tuiTranslate(m.language, "loading")) + "\n")
 		}
 		if m.lastError != nil {
-			viewBuilder.WriteString(tuiStyles.Error.Render(m.lastError.Error()) + "\n")
+			viewBuilder.WriteString(tuiStyles.Error.Render(tuiErrorMessage(m.lastError)) + "\n")
 		}
 		for rowIndex, row := range m.viewRows {
 			if rowIndex < m.viewScroll {
@@ -777,7 +798,7 @@ func (m TUIModel) View() string {
 	if m.isLoading {
 		viewBuilder.WriteString(tuiStyles.Status.Render(tuiTranslate(m.language, "searching")) + "\n\n")
 	} else if m.lastError != nil {
-		viewBuilder.WriteString(tuiStyles.Error.Render(tuiTranslate(m.language, "error_prefix")+": "+m.lastError.Error()) + "\n\n")
+		viewBuilder.WriteString(tuiStyles.Error.Render(tuiTranslate(m.language, "error_prefix")+": "+tuiErrorMessage(m.lastError)) + "\n\n")
 	} else if m.statusMessage != "" {
 		viewBuilder.WriteString(tuiStyles.Status.Render(m.statusMessage) + "\n\n")
 	}

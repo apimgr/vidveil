@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/apimgr/vidveil/src/common/httputil"
 	"github.com/apimgr/vidveil/src/notify"
 	"github.com/apimgr/vidveil/src/server/service/urlvar"
 )
@@ -15,7 +16,7 @@ import (
 func (h *ServerHandler) contactPageWorkflow(w http.ResponseWriter, r *http.Request) {
 	securityID := h.securityIDFromRequest(r)
 	securityMode := securityID != "" && h.validSecurityID(r, securityID)
-	if securityID != "" && !securityMode {
+	if securityID != "" && !securityMode && !httputil.IsHeadRequest(r) {
 		h.logSecurityEvent("security.security_id_invalid", r, map[string]interface{}{"supplied_id_hash": contactSecurityIDHash(securityID)})
 		securityID = ""
 	}
@@ -39,7 +40,7 @@ func (h *ServerHandler) contactPageWorkflow(w http.ResponseWriter, r *http.Reque
 	}
 	_, fqdn, _ := urlvar.GetURLVars(r)
 	data["FQDN"] = fqdn
-	contactType := strings.TrimSpace(r.URL.Query().Get("type"))
+	contactType := strings.TrimSpace(httputil.QueryTextValue(r, "type"))
 	if containsString(h.contactTypes(securityMode), contactType) {
 		data["ContactType"] = contactType
 	}
@@ -82,7 +83,7 @@ func (h *ServerHandler) handleContactReportSubmit(w http.ResponseWriter, r *http
 		h.renderContactFailure(w, r, "Please submit the form from this site.")
 		return
 	}
-	step := strings.TrimSpace(r.FormValue("step"))
+	step := strings.TrimSpace(httputil.FormTextValue(r, "step"))
 	if step == "" {
 		step = "submit"
 	}
@@ -92,7 +93,7 @@ func (h *ServerHandler) handleContactReportSubmit(w http.ResponseWriter, r *http
 	}
 	if h.contactIsBanned(r) {
 		h.contactBlock(r, "banned")
-		writeContactBanned(w, false)
+		writeContactBanned(w, r, false)
 		return
 	}
 	if reason := h.contactShapeError(r, false); reason != "" {
@@ -110,7 +111,7 @@ func (h *ServerHandler) handleContactReportSubmit(w http.ResponseWriter, r *http
 		if h.contactHoneypotFilled(r) {
 			flags = "d"
 			if h.contactBlock(r, "honeypot") {
-				writeContactBanned(w, false)
+				writeContactBanned(w, r, false)
 				return
 			}
 		} else {
@@ -126,7 +127,7 @@ func (h *ServerHandler) handleContactReportSubmit(w http.ResponseWriter, r *http
 				h.contactFormFailure(w, r, reason, false)
 				return
 			}
-			if (r.FormValue("type") == "abuse" || r.FormValue("type") == "dmca") && !h.validReportedContactURL(r, r.FormValue("reported_url")) {
+			if (httputil.FormTextValue(r, "type") == "abuse" || httputil.FormTextValue(r, "type") == "dmca") && !h.validReportedContactURL(r, httputil.FormTextValue(r, "reported_url")) {
 				h.contactFormFailure(w, r, "content", false)
 				return
 			}
@@ -149,7 +150,7 @@ func (h *ServerHandler) handleContactReportSubmit(w http.ResponseWriter, r *http
 		return
 	}
 	flags, valid := h.validContactReviewToken(r)
-	if !valid || r.FormValue("confirmed") != "true" {
+	if !valid || httputil.FormTextValue(r, "confirmed") != "true" {
 		h.contactBlock(r, "review")
 		h.renderContactFormValues(w, r, h.issueContactReviewToken(r, ""), "Please read the details and confirm.")
 		return
@@ -164,14 +165,14 @@ func (h *ServerHandler) handleContactReportSubmit(w http.ResponseWriter, r *http
 	}
 	if h.duplicateContact(r) {
 		if h.contactBlock(r, "duplicate") {
-			writeContactBanned(w, false)
+			writeContactBanned(w, r, false)
 			return
 		}
 		h.renderContactSuccess(w, r)
 		return
 	}
-	name, email := strings.TrimSpace(r.FormValue("name")), strings.TrimSpace(r.FormValue("email"))
-	subject, message := strings.TrimSpace(r.FormValue("subject")), strings.TrimSpace(r.FormValue("message"))
+	name, email := strings.TrimSpace(httputil.FormTextValue(r, "name")), strings.TrimSpace(httputil.FormTextValue(r, "email"))
+	subject, message := strings.TrimSpace(httputil.FormTextValue(r, "subject")), strings.TrimSpace(httputil.FormTextValue(r, "message"))
 	if _, err := mail.ParseAddress(email); err != nil {
 		h.renderContactFailure(w, r, "Please provide a valid email address.")
 		return
@@ -188,24 +189,30 @@ func (h *ServerHandler) handleContactReportSubmit(w http.ResponseWriter, r *http
 	}
 	if h.notifyDispatcher != nil {
 		role := notify.RoleGeneral
-		if r.FormValue("type") == "abuse" || r.FormValue("type") == "dmca" {
+		if httputil.FormTextValue(r, "type") == "abuse" || httputil.FormTextValue(r, "type") == "dmca" {
 			role = notify.RoleAbuse
 		}
-		body := fmt.Sprintf("Type: %s\nName: %s\nEmail: %s\n\n%s", r.FormValue("type"), r.FormValue("name"), r.FormValue("email"), r.FormValue("message"))
-		h.notifyDispatcher.Send(r.Context(), role, notify.Payload{Event: "contact." + r.FormValue("type"), Subject: r.FormValue("subject"), Body: body, Severity: notify.SeverityInfo})
+		body := fmt.Sprintf("Type: %s\nName: %s\nEmail: %s\n\n%s", httputil.FormTextValue(r, "type"), httputil.FormTextValue(r, "name"), httputil.FormTextValue(r, "email"), httputil.FormTextValue(r, "message"))
+		h.notifyDispatcher.Send(r.Context(), role, notify.Payload{Event: "contact." + httputil.FormTextValue(r, "type"), Subject: httputil.FormTextValue(r, "subject"), Body: body, Severity: notify.SeverityInfo})
 	}
 	h.renderContactSuccess(w, r)
 }
 
 func (h *ServerHandler) apiContactWorkflow(w http.ResponseWriter, r *http.Request) {
 	if !h.appConfig.Server.Pages.Contact.Enabled {
-		SendError(w, CodeNotFound, MsgNotFound)
+		SendLocalizedError(w, r, CodeNotFound, "error.not_found")
+		return
+	}
+	if httputil.IsHeadRequest(r) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
 		return
 	}
 	if r.Method == http.MethodGet {
 		w.Header().Set("Cache-Control", "no-store")
 		securityMode := false
-		if id := r.URL.Query().Get("security_id"); id != "" {
+		if id := httputil.QueryTextValue(r, "security_id"); id != "" {
 			securityMode = h.validSecurityID(r, id)
 			if !securityMode {
 				h.logSecurityEvent("security.security_id_invalid", r, map[string]interface{}{"supplied_id_hash": contactSecurityIDHash(id)})
@@ -226,12 +233,12 @@ func (h *ServerHandler) apiContactWorkflow(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if r.Method != http.MethodPost {
-		SendError(w, CodeMethodNotAllowed, MsgMethodNotAllowed)
+		SendLocalizedError(w, r, CodeMethodNotAllowed, "error.method_not_allowed")
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, contactBodyLimit)
 	if err := r.ParseForm(); err != nil {
-		SendError(w, CodeBadRequest, "Invalid form data")
+		SendLocalizedError(w, r, CodeBadRequest, "error.invalid_input")
 		return
 	}
 	securityID := h.securityIDFromRequest(r)
@@ -241,22 +248,22 @@ func (h *ServerHandler) apiContactWorkflow(w http.ResponseWriter, r *http.Reques
 	}
 	if h.contactIsBanned(r) {
 		h.contactBlock(r, "banned")
-		writeContactBanned(w, true)
+		writeContactBanned(w, r, true)
 		return
 	}
 	if reason := h.contactShapeError(r, securityMode); reason != "" {
 		h.contactBlock(r, reason)
-		SendError(w, CodeValidation, "Invalid form data")
+		SendLocalizedError(w, r, CodeValidation, "error.invalid_input")
 		return
 	}
 	if !securityMode {
 		if field := reportContactFieldError(r); field != "" {
 			h.contactBlock(r, "shape")
-			SendError(w, CodeValidation, "Invalid form data")
+			SendLocalizedError(w, r, CodeValidation, "error.invalid_input")
 			return
 		}
 	}
-	step := strings.TrimSpace(r.FormValue("step"))
+	step := strings.TrimSpace(httputil.FormTextValue(r, "step"))
 	if step == "" {
 		step = "submit"
 	}
@@ -265,7 +272,7 @@ func (h *ServerHandler) apiContactWorkflow(w http.ResponseWriter, r *http.Reques
 		if h.contactHoneypotFilled(r) {
 			flags = "d"
 			if h.contactBlock(r, "honeypot") {
-				writeContactBanned(w, true)
+				writeContactBanned(w, r, true)
 				return
 			}
 		} else {
@@ -278,7 +285,7 @@ func (h *ServerHandler) apiContactWorkflow(w http.ResponseWriter, r *http.Reques
 				return
 			}
 			if !securityMode {
-				if reason := h.contactContentError(r); reason != "" || (r.FormValue("type") == "abuse" || r.FormValue("type") == "dmca") && !h.validReportedContactURL(r, r.FormValue("reported_url")) {
+				if reason := h.contactContentError(r); reason != "" || (httputil.FormTextValue(r, "type") == "abuse" || httputil.FormTextValue(r, "type") == "dmca") && !h.validReportedContactURL(r, httputil.FormTextValue(r, "reported_url")) {
 					h.contactFormFailure(w, r, "content", true)
 					return
 				}
@@ -290,11 +297,11 @@ func (h *ServerHandler) apiContactWorkflow(w http.ResponseWriter, r *http.Reques
 		}
 		token := h.issueContactReviewToken(r, flags)
 		if token == "" {
-			SendError(w, CodeServerError, "Unable to create review")
+			SendLocalizedError(w, r, CodeServerError, "error.server")
 			return
 		}
 		WriteJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "data": map[string]interface{}{
-			"review":                map[string]string{"type": r.FormValue("type"), "email": r.FormValue("email"), "subject": r.FormValue("subject")},
+			"review":                map[string]string{"type": httputil.FormTextValue(r, "type"), "email": httputil.FormTextValue(r, "email"), "subject": httputil.FormTextValue(r, "subject")},
 			"review_token":          token,
 			"form_token":            h.issueContactFormToken(r),
 			"confirm_after_seconds": h.appConfig.Server.Pages.Contact.Antispam.ReviewMinSeconds,
@@ -302,11 +309,11 @@ func (h *ServerHandler) apiContactWorkflow(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if step != "confirm" {
-		SendError(w, CodeValidation, "Invalid form step")
+		SendLocalizedError(w, r, CodeValidation, "error.invalid_input")
 		return
 	}
 	flags, valid := h.validContactReviewToken(r)
-	if !valid || r.FormValue("confirmed") != "true" {
+	if !valid || httputil.FormTextValue(r, "confirmed") != "true" {
 		h.contactBlock(r, "review")
 		WriteJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": CodeValidation, "message": "Please read the details and confirm", "details": map[string]interface{}{
 			"field": "review", "review_token": h.issueContactReviewToken(r, ""),
@@ -332,7 +339,7 @@ func (h *ServerHandler) apiContactWorkflow(w http.ResponseWriter, r *http.Reques
 	}
 	if h.duplicateContact(r) {
 		if h.contactBlock(r, "duplicate") {
-			writeContactBanned(w, true)
+			writeContactBanned(w, r, true)
 			return
 		}
 		SendOK(w, map[string]interface{}{"message": "Report received successfully"})
@@ -341,7 +348,7 @@ func (h *ServerHandler) apiContactWorkflow(w http.ResponseWriter, r *http.Reques
 	if err := h.sendReportEmail(r); err != nil {
 		h.releaseContactRate(r)
 		h.forgetContactDuplicate(r)
-		SendError(w, CodeServerError, "Unable to send report")
+		SendLocalizedError(w, r, CodeServerError, "error.server")
 		return
 	}
 	SendOK(w, map[string]interface{}{"message": "Report received successfully"})
@@ -374,22 +381,22 @@ func reportContactFieldError(r *http.Request) string {
 		name  string
 		max   int
 		value string
-	}{{"reported_url", 2048, r.FormValue("reported_url")}, {"copyrighted_work", 2000, r.FormValue("copyrighted_work")}, {"signature", 100, r.FormValue("signature")}} {
+	}{{"reported_url", 2048, httputil.FormTextValue(r, "reported_url")}, {"copyrighted_work", 2000, httputil.FormTextValue(r, "copyrighted_work")}, {"signature", 100, httputil.FormTextValue(r, "signature")}} {
 		if runeLength(strings.TrimSpace(field.value)) > field.max {
 			return field.name
 		}
 	}
-	switch r.FormValue("reason") {
+	switch httputil.FormTextValue(r, "reason") {
 	case "", "illegal_content", "terms_violation", "harassment", "malware_phishing", "other":
 	default:
 		return "reason"
 	}
-	switch r.FormValue("request_kind") {
+	switch httputil.FormTextValue(r, "request_kind") {
 	case "", "access", "export", "deletion", "correction", "opt_out", "other":
 	default:
 		return "request_kind"
 	}
-	if r.FormValue("type") == "dmca" && (r.FormValue("good_faith") != "true" || r.FormValue("accuracy") != "true") {
+	if httputil.FormTextValue(r, "type") == "dmca" && (httputil.FormTextValue(r, "good_faith") != "true" || httputil.FormTextValue(r, "accuracy") != "true") {
 		return "dmca_statements"
 	}
 	return ""
@@ -422,7 +429,7 @@ func securityContactAPIFields() []map[string]interface{} {
 }
 
 func (h *ServerHandler) renderContactFormValues(w http.ResponseWriter, r *http.Request, reviewToken, message string) {
-	contactType := strings.TrimSpace(r.FormValue("type"))
+	contactType := strings.TrimSpace(httputil.FormTextValue(r, "type"))
 	if !containsString(h.contactTypes(false), contactType) {
 		contactType = ""
 	}
@@ -443,6 +450,7 @@ func (h *ServerHandler) renderContactFormValues(w http.ResponseWriter, r *http.R
 }
 
 func contactFormValues(r *http.Request) map[string]string {
+	httputil.NormalizeFormValues(r.Form)
 	values := make(map[string]string, len(r.Form))
 	for key, entries := range r.Form {
 		if len(entries) > 0 {
@@ -457,7 +465,7 @@ func (h *ServerHandler) sendReportEmail(r *http.Request) error {
 	if !ok {
 		return fmt.Errorf("contact email sender is unavailable")
 	}
-	typeName := strings.ToLower(strings.TrimSpace(r.FormValue("type")))
+	typeName := strings.ToLower(strings.TrimSpace(httputil.FormTextValue(r, "type")))
 	var recipient string
 	switch typeName {
 	case "abuse", "dmca":
@@ -476,15 +484,15 @@ func (h *ServerHandler) sendReportEmail(r *http.Request) error {
 	if recipient == "" {
 		return fmt.Errorf("report recipient is unavailable")
 	}
-	name, email := strings.TrimSpace(r.FormValue("name")), strings.TrimSpace(r.FormValue("email"))
-	subject := strings.TrimSpace(r.FormValue("subject"))
+	name, email := strings.TrimSpace(httputil.FormTextValue(r, "name")), strings.TrimSpace(httputil.FormTextValue(r, "email"))
+	subject := strings.TrimSpace(httputil.FormTextValue(r, "subject"))
 	body := fmt.Sprintf("Type: %s\nName: %s\nEmail: %s\n", typeName, name, email)
 	for _, key := range []string{"reported_url", "reason", "copyrighted_work", "good_faith", "accuracy", "signature", "request_kind"} {
-		if value := strings.TrimSpace(r.FormValue(key)); value != "" {
+		if value := strings.TrimSpace(httputil.FormTextValue(r, key)); value != "" {
 			body += fmt.Sprintf("%s: %s\n", strings.ReplaceAll(key, "_", " "), value)
 		}
 	}
-	body += "\n" + strings.TrimSpace(r.FormValue("message"))
+	body += "\n" + strings.TrimSpace(httputil.FormTextValue(r, "message"))
 	return sender.SendContact(recipient, email, subject, body)
 }
 

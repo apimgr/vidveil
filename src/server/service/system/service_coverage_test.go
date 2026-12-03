@@ -12,6 +12,30 @@ import (
 	appPath "github.com/apimgr/vidveil/src/paths"
 )
 
+func TestUpdateRestartPolicySupported(t *testing.T) {
+	for _, test := range []struct {
+		goos, manager string
+		installed     bool
+		want          bool
+	}{
+		{"linux", "systemd", true, true},
+		{"linux", "runit", true, true},
+		{"linux", "s6", true, true},
+		{"linux", "openrc", true, false},
+		{"linux", "sysv", true, false},
+		{"darwin", "launchd", true, true},
+		{"freebsd", "rc.d", true, true},
+		{"windows", "windows_service", true, false},
+		{"linux", "systemd", false, false},
+	} {
+		t.Run(test.goos+"/"+test.manager, func(t *testing.T) {
+			if got := updateRestartPolicySupported(test.goos, test.manager, test.installed); got != test.want {
+				t.Fatalf("updateRestartPolicySupported(%q, %q, %t) = %t, want %t", test.goos, test.manager, test.installed, got, test.want)
+			}
+		})
+	}
+}
+
 // newCovSM returns a ServiceManager with a unique test app name.
 func newCovSM(t *testing.T) *ServiceManager {
 	t.Helper()
@@ -96,11 +120,21 @@ func TestSystemdUnitAllowsPIDFileUnderStrictProtection(t *testing.T) {
 	if !strings.Contains(unit, "ExecStartPre=+/usr/bin/install -d -m 0755") {
 		t.Error("systemd unit does not create writable directories before sandboxing")
 	}
+	preStartStart := strings.Index(unit, "ExecStartPre=")
+	preStartEnd := strings.Index(unit, "\n\n# Security hardening")
+	if preStartStart < 0 || preStartEnd < preStartStart {
+		t.Fatal("systemd unit has no bounded ExecStartPre command")
+	}
+	preStart := unit[preStartStart:preStartEnd]
 	paths := appPath.GetAppPaths(sm.configDir, sm.dataDir)
-	for _, dir := range []string{paths.Config, paths.Data, paths.Cache, paths.Log, paths.Backup, filepath.Dir(appPath.GetDefaultPIDFile(true)), appPath.GetMaintenanceLockDir(paths.Data)} {
+	for _, dir := range []string{paths.Config, paths.Data, paths.Cache, paths.Log, paths.Backup, filepath.Dir(paths.PIDFile), appPath.GetMaintenanceLockDir(paths.Data)} {
 		entry := "ReadWritePaths=-" + escapeSystemdPath(dir) + "\n"
 		if !strings.Contains(unit, entry) {
 			t.Errorf("systemd unit does not allow writes to %q", dir)
+		}
+		preStartArg := " " + escapeSystemdPath(dir)
+		if !strings.Contains(preStart, preStartArg) {
+			t.Errorf("systemd unit does not create writable directory %q before sandboxing", dir)
 		}
 	}
 }

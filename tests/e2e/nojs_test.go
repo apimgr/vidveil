@@ -262,6 +262,33 @@ func TestNoJSFavoritesFlow(t *testing.T) {
 		saveArtifact(t, "nojs-favorites.html", body)
 		t.Fatal("server-rendered favorites page omitted the saved favorite")
 	}
+	for _, fixture := range []struct {
+		name string
+		body string
+	}{
+		{name: "html", body: `<a href="https://unsupported.example/html-import">HTML import</a>`},
+		{name: "text", body: "https://unsupported.example/text-import"},
+	} {
+		t.Run("import-"+fixture.name, func(t *testing.T) {
+			submitNoJSForm(t, tb, http.MethodPost, "/favorites/import",
+				chromedp.SetValue("#favorites-import-urls", fixture.body, chromedp.ByQuery),
+				chromedp.Click(`.favorites-import-form button[type="submit"]`, chromedp.ByQuery),
+			)
+			var importedPage string
+			if err := chromedp.Run(tb.ctx,
+				chromedp.WaitReady("body", chromedp.ByQuery),
+				chromedp.OuterHTML("main", &importedPage, chromedp.ByQuery),
+			); err != nil {
+				t.Fatalf("read favorites after %s import: %v", fixture.name, err)
+			}
+			if !strings.Contains(importedPage, "No-JS favorite") {
+				t.Errorf("%s import removed the existing favorite", fixture.name)
+			}
+			if strings.Contains(importedPage, "html-import") || strings.Contains(importedPage, "text-import") {
+				t.Errorf("%s import unexpectedly stored an unsupported source URL", fixture.name)
+			}
+		})
+	}
 	submitNoJSForm(t, tb, http.MethodPost, "/favorites",
 		chromedp.Click(`.favorite-remove-form button[type="submit"]`, chromedp.ByQuery),
 	)

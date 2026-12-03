@@ -7,11 +7,13 @@ package scheduler
 import (
 	"context"
 	"database/sql"
-	"github.com/apimgr/vidveil/src/common/dbstore"
+	"fmt"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/apimgr/vidveil/src/common/dbstore"
 	"github.com/apimgr/vidveil/src/server/service/database"
 )
 
@@ -109,7 +111,7 @@ func TestRecoverInterruptedTasksPreservesLiveNodeAndRecoversStaleLease(t *testin
 		id  string
 		at  int64
 		who string
-	}{{"live", now, "node:other:123"}, {"stale", now - int64(11*time.Minute/time.Second), "node:old:456"}} {
+	}{{"live", now, "node:foreign-host:123"}, {"stale", now - int64(11*time.Minute/time.Second), "node:old:456"}} {
 		if _, err := schedulerTestExec(db, `UPDATE scheduler_tasks SET last_status = 'running', locked_by = ?, locked_at = ? WHERE id = ?`, row.who, row.at, row.id); err != nil {
 			t.Fatal(err)
 		}
@@ -121,7 +123,7 @@ func TestRecoverInterruptedTasksPreservesLiveNodeAndRecoversStaleLease(t *testin
 		id     string
 		status string
 		owner  string
-	}{{"live", "running", "node:other:123"}, {"stale", "interrupted", ""}} {
+	}{{"live", "running", "node:foreign-host:123"}, {"stale", "interrupted", ""}} {
 		var status string
 		var owner sql.NullString
 		if err := schedulerTestQueryRow(db, `SELECT last_status, locked_by FROM scheduler_tasks WHERE id = ?`, want.id).Scan(&status, &owner); err != nil {
@@ -134,6 +136,180 @@ func TestRecoverInterruptedTasksPreservesLiveNodeAndRecoversStaleLease(t *testin
 		if status != want.status || gotOwner != want.owner {
 			t.Errorf("task %q recovery = (%q, %q), want (%q, %q)", want.id, status, gotOwner, want.status, want.owner)
 		}
+	}
+}
+
+func TestRecoverInterruptedTasksNormalizesUnknownStatuses(t *testing.T) {
+	db := openTestDB(t)
+	s := NewSchedulerWithDB(db)
+	now := time.Now().UTC().Unix()
+	for _, row := range []struct {
+		id       string
+		status   string
+		lockedBy any
+		lockedAt any
+	}{
+		{id: "legacy_unlocked", status: "legacy_complete", lockedBy: nil, lockedAt: nil},
+		{id: "legacy_stale", status: "legacy_partial", lockedBy: "node:old:99999999", lockedAt: now - int64(3*time.Hour/time.Second)},
+		{id: "legacy_live", status: "legacy_unknown", lockedBy: "node:remote:live", lockedAt: now},
+	} {
+		if _, err := schedulerTestExec(db, `INSERT INTO scheduler_tasks
+			(id, name, schedule, enabled, last_status, last_error, run_count, fail_count, locked_by, locked_at)
+			VALUES (?, ?, ?, 1, ?, 'preserve this error', 7, 4, ?, ?)`,
+			row.id, row.id, "1h", row.status, row.lockedBy, row.lockedAt); err != nil {
+			t.Fatalf("insert legacy scheduler row %q: %v", row.id, err)
+		}
+	}
+	if err := s.RecoverInterruptedTasks(); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []struct {
+		id     string
+		status string
+		owner  string
+	}{
+		{id: "legacy_unlocked", status: "interrupted"},
+		{id: "legacy_stale", status: "interrupted"},
+		{id: "legacy_live", status: "legacy_unknown", owner: "node:remote:live"},
+	} {
+		var status, lastError string
+		var owner sql.NullString
+		var runCount, failCount int
+		if err := schedulerTestQueryRow(db, `SELECT last_status, last_error, run_count, fail_count, locked_by FROM scheduler_tasks WHERE id = ?`, want.id).Scan(&status, &lastError, &runCount, &failCount, &owner); err != nil {
+			t.Fatal(err)
+		}
+		gotOwner := ""
+		if owner.Valid {
+			gotOwner = owner.String
+		}
+		if status != want.status || gotOwner != want.owner {
+			t.Errorf("legacy task %q state = (%q, %q), want (%q, %q)", want.id, status, gotOwner, want.status, want.owner)
+		}
+		if lastError != "preserve this error" || runCount != 7 || failCount != 4 {
+			t.Errorf("legacy task %q counters/error = (%d, %d, %q), want (7, 4, preserved)", want.id, runCount, failCount, lastError)
+		}
+	}
+}
+
+func TestSchedulerTaskLockAcquireAndLeaseTakeover(t *testing.T) {
+	db := openTestDB(t)
+	s := NewSchedulerWithDB(db)
+	if err := s.RegisterTask("lock", "Lock", "", "1h", func(context.Context) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetTaskTimeout("lock", "5s"); err != nil {
+		t.Fatal(err)
+	}
+	task := s.tasks["lock"]
+	now := time.Now().UTC()
+	locked, err := s.acquireTaskLock(task, "node:first:1", now)
+	if err != nil || !locked {
+		t.Fatalf("acquire unlocked task = (%t, %v), want (true, nil)", locked, err)
+	}
+	locked, err = s.acquireTaskLock(task, "node:second:2", now.Add(time.Minute))
+	if err != nil || locked {
+		t.Fatalf("acquire live task = (%t, %v), want (false, nil)", locked, err)
+	}
+	if _, err := schedulerTestExec(db, `UPDATE scheduler_tasks SET last_status = 'running', locked_at = ? WHERE id = ?`, now.Add(-11*time.Minute).Unix(), task.ID); err != nil {
+		t.Fatal(err)
+	}
+	locked, err = s.acquireTaskLock(task, "node:second:2", now)
+	if err != nil || !locked {
+		t.Fatalf("take over stale task = (%t, %v), want (true, nil)", locked, err)
+	}
+	var status, owner string
+	if err := schedulerTestQueryRow(db, `SELECT last_status, locked_by FROM scheduler_tasks WHERE id = ?`, task.ID).Scan(&status, &owner); err != nil {
+		t.Fatal(err)
+	}
+	if status != "interrupted" || owner != "node:second:2" {
+		t.Fatalf("stale takeover state = (%q, %q), want (interrupted, node:second:2)", status, owner)
+	}
+}
+
+func TestRecoverInterruptedTasksUsesCLILiveness(t *testing.T) {
+	db := openTestDB(t)
+	s := NewSchedulerWithDB(db)
+	if err := s.RegisterTask("live_cli", "Live CLI", "", "1h", func(context.Context) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RegisterTask("dead_cli", "Dead CLI", "", "1h", func(context.Context) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Unix()
+	for _, row := range []struct{ id, owner string }{
+		{"live_cli", fmt.Sprintf("cli:%d", os.Getpid())},
+		{"dead_cli", "cli:2147483647"},
+	} {
+		if _, err := schedulerTestExec(db, `UPDATE scheduler_tasks SET last_status = 'running', locked_by = ?, locked_at = ? WHERE id = ?`, row.owner, now, row.id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.RecoverInterruptedTasks(); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []struct{ id, status, owner string }{
+		{"live_cli", "running", fmt.Sprintf("cli:%d", os.Getpid())},
+		{"dead_cli", "interrupted", ""},
+	} {
+		var status string
+		var owner sql.NullString
+		if err := schedulerTestQueryRow(db, `SELECT last_status, locked_by FROM scheduler_tasks WHERE id = ?`, want.id).Scan(&status, &owner); err != nil {
+			t.Fatal(err)
+		}
+		gotOwner := ""
+		if owner.Valid {
+			gotOwner = owner.String
+		}
+		if status != want.status || gotOwner != want.owner {
+			t.Errorf("CLI lock %q = (%q, %q), want (%q, %q)", want.id, status, gotOwner, want.status, want.owner)
+		}
+	}
+}
+
+func TestSaveTaskStateAndReleaseIsAtomic(t *testing.T) {
+	db := openTestDB(t)
+	s := NewSchedulerWithDB(db)
+	if err := s.RegisterTask("atomic", "Atomic", "", "1h", func(context.Context) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	task := s.tasks["atomic"]
+	owner := "cli:123"
+	locked, err := s.acquireTaskLock(task, owner, time.Now())
+	if err != nil || !locked {
+		t.Fatalf("acquire task lock = (%t, %v), want (true, nil)", locked, err)
+	}
+	if _, err := schedulerTestExec(db, `UPDATE scheduler_tasks SET last_status = 'running' WHERE id = ?`, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	task.LastResult = "success"
+	task.RunCount = 8
+	if _, err := schedulerTestExec(db, `CREATE TRIGGER reject_scheduler_unlock BEFORE UPDATE OF locked_by ON scheduler_tasks
+		BEGIN SELECT RAISE(ABORT, 'release rejected'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.saveTaskStateAndRelease(task, owner); err == nil {
+		t.Fatal("saveTaskStateAndRelease() succeeded despite lock release failure")
+	}
+	var status string
+	var runCount int
+	var lockedBy sql.NullString
+	if err := schedulerTestQueryRow(db, `SELECT last_status, run_count, locked_by FROM scheduler_tasks WHERE id = ?`, task.ID).Scan(&status, &runCount, &lockedBy); err != nil {
+		t.Fatal(err)
+	}
+	if status != "running" || runCount != 0 || !lockedBy.Valid || lockedBy.String != owner {
+		t.Fatalf("failed release partially committed state: status=%q run_count=%d locked_by=%#v", status, runCount, lockedBy)
+	}
+	if _, err := schedulerTestExec(db, `DROP TRIGGER reject_scheduler_unlock`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.saveTaskStateAndRelease(task, owner); err != nil {
+		t.Fatalf("saveTaskStateAndRelease() error: %v", err)
+	}
+	if err := schedulerTestQueryRow(db, `SELECT last_status, run_count, locked_by FROM scheduler_tasks WHERE id = ?`, task.ID).Scan(&status, &runCount, &lockedBy); err != nil {
+		t.Fatal(err)
+	}
+	if status != "success" || runCount != 8 || lockedBy.Valid {
+		t.Fatalf("successful release state = (%q, %d, %#v), want (success, 8, NULL)", status, runCount, lockedBy)
 	}
 }
 
@@ -326,19 +502,34 @@ func TestRegisterBuiltinTasks_MultipleTasksRegistered(t *testing.T) {
 		LogRotation:          func(_ context.Context) error { return nil },
 		BackupDaily:          func(_ context.Context) error { return nil },
 		HealthcheckSelf:      func(_ context.Context) error { return nil },
-		DatasetHealthRefresh: func(_ context.Context) error { return nil },
+		HealthProbe:          func(_ context.Context) error { return nil },
 		KeyserverRetry:       func(_ context.Context) error { return nil },
+		PublicIPRefresh:      func(_ context.Context) error { return nil },
 	}); err != nil {
 		t.Fatalf("RegisterBuiltinTasks: %v", err)
 	}
 	expected := []string{
 		"ssl_renewal", "geoip_update", "blocklist_update",
-		"cve_update", "log_rotation", "backup_daily", "healthcheck_self", "dataset_health_refresh", "keyserver_retry",
+		"cve_update", "log_rotation", "backup_daily", "healthcheck_self", "health_probe", "keyserver_retry", "public_ip_refresh",
 	}
 	for _, id := range expected {
 		if _, err := s.GetTask(id); err != nil {
 			t.Errorf("task %q not found after RegisterBuiltinTasks", id)
 		}
+	}
+	healthProbe, err := s.GetTask("health_probe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if healthProbe.Schedule != "@every 30s" {
+		t.Errorf("health_probe schedule = %q, want @every 30s", healthProbe.Schedule)
+	}
+	publicIPRefresh, err := s.GetTask("public_ip_refresh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if publicIPRefresh.Schedule != "@every 12h" {
+		t.Errorf("public_ip_refresh schedule = %q, want @every 12h", publicIPRefresh.Schedule)
 	}
 }
 

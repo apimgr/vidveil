@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"net/http"
 	"syscall"
 	"time"
 )
@@ -46,11 +45,6 @@ func (e *AppError) WithInternal(err error) *AppError {
 func (e *AppError) WithRequestID(id string) *AppError {
 	e.RequestID = id
 	return e
-}
-
-// Write sends the error as JSON response
-func (e *AppError) Write(w http.ResponseWriter) {
-	SendError(w, e.Code, e.Message)
 }
 
 // logError logs an error with context per AI.md PART 9

@@ -11,10 +11,10 @@ import (
 )
 
 var (
-	Version      = "dev"
-	CommitID     = "unknown"
+	Version      = "devel"
+	CommitID     = "N/A"
 	BuildEpoch   = "0"
-	BuildDate    = "unknown"
+	BuildDate    = "N/A"
 	OfficialSite = ""
 )
 
@@ -28,7 +28,7 @@ func buildEpoch() int64 {
 
 func buildDate(epoch int64) string {
 	if epoch <= 0 {
-		return "unknown"
+		return "N/A"
 	}
 	return time.Unix(epoch, 0).UTC().Format("2006-01-02T15:04:05Z")
 }

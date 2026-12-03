@@ -55,14 +55,14 @@ func testContact(url string) *config.ContactConfig {
 // ---- Dispatcher ----
 
 func TestNewDispatcher(t *testing.T) {
-	d := New(nil, "vidveil", "1.0.0", "https://example.com")
+	d := NewDispatcher(nil, "vidveil", "1.0.0", "https://example.com")
 	if d == nil {
 		t.Fatal("New returned nil")
 	}
 }
 
 func TestDispatcherUpdate(t *testing.T) {
-	d := New(nil, "vidveil", "1.0.0", "https://example.com")
+	d := NewDispatcher(nil, "vidveil", "1.0.0", "https://example.com")
 	c := testContact("https://example.com/webhook")
 	d.Update(c)
 	d.mu.RLock()
@@ -73,7 +73,7 @@ func TestDispatcherUpdate(t *testing.T) {
 }
 
 func TestDispatcherSendNilContact(t *testing.T) {
-	d := New(nil, "vidveil", "1.0.0", "https://example.com")
+	d := NewDispatcher(nil, "vidveil", "1.0.0", "https://example.com")
 	// Must not panic when contact is nil.
 	d.Send(context.Background(), RoleAdmin, testPayload())
 }
@@ -87,7 +87,7 @@ func TestDispatcherSendReachesServer(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	d := New(testContact(ts.URL), "vidveil", "1.0.0", ts.URL)
+	d := NewDispatcher(testContact(ts.URL), "vidveil", "1.0.0", ts.URL)
 	d.Send(context.Background(), RoleAdmin, testPayload())
 
 	select {
@@ -148,7 +148,7 @@ func TestMergeWithFallback(t *testing.T) {
 
 func TestResolveWebhooksAdmin(t *testing.T) {
 	contact := testContact("https://example.com/wh")
-	d := New(contact, "vidveil", "1.0.0", "https://example.com")
+	d := NewDispatcher(contact, "vidveil", "1.0.0", "https://example.com")
 	m := d.resolveWebhooks(contact, RoleAdmin)
 	if m["generic"] != "https://example.com/wh" {
 		t.Errorf("admin webhook not resolved: %v", m)
@@ -166,7 +166,7 @@ func TestResolveWebhooksSecurityFallsBackToAdmin(t *testing.T) {
 			Webhooks: map[string]string{},
 		},
 	}
-	d := New(contact, "vidveil", "1.0.0", "https://example.com")
+	d := NewDispatcher(contact, "vidveil", "1.0.0", "https://example.com")
 	m := d.resolveWebhooks(contact, RoleSecurity)
 	if m["discord"] != "https://discord.com/wh" {
 		t.Errorf("security did not fall back to admin discord: %v", m)
@@ -343,7 +343,7 @@ func TestResolveWebhooksAbuseFallsBackToGeneralThenAdmin(t *testing.T) {
 			Webhooks: map[string]string{},
 		},
 	}
-	d := New(contact, "vidveil", "1.0.0", "https://example.com")
+	d := NewDispatcher(contact, "vidveil", "1.0.0", "https://example.com")
 	m := d.resolveWebhooks(contact, RoleAbuse)
 	if m["slack"] != "https://admin.slack.com/wh" {
 		t.Errorf("abuse did not fall back to admin slack: %v", m)
@@ -362,7 +362,7 @@ func TestResolveWebhooksGeneralFallsBackToAdmin(t *testing.T) {
 			Webhooks: map[string]string{},
 		},
 	}
-	d := New(contact, "vidveil", "1.0.0", "https://example.com")
+	d := NewDispatcher(contact, "vidveil", "1.0.0", "https://example.com")
 	m := d.resolveWebhooks(contact, RoleGeneral)
 	if m["gotify"] != "https://gotify.example.com?token=x" {
 		t.Errorf("general did not fall back to admin gotify: %v", m)
@@ -371,7 +371,7 @@ func TestResolveWebhooksGeneralFallsBackToAdmin(t *testing.T) {
 
 func TestResolveWebhooksUnknownRoleFallsBackToAdmin(t *testing.T) {
 	contact := testContact("https://admin.example.com/wh")
-	d := New(contact, "vidveil", "1.0.0", "https://example.com")
+	d := NewDispatcher(contact, "vidveil", "1.0.0", "https://example.com")
 	m := d.resolveWebhooks(contact, Role("unknown"))
 	if m["generic"] != "https://admin.example.com/wh" {
 		t.Errorf("unknown role did not fall back to admin: %v", m)
@@ -386,7 +386,7 @@ func TestSendHTTPError(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	d := New(nil, "vidveil", "1.0.0", "https://example.com")
+	d := NewDispatcher(nil, "vidveil", "1.0.0", "https://example.com")
 	d.httpClient = ts.Client()
 
 	err := d.send(context.Background(), "generic", ts.URL, "", "uuid-999", testPayload())
@@ -396,7 +396,7 @@ func TestSendHTTPError(t *testing.T) {
 }
 
 func TestSendNetworkError(t *testing.T) {
-	d := New(nil, "vidveil", "1.0.0", "https://example.com")
+	d := NewDispatcher(nil, "vidveil", "1.0.0", "https://example.com")
 	err := d.send(context.Background(), "generic", "http://127.0.0.1:1", "", "uuid-net", testPayload())
 	if err == nil {
 		t.Error("send: expected network error on unreachable address, got nil")
@@ -412,7 +412,7 @@ func TestDispatchWithRetryExhaustsAllRetries(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	d := New(nil, "vidveil", "1.0.0", "https://example.com")
+	d := NewDispatcher(nil, "vidveil", "1.0.0", "https://example.com")
 	d.httpClient = ts.Client()
 
 	// Override retry delays to zero so the test completes quickly.
@@ -438,7 +438,7 @@ func TestDispatchWithRetryContextCancelled(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	d := New(nil, "vidveil", "1.0.0", "https://example.com")
+	d := NewDispatcher(nil, "vidveil", "1.0.0", "https://example.com")
 	d.httpClient = ts.Client()
 
 	// Use a long retry delay so context cancellation is the exit path.
@@ -469,7 +469,7 @@ func TestDispatchWithRetryContextCancelled(t *testing.T) {
 // TestLogWebhookFailed_NoSinkIsNoop verifies logging is a no-op (no panic) when
 // no failure sink is configured.
 func TestLogWebhookFailed_NoSinkIsNoop(t *testing.T) {
-	d := New(nil, "vidveil", "1.0.0", "https://example.com")
+	d := NewDispatcher(nil, "vidveil", "1.0.0", "https://example.com")
 	d.logWebhookFailed("telegram", "https://api.telegram.org/botX?chat_id=1", fmt.Errorf("connection refused"))
 }
 
@@ -478,7 +478,7 @@ func TestLogWebhookFailed_NoSinkIsNoop(t *testing.T) {
 func TestLogWebhookFailed_MasksAndRateLimits(t *testing.T) {
 	var mu sync.Mutex
 	var calls []map[string]any
-	d := New(nil, "vidveil", "1.0.0", "https://example.com")
+	d := NewDispatcher(nil, "vidveil", "1.0.0", "https://example.com")
 	d.SetFailureLogger(func(event string, fields map[string]any) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -525,7 +525,7 @@ func TestDispatchWithRetry_InvokesFailureLogger(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	d := New(nil, "vidveil", "1.0.0", "https://example.com")
+	d := NewDispatcher(nil, "vidveil", "1.0.0", "https://example.com")
 	d.httpClient = ts.Client()
 
 	logged := make(chan map[string]any, 1)
@@ -578,7 +578,7 @@ func TestSendIncludesSignatureHeader(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	d := New(nil, "vidveil", "1.0.0", "https://example.com")
+	d := NewDispatcher(nil, "vidveil", "1.0.0", "https://example.com")
 	d.httpClient = ts.Client()
 
 	p := testPayload()
@@ -599,7 +599,7 @@ func TestSendNoSecretOmitsSignature(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	d := New(nil, "vidveil", "1.0.0", "https://example.com")
+	d := NewDispatcher(nil, "vidveil", "1.0.0", "https://example.com")
 	d.httpClient = ts.Client()
 
 	p := testPayload()
@@ -623,7 +623,7 @@ func TestSend_TimestampZero_AutoFills(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	d := New(testContact(ts.URL), "vidveil", "1.0.0", ts.URL)
+	d := NewDispatcher(testContact(ts.URL), "vidveil", "1.0.0", ts.URL)
 	p := testPayload()
 	p.Timestamp = 0
 	d.Send(context.Background(), RoleAdmin, p)
@@ -639,7 +639,7 @@ func TestSend_TimestampZero_AutoFills(t *testing.T) {
 
 // Send with an empty webhook URL skips dispatch without panicking.
 func TestSend_EmptyWebhookURL_SkipsDispatch(t *testing.T) {
-	d := New(testContact(""), "vidveil", "1.0.0", "https://example.com")
+	d := NewDispatcher(testContact(""), "vidveil", "1.0.0", "https://example.com")
 	d.Send(context.Background(), RoleAdmin, testPayload())
 	// Must not panic; no network call is made.
 }
@@ -662,7 +662,7 @@ func TestSend_WebhookTransports_CoversSwitchCases(t *testing.T) {
 			}))
 			defer srv.Close()
 
-			d := New(nil, "vidveil", "1.0.0", "https://example.com")
+			d := NewDispatcher(nil, "vidveil", "1.0.0", "https://example.com")
 			d.httpClient = srv.Client()
 
 			// Pushover requires token/user query params on its URL.

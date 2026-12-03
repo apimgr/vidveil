@@ -71,6 +71,9 @@ func ParseColorFlag(value string) ColorMode {
 // 3. NO_COLOR env var (non-empty = disable)
 // 4. Auto-detect (TTY check, TERM variable)
 func ColorEnabled() bool {
+	if !term.IsTerminal(int(os.Stdout.Fd())) {
+		return false
+	}
 	colorConfig.mu.RLock()
 	mode := colorConfig.mode
 	colorConfig.mu.RUnlock()
@@ -113,9 +116,6 @@ func CanUseANSI(env *display.DisplayEnv) bool {
 	if env != nil && env.IsDumbTerminal() {
 		return false
 	}
-	if os.Getenv("NO_COLOR") != "" {
-		return false
-	}
 	if env != nil {
 		return env.IsTerminal
 	}
@@ -126,33 +126,16 @@ func CanUseANSI(env *display.DisplayEnv) bool {
 // Per AI.md PART 8: NO_COLOR does NOT affect bold/underline/italic text styling
 // Only TERM=dumb disables ALL ANSI escapes (including styling)
 func StyleEnabled() bool {
+	if !term.IsTerminal(int(os.Stdout.Fd())) || os.Getenv("TERM") == "dumb" {
+		return false
+	}
+
 	colorConfig.mu.RLock()
 	mode := colorConfig.mode
 	colorConfig.mu.RUnlock()
 
-	// --color=never disables everything including styling
-	if mode == ColorModeNever {
-		return false
-	}
-
-	// --color=always enables everything including styling
-	if mode == ColorModeAlways {
-		return true
-	}
-
-	// Auto-detect: Check if stdout is a terminal
-	if !term.IsTerminal(int(os.Stdout.Fd())) {
-		return false
-	}
-
-	// Per AI.md PART 8: TERM=dumb disables ALL ANSI escapes
-	if os.Getenv("TERM") == "dumb" {
-		return false
-	}
-
-	// Per AI.md PART 8: NO_COLOR does NOT disable styling
-	// So we return true even if NO_COLOR is set
-	return true
+	// NO_COLOR does not disable styling, but an explicit color-off mode does.
+	return mode != ColorModeNever
 }
 
 // EmojiEnabled checks if emoji output should be used
@@ -161,6 +144,9 @@ func StyleEnabled() bool {
 // - Otherwise, NO_COLOR disables emojis
 // - TERM=dumb disables emojis
 func EmojiEnabled() bool {
+	if !term.IsTerminal(int(os.Stdout.Fd())) {
+		return false
+	}
 	colorConfig.mu.RLock()
 	mode := colorConfig.emojiMode
 	colorConfig.mu.RUnlock()

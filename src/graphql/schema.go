@@ -125,8 +125,8 @@ func SchemaSource() string {
 	return renderSchemaAnnotations(func(key string) string { return i18n.Translate(i18n.DefaultLocale, key) })
 }
 
-// Handler owns the executable GraphQL schema and its read-only resolvers.
-type Handler struct {
+// GraphQLHandler owns the executable GraphQL schema and its read-only resolvers.
+type GraphQLHandler struct {
 	appConfig      *config.AppConfig
 	engineMgr      *engine.EngineManager
 	searchRecorder func(string)
@@ -136,16 +136,16 @@ type Handler struct {
 	schemaMu       sync.Mutex
 }
 
-// NewHandler constructs the query-only schema with bounded parsing and execution.
-func NewHandler(appConfig *config.AppConfig, engineMgr *engine.EngineManager) *Handler {
-	h := &Handler{appConfig: appConfig, engineMgr: engineMgr, readers: make(map[string]ReadOperation)}
+// NewGraphQLHandler constructs the query-only schema with bounded parsing and execution.
+func NewGraphQLHandler(appConfig *config.AppConfig, engineMgr *engine.EngineManager) *GraphQLHandler {
+	h := &GraphQLHandler{appConfig: appConfig, engineMgr: engineMgr, readers: make(map[string]ReadOperation)}
 	h.schemaCache = make(map[string]*graphql.Schema)
 	h.schema = h.buildSchema(i18n.DefaultLocale)
 	h.schemaCache[i18n.DefaultLocale] = h.schema
 	return h
 }
 
-func (h *Handler) buildSchema(lang string) *graphql.Schema {
+func (h *GraphQLHandler) buildSchema(lang string) *graphql.Schema {
 	sdl := renderSchemaAnnotations(func(key string) string {
 		return i18n.Translate(lang, key)
 	})
@@ -159,7 +159,7 @@ func (h *Handler) buildSchema(lang string) *graphql.Schema {
 	)
 }
 
-func (h *Handler) schemaForLocale(lang string) *graphql.Schema {
+func (h *GraphQLHandler) schemaForLocale(lang string) *graphql.Schema {
 	if lang == "" {
 		lang = i18n.DefaultLocale
 	}
@@ -178,7 +178,7 @@ func (h *Handler) schemaForLocale(lang string) *graphql.Schema {
 type ReadOperation func(*http.Request, map[string]any) (string, error)
 
 // SetReadOperation wires one existing REST read operation into GraphQL.
-func (h *Handler) SetReadOperation(name string, operation ReadOperation) {
+func (h *GraphQLHandler) SetReadOperation(name string, operation ReadOperation) {
 	if h.readers == nil {
 		h.readers = make(map[string]ReadOperation)
 	}
@@ -186,6 +186,6 @@ func (h *Handler) SetReadOperation(name string, operation ReadOperation) {
 }
 
 // SetSearchRecorder wires the application callback for privacy-filtered search feed entries.
-func (h *Handler) SetSearchRecorder(record func(string)) {
+func (h *GraphQLHandler) SetSearchRecorder(record func(string)) {
 	h.searchRecorder = record
 }

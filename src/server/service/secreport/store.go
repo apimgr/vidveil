@@ -15,6 +15,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -39,6 +40,19 @@ const (
 const reportTokenGrace = 30 * 24 * time.Hour
 
 var rotationMu sync.RWMutex
+var cveIDPattern = regexp.MustCompile(`^CVE-[0-9]{4}-[0-9]{4,}$`)
+
+// ValidateCVEID validates the public CVE identifier accepted by maintainer updates.
+func ValidateCVEID(value string) bool {
+	return cveIDPattern.MatchString(strings.ToUpper(strings.TrimSpace(value)))
+}
+
+func nullableString(value string) any {
+	if value == "" {
+		return nil
+	}
+	return value
+}
 
 // LockKeyRotation pauses report submissions until the key rotation commit and
 // staged-file install finish. The returned function releases the lock.
@@ -56,6 +70,7 @@ type Input struct {
 	// independently in contact_enc.
 	Body                     []byte
 	ResearcherEmail          string
+	ResearcherLanguage       string
 	ResearcherGPGFingerprint string
 	CVERequested             bool
 	DisclosureWindowDays     int
@@ -70,6 +85,7 @@ type Input struct {
 type ContactDetails struct {
 	Email         string `json:"email,omitempty"`
 	ResearcherKey string `json:"researcher_key,omitempty"`
+	Language      string `json:"-"`
 }
 
 // ThanksEntry is the public, contact-free hall-of-fame row.
@@ -105,12 +121,15 @@ type UpdateInput struct {
 	Comment        *string
 	DisclosureDate *time.Time
 	Severity       *string
+	CVEID          *string
 }
 
 // UpdateResult contains the old and new public status for audit logging.
 type UpdateResult struct {
-	OldStatus string
-	NewStatus string
+	OldStatus   string
+	NewStatus   string
+	CVEID       string
+	CVEAssigned bool
 }
 
 // Submission is returned to the caller after a report is stored: the
@@ -172,6 +191,10 @@ func CreateReport(ctx context.Context, db Store, configDir, encryptionKeyHex str
 	if err != nil {
 		return nil, fmt.Errorf("encrypt researcher contact details: %w", err)
 	}
+	researcherLanguage := strings.TrimSpace(in.ResearcherLanguage)
+	if researcherLanguage == "" {
+		researcherLanguage = "en"
+	}
 	encryptedBody, method, err := EncryptReportBody(configDir, encryptionKeyHex, in.Body)
 	if err != nil {
 		return nil, fmt.Errorf("encrypt report body: %w", err)
@@ -185,7 +208,7 @@ func CreateReport(ctx context.Context, db Store, configDir, encryptionKeyHex str
 		if err := ValidateCurrentEncryptionKey(ctx, tx, encryptionKeyHex); err != nil {
 			return fmt.Errorf("reject security report with stale encryption key: %w", err)
 		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO security_reports (tracking_id, id_window, severity, component, status, body_enc, body_alg, contact_enc, credit_pref, credit_name, cve_requested, token_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, trackingID, in.IDWindow, strings.ToLower(in.Severity), strings.TrimSpace(in.Component), StatusReceived, encryptedBody, string(method), contactEnc, creditPref, creditName, boolToInt(in.CVERequested), tokenHash)
+		_, err = tx.ExecContext(ctx, `INSERT INTO security_reports (tracking_id, id_window, severity, component, status, body_enc, body_alg, contact_enc, researcher_language, credit_pref, credit_name, cve_requested, token_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, trackingID, in.IDWindow, strings.ToLower(in.Severity), strings.TrimSpace(in.Component), StatusReceived, encryptedBody, string(method), contactEnc, researcherLanguage, creditPref, creditName, boolToInt(in.CVERequested), tokenHash)
 		if err != nil {
 			return fmt.Errorf("insert security report: %w", err)
 		}
@@ -197,9 +220,9 @@ func CreateReport(ctx context.Context, db Store, configDir, encryptionKeyHex str
 	return &Submission{TrackingID: trackingID, ReportToken: reportToken, EncryptedBody: append([]byte(nil), encryptedBody...), BodyAlgorithm: method}, nil
 }
 
-// Status is the researcher-facing view of a report, per AI.md PART 11
+// SecurityReportStatus is the researcher-facing view of a report, per AI.md PART 11
 // "/server/security/report/{tracking_id}".
-type Status struct {
+type SecurityReportStatus struct {
 	TrackingID             string
 	Status                 string
 	MaintainerComments     string
@@ -212,8 +235,8 @@ type Status struct {
 // single-use-per-day: repeat lookups on the same calendar date are allowed,
 // but the "last used" date is recorded so a distinct researcher UI/tool can
 // rate-limit; the token itself always expires 30 days after closed_at.
-func GetReportStatus(ctx context.Context, db Store, trackingID, token string) (*Status, error) {
-	var statusResult *Status
+func GetReportStatus(ctx context.Context, db Store, trackingID, token string) (*SecurityReportStatus, error) {
+	var statusResult *SecurityReportStatus
 	err := db.Write(ctx, func(tx *sql.Tx) error {
 		var status, tokenHash string
 		var maintainerComments sql.NullString
@@ -249,7 +272,7 @@ func GetReportStatus(ctx context.Context, db Store, trackingID, token string) (*
 		if updated != 1 {
 			return fmt.Errorf("report token already used today")
 		}
-		statusResult = &Status{TrackingID: trackingID, Status: status, MaintainerComments: maintainerComments.String, ExpectedDisclosureDate: expectedDisclosure, CreatedAt: createdAt}
+		statusResult = &SecurityReportStatus{TrackingID: trackingID, Status: status, MaintainerComments: maintainerComments.String, ExpectedDisclosureDate: expectedDisclosure, CreatedAt: createdAt}
 		return nil
 	})
 	if err != nil {
@@ -415,7 +438,8 @@ func GetContact(ctx context.Context, db Store, trackingID, encryptionKeyHex stri
 // key. A successful fallback is immediately rewritten under the current key.
 func GetContactWithPrevious(ctx context.Context, db Store, trackingID, encryptionKeyHex, previousKeyHex string) (*ContactDetails, error) {
 	var encrypted []byte
-	if err := readReportRow(ctx, db, `SELECT contact_enc FROM security_reports WHERE tracking_id = ?`, []any{trackingID}, &encrypted); err != nil {
+	var language string
+	if err := readReportRow(ctx, db, `SELECT contact_enc, researcher_language FROM security_reports WHERE tracking_id = ?`, []any{trackingID}, &encrypted, &language); err != nil {
 		if err == sql.ErrNoRows {
 			return nil, fmt.Errorf("security report %q not found", trackingID)
 		}
@@ -456,6 +480,7 @@ func GetContactWithPrevious(ctx context.Context, db Store, trackingID, encryptio
 	if err := json.Unmarshal(plain, &contact); err != nil {
 		return nil, fmt.Errorf("decode security contact: %w", err)
 	}
+	contact.Language = language
 	return &contact, nil
 }
 
@@ -466,7 +491,8 @@ func UpdateReport(ctx context.Context, db Store, trackingID string, update Updat
 	err := db.Write(ctx, func(tx *sql.Tx) error {
 		var oldStatus, severity, creditPref string
 		var creditName sql.NullString
-		if err := tx.QueryRowContext(ctx, `SELECT status, severity, credit_pref, credit_name FROM security_reports WHERE tracking_id = ?`, trackingID).Scan(&oldStatus, &severity, &creditPref, &creditName); err != nil {
+		var previousCVE sql.NullString
+		if err := tx.QueryRowContext(ctx, `SELECT status, severity, credit_pref, credit_name, cve_id FROM security_reports WHERE tracking_id = ?`, trackingID).Scan(&oldStatus, &severity, &creditPref, &creditName, &previousCVE); err != nil {
 			if err == sql.ErrNoRows {
 				return fmt.Errorf("security report %q not found", trackingID)
 			}
@@ -483,6 +509,13 @@ func UpdateReport(ctx context.Context, db Store, trackingID string, update Updat
 			severity = strings.ToLower(strings.TrimSpace(*update.Severity))
 			if !validSeverity(severity) {
 				return fmt.Errorf("invalid security report severity")
+			}
+		}
+		cveID := previousCVE.String
+		if update.CVEID != nil {
+			cveID = strings.ToUpper(strings.TrimSpace(*update.CVEID))
+			if !cveIDPattern.MatchString(cveID) {
+				return fmt.Errorf("invalid CVE identifier")
 			}
 		}
 		comment := ""
@@ -510,8 +543,8 @@ func UpdateReport(ctx context.Context, db Store, trackingID string, update Updat
 		if newStatus == StatusDisclosed || newStatus == StatusWontFix {
 			closedAt = now.UTC()
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE security_reports SET status = ?, severity = ?, researcher_comment = ?, disclosure_date = ?, closed_at = COALESCE(closed_at, ?), updated_at = ? WHERE tracking_id = ?`,
-			newStatus, severity, comment, disclosureDate, closedAt, now.UTC(), trackingID); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE security_reports SET status = ?, severity = ?, researcher_comment = ?, disclosure_date = ?, cve_id = ?, closed_at = COALESCE(closed_at, ?), updated_at = ? WHERE tracking_id = ?`,
+			newStatus, severity, comment, disclosureDate, nullableString(cveID), closedAt, now.UTC(), trackingID); err != nil {
 			return fmt.Errorf("update security report: %w", err)
 		}
 		if oldStatus != StatusDisclosed && newStatus == StatusDisclosed && creditPref != "no" {
@@ -539,7 +572,7 @@ func UpdateReport(ctx context.Context, db Store, trackingID string, update Updat
 				return fmt.Errorf("add security thanks entry: %w", err)
 			}
 		}
-		result = &UpdateResult{OldStatus: oldStatus, NewStatus: newStatus}
+		result = &UpdateResult{OldStatus: oldStatus, NewStatus: newStatus, CVEID: cveID, CVEAssigned: cveID != "" && cveID != previousCVE.String}
 		return nil
 	})
 	if err != nil {
@@ -619,6 +652,8 @@ func validSeverity(severity string) bool {
 
 func normalizeCredit(preference, name string) (string, any, error) {
 	switch strings.ToLower(strings.TrimSpace(preference)) {
+	case "":
+		return "no", nil, nil
 	case "name", "real_name":
 		if strings.TrimSpace(name) == "" || len(name) > 100 {
 			return "", nil, fmt.Errorf("invalid security report credit name")

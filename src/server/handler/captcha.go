@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/apimgr/vidveil/src/common/httputil"
 	"github.com/apimgr/vidveil/src/common/i18n"
 	"github.com/apimgr/vidveil/src/config"
 	"github.com/apimgr/vidveil/src/server/service/urlvar"
@@ -104,7 +105,7 @@ func (h *ServerHandler) newSimpleCaptcha(r *http.Request) (string, string) {
 }
 
 func (h *ServerHandler) verifyCaptcha(r *http.Request) bool {
-	if providerToken := strings.TrimSpace(r.FormValue("captcha_response")); providerToken != "" {
+	if providerToken := strings.TrimSpace(httputil.FormTextValue(r, "captcha_response")); providerToken != "" {
 		switch h.captchaType(r) {
 		case "recaptcha":
 			r.Form.Set("g-recaptcha-response", providerToken)
@@ -114,13 +115,13 @@ func (h *ServerHandler) verifyCaptcha(r *http.Request) bool {
 			return false
 		}
 	}
-	if strings.TrimSpace(r.FormValue("g-recaptcha-response")) != "" {
+	if strings.TrimSpace(httputil.FormTextValue(r, "g-recaptcha-response")) != "" {
 		return h.verifyRemoteCaptcha(r, "https://www.google.com/recaptcha/api/siteverify", "g-recaptcha-response", true)
 	}
-	if strings.TrimSpace(r.FormValue("h-captcha-response")) != "" {
+	if strings.TrimSpace(httputil.FormTextValue(r, "h-captcha-response")) != "" {
 		return h.verifyRemoteCaptcha(r, "https://api.hcaptcha.com/siteverify", "h-captcha-response", false)
 	}
-	if r.FormValue("captcha_id") != "" && r.FormValue("captcha_answer") != "" {
+	if httputil.FormTextValue(r, "captcha_id") != "" && httputil.FormTextValue(r, "captcha_answer") != "" {
 		return h.verifySimpleCaptcha(r)
 	}
 	switch h.captchaType(r) {
@@ -157,7 +158,7 @@ func (h *ServerHandler) verifySimpleCaptcha(r *http.Request) bool {
 		h.captchaMu.Unlock()
 		return false
 	}
-	id := r.FormValue("captcha_id")
+	id := httputil.FormTextValue(r, "captcha_id")
 	challenge, ok := h.captchaAnswers[id]
 	delete(h.captchaAnswers, id)
 	h.captchaMu.Unlock()
@@ -191,19 +192,19 @@ func (h *ServerHandler) verifySimpleCaptcha(r *http.Request) bool {
 		if decodeErr != nil || len(stored) != sha256.Size {
 			return false
 		}
-		supplied := sha256.Sum256([]byte(strings.TrimSpace(r.FormValue("captcha_answer"))))
+		supplied := sha256.Sum256([]byte(strings.TrimSpace(httputil.FormTextValue(r, "captcha_answer"))))
 		return subtle.ConstantTimeCompare(stored, supplied[:]) == 1
 	}
 	if !ok || now.After(challenge.expires) {
 		return false
 	}
-	supplied := sha256.Sum256([]byte(strings.TrimSpace(r.FormValue("captcha_answer"))))
+	supplied := sha256.Sum256([]byte(strings.TrimSpace(httputil.FormTextValue(r, "captcha_answer"))))
 	return subtle.ConstantTimeCompare(challenge.answerHash[:], supplied[:]) == 1
 }
 
 func (h *ServerHandler) verifyRemoteCaptcha(r *http.Request, endpoint, responseField string, includeRemoteIP bool) bool {
 	cfg := h.appConfig.Server.Pages.Contact
-	response := strings.TrimSpace(r.FormValue(responseField))
+	response := strings.TrimSpace(httputil.FormTextValue(r, responseField))
 	if response == "" || cfg.CaptchaSecretKey == "" {
 		return false
 	}
@@ -234,6 +235,9 @@ func (h *ServerHandler) verifyRemoteCaptcha(r *http.Request, endpoint, responseF
 func (h *ServerHandler) captchaTemplateData(r *http.Request) map[string]interface{} {
 	typeName := h.captchaType(r)
 	data := map[string]interface{}{"CaptchaType": typeName}
+	if httputil.IsHeadRequest(r) {
+		return data
+	}
 	switch typeName {
 	case "simple":
 		id, question := h.newSimpleCaptcha(r)

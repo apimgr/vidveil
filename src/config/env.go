@@ -93,10 +93,5 @@ func applyRuntimeEnvironmentOverrides(cfg *AppConfig) {
 	if !ok {
 		return
 	}
-	enabled, err := ParseBool(value, false)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: invalid boolean for I2P_ENABLED: %q (ignored)\n", value)
-		return
-	}
-	cfg.Server.I2P.Enabled = enabled
+	cfg.Server.I2P.Enabled = ParseBoolOrDefault("I2P_ENABLED", value, cfg.Server.I2P.Enabled)
 }

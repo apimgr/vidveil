@@ -266,20 +266,24 @@ func (l *AppLogger) enqueueRemote(level Level, output, message string, fields ma
 		message:   redactRemoteSecrets(message, appConfig),
 		fields:    redactRemoteFields(fields, appConfig),
 	}
-	if lokiSink != nil && remoteCategoryAllowed(category, appConfig) {
+	remote := config.RemoteLogsConfig{}
+	if appConfig != nil {
+		remote = appConfig.Server.Logs.Remote
+	}
+	if lokiSink != nil && remoteCategoryAllowed(category, remote.Loki.ForwardDebug) {
 		lokiSink.enqueue(event)
 	}
-	if syslogSink != nil && remoteCategoryAllowed(category, appConfig) {
+	if syslogSink != nil && remoteCategoryAllowed(category, remote.Syslog.ForwardDebug) {
 		syslogSink.enqueue(event)
 	}
 }
 
-func remoteCategoryAllowed(category string, cfg *config.AppConfig) bool {
+func remoteCategoryAllowed(category string, forwardDebug bool) bool {
 	switch category {
 	case "access", "server", "error", "audit", "security":
 		return true
 	case "debug":
-		return cfg != nil && cfg.Server.Logs.Remote.IncludeDebug
+		return forwardDebug
 	default:
 		return false
 	}
@@ -352,6 +356,7 @@ func configuredRemoteSecrets(cfg *config.AppConfig) []string {
 		cfg.Data.CVE.APIKey,
 		cfg.Server.Metrics.Auth.Tokens.Prometheus,
 		cfg.Server.Metrics.Auth.Tokens.Grafana,
+		cfg.Server.Metrics.Auth.Tokens.Loki,
 		cfg.Server.Logs.Remote.Loki.Auth.BearerToken,
 		cfg.Server.Logs.Remote.Loki.Auth.Username,
 		cfg.Server.Logs.Remote.Loki.Auth.Password,
@@ -707,7 +712,9 @@ func (s *remoteSyslogTransport) send(events []remoteLogEvent) (retErr error) {
 			retErr = errors.Join(retErr, fmt.Errorf("close remote syslog connection: %w", err))
 		}
 	}()
-	_ = connection.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	if err := connection.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		return fmt.Errorf("set remote syslog write deadline: %w", err)
+	}
 	for _, event := range events {
 		message := formatRFC5424(s.cfg, event)
 		if s.cfg.Transport == "udp" {
@@ -726,7 +733,7 @@ func (s *remoteSyslogTransport) send(events []remoteLogEvent) (retErr error) {
 
 func formatRFC5424(cfg config.RemoteSyslogConfig, event remoteLogEvent) string {
 	facility := syslogFacilities[cfg.Facility]
-	severity := map[string]int{"error": 3, "warn": 4, "info": 6, "debug": 7}[event.level]
+	severity := map[string]int{"error": 3, "warn": 4, "info": 6, "debug": 7, "trace": 7}[event.level]
 	if event.category == "security" && strings.Contains(strings.ToLower(event.message), "brute_force") {
 		severity = 2
 	}

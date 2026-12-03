@@ -734,15 +734,18 @@ type AuditEntry struct {
 	Source   string                 `json:"source,omitempty"`
 }
 
-// generateAuditID generates a unique audit entry ID using timestamp + random hex
-// Uses time-based ordering similar to ULID without an external dependency
-func generateAuditID() string {
+// generateAuditID generates a unique audit entry ID using the ULID format.
+func generateAuditID() (string, error) {
+	return generateAuditIDFrom(rand.Reader, time.Now())
+}
+
+func generateAuditIDFrom(random io.Reader, now time.Time) (string, error) {
 	b := make([]byte, 10)
-	// On the rare chance the CSPRNG read fails, fall back to a time-only ID
-	// rather than emitting a predictable all-zero random suffix.
-	_, _ = rand.Read(b)
+	if _, err := io.ReadFull(random, b); err != nil {
+		return "", fmt.Errorf("read audit ID randomness: %w", err)
+	}
 	var value [16]byte
-	millis := uint64(time.Now().UnixMilli())
+	millis := uint64(now.UnixMilli())
 	value[0] = byte(millis >> 40)
 	value[1] = byte(millis >> 32)
 	value[2] = byte(millis >> 24)
@@ -763,7 +766,7 @@ func generateAuditID() string {
 		}
 		id[index] = alphabet[digit]
 	}
-	return string(id[:])
+	return string(id[:]), nil
 }
 
 // auditCategory maps event prefixes to category names per PART 11
@@ -979,7 +982,7 @@ func (l *AppLogger) addFileOutput(name, path, rotate, format, keep string) error
 	if name == "audit" {
 		_ = os.Chmod(path, 0640)
 		l.auditPath = path
-		l.auditAnchor = filepath.Join(filepath.Dir(path), "audit.anchor")
+		l.auditAnchor = AuditAnchorPath(path)
 		rf.beforeRotate = l.prepareAuditRotation
 	}
 
@@ -1344,8 +1347,13 @@ func (l *AppLogger) Audit(event, actorID, actorType, actorIP, result string, det
 		}
 		details = copyOfDetails
 	}
-	details["audit_id"] = generateAuditID()
-	entryID := details["audit_id"].(string)
+	entryID, err := generateAuditID()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "audit.log ID generation failed: %v\n", err)
+		l.mu.Unlock()
+		return
+	}
+	details["audit_id"] = entryID
 	actorType, actorID, actorIP = normalizeAuditActor(actorType, actorID, actorIP)
 	if result != "success" {
 		result = "failure"

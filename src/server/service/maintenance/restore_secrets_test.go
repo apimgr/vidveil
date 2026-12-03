@@ -116,7 +116,19 @@ func TestSeedRemoteDatabaseCopiesNonSecretRowsFromSQLiteSnapshot(t *testing.T) {
 		t.Fatalf("initialize archive schema: %v", err)
 	}
 	if err := sourceManager.GetAppDatabase().Write(context.Background(), func(tx *sql.Tx) error {
-		_, err := tx.Exec(`INSERT INTO settings (key, value, type) VALUES ('site_title', 'Archive title', 'string')`)
+		if _, err := tx.Exec(`INSERT INTO settings (key, value, type) VALUES ('site_title', 'Archive title', 'string')`); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT INTO rate_limits (key, count, prev_count, window_start, updated_at) VALUES ('archive-rate', 3, 2, 100, 110)`); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT INTO ip_blocks (ip, reason, blocked_at, expires_at) VALUES ('192.0.2.1', 'archive test', 100, 200)`); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT INTO server_state (key, value) VALUES ('archive-state', 'ready')`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`INSERT INTO update_check_state (id, channel, current_version, latest_version, available, checked_at) VALUES ('server', 'stable', '1.0.0', '1.1.0', 1, 123)`)
 		return err
 	}); err != nil {
 		t.Fatalf("write archived non-secret row: %v", err)
@@ -142,9 +154,25 @@ func TestSeedRemoteDatabaseCopiesNonSecretRowsFromSQLiteSnapshot(t *testing.T) {
 	if value != "Archive title" {
 		t.Fatalf("seeded setting = %q, want Archive title", value)
 	}
+	for table, want := range map[string]int{
+		"rate_limits": 1,
+		"ip_blocks": 1,
+		"server_state": 1,
+		"update_check_state": 1,
+	} {
+		var count int
+		if err := targetManager.GetAppDatabase().Read(context.Background(), func(ctx context.Context, reader dbstore.Reader) error {
+			return reader.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+table).Scan(&count)
+		}); err != nil {
+			t.Fatalf("count seeded %s rows: %v", table, err)
+		}
+		if count != want {
+			t.Errorf("seeded %s rows = %d, want %d", table, count, want)
+		}
+	}
 }
 
-func TestRemoteDatabaseIsEmptyIgnoresReservedSystemOwner(t *testing.T) {
+func TestRemoteDatabaseIsEmptyRequiresNoApplicationSecretsOrData(t *testing.T) {
 	tempRoot := t.TempDir()
 	dbDir, err := os.MkdirTemp(tempRoot, "vidveil-restore-empty-")
 	if err != nil {
@@ -163,18 +191,25 @@ func TestRemoteDatabaseIsEmptyIgnoresReservedSystemOwner(t *testing.T) {
 	if err := manager.EnsureSchema(); err != nil {
 		t.Fatalf("initialize remote schema: %v", err)
 	}
+	empty, err := remoteDatabaseIsEmpty(manager.GetAppDatabase())
+	if err != nil {
+		t.Fatalf("check schema-only database: %v", err)
+	}
+	if !empty {
+		t.Fatal("schema-only database with the reserved system owner was not considered empty")
+	}
 	if err := manager.GetAppDatabase().Write(context.Background(), func(tx *sql.Tx) error {
 		_, err := tx.Exec(`INSERT INTO app_secrets (key, value) VALUES ('installation_secret', 'generated-live-secret')`)
 		return err
 	}); err != nil {
 		t.Fatalf("write generated application secret: %v", err)
 	}
-	empty, err := remoteDatabaseIsEmpty(manager.GetAppDatabase())
+	empty, err = remoteDatabaseIsEmpty(manager.GetAppDatabase())
 	if err != nil {
 		t.Fatalf("check initialized empty database: %v", err)
 	}
-	if !empty {
-		t.Fatal("database containing only generated secrets and the reserved system owner was not considered empty")
+	if empty {
+		t.Fatal("database containing generated application secrets was considered empty")
 	}
 	if err := manager.GetAppDatabase().Write(context.Background(), func(tx *sql.Tx) error {
 		_, err := tx.Exec(`INSERT INTO settings (key, value) VALUES ('site_title', 'Live title')`)

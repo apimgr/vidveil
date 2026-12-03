@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
 	"sort"
 	"strings"
@@ -28,6 +29,7 @@ import (
 	"github.com/apimgr/vidveil/src/common/apiroute"
 	"github.com/apimgr/vidveil/src/common/authpad"
 	"github.com/apimgr/vidveil/src/common/dbstore"
+	"github.com/apimgr/vidveil/src/common/httputil"
 	"github.com/apimgr/vidveil/src/common/i18n"
 	"github.com/apimgr/vidveil/src/common/netutil"
 	"github.com/apimgr/vidveil/src/common/outsan"
@@ -43,6 +45,7 @@ import (
 	"github.com/apimgr/vidveil/src/server/service/alertcheck"
 	"github.com/apimgr/vidveil/src/server/service/apitoken"
 	"github.com/apimgr/vidveil/src/server/service/branding"
+	"github.com/apimgr/vidveil/src/server/service/cache"
 	"github.com/apimgr/vidveil/src/server/service/database"
 	"github.com/apimgr/vidveil/src/server/service/email"
 	"github.com/apimgr/vidveil/src/server/service/engine"
@@ -130,8 +133,10 @@ type Server struct {
 	torControl TorControl
 	// geoip for country blocking middleware per AI.md PART 19
 	geoIPBlocker GeoIPBlocker
+	geoIPCache   geoIPCacheMetadataProvider
 	// blocklist for IP/domain blocklist middleware per AI.md PART 11
 	ipBlocklist    IPBlocklistChecker
+	blocklistCache blocklistCacheSummaryProvider
 	ipBlocks       *ipblock.Service
 	floodMu        sync.Mutex
 	floodRequests  map[string][]floodRequestRecord
@@ -142,21 +147,30 @@ type Server struct {
 	operatorTokenHash   [sha256.Size]byte
 	operatorTokenSet    bool
 	tokenManager        *apitoken.Manager
-	tokenRevealMu       sync.Mutex
-	tokenReveals        map[string]tokenRevealFlash
 	secretsMgr          *secret.Manager
+}
+
+type i2pBackendRequestKey struct{}
+
+func isI2PBackendRequest(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	active, _ := r.Context().Value(i2pBackendRequestKey{}).(bool)
+	return active
+}
+
+type geoIPCacheMetadataProvider interface {
+	GetDatabaseInfo() (map[string]any, error)
+}
+
+type blocklistCacheSummaryProvider interface {
+	GetCacheSummary() map[string]any
 }
 
 type floodRequestRecord struct {
 	at    time.Time
 	class string
-}
-
-type tokenRevealFlash struct {
-	token     string
-	id        string
-	primary   bool
-	expiresAt time.Time
 }
 
 // MigrationManager interface for database migrations
@@ -204,6 +218,9 @@ func permissionsPolicyHeader() string {
 
 // NewServer creates a new server instance
 func NewServer(appConfig *config.AppConfig, configDir, dataDir string, engineMgr *engine.EngineManager, migrationMgr MigrationManager, sched *scheduler.Scheduler, logger *logging.AppLogger) *Server {
+	if len(appConfig.Server.I18N.AvailableLanguages) > 0 {
+		i18n.GlobalTranslator().SetAvailableLocales(appConfig.Server.I18N.AvailableLanguages)
+	}
 	// Set templates filesystem for handlers
 	handler.SetTemplatesFS(embeddedFS)
 
@@ -232,7 +249,10 @@ func NewServer(appConfig *config.AppConfig, configDir, dataDir string, engineMgr
 	s.windowLimiter = ratelimit.NewWindowLimiter(counterDB, appConfig.Server.RateLimit, appConfig.Server.Cache, func(r *http.Request) (string, string) {
 		clientIP := urlvar.ResolveClientIP(r)
 		identity := clientIP
-		if urlvar.IsTorRequest(r) {
+		if isI2PBackendRequest(r) {
+			identity = "i2p:global"
+			clientIP = identity
+		} else if urlvar.IsTorRequest(r) {
 			identity = "tor:" + urlvar.TorClientLabel(r)
 			clientIP = identity
 		}
@@ -244,6 +264,10 @@ func NewServer(appConfig *config.AppConfig, configDir, dataDir string, engineMgr
 					identity = "token:" + token
 				}
 			}
+		}
+		if isI2PBackendRequest(r) {
+			identity = "i2p:global"
+			clientIP = identity
 		}
 		return identity, clientIP
 	})
@@ -331,7 +355,7 @@ func NewServer(appConfig *config.AppConfig, configDir, dataDir string, engineMgr
 		}); err != nil {
 			log.Printf("idle owner purge task registration failed: %v", err)
 		}
-		if err := sched.RegisterTask("security_cleanup", "Security Report Cleanup", "Delete closed security reports after the configured retention period", "30 3 * * *", func(ctx context.Context) error {
+		if err := sched.RegisterTask("security_cleanup", "Security Report Cleanup", "Delete expired reports and old audit mirror rows", "30 3 * * *", func(ctx context.Context) error {
 			if _, err := pgp.CleanupRetiredPrivateKey(configDir, time.Now().UTC()); err != nil {
 				return err
 			}
@@ -345,7 +369,18 @@ func NewServer(appConfig *config.AppConfig, configDir, dataDir string, engineMgr
 			if err == nil && deleted > 0 {
 				log.Printf("deleted %d expired security reports", deleted)
 			}
-			return err
+			if err != nil {
+				return err
+			}
+			db := s.migrationMgr.GetAppDatabase()
+			removed, err := cleanupAuditMirrorRows(ctx, db, time.Now())
+			if err != nil {
+				return err
+			}
+			if removed > 0 {
+				log.Printf("deleted %d old audit log mirror rows", removed)
+			}
+			return nil
 		}); err != nil {
 			log.Printf("security report cleanup task registration failed: %v", err)
 		}
@@ -421,9 +456,11 @@ func (s *Server) runDatabaseCheck(ctx context.Context) error {
 		s.logger.Warn("Database connection problem", fields)
 	}
 	to := s.appConfig.Server.Contact.Admin.Email
-	if s.appConfig.Server.Notifications.Email.Enabled && s.emailService != nil && to != "" {
-		body := fmt.Sprintf("The database has failed %d consecutive availability probes.\nFirst failure: %s\nLast error: %s", failureThreshold, event.Since.UTC().Format(time.RFC3339), safeError)
-		if err := s.emailService.SendRaw(to, "Database Connection Problem - VidVeil", body); err != nil && s.logger != nil {
+	if s.emailService != nil && s.emailService.TransportAvailable() && to != "" {
+		if err := s.emailService.Send("database_error", to, map[string]string{
+			"since": event.Since.UTC().Format(time.RFC3339),
+			"error": safeError,
+		}); err != nil && s.logger != nil {
 			s.logger.Warn("database problem notification email failed", map[string]interface{}{"error": err.Error()})
 		}
 	}
@@ -459,9 +496,13 @@ func (s *Server) runDiskCheck(context.Context) error {
 			s.logger.Warn("Disk space low", fields)
 		}
 		to := s.appConfig.Server.Contact.Admin.Email
-		if s.appConfig.Server.Notifications.Email.Enabled && s.emailService != nil && to != "" {
-			body := fmt.Sprintf("Disk usage at %s is %.1f%%. Free space: %d bytes.", path, used, free)
-			if err := s.emailService.SendRaw(to, "Disk Space Low - VidVeil", body); err != nil && s.logger != nil {
+		if s.emailService != nil && s.emailService.TransportAvailable() && to != "" {
+			if err := s.emailService.Send("disk_low", to, map[string]string{
+				"path":              path,
+				"used_percent":      fmt.Sprintf("%.1f", used),
+				"free":              fmt.Sprintf("%d bytes", free),
+				"threshold_percent": fmt.Sprintf("%d", settings.ThresholdPercent),
+			}); err != nil && s.logger != nil {
 				s.logger.Warn("disk space notification email failed", map[string]interface{}{"error": err.Error()})
 			}
 		}
@@ -533,7 +574,7 @@ func (s *Server) serveBrandingAsset(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	name := chi.URLParam(r, "asset")
+	name := httputil.PathTextValue(chi.URLParam(r, "asset"))
 	f, err := s.brandingImages.Open(name)
 	if err != nil {
 		http.NotFound(w, r)
@@ -561,6 +602,118 @@ func (s *Server) SetTorService(t handler.TorStatusChecker) {
 	}
 }
 
+// SetRuntimeSMTP configures a transient relay discovered by SMTP probing.
+// The discovered endpoint is never persisted to server.yml.
+func (s *Server) SetRuntimeSMTP(host string, port int) {
+	if s.emailService != nil {
+		s.emailService.SetRuntimeSMTP(host, port)
+	}
+}
+
+// SetEmailTransportAvailable records whether the current SMTP relay passed its
+// connection test.
+func (s *Server) SetEmailTransportAvailable(available bool) {
+	if s.emailService != nil {
+		s.emailService.SetTransportAvailable(available)
+	}
+}
+
+// NotifyLifecycle records startup or shutdown and sends its optional email.
+func (s *Server) NotifyLifecycle(shuttingDown bool, reason string) {
+	if s.appConfig == nil {
+		return
+	}
+	now := time.Now().UTC()
+	hostname, err := os.Hostname()
+	if err != nil && s.logger != nil {
+		s.logger.Warn("resolve lifecycle hostname", map[string]interface{}{"error": err.Error()})
+	}
+	templateName := "startup"
+	message := "server started"
+	if shuttingDown {
+		templateName = "shutdown"
+		message = "server stopped"
+	}
+	if s.logger != nil {
+		s.logger.Info(message, map[string]interface{}{"version": version.GetVersion(), "mode": s.appConfig.Server.Mode, "hostname": hostname, "timestamp": now.Format(time.RFC3339), "reason": reason})
+	}
+	if s.emailService == nil || !s.emailService.TransportAvailable() || s.appConfig.Server.Contact.Admin.Email == "" {
+		return
+	}
+	vars := map[string]string{
+		"hostname":  hostname,
+		"version":   version.GetVersion(),
+		"mode":      s.appConfig.Server.Mode,
+		"timestamp": now.Format(time.RFC3339),
+		"reason":    reason,
+	}
+	var sendErr error
+	if shuttingDown {
+		sendErr = s.emailService.SendWithTimeout(templateName, s.appConfig.Server.Contact.Admin.Email, vars, 5*time.Second)
+	} else {
+		sendErr = s.emailService.Send(templateName, s.appConfig.Server.Contact.Admin.Email, vars)
+	}
+	if sendErr != nil && s.logger != nil {
+		s.logger.Warn("lifecycle notification email failed", map[string]interface{}{"event": templateName, "error": sendErr.Error()})
+	}
+}
+
+// NotifyBackupComplete records a successful scheduled backup and sends its
+// optional operator email.
+func (s *Server) NotifyBackupComplete(filename, size string) {
+	if s.appConfig == nil {
+		return
+	}
+	if s.logger != nil {
+		s.logger.Info("Backup complete", map[string]interface{}{"filename": filename, "size": size})
+	}
+	if s.emailService == nil || !s.emailService.TransportAvailable() || s.appConfig.Server.Contact.Admin.Email == "" {
+		return
+	}
+	if err := s.emailService.Send("backup_complete", s.appConfig.Server.Contact.Admin.Email, map[string]string{
+		"filename": filename,
+		"size":     size,
+	}); err != nil && s.logger != nil {
+		s.logger.Warn("backup completion notification email failed", map[string]interface{}{"error": err.Error()})
+	}
+}
+
+// NotifySSLExpiring records the configured certificate warning milestones.
+func (s *Server) NotifySSLExpiring(domain string, days int, expiry time.Time) {
+	if s.appConfig == nil || (days != 30 && days != 14 && days != 7 && days != 3 && days != 1) {
+		return
+	}
+	if s.logger != nil {
+		s.logger.Warn("SSL certificate expiring", map[string]interface{}{"certificate_domain": domain, "expires_in": days, "expiry_date": expiry.UTC().Format(time.RFC3339)})
+	}
+	if days > 7 || s.emailService == nil || !s.emailService.TransportAvailable() || s.appConfig.Server.Contact.Admin.Email == "" {
+		return
+	}
+	if err := s.emailService.Send("ssl_expiring", s.appConfig.Server.Contact.Admin.Email, map[string]string{
+		"certificate_domain": domain,
+		"expires_in":         fmt.Sprintf("%d", days),
+		"expiry_date":        expiry.UTC().Format(time.RFC3339),
+	}); err != nil && s.logger != nil {
+		s.logger.Warn("SSL expiration notification email failed", map[string]interface{}{"error": err.Error()})
+	}
+}
+
+func cleanupAuditMirrorRows(ctx context.Context, db *database.AppDatabase, now time.Time) (int64, error) {
+	if db == nil {
+		return 0, fmt.Errorf("database handle is unavailable")
+	}
+	cutoff := now.UTC().Add(-90 * 24 * time.Hour).Unix()
+	result, err := db.ExecContext(ctx, db.TranslateQuery("DELETE FROM audit_log WHERE timestamp < ?"), cutoff)
+	if err != nil {
+		return 0, fmt.Errorf("delete audit log mirror rows older than 90 days: %w", err)
+	}
+	removed, err := result.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("read deleted audit log mirror row count: %w", err)
+	}
+	return removed, nil
+}
+
 // SetI2PService wires the optional eepsite manager into public status handlers.
 func (s *Server) SetI2PService(service handler.I2PStatusChecker) {
 	if s.searchHandler != nil {
@@ -575,6 +728,14 @@ func (s *Server) SetI2PService(service handler.I2PStatusChecker) {
 func (s *Server) SetHealthRegistry(registry *health.Registry) {
 	if s.searchHandler != nil {
 		s.searchHandler.SetHealthRegistry(registry)
+	}
+}
+
+// RefreshHealthSnapshot updates the stable public health response after a
+// configuration or lifecycle change that does not refresh the health registry.
+func (s *Server) RefreshHealthSnapshot() {
+	if s.searchHandler != nil {
+		s.searchHandler.RefreshHealthSnapshot()
 	}
 }
 
@@ -609,8 +770,18 @@ func (s *Server) NotifyMaintenance(entered bool, reason string, duration time.Du
 			Event: event, Subject: subject, Body: body, Severity: notify.SeverityCritical,
 		})
 	}
-	if s.emailService != nil && s.appConfig.Server.Notifications.Email.Enabled && s.appConfig.Server.Contact.Admin.Email != "" {
-		if err := s.emailService.SendRaw(s.appConfig.Server.Contact.Admin.Email, subject, body); err != nil && s.logger != nil {
+	if s.emailService != nil && s.emailService.TransportAvailable() && s.appConfig.Server.Contact.Admin.Email != "" {
+		var err error
+		if entered {
+			err = s.emailService.SendRaw(s.appConfig.Server.Contact.Admin.Email, subject, body)
+		} else {
+			err = s.emailService.Send("maintenance_recovered", s.appConfig.Server.Contact.Admin.Email, map[string]string{
+				"recovery_cause": reason,
+				"recovery_time":  time.Now().UTC().Format(time.RFC3339),
+				"status":         "healthy",
+			})
+		}
+		if err != nil && s.logger != nil {
 			s.logger.Warn("maintenance notification email failed", map[string]interface{}{"event": event, "error": err.Error()})
 		}
 	}
@@ -629,9 +800,58 @@ func (s *Server) NotifySelfHealingExhausted(reason string, attempts uint64) {
 			Event: "admin.self_healing_exhausted", Subject: subject, Body: body, Severity: notify.SeverityCritical,
 		})
 	}
-	if s.emailService != nil && s.appConfig.Server.Notifications.Email.Enabled && s.appConfig.Server.Contact.Admin.Email != "" {
+	if s.emailService != nil && s.emailService.TransportAvailable() && s.appConfig.Server.Contact.Admin.Email != "" {
 		if err := s.emailService.SendRaw(s.appConfig.Server.Contact.Admin.Email, subject, body); err != nil && s.logger != nil {
 			s.logger.Warn("self-healing exhaustion notification email failed", map[string]interface{}{"error": err.Error()})
+		}
+	}
+}
+
+// NotifyUpdateFailure reports a failed update without exposing filesystem paths
+// or secrets in operator-facing notification content.
+func (s *Server) NotifyUpdateFailure(previousVersion, attemptedVersion, failureStage, reason string) {
+	s.sendUpdateNotification("admin.update_failed", "update_failed", "Update failed", fmt.Sprintf("Update %s → %s failed during %s: %s", previousVersion, attemptedVersion, failureStage, reason), map[string]string{
+		"previous_version":  previousVersion,
+		"attempted_version": attemptedVersion,
+		"failure_stage":     failureStage,
+		"reason":            reason,
+	})
+}
+
+// NotifyUpdateStaged tells operators that an update waits for a manual restart.
+func (s *Server) NotifyUpdateStaged(version string) {
+	s.sendUpdateNotification("admin.update_staged", "update_staged", "Update staged", "Version "+version+" is staged and will be applied after the server restarts.", map[string]string{"version": version})
+}
+
+// NotifyUpdateInstalled reports a candidate finalized after readiness.
+func (s *Server) NotifyUpdateInstalled(previousVersion, newVersion string) {
+	s.sendUpdateNotification("admin.update_installed", "update_installed", "Update installed", fmt.Sprintf("VidVeil was updated from %s to %s.", previousVersion, newVersion), map[string]string{
+		"previous_version": previousVersion,
+		"new_version":      newVersion,
+	})
+}
+
+// NotifyUpdateAvailable reports a release only to configured operator channels.
+func (s *Server) NotifyUpdateAvailable(currentVersion, newVersion, channel, command string) {
+	s.sendUpdateNotification("admin.update_available", "update_available", "Update available", fmt.Sprintf("Version %s is available on the %s channel. Run %s to install it.", newVersion, channel, command), map[string]string{
+		"current_version": currentVersion,
+		"new_version":     newVersion,
+		"channel":         channel,
+	})
+}
+
+func (s *Server) sendUpdateNotification(event, templateName, subject, body string, vars map[string]string) {
+	if s.appConfig == nil {
+		return
+	}
+	if s.notifyDispatcher != nil {
+		s.notifyDispatcher.Send(context.Background(), notify.RoleAdmin, notify.Payload{
+			Event: event, Subject: subject, Body: body, Severity: notify.SeverityCritical,
+		})
+	}
+	if s.emailService != nil && s.emailService.TransportAvailable() && s.appConfig.Server.Contact.Admin.Email != "" {
+		if err := s.emailService.Send(templateName, s.appConfig.Server.Contact.Admin.Email, vars); err != nil && s.logger != nil {
+			s.logger.Warn("update notification email failed", map[string]interface{}{"event": event, "error": err.Error()})
 		}
 	}
 }
@@ -645,12 +865,37 @@ func (s *Server) SetGeoIPService(g handler.GeoIPChecker) {
 	if blocker, ok := g.(GeoIPBlocker); ok {
 		s.geoIPBlocker = blocker
 	}
+	if provider, ok := g.(geoIPCacheMetadataProvider); ok {
+		s.geoIPCache = provider
+	}
 }
 
 // SetBlocklistService sets the IP/domain blocklist service for the blocklist middleware
 // per AI.md PART 11. Must be called after NewServer().
 func (s *Server) SetBlocklistService(b IPBlocklistChecker) {
 	s.ipBlocklist = b
+	if provider, ok := b.(blocklistCacheSummaryProvider); ok {
+		s.blocklistCache = provider
+	}
+}
+
+// WarmDatasetCache writes the required public-safe blocklist and GeoIP summaries.
+func (s *Server) WarmDatasetCache(ctx context.Context) error {
+	if s == nil || s.searchHandler == nil {
+		return nil
+	}
+	data := cache.WarmCacheData{}
+	if s.blocklistCache != nil {
+		data.BlocklistSummary = s.blocklistCache.GetCacheSummary()
+	}
+	if s.geoIPCache != nil {
+		info, err := s.geoIPCache.GetDatabaseInfo()
+		if err != nil {
+			return err
+		}
+		data.GeoIPInfo = info
+	}
+	return s.searchHandler.WarmCache(ctx, data)
 }
 
 // SetIPBlockService configures permanent and persisted temporary IP blocks.
@@ -692,6 +937,20 @@ func (s *Server) setupMiddleware() {
 
 	// URL Normalization per AI.md PART 16 — MUST be first to execute.
 	s.router.Use(URLNormalizeMiddleware)
+	// Strip HEAD response bodies and response cookies while preserving GET metadata.
+	s.router.Use(headResponseMiddleware)
+	s.router.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if isI2PBackendRequest(r) {
+				for name := range r.Header {
+					if strings.HasPrefix(strings.ToLower(name), "x-i2p-") {
+						r.Header.Del(name)
+					}
+				}
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
 	s.router.Use(middleware.RequestID)
 	s.router.Use(paths.PathSecurityMiddleware)
 	s.router.Use(s.securityHeadersMiddleware)
@@ -785,7 +1044,7 @@ func (s *Server) setupMiddleware() {
 			}
 			if s.recordFloodRequest(r) {
 				if s.handleRequestFlood(r) {
-					handler.SendNegotiatedError(w, r, handler.CodeForbidden, i18n.Translate(i18n.DetectLocale(r), "error.ip_blocked"))
+					handler.SendNegotiatedLocalizedError(w, r, handler.CodeForbidden, "error.ip_blocked")
 					return
 				}
 			}
@@ -807,6 +1066,14 @@ func (s *Server) setupMiddleware() {
 
 	// Resolve locale after URL normalization and before handlers render templates.
 	// Query-selected languages persist as the visitor's one-year preference.
+	s.router.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if urlvar.IsTorRequest(r) {
+				r = r.WithContext(i18n.WithTorRequest(r.Context()))
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
 	s.router.Use(i18n.GlobalTranslator().MiddlewareWithSecure(func(r *http.Request) bool {
 		proto, _, _ := urlvar.GetURLVars(r)
 		return strings.EqualFold(proto, "https")
@@ -827,7 +1094,7 @@ func (s *Server) activeRequestLimitMiddleware(next http.Handler) http.Handler {
 		if s.activeRequests.Add(1) > s.maxActiveRequests.Load() {
 			s.activeRequests.Add(-1)
 			w.Header().Set("Retry-After", "1")
-			handler.SendNegotiatedError(w, r, handler.CodeMaintenance, handler.MsgMaintenance)
+			handler.SendNegotiatedLocalizedError(w, r, handler.CodeMaintenance, "error.server")
 			return
 		}
 		defer s.activeRequests.Add(-1)
@@ -881,7 +1148,7 @@ func (s *Server) securityHeadersMiddleware(next http.Handler) http.Handler {
 		}
 		requestPath := r.URL.Path
 		if strings.HasPrefix(requestPath, "/static/") {
-			if r.URL.Query().Get("v") == version.AssetStamp() {
+			if httputil.QueryTextValue(r, "v") == version.AssetStamp() {
 				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 			} else {
 				w.Header().Set("Cache-Control", "no-cache")
@@ -976,7 +1243,7 @@ func (s *Server) corsMiddleware(next http.Handler) http.Handler {
 		}
 		cors.New(cors.Options{
 			AllowedOrigins: origins,
-			AllowedMethods: []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
+			AllowedMethods: []string{"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
 			AllowedHeaders: []string{
 				"Content-Type", "Accept", "X-Requested-With", "Authorization",
 				"X-CSRF-Token", "X-XSRF-Token",
@@ -1381,14 +1648,15 @@ func (s *Server) setupRoutes() {
 	// database ping and the scheduler running-state check.
 	h.SetDatabase(s.migrationMgr.GetAppDatabase())
 	h.SetOwnerTokenManager(s.tokenManager)
-	h.SetOwnerTokenDelivery(func(w http.ResponseWriter, r *http.Request, token string) {
-		s.redirectOwnerTokenReveal(w, r, token, "", true, "")
+	h.SetOwnerTokenDelivery(func(w http.ResponseWriter, r *http.Request, _ string) {
+		s.redirectOwnerTokenReveal(w, r, "", true, "")
 	})
 	if s.scheduler != nil {
 		h.SetScheduler(s.scheduler)
 	}
 
 	// Prometheus labeled HTTP metrics per AI.md PART 20 (REQUIRED)
+	s.router.Use(svcmetrics.AuthAttemptMiddleware)
 	s.router.Use(svcmetrics.InstrumentMiddleware)
 	// Keep saturation responses inside the statistics, access-log, and
 	// Prometheus instrumentation already registered on the router.
@@ -1396,85 +1664,22 @@ func (s *Server) setupRoutes() {
 
 	// Tor hidden service request counter per AI.md PART 20
 	s.router.Use(torRequestMetricMiddleware)
+	s.router.Use(s.headRoutingMiddleware)
 
 	// Maintenance mode middleware (applied globally, but allows admin access)
 
-	// Static files (no age verification needed)
-	staticFS, _ := fs.Sub(embeddedFS, "static")
-	s.router.Get("/static/css/runtime.css", s.serveGeneratedStylesheet)
-	s.router.Get("/static/css/swagger-theme.css", s.serveGeneratedStylesheet)
-	s.router.Get("/static/css/graphql-theme.css", s.serveGeneratedStylesheet)
-	s.router.Handle("/static/*", http.StripPrefix("/static/", http.FileServer(http.FS(staticFS))))
-	s.router.Get("/branding/{asset}", s.serveBrandingAsset)
+	s.registerStaticAssetRoutes()
 
 	// Age verification endpoints (before middleware)
 	s.router.Get("/age-verify", h.AgeVerifyPage)
 	s.router.Post("/age-verify", h.AgeVerifySubmit)
 
 	// Zero-JS site-banner dismissal per AI.md PART 16 "Site Banner"
-	s.router.Post("/announcements/dismiss", h.AnnouncementDismiss)
+	s.router.Post("/server/announcements/dismiss", h.AnnouncementDismiss)
 
-	// Per AI.md PART 13/14: /server/healthz is the canonical frontend health route.
-	// /healthz is an optional root alias gated on server.healthz.root.enabled (default false).
-	// When enabled it MUST be a direct handler mapping to the same handler (NEVER redirect).
-	s.router.Get("/server/healthz", h.HealthCheck)
-	s.router.Get("/server/healthz.json", h.HealthCheck)
-	s.router.Get("/server/healthz.txt", h.HealthCheck)
-	if s.appConfig.Server.Healthz.Root.Enabled {
-		s.router.Get("/healthz", h.HealthCheck)
-	}
-	s.router.Get("/robots.txt", h.RobotsTxt)
-	s.router.Get("/sitemap.xml", h.SitemapXML)
-	s.router.Get("/feed.xml", func(w http.ResponseWriter, r *http.Request) { h.PublicFeed(w, r, true) })
-	s.router.Head("/feed.xml", func(w http.ResponseWriter, r *http.Request) { h.PublicFeed(w, r, true) })
-	s.router.Get("/rss.xml", func(w http.ResponseWriter, r *http.Request) { h.PublicFeed(w, r, false) })
-	s.router.Head("/rss.xml", func(w http.ResponseWriter, r *http.Request) { h.PublicFeed(w, r, false) })
-	s.router.Get("/.well-known/security.txt", h.SecurityTxt)
-	s.router.Get("/.well-known/pgp-key.asc", h.PGPKeyAsc)
-	// AI.md PART 14: AI-agent discovery file, served at both paths.
-	s.router.Get("/.well-known/llms.txt", h.LlmsTxt)
-	s.router.Get("/llms.txt", h.LlmsTxt)
-	s.router.Get("/humans.txt", h.HumansTxt)
-	s.router.Get("/favicon.ico", h.Favicon)
-	s.router.Get("/apple-touch-icon.png", h.AppleTouchIcon)
+	s.registerPublicMetadataRoutes(h)
 
-	// PWA assets at root per AI.md PART 16 — service worker must be at root scope
-	// sw.js served at /sw.js with Service-Worker-Allowed: / header so it controls the full app
-	s.router.Get("/sw.js", func(w http.ResponseWriter, r *http.Request) {
-		data, err := embeddedFS.ReadFile("static/js/sw.js")
-		if err != nil {
-			http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.not_found"), http.StatusNotFound)
-			return
-		}
-		// Tie the SW cache name to version+commit so every deploy invalidates stale caches
-		// AI.md PART 16 format: {app_name}-cache-v{version}
-		swCache := "vidveil-cache-v" + version.Version + "-" + version.CommitID
-		body := strings.Replace(string(data), "vidveil-cache-v1", swCache, 1)
-		body = strings.ReplaceAll(body, "__ASSET_STAMP__", version.AssetStamp())
-		w.Header().Set("Content-Type", "application/javascript")
-		w.Header().Set("Service-Worker-Allowed", "/")
-		// PART 9: /sw.js is no-cache + build-stamp ETag — never long-cached,
-		// or a stale service worker delays every other update mechanism.
-		w.Header().Set("Cache-Control", "no-cache")
-		w.Header().Set("ETag", `"`+version.AssetStamp()+`"`)
-		_, _ = w.Write([]byte(body))
-	})
-	s.router.Get("/manifest.json", func(w http.ResponseWriter, r *http.Request) {
-		data, err := embeddedFS.ReadFile("static/manifest.json")
-		if err != nil {
-			http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.not_found"), http.StatusNotFound)
-			return
-		}
-		if s.brandingImages != nil && s.brandingImages.Has("favicon-192.png") {
-			data = bytes.ReplaceAll(data, []byte("/static/icons/icon-192.png"), []byte("/branding/favicon-192.png"))
-			data = bytes.ReplaceAll(data, []byte("/static/icons/icon-512.png"), []byte("/branding/favicon-512.png"))
-		}
-		w.Header().Set("Content-Type", "application/manifest+json")
-		// PART 9: /manifest.json is no-cache + build-stamp ETag, never immutable.
-		w.Header().Set("Cache-Control", "no-cache")
-		w.Header().Set("ETag", `"`+version.AssetStamp()+`"`)
-		_, _ = w.Write(data)
-	})
+	s.registerPWAAssetRoutes()
 	// Debug endpoints (PART 6: only when --debug flag or DEBUG=true)
 	s.registerDebugRoutes(s.router)
 
@@ -1488,41 +1693,9 @@ func (s *Server) setupRoutes() {
 	// Unversioned aliases (same handler, no redirect): /api/swagger  /api/graphql
 	apiBase := s.appConfig.APIBasePath()
 	var server *handler.ServerHandler
-	gql := graphql.NewHandler(s.appConfig, s.engineMgr)
+	gql := graphql.NewGraphQLHandler(s.appConfig, s.engineMgr)
 	gql.SetSearchRecorder(h.RecordRecentSearch)
-	// GraphQL public read fields reuse the REST handlers so their response
-	// shapes stay aligned with the public API contract.
-	registerGraphQLRead := func(name string, endpoint http.HandlerFunc) {
-		gql.SetReadOperation(name, func(request *http.Request, args map[string]any) (string, error) {
-			if name == "engineDetails" {
-				routeContext := chi.NewRouteContext()
-				name, _ := args["name"].(string)
-				routeContext.URLParams.Add("name", name)
-				request = request.WithContext(context.WithValue(request.Context(), chi.RouteCtxKey, routeContext))
-			}
-			if name == "searchBatch" {
-				return graphql.CaptureJSONPost(endpoint, request, map[string]any{"queries": args["queries"]})
-			}
-			return graphql.CaptureResponse(endpoint, request)
-		})
-	}
-	registerGraphQLRead("engineHealth", h.APIEngineHealth)
-	registerGraphQLRead("engineDetails", h.APIEngineDetails)
-	registerGraphQLRead("searchBatch", h.BatchSearch)
-	registerGraphQLRead("stats", h.APIStats)
-	registerGraphQLRead("version", h.APIVersion)
-	registerGraphQLRead("healthz", h.APIHealthCheck)
-	registerGraphQLRead("serverAbout", func(w http.ResponseWriter, r *http.Request) { s.serverHandler.APIAbout(w, r) })
-	registerGraphQLRead("serverPrivacy", func(w http.ResponseWriter, r *http.Request) { s.serverHandler.APIPrivacy(w, r) })
-	registerGraphQLRead("serverDpo", func(w http.ResponseWriter, r *http.Request) { s.serverHandler.APIDPO(w, r) })
-	registerGraphQLRead("serverContact", func(w http.ResponseWriter, r *http.Request) { s.serverHandler.APIContact(w, r) })
-	registerGraphQLRead("serverHelp", func(w http.ResponseWriter, r *http.Request) { s.serverHandler.APIHelp(w, r) })
-	registerGraphQLRead("serverHelpMcp", func(w http.ResponseWriter, r *http.Request) { s.serverHandler.APIHelpMCP(w, r) })
-	registerGraphQLRead("serverTerms", func(w http.ResponseWriter, r *http.Request) { s.serverHandler.APITerms(w, r) })
-	registerGraphQLRead("serverSecurity", func(w http.ResponseWriter, r *http.Request) { s.serverHandler.APISecurity(w, r) })
-	registerGraphQLRead("serverSecurityPolicy", func(w http.ResponseWriter, r *http.Request) { s.serverHandler.APISecurityPolicy(w, r) })
-	registerGraphQLRead("serverSecurityThanks", func(w http.ResponseWriter, r *http.Request) { s.serverHandler.APISecurityThanks(w, r) })
-	registerGraphQLRead("openAPI", swagger.SpecHandler(s.appConfig))
+	s.registerGraphQLReadOperations(h, gql)
 
 	// Interactive documentation pages use the shared server-rendered shell.
 	s.router.Get("/server/docs/swagger", func(w http.ResponseWriter, r *http.Request) { s.serverHandler.SwaggerDocsPage(w, r) })
@@ -1569,7 +1742,7 @@ func (s *Server) setupRoutes() {
 	server.SetLogger(s.logger)
 	s.emailService = email.NewEmailServiceAt(s.appConfig, s.configDir)
 	server.SetEmailService(s.emailService)
-	s.notifyDispatcher = notify.New(&s.appConfig.Server.Contact, paths.ProjectName, version.GetVersion(), s.appConfig.GetPublicURL())
+	s.notifyDispatcher = notify.NewDispatcher(&s.appConfig.Server.Contact, paths.ProjectName, version.GetVersion(), s.appConfig.GetPublicURL())
 	if s.logger != nil {
 		s.notifyDispatcher.SetFailureLogger(func(event string, fields map[string]any) {
 			s.logger.Warn(event, fields)
@@ -1605,33 +1778,117 @@ func (s *Server) setupRoutes() {
 		r.Get("/security/report/{tracking_id}", server.SecurityReportStatusPage)
 	})
 
-	// Every API route is bound and mounted from the shared contract registry.
+	s.registerAPIContractRoutes(h, server, gql, apiBase)
+
+	// Custom 404 handler per AI.md PART 14
+	s.router.NotFound(h.NotFoundHandler)
+	s.router.MethodNotAllowed(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/server/tor/") {
+			http.NotFound(w, r)
+			return
+		}
+		methods := make([]string, 0, 7)
+		for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodHead, http.MethodOptions} {
+			if s.router.Match(chi.NewRouteContext(), method, r.URL.Path) {
+				methods = append(methods, method)
+			} else if method == http.MethodHead && s.router.Match(chi.NewRouteContext(), http.MethodGet, r.URL.Path) {
+				methods = append(methods, method)
+			}
+		}
+		if len(methods) > 0 {
+			w.Header().Set("Allow", strings.Join(methods, ", "))
+		}
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			if strings.Contains(r.URL.Path, "/server/reports/") {
+				handler.SendLocalizedError(w, r, handler.CodeMethodNotAllowed, "error.method_not_allowed")
+				return
+			}
+			handler.SendNegotiatedLocalizedError(w, r, handler.CodeMethodNotAllowed, "error.method_not_allowed")
+			return
+		}
+		h.RenderErrorPage(w, r, http.StatusMethodNotAllowed, "Method Not Allowed", handler.MsgMethodNotAllowed)
+	})
+	server.SetPathMatcher(func(path string) bool {
+		for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodHead} {
+			if s.router.Match(chi.NewRouteContext(), method, path) ||
+				method == http.MethodHead && s.router.Match(chi.NewRouteContext(), http.MethodGet, path) {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+// registerGraphQLReadOperations reuses REST handlers to keep response shapes aligned.
+func (s *Server) registerGraphQLReadOperations(h *handler.SearchHandler, gql *graphql.GraphQLHandler) {
+	registerRead := func(name string, endpoint http.HandlerFunc) {
+		gql.SetReadOperation(name, func(request *http.Request, args map[string]any) (string, error) {
+			if name == "engineDetails" {
+				routeContext := chi.NewRouteContext()
+				engineName, _ := args["name"].(string)
+				routeContext.URLParams.Add("name", engineName)
+				request = request.WithContext(context.WithValue(request.Context(), chi.RouteCtxKey, routeContext))
+			}
+			if name == "searchBatch" {
+				return graphql.CaptureJSONPost(endpoint, request, map[string]any{"queries": args["queries"]})
+			}
+			return graphql.CaptureResponse(endpoint, request)
+		})
+	}
+	registerRead("engineHealth", h.APIEngineHealth)
+	registerRead("engineDetails", h.APIEngineDetails)
+	registerRead("searchBatch", h.BatchSearch)
+	registerRead("stats", h.APIStats)
+	registerRead("version", h.APIVersion)
+	registerRead("healthz", h.APIHealthCheck)
+	registerRead("serverAbout", func(w http.ResponseWriter, r *http.Request) { s.serverHandler.APIAbout(w, r) })
+	registerRead("serverPrivacy", func(w http.ResponseWriter, r *http.Request) { s.serverHandler.APIPrivacy(w, r) })
+	registerRead("serverDpo", func(w http.ResponseWriter, r *http.Request) { s.serverHandler.APIDPO(w, r) })
+	registerRead("serverContact", func(w http.ResponseWriter, r *http.Request) { s.serverHandler.APIContact(w, r) })
+	registerRead("serverHelp", func(w http.ResponseWriter, r *http.Request) { s.serverHandler.APIHelp(w, r) })
+	registerRead("serverHelpMcp", func(w http.ResponseWriter, r *http.Request) { s.serverHandler.APIHelpMCP(w, r) })
+	registerRead("serverTerms", func(w http.ResponseWriter, r *http.Request) { s.serverHandler.APITerms(w, r) })
+	registerRead("serverSecurity", func(w http.ResponseWriter, r *http.Request) { s.serverHandler.APISecurity(w, r) })
+	registerRead("serverSecurityPolicy", func(w http.ResponseWriter, r *http.Request) { s.serverHandler.APISecurityPolicy(w, r) })
+	registerRead("serverSecurityThanks", func(w http.ResponseWriter, r *http.Request) { s.serverHandler.APISecurityThanks(w, r) })
+	registerRead("openAPI", swagger.SpecHandler(s.appConfig))
+}
+
+func (s *Server) registerAPIContractRoutes(h *handler.SearchHandler, server *handler.ServerHandler, gql *graphql.GraphQLHandler, apiBase string) {
 	metricsHandler := svcmetrics.ServiceHandler(s.appConfig, s.logger)
-	mcpHandler := mcpserver.OriginMiddleware(s.appConfig, mcpserver.Handler(s.appConfig, s.router, s.isBearerOperatorToken, func(r *http.Request) bool {
-		return s.bearerTokenKind(r) != ""
-	}, func(r *http.Request, method string) bool {
-		if s.isBearerOperatorToken(r) {
-			return true
+	mcpHandler := s.newMCPHandler()
+	apiRoutes := apiroute.NewRegistry()
+	apiHandlers := s.apiHandlerMap(h, server, gql, metricsHandler)
+	apiHandlers["executeMCP"] = mcpHandler.ServeHTTP
+	for _, definition := range apiroute.Definitions() {
+		handlerFunc := apiHandlers[definition.OperationID]
+		if handlerFunc == nil {
+			panic(fmt.Errorf("missing API route handler for operation %q", definition.OperationID))
 		}
-		token, ok := bearerToken(strings.TrimSpace(r.Header.Get("Authorization")))
-		if !ok || s.tokenManager == nil {
-			return false
+		if err := apiRoutes.Add(apiroute.Route{Definition: definition, Handler: handlerFunc}); err != nil {
+			panic(fmt.Errorf("register API route %q: %w", definition.OperationID, err))
 		}
-		principal, err := s.tokenManager.ValidateOnly(r.Context(), token)
-		if err != nil {
-			return false
-		}
-		switch principal.Scope {
-		case "global", "read-write":
-			return true
-		case "read":
-			return method == http.MethodGet || method == http.MethodHead || method == http.MethodOptions
+	}
+	conditionEnabled := func(condition string) bool {
+		switch condition {
+		case "debug":
+			return mode.IsDebugEnabled()
+		case "server.metrics.enabled":
+			return s.appConfig.Server.Metrics.Enabled
+		case "server.metrics.root.enabled":
+			return s.appConfig.Server.Metrics.Enabled && s.appConfig.Server.Metrics.Root.Enabled
 		default:
 			return false
 		}
-	}))
-	apiRoutes := apiroute.NewRegistry()
-	apiHandlers := map[string]http.HandlerFunc{
+	}
+	if err := apiRoutes.Mount(s.router, apiBase, conditionEnabled, handler.RouteResponseMiddleware); err != nil {
+		panic(fmt.Errorf("mount API route registry: %w", err))
+	}
+	s.apiRoutes = apiRoutes
+}
+
+func (s *Server) apiHandlerMap(h *handler.SearchHandler, server *handler.ServerHandler, gql *graphql.GraphQLHandler, metrics http.HandlerFunc) map[string]http.HandlerFunc {
+	return map[string]http.HandlerFunc{
 		"searchVideos": h.APISearch, "batchSearch": h.BatchSearch,
 		"listBangs": h.APIBangs, "autocompleteBangs": h.APIAutocomplete,
 		"listEngines": h.APIEngines, "getEngineHealth": h.APIEngineHealth,
@@ -1662,65 +1919,103 @@ func (s *Server) setupRoutes() {
 		"rotatePrimaryToken": s.ownerTokensAPIRotatePrimary, "revokePrimaryToken": s.ownerTokensAPIRevokePrimary, "revealLinkedToken": s.ownerTokensAPIRevealLinked,
 		"rotateLinkedToken": s.ownerTokensAPIRotateLinked, "updateLinkedToken": s.ownerTokensAPIUpdateLinked,
 		"revokeLinkedToken": s.ownerTokensAPIRevokeLinked,
-		"getOpenAPISpec":    swagger.SpecHandler(s.appConfig), "executeGraphQL": gql.Handle, "executeGraphQLQuery": gql.Handle,
-		"getMetrics": metricsHandler, "getServiceMetrics": metricsHandler,
-		"getAPIRoot": h.Autodiscover, "autodiscover": h.Autodiscover, "executeMCP": mcpHandler.ServeHTTP,
+		"getOpenAPISpec":    swagger.SpecHandler(s.appConfig), "executeGraphQL": gql.HandleGraphQLRequest, "executeGraphQLQuery": gql.HandleGraphQLRequest,
+		"getMetrics": metrics, "getServiceMetrics": metrics,
+		"getAPIRoot": h.Autodiscover, "autodiscover": h.Autodiscover,
 	}
-	for _, definition := range apiroute.Definitions() {
-		handlerFunc := apiHandlers[definition.OperationID]
-		if handlerFunc == nil {
-			panic(fmt.Errorf("missing API route handler for operation %q", definition.OperationID))
+}
+
+func (s *Server) newMCPHandler() http.Handler {
+	return mcpserver.OriginMiddleware(s.appConfig, mcpserver.Handler(s.appConfig, s.router, s.isBearerOperatorToken, func(r *http.Request) bool {
+		return s.bearerTokenKind(r) != ""
+	}, func(r *http.Request, method string) bool {
+		if s.isBearerOperatorToken(r) {
+			return true
 		}
-		if err := apiRoutes.Add(apiroute.Route{Definition: definition, Handler: handlerFunc}); err != nil {
-			panic(fmt.Errorf("register API route %q: %w", definition.OperationID, err))
+		token, ok := bearerToken(strings.TrimSpace(r.Header.Get("Authorization")))
+		if !ok || s.tokenManager == nil {
+			return false
 		}
-	}
-	conditionEnabled := func(condition string) bool {
-		switch condition {
-		case "debug":
-			return mode.IsDebugEnabled()
-		case "server.metrics.enabled":
-			return s.appConfig.Server.Metrics.Enabled
-		case "server.metrics.root.enabled":
-			return s.appConfig.Server.Metrics.Enabled && s.appConfig.Server.Metrics.Root.Enabled
+		principal, err := s.tokenManager.ValidateOnly(r.Context(), token)
+		if err != nil {
+			return false
+		}
+		switch principal.Scope {
+		case "global", "read-write":
+			return true
+		case "read":
+			return method == http.MethodGet || method == http.MethodHead || method == http.MethodOptions
 		default:
 			return false
 		}
-	}
-	if err := apiRoutes.Mount(s.router, apiBase, conditionEnabled, handler.RouteResponseMiddleware); err != nil {
-		panic(fmt.Errorf("mount API route registry: %w", err))
-	}
-	s.apiRoutes = apiRoutes
+	}))
+}
 
-	// Custom 404 handler per AI.md PART 14
-	s.router.NotFound(h.NotFoundHandler)
-	s.router.MethodNotAllowed(func(w http.ResponseWriter, r *http.Request) {
-		methods := make([]string, 0, 4)
-		for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodHead, http.MethodOptions} {
-			if s.router.Match(chi.NewRouteContext(), method, r.URL.Path) {
-				methods = append(methods, method)
-			}
-		}
-		if len(methods) > 0 {
-			w.Header().Set("Allow", strings.Join(methods, ", "))
-		}
-		if strings.HasPrefix(r.URL.Path, "/api/") {
-			if strings.Contains(r.URL.Path, "/server/reports/") {
-				handler.SendError(w, handler.CodeMethodNotAllowed, handler.MsgMethodNotAllowed)
-				return
-			}
-			handler.SendNegotiatedError(w, r, handler.CodeMethodNotAllowed, handler.MsgMethodNotAllowed)
+func (s *Server) registerStaticAssetRoutes() {
+	staticFS, _ := fs.Sub(embeddedFS, "static")
+	s.router.Get("/locales/{lang}.json", i18n.LocaleJSONHandler().ServeHTTP)
+	s.router.Get("/static/css/runtime.css", s.serveGeneratedStylesheet)
+	s.router.Get("/static/css/swagger-theme.css", s.serveGeneratedStylesheet)
+	s.router.Get("/static/css/graphql-theme.css", s.serveGeneratedStylesheet)
+	s.router.Handle("/static/*", http.StripPrefix("/static/", http.FileServer(http.FS(staticFS))))
+	s.router.Get("/branding/{asset}", s.serveBrandingAsset)
+}
+
+func (s *Server) registerPublicMetadataRoutes(h *handler.SearchHandler) {
+	s.router.Get("/server/healthz", h.HealthCheck)
+	s.router.Get("/server/healthz.json", h.HealthCheck)
+	s.router.Get("/server/healthz.txt", h.HealthCheck)
+	// The optional root health path maps directly to the same handler; it never redirects.
+	if s.appConfig.Server.Healthz.Root.Enabled {
+		s.router.Get("/healthz", h.HealthCheck)
+	}
+	s.router.Get("/robots.txt", h.RobotsTxt)
+	s.router.Get("/sitemap.xml", h.SitemapXML)
+	s.router.Get("/feed.xml", func(w http.ResponseWriter, r *http.Request) { h.PublicFeed(w, r, true) })
+	s.router.Head("/feed.xml", func(w http.ResponseWriter, r *http.Request) { h.PublicFeed(w, r, true) })
+	s.router.Get("/rss.xml", func(w http.ResponseWriter, r *http.Request) { h.PublicFeed(w, r, false) })
+	s.router.Head("/rss.xml", func(w http.ResponseWriter, r *http.Request) { h.PublicFeed(w, r, false) })
+	s.router.Get("/.well-known/security.txt", h.SecurityTxt)
+	s.router.Get("/.well-known/pgp-key.asc", h.PGPKeyAsc)
+	// Agent discovery is served at both its well-known path and root alias.
+	s.router.Get("/.well-known/llms.txt", h.LlmsTxt)
+	s.router.Get("/llms.txt", h.LlmsTxt)
+	s.router.Get("/humans.txt", h.HumansTxt)
+	s.router.Get("/favicon.ico", h.Favicon)
+	s.router.Get("/apple-touch-icon.png", h.AppleTouchIcon)
+}
+
+func (s *Server) registerPWAAssetRoutes() {
+	// Keep the service worker at the root so it can control the full application.
+	s.router.Get("/sw.js", func(w http.ResponseWriter, r *http.Request) {
+		data, err := embeddedFS.ReadFile("static/js/sw.js")
+		if err != nil {
+			http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.not_found"), http.StatusNotFound)
 			return
 		}
-		h.RenderErrorPage(w, r, http.StatusMethodNotAllowed, "Method Not Allowed", handler.MsgMethodNotAllowed)
+		swCache := "vidveil-cache-v" + version.Version + "-" + version.CommitID
+		body := strings.Replace(string(data), "vidveil-cache-v1", swCache, 1)
+		body = strings.ReplaceAll(body, "__ASSET_STAMP__", version.AssetStamp())
+		w.Header().Set("Content-Type", "application/javascript")
+		w.Header().Set("Service-Worker-Allowed", "/")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("ETag", `"`+version.AssetStamp()+`"`)
+		_, _ = w.Write([]byte(body))
 	})
-	server.SetPathMatcher(func(path string) bool {
-		for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodHead} {
-			if s.router.Match(chi.NewRouteContext(), method, path) {
-				return true
-			}
+	s.router.Get("/manifest.json", func(w http.ResponseWriter, r *http.Request) {
+		data, err := embeddedFS.ReadFile("static/manifest.json")
+		if err != nil {
+			http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.not_found"), http.StatusNotFound)
+			return
 		}
-		return false
+		if s.brandingImages != nil && s.brandingImages.Has("favicon-192.png") {
+			data = bytes.ReplaceAll(data, []byte("/static/icons/icon-192.png"), []byte("/branding/favicon-192.png"))
+			data = bytes.ReplaceAll(data, []byte("/static/icons/icon-512.png"), []byte("/branding/favicon-512.png"))
+		}
+		w.Header().Set("Content-Type", "application/manifest+json")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("ETag", `"`+version.AssetStamp()+`"`)
+		_, _ = w.Write(data)
 	})
 }
 
@@ -1764,10 +2059,10 @@ func (s *Server) notifyScheduledTaskFailure(task scheduler.ScheduledTask, histor
 	case "ssl_renewal":
 		templateName = "ssl_renewal_failed"
 		event = "admin.ssl_renewal_failed"
-		vars["fqdn"] = s.appConfig.Server.FQDN
+		vars["fqdn"] = config.GetFQDN()
 		vars["next_retry"] = task.NextRun.Format(time.RFC3339)
 		if certInfo, err := s.sslCertificateInfo(); err == nil {
-			vars["domain"] = certInfo.Domain
+			vars["certificate_domain"] = certInfo.Domain
 			vars["expires_in"] = fmt.Sprintf("%d", certInfo.DaysLeft)
 			vars["expiry_date"] = certInfo.NotAfter.Format(time.RFC3339)
 		}
@@ -1779,7 +2074,7 @@ func (s *Server) notifyScheduledTaskFailure(task scheduler.ScheduledTask, histor
 			Event: event, Subject: subject, Body: body, Severity: notify.SeverityCritical,
 		})
 	}
-	if s.emailService != nil && s.appConfig.Server.Notifications.Email.Enabled && s.appConfig.Server.Contact.Admin.Email != "" {
+	if s.emailService != nil && s.emailService.TransportAvailable() && s.appConfig.Server.Contact.Admin.Email != "" {
 		if err := s.emailService.Send(templateName, s.appConfig.Server.Contact.Admin.Email, vars); err != nil && s.logger != nil {
 			s.logger.Warn("scheduled task notification email failed", map[string]interface{}{
 				"task_id": task.ID,
@@ -1806,19 +2101,19 @@ func (s *Server) requireOperatorToken(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		cliRequest := strings.HasPrefix(r.UserAgent(), paths.ProjectName+"-cli/")
-		deny := func(code, message, challenge string) {
+		deny := func(code, key, challenge string) {
 			handler.SetBearerChallenge(w, challenge)
 			authpad.Wait(start)
-			handler.SendNegotiatedError(w, r, code, message)
+			handler.SendNegotiatedLocalizedError(w, r, code, key)
 		}
 		kind := s.bearerTokenKind(r)
 		if kind == "owner" {
 			if cliRequest {
 				s.auditRejectedCLIToken(r)
-				deny(handler.CodeUnauthorized, handler.MsgUnauthorized, "")
+				deny(handler.CodeUnauthorized, "error.unauthorized", "")
 				return
 			}
-			deny(handler.CodeForbidden, handler.MsgForbidden, "insufficient_scope")
+			deny(handler.CodeForbidden, "error.forbidden", "insufficient_scope")
 			return
 		}
 		if kind != "operator" {
@@ -1869,16 +2164,30 @@ func (s *Server) isBearerOperatorToken(r *http.Request) bool {
 func (s *Server) bearerTokenKind(r *http.Request) string {
 	provided, ok := bearerToken(strings.TrimSpace(r.Header.Get("Authorization")))
 	if !ok {
+		svcmetrics.RecordAuthAttempt(r, "operator_token", "failure")
 		return ""
 	}
 	if s.matchesOperatorToken(provided) {
+		svcmetrics.RecordAuthAttempt(r, "operator_token", "success")
 		return "operator"
 	}
 	if s.tokenManager != nil {
-		if _, err := s.tokenManager.ValidateOnly(r.Context(), provided); err == nil {
+		var err error
+		if httputil.IsHeadRequest(r) {
+			_, err = s.tokenManager.ValidateReadOnly(r.Context(), provided)
+		} else {
+			_, err = s.tokenManager.ValidateOnly(r.Context(), provided)
+		}
+		if err == nil {
+			svcmetrics.RecordAuthAttempt(r, "owner_token", "success")
 			return "owner"
 		}
 	}
+	method := "operator_token"
+	if strings.HasPrefix(provided, "own_") {
+		method = "owner_token"
+	}
+	svcmetrics.RecordAuthAttempt(r, method, "failure")
 	return ""
 }
 
@@ -1899,7 +2208,7 @@ func (s *Server) APIAuthCheck(w http.ResponseWriter, r *http.Request) {
 		if header := strings.TrimSpace(r.Header.Get("Authorization")); strings.HasPrefix(strings.ToLower(header), "bearer ") && strings.TrimSpace(header[len("Bearer "):]) != "" {
 			handler.SetBearerChallenge(w, "invalid_token")
 		}
-		handler.SendError(w, handler.CodeUnauthorized, handler.MsgUnauthorized)
+		handler.SendLocalizedError(w, r, handler.CodeUnauthorized, "error.unauthorized")
 		return
 	}
 	handler.SendOK(w, map[string]string{"kind": kind})
@@ -2001,6 +2310,11 @@ func (s *Server) ServeOn(listener net.Listener) error {
 		ReadTimeout:  readTimeout,
 		WriteTimeout: writeTimeout,
 		IdleTimeout:  idleTimeout,
+	}
+	if marker, ok := listener.(interface{ IsI2PBackendListener() bool }); ok && marker.IsI2PBackendListener() {
+		srv.ConnContext = func(ctx context.Context, _ net.Conn) context.Context {
+			return context.WithValue(ctx, i2pBackendRequestKey{}, true)
+		}
 	}
 	s.registerHTTPServer(srv)
 	return srv.Serve(listener)
@@ -2210,11 +2524,15 @@ func (s *Server) Shutdown(ctx context.Context) error {
 }
 
 // URLNormalizeMiddleware normalizes URLs for consistent routing per AI.md PART 16
-// - Removes trailing slashes (except for root "/")
+// - Collapses repeated slashes and removes trailing slashes (except for root "/")
 // - Redirects to the canonical URL if normalization changed the path: 301 for GET/HEAD, 308 for other methods
+var slashRuns = regexp.MustCompile(`/{2,}`)
+
 func URLNormalizeMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		path := r.URL.Path
+		path := slashRuns.ReplaceAllString(r.URL.Path, "/")
+		r.URL.Path = path
+		r.URL.RawPath = ""
 
 		// Root path "/" stays as-is
 		if path == "/" {
@@ -2264,7 +2582,7 @@ func isAllowlisted(r *http.Request) bool {
 func (s *Server) allowlistMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		entries := s.appConfig.Server.Security.Allowlist
-		if len(entries) > 0 {
+		if len(entries) > 0 && !isI2PBackendRequest(r) {
 			ip := extractClientIP(r)
 			parsed := net.ParseIP(ip)
 			if parsed != nil {
@@ -2317,8 +2635,8 @@ func (s *Server) blocklistMiddleware(next http.Handler) http.Handler {
 		}
 		checker := s.ipBlocklist
 		ip := extractClientIP(r)
-		if s.ipBlocks != nil && s.ipBlocks.IsBlocked(ip) {
-			handler.SendNegotiatedError(w, r, handler.CodeForbidden, i18n.Translate(i18n.DetectLocale(r), "error.ip_blocked"))
+		if !isI2PBackendRequest(r) && s.ipBlocks != nil && s.ipBlocks.IsBlocked(ip) {
+			handler.SendNegotiatedLocalizedError(w, r, handler.CodeForbidden, "error.ip_blocked")
 			return
 		}
 		if checker == nil || !s.appConfig.Server.Security.Blocklists.Enabled {
@@ -2344,9 +2662,9 @@ func (s *Server) blocklistMiddleware(next http.Handler) http.Handler {
 			}
 			message := policy.RejectMessage
 			if message == "" {
-				message = i18n.Translate(i18n.DetectLocale(r), "errors.forbidden")
+				message = i18n.Translate(i18n.DetectLocale(r), "error.forbidden")
 			}
-			handler.SendNegotiatedError(w, r, handler.CodeForbidden, message)
+			handler.SendConfiguredError(w, r, handler.CodeForbidden, message)
 			return
 		}
 		next.ServeHTTP(w, r)
@@ -2369,7 +2687,10 @@ func (s *Server) recordFloodRequest(r *http.Request) bool {
 		return false
 	}
 	ip := extractClientIP(r)
-	if ip == "" || s.ipBlocks == nil {
+	if isI2PBackendRequest(r) {
+		ip = "i2p:global"
+	}
+	if ip == "" {
 		return false
 	}
 	cfg := s.appConfig.Server.Security.AbuseDetection
@@ -2435,13 +2756,18 @@ func (s *Server) recordFloodRequest(r *http.Request) bool {
 
 func (s *Server) handleRequestFlood(r *http.Request) bool {
 	ip := extractClientIP(r)
+	if isI2PBackendRequest(r) {
+		ip = "i2p:global"
+	}
 	cfg := s.appConfig.Server.Security.AbuseDetection
 	duration, err := time.ParseDuration(cfg.RequestFlood.BlockDuration)
 	if err != nil || duration <= 0 {
 		duration = time.Hour
 	}
 	blocked := false
-	if cfg.AutoBlockIP {
+	if isI2PBackendRequest(r) {
+		blocked = true
+	} else if cfg.AutoBlockIP && s.ipBlocks != nil {
 		if err := s.ipBlocks.AddTemporary(r.Context(), ip, "request flood", duration, 1); err != nil {
 			if s.logger != nil {
 				s.logger.Warn("automatic IP block failed", map[string]interface{}{"error": err.Error()})
@@ -2452,22 +2778,36 @@ func (s *Server) handleRequestFlood(r *http.Request) bool {
 	}
 	details := map[string]interface{}{"ip": ip, "path": r.URL.Path, "class": requestFloodClass(r), "window": cfg.RequestFlood.Window, "multiplier": cfg.RequestFlood.Multiplier}
 	if s.logger != nil {
-		s.logger.Audit("abuse.request_flood", "", "ip", ip, "success", details)
+		subjectType := "ip"
+		if isI2PBackendRequest(r) {
+			subjectType = "i2p"
+		}
+		s.logger.Audit("abuse.request_flood", "", subjectType, ip, "success", details)
 	}
-	if cfg.AutoAlert && s.emailService != nil {
+	event, shouldSendSecurityAlert := requestFloodEmailEvent(cfg.AutoAlert, blocked, s.appConfig.Server.Notifications.Email.Events)
+	if shouldSendSecurityAlert && s.emailService != nil && s.emailService.TransportAvailable() {
 		to := s.appConfig.Server.Contact.Security.Email
 		if to == "" {
 			to = s.appConfig.Server.Contact.Admin.Email
 		}
 		if to != "" {
 			go func() {
-				if err := s.emailService.Send("security_alert", to, map[string]string{"event": "Request flood blocked", "ip": ip, "details": fmt.Sprintf("Class %s exceeded %dx its limit within %s", details["class"], cfg.RequestFlood.Multiplier, cfg.RequestFlood.Window)}); err != nil && s.logger != nil {
+				if err := s.emailService.Send("security_alert", to, map[string]string{"event": event, "ip": ip, "details": fmt.Sprintf("Class %s exceeded %dx its limit within %s; temporary block applied: %t", details["class"], cfg.RequestFlood.Multiplier, cfg.RequestFlood.Window, blocked)}); err != nil && s.logger != nil {
 					s.logger.Warn("request flood alert email failed", map[string]interface{}{"error": err.Error()})
 				}
 			}()
 		}
 	}
 	return blocked
+}
+
+func requestFloodEmailEvent(autoAlert, blocked bool, events config.EmailEventsConfig) (string, bool) {
+	shouldSend := autoAlert || (blocked && events.IPBlocked)
+	event := "Request flood detected"
+	if blocked && (!autoAlert || !events.SecurityAlert) {
+		event = "IP blocked"
+	}
+	return event, shouldSend
 }
 
 // geoIPMiddleware enforces country blocking per server.geoip.deny_countries /
@@ -2503,7 +2843,7 @@ func (s *Server) geoIPMiddleware(next http.Handler) http.Handler {
 			}
 		}
 		if blocked {
-			handler.SendNegotiatedError(w, r, handler.CodeForbidden, i18n.Translate(i18n.DetectLocale(r), "error.country_blocked"))
+			handler.SendNegotiatedLocalizedError(w, r, handler.CodeForbidden, "error.country_blocked")
 			return
 		}
 		next.ServeHTTP(w, r)
@@ -2538,7 +2878,7 @@ func secFetchValidationMiddleware(next http.Handler) http.Handler {
 			case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
 				// Allow Bearer requests — they are not authenticated by ambient cookies.
 				if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
-					handler.SendNegotiatedError(w, r, handler.CodeForbidden, i18n.Translate(i18n.DetectLocale(r), "error.cross_site_blocked"))
+					handler.SendNegotiatedLocalizedError(w, r, handler.CodeForbidden, "error.cross_site_blocked")
 					return
 				}
 			}
@@ -2547,7 +2887,7 @@ func secFetchValidationMiddleware(next http.Handler) http.Handler {
 		// Sec-Fetch-Mode: block navigate fetches to /api/* — indicates unintended top-level nav
 		mode := r.Header.Get("Sec-Fetch-Mode")
 		if mode == "navigate" && strings.HasPrefix(r.URL.Path, "/api/") {
-			handler.SendNegotiatedError(w, r, handler.CodeForbidden, i18n.Translate(i18n.DetectLocale(r), "error.api_navigation_blocked"))
+			handler.SendNegotiatedLocalizedError(w, r, handler.CodeForbidden, "error.api_navigation_blocked")
 			return
 		}
 

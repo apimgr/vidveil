@@ -40,11 +40,6 @@ var (
 		Surface: "#ffffff", SurfaceAlt: "#f6f8fa", Border: "#d1d9e0", Muted: "#59636e",
 	}
 
-	// Deprecated: use ThemePaletteDark.
-	Dark = ThemePaletteDark
-
-	// Deprecated: use ThemePaletteLight.
-	Light = ThemePaletteLight
 )
 
 // GetThemePalette returns the canonical palette for the requested theme mode.

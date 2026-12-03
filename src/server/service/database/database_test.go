@@ -28,6 +28,31 @@ func newSQLiteDB(t *testing.T) *AppDatabase {
 	return db
 }
 
+func TestQueryLabelsUsesOnlyDocumentedOperations(t *testing.T) {
+	tests := []struct {
+		name      string
+		query     string
+		operation string
+		table     string
+	}{
+		{name: "select", query: "SELECT * FROM favorites", operation: "select", table: "favorites"},
+		{name: "insert", query: "INSERT INTO favorites(id) VALUES (1)", operation: "insert", table: "favorites"},
+		{name: "update", query: "UPDATE favorites SET title = 'x'", operation: "update", table: "favorites"},
+		{name: "delete", query: "DELETE FROM favorites", operation: "delete", table: "favorites"},
+		{name: "CTE select", query: "WITH recent AS (SELECT * FROM favorites) SELECT * FROM recent", operation: "select", table: "favorites"},
+		{name: "pragma", query: "PRAGMA user_version", operation: "other", table: "unknown"},
+		{name: "schema operation", query: "CREATE TABLE favorites (id INTEGER)", operation: "other", table: "favorites"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			operation, table := queryLabels(test.query)
+			if operation != test.operation || table != test.table {
+				t.Fatalf("queryLabels(%q) = (%q, %q), want (%q, %q)", test.query, operation, table, test.operation, test.table)
+			}
+		})
+	}
+}
+
 func TestRemoteRestoreSeedLeaseBlocksOrdinaryWrites(t *testing.T) {
 	sm, err := NewSchemaManagerWithConfig(DatabaseConfig{Driver: DriverSQLite, Path: filepath.Join(t.TempDir(), "server.db")})
 	if err != nil {

@@ -1,0 +1,9 @@
+Subject: Security Report Received - {app_name}
+---
+Your security report was received.
+
+Tracking ID: {tracking_id}
+Status URL: {status_url}
+
+{app_name}
+{app_url}

@@ -834,6 +834,41 @@ func TestGetAPIResponseFormat_AcceptTextPlain(t *testing.T) {
 	}
 }
 
+func TestResponseFormatParsesExactAcceptRanges(t *testing.T) {
+	tests := []struct {
+		name         string
+		path         string
+		accept       string
+		wantAPI      string
+		wantFrontend string
+	}{
+		{name: "exact media type with parameter", path: "/api/v1/search", accept: "application/json; charset=utf-8", wantAPI: "json"},
+		{name: "json substring is not exact", path: "/api/v1/search", accept: "application/jsonp", wantAPI: "json"},
+		{name: "json q zero is not explicit", path: "/api/v1/search", accept: "application/json;q=0", wantAPI: "json"},
+		{name: "text q zero is not explicit", path: "/api/v1/search", accept: "text/plain;q=0", wantAPI: "json"},
+		{name: "json q zero falls through to text", path: "/api/v1/search", accept: "application/json;q=0, text/plain;q=1", wantAPI: "text"},
+		{name: "frontend jsonp is not exact", path: "/favorites", accept: "application/jsonp", wantFrontend: "text/html"},
+		{name: "frontend json q zero falls through", path: "/favorites", accept: "application/json;q=0", wantFrontend: "text/html"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, test.path, nil)
+			req.Header.Set("User-Agent", "Mozilla/5.0")
+			req.Header.Set("Accept", test.accept)
+			if test.wantAPI != "" {
+				if got := getAPIResponseFormat(req); got != test.wantAPI {
+					t.Errorf("getAPIResponseFormat() = %q, want %q", got, test.wantAPI)
+				}
+			}
+			if test.wantFrontend != "" {
+				if got := detectResponseFormat(req); got != test.wantFrontend {
+					t.Errorf("detectResponseFormat() = %q, want %q", got, test.wantFrontend)
+				}
+			}
+		})
+	}
+}
+
 // TestGetAPIResponseFormat_CurlUA verifies curl User-Agent returns "text".
 func TestGetAPIResponseFormat_CurlUA(t *testing.T) {
 	req := httptest.NewRequest("GET", "/api/v1/search", nil)
@@ -1246,8 +1281,8 @@ func TestGetUptime_ReturnsNonEmpty(t *testing.T) {
 // TestGetUptime_ContainsTimeUnit verifies getUptime output contains at least one time unit.
 func TestGetUptime_ContainsTimeUnit(t *testing.T) {
 	got := getUptime()
-	if !strings.Contains(got, "h") && !strings.Contains(got, "d") {
-		t.Errorf("getUptime() = %q, expected 'h' or 'd' time unit", got)
+	if !strings.ContainsAny(got, "dhms") {
+		t.Errorf("getUptime() = %q, expected a compact duration unit", got)
 	}
 }
 

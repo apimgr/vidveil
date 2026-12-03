@@ -13,7 +13,7 @@ import (
 )
 
 func TestHandleGETSupportsQueryVariablesAndOperationName(t *testing.T) {
-	h := NewHandler(nil, nil)
+	h := NewGraphQLHandler(nil, nil)
 	values := url.Values{
 		"query":         {"query First { health { status } } query Second { engines { name } }"},
 		"variables":     {"{}"},
@@ -21,7 +21,7 @@ func TestHandleGETSupportsQueryVariablesAndOperationName(t *testing.T) {
 	}
 	r := httptest.NewRequest(http.MethodGet, "/api/v1/server/graphql?"+values.Encode(), nil)
 	w := httptest.NewRecorder()
-	h.Handle(w, r)
+	h.HandleGraphQLRequest(w, r)
 
 	if w.Code != http.StatusOK {
 		t.Fatalf("GET status = %d, want 200: %s", w.Code, w.Body.String())
@@ -37,7 +37,7 @@ func TestHandleGETSupportsQueryVariablesAndOperationName(t *testing.T) {
 }
 
 func TestSearchBatchQueryDelegatesValidatedInputs(t *testing.T) {
-	h := NewHandler(nil, nil)
+	h := NewGraphQLHandler(nil, nil)
 	h.SetReadOperation("searchBatch", func(request *http.Request, args map[string]any) (string, error) {
 		if request.Method != http.MethodPost {
 			t.Errorf("captured method = %q, want POST from batch adapter", request.Method)
@@ -48,13 +48,13 @@ func TestSearchBatchQueryDelegatesValidatedInputs(t *testing.T) {
 		}
 		return `{"ok":true,"data":[]}`, nil
 	})
-	body, _ := json.Marshal(Request{
+	body, _ := json.Marshal(GraphQLRequest{
 		Query:     `query Batch($queries: [BatchQueryInput!]!) { searchBatch(queries: $queries) { json } }`,
 		Variables: map[string]any{"queries": []map[string]any{{"q": "fox", "page": 1}}},
 	})
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/server/graphql", strings.NewReader(string(body)))
 	w := httptest.NewRecorder()
-	h.Handle(w, request)
+	h.HandleGraphQLRequest(w, request)
 	var response struct {
 		Data struct {
 			SearchBatch struct {
@@ -71,17 +71,17 @@ func TestSearchBatchQueryDelegatesValidatedInputs(t *testing.T) {
 }
 
 func TestHandlePOSTAcceptsNullVariablesAsOmitted(t *testing.T) {
-	h := NewHandler(nil, nil)
+	h := NewGraphQLHandler(nil, nil)
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/server/graphql", strings.NewReader(`{"query":"{ health { status } }","variables":null}`))
 	response := httptest.NewRecorder()
-	h.Handle(response, request)
+	h.HandleGraphQLRequest(response, request)
 	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"status": "ok"`) {
 		t.Fatalf("null variables response = %d %s", response.Code, response.Body.String())
 	}
 }
 
 func TestHandleExecutesAndValidatesGraphQL(t *testing.T) {
-	h := NewHandler(nil, nil)
+	h := NewGraphQLHandler(nil, nil)
 	cases := []struct {
 		name, query string
 		wantError   bool
@@ -93,10 +93,10 @@ func TestHandleExecutesAndValidatesGraphQL(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			body, _ := json.Marshal(Request{Query: tc.query})
+			body, _ := json.Marshal(GraphQLRequest{Query: tc.query})
 			r := httptest.NewRequest(http.MethodPost, "/api/v1/server/graphql", strings.NewReader(string(body)))
 			w := httptest.NewRecorder()
-			h.Handle(w, r)
+			h.HandleGraphQLRequest(w, r)
 			if w.Code != http.StatusOK {
 				t.Fatalf("status = %d, want GraphQL HTTP 200: %s", w.Code, w.Body.String())
 			}
@@ -121,10 +121,10 @@ func TestHandleExecutesAndValidatesGraphQL(t *testing.T) {
 }
 
 func TestHandleMalformedGraphQLRequestUsesGraphQLResponseMap(t *testing.T) {
-	h := NewHandler(nil, nil)
+	h := NewGraphQLHandler(nil, nil)
 	r := httptest.NewRequest(http.MethodPost, "/api/v1/server/graphql", strings.NewReader("{"))
 	w := httptest.NewRecorder()
-	h.Handle(w, r)
+	h.HandleGraphQLRequest(w, r)
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want 400", w.Code)
 	}
@@ -141,10 +141,10 @@ func TestHandleMalformedGraphQLRequestUsesGraphQLResponseMap(t *testing.T) {
 }
 
 func TestHandleGETWithoutQueryUsesGraphQLRequestError(t *testing.T) {
-	h := NewHandler(nil, nil)
+	h := NewGraphQLHandler(nil, nil)
 	r := httptest.NewRequest(http.MethodGet, "/api/v1/server/graphql", nil)
 	w := httptest.NewRecorder()
-	h.Handle(w, r)
+	h.HandleGraphQLRequest(w, r)
 	if w.Code != http.StatusUnprocessableEntity || w.Header().Get("Content-Type") != "application/graphql-response+json" {
 		t.Fatalf("GET missing-query response = %d %q", w.Code, w.Header().Get("Content-Type"))
 	}
@@ -154,10 +154,10 @@ func TestHandleGETWithoutQueryUsesGraphQLRequestError(t *testing.T) {
 }
 
 func TestHandleRejectsMalformedGETVariables(t *testing.T) {
-	h := NewHandler(nil, nil)
+	h := NewGraphQLHandler(nil, nil)
 	r := httptest.NewRequest(http.MethodGet, "/api/v1/server/graphql?query=%7Bhealth%7Bstatus%7D%7D&variables=%5B%5D", nil)
 	w := httptest.NewRecorder()
-	h.Handle(w, r)
+	h.HandleGraphQLRequest(w, r)
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want 400", w.Code)
 	}

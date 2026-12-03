@@ -13,7 +13,7 @@ function setTheme(theme) {
     // Cookie is the authoritative preference — server reads it to render <html class="theme-X">
     // with no init JS and no FOUC (AI.md PART 16: "Store preference in the theme cookie")
     document.cookie = 'theme=' + encodeURIComponent(theme) + '; path=/; max-age=31536000; SameSite=Lax' + (window.location.protocol === 'https:' ? '; Secure' : '');
-    notifyOfflineContext();
+    notifyOfflineVariant();
 
     // Update meta theme-color for mobile browsers
     updateMetaThemeColor(theme);
@@ -2209,8 +2209,8 @@ function handleDownloadClick(event, downloadUrl) {
 
         // Card menu using HTML5 details/summary (no JS toggle needed)
         html += '<details class="card-menu-container">';
-        html += '<summary aria-label="' + escapeHtmlUtil(i18n.searchCardVideoOptions || 'Video options') + '"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg></summary>';
-        html += '<div class="card-menu" role="menu">';
+        html += '<summary class="card-menu-trigger" aria-label="' + escapeHtmlUtil(i18n.searchCardVideoOptions || 'Video options') + '"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg></summary>';
+        html += '<div class="card-menu">';
         html += '<button type="button" class="card-menu-item" data-action="newtab" data-url="' + escapeHtmlUtil(r.url) + '"><span>' + escapeHtmlUtil(i18n.searchCardOpenNewTab || 'Open in new tab') + '</span></button>';
         html += '<button type="button" class="card-menu-item" data-action="copy" data-url="' + escapeHtmlUtil(r.url) + '"><span>' + escapeHtmlUtil(i18n.searchCardCopyLink || 'Copy link') + '</span></button>';
         html += '<button type="button" class="card-menu-item" data-action="favorite" data-video=\'' + escapeHtmlUtil(JSON.stringify({url: r.url, title: r.title || i18n.searchCardUntitled || 'Untitled', thumbnail: r.thumbnail || '', source: r.source || ''})) + '\'><span>' + escapeHtmlUtil(i18n.favoritesAdd || 'Add to favorites') + '</span></button>';
@@ -2219,10 +2219,10 @@ function handleDownloadClick(event, downloadUrl) {
         }
         html += '</div></details>';
 
-        html += '<div class="info">';
-        html += '<h3><a href="' + escapeHtmlUtil(r.url) + '"' + targetAttr + ' rel="noopener noreferrer nofollow">' + escapeHtmlUtil(r.title || i18n.searchCardUntitled || 'Untitled') + '</a></h3>';
-        html += '<div class="meta"><span class="source">' + escapeHtmlUtil(r.source_display || r.source || '') + '</span>';
-        if (r.views) html += '<span>' + escapeHtmlUtil(r.views) + ' ' + escapeHtmlUtil(i18n.timeViews || 'views') + '</span>';
+        html += '<div class="video-info">';
+        html += '<h3 class="video-title"><a href="' + escapeHtmlUtil(r.url) + '"' + targetAttr + ' rel="noopener noreferrer nofollow">' + escapeHtmlUtil(r.title || i18n.searchCardUntitled || 'Untitled') + '</a></h3>';
+        html += '<div class="video-meta"><span class="video-source">' + escapeHtmlUtil(r.source_display || r.source || '') + '</span>';
+        if (r.views) html += '<span class="views">' + escapeHtmlUtil(r.views) + ' ' + escapeHtmlUtil(i18n.timeViews || 'views') + '</span>';
         html += '</div></div>';
 
         card.innerHTML = html;
@@ -2947,6 +2947,100 @@ function closeAllCardMenus() {
     });
 }
 
+function openCardMenu(details) {
+    if (!details) return;
+    closeAllCardMenus();
+    details.open = true;
+    var trigger = details.querySelector('summary');
+    if (trigger) trigger.focus();
+}
+
+var cardMenuLongPressTimer = null;
+var cardMenuLongPressPoint = null;
+var cardMenuSuppressClickFor = null;
+
+function cancelCardMenuLongPress() {
+    if (cardMenuLongPressTimer !== null) {
+        window.clearTimeout(cardMenuLongPressTimer);
+        cardMenuLongPressTimer = null;
+    }
+    cardMenuLongPressPoint = null;
+}
+
+document.addEventListener('contextmenu', function(e) {
+    var card = e.target.closest('.video-card');
+    if (!card || e.target.closest('.card-menu-container')) return;
+    var details = card.querySelector('.card-menu-container');
+    if (!details) return;
+    e.preventDefault();
+    openCardMenu(details);
+});
+
+document.addEventListener('pointerdown', function(e) {
+    if (!e.isPrimary || (e.pointerType !== 'touch' && e.pointerType !== 'pen')) return;
+    var card = e.target.closest('.video-card');
+    if (!card || e.target.closest('.card-menu-container')) return;
+    var details = card.querySelector('.card-menu-container');
+    if (!details) return;
+    cancelCardMenuLongPress();
+    cardMenuLongPressPoint = {x: e.clientX, y: e.clientY};
+    cardMenuLongPressTimer = window.setTimeout(function() {
+        cardMenuLongPressTimer = null;
+        cardMenuSuppressClickFor = card;
+        openCardMenu(details);
+    }, 550);
+});
+
+document.addEventListener('pointermove', function(e) {
+    if (cardMenuLongPressTimer === null || !cardMenuLongPressPoint) return;
+    var dx = e.clientX - cardMenuLongPressPoint.x;
+    var dy = e.clientY - cardMenuLongPressPoint.y;
+    if (dx * dx + dy * dy > 144) cancelCardMenuLongPress();
+});
+
+document.addEventListener('pointerup', function() {
+    cancelCardMenuLongPress();
+    if (cardMenuSuppressClickFor) {
+        window.setTimeout(function() {
+            cardMenuSuppressClickFor = null;
+        }, 0);
+    }
+});
+
+document.addEventListener('pointercancel', function() {
+    cancelCardMenuLongPress();
+    cardMenuSuppressClickFor = null;
+});
+
+document.addEventListener('click', function(e) {
+    if (!cardMenuSuppressClickFor) return;
+    var card = e.target.closest('.video-card');
+    if (card === cardMenuSuppressClickFor) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+    }
+    cardMenuSuppressClickFor = null;
+}, true);
+
+document.addEventListener('click', function(e) {
+    var trigger = e.target.closest('.card-menu-container > summary');
+    if (!trigger) return;
+    var current = trigger.parentElement;
+    document.querySelectorAll('.card-menu-container[open]').forEach(function(details) {
+        if (details !== current) details.open = false;
+    });
+}, true);
+
+document.addEventListener('keydown', function(e) {
+    if (e.key !== 'Escape') return;
+    var details = document.querySelector('.card-menu-container[open]');
+    if (!details) return;
+    details.open = false;
+    var trigger = details.querySelector('summary');
+    if (trigger) trigger.focus();
+    e.preventDefault();
+});
+
 // Delegated event handler for card menu actions
 document.addEventListener('click', function(e) {
     // Generic data-action dispatch (CSP-safe replacement for inline onclick).
@@ -3064,32 +3158,16 @@ var serviceWorkerUpdateAccepted = false;
 var serviceWorkerReloading = false;
 var serviceWorkerReloadTimer = null;
 
-function readOfflineCookie(name) {
-    var prefix = name + '=';
-    var item = document.cookie.split(';').map(function(value) { return value.trim(); }).find(function(value) {
-        return value.indexOf(prefix) === 0;
-    });
-    if (!item) return '';
-    try {
-        return decodeURIComponent(item.slice(prefix.length));
-    } catch (e) {
-        return item.slice(prefix.length);
-    }
+function offlineVariant() {
+    var meta = document.querySelector('meta[name="offline-variant"]');
+    return meta ? meta.content : '';
 }
 
-function offlineContext() {
-    return {
-        theme: readOfflineCookie('theme') || 'auto',
-        lang: readOfflineCookie('lang'),
-        consent: readOfflineCookie('cookie_consent')
-    };
-}
-
-function notifyOfflineContext(worker) {
+function notifyOfflineVariant(worker) {
     if (!('serviceWorker' in navigator)) return;
     var target = worker || navigator.serviceWorker.controller;
     if (!target) return;
-    target.postMessage({ type: 'SET_OFFLINE_CONTEXT', context: offlineContext() });
+    target.postMessage({ type: 'SET_OFFLINE_VARIANT', variant: offlineVariant() });
 }
 
 function storeOfflineStrings() {
@@ -3126,18 +3204,18 @@ function reloadAfterServiceWorkerUpdate() {
 
 if ('serviceWorker' in navigator) {
     navigator.serviceWorker.addEventListener('controllerchange', function() {
-        notifyOfflineContext();
+        notifyOfflineVariant();
         if (serviceWorkerUpdateAccepted) {
             reloadAfterServiceWorkerUpdate();
         }
     });
     navigator.serviceWorker.register('/sw.js', { scope: '/' })
         .then(function(registration) {
-            notifyOfflineContext(registration.active);
+            notifyOfflineVariant(registration.active);
         })
         .catch(function() {});
     navigator.serviceWorker.ready.then(function(registration) {
-        notifyOfflineContext(registration.active);
+        notifyOfflineVariant(registration.active);
     }).catch(function() {});
 }
 storeOfflineStrings();
@@ -3790,7 +3868,7 @@ document.addEventListener('error', function(e) {
     function saveAndApplyConsent(consent) {
         document.cookie = 'cookie_consent=' + encodeURIComponent(JSON.stringify(consent)) +
             '; path=/; max-age=31536000; SameSite=Lax';
-        notifyOfflineContext();
+        notifyOfflineVariant();
         var banner = document.getElementById('cookie-consent');
         if (banner) banner.remove();
         applyConsent(consent);
@@ -3799,7 +3877,7 @@ document.addEventListener('error', function(e) {
         if (!consent.preferences) {
             document.cookie = 'theme=; path=/; max-age=0; SameSite=Lax';
             document.cookie = 'lang=; path=/; max-age=0; SameSite=Lax';
-            notifyOfflineContext();
+            notifyOfflineVariant();
         }
     }
     window.saveAndApplyConsent = saveAndApplyConsent;
@@ -4224,4 +4302,21 @@ onReady(function() {
         });
     });
 
+});
+
+onReady(function() {
+    var locale = document.documentElement.lang;
+    if (!locale) return;
+    fetch('/locales/' + encodeURIComponent(locale) + '.json', {
+        headers: { Accept: 'application/json' },
+        credentials: 'same-origin'
+    }).then(function(response) {
+        if (!response.ok) throw new Error('locale catalog request failed');
+        return response.json();
+    }).then(function(catalog) {
+        window.VidveilLocale = Object.freeze(catalog);
+        document.dispatchEvent(new CustomEvent('vidveil:locale-ready', { detail: catalog }));
+    }).catch(function(error) {
+        console.warn('Unable to load the embedded locale catalog', error);
+    });
 });

@@ -5,7 +5,12 @@
 const CACHE_NAME = 'vidveil-cache-v1';
 const ASSET_STAMP = '__ASSET_STAMP__';
 const STRINGS_CACHE = 'vidveil-offline-strings';
-const CONTEXT_CACHE = 'vidveil-offline-context';
+const VARIANT_CACHE = 'vidveil-offline-variant';
+const STATIC_META_CACHE = 'vidveil-static-meta-v1';
+const STATIC_CACHE_MAX_BYTES = 50 * 1024 * 1024;
+const STATIC_CACHE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+const LARGE_CACHE_CHECK_BYTES = 1024 * 1024;
+let staticCacheWrite = Promise.resolve();
 const PRECACHE_ASSETS = [
   '/static/css/common.css?v=' + ASSET_STAMP,
   '/static/css/components.css?v=' + ASSET_STAMP,
@@ -63,57 +68,126 @@ async function offlineFallbackResponse() {
   });
 }
 
-function contextCacheRequest(clientId) {
-  return new URL('/__offline-context__/' + encodeURIComponent(clientId), self.location.origin).href;
+function variantCacheRequest(clientId) {
+  return new URL('/__offline-variant__/' + encodeURIComponent(clientId), self.location.origin).href;
 }
 
-async function contextForClient(clientId, request) {
+function validOfflineVariant(value) {
+  return typeof value === 'string' && /^(dark|light|auto)\.[a-z0-9-]{2,16}\.[a-f0-9]{64}$/.test(value);
+}
+
+async function offlineVariantForClient(clientId) {
   if (clientId) {
     try {
-      const cache = await caches.open(CONTEXT_CACHE);
-      const stored = await cache.match(contextCacheRequest(clientId));
+      const cache = await caches.open(VARIANT_CACHE);
+      const stored = await cache.match(variantCacheRequest(clientId));
       if (stored) {
-        const context = await stored.json();
-        if (!context.lang) context.lang = request.headers.get('Accept-Language') || '';
-        return context;
+        const variant = await stored.text();
+        if (validOfflineVariant(variant)) return variant;
       }
     } catch (_) {
-      // An unavailable context cache falls back to the request's language header.
+      // A missing client variant falls through to the synthesized offline page.
     }
   }
-  return {
-    theme: 'auto',
-    lang: request.headers.get('Accept-Language') || '',
-    consent: ''
-  };
+  return '';
 }
 
-async function contextHash(context) {
-  const bytes = new TextEncoder().encode(JSON.stringify(context));
-  const digest = await crypto.subtle.digest('SHA-256', bytes);
-  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
-}
-
-async function variantRequest(request, context) {
+function syntheticPageRequest(request, variant) {
   const url = new URL(request.url);
-  url.searchParams.set('__offline_context', await contextHash(context));
-  return new Request(url.href, { method: 'GET', headers: request.headers });
+  const key = new URL('/__offline/' + encodeURIComponent(variant) + url.pathname + url.search, self.location.origin);
+  return new Request(key.href, { method: 'GET', headers: request.headers });
 }
 
-function basePageURL(request) {
-  const url = new URL(request.url);
-  url.searchParams.delete('__offline_context');
-  return url.href;
+function staticMetadataRequest(request) {
+  return new URL('/__static-meta__/' + encodeURIComponent(request.url), self.location.origin).href;
+}
+
+async function staticCacheTimestamp(request) {
+  try {
+    const metadata = await caches.open(STATIC_META_CACHE);
+    const record = await metadata.match(staticMetadataRequest(request));
+    return record ? Number(await record.text()) : 0;
+  } catch (_) {
+    return 0;
+  }
+}
+
+async function pruneStaticCache(cache, requiredBytes) {
+  const entries = [];
+  let totalBytes = 0;
+  for (const request of await cache.keys()) {
+    const response = await cache.match(request);
+    const size = Number(response && response.headers.get('Content-Length')) || 0;
+    totalBytes += size;
+    entries.push({ request, size, storedAt: await staticCacheTimestamp(request) });
+  }
+  entries.sort((left, right) => left.storedAt - right.storedAt);
+  const metadata = await caches.open(STATIC_META_CACHE);
+  for (const entry of entries) {
+    if (totalBytes + requiredBytes <= STATIC_CACHE_MAX_BYTES) break;
+    await cache.delete(entry.request);
+    await metadata.delete(staticMetadataRequest(entry.request));
+    totalBytes -= entry.size;
+  }
+  return totalBytes + requiredBytes <= STATIC_CACHE_MAX_BYTES;
+}
+
+async function cachedStaticResponse(cache, request) {
+  const response = await cache.match(request);
+  if (!response) return null;
+  const storedAt = await staticCacheTimestamp(request);
+  if (!storedAt || Date.now() - storedAt > STATIC_CACHE_MAX_AGE_MS) {
+    await cache.delete(request);
+    const metadata = await caches.open(STATIC_META_CACHE);
+    await metadata.delete(staticMetadataRequest(request));
+    return null;
+  }
+  return response;
+}
+
+function cacheStaticResponse(cache, request, response) {
+  staticCacheWrite = staticCacheWrite.then(() => writeStaticResponse(cache, request, response));
+  return staticCacheWrite;
+}
+
+async function writeStaticResponse(cache, request, response) {
+  const size = Number(response.headers.get('Content-Length'));
+  if (!Number.isFinite(size) || size < 0 || size > STATIC_CACHE_MAX_BYTES) return;
+  if (size >= LARGE_CACHE_CHECK_BYTES && navigator.storage && navigator.storage.estimate) {
+    try {
+      const estimate = await navigator.storage.estimate();
+      if (estimate.quota && estimate.usage + size > estimate.quota) return;
+    } catch (_) {
+      // Storage estimates are advisory; the cache write remains best-effort.
+    }
+  }
+  if (!await pruneStaticCache(cache, size)) return;
+  await cache.put(request, response.clone());
+  const metadata = await caches.open(STATIC_META_CACHE);
+  await metadata.put(staticMetadataRequest(request), new Response(String(Date.now())));
 }
 
 async function deletePageCopies(cache, request) {
-  const base = basePageURL(request);
+  const original = new URL(request.url);
   const keys = await cache.keys();
-  await Promise.all(keys.filter(key => basePageURL(key) === base).map(key => cache.delete(key)));
+  const copies = keys.filter(key => {
+    const url = new URL(key.url);
+    if (!url.pathname.startsWith('/__offline/')) return false;
+    const variantEnd = url.pathname.indexOf('/', '/__offline/'.length);
+    return variantEnd >= 0 && url.pathname.slice(variantEnd) === original.pathname && url.search === original.search;
+  });
+  await Promise.all(copies.map(key => cache.delete(key)));
 }
 
 self.addEventListener('install', event => {
-  event.waitUntil(caches.open(CACHE_NAME).then(cache => cache.addAll(PRECACHE_ASSETS)));
+  event.waitUntil(caches.open(CACHE_NAME).then(async cache => {
+    await Promise.all(PRECACHE_ASSETS.map(async asset => {
+      const request = new Request(new URL(asset, self.location.origin).href);
+      const response = await fetch(request);
+      if (!response.ok || response.redirected) throw new Error('Failed to precache static asset');
+      await cacheStaticResponse(cache, request, response);
+    }));
+  }));
 });
 
 self.addEventListener('activate', event => {
@@ -122,9 +196,9 @@ self.addEventListener('activate', event => {
       .then(keys => Promise.all(keys
         .filter(key => key.startsWith('vidveil-cache-') && key !== CACHE_NAME)
         .map(key => caches.delete(key))))
-      // Page context is resent by app.js after activation; discard old
+      // Page variant is resent by app.js after activation; discard old
       // client identifiers so preferences do not outlive their documents.
-      .then(() => caches.delete(CONTEXT_CACHE))
+      .then(() => caches.delete(VARIANT_CACHE))
       .then(() => self.clients.claim())
   );
 });
@@ -138,13 +212,13 @@ self.addEventListener('fetch', event => {
   if (request.mode === 'navigate') {
     event.respondWith((async () => {
       const cache = await caches.open(CACHE_NAME);
-      const context = await contextForClient(event.clientId, request);
-      const key = await variantRequest(request, context);
+      const clientVariant = await offlineVariantForClient(event.clientId);
       try {
         const response = await withTimeout(fetch(request), NAV_TIMEOUT_MS);
-        if (response.ok && !response.redirected && response.headers.get('X-Offline-Cache') === 'public') {
+        const responseVariant = response.headers.get('X-Offline-Variant');
+        if (response.ok && !response.redirected && response.headers.get('X-Offline-Cache') === 'public' && validOfflineVariant(responseVariant)) {
           try {
-            await cache.put(key, response.clone());
+            await cache.put(syntheticPageRequest(request, responseVariant), response.clone());
           } catch (_) {
             // Cache quota or policy failures must not block the live page.
           }
@@ -154,8 +228,10 @@ self.addEventListener('fetch', event => {
         return response;
       } catch (_) {
         try {
-          const cached = await cache.match(key);
-          if (cached && cached.ok && !cached.redirected) return cached;
+          if (clientVariant) {
+            const cached = await cache.match(syntheticPageRequest(request, clientVariant));
+            if (cached && cached.ok && !cached.redirected) return cached;
+          }
         } catch (_) {
           // A cache failure falls through to the synthesized response.
         }
@@ -169,13 +245,16 @@ self.addEventListener('fetch', event => {
       || url.pathname === '/static/css/swagger-theme.css'
       || url.pathname === '/static/css/graphql-theme.css') {
     event.respondWith(caches.open(CACHE_NAME).then(async cache => {
+      const cached = await cachedStaticResponse(cache, request);
+      if (cached) return cached;
       try {
         const response = await fetch(request);
-        if (response.ok && !response.redirected) await cache.put(request, response.clone());
+        if (response.ok && !response.redirected) {
+          await cacheStaticResponse(cache, request, response).catch(() => {});
+        }
         return response;
       } catch (_) {
-        const cached = await cache.match(request);
-        return cached || new Response('', { status: 504, statusText: 'Gateway Timeout' });
+        return new Response('', { status: 504, statusText: 'Gateway Timeout' });
       }
     }).catch(() => new Response('', { status: 504, statusText: 'Gateway Timeout' })));
     return;
@@ -183,13 +262,15 @@ self.addEventListener('fetch', event => {
 
   if (url.pathname.startsWith('/static/')) {
     event.respondWith(caches.open(CACHE_NAME)
-      .then(cache => cache.match(request)
-        .then(cached => cached || fetch(request).then(response => {
-          if (response.ok && !response.redirected) {
-            cache.put(request, response.clone()).catch(() => {});
-          }
-          return response;
-        })))
+      .then(async cache => {
+        const cached = await cachedStaticResponse(cache, request);
+        if (cached) return cached;
+        const response = await fetch(request);
+        if (response.ok && !response.redirected) {
+          await cacheStaticResponse(cache, request, response).catch(() => {});
+        }
+        return response;
+      })
       .catch(() => new Response('', { status: 504, statusText: 'Gateway Timeout' })));
     return;
   }
@@ -200,16 +281,10 @@ self.addEventListener('fetch', event => {
 
 self.addEventListener('message', event => {
   const data = event.data;
-  if (data && data.type === 'SET_OFFLINE_CONTEXT' && event.source && event.source.id) {
-    const context = data.context || {};
-    const safeContext = {
-      theme: ['dark', 'light', 'auto'].includes(context.theme) ? context.theme : 'auto',
-      lang: typeof context.lang === 'string' ? context.lang.slice(0, 128) : '',
-      consent: typeof context.consent === 'string' ? context.consent.slice(0, 4096) : ''
-    };
-    event.waitUntil(caches.open(CONTEXT_CACHE).then(cache => cache.put(
-      contextCacheRequest(event.source.id),
-      new Response(JSON.stringify(safeContext), { headers: { 'Content-Type': 'application/json' } })
+  if (data && data.type === 'SET_OFFLINE_VARIANT' && event.source && event.source.id && validOfflineVariant(data.variant)) {
+    event.waitUntil(caches.open(VARIANT_CACHE).then(cache => cache.put(
+      variantCacheRequest(event.source.id),
+      new Response(data.variant, { headers: { 'Content-Type': 'text/plain; charset=utf-8' } })
     )));
     return;
   }

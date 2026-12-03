@@ -7,7 +7,7 @@ FROM casjaysdev/go:latest AS builder
 RUN apk add --no-cache git bash
 
 ARG TARGETARCH
-ARG VERSION=dev
+ARG VERSION=devel
 ARG BUILD_EPOCH
 ARG COMMIT_ID
 ARG OFFICIAL_SITE
@@ -41,7 +41,7 @@ RUN if [ -f site.txt ]; then OFFICIAL_SITE_VALUE="$(cat site.txt)"; else OFFICIA
 FROM alpine:latest
 
 # ARGs for build-time values (set by docker build --build-arg)
-ARG VERSION=dev
+ARG VERSION=devel
 ARG BUILD_DATE
 ARG COMMIT_ID
 
@@ -97,9 +97,8 @@ EXPOSE 80
 # Stop signal for graceful shutdown
 STOPSIGNAL SIGRTMIN+3
 
-# Health check (long start period for services that need initialization)
-# Per AI.md PART 14: Use binary --status command
-HEALTHCHECK --start-period=10m --interval=5m --timeout=15s --retries=3 \
+# Health check uses the server status command per AI.md PART 8/14.
+HEALTHCHECK --start-period=90s --interval=10s --timeout=5s --retries=3 \
     CMD /usr/local/bin/vidveil --status || exit 1
 
 # Use tini as init with signal propagation

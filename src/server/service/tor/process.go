@@ -70,6 +70,7 @@ func spawnTor(ctx context.Context, binary, torrc, dataDir string) (*torProcess, 
 		return nil, fmt.Errorf("remove stale control port file: %w", err)
 	}
 	cmd := exec.Command(binary, "-f", torrc)
+	configureTorProcess(cmd)
 	output := &processOutput{}
 	cmd.Stdout = output
 	cmd.Stderr = output
@@ -140,6 +141,12 @@ func startTorProcess(ctx context.Context, binary, torrc, dataDir string, startup
 		cancel()
 		if err != nil {
 			_ = stopTor(p)
+			if attempt == 0 && (strings.Contains(strings.ToLower(p.output.String()), "could not bind") || strings.Contains(strings.ToLower(p.output.String()), "already running")) {
+				if reapErr := reapStaleTor(binary, torrc, filepath.Join(dataDir, "tor.pid")); reapErr != nil {
+					return nil, nil, nil, fmt.Errorf("tor data directory is locked and stale-process recovery failed: %w", reapErr)
+				}
+				continue
+			}
 			return nil, nil, nil, err
 		}
 		ctrl, err := dialControl(ctx, address)

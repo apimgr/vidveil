@@ -243,10 +243,13 @@ func TestBackupRestoresConfiguredSyslogTLSFilesWithoutIncludeSSL(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, content := range map[string]string{
-		"ca.pem":     "collector ca",
-		"client.pem": "client cert",
-		"client.key": "private key",
-		"unused.pem": "not referenced",
+		"ca.pem":         "collector ca",
+		"client.pem":     "client cert",
+		"client.key":     "private key",
+		"cache-ca.pem":   "cache ca",
+		"cache-cert.pem": "cache cert",
+		"cache-key.pem":  "cache key",
+		"unused.pem":     "not referenced",
 	} {
 		if err := os.WriteFile(filepath.Join(sslSubdir, name), []byte(content), 0600); err != nil {
 			t.Fatal(err)
@@ -255,7 +258,8 @@ func TestBackupRestoresConfiguredSyslogTLSFilesWithoutIncludeSSL(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(m.paths.Config, "yaml.d"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(m.paths.Config, "server.yml"), []byte("server:\n  port: 8080\n"), 0600); err != nil {
+	serverConfig := "server:\n  port: 8080\n  cache:\n    tls_ca: collector/cache-ca.pem\n    tls_cert: collector/cache-cert.pem\n    tls_key: collector/cache-key.pem\n"
+	if err := os.WriteFile(filepath.Join(m.paths.Config, "server.yml"), []byte(serverConfig), 0600); err != nil {
 		t.Fatal(err)
 	}
 	logs := "server:\n  logs:\n    remote:\n      syslog:\n        tls:\n          ca_file: collector/ca.pem\n          client_cert_file: collector/client.pem\n          client_key_file: collector/client.key\n"
@@ -276,15 +280,18 @@ func TestBackupRestoresConfiguredSyslogTLSFilesWithoutIncludeSSL(t *testing.T) {
 		t.Fatalf("load backup archive: %v", err)
 	}
 	want := map[string]bool{
-		"ssl/collector/ca.pem":     false,
-		"ssl/collector/client.pem": false,
-		"ssl/collector/client.key": false,
+		"ssl/collector/ca.pem":         false,
+		"ssl/collector/client.pem":     false,
+		"ssl/collector/client.key":     false,
+		"ssl/collector/cache-ca.pem":   false,
+		"ssl/collector/cache-cert.pem": false,
+		"ssl/collector/cache-key.pem":  false,
 	}
 	for _, file := range archive.files {
 		if _, ok := want[file.name]; ok {
 			want[file.name] = true
 		}
-		if file.name == "ssl/collector/unused.pem" {
+		if file.name == "ssl/collector/unused.pem" || strings.HasPrefix(file.name, "config/ssl/") {
 			t.Fatal("backup included an unreferenced SSL file")
 		}
 	}
@@ -300,9 +307,7 @@ func TestBackupRestoresConfiguredSyslogTLSFilesWithoutIncludeSSL(t *testing.T) {
 		t.Fatalf("RestoreWithPassword: %v", err)
 	}
 	for name, wantContent := range map[string]string{
-		"ca.pem":     "collector ca",
-		"client.pem": "client cert",
-		"client.key": "private key",
+		"ca.pem": "collector ca",
 	} {
 		path := filepath.Join(m2.paths.SSL, "collector", name)
 		content, err := os.ReadFile(path)
@@ -312,7 +317,23 @@ func TestBackupRestoresConfiguredSyslogTLSFilesWithoutIncludeSSL(t *testing.T) {
 		if string(content) != wantContent {
 			t.Errorf("restored %s = %q, want %q", name, content, wantContent)
 		}
-		if name == "client.key" {
+	}
+	for name, wantContent := range map[string]string{
+		"client.pem":     "client cert",
+		"client.key":     "private key",
+		"cache-ca.pem":   "cache ca",
+		"cache-cert.pem": "cache cert",
+		"cache-key.pem":  "cache key",
+	} {
+		path := filepath.Join(m2.paths.SSL, "collector", name)
+		content, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read restored %s: %v", name, err)
+		}
+		if string(content) != wantContent {
+			t.Errorf("restored %s = %q, want %q", name, content, wantContent)
+		}
+		if name == "client.key" || name == "cache-key.pem" {
 			info, err := os.Stat(path)
 			if err != nil {
 				t.Fatalf("stat restored client key: %v", err)
@@ -321,6 +342,30 @@ func TestBackupRestoresConfiguredSyslogTLSFilesWithoutIncludeSSL(t *testing.T) {
 				t.Errorf("restored client key mode = %04o, want 0600", got)
 			}
 		}
+	}
+}
+
+func TestConfiguredSyslogTLSRejectsPathsOutsideConfigRoot(t *testing.T) {
+	m, tmp := newMaintMgrWithTempDirs(t)
+	if err := os.MkdirAll(m.paths.SSL, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(m.paths.Config, "yaml.d"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(m.paths.Config, "server.yml"), []byte("server:\n  port: 8080\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(tmp, "outside-ca.pem")
+	if err := os.WriteFile(outside, []byte("outside"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	logs := fmt.Sprintf("server:\n  logs:\n    remote:\n      syslog:\n        tls:\n          ca_file: %q\n", outside)
+	if err := os.WriteFile(filepath.Join(m.paths.Config, "yaml.d", "logs.yml"), []byte(logs), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.configuredSyslogTLSFiles(); err == nil {
+		t.Fatal("configured syslog TLS path outside config root was accepted")
 	}
 }
 

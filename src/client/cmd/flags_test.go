@@ -132,7 +132,7 @@ func TestParseCLIGlobalFlagsSupportsEqualsSyntax(t *testing.T) {
 		"--token-file=/tmp/token",
 		"--output=json",
 		"--config=/tmp/cli.yml",
-		"--color=never",
+		"--color=no",
 		"--timeout=45",
 		"--debug",
 		"search",
@@ -154,8 +154,8 @@ func TestParseCLIGlobalFlagsSupportsEqualsSyntax(t *testing.T) {
 	if cliConfigFilePath != "/tmp/cli.yml" {
 		t.Fatalf("config file = %q, want %q", cliConfigFilePath, "/tmp/cli.yml")
 	}
-	if colorFlag != "never" {
-		t.Fatalf("color flag = %q, want %q", colorFlag, "never")
+	if colorFlag != "no" {
+		t.Fatalf("color flag = %q, want %q", colorFlag, "no")
 	}
 	if requestTimeoutSeconds != 45 {
 		t.Fatalf("timeout = %d, want %d", requestTimeoutSeconds, 45)
@@ -211,7 +211,7 @@ func TestParseCLIGlobalFlagsSupportsGlobalFlagsAfterCommand(t *testing.T) {
 		"--all",
 		"--output",
 		"json",
-		"--color=never",
+		"--color=no",
 		"--timeout",
 		"45",
 	})
@@ -219,8 +219,8 @@ func TestParseCLIGlobalFlagsSupportsGlobalFlagsAfterCommand(t *testing.T) {
 	if outputFormatFlag != "json" {
 		t.Fatalf("output format after command = %q, want %q", outputFormatFlag, "json")
 	}
-	if colorFlag != "never" {
-		t.Fatalf("color flag after command = %q, want %q", colorFlag, "never")
+	if colorFlag != "no" {
+		t.Fatalf("color flag after command = %q, want %q", colorFlag, "no")
 	}
 	if requestTimeoutSeconds != 45 {
 		t.Fatalf("timeout after command = %d, want %d", requestTimeoutSeconds, 45)
@@ -396,6 +396,91 @@ func TestLoadCLIConfigFromFilePreservesExistingServerPrimary(t *testing.T) {
 	}
 }
 
+func TestLoadCLIConfigFromFileReplacesInvalidServerPrimary(t *testing.T) {
+	homeDir := t.TempDir()
+	t.Setenv("HOME", homeDir)
+	t.Setenv("APPDATA", filepath.Join(homeDir, "AppData", "Roaming"))
+	t.Setenv("LOCALAPPDATA", filepath.Join(homeDir, "AppData", "Local"))
+	t.Setenv("VIDVEIL_SERVER_PRIMARY", "")
+	t.Setenv("VIDVEIL_SERVER", "")
+	t.Setenv("VIDVEIL_TOKEN", "")
+	t.Setenv("VIDVEIL_CLI_TOKEN", "")
+
+	cliConfigFilePath = filepath.Join(paths.ConfigDir(), "cli.yml")
+	serverAddressFlag = "https://replacement.example.com"
+	apiTokenFlag = ""
+	tokenFilePath = ""
+	outputFormatFlag = ""
+	colorFlag = ""
+	requestTimeoutSeconds = 0
+	debugModeEnabled = false
+	debugFlagProvided = false
+	if err := os.MkdirAll(filepath.Dir(cliConfigFilePath), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cliConfigFilePath, []byte("server:\n  primary: invalid-url\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := LoadCLIConfigFromFile(); err != nil {
+		t.Fatalf("loading config: %v", err)
+	}
+	contents, err := os.ReadFile(cliConfigFilePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(contents), "primary: https://replacement.example.com") {
+		t.Fatalf("invalid saved URL was not replaced:\n%s", contents)
+	}
+}
+
+func TestLoadCLIConfigRejectsInvalidDisplayMode(t *testing.T) {
+	homeDir := t.TempDir()
+	t.Setenv("HOME", homeDir)
+	t.Setenv("APPDATA", filepath.Join(homeDir, "AppData", "Roaming"))
+	t.Setenv("LOCALAPPDATA", filepath.Join(homeDir, "AppData", "Local"))
+	cliConfigFilePath = filepath.Join(paths.ConfigDir(), "cli.yml")
+	if err := os.MkdirAll(filepath.Dir(cliConfigFilePath), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cliConfigFilePath, []byte("display:\n  mode: fullscreen\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	err := LoadCLIConfigFromFile()
+	if ExitCodeForError(err) != ExitConfig {
+		t.Fatalf("invalid display.mode error code = %d, want %d (error %v)", ExitCodeForError(err), ExitConfig, err)
+	}
+}
+
+func TestCheckCLITokenValidityDistinguishesUnauthorizedFromIndeterminate(t *testing.T) {
+	for _, testCase := range []struct {
+		name      string
+		status    int
+		wantValid bool
+		wantKnown bool
+	}{
+		{name: "valid", status: http.StatusOK, wantValid: true, wantKnown: true},
+		{name: "unauthorized", status: http.StatusUnauthorized, wantKnown: true},
+		{name: "server error", status: http.StatusServiceUnavailable},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/api/v1/server/auth/check" {
+					t.Errorf("auth check path = %q", r.URL.Path)
+				}
+				w.WriteHeader(testCase.status)
+				if testCase.status == http.StatusOK {
+					_, _ = w.Write([]byte(`{"ok":true,"data":{"kind":"owner"}}`))
+				}
+			}))
+			defer server.Close()
+			valid, known := checkCLITokenValidity(server.URL, "test-token")
+			if valid != testCase.wantValid || known != testCase.wantKnown {
+				t.Fatalf("validity = (%t, %t), want (%t, %t)", valid, known, testCase.wantValid, testCase.wantKnown)
+			}
+		})
+	}
+}
+
 // TestLoadCLIConfigFromFileRejectsInsecureConfigPermissions verifies that when
 // cli.yml has world/group-readable permissions the CLI returns an error and writes
 // a warning to stderr — it must NOT silently chmod the file (AI.md PART 32).
@@ -560,11 +645,11 @@ func TestLoadCLIConfigFromFileAutoCreatesMissingConfig(t *testing.T) {
 	if !strings.Contains(configText, "level: warn") {
 		t.Fatalf("config file missing default logging level:\n%s", configText)
 	}
-	if !strings.Contains(configText, "max_size: 10MB") {
-		t.Fatalf("config file missing default logging max size:\n%s", configText)
+	if !strings.Contains(configText, "rotate: weekly,50MB") {
+		t.Fatalf("config file missing default logging rotation:\n%s", configText)
 	}
-	if !strings.Contains(configText, "max_files: 5") {
-		t.Fatalf("config file missing default logging max files:\n%s", configText)
+	if !strings.Contains(configText, "keep: none") {
+		t.Fatalf("config file missing default logging retention:\n%s", configText)
 	}
 	if !strings.Contains(configText, "cache:") {
 		t.Fatalf("config file missing cache section:\n%s", configText)
@@ -995,7 +1080,7 @@ func TestLoadCLIConfigFromFileReadsLoggingAndCacheFromConfig(t *testing.T) {
 	debugModeEnabled = false
 	debugFlagProvided = false
 
-	configYAML := "server:\n  primary: https://configured.example.com\nlogging:\n  level: debug\n  file: /tmp/vidveil-cli.log\n  max_size: 20MB\n  max_files: 7\ncache:\n  enabled: false\n  ttl: 10m\n  max_size: 200MB\n"
+	configYAML := "server:\n  primary: https://configured.example.com\nlogging:\n  level: debug\n  file: /tmp/vidveil-cli.log\n  rotate: daily,20MB\n  keep: 7\ncache:\n  enabled: disabled\n  ttl: 10m\n  max_size: 200MB\ntui:\n  mouse: yes\n"
 	if err := os.MkdirAll(filepath.Dir(cliConfigFilePath), 0700); err != nil {
 		t.Fatalf("creating config dir: %v", err)
 	}
@@ -1013,20 +1098,79 @@ func TestLoadCLIConfigFromFileReadsLoggingAndCacheFromConfig(t *testing.T) {
 	if cliConfig.Logging.File != "/tmp/vidveil-cli.log" {
 		t.Fatalf("logging file = %q, want %q", cliConfig.Logging.File, "/tmp/vidveil-cli.log")
 	}
-	if cliConfig.Logging.MaxSize != "20MB" {
-		t.Fatalf("logging max size = %q, want %q", cliConfig.Logging.MaxSize, "20MB")
+	if cliConfig.Logging.Rotate != "daily,20MB" {
+		t.Fatalf("logging rotation = %q, want %q", cliConfig.Logging.Rotate, "daily,20MB")
 	}
-	if cliConfig.Logging.MaxFiles != 7 {
-		t.Fatalf("logging max files = %d, want %d", cliConfig.Logging.MaxFiles, 7)
+	if cliConfig.Logging.Keep != "7" {
+		t.Fatalf("logging retention = %q, want %q", cliConfig.Logging.Keep, "7")
 	}
 	if cliConfig.Cache.Enabled {
 		t.Fatal("expected cache.enabled config to disable cache")
+	}
+	if !cliConfig.TUI.Mouse {
+		t.Fatal("expected tui.mouse to accept the shared truthy boolean syntax")
 	}
 	if cliConfig.Cache.TTL != "10m" {
 		t.Fatalf("cache ttl = %q, want %q", cliConfig.Cache.TTL, "10m")
 	}
 	if cliConfig.Cache.MaxSize != "200MB" {
 		t.Fatalf("cache max size = %q, want %q", cliConfig.Cache.MaxSize, "200MB")
+	}
+}
+
+func TestLoadCLIConfigDoesNotCreateMissingExternalConfig(t *testing.T) {
+	homeDir := t.TempDir()
+	t.Setenv("HOME", homeDir)
+	selectedConfigDir := filepath.Join(homeDir, "outside")
+	previousConfigPath := cliConfigFilePath
+	cliConfigFilePath = filepath.Join(selectedConfigDir, "selected.yml")
+	t.Cleanup(func() { cliConfigFilePath = previousConfigPath })
+
+	err := LoadCLIConfigFromFile()
+	if ExitCodeForError(err) != ExitConfig {
+		t.Fatalf("LoadCLIConfigFromFile() error = %v, want config exit code %d", err, ExitConfig)
+	}
+	if _, statErr := os.Stat(selectedConfigDir); !os.IsNotExist(statErr) {
+		t.Fatalf("selected external config directory stat error = %v, want directory to remain absent", statErr)
+	}
+}
+
+func TestWriteCLIConfigFileRejectsExternalPathWithoutCreatingIt(t *testing.T) {
+	homeDir := t.TempDir()
+	t.Setenv("HOME", homeDir)
+	externalConfigPath := filepath.Join(homeDir, "external", "selected.yml")
+	if err := writeCLIConfigFile(CLIConfig{}, externalConfigPath); err == nil {
+		t.Fatal("expected external config path write to be rejected")
+	}
+	if _, err := os.Stat(filepath.Dir(externalConfigPath)); !os.IsNotExist(err) {
+		t.Fatalf("external config directory stat error = %v, want directory to remain absent", err)
+	}
+}
+
+func TestWriteCLIConfigFileRejectsConfigSymlinkEscapingConfigDirectory(t *testing.T) {
+	homeDir := t.TempDir()
+	t.Setenv("HOME", homeDir)
+	configDirectoryPath := paths.ConfigDir()
+	if err := os.MkdirAll(configDirectoryPath, 0700); err != nil {
+		t.Fatalf("creating config directory: %v", err)
+	}
+	externalConfigPath := filepath.Join(homeDir, "external.yml")
+	if err := os.WriteFile(externalConfigPath, []byte("server:\n  primary: https://example.test\n"), 0600); err != nil {
+		t.Fatalf("creating external config: %v", err)
+	}
+	symlinkConfigPath := filepath.Join(configDirectoryPath, "selected.yml")
+	if err := os.Symlink(externalConfigPath, symlinkConfigPath); err != nil {
+		t.Skipf("creating symlink is unavailable: %v", err)
+	}
+	if err := writeCLIConfigFile(CLIConfig{}, symlinkConfigPath); err == nil {
+		t.Fatal("expected config symlink escaping config directory to be rejected")
+	}
+	data, err := os.ReadFile(externalConfigPath)
+	if err != nil {
+		t.Fatalf("reading external config: %v", err)
+	}
+	if string(data) != "server:\n  primary: https://example.test\n" {
+		t.Fatalf("external config content changed through symlink: %q", data)
 	}
 }
 
@@ -1042,6 +1186,9 @@ func TestInitializeCLILoggingUsesConfiguredLogFile(t *testing.T) {
 	})
 
 	customLogFilePath := filepath.Join(t.TempDir(), "custom", "vidveil-cli.log")
+	if err := os.MkdirAll(filepath.Dir(customLogFilePath), 0700); err != nil {
+		t.Fatalf("creating custom log directory: %v", err)
+	}
 	cliConfig = &CLIConfig{}
 	cliConfig.Logging.File = customLogFilePath
 
@@ -1191,7 +1338,7 @@ func TestRunProbeCommandUsesOutputVerboseFromConfig(t *testing.T) {
 	}
 }
 
-func TestLoadCLIConfigFromFileUsesOfficialSiteDefault(t *testing.T) {
+func TestLoadCLIConfigFromFileDoesNotUseOfficialSiteAsServerDefault(t *testing.T) {
 	homeDir := t.TempDir()
 	t.Setenv("HOME", homeDir)
 	t.Setenv("APPDATA", filepath.Join(homeDir, "AppData", "Roaming"))
@@ -1225,8 +1372,8 @@ func TestLoadCLIConfigFromFileUsesOfficialSiteDefault(t *testing.T) {
 		t.Fatalf("loading config: %v", err)
 	}
 
-	if cliConfig.Server.Address != "https://x.scour.li" {
-		t.Fatalf("server address = %q, want %q", cliConfig.Server.Address, "https://x.scour.li")
+	if cliConfig.Server.Address != "" {
+		t.Fatalf("server address = %q, want no built-in server URL", cliConfig.Server.Address)
 	}
 }
 
@@ -1268,7 +1415,7 @@ func TestIsServerConfiguredUsesSavedConfigServer(t *testing.T) {
 	}
 }
 
-func TestPrintCLIHelpMessageShowsOfficialSiteDefault(t *testing.T) {
+func TestPrintCLIHelpMessageDoesNotUseOfficialSiteAsServerDefault(t *testing.T) {
 	originalBinaryName := BinaryName
 	originalVersion := Version
 	originalOfficialSite := OfficialSite
@@ -1301,8 +1448,8 @@ func TestPrintCLIHelpMessageShowsOfficialSiteDefault(t *testing.T) {
 	}
 
 	helpOutput := outputBuffer.String()
-	if !strings.Contains(helpOutput, "--server URL                  Server URL (default: https://x.scour.li)") {
-		t.Fatalf("help output missing official site default:\n%s", helpOutput)
+	if !strings.Contains(helpOutput, "--server URL                  Server URL (default: from --server, environment, or config)") {
+		t.Fatalf("help output missing operator-provided server URL guidance:\n%s", helpOutput)
 	}
 	if !strings.Contains(helpOutput, "--output FORMAT               Output format: json, yaml, csv, table, plain (default: table)") {
 		t.Fatalf("help output missing yaml/csv output formats:\n%s", helpOutput)

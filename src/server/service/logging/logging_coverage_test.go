@@ -20,7 +20,7 @@ import (
 // --- generateAuditID ---
 
 func TestGenerateAuditID(t *testing.T) {
-	id := generateAuditID()
+	id := mustGenerateAuditID(t)
 	if id == "" {
 		t.Fatal("generateAuditID() returned empty string")
 	}
@@ -31,8 +31,8 @@ func TestGenerateAuditID(t *testing.T) {
 
 // generateAuditID must return unique values across calls
 func TestGenerateAuditIDUnique(t *testing.T) {
-	a := generateAuditID()
-	b := generateAuditID()
+	a := mustGenerateAuditID(t)
+	b := mustGenerateAuditID(t)
 	if a == b {
 		t.Errorf("generateAuditID() returned duplicate value %q", a)
 	}

@@ -32,6 +32,45 @@ func TestEnabledRequiresResolvedProvider(t *testing.T) {
 	}
 }
 
+func TestWritePublicHostnameUsesPublicOnlyFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hostname")
+	address := strings.Repeat("a", 52) + ".b32.i2p"
+	if err := writePublicHostname(path, address); err != nil {
+		t.Fatalf("write public hostname: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != address+"\n" {
+		t.Fatalf("hostname file = %q", data)
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm() != 0644 {
+		t.Fatalf("hostname permissions = %v, %v; want 0644", info, err)
+	}
+}
+
+func TestBuildI2PDConfigUsesPackagedReseedCertificates(t *testing.T) {
+	got := buildI2PDConfig("/usr/share/i2pd/certificates", "/var/log/vidveil/i2pd.log", "23456")
+	for _, expected := range []string{
+		"certsdir = /usr/share/i2pd/certificates",
+		"logfile = /var/log/vidveil/i2pd.log",
+		"port = 23456",
+		"[httpproxy]\nenabled = false",
+		"[sam]\nenabled = true",
+		"[upnp]\nenabled = false",
+	} {
+		if !strings.Contains(got, expected) {
+			t.Errorf("generated i2pd.conf missing %q", expected)
+		}
+	}
+	withoutCerts := buildI2PDConfig("", "/var/log/vidveil/i2pd.log", "23456")
+	if strings.Contains(withoutCerts, "certsdir =") {
+		t.Fatal("generated i2pd.conf contains an empty certsdir")
+	}
+}
+
 func TestDisabledServiceDoesNotCreateRuntimeState(t *testing.T) {
 	root := t.TempDir()
 	svc := NewService(config.DefaultI2PConfig(), filepath.Join(root, "config"), filepath.Join(root, "data"), filepath.Join(root, "logs"), nil)
@@ -131,13 +170,35 @@ func TestSAMHealthCheckUsesIndependentHelloProbe(t *testing.T) {
 func TestDestinationFromPrivateUsesCertificateLength(t *testing.T) {
 	private := make([]byte, 600)
 	binary.BigEndian.PutUint16(private[385:387], 4)
-	encoded := base64.StdEncoding.EncodeToString(private)
+	encoded := strings.NewReplacer("+", "-", "/", "~").Replace(base64.StdEncoding.EncodeToString(private))
 	destination, err := destinationFromPrivate(encoded)
 	if err != nil {
 		t.Fatalf("destinationFromPrivate: %v", err)
 	}
 	if len(destination) != 391 {
 		t.Fatalf("destination length = %d, want 391", len(destination))
+	}
+}
+
+func TestLoadExistingSAMKeyRequiresBarePrivateValue(t *testing.T) {
+	privateData := make([]byte, 600)
+	binary.BigEndian.PutUint16(privateData[385:387], 4)
+	private := strings.NewReplacer("+", "-", "/", "~").Replace(base64.StdEncoding.EncodeToString(privateData))
+	for _, suffix := range []string{"", "\n", " "} {
+		t.Run(fmt.Sprintf("suffix_%q", suffix), func(t *testing.T) {
+			keyPath := filepath.Join(t.TempDir(), "site-keys.dat")
+			if err := os.WriteFile(keyPath, []byte(private+suffix), 0600); err != nil {
+				t.Fatal(err)
+			}
+			svc := &Service{}
+			_, _, err := svc.loadOrCreateSAMKeys(nil, nil, keyPath, 7)
+			if suffix == "" && err != nil {
+				t.Fatalf("valid bare key rejected: %v", err)
+			}
+			if suffix != "" && err == nil {
+				t.Fatalf("key with trailing bytes accepted")
+			}
+		})
 	}
 }
 
@@ -201,6 +262,9 @@ func TestDecodeSAMBase64SupportsI2PAlphabet(t *testing.T) {
 	}
 	if string(actual) != string(decoded) {
 		t.Fatal("I2P base64 round trip did not preserve bytes")
+	}
+	if _, err := decodeSAMBase64(strings.NewReplacer("-", "+", "~", "/").Replace(encoded)); err == nil {
+		t.Fatal("decodeSAMBase64 accepted the standard base64 alphabet")
 	}
 }
 

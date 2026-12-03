@@ -23,7 +23,7 @@ func newTestIPBlocks(t *testing.T, allow []config.AllowlistEntry, blocked []conf
 	if err := schema.EnsureSchema(); err != nil {
 		t.Fatal(err)
 	}
-	svc, err := New(context.Background(), schema.GetAppDatabase(), allow, blocked)
+	svc, err := NewIPBlockService(context.Background(), schema.GetAppDatabase(), allow, blocked)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +63,7 @@ func TestTemporaryBlockPersistsAndAllowlistReleases(t *testing.T) {
 	if !svc.IsBlocked("198.51.100.22") {
 		t.Fatal("temporary block not active")
 	}
-	loaded, err := New(context.Background(), schema.GetAppDatabase(), nil, nil)
+	loaded, err := NewIPBlockService(context.Background(), schema.GetAppDatabase(), nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

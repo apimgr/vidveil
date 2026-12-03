@@ -50,6 +50,9 @@ func RunAsAdmin(command string, args ...string) error {
 	}
 
 	fullArgs := append([]string{command}, args...)
+	if escalator == "osascript" {
+		return runWithOSAScript(fullArgs)
+	}
 	cmd := exec.Command(escalator, fullArgs...)
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout

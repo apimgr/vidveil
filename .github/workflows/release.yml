@@ -49,6 +49,25 @@ jobs:
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Verify immutable release tag
+        run: |
+          ref="${GITHUB_REF}"
+          if [[ "$ref" != refs/tags/* ]]; then
+            echo "::error::release.yml requires an existing tag ref; received '$ref'."
+            exit 1
+          fi
+          tag="${ref#refs/tags/}"
+          if printf '%s' "$tag" | grep -qP '[[:space:][:cntrl:]]'; then
+            echo "::error::Release tag contains whitespace or control characters."
+            exit 1
+          fi
+          tag_commit=$(git rev-parse "refs/tags/$tag^{commit}")
+          if [ "$tag_commit" != "$(git rev-parse HEAD)" ]; then
+            echo "::error::Release tag '$tag' does not point at the checked-out commit."
+            exit 1
+          fi
       - name: Initialize project temporary directories
         run: |
           PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/${PROJECT_ORG}/${INTERNAL_NAME}"
@@ -224,7 +243,7 @@ jobs:
 
       - name: Create source archive
         run: |
-          tar --exclude='.git' --exclude='.github' --exclude='.gitea' --exclude='binaries' --exclude='releases' --exclude='ci-artifacts' --exclude='*.tar.gz' -czf "$PROJECT_TMP_DIR/go/release/${{ env.PROJECT_NAME }}-${{ env.VERSION }}-source.tar.gz" .
+          tar --exclude='.git' --exclude='.github' --exclude='.gitea' --exclude='.forgejo' --exclude='binaries' --exclude='releases' --exclude='ci-artifacts' --exclude='*.tar.gz' -czf "$PROJECT_TMP_DIR/go/release/${{ env.PROJECT_NAME }}-${{ env.VERSION }}-source.tar.gz" .
 
       # SBOM tooling lives in the build image — never install it on the runner
       - name: Generate SBOM (CycloneDX)

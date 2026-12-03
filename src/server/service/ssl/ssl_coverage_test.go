@@ -5,10 +5,10 @@
 //   - loadCertificate: PEM files on disk parsed into m.certificate
 //   - GetCertInfo: all fields populated from a loaded certificate
 //   - NeedsRenewal: false when cert has 365 days left (app-managed only)
-//   - RenewCertificate: SSL disabled path, empty/invalid domain path, self-signed regeneration
+//   - RenewCertificate: SSL disabled path and missing/invalid domain failures
 //   - requestHTTP01 / requestTLSALPN01: autocert manager configured
 //   - requestDNS01: missing provider returns error
-//   - Initialize: SSL enabled + no LE certs → generateSelfSigned
+//   - Initialize: SSL enabled + no valid certificates → fail with checked paths
 //   - Initialize: SSL enabled + existing cert files → loadCertificate
 //   - GetTLSConfig: autocert path (useAutocert=true)
 //   - GetHTTPHandler: autocert path (useAutocert=true)
@@ -19,6 +19,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/apimgr/vidveil/src/config"
@@ -31,7 +32,7 @@ func newEnabledSSLManager(t *testing.T) *SSLManager {
 	cfg := config.DefaultAppConfig()
 	cfg.Server.SSL.Enabled = true
 	cfg.Server.SSL.CertPath = t.TempDir()
-	cfg.Server.FQDN = ""
+	cfg.Server.Host = ""
 	cfg.Server.SSL.LetsEncrypt.Enabled = false
 	return &SSLManager{
 		appConfig:     cfg,
@@ -72,7 +73,7 @@ func TestGenerateSelfSignedLoadsCertificate(t *testing.T) {
 
 func TestGenerateSelfSignedWithExplicitFQDN(t *testing.T) {
 	m := newEnabledSSLManager(t)
-	m.appConfig.Server.FQDN = "example.internal"
+	m.appConfig.Server.Host = "example.internal"
 	if err := m.generateSelfSigned(); err != nil {
 		t.Fatalf("generateSelfSigned() with FQDN error: %v", err)
 	}
@@ -119,12 +120,12 @@ func TestLoadCertificateNonExistentFileReturnsError(t *testing.T) {
 
 func TestLoadCertificateRejectsHostnameMismatch(t *testing.T) {
 	source := newEnabledSSLManager(t)
-	source.appConfig.Server.FQDN = "matching.example"
+	source.appConfig.Server.Host = "matching.example"
 	if err := source.generateSelfSigned(); err != nil {
 		t.Fatalf("generate certificate fixture: %v", err)
 	}
 	destination := newEnabledSSLManager(t)
-	destination.appConfig.Server.FQDN = "different.example"
+	destination.appConfig.Server.Host = "different.example"
 	err := destination.loadCertificate(
 		filepath.Join(source.certPath, "cert.pem"),
 		filepath.Join(source.certPath, "key.pem"),
@@ -184,7 +185,7 @@ func TestGetCertInfoAfterGenerateSelfSigned(t *testing.T) {
 
 func TestGetCertInfoDomainNonEmpty(t *testing.T) {
 	m := newEnabledSSLManager(t)
-	m.appConfig.Server.FQDN = "testhost.local"
+	m.appConfig.Server.Host = "testhost.local"
 	if err := m.generateSelfSigned(); err != nil {
 		t.Fatalf("generateSelfSigned() error: %v", err)
 	}
@@ -272,35 +273,35 @@ func TestRenewCertificateFreshCertNoRenewal(t *testing.T) {
 	}
 }
 
-func TestRenewCertificateNoCertEmptyDomainRegenSelfSigned(t *testing.T) {
+func TestRenewCertificateNoCertEmptyDomainFailsWithoutSelfSigned(t *testing.T) {
 	m := newEnabledSSLManager(t)
-	// No cert loaded → NeedsRenewal=true, FQDN="" → falls through to generateSelfSigned
+	// No cert loaded and no FQDN must fail without generating a self-signed certificate.
 	m.appConfig.Server.SSL.LetsEncrypt.Enabled = false
-	m.appConfig.Server.FQDN = ""
-	if err := m.RenewCertificate(context.TODO()); err != nil {
-		t.Errorf("RenewCertificate (empty domain, no cert) error: %v", err)
+	m.appConfig.Server.Host = ""
+	if err := m.RenewCertificate(context.TODO()); err == nil {
+		t.Fatal("RenewCertificate (empty domain, no cert) should fail")
 	}
 	m.mu.RLock()
 	cert := m.certificate
 	m.mu.RUnlock()
-	if cert == nil {
-		t.Error("certificate should be set after RenewCertificate fallback to self-signed")
+	if cert != nil {
+		t.Error("RenewCertificate must not generate a self-signed certificate")
 	}
 }
 
-func TestRenewCertificateNoCertInvalidDomainRegenSelfSigned(t *testing.T) {
+func TestRenewCertificateNoCertInvalidDomainFailsWithoutSelfSigned(t *testing.T) {
 	m := newEnabledSSLManager(t)
 	m.appConfig.Server.SSL.LetsEncrypt.Enabled = false
 	// "localhost" is not a valid SSL host per config.IsValidSSLHost
-	m.appConfig.Server.FQDN = "localhost"
-	if err := m.RenewCertificate(context.TODO()); err != nil {
-		t.Errorf("RenewCertificate (invalid domain, no cert) error: %v", err)
+	m.appConfig.Server.Host = "localhost"
+	if err := m.RenewCertificate(context.TODO()); err == nil {
+		t.Fatal("RenewCertificate (invalid domain, no cert) should fail")
 	}
 	m.mu.RLock()
 	cert := m.certificate
 	m.mu.RUnlock()
-	if cert == nil {
-		t.Error("certificate should be set after RenewCertificate with invalid domain")
+	if cert != nil {
+		t.Error("RenewCertificate must not generate a self-signed certificate")
 	}
 }
 
@@ -375,17 +376,11 @@ func TestRequestDNS01MissingCredsReturnsError(t *testing.T) {
 
 // ---- Initialize with SSL enabled ----
 
-func TestInitializeSSLEnabledNoCertsGeneratesSelfSigned(t *testing.T) {
+func TestInitializeSSLEnabledNoCertsFailsWithCheckedPaths(t *testing.T) {
 	m := newEnabledSSLManager(t)
-	// No cert files exist yet, LetsEncrypt disabled, no FQDN → generateSelfSigned.
-	if err := m.Initialize(); err != nil {
-		t.Fatalf("Initialize() with SSL enabled error: %v", err)
-	}
-	m.mu.RLock()
-	cert := m.certificate
-	m.mu.RUnlock()
-	if cert == nil {
-		t.Error("Initialize should generate a self-signed cert when none exist")
+	err := m.Initialize()
+	if err == nil || !strings.Contains(err.Error(), m.certPath) || !strings.Contains(err.Error(), "no valid certificate") {
+		t.Fatalf("Initialize() error = %v, want missing-certificate error naming checked paths", err)
 	}
 }
 
@@ -455,11 +450,11 @@ func TestGetHTTPHandlerAutocertPathNonNil(t *testing.T) {
 
 // ── Initialize — FQDN set but no LE certs → covers lines 83-87 ──────────────
 
-func TestInitialize_WithFQDN_NoLECerts_FallsBackToSelfSigned(t *testing.T) {
+func TestInitialize_WithFQDN_NoLECertsFailsWithCheckedPaths(t *testing.T) {
 	cfg := config.DefaultAppConfig()
 	cfg.Server.SSL.Enabled = true
 	cfg.Server.SSL.CertPath = t.TempDir()
-	cfg.Server.FQDN = "test.example.com"
+	cfg.Server.Host = "test.example.com"
 	cfg.Server.SSL.LetsEncrypt.Enabled = false
 	m := &SSLManager{
 		appConfig:     cfg,
@@ -468,8 +463,8 @@ func TestInitialize_WithFQDN_NoLECerts_FallsBackToSelfSigned(t *testing.T) {
 	}
 
 	err := m.Initialize()
-	if err != nil {
-		t.Logf("Initialize(FQDN set): %v (may fail on key generation)", err)
+	if err == nil || !strings.Contains(err.Error(), "test.example.com") || !strings.Contains(err.Error(), "no valid certificate") {
+		t.Fatalf("Initialize(FQDN set) error = %v, want checked-path certificate error", err)
 	}
 }
 
@@ -479,7 +474,7 @@ func TestInitialize_LetsEncryptEnabled_ValidDomain_RequestCertFails(t *testing.T
 	cfg := config.DefaultAppConfig()
 	cfg.Server.SSL.Enabled = true
 	cfg.Server.SSL.CertPath = t.TempDir()
-	cfg.Server.FQDN = "valid.example.com"
+	cfg.Server.Host = "valid.example.com"
 	cfg.Server.SSL.LetsEncrypt.Enabled = true
 	m := &SSLManager{
 		appConfig:     cfg,
@@ -496,11 +491,11 @@ func TestInitialize_LetsEncryptEnabled_ValidDomain_RequestCertFails(t *testing.T
 
 // ── Initialize — LetsEncrypt enabled with invalid domain → covers line 111 ───
 
-func TestInitialize_LetsEncryptEnabled_InvalidDomain_FallsBackToSelfSigned(t *testing.T) {
+func TestInitialize_LetsEncryptEnabled_InvalidDomainFailsWithCheckedPaths(t *testing.T) {
 	cfg := config.DefaultAppConfig()
 	cfg.Server.SSL.Enabled = true
 	cfg.Server.SSL.CertPath = t.TempDir()
-	cfg.Server.FQDN = "localhost"
+	cfg.Server.Host = "localhost"
 	cfg.Server.SSL.LetsEncrypt.Enabled = true
 	m := &SSLManager{
 		appConfig:     cfg,
@@ -509,7 +504,7 @@ func TestInitialize_LetsEncryptEnabled_InvalidDomain_FallsBackToSelfSigned(t *te
 	}
 
 	err := m.Initialize()
-	if err != nil {
-		t.Logf("Initialize(LE+invalid domain): %v", err)
+	if err == nil || !strings.Contains(err.Error(), "localhost") || !strings.Contains(err.Error(), "no valid certificate") {
+		t.Fatalf("Initialize(LE+invalid domain) error = %v, want checked-path certificate error", err)
 	}
 }

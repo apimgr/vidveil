@@ -9,7 +9,7 @@ import (
 	"strings"
 
 	paths "github.com/apimgr/vidveil/src/client/paths"
-	"gopkg.in/yaml.v3"
+	"github.com/apimgr/vidveil/src/config"
 )
 
 // RunLoginCommand handles the login command
@@ -78,10 +78,13 @@ func saveCLILogin(serverURL, apiTokenInput string) error {
 	configFileLocation := getCLIConfigFilePath()
 
 	// Load or create config
-	// Ignore unmarshal errors - use defaults if config is invalid
 	var fileCLIConfig CLIConfig
 	if data, err := os.ReadFile(configFileLocation); err == nil {
-		_ = yaml.Unmarshal(data, &fileCLIConfig)
+		if err := config.UnmarshalConfigYAML(data, &fileCLIConfig); err != nil {
+			return fmt.Errorf("reading CLI configuration: %w", err)
+		}
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("reading CLI configuration: %w", err)
 	}
 
 	// Update server address (don't store token in config, it's in token file)
@@ -114,7 +117,9 @@ func saveCLIServerConfiguration(serverURL, apiTokenInput string) error {
 	configFileLocation := getCLIConfigFilePath()
 	var fileCLIConfig CLIConfig
 	if data, err := os.ReadFile(configFileLocation); err == nil {
-		_ = yaml.Unmarshal(data, &fileCLIConfig)
+		if err := config.UnmarshalConfigYAML(data, &fileCLIConfig); err != nil {
+			return fmt.Errorf("reading CLI configuration: %w", err)
+		}
 	} else if !os.IsNotExist(err) {
 		return fmt.Errorf("reading CLI config: %w", err)
 	}

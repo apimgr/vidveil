@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/apimgr/vidveil/src/config"
@@ -46,6 +47,8 @@ type domainObservation struct {
 	firstSeen time.Time
 	lastSeen  time.Time
 }
+
+var cachedPublicIP atomic.Value
 
 // URLResolver handles URL variable resolution per AI.md PART 8/12
 type URLResolver struct {
@@ -522,6 +525,21 @@ func (r *URLResolver) resolvePort(req *http.Request, proto string) string {
 
 // getPublicIP returns first public IP (IPv6 preferred, then IPv4)
 func getPublicIP() string {
+	if value := cachedPublicIP.Load(); value != nil {
+		return value.(string)
+	}
+	return detectPublicIP()
+}
+
+// RefreshPublicIP refreshes the interface-derived public address used as the
+// lowest-priority host source and returns the resulting address, if any.
+func RefreshPublicIP() string {
+	address := detectPublicIP()
+	cachedPublicIP.Store(address)
+	return address
+}
+
+func detectPublicIP() string {
 	addrs, err := net.InterfaceAddrs()
 	if err != nil {
 		return ""

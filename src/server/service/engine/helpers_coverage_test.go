@@ -273,6 +273,17 @@ func TestParseGenericVideoItem_PreviewURL_DataMediabook(t *testing.T) {
 	}
 }
 
+func TestParseGenericVideoItem_AnyPornLazyPosterAndPreview(t *testing.T) {
+	sel := newSel(`<div class="item"><a href="/video/42" title="AnyPorn Test"><video poster="//static-ap.cdnanp.com/thumb.webp"><source data-src="//z6v2p9a8.bkcdn.net/preview.mp4"></video></a></div>`, "div")
+	result := parseGenericVideoItem(sel, "https://www.anyporn.com", "anyporn", "AnyPorn")
+	if result.Thumbnail != "https://static-ap.cdnanp.com/thumb.webp" {
+		t.Fatalf("thumbnail = %q, want AnyPorn poster URL", result.Thumbnail)
+	}
+	if result.PreviewURL != "https://z6v2p9a8.bkcdn.net/preview.mp4" {
+		t.Fatalf("preview URL = %q, want lazy AnyPorn video source", result.PreviewURL)
+	}
+}
+
 // Quality extracted when HD badge is present.
 func TestParseGenericVideoItem_Quality(t *testing.T) {
 	sel := newSel(`<div><a href="/v/15" title="T"></a><span class="hd-badge">HD</span></div>`, "div")

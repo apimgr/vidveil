@@ -25,11 +25,13 @@ func assertNoConsoleErrors(t *testing.T, tb *tab, page string) {
 
 func TestBrowserHomePageIsClean(t *testing.T) {
 	tb := newTab(t)
-	var title string
+	var title, heading, brand string
 	err := chromedp.Run(tb.ctx,
 		chromedp.Navigate(s.browserBase+"/"),
 		chromedp.WaitVisible(`form input[name="q"]`, chromedp.ByQuery),
 		chromedp.Title(&title),
+		chromedp.Text(".home-title", &heading, chromedp.ByQuery),
+		chromedp.Text(".site-brand", &brand, chromedp.ByQuery),
 		chromedp.Sleep(500*time.Millisecond),
 	)
 	if err != nil {
@@ -38,7 +40,95 @@ func TestBrowserHomePageIsClean(t *testing.T) {
 	if strings.TrimSpace(title) == "" {
 		t.Error("home page has an empty <title>")
 	}
+	if heading == "" || strings.EqualFold(strings.TrimSpace(heading), strings.TrimSpace(brand)) {
+		t.Errorf("home page heading %q must name the page and differ from brand %q", heading, brand)
+	}
 	assertNoConsoleErrors(t, tb, "/")
+}
+
+func TestBrowserCardMenuSupportsContextAndLongPress(t *testing.T) {
+	tb := newTab(t)
+	var menuState struct {
+		Open             bool    `json:"open"`
+		DefaultPrevented bool    `json:"defaultPrevented"`
+		Focused          bool    `json:"focused"`
+		Left             float64 `json:"left"`
+		Right            float64 `json:"right"`
+		Viewport         float64 `json:"viewport"`
+	}
+	err := chromedp.Run(tb.ctx,
+		chromedp.EmulateViewport(320, 720),
+		chromedp.Navigate(s.browserBase+"/"),
+		chromedp.WaitVisible(`form input[name="q"]`, chromedp.ByQuery),
+		chromedp.Evaluate(`(() => {
+			const card = document.createElement('article');
+			card.className = 'video-card';
+			card.innerHTML = '<a class="card-link" href="#"><div class="thumb-container"></div></a><details class="card-menu-container"><summary class="card-menu-trigger" aria-label="Video options">⋮</summary><div class="card-menu"><button class="card-menu-item">Open in new tab</button></div></details>';
+			document.getElementById('main-content').prepend(card);
+			const thumb = card.querySelector('.thumb-container');
+			const event = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 });
+			thumb.dispatchEvent(event);
+			const details = card.querySelector('.card-menu-container');
+			const menu = card.querySelector('.card-menu').getBoundingClientRect();
+			return {
+				open: details.open,
+				defaultPrevented: event.defaultPrevented,
+				focused: document.activeElement === details.querySelector('summary'),
+				left: menu.left,
+				right: menu.right,
+				viewport: window.innerWidth
+			};
+		})()`, &menuState),
+	)
+	if err != nil {
+		t.Fatalf("open card context menu: %v", err)
+	}
+	if !menuState.Open || !menuState.DefaultPrevented || !menuState.Focused {
+		t.Fatalf("context menu state = %+v, want open, handled, and focused", menuState)
+	}
+	if menuState.Left < 0 || menuState.Right > menuState.Viewport {
+		t.Errorf("card menu bounds [%v, %v] escape %vpx viewport", menuState.Left, menuState.Right, menuState.Viewport)
+	}
+	var metadataGap float64
+	err = chromedp.Run(tb.ctx,
+		chromedp.Evaluate(`(() => {
+			const card = document.querySelector('.video-card');
+			card.insertAdjacentHTML('beforeend', '<div class="video-info"><h3 class="video-title">Example title</h3><div class="video-meta"><span class="video-source">TNAFlix</span><span class="views">22K views</span></div></div>');
+			return parseFloat(getComputedStyle(card.querySelector('.video-meta')).rowGap || getComputedStyle(card.querySelector('.video-meta')).gap) || 0;
+		})()`, &metadataGap),
+	)
+	if err != nil {
+		t.Fatalf("read card metadata spacing: %v", err)
+	}
+	if metadataGap <= 0 {
+		t.Errorf("card engine and views metadata gap = %v, want a positive gap", metadataGap)
+	}
+
+	var closed bool
+	err = chromedp.Run(tb.ctx,
+		chromedp.Evaluate(`(() => {
+			document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));
+			return !document.querySelector('.card-menu-container').open;
+		})()`, &closed),
+	)
+	if err != nil || !closed {
+		t.Fatalf("Escape did not close the card menu: closed=%v err=%v", closed, err)
+	}
+
+	var longPressOpened bool
+	err = chromedp.Run(tb.ctx,
+		chromedp.Evaluate(`(() => {
+			const thumb = document.querySelector('.video-card .thumb-container');
+			thumb.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true, isPrimary: true, pointerType: 'touch', clientX: 20, clientY: 20}));
+			return true;
+		})()`, nil),
+		chromedp.Sleep(600*time.Millisecond),
+		chromedp.Evaluate(`document.querySelector('.card-menu-container').open`, &longPressOpened),
+		chromedp.Evaluate(`document.dispatchEvent(new PointerEvent('pointerup', {bubbles: true, isPrimary: true, pointerType: 'touch'}))`, nil),
+	)
+	if err != nil || !longPressOpened {
+		t.Fatalf("long-press did not open the card menu: opened=%v err=%v", longPressOpened, err)
+	}
 }
 
 func TestBrowserSearchEnhancedFlow(t *testing.T) {

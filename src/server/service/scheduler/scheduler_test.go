@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/apimgr/vidveil/src/server/service/database"
+	svcmetrics "github.com/apimgr/vidveil/src/server/service/metric"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 )
 
 // --- NewScheduler ---
@@ -737,6 +739,8 @@ func TestRunTaskNow_UpdatesHistory(t *testing.T) {
 // recorded as a failure in history.
 func TestRunTaskNow_FailingTask(t *testing.T) {
 	s := NewScheduler()
+	errorMetric := svcmetrics.SchedulerTasksTotal.WithLabelValues("fail1", "error")
+	errorBefore := testutil.ToFloat64(errorMetric)
 
 	done := make(chan struct{}, 1)
 	if err := s.RegisterTask("fail1", "Fail", "d", "hourly", func(_ context.Context) error {
@@ -767,6 +771,9 @@ func TestRunTaskNow_FailingTask(t *testing.T) {
 	}
 	if hist[0].Result != "failed" {
 		t.Errorf("history Result = %q, want 'failed'", hist[0].Result)
+	}
+	if got := testutil.ToFloat64(errorMetric) - errorBefore; got != 1 {
+		t.Errorf("scheduler error metric delta = %v, want 1", got)
 	}
 }
 
@@ -861,11 +868,16 @@ func TestDisableTask_RejectsRequiredBuiltIn(t *testing.T) {
 	if err := s.RegisterTask("healthcheck_self", "Health", "required", "@every 5m", noop); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.DisableTask("healthcheck_self"); err == nil {
-		t.Fatal("DisableTask accepted required built-in task")
+	if err := s.RegisterTask("health_probe", "Health Probe", "required", "@every 30s", noop); err != nil {
+		t.Fatal(err)
 	}
-	if !s.tasks["healthcheck_self"].Enabled {
-		t.Fatal("required task became disabled")
+	for _, taskID := range []string{"healthcheck_self", "health_probe"} {
+		if err := s.DisableTask(taskID); err == nil {
+			t.Errorf("DisableTask accepted required task %q", taskID)
+		}
+		if !s.tasks[taskID].Enabled {
+			t.Errorf("required task %q became disabled", taskID)
+		}
 	}
 }
 
@@ -879,6 +891,40 @@ func TestSetTimezone(t *testing.T) {
 	}
 	if err := s.SetTimezone("invalid/zone"); err == nil {
 		t.Fatal("SetTimezone accepted invalid zone")
+	}
+}
+
+func TestCronNextRunsFirstValidInstantAcrossDSTGap(t *testing.T) {
+	loc, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatalf("load timezone: %v", err)
+	}
+	schedule, err := parseCronSchedule("30 2 * * *")
+	if err != nil {
+		t.Fatalf("parse cron schedule: %v", err)
+	}
+	from := time.Date(2026, time.March, 8, 6, 59, 59, 0, time.UTC).In(loc)
+	got := schedule.Next(from)
+	want := time.Date(2026, time.March, 8, 7, 0, 0, 0, time.UTC).In(loc)
+	if !got.Equal(want) {
+		t.Fatalf("next run across spring gap = %s, want %s", got, want)
+	}
+}
+
+func TestCronNextRunsOnlyFirstOccurrenceAcrossDSTOverlap(t *testing.T) {
+	loc, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatalf("load timezone: %v", err)
+	}
+	schedule, err := parseCronSchedule("30 1 * * *")
+	if err != nil {
+		t.Fatalf("parse cron schedule: %v", err)
+	}
+	from := time.Date(2026, time.November, 1, 5, 30, 1, 0, time.UTC).In(loc)
+	got := schedule.Next(from)
+	want := time.Date(2026, time.November, 2, 6, 30, 0, 0, time.UTC).In(loc)
+	if !got.Equal(want) {
+		t.Fatalf("next run after first fall overlap = %s, want %s", got, want)
 	}
 }
 

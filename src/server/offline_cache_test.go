@@ -59,6 +59,14 @@ func TestWithPublicOfflineCacheEligibility(t *testing.T) {
 			if gotHeader != testCase.wantHeader {
 				t.Errorf("X-Offline-Cache public = %t, want %t", gotHeader, testCase.wantHeader)
 			}
+			if testCase.wantHeader {
+				if got := response.Header().Get("Vary"); got != "Cookie, Accept-Language" {
+					t.Errorf("Vary = %q, want Cookie, Accept-Language", got)
+				}
+				if got := response.Header().Get("Cache-Control"); got != "no-store" {
+					t.Errorf("Cache-Control = %q, want no-store", got)
+				}
+			}
 		})
 	}
 }

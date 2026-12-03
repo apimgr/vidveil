@@ -448,7 +448,7 @@ func TestSendError_KnownCode_ReturnsCorrectStatus(t *testing.T) {
 
 // ── getUptime ─────────────────────────────────────────────────────────────────
 
-// Normal case: uptime < 24h returns "0h Xm Xs" format.
+// Normal case: uptime returns a non-empty value below one day.
 func TestGetUptime_SubDay_NoPrefix(t *testing.T) {
 	result := getUptime()
 	if result == "" {
@@ -948,8 +948,8 @@ func TestAPIHealthCheck_WithTorNotRunning_CoversLine1087(t *testing.T) {
 // ── detectResponseFormat — vidveil.originalPath context path ─────────────────
 
 func TestDetectResponseFormat_OriginalPathContext_JsonExt(t *testing.T) {
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/search", nil)
-	ctx := context.WithValue(req.Context(), OriginalPathKey, "/api/v1/search.json")
+	req := httptest.NewRequest(http.MethodGet, "/search", nil)
+	ctx := context.WithValue(req.Context(), OriginalPathKey, "/search.json")
 	req = req.WithContext(ctx)
 
 	format := detectResponseFormat(req)
@@ -959,7 +959,7 @@ func TestDetectResponseFormat_OriginalPathContext_JsonExt(t *testing.T) {
 }
 
 func TestDetectResponseFormat_FormatQueryParam_RSS(t *testing.T) {
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/search?q=test&format=rss", nil)
+	req := httptest.NewRequest(http.MethodGet, "/search?q=test&format=rss", nil)
 	format := detectResponseFormat(req)
 	if format != "application/rss+xml" {
 		t.Errorf("detectResponseFormat(?format=rss): got %q, want application/rss+xml", format)
@@ -967,7 +967,7 @@ func TestDetectResponseFormat_FormatQueryParam_RSS(t *testing.T) {
 }
 
 func TestDetectResponseFormat_FormatQueryParam_Atom(t *testing.T) {
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/search?q=test&format=atom", nil)
+	req := httptest.NewRequest(http.MethodGet, "/search?q=test&format=atom", nil)
 	format := detectResponseFormat(req)
 	if format != "application/atom+xml" {
 		t.Errorf("detectResponseFormat(?format=atom): got %q, want application/atom+xml", format)
@@ -975,7 +975,7 @@ func TestDetectResponseFormat_FormatQueryParam_Atom(t *testing.T) {
 }
 
 func TestDetectResponseFormat_FormatQueryParam_CSV(t *testing.T) {
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/search?q=test&format=csv", nil)
+	req := httptest.NewRequest(http.MethodGet, "/search?q=test&format=csv", nil)
 	format := detectResponseFormat(req)
 	if format != "text/csv" {
 		t.Errorf("detectResponseFormat(?format=csv): got %q, want text/csv", format)
@@ -983,7 +983,7 @@ func TestDetectResponseFormat_FormatQueryParam_CSV(t *testing.T) {
 }
 
 func TestDetectResponseFormat_FormatQueryParam_Text(t *testing.T) {
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/search?q=test&format=text", nil)
+	req := httptest.NewRequest(http.MethodGet, "/search?q=test&format=text", nil)
 	format := detectResponseFormat(req)
 	if format != "text/plain" {
 		t.Errorf("detectResponseFormat(?format=text): got %q, want text/plain", format)
@@ -1006,7 +1006,7 @@ func TestPreferencesPage_BrowserDefault_CoversHTMLPath(t *testing.T) {
 // ── detectResponseFormat — more paths ────────────────────────────────────────
 
 func TestDetectResponseFormat_FormatQueryParam_JSON(t *testing.T) {
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/search?q=test&format=json", nil)
+	req := httptest.NewRequest(http.MethodGet, "/search?q=test&format=json", nil)
 	format := detectResponseFormat(req)
 	if format != "application/json" {
 		t.Errorf("detectResponseFormat(?format=json): got %q, want application/json", format)
@@ -1022,7 +1022,7 @@ func TestDetectResponseFormat_PathExtension_TXT(t *testing.T) {
 }
 
 func TestDetectResponseFormat_PathExtension_RSS(t *testing.T) {
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/search.rss", nil)
+	req := httptest.NewRequest(http.MethodGet, "/search.rss", nil)
 	format := detectResponseFormat(req)
 	if format != "application/rss+xml" {
 		t.Errorf("detectResponseFormat(.rss): got %q, want application/rss+xml", format)
@@ -1030,7 +1030,7 @@ func TestDetectResponseFormat_PathExtension_RSS(t *testing.T) {
 }
 
 func TestDetectResponseFormat_PathExtension_Atom(t *testing.T) {
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/search.atom", nil)
+	req := httptest.NewRequest(http.MethodGet, "/search.atom", nil)
 	format := detectResponseFormat(req)
 	if format != "application/atom+xml" {
 		t.Errorf("detectResponseFormat(.atom): got %q, want application/atom+xml", format)
@@ -1038,7 +1038,7 @@ func TestDetectResponseFormat_PathExtension_Atom(t *testing.T) {
 }
 
 func TestDetectResponseFormat_PathExtension_CSV(t *testing.T) {
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/search.csv", nil)
+	req := httptest.NewRequest(http.MethodGet, "/search.csv", nil)
 	format := detectResponseFormat(req)
 	if format != "text/csv" {
 		t.Errorf("detectResponseFormat(.csv): got %q, want text/csv", format)
@@ -1222,7 +1222,7 @@ func TestHealthCheck_WithTorRunning_JSON(t *testing.T) {
 // An enabled Tor provider that is not running is degraded, per PART 13.
 func TestHealthCheck_WithTorUnavailable_Degraded_JSON(t *testing.T) {
 	h := newMiscTestHandler(t)
-	h.torSvc = &testTorChecker{enabled: true, running: false}
+	h.SetTorService(&testTorChecker{enabled: true, running: false})
 
 	rr := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
@@ -1241,7 +1241,7 @@ func TestHealthCheck_WithTorUnavailable_Degraded_JSON(t *testing.T) {
 // HealthCheck plain-text with Tor running covers the torRunning branch (lines 1289–1290).
 func TestHealthCheck_TextFormat_WithTorRunning(t *testing.T) {
 	h := newMiscTestHandler(t)
-	h.torSvc = &testTorChecker{enabled: true, running: true}
+	h.SetTorService(&testTorChecker{enabled: true, running: true})
 
 	rr := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
@@ -1259,7 +1259,7 @@ func TestHealthCheck_TextFormat_WithTorRunning(t *testing.T) {
 // output branch (lines 1298–1299).
 func TestHealthCheck_TextFormat_WithTorNotRunning(t *testing.T) {
 	h := newMiscTestHandler(t)
-	h.torSvc = &testTorChecker{enabled: true, running: false}
+	h.SetTorService(&testTorChecker{enabled: true, running: false})
 
 	rr := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)

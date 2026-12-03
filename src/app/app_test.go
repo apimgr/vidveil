@@ -15,13 +15,16 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/apimgr/vidveil/src/common/version"
 	"github.com/apimgr/vidveil/src/config"
+	pathpkg "github.com/apimgr/vidveil/src/paths"
 	"github.com/apimgr/vidveil/src/server/service/database"
+	"github.com/apimgr/vidveil/src/server/service/logging"
 	"github.com/apimgr/vidveil/src/server/service/pgp"
 	"github.com/apimgr/vidveil/src/server/service/scheduler"
 	"github.com/apimgr/vidveil/src/server/service/system"
@@ -73,6 +76,48 @@ func TestApplySchedulerConfig(t *testing.T) {
 	}
 }
 
+func TestRegisteredSchedulerTaskIDs(t *testing.T) {
+	sched := scheduler.NewScheduler()
+	for _, id := range []string{"zeta", "alpha"} {
+		if err := sched.RegisterTask(id, id, "test", "@every 1h", func(context.Context) error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := registeredSchedulerTaskIDs(sched)
+	if strings.Join(got, ",") != "alpha,zeta" {
+		t.Fatalf("registered task IDs = %v, want [alpha zeta]", got)
+	}
+}
+
+func TestBackupTestPasswordUsesProjectEnvironmentVariable(t *testing.T) {
+	t.Setenv("VIDVEIL_BACKUP_PASSWORD", "archive-secret")
+	password, err := backupTestPassword([]string{"archive.tar.gz.enc"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if password != "archive-secret" {
+		t.Fatalf("backup test password = %q, want environment value", password)
+	}
+}
+
+func TestBackupTestPasswordRejectsEmptyEnvironmentVariable(t *testing.T) {
+	t.Setenv("VIDVEIL_BACKUP_PASSWORD", "")
+	if _, err := backupTestPassword([]string{"archive.tar.gz.enc"}); err == nil {
+		t.Fatal("empty backup password environment variable was accepted")
+	}
+}
+
+func TestBackupTestPasswordSkipsPromptForUnencryptedSet(t *testing.T) {
+	t.Setenv("VIDVEIL_BACKUP_PASSWORD", "")
+	password, err := backupTestPassword([]string{"archive.tar.gz"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if password != "" {
+		t.Fatalf("backup test password = %q, want empty", password)
+	}
+}
+
 func TestAppendConfiguredBaseURL(t *testing.T) {
 	for _, test := range []struct {
 		name, displayURL, baseURL, want string
@@ -87,6 +132,134 @@ func TestAppendConfiguredBaseURL(t *testing.T) {
 				t.Fatalf("appendConfiguredBaseURL(%q, %q) = %q, want %q", test.displayURL, test.baseURL, got, test.want)
 			}
 		})
+	}
+}
+
+func TestApplyLoadedRuntimeConfig(t *testing.T) {
+	appConfig := config.DefaultAppConfig()
+	appConfig.Server.Address = "127.0.0.1"
+	appConfig.Server.Port = "64001"
+	appConfig.Server.Mode = "production"
+	appConfig.Server.Tor.UseNetwork = true
+	appConfig.Server.Tor.Expose = true
+	appConfig.Server.I2P.Enabled = true
+	appConfig.Server.SSL.Enabled = true
+
+	runtimeConfig := config.RuntimeConfig{TestMode: true}
+	mode := applyLoadedRuntimeConfig(appConfig, runtimeConfig, "/config/server.yml", "")
+	if appConfig.Runtime.ConfigPath != "/config/server.yml" {
+		t.Fatalf("runtime config path = %q", appConfig.Runtime.ConfigPath)
+	}
+	if appConfig.Runtime.Address != "127.0.0.1" || appConfig.Runtime.Port != "64001" || appConfig.Runtime.Mode != "production" {
+		t.Fatalf("runtime defaults = %+v", appConfig.Runtime)
+	}
+	if mode != "production" {
+		t.Fatalf("mode = %q, want production", mode)
+	}
+	if appConfig.Server.Tor.UseNetwork || appConfig.Server.Tor.Expose || appConfig.Server.I2P.Enabled || appConfig.Server.SSL.Enabled {
+		t.Fatal("test mode left a network or external-service feature enabled")
+	}
+}
+
+func TestApplyServerOverrides(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "server.yml")
+	appConfig := config.DefaultAppConfig()
+	appConfig.Server.BaseURL = ""
+	if err := config.SaveAppConfig(appConfig, configPath); err != nil {
+		t.Fatalf("SaveAppConfig() error: %v", err)
+	}
+
+	if err := applyServerOverrides(appConfig, "127.0.0.1", "64002", "/watch", "Debug", configPath); err != nil {
+		t.Fatalf("applyServerOverrides() error: %v", err)
+	}
+	if appConfig.Server.Address != "127.0.0.1" || appConfig.Server.Port != "64002" || appConfig.Server.BaseURL != "/watch" || appConfig.Server.Mode != "debug" {
+		t.Fatalf("server overrides = address %q, port %q, base URL %q, mode %q", appConfig.Server.Address, appConfig.Server.Port, appConfig.Server.BaseURL, appConfig.Server.Mode)
+	}
+
+	appConfig.Server.BaseURL = ""
+	if err := applyServerOverrides(appConfig, "", "", "", "", configPath); err != nil {
+		t.Fatalf("applyServerOverrides() defaults error: %v", err)
+	}
+	if appConfig.Server.BaseURL != "/" || appConfig.Server.Mode != "debug" {
+		t.Fatalf("server defaults = base URL %q, mode %q", appConfig.Server.BaseURL, appConfig.Server.Mode)
+	}
+}
+
+func TestLocalUpdateHealthURLUsesBoundPortAndScheme(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = listener.Close() }()
+	httpURL, err := localUpdateHealthURL(listener, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(httpURL, "http://127.0.0.1:") || !strings.HasSuffix(httpURL, "/server/healthz.json") {
+		t.Fatalf("HTTP readiness URL = %q", httpURL)
+	}
+	httpsURL, err := localUpdateHealthURL(listener, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(httpsURL, "https://127.0.0.1:") || !strings.HasSuffix(httpsURL, "/server/healthz.json") {
+		t.Fatalf("HTTPS readiness URL = %q", httpsURL)
+	}
+}
+
+func TestWaitForLocalUpdateReadinessRequiresSuccessfulHealthResponse(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = listener.Close() }()
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/server/healthz.json" || r.Method != http.MethodGet {
+			t.Errorf("readiness request = %s %s", r.Method, r.URL.Path)
+		}
+		w.WriteHeader(http.StatusOK)
+	})}
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(func() { _ = server.Close() })
+	if err := waitForLocalUpdateReadiness(listener, false, time.Second); err != nil {
+		t.Fatalf("waitForLocalUpdateReadiness: %v", err)
+	}
+}
+
+func TestStartupDirectoriesToOwn(t *testing.T) {
+	root := t.TempDir()
+	paths := &config.AppPaths{
+		Config:  filepath.Join(root, "config"),
+		Data:    filepath.Join(root, "data"),
+		Cache:   filepath.Join(root, "cache"),
+		Log:     filepath.Join(root, "logs"),
+		Backup:  filepath.Join(root, "backups"),
+		PIDFile: pathpkg.GetDefaultPIDFile(true),
+	}
+	directories := startupDirectoriesToOwn(paths, true)
+	found := make(map[string]bool, len(directories))
+	for _, directory := range directories {
+		found[directory] = true
+	}
+	for _, directory := range []string{
+		paths.Config, paths.Data, config.GetDatabaseDir(paths.Data), paths.Cache, paths.Log, paths.Backup,
+		filepath.Join(paths.Data, "update"), pathpkg.GetMaintenanceLockDir(paths.Data),
+		filepath.Join(paths.Data, "tor"), filepath.Join(paths.Data, "tor", "site"),
+		filepath.Join(paths.Config, "i2p"), filepath.Join(paths.Data, "i2p"), filepath.Join(paths.Data, "i2p", "site"),
+	} {
+		if !found[directory] {
+			t.Errorf("startupDirectoriesToOwn() omitted %q", directory)
+		}
+	}
+	if !found[filepath.Dir(pathpkg.GetDefaultPIDFile(true))] && runtime.GOOS == "linux" && paths.PIDFile == pathpkg.GetDefaultPIDFile(true) {
+		t.Errorf("startupDirectoriesToOwn() omitted system PID directory %q", filepath.Dir(paths.PIDFile))
+	}
+	userDirectories := startupDirectoriesToOwn(paths, false)
+	for _, directory := range userDirectories {
+		if directory == filepath.Join(paths.Config, "i2p") || strings.HasPrefix(directory, filepath.Join(paths.Data, "i2p")) {
+			t.Errorf("I2P-disabled startup included directory %q", directory)
+		}
 	}
 }
 
@@ -692,7 +865,7 @@ func TestPrintComplianceDataSummaryUsesConfiguredSQLiteAndAuditIntegrity(t *test
 	dataDir := t.TempDir()
 	cfg := config.DefaultAppConfig()
 	cfg.Server.Database.URL = filepath.Join(dataDir, "db", "server.db")
-	auditPath := filepath.Join(dataDir, "logs", "audit.log")
+	auditPath := filepath.Join(dataDir, "logs", "security-events.jsonl")
 	cfg.Server.Logs.Audit.Filename = auditPath
 	manager, err := database.NewSchemaManager(cfg.Server.Database.URL)
 	if err != nil {
@@ -713,7 +886,11 @@ func TestPrintComplianceDataSummaryUsesConfiguredSQLiteAndAuditIntegrity(t *test
 	if err := os.MkdirAll(filepath.Dir(auditPath), 0700); err != nil {
 		t.Fatal(err)
 	}
-	auditEntry := `{"id":"01KB0S9QYJAHQ6JJ1ZZ7N4JX4R","prev":"0000000000000000000000000000000000000000000000000000000000000000"}` + "\n"
+	anchorHash := strings.Repeat("a", 64)
+	if err := os.WriteFile(logging.AuditAnchorPath(auditPath), []byte(anchorHash+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	auditEntry := `{"id":"01KB0S9QYJAHQ6JJ1ZZ7N4JX4R","prev":"` + anchorHash + `"}` + "\n"
 	if err := os.WriteFile(auditPath, []byte(auditEntry), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -1011,7 +1188,8 @@ func TestPrintInit_Pwsh(t *testing.T) {
 func TestGetDisplayAddress_ContainsPort(t *testing.T) {
 	cfg := config.DefaultAppConfig()
 	cfg.Server.Port = "8080"
-	got := getDisplayAddress(cfg)
+	t.Setenv("DOMAIN", "example.com")
+	got := getDisplayAddress(cfg, "8080")
 	if !strings.Contains(got, "8080") {
 		t.Errorf("getDisplayAddress: %q does not contain port '8080'", got)
 	}
@@ -1019,9 +1197,42 @@ func TestGetDisplayAddress_ContainsPort(t *testing.T) {
 
 func TestGetDisplayAddress_NonEmpty(t *testing.T) {
 	cfg := config.DefaultAppConfig()
-	got := getDisplayAddress(cfg)
+	t.Setenv("DOMAIN", "example.com")
+	got := getDisplayAddress(cfg, "8080")
 	if got == "" {
-		t.Error("getDisplayAddress: returned empty string")
+		t.Error("getDisplayAddress: returned empty string for detected public host")
+	}
+}
+
+func TestStartupBannerURLsOmitUnresolvedHost(t *testing.T) {
+	if got := startupBannerURLs(""); len(got) != 0 {
+		t.Errorf("startupBannerURLs for unresolved host = %v, want no URL", got)
+	}
+}
+
+func TestUpdateCommandRejectsUnlistedRollbackVerb(t *testing.T) {
+	var exitCode int
+	var stderr string
+	stdout := captureStdout(func() {
+		stderr = captureStderr(func() {
+			defer func() {
+				if recovered := recover(); recovered != nil {
+					if request, ok := recovered.(exitRequest); ok {
+						exitCode = request.code
+					}
+				}
+			}()
+			handleUpdateCommand("rollback", "")
+		})
+	})
+	if exitCode != 2 {
+		t.Errorf("rollback command exit code = %d, want usage code 2", exitCode)
+	}
+	if stdout != "" {
+		t.Errorf("rollback command stdout = %q, want empty", stdout)
+	}
+	if !strings.Contains(stderr, "unknown update command") {
+		t.Errorf("rollback command stderr = %q, want usage error", stderr)
 	}
 }
 
@@ -1056,6 +1267,15 @@ func TestPrintHelp_ContainsVersionFlag(t *testing.T) {
 
 func TestPrintVersion_NoPanic(t *testing.T) {
 	captureStdout(func() { printVersion() })
+}
+
+func TestPrintVersionFirstLineIncludesShortCommit(t *testing.T) {
+	out := captureStdout(printVersion)
+	firstLine := strings.SplitN(out, "\n", 2)[0]
+	want := filepath.Base(os.Args[0]) + " " + version.GetVersion() + " (" + version.GetShortCommitID() + ")"
+	if firstLine != want {
+		t.Errorf("printVersion first line = %q, want %q", firstLine, want)
+	}
 }
 
 func TestPrintVersion_ContainsBuilt(t *testing.T) {
@@ -1399,8 +1619,8 @@ func TestCheckStatus_InvalidConfig_Returns1(t *testing.T) {
 	if result != 1 {
 		t.Fatalf("checkStatus returned %d, want 1", result)
 	}
-	if stdout != "" {
-		t.Errorf("checkStatus stdout = %q, want empty for an error", stdout)
+	if !strings.Contains(stdout, "Server Status: Stopped") {
+		t.Errorf("checkStatus stdout = %q, want the stopped status", stdout)
 	}
 	if !strings.Contains(stderr, "server is stopped") {
 		t.Errorf("checkStatus stderr = %q, want the stopped status", stderr)
@@ -1440,8 +1660,8 @@ func TestPrintVersion_ContainsVersionString(t *testing.T) {
 
 func TestPrintVersion_ContainsCommit(t *testing.T) {
 	out := captureStdout(printVersion)
-	if !strings.Contains(out, "Commit:") {
-		t.Error("printVersion: output should contain 'Commit:'")
+	if strings.Contains(out, "Commit:") {
+		t.Errorf("printVersion: duplicate commit metadata line is forbidden by the version format: %q", out)
 	}
 }
 
@@ -1451,11 +1671,8 @@ func TestPrintVersion_WithOfficialSite(t *testing.T) {
 	defer func() { version.OfficialSite = origSite }()
 
 	out := captureStdout(printVersion)
-	if !strings.Contains(out, "Site:") {
-		t.Error("printVersion: output should contain 'Site:' when OfficialSite is set")
-	}
-	if !strings.Contains(out, "https://example.com") {
-		t.Error("printVersion: output should contain the official site URL")
+	if strings.Contains(out, "Site:") || strings.Contains(out, "https://example.com") {
+		t.Errorf("printVersion: output must match the exact version format without site metadata: %q", out)
 	}
 }
 

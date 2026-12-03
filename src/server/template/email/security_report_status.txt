@@ -1,0 +1,10 @@
+Subject: {status_subject}
+---
+{status_message}
+
+{tracking_id_label} {tracking_id}
+{status_label} {status}
+{cve_line}
+
+{app_name}
+{app_url}

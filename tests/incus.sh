@@ -46,7 +46,7 @@ INCUS_IMAGE_OPENRC="images:alpine/3.24"
 
 # Resource caps for every instance (the counterparts of DOCKER_CPUS and DOCKER_MEM); override from the environment
 INCUS_CPUS="${INCUS_CPUS:-2}"
-INCUS_MEM="${INCUS_MEM:-4GiB}"
+INCUS_MEM="${INCUS_MEM:-6GiB}"
 INCUS_CPU_PRIORITY="${INCUS_CPU_PRIORITY:-2}"
 INCUS_OP_TIMEOUT="${INCUS_OP_TIMEOUT:-60}"
 INCUS_INSTALL_TIMEOUT="${INCUS_INSTALL_TIMEOUT:-900}"
@@ -147,7 +147,7 @@ __operator_token() {
         "/etc/${INTERNAL_ORG}/${INTERNAL_NAME}/secrets.yml" 2>/dev/null
 }
 # The health helper asks for JSON: without an Accept header a curl client gets plain text and every jq check below would fail
-__healthz() { curl -q -LSsf --max-time 10 -H 'Accept: application/json' "$(__api)"; }
+__healthz() { curl -q -LSsff --max-time 10 -H 'Accept: application/json' "$(__api)"; }
 __healthz_up() { __healthz | jq -e '.status' >/dev/null; }
 __status_matches_health() {
     local expected output result
@@ -260,7 +260,7 @@ __check "restart replaced the process" test "$(__svc_pid)" != "$OLD_PID"
 echo "=== [$INIT_MODE] Service stop and start ==="
 ${PROJECT_NAME} --service stop
 __check "service stopped" __wait_for 30 __svc_stopped
-__check_not "health endpoint is down while stopped" curl -q -LSsf --max-time 3 "$(__api)"
+__check_not "health endpoint is down while stopped" curl -q -LSsff --max-time 3 "$(__api)"
 if ${PROJECT_NAME} --status >/dev/null 2>&1; then
     __fail "--status returned success while the service is stopped"
 else
@@ -272,13 +272,13 @@ __check "health endpoint answers after start" __wait_for 60 __healthz_up
 
 echo "=== API Endpoint Tests ==="
 # JSON response (default)
-curl -q -LSsf http://localhost:$(__port)/api/v1/server/healthz || __fail "/api/v1/server/healthz"
+curl -q -LSsff http://localhost:$(__port)/api/v1/server/healthz || __fail "/api/v1/server/healthz"
 # .txt extension (plain text)
-curl -q -LSsf http://localhost:$(__port)/api/v1/server/healthz.txt || __fail "/api/v1/server/healthz.txt"
+curl -q -LSsff http://localhost:$(__port)/api/v1/server/healthz.txt || __fail "/api/v1/server/healthz.txt"
 # Accept: application/json
-curl -q -LSsf -H 'Accept: application/json' http://localhost:$(__port)/server/healthz || __fail "Accept JSON"
+curl -q -LSsff -H 'Accept: application/json' http://localhost:$(__port)/server/healthz || __fail "Accept JSON"
 # Accept: text/plain
-curl -q -LSsf -H 'Accept: text/plain' http://localhost:$(__port)/server/healthz || __fail "Accept text/plain"
+curl -q -LSsff -H 'Accept: text/plain' http://localhost:$(__port)/server/healthz || __fail "Accept text/plain"
 if BASE_URL="$(__base_url)" bash "${TEST_TMP_DIR}/test_content_negotiation.sh"; then
     __pass "comprehensive route content-negotiation suite"
 else
@@ -286,22 +286,22 @@ else
 fi
 
 echo "=== Project-Specific Endpoint Tests ==="
-if curl -q -LSsf --max-time 15 -H 'Accept: application/json' "http://localhost:$(__port)/api/v1/engines" | grep -- '"ok"[[:space:]]*:[[:space:]]*true' >/dev/null; then
+if curl -q -LSsff --max-time 15 -H 'Accept: application/json' "http://localhost:$(__port)/api/v1/engines" | grep -- '"ok"[[:space:]]*:[[:space:]]*true' >/dev/null; then
     __pass "Video engines API"
 else
     __fail "Video engines API"
 fi
-if curl -q -LSsf --max-time 15 -H 'Accept: application/json' "http://localhost:$(__port)/api/v1/bangs" | grep -- '"ok"[[:space:]]*:[[:space:]]*true' >/dev/null; then
+if curl -q -LSsff --max-time 15 -H 'Accept: application/json' "http://localhost:$(__port)/api/v1/bangs" | grep -- '"ok"[[:space:]]*:[[:space:]]*true' >/dev/null; then
     __pass "Bang shortcuts API"
 else
     __fail "Bang shortcuts API"
 fi
-if curl -q -LSsf --max-time 15 -H 'Accept: text/html' -H 'User-Agent: Mozilla/5.0' "http://localhost:$(__port)/" | grep -i -- '<html' >/dev/null; then
+if curl -q -LSsff --max-time 15 -H 'Accept: text/html' -H 'User-Agent: Mozilla/5.0' "http://localhost:$(__port)/" | grep -i -- '<html' >/dev/null; then
     __pass "Search home page"
 else
     __fail "Search home page"
 fi
-if curl -q -LSsf --max-time 15 -H 'Accept: text/html' -H 'User-Agent: Mozilla/5.0' "http://localhost:$(__port)/server/preferences" | grep -i -- 'preferences' >/dev/null; then
+if curl -q -LSsff --max-time 15 -H 'Accept: text/html' -H 'User-Agent: Mozilla/5.0' "http://localhost:$(__port)/server/preferences" | grep -i -- 'preferences' >/dev/null; then
     __pass "Visitor preferences page"
 else
     __fail "Visitor preferences page"
@@ -309,7 +309,7 @@ fi
 
 echo "=== Open API Smoke Test ==="
 # No token needed for the public endpoints; MCP, metrics and token routes are checked separately (a missing token answers 401)
-if curl -q -LSsf -H 'Accept: application/json' http://localhost:$(__port)/server/healthz | grep -- '"status"' >/dev/null; then __pass "Health endpoint works"; else __fail "Health endpoint"; fi
+if curl -q -LSsff -H 'Accept: application/json' http://localhost:$(__port)/server/healthz | grep -- '"status"' >/dev/null; then __pass "Health endpoint works"; else __fail "Health endpoint"; fi
 
 echo "=== Owner and Operator Token Tests ==="
 OPERATOR_TOKEN=$(__operator_token)
@@ -318,13 +318,13 @@ if [[ "${OPERATOR_TOKEN}" =~ ^adm_[A-Za-z0-9]{32}$ ]]; then
 else
     __fail "server.token is missing or malformed in secrets.yml"
 fi
-AUTH_MISSING_STATUS=$(curl -q -LSs --max-time 15 -o /dev/null -w "%{http_code}" "$(__base_url)/api/v1/server/auth/check" || echo "000")
+AUTH_MISSING_STATUS=$(curl -q -LSsf --max-time 15 -o /dev/null -w "%{http_code}" "$(__base_url)/api/v1/server/auth/check" || true)
 __check "auth check rejects a missing token" test "$AUTH_MISSING_STATUS" = 401
-AUTH_INVALID_STATUS=$(curl -q -LSs --max-time 15 -o /dev/null -w "%{http_code}" -H 'Authorization: Bearer invalid-token' "$(__base_url)/api/v1/server/auth/check" || echo "000")
+AUTH_INVALID_STATUS=$(curl -q -LSsf --max-time 15 -o /dev/null -w "%{http_code}" -H 'Authorization: Bearer invalid-token' "$(__base_url)/api/v1/server/auth/check" || true)
 __check "auth check rejects an invalid token" test "$AUTH_INVALID_STATUS" = 401
-AUTH_OPERATOR_KIND=$(curl -q -LSsf --max-time 15 -H 'Accept: application/json' -H "Authorization: Bearer ${OPERATOR_TOKEN}" "$(__base_url)/api/v1/server/auth/check" | jq -r '.data.kind // empty' 2>/dev/null || true)
+AUTH_OPERATOR_KIND=$(curl -q -LSsff --max-time 15 -H 'Accept: application/json' -H "Authorization: Bearer ${OPERATOR_TOKEN}" "$(__base_url)/api/v1/server/auth/check" | jq -r '.data.kind // empty' 2>/dev/null || true)
 __check "auth check accepts server.token" test "$AUTH_OPERATOR_KIND" = operator
-OWNER_TOKEN_RESPONSE=$(curl -q -LSs --max-time 30 -H 'Accept: application/json' -w "\n%{http_code}" -X POST "$(__base_url)/api/v1/server/preferences/tokens/primary" || true)
+OWNER_TOKEN_RESPONSE=$(curl -q -LSsf --max-time 30 -H 'Accept: application/json' -w "\n%{http_code}" -X POST "$(__base_url)/api/v1/server/preferences/tokens/primary" || true)
 OWNER_TOKEN_STATUS=$(printf '%s\n' "$OWNER_TOKEN_RESPONSE" | tail -n1)
 API_TOKEN=$(printf '%s\n' "$OWNER_TOKEN_RESPONSE" | sed '$d' | jq -r '.data.owner_token // empty' 2>/dev/null || true)
 unset OWNER_TOKEN_RESPONSE
@@ -333,9 +333,9 @@ if [ "$OWNER_TOKEN_STATUS" = 201 ] && [[ "$API_TOKEN" =~ ^own_[A-Za-z0-9]{32}$ ]
 else
     __fail "primary owner token issuance returned an invalid response"
 fi
-AUTH_OWNER_KIND=$(curl -q -LSsf --max-time 15 -H 'Accept: application/json' -H "Authorization: Bearer ${API_TOKEN}" "$(__base_url)/api/v1/server/auth/check" | jq -r '.data.kind // empty' 2>/dev/null || true)
+AUTH_OWNER_KIND=$(curl -q -LSsff --max-time 15 -H 'Accept: application/json' -H "Authorization: Bearer ${API_TOKEN}" "$(__base_url)/api/v1/server/auth/check" | jq -r '.data.kind // empty' 2>/dev/null || true)
 __check "auth check accepts a primary owner token" test "$AUTH_OWNER_KIND" = owner
-REMOVED_STATUS_STATUS=$(curl -q -LSs --max-time 10 -o /dev/null -w "%{http_code}" "$(__base_url)/api/v1/status" 2>/dev/null || echo 000)
+REMOVED_STATUS_STATUS=$(curl -q -LSsf --max-time 10 -o /dev/null -w "%{http_code}" "$(__base_url)/api/v1/status" 2>/dev/null || true)
 __check "removed legacy status API route is absent" test "$REMOVED_STATUS_STATUS" = 404
 if [ -f "/usr/local/bin/${PROJECT_NAME}-cli" ] && [ -n "$API_TOKEN" ]; then
     CLI_HEALTH_OUTPUT=$("${PROJECT_NAME}-cli" --server "$(__base_url)" --token "$API_TOKEN" health 2>&1 || true)

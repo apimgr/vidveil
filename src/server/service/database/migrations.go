@@ -115,6 +115,12 @@ func (sm *SchemaManager) EnsureSchema() error {
 	if err := sm.ensureSecurityThanksColumns(ctx); err != nil {
 		return err
 	}
+	if err := sm.ensureSecurityReportLanguageColumn(ctx); err != nil {
+		return err
+	}
+	if err := sm.ensureSecurityReportCVEColumn(ctx); err != nil {
+		return err
+	}
 	if sm.appDB.cache != nil {
 		cacheCtx, cacheCancel := context.WithTimeout(ctx, TimeoutBulk)
 		if err := sm.appDB.SyncReadCache(cacheCtx); err != nil {
@@ -146,6 +152,34 @@ func (sm *SchemaManager) ensureSecurityThanksColumns(ctx context.Context) error 
 		if err := sm.writeExec(ctx, `ALTER TABLE security_thanks ADD COLUMN "`+name+`" `+definition); err != nil {
 			return fmt.Errorf("add security thanks column %s: %w", name, err)
 		}
+	}
+	return nil
+}
+
+func (sm *SchemaManager) ensureSecurityReportLanguageColumn(ctx context.Context) error {
+	columns, err := sm.tableColumns(ctx, "security_reports")
+	if err != nil {
+		return fmt.Errorf("inspect security reports schema: %w", err)
+	}
+	if columns["researcher_language"] {
+		return nil
+	}
+	if err := sm.writeExec(ctx, `ALTER TABLE security_reports ADD COLUMN researcher_language VARCHAR(255) NOT NULL DEFAULT 'en'`); err != nil {
+		return fmt.Errorf("add security report researcher language: %w", err)
+	}
+	return nil
+}
+
+func (sm *SchemaManager) ensureSecurityReportCVEColumn(ctx context.Context) error {
+	columns, err := sm.tableColumns(ctx, "security_reports")
+	if err != nil {
+		return fmt.Errorf("inspect security reports schema: %w", err)
+	}
+	if columns["cve_id"] {
+		return nil
+	}
+	if err := sm.writeExec(ctx, `ALTER TABLE security_reports ADD COLUMN cve_id VARCHAR(32)`); err != nil {
+		return fmt.Errorf("add security report CVE id: %w", err)
 	}
 	return nil
 }
@@ -503,6 +537,14 @@ func (sm *SchemaManager) getSQLiteDDL() []string {
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_scheduler_history_task ON scheduler_history(task_id)`,
 		`CREATE INDEX IF NOT EXISTS idx_scheduler_history_started ON scheduler_history(started_at)`,
+		`CREATE TABLE IF NOT EXISTS update_check_state (
+			id TEXT PRIMARY KEY,
+			channel TEXT NOT NULL,
+			current_version TEXT NOT NULL,
+			latest_version TEXT NOT NULL,
+			available INTEGER NOT NULL,
+			checked_at INTEGER NOT NULL
+		)`,
 
 		// App secrets table per AI.md PART 11
 		// Stores installation_secret, cookie_signing_key, csrf_token_secret
@@ -513,6 +555,10 @@ func (sm *SchemaManager) getSQLiteDDL() []string {
 			rotated_at DATETIME,
 			expires_at DATETIME,
 			previous_value TEXT
+		)`,
+		`CREATE TABLE IF NOT EXISTS token_view_nonces (
+			nonce TEXT PRIMARY KEY,
+			expires_at INTEGER NOT NULL
 		)`,
 		// Remote snapshot restore uses this lease to pause ordinary writes while
 		// it copies the archive in bounded transactions.
@@ -569,11 +615,13 @@ func (sm *SchemaManager) getSQLiteDDL() []string {
 			body_enc BLOB NOT NULL,
 			body_alg VARCHAR(16) NOT NULL,
 			contact_enc BLOB,
+			researcher_language VARCHAR(255) NOT NULL DEFAULT 'en',
 			credit_pref VARCHAR(8) NOT NULL DEFAULT 'no',
 			credit_name VARCHAR(100),
 			researcher_comment TEXT NOT NULL DEFAULT '',
 			disclosure_date DATE,
 			cve_requested BOOLEAN NOT NULL DEFAULT FALSE,
+			cve_id VARCHAR(32),
 			token_hash VARCHAR(64) NOT NULL,
 			token_last_used DATE,
 			created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,

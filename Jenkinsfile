@@ -29,12 +29,12 @@ pipeline {
 
         // Active provider: GitHub. To point this pipeline at Gitea, Forgejo,
         // GitLab, or Docker Hub instead, set GIT_FQDN to that provider's host
-        // (omit for Docker Hub), GIT_TOKEN to a credentials() lookup for a
-        // named secret text credential on that provider, and REGISTRY to
+        // (omit for Docker Hub), GIT_TOKEN_CREDENTIAL_ID to a secret-text
+        // credential ID for that provider, and REGISTRY to
         // "{provider_registry_host}/${PROJECT_ORG}/${INTERNAL_NAME}"
         // (Docker Hub REGISTRY is "docker.io/${PROJECT_ORG}/${INTERNAL_NAME}")
         GIT_FQDN = 'github.com'
-        GIT_TOKEN = credentials('github-token')
+        GIT_TOKEN_CREDENTIAL_ID = 'github-token'
         REGISTRY = "ghcr.io/${PROJECT_ORG}/${INTERNAL_NAME}"
     }
 
@@ -43,7 +43,7 @@ pipeline {
             agent { label 'amd64' }
             steps {
                 script {
-                    if (env.TAG_NAME?.endsWith('-beta')) {
+                    if ((env.TAG_NAME ?: '') ==~ /^\d{14}-beta$/) {
                         env.BUILD_TYPE = 'beta'
                         env.VERSION = env.TAG_NAME
                     } else if (env.TAG_NAME) {
@@ -561,10 +561,6 @@ pipeline {
 
         stage('Test') {
             agent { label 'amd64' }
-            when {
-                beforeAgent true
-                expression { !isScheduledBuildAtUtcHour(4) }
-            }
             steps {
                 sh '''
                     docker run --rm \
@@ -864,7 +860,11 @@ pipeline {
             agent { label 'amd64' }
             when {
                 beforeAgent true
-                expression { !isScheduledBuildAtUtcHour(4) }
+                anyOf {
+                    branch 'main'
+                    buildingTag()
+                }
+                expression { !isScheduledBuildAtUtcHour(3) && !isScheduledBuildAtUtcHour(4) }
             }
             steps {
                 script {
@@ -879,9 +879,11 @@ pipeline {
                         tags += " -t ${REGISTRY}:beta"
                     }
 
-                    sh """
-                        echo "\${GIT_TOKEN}" | docker login ${REGISTRY.split('/')[0]} -u ${PROJECT_ORG} --password-stdin
-                    """
+                    withCredentials([string(credentialsId: GIT_TOKEN_CREDENTIAL_ID, variable: 'GIT_TOKEN')]) {
+                        sh """
+                            echo "\${GIT_TOKEN}" | docker login ${REGISTRY.split('/')[0]} -u ${PROJECT_ORG} --password-stdin
+                        """
+                    }
 
                     sh """
                         docker buildx create --name multiarch-builder --use 2>/dev/null || docker buildx use multiarch-builder
@@ -892,10 +894,15 @@ pipeline {
                             --build-arg COMMIT_ID="${COMMIT_ID}" \
                             --build-arg BUILD_DATE="${BUILD_DATE}" \
                             --build-arg BUILD_EPOCH="${BUILD_EPOCH}" \
+                            --build-arg OFFICIAL_SITE="${OFFICIAL_SITE}" \
                             --label "org.opencontainers.image.vendor=${PROJECT_ORG}" \
                             --label "org.opencontainers.image.authors=${PROJECT_ORG}" \
                             --label "org.opencontainers.image.title=${PROJECT_NAME}" \
-                            --label "org.opencontainers.image.base.name=alpine" \
+                            --label "maintainer=${PROJECT_ORG}" \
+                            --label "org.opencontainers.image.schema-version=${VERSION}" \
+                            --label "org.opencontainers.image.vcs-type=Git" \
+                            --label "com.github.containers.toolbox=false" \
+                            --label "org.opencontainers.image.base.name=${PROJECT_NAME}" \
                             --label "org.opencontainers.image.description=${PROJECT_NAME} - standard image (alpine)" \
                             --label "org.opencontainers.image.licenses=MIT" \
                             --label "org.opencontainers.image.version=${VERSION}" \
@@ -907,7 +914,11 @@ pipeline {
                             --annotation "manifest:org.opencontainers.image.vendor=${PROJECT_ORG}" \
                             --annotation "manifest:org.opencontainers.image.authors=${PROJECT_ORG}" \
                             --annotation "manifest:org.opencontainers.image.title=${PROJECT_NAME}" \
-                            --annotation "manifest:org.opencontainers.image.base.name=alpine" \
+                            --annotation "manifest:maintainer=${PROJECT_ORG}" \
+                            --annotation "manifest:org.opencontainers.image.schema-version=${VERSION}" \
+                            --annotation "manifest:org.opencontainers.image.vcs-type=Git" \
+                            --annotation "manifest:com.github.containers.toolbox=false" \
+                            --annotation "manifest:org.opencontainers.image.base.name=${PROJECT_NAME}" \
                             --annotation "manifest:org.opencontainers.image.description=${PROJECT_NAME} - standard image (alpine)" \
                             --annotation "manifest:org.opencontainers.image.licenses=MIT" \
                             --annotation "manifest:org.opencontainers.image.version=${VERSION}" \
@@ -929,13 +940,16 @@ pipeline {
             agent { label 'amd64' }
             when {
                 beforeAgent true
+                branch 'main'
                 expression { !isScheduledBuildAtUtcHour(3) }
             }
             steps {
                 script {
-                    sh """
-                        echo "\${GIT_TOKEN}" | docker login ${REGISTRY.split('/')[0]} -u ${PROJECT_ORG} --password-stdin
-                    """
+                    withCredentials([string(credentialsId: GIT_TOKEN_CREDENTIAL_ID, variable: 'GIT_TOKEN')]) {
+                        sh """
+                            echo "\${GIT_TOKEN}" | docker login ${REGISTRY.split('/')[0]} -u ${PROJECT_ORG} --password-stdin
+                        """
+                    }
 
                     sh """
                         docker buildx create --name multiarch-builder --use 2>/dev/null || docker buildx use multiarch-builder
@@ -946,10 +960,15 @@ pipeline {
                             --build-arg COMMIT_ID="${COMMIT_ID}" \
                             --build-arg BUILD_DATE="${BUILD_DATE}" \
                             --build-arg BUILD_EPOCH="${BUILD_EPOCH}" \
+                            --build-arg OFFICIAL_SITE="${OFFICIAL_SITE}" \
                             --label "org.opencontainers.image.vendor=${PROJECT_ORG}" \
                             --label "org.opencontainers.image.authors=${PROJECT_ORG}" \
                             --label "org.opencontainers.image.title=${PROJECT_NAME}" \
-                            --label "org.opencontainers.image.base.name=alpine" \
+                            --label "maintainer=${PROJECT_ORG}" \
+                            --label "org.opencontainers.image.schema-version=${VERSION}" \
+                            --label "org.opencontainers.image.vcs-type=Git" \
+                            --label "com.github.containers.toolbox=false" \
+                            --label "org.opencontainers.image.base.name=${PROJECT_NAME}" \
                             --label "org.opencontainers.image.description=${PROJECT_NAME} - development image (alpine, debug mode)" \
                             --label "org.opencontainers.image.licenses=MIT" \
                             --label "org.opencontainers.image.version=${VERSION}" \
@@ -961,7 +980,11 @@ pipeline {
                             --annotation "manifest:org.opencontainers.image.vendor=${PROJECT_ORG}" \
                             --annotation "manifest:org.opencontainers.image.authors=${PROJECT_ORG}" \
                             --annotation "manifest:org.opencontainers.image.title=${PROJECT_NAME}" \
-                            --annotation "manifest:org.opencontainers.image.base.name=alpine" \
+                            --annotation "manifest:maintainer=${PROJECT_ORG}" \
+                            --annotation "manifest:org.opencontainers.image.schema-version=${VERSION}" \
+                            --annotation "manifest:org.opencontainers.image.vcs-type=Git" \
+                            --annotation "manifest:com.github.containers.toolbox=false" \
+                            --annotation "manifest:org.opencontainers.image.base.name=${PROJECT_NAME}" \
                             --annotation "manifest:org.opencontainers.image.description=${PROJECT_NAME} - development image (alpine, debug mode)" \
                             --annotation "manifest:org.opencontainers.image.licenses=MIT" \
                             --annotation "manifest:org.opencontainers.image.version=${VERSION}" \

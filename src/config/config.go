@@ -3,6 +3,7 @@ package config
 
 import (
 	"bytes"
+	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
@@ -26,6 +27,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/apimgr/vidveil/src/common/i18n"
 	paths "github.com/apimgr/vidveil/src/paths"
 	"github.com/apimgr/vidveil/src/server/service/system"
 	"golang.org/x/net/publicsuffix"
@@ -236,9 +238,11 @@ func (body LocalizedContentBody) Resolve(language string) string {
 
 // ServerSettings holds the server section of the aggregate runtime configuration.
 type ServerSettings struct {
+	I18N I18NConfig `yaml:"i18n"`
 	// Port: single (HTTP) or dual (HTTP,HTTPS) e.g., "8090" or "8090,64453"
 	Port    string `yaml:"port"`
 	FQDN    string `yaml:"fqdn"`
+	Host    string `yaml:"host"`
 	Address string `yaml:"address"`
 	// BaseURL is the URL path prefix per AI.md PART 12.
 	// Priority: X-Forwarded-Prefix > X-Forwarded-Path > X-Script-Name > this value > "/"
@@ -363,6 +367,12 @@ type ServerSettings struct {
 	// per AI.md PART 12 "Cookie Consent Banner" (server.privacy.consent.*,
 	// server.privacy.data.sold)
 	Privacy PrivacyConfig `yaml:"privacy"`
+}
+
+// I18NConfig selects the default locale and the locales enabled by the server.
+type I18NConfig struct {
+	DefaultLanguage    string   `yaml:"default_language"`
+	AvailableLanguages []string `yaml:"available_languages"`
 }
 
 type ServerPagesConfig struct {
@@ -666,7 +676,7 @@ type I2PConfig struct {
 	InboundQuantity  int    `yaml:"inbound_quantity"`
 	OutboundQuantity int    `yaml:"outbound_quantity"`
 	SignatureType    int    `yaml:"signature_type"`
-	BootstrapTimeout string `yaml:"bootstrap_timeout"`
+	BootstrapTimeout int    `yaml:"bootstrap_timeout"`
 	Address          string `yaml:"-" json:"-"`
 }
 
@@ -681,7 +691,7 @@ func DefaultI2PConfig() I2PConfig {
 		InboundQuantity:  5,
 		OutboundQuantity: 5,
 		SignatureType:    7,
-		BootstrapTimeout: "5m",
+		BootstrapTimeout: 300,
 	}
 }
 
@@ -729,15 +739,31 @@ type EmailFromConfig struct {
 }
 
 // EmailNotificationsConfig holds email notification config per AI.md PART 17.
-// SMTP detection is automatic: empty Host triggers autodetect; a set Host triggers connection test.
-// Enabled is set at runtime (true when SMTP test passes); it is never stored in YAML.
+// SMTP availability is tracked by EmailService after its connection test.
 type EmailNotificationsConfig struct {
-	// Enabled is set at runtime by the startup SMTP check. Not stored in config file.
-	Enabled bool            `yaml:"-"`
-	SMTP    SMTPConfig      `yaml:"smtp"`
-	From    EmailFromConfig `yaml:"from"`
+	SMTP   SMTPConfig        `yaml:"smtp"`
+	From   EmailFromConfig   `yaml:"from"`
+	Events EmailEventsConfig `yaml:"events"`
 	// ReplyTo is optional. If set, it is included as a Reply-To header on all emails.
 	ReplyTo string `yaml:"reply_to,omitempty"`
+}
+
+// EmailEventsConfig controls optional email delivery by operator event.
+type EmailEventsConfig struct {
+	Startup          bool `yaml:"startup"`
+	Shutdown         bool `yaml:"shutdown"`
+	BackupComplete   bool `yaml:"backup_complete"`
+	BackupFailed     bool `yaml:"backup_failed"`
+	SSLExpiring      bool `yaml:"ssl_expiring"`
+	SSLRenewed       bool `yaml:"ssl_renewed"`
+	SSLRenewalFailed bool `yaml:"ssl_renewal_failed"`
+	SecurityAlert    bool `yaml:"security_alert"`
+	IPBlocked        bool `yaml:"ip_blocked"`
+	SchedulerError   bool `yaml:"scheduler_error"`
+	UpdateAvailable  bool `yaml:"update_available"`
+	UpdateInstalled  bool `yaml:"update_installed"`
+	UpdateFailed     bool `yaml:"update_failed"`
+	UpdateStaged     bool `yaml:"update_staged"`
 }
 
 // NotificationsConfig holds notification settings per AI.md PART 17
@@ -898,13 +924,13 @@ type LogsConfig struct {
 }
 
 type RemoteLogsConfig struct {
-	IncludeDebug bool               `yaml:"include_debug"`
-	Loki         RemoteLokiConfig   `yaml:"loki"`
-	Syslog       RemoteSyslogConfig `yaml:"syslog"`
+	Loki   RemoteLokiConfig   `yaml:"loki"`
+	Syslog RemoteSyslogConfig `yaml:"syslog"`
 }
 
 type RemoteLokiConfig struct {
 	Enabled       bool              `yaml:"enabled"`
+	ForwardDebug  bool              `yaml:"forward_debug"`
 	PushURL       string            `yaml:"push_url"`
 	TenantID      string            `yaml:"tenant_id"`
 	Auth          RemoteLokiAuth    `yaml:"auth"`
@@ -922,12 +948,13 @@ type RemoteLokiAuth struct {
 }
 
 type RemoteSyslogConfig struct {
-	Enabled   bool            `yaml:"enabled"`
-	Address   string          `yaml:"address"`
-	Transport string          `yaml:"transport"`
-	AppName   string          `yaml:"app_name"`
-	Facility  string          `yaml:"facility"`
-	TLS       RemoteSyslogTLS `yaml:"tls"`
+	Enabled      bool            `yaml:"enabled"`
+	ForwardDebug bool            `yaml:"forward_debug"`
+	Address      string          `yaml:"address"`
+	Transport    string          `yaml:"transport"`
+	AppName      string          `yaml:"app_name"`
+	Facility     string          `yaml:"facility"`
+	TLS          RemoteSyslogTLS `yaml:"tls"`
 }
 
 type RemoteSyslogTLS struct {
@@ -1416,18 +1443,16 @@ type RestoreConfig struct {
 	MaxArchiveSize  string `yaml:"max_archive_size"`
 	MaxExpandedSize string `yaml:"max_expanded_size"`
 	MaxFiles        int    `yaml:"max_files"`
-	MaxFileSize     string `yaml:"max_file_size"`
-	MaxRatio        int    `yaml:"max_ratio"`
+	MaxPathLength   int    `yaml:"max_path_length"`
 }
 
 // DefaultRestoreConfig returns the archive limits required by AI.md PART 21.
 func DefaultRestoreConfig() RestoreConfig {
 	return RestoreConfig{
-		MaxArchiveSize:  "1G",
-		MaxExpandedSize: "4G",
-		MaxFiles:        10000,
-		MaxFileSize:     "512M",
-		MaxRatio:        100,
+		MaxArchiveSize:  "20GB",
+		MaxExpandedSize: "50GB",
+		MaxFiles:        1000000,
+		MaxPathLength:   4096,
 	}
 }
 
@@ -1603,6 +1628,10 @@ type CacheConfig struct {
 	// TLS settings for secure connections
 	TLS           bool `yaml:"tls"`
 	TLSSkipVerify bool `yaml:"tls_skip_verify"`
+	// TLSCA, TLSCert, and TLSKey are names inside {config_dir}/ssl.
+	TLSCA   string `yaml:"tls_ca"`
+	TLSCert string `yaml:"tls_cert"`
+	TLSKey  string `yaml:"tls_key"`
 	// Connection pool
 	PoolSize int `yaml:"pool_size"`
 	MinIdle  int `yaml:"min_idle"`
@@ -2062,10 +2091,22 @@ func validateContactCaptcha(cfg *ServerContactPagesConfig, defaults ServerContac
 }
 
 // DefaultAppConfig returns an AppConfig with sensible defaults per AI.md
+func defaultAvailableLanguages() []string {
+	languages := make([]string, 0, len(i18n.SupportedLanguageRegistry))
+	for _, locale := range i18n.SupportedLanguageRegistry {
+		languages = append(languages, locale.Code)
+	}
+	return languages
+}
+
 func DefaultAppConfig() *AppConfig {
 	fqdn := getHostname()
+	host := GetFQDN()
 	// Per AI.md PART 5: Default port is random 64xxx (non-privileged, no root required)
 	defaultPort := fmt.Sprintf("%d", findUnusedPort())
+	if system.DetectServiceManager() == "container" {
+		defaultPort = "80"
+	}
 	// Per AI.md PART 14: default {api_version}; never hardcode "/api/v1" elsewhere.
 	defaultAPIVersion := "v1"
 	defaultAPIBase := "/api/" + defaultAPIVersion
@@ -2078,8 +2119,10 @@ func DefaultAppConfig() *AppConfig {
 		},
 		CLI: CLIConfig{BinaryDownload: CLIBinaryDownloadConfig{Dir: "{data_dir}/cli"}},
 		Server: ServerSettings{
+			I18N:       I18NConfig{DefaultLanguage: "en", AvailableLanguages: defaultAvailableLanguages()},
 			Port:       defaultPort,
 			FQDN:       fqdn,
+			Host:       host,
 			Address:    "[::]",
 			BaseURL:    "/",
 			APIVersion: defaultAPIVersion,
@@ -2121,67 +2164,10 @@ func DefaultAppConfig() *AppConfig {
 				Sitemap:        SEOSitemapConfig{MaxURLs: 50000},
 				Feed:           SEOFeedConfig{MaxItems: 50},
 			},
-			PIDFile: true,
-			Contact: ContactConfig{
-				Admin: ContactRoleConfig{
-					Email:    "admin@" + fqdn,
-					Webhooks: map[string]string{},
-				},
-				Security: ContactRoleConfig{
-					Email:    "security@" + fqdn,
-					Webhooks: map[string]string{},
-				},
-				Abuse: ContactRoleConfig{
-					Email:    "",
-					Webhooks: map[string]string{},
-				},
-				DPO: DPOContactConfig{},
-				General: ContactRoleConfig{
-					Email:    "",
-					Webhooks: map[string]string{},
-				},
-			},
-			Notifications: NotificationsConfig{
-				WebUI: WebUINotificationsConfig{Position: "top-right", Duration: 3, WarningDuration: 5},
-				DatabaseError: DatabaseErrorConfig{
-					Enabled: true, Failures: 3, Repeat: "24h",
-				},
-				DiskLow: DiskLowConfig{
-					Enabled: true, ThresholdPercent: 85, Repeat: "24h",
-				},
-				Email: EmailNotificationsConfig{
-					SMTP: SMTPConfig{
-						Port: 587,
-						TLS:  "auto",
-					},
-					From: EmailFromConfig{
-						Email: "no-reply@" + fqdn,
-					},
-				},
-			},
-			Schedule: ScheduleConfig{
-				Timezone:      "America/New_York",
-				CatchUpWindow: "1h",
-				Tasks: map[string]ScheduleTaskConfig{
-					"ssl_renewal":      {Schedule: "0 3 * * *", Enabled: true, Timeout: "1h"},
-					"geoip_update":     {Schedule: "0 3 * * 0", Enabled: true, RetryOnFail: true, RetryDelay: "1h", Timeout: "1h"},
-					"blocklist_update": {Schedule: "0 4 * * *", Enabled: true, RetryOnFail: true, RetryDelay: "1h", Timeout: "1h"},
-					"security_cleanup": {Schedule: "30 3 * * *", Enabled: true, Timeout: "1h"},
-					"keyserver_retry":  {Schedule: "@every 15m", Enabled: true, Timeout: "1h"},
-					"cve_update":       {Schedule: "0 5 * * *", Enabled: true, RetryOnFail: true, RetryDelay: "1h", Timeout: "1h"},
-					"update_check":     {Schedule: "0 6 * * *", Enabled: true, Timeout: "1h"},
-					"token_cleanup":    {Schedule: "@every 15m", Enabled: true, Timeout: "1h"},
-					"ip_block_cleanup": {Schedule: "@every 1m", Enabled: true, Timeout: "1h"},
-					"log_rotation":     {Schedule: "0 0 * * *", Enabled: true, Timeout: "1h"},
-					"backup_daily":     {Schedule: "0 2 * * *", Enabled: true, Timeout: "1h"},
-					"backup_hourly":    {Schedule: "@hourly", Enabled: false, Timeout: "1h"},
-					"disk_check":       {Schedule: "@every 5m", Enabled: true, Timeout: "1h"},
-					"database_check":   {Schedule: "@every 1m", Enabled: true, Timeout: "1h"},
-					"healthcheck_self": {Schedule: "@every 5m", Enabled: true, Timeout: "1h"},
-					"tor_health":       {Schedule: "@every 10m", Enabled: true, Timeout: "1h"},
-					"i2p_health":       {Schedule: "@every 10m", Enabled: true, Timeout: "1h"},
-				},
-			},
+			PIDFile:       true,
+			Contact:       defaultContactConfig(fqdn),
+			Notifications: defaultNotificationsConfig(host),
+			Schedule:      defaultScheduleConfig(),
 			SSL: SSLConfig{
 				Enabled:  false,
 				CertPath: "",
@@ -2191,7 +2177,7 @@ func DefaultAppConfig() *AppConfig {
 				},
 			},
 			Metrics: MetricsConfig{
-				Enabled: false,
+				Enabled: true,
 				Root: MetricsRootConfig{
 					Enabled: true,
 				},
@@ -2489,57 +2475,124 @@ func DefaultAppConfig() *AppConfig {
 			},
 			Footer: FooterConfig{},
 		},
-		Search: SearchConfig{
-			DefaultEngines:     []string{},
-			ConcurrentRequests: 10,
-			EngineTimeout:      15,
-			ResultsPerPage:     50,
-			MaxPages:           10,
-			// Default minimum duration: 10 minutes (600 seconds)
-			MinDurationSeconds: 600,
-			// Default minimum relevance: 10.0 ensures at least one query word matches
-			MinRelevanceScore: 10.0,
-			FilterPremium:     true,
-			// Disabled by default - can cause issues with some engines
-			// Enable only for Cloudflare-protected sites
-			SpoofTLS: false,
-			AgeVerification: AgeVerificationConfig{
-				Enabled:    true,
-				CookieDays: 30,
-			},
-			// AI content filter - block deepfakes/AI-generated by default
-			AIFilter: AIFilterConfig{
-				Enabled:           true,
-				AllowUserOverride: true,
-				Keywords: []string{
-					"ai generated", "ai-generated", "ai porn", "ai-porn",
-					"deepfake", "deep fake", "deep-fake",
-					"ai model", "ai celebrity", "ai fake",
-					"generated porn", "synthetic", "artificially generated",
-					"neural network", "machine learning porn",
-					"fake celebrity", "celebrity deepfake",
-				},
-			},
-			// Thumbnail disk cache TTL: 24 hours by default
-			ThumbnailCacheTTL: 1440,
-			// Detail-page JSON-LD enrichment: off by default (extra upstream
-			// request per enriched result); when enabled, cap to the top 5
-			// results per engine with a 2s per-fetch budget so it can never
-			// make search results feel slow (fetches run concurrently and are
-			// bounded by the per-engine search deadline regardless)
-			DetailEnrichment: DetailEnrichmentConfig{
-				Enabled:    false,
-				MaxResults: 5,
-				Timeout:    2,
+		Search:  defaultSearchConfig(),
+		Engines: defaultEnginesConfig(),
+	}
+}
+
+func defaultSearchConfig() SearchConfig {
+	return SearchConfig{
+		DefaultEngines:     []string{},
+		ConcurrentRequests: 10,
+		EngineTimeout:      15,
+		ResultsPerPage:     50,
+		MaxPages:           10,
+		// Default minimum duration: 10 minutes (600 seconds)
+		MinDurationSeconds: 600,
+		// Default minimum relevance: 10.0 ensures at least one query word matches
+		MinRelevanceScore: 10.0,
+		FilterPremium:     true,
+		// Disabled by default - can cause issues with some engines
+		// Enable only for Cloudflare-protected sites
+		SpoofTLS: false,
+		AgeVerification: AgeVerificationConfig{
+			Enabled:    true,
+			CookieDays: 30,
+		},
+		// AI content filter - block deepfakes/AI-generated by default
+		AIFilter: defaultAIFilterConfig(),
+		// Thumbnail disk cache TTL: 24 hours by default
+		ThumbnailCacheTTL: 1440,
+		// Detail-page JSON-LD enrichment: off by default (extra upstream
+		// request per enriched result); when enabled, cap to the top 5
+		// results per engine with a 2s per-fetch budget so it can never
+		// make search results feel slow (fetches run concurrently and are
+		// bounded by the per-engine search deadline regardless)
+		DetailEnrichment: DetailEnrichmentConfig{
+			Enabled:    false,
+			MaxResults: 5,
+			Timeout:    2,
+		},
+	}
+}
+
+func defaultScheduleConfig() ScheduleConfig {
+	return ScheduleConfig{
+		Timezone:      "America/New_York",
+		CatchUpWindow: "1h",
+		Tasks: map[string]ScheduleTaskConfig{
+			"ssl_renewal":       {Schedule: "0 3 * * *", Enabled: true, Timeout: "1h"},
+			"geoip_update":      {Schedule: "0 3 * * 0", Enabled: true, Timeout: "1h"},
+			"blocklist_update":  {Schedule: "0 4 * * *", Enabled: true, RetryOnFail: true, RetryDelay: "1h", Timeout: "1h"},
+			"security_cleanup":  {Schedule: "30 3 * * *", Enabled: true, Timeout: "1h"},
+			"keyserver_retry":   {Schedule: "@every 15m", Enabled: true, Timeout: "1h"},
+			"cve_update":        {Schedule: "0 5 * * *", Enabled: true, RetryOnFail: true, RetryDelay: "1h", Timeout: "1h"},
+			"update_check":      {Schedule: "0 6 * * *", Enabled: true, Timeout: "1h"},
+			"token_cleanup":     {Schedule: "@every 15m", Enabled: true, Timeout: "1h"},
+			"ip_block_cleanup":  {Schedule: "@every 1m", Enabled: true, Timeout: "1h"},
+			"log_rotation":      {Schedule: "0 0 * * *", Enabled: true, Timeout: "1h"},
+			"backup_daily":      {Schedule: "0 2 * * *", Enabled: true, Timeout: "1h"},
+			"backup_hourly":     {Schedule: "@hourly", Enabled: false, Timeout: "1h"},
+			"disk_check":        {Schedule: "@every 5m", Enabled: true, Timeout: "1h"},
+			"database_check":    {Schedule: "@every 1m", Enabled: true, Timeout: "1h"},
+			"healthcheck_self":  {Schedule: "@every 5m", Enabled: true, Timeout: "1h"},
+			"health_probe":      {Schedule: "@every 30s", Enabled: true, Timeout: "1h"},
+			"public_ip_refresh": {Schedule: "@every 12h", Enabled: true, Timeout: "1h"},
+			"tor_health":        {Schedule: "@every 10m", Enabled: true, Timeout: "1h"},
+			"i2p_health":        {Schedule: "@every 10m", Enabled: true, Timeout: "1h"},
+		},
+	}
+}
+
+func defaultContactConfig(fqdn string) ContactConfig {
+	return ContactConfig{
+		Admin:    ContactRoleConfig{Email: "admin@" + fqdn, Webhooks: map[string]string{}},
+		Security: ContactRoleConfig{Email: "security@" + fqdn, Webhooks: map[string]string{}},
+		Abuse:    ContactRoleConfig{Webhooks: map[string]string{}},
+		DPO:      DPOContactConfig{},
+		General:  ContactRoleConfig{Webhooks: map[string]string{}},
+	}
+}
+
+func defaultNotificationsConfig(fqdn string) NotificationsConfig {
+	return NotificationsConfig{
+		WebUI:         WebUINotificationsConfig{Position: "top-right", Duration: 3, WarningDuration: 5},
+		DatabaseError: DatabaseErrorConfig{Enabled: true, Failures: 3, Repeat: "24h"},
+		DiskLow:       DiskLowConfig{Enabled: true, ThresholdPercent: 85, Repeat: "24h"},
+		Email: EmailNotificationsConfig{
+			SMTP: SMTPConfig{Port: 587, TLS: "auto"},
+			From: EmailFromConfig{Email: "no-reply@" + fqdn},
+			Events: EmailEventsConfig{
+				BackupFailed: true, SSLExpiring: true, SSLRenewalFailed: true,
+				SecurityAlert: true, SchedulerError: true,
+				UpdateInstalled: true, UpdateFailed: true, UpdateStaged: true,
 			},
 		},
-		Engines: EnginesConfig{
-			UserAgent: UserAgentConfig{
-				OS:             "windows",
-				Version:        "11",
-				Browser:        "chrome",
-				BrowserVersion: "131",
-			},
+	}
+}
+
+func defaultAIFilterConfig() AIFilterConfig {
+	return AIFilterConfig{
+		Enabled:           true,
+		AllowUserOverride: true,
+		Keywords: []string{
+			"ai generated", "ai-generated", "ai porn", "ai-porn",
+			"deepfake", "deep fake", "deep-fake",
+			"ai model", "ai celebrity", "ai fake",
+			"generated porn", "synthetic", "artificially generated",
+			"neural network", "machine learning porn",
+			"fake celebrity", "celebrity deepfake",
+		},
+	}
+}
+
+func defaultEnginesConfig() EnginesConfig {
+	return EnginesConfig{
+		UserAgent: UserAgentConfig{
+			OS:             "windows",
+			Version:        "11",
+			Browser:        "chrome",
+			BrowserVersion: "131",
 		},
 	}
 }
@@ -2654,8 +2707,7 @@ func LoadAppConfig(configDir, dataDir string) (*AppConfig, string, error) {
 	cfg.Server.Security.EncryptionKey = ""
 	cfg.Server.Security.EncryptionKeyVersion = 0
 	cfg.Server.Metrics.Auth.Tokens = MetricsTokensConfig{}
-	dec := yaml.NewDecoder(bytes.NewReader(data))
-	if err := dec.Decode(cfg); err != nil {
+	if err := UnmarshalConfigYAML(data, cfg); err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: failed to parse %s (%v), using default configuration\n", configPath, err)
 		cfg = DefaultAppConfig()
 		clearGeneratedSecretDefaults(cfg)
@@ -2781,7 +2833,16 @@ func loadMergedConfigFiles(configPath string, includeSecrets bool) ([]byte, []st
 	}
 	if baseInfo.Mode().Perm() != 0600 {
 		if err := os.Chmod(configPath, 0600); err != nil {
-			return nil, nil, nil, fmt.Errorf("secure %s: %w", configPath, err)
+			if baseInfo.Mode().Perm()&0022 != 0 {
+				return nil, nil, nil, fmt.Errorf("secure %s: group/world-writable mode cannot be repaired: %w", configPath, err)
+			}
+			log.Printf("config: using read-only %s without changing mode %04o: %v", configPath, baseInfo.Mode().Perm(), err)
+		} else if refreshed, statErr := os.Stat(configPath); statErr == nil {
+			if refreshed.Mode().Perm() != 0600 {
+				return nil, nil, nil, fmt.Errorf("verify secured %s: expected mode 0600, got %04o", configPath, refreshed.Mode().Perm())
+			}
+		} else {
+			return nil, nil, nil, fmt.Errorf("verify secured %s: %w", configPath, statErr)
 		}
 	}
 	baseData, err := os.ReadFile(configPath)
@@ -2863,17 +2924,22 @@ func loadMergedConfigFiles(configPath string, includeSecrets bool) ([]byte, []st
 		}
 		if info.Mode().Perm() != 0600 {
 			if chmodErr := os.Chmod(file, 0600); chmodErr != nil {
-				log.Printf("config: ignoring %s because mode 0600 could not be set: %v", file, chmodErr)
-				continue
+				if info.Mode().Perm()&0022 != 0 {
+					log.Printf("config: ignoring group/world-writable %s because mode 0600 could not be set: %v", file, chmodErr)
+					continue
+				}
+				log.Printf("config: using read-only %s without changing mode %04o: %v", file, info.Mode().Perm(), chmodErr)
 			}
-			info, infoErr = os.Stat(file)
-			if infoErr != nil {
-				log.Printf("config: ignoring %s because its mode could not be verified: %v", file, infoErr)
+			if refreshed, statErr := os.Stat(file); statErr == nil {
+				info = refreshed
+			} else {
+				log.Printf("config: ignoring %s because its mode could not be verified: %v", file, statErr)
 				continue
 			}
 		}
 		if info.Mode().Perm()&0022 != 0 {
-			return nil, nil, nil, fmt.Errorf("%s is group or world writable", file)
+			log.Printf("config: ignoring group/world-writable drop-in %s", file)
+			continue
 		}
 		data, readErr := os.ReadFile(file)
 		if readErr != nil {
@@ -3075,6 +3141,7 @@ func collectYAMLOverrides(base, overlay *yaml.Node, prefix string, output *[]str
 // Rule: If config setting is invalid, warn and replace with default. Never fail startup.
 func validateConfig(cfg *AppConfig) {
 	defaults := DefaultAppConfig()
+	validateI18NConfig(&cfg.Server.I18N, defaults.Server.I18N)
 	validateDataConfig(&cfg.Data, defaults.Data)
 	activeRequests := &cfg.Server.Limits.MaxActiveRequests
 	if activeRequests.Present && (activeRequests.Invalid || activeRequests.Value < 1 || activeRequests.Value > 65536) {
@@ -3082,6 +3149,7 @@ func validateConfig(cfg *AppConfig) {
 		*activeRequests = OptionalInt{Value: DefaultMaxActiveRequests(), Present: true}
 	}
 	validateDatabaseConfig(&cfg.Server.Database, defaults.Server.Database)
+	validateMetricsConfig(&cfg.Server.Metrics, defaults.Server.Metrics)
 	validateRemoteLogsConfig(&cfg.Server.Logs.Remote, defaults.Server.Logs.Remote)
 	validateLLMSConfig(&cfg.Web.LLMS)
 	if cfg.Web.Reports.RateLimitPerMinute <= 0 {
@@ -3124,8 +3192,11 @@ func validateConfig(cfg *AppConfig) {
 	}
 	validateSEOOptions(&cfg.Server.SEO, defaults.Server.SEO)
 
-	// Validate port (must be valid or use random per PART 8/12)
-	if cfg.Server.Port != "" {
+	// Validate port (invalid values use the configured random default per PART 5).
+	if strings.TrimSpace(cfg.Server.Port) == "" {
+		fmt.Fprintf(os.Stderr, "Warning: invalid empty server.port, using default %s\n", defaults.Server.Port)
+		cfg.Server.Port = defaults.Server.Port
+	} else {
 		// Parse port(s) - could be "8080" or "8080,8443"
 		ports := strings.Split(cfg.Server.Port, ",")
 		for _, p := range ports {
@@ -3237,6 +3308,86 @@ func validateConfig(cfg *AppConfig) {
 	}
 	validateMaintenanceConfig(&cfg.Server.Maintenance, defaults.Server.Maintenance)
 	validateRestoreConfig(&cfg.Server.Restore, defaults.Server.Restore)
+}
+
+func validateMetricsConfig(cfg *MetricsConfig, defaults MetricsConfig) {
+	if cfg == nil {
+		return
+	}
+	if !validMetricBuckets(cfg.DurationBuckets) {
+		fmt.Fprintln(os.Stderr, "Warning: invalid server.metrics.duration_buckets; using defaults")
+		cfg.DurationBuckets = append([]float64(nil), defaults.DurationBuckets...)
+	}
+	if !validMetricBuckets(cfg.SizeBuckets) {
+		fmt.Fprintln(os.Stderr, "Warning: invalid server.metrics.size_buckets; using defaults")
+		cfg.SizeBuckets = append([]float64(nil), defaults.SizeBuckets...)
+	}
+}
+
+func validMetricBuckets(buckets []float64) bool {
+	if len(buckets) == 0 {
+		return false
+	}
+	for i, bucket := range buckets {
+		if bucket <= 0 || math.IsNaN(bucket) || math.IsInf(bucket, 0) || i > 0 && bucket <= buckets[i-1] {
+			return false
+		}
+	}
+	return true
+}
+
+func validateI18NConfig(cfg *I18NConfig, defaults I18NConfig) {
+	validLanguages := make([]string, 0, len(cfg.AvailableLanguages))
+	seen := make(map[string]struct{}, len(cfg.AvailableLanguages))
+	for _, language := range cfg.AvailableLanguages {
+		language = strings.ToLower(strings.TrimSpace(language))
+		if _, ok := i18n.LocaleInfoFor(language); !ok {
+			fmt.Fprintf(os.Stderr, "Warning: invalid server.i18n.available_languages entry %q; using defaults\n", language)
+			cfg.AvailableLanguages = append([]string(nil), defaults.AvailableLanguages...)
+			validLanguages = nil
+			break
+		}
+		if _, ok := seen[language]; !ok {
+			seen[language] = struct{}{}
+			validLanguages = append(validLanguages, language)
+		}
+	}
+	if validLanguages != nil {
+		cfg.AvailableLanguages = validLanguages
+	}
+	requiredLanguages := []string{"en", "es", "fr", "de", "it", "ar"}
+	enabled := make(map[string]struct{}, len(cfg.AvailableLanguages))
+	for _, language := range cfg.AvailableLanguages {
+		enabled[language] = struct{}{}
+	}
+	for _, language := range requiredLanguages {
+		if _, ok := enabled[language]; !ok {
+			fmt.Fprintln(os.Stderr, "Warning: server.i18n.available_languages must include the six required locales; using defaults")
+			cfg.AvailableLanguages = append([]string(nil), defaults.AvailableLanguages...)
+			break
+		}
+	}
+	defaultLanguage := strings.ToLower(strings.TrimSpace(cfg.DefaultLanguage))
+	if _, ok := i18n.LocaleInfoFor(defaultLanguage); !ok {
+		fmt.Fprintln(os.Stderr, "Warning: invalid server.i18n.default_language; using en")
+		defaultLanguage = defaults.DefaultLanguage
+	}
+	if len(cfg.AvailableLanguages) == 0 {
+		cfg.AvailableLanguages = append([]string(nil), defaults.AvailableLanguages...)
+	}
+	defaultEnabled := false
+	for _, language := range cfg.AvailableLanguages {
+		if language == defaultLanguage {
+			defaultEnabled = true
+			break
+		}
+	}
+	if !defaultEnabled {
+		fmt.Fprintln(os.Stderr, "Warning: server.i18n.default_language is not enabled; using en")
+		defaultLanguage = defaults.DefaultLanguage
+		cfg.AvailableLanguages = append([]string(nil), defaults.AvailableLanguages...)
+	}
+	cfg.DefaultLanguage = defaultLanguage
 }
 
 func validateRemoteLogsConfig(remote *RemoteLogsConfig, defaults RemoteLogsConfig) {
@@ -3372,6 +3523,14 @@ func validateDatabaseConfig(cfg *DatabaseConfig, defaults DatabaseConfig) {
 		cfg.Driver = defaults.Driver
 		cfg.URL = defaults.URL
 	}
+	if cfg.Driver == "libsql" {
+		if err := validateLibSQLURL(cfg.URL); err != nil {
+			fmt.Fprintf(os.Stderr, "Warning: invalid server.database.url: %v; using the SQLite default\n", err)
+			cfg.Driver = defaults.Driver
+			cfg.URL = defaults.URL
+			cfg.Token = defaults.Token
+		}
+	}
 	if cfg.Cache.Path == "" {
 		cfg.Cache.Path = defaults.Cache.Path
 	}
@@ -3399,6 +3558,41 @@ func validateDatabaseConfig(cfg *DatabaseConfig, defaults DatabaseConfig) {
 		fmt.Fprintln(os.Stderr, "Warning: server.database.cache is supported only with libsql; disabling it")
 		cfg.Cache.Enabled = false
 	}
+}
+
+func validateLibSQLURL(rawURL string) error {
+	parsed, err := url.Parse(rawURL)
+	if err != nil || parsed.Host == "" {
+		return errors.New("must be a valid database URL with a hostname")
+	}
+	if parsed.Scheme == "libsql" || parsed.Scheme == "https" {
+		return nil
+	}
+	if parsed.Scheme != "http" {
+		return errors.New("must use libsql://, https://, or restricted http://")
+	}
+	host := parsed.Hostname()
+	if host == "" {
+		return errors.New("unencrypted HTTP is allowed only for loopback or private hosts")
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		if ip.IsLoopback() || ip.IsPrivate() {
+			return nil
+		}
+		return errors.New("unencrypted HTTP is allowed only for loopback or private hosts")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	addresses, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+	if err != nil || len(addresses) == 0 {
+		return errors.New("unencrypted HTTP host must resolve only to loopback or private addresses")
+	}
+	for _, address := range addresses {
+		if !address.IP.IsLoopback() && !address.IP.IsPrivate() {
+			return errors.New("unencrypted HTTP is allowed only when every resolved address is loopback or private")
+		}
+	}
+	return nil
 }
 
 func validateLLMSConfig(cfg *LLMSConfig) {
@@ -3578,7 +3772,7 @@ func validateRestoreConfig(cfg *RestoreConfig, defaults RestoreConfig) {
 		name  string
 		value *string
 		def   string
-	}{{"max_archive_size", &cfg.MaxArchiveSize, defaults.MaxArchiveSize}, {"max_expanded_size", &cfg.MaxExpandedSize, defaults.MaxExpandedSize}, {"max_file_size", &cfg.MaxFileSize, defaults.MaxFileSize}} {
+	}{{"max_archive_size", &cfg.MaxArchiveSize, defaults.MaxArchiveSize}, {"max_expanded_size", &cfg.MaxExpandedSize, defaults.MaxExpandedSize}} {
 		bytes, err := ParseSizeBytes(*field.value)
 		invalid := err != nil || bytes == 0
 		if !invalid && field.name == "max_archive_size" && bytes > maxInt64-(1<<20) {
@@ -3596,9 +3790,9 @@ func validateRestoreConfig(cfg *RestoreConfig, defaults RestoreConfig) {
 		fmt.Fprintf(os.Stderr, "Warning: invalid restore.max_files %d, using default %d\n", cfg.MaxFiles, defaults.MaxFiles)
 		cfg.MaxFiles = defaults.MaxFiles
 	}
-	if cfg.MaxRatio < 1 {
-		fmt.Fprintf(os.Stderr, "Warning: invalid restore.max_ratio %d, using default %d\n", cfg.MaxRatio, defaults.MaxRatio)
-		cfg.MaxRatio = defaults.MaxRatio
+	if cfg.MaxPathLength < 1 {
+		fmt.Fprintf(os.Stderr, "Warning: invalid restore.max_path_length %d, using default %d\n", cfg.MaxPathLength, defaults.MaxPathLength)
+		cfg.MaxPathLength = defaults.MaxPathLength
 	}
 }
 
@@ -3737,8 +3931,8 @@ func validateI2PConfig(cfg *I2PConfig, defaults I2PConfig) {
 		fmt.Fprintf(os.Stderr, "Warning: unsupported i2p.signature_type %d, using default %d\n", cfg.SignatureType, defaults.SignatureType)
 		cfg.SignatureType = defaults.SignatureType
 	}
-	if duration, err := time.ParseDuration(cfg.BootstrapTimeout); err != nil || duration < 30*time.Second || duration > 10*time.Minute {
-		fmt.Fprintf(os.Stderr, "Warning: invalid i2p.bootstrap_timeout %q, using default %q\n", cfg.BootstrapTimeout, defaults.BootstrapTimeout)
+	if cfg.BootstrapTimeout < 30 || cfg.BootstrapTimeout > 600 {
+		fmt.Fprintf(os.Stderr, "Warning: invalid i2p.bootstrap_timeout %d, using default %d\n", cfg.BootstrapTimeout, defaults.BootstrapTimeout)
 		cfg.BootstrapTimeout = defaults.BootstrapTimeout
 	}
 }
@@ -4253,21 +4447,13 @@ func hasConfiguredSecret(value interface{}) bool {
 // ParseBoolEnv parses a boolean value from an environment variable
 // Uses the full truthy/falsy value set from bool.go per AI.md PART 5
 func ParseBoolEnv(key string, defaultVal bool) bool {
-	val := os.Getenv(key)
-	if val == "" {
-		return defaultVal
-	}
-	result, err := ParseBool(val, defaultVal)
-	if err != nil {
-		return defaultVal
-	}
-	return result
+	return ParseBoolOrDefault(key, os.Getenv(key), defaultVal)
 }
 
 func getHostname() string {
 	hostname, err := os.Hostname()
 	if err != nil {
-		return "localhost"
+		return ""
 	}
 	return hostname
 }
@@ -4304,15 +4490,7 @@ func generateToken(length int) string {
 
 // isRunningInContainer detects if running in a container (tini as PID 1)
 func isRunningInContainer() bool {
-	// Check if PID 1 is tini
-	if data, err := os.ReadFile("/proc/1/comm"); err == nil {
-		return strings.TrimSpace(string(data)) == "tini"
-	}
-	// Check for container environment variables
-	if os.Getenv("container") != "" {
-		return true
-	}
-	return false
+	return system.DetectServiceManager() == "container"
 }
 
 // IsDevelopmentMode returns true if the configured mode is development.
@@ -4522,8 +4700,7 @@ func (w *ConfigWatcher) reload() {
 	// ignored rather than fatal (AI.md PART 5 never declares them errors).
 	// A genuine parse failure keeps the currently loaded config.
 	newCfg := DefaultAppConfig()
-	dec := yaml.NewDecoder(bytes.NewReader(data))
-	if err := dec.Decode(newCfg); err != nil {
+	if err := UnmarshalConfigYAML(data, newCfg); err != nil {
 		fmt.Printf("⚠️  Failed to parse config for reload: %v\n", err)
 		return
 	}
@@ -4568,10 +4745,13 @@ func preserveRestartRequiredSettings(current, next *AppConfig) []string {
 		next.Server.Address = current.Server.Address
 		reasons = append(reasons, "server.address")
 	}
-	if next.Server.SSL.Enabled != current.Server.SSL.Enabled || next.Server.SSL.CertPath != current.Server.SSL.CertPath {
+	if next.Server.SSL.Enabled != current.Server.SSL.Enabled {
 		next.Server.SSL.Enabled = current.Server.SSL.Enabled
+		reasons = append(reasons, "server.ssl.enabled")
+	}
+	if next.Server.SSL.CertPath != current.Server.SSL.CertPath {
 		next.Server.SSL.CertPath = current.Server.SSL.CertPath
-		reasons = append(reasons, "server.ssl")
+		reasons = append(reasons, "server.ssl.cert_path")
 	}
 	if next.Server.Database != current.Server.Database {
 		next.Server.Database = current.Server.Database
@@ -4625,6 +4805,45 @@ func configFilesFingerprint(configPath string) [32]byte {
 		} else {
 			content.Write(data)
 		}
+		content.WriteByte(0)
+	}
+
+	assetsDir := filepath.Join(filepath.Dir(configPath), "assets")
+	if err := filepath.WalkDir(assetsDir, func(path string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			content.WriteString(walkErr.Error())
+			content.WriteByte(0)
+			return nil
+		}
+		info, infoErr := os.Lstat(path)
+		if infoErr != nil {
+			content.WriteString(infoErr.Error())
+			content.WriteByte(0)
+			return nil
+		}
+		relativePath, relErr := filepath.Rel(assetsDir, path)
+		if relErr != nil {
+			return relErr
+		}
+		fmt.Fprintf(&content, "%s:%o:%d:%d", relativePath, info.Mode(), info.ModTime().UnixNano(), info.Size())
+		content.WriteByte(0)
+		if info.Mode()&os.ModeSymlink != 0 {
+			if target, targetErr := os.Readlink(path); targetErr == nil {
+				content.WriteString(target)
+				content.WriteByte(0)
+			}
+		} else if info.Mode().IsRegular() {
+			data, readErr := os.ReadFile(path)
+			if readErr != nil {
+				content.WriteString(readErr.Error())
+			} else {
+				content.Write(data)
+			}
+			content.WriteByte(0)
+		}
+		return nil
+	}); err != nil {
+		content.WriteString(err.Error())
 		content.WriteByte(0)
 	}
 	return sha256.Sum256(content.Bytes())
@@ -4698,49 +4917,43 @@ func GetDisplayHost(_ *AppConfig) string {
 		return ipv4
 	}
 
-	// Last resort (line 2457)
-	return fqdn
+	return ""
 }
 
-// GetFQDN returns the FQDN per AI.md PART 8
+// GetFQDN returns the best detected public host per AI.md PART 8.
 func GetFQDN() string {
-	// 1. DOMAIN env var (explicit user override)
-	if domain := os.Getenv("DOMAIN"); domain != "" {
-		return domain
-	}
+	hostname, _ := os.Hostname()
+	return resolveFQDNFromSources(os.Getenv("DOMAIN"), hostname, os.Getenv("HOSTNAME"), getGlobalIPv6(), getGlobalIPv4())
+}
 
-	// 2. os.Hostname() - cross-platform
-	if hostname, err := os.Hostname(); err == nil && hostname != "" {
-		if !isLoopback(hostname) {
-			return hostname
+func resolveFQDNFromSources(domain, hostname, environmentHostname, ipv6, ipv4 string) string {
+	for _, candidate := range strings.Split(domain, ",") {
+		if candidate = strings.TrimSpace(candidate); candidate != "" && !isLoopback(candidate) {
+			return candidate
 		}
 	}
-
-	// 3. $HOSTNAME env var (skip loopback)
-	if hostname := os.Getenv("HOSTNAME"); hostname != "" {
-		if !isLoopback(hostname) {
-			return hostname
+	for _, candidate := range []string{hostname, environmentHostname} {
+		if candidate = strings.TrimSpace(candidate); candidate != "" && !isLoopback(candidate) {
+			return candidate
 		}
 	}
-
-	// 4. Global IPv6 (preferred for modern networks)
-	if ipv6 := getGlobalIPv6(); ipv6 != "" {
+	if ipv6 != "" {
 		return ipv6
 	}
-
-	// 5. Global IPv4
-	if ipv4 := getGlobalIPv4(); ipv4 != "" {
+	if ipv4 != "" {
 		return ipv4
 	}
-
-	// Last resort (not recommended)
-	return "localhost"
+	return ""
 }
 
 // isLoopback checks if host is a loopback address per AI.md PART 8
 func isLoopback(host string) bool {
-	lower := strings.ToLower(host)
-	if lower == "localhost" {
+	host = strings.TrimSpace(host)
+	if parsedHost, _, err := net.SplitHostPort(host); err == nil {
+		host = parsedHost
+	}
+	host = strings.Trim(strings.TrimSuffix(host, "."), "[]")
+	if strings.EqualFold(host, "localhost") {
 		return true
 	}
 	if ip := net.ParseIP(host); ip != nil {
@@ -4771,36 +4984,88 @@ func isDevTLD(fqdn string) bool {
 	return false
 }
 
-// getGlobalIPv6 returns first global unicast IPv6 address per AI.md PART 8
+type detectedInterfaceAddress struct {
+	name string
+	up   bool
+	ip   net.IP
+}
+
+// getGlobalIPv6 returns the first public IPv6 address from a usable interface.
 func getGlobalIPv6() string {
-	addrs, err := net.InterfaceAddrs()
+	return getPublicInterfaceIP(6)
+}
+
+// getGlobalIPv4 returns the first public IPv4 address from a usable interface.
+func getGlobalIPv4() string {
+	return getPublicInterfaceIP(4)
+}
+
+func getPublicInterfaceIP(version int) string {
+	interfaces, err := net.Interfaces()
 	if err != nil {
 		return ""
 	}
-	for _, addr := range addrs {
-		if ipnet, ok := addr.(*net.IPNet); ok {
-			if ipnet.IP.To4() == nil && ipnet.IP.IsGlobalUnicast() {
-				return ipnet.IP.String()
+	addresses := make([]detectedInterfaceAddress, 0)
+	for _, networkInterface := range interfaces {
+		interfaceAddresses, addressErr := networkInterface.Addrs()
+		if addressErr != nil {
+			continue
+		}
+		for _, address := range interfaceAddresses {
+			ip, _, parseErr := net.ParseCIDR(address.String())
+			if parseErr == nil {
+				addresses = append(addresses, detectedInterfaceAddress{
+					name: networkInterface.Name,
+					up:   networkInterface.Flags&net.FlagUp != 0,
+					ip:   ip,
+				})
+			}
+		}
+	}
+	return firstPublicInterfaceIP(addresses, version)
+}
+
+func firstPublicInterfaceIP(addresses []detectedInterfaceAddress, version int) string {
+	for priority := 0; priority < 3; priority++ {
+		for _, address := range addresses {
+			if !address.up || isVirtualInterface(address.name) || interfacePriority(address.name) != priority {
+				continue
+			}
+			if (version == 4 && address.ip.To4() == nil) || (version == 6 && address.ip.To4() != nil) {
+				continue
+			}
+			if address.ip.IsGlobalUnicast() && !address.ip.IsPrivate() && !address.ip.IsLoopback() && !address.ip.IsLinkLocalUnicast() {
+				return address.ip.String()
 			}
 		}
 	}
 	return ""
 }
 
-// getGlobalIPv4 returns first global unicast IPv4 address per AI.md PART 8
-func getGlobalIPv4() string {
-	addrs, err := net.InterfaceAddrs()
-	if err != nil {
-		return ""
-	}
-	for _, addr := range addrs {
-		if ipnet, ok := addr.(*net.IPNet); ok {
-			if ip4 := ipnet.IP.To4(); ip4 != nil && ipnet.IP.IsGlobalUnicast() {
-				return ip4.String()
-			}
+func interfacePriority(name string) int {
+	for _, prefix := range []string{"eth", "en", "em"} {
+		if strings.HasPrefix(name, prefix) {
+			return 0
 		}
 	}
-	return ""
+	for _, prefix := range []string{"wlan", "wl", "wifi"} {
+		if strings.HasPrefix(name, prefix) {
+			return 1
+		}
+	}
+	return 2
+}
+
+func isVirtualInterface(name string) bool {
+	for _, prefix := range []string{
+		"lo", "docker", "br-", "veth", "incus", "lxc", "lxd", "virbr", "vnet",
+		"tun", "tap", "wg", "tailscale", "utun", "podman", "cni", "flannel", "calico",
+	} {
+		if strings.HasPrefix(name, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // APIBasePath returns the versioned API base path per AI.md PART 14
@@ -4814,25 +5079,36 @@ func (c *AppConfig) APIBasePath() string {
 	return "/api/" + ver
 }
 
-// GetPublicURL returns the public-facing URL for this server
-// Used by /api/autodiscover endpoint per AI.md PART 14
+// GetPublicURL returns a startup URL using detected host sources, never server.fqdn.
+// It returns an empty string when no host can be resolved.
 func (c *AppConfig) GetPublicURL() string {
-	// Use FQDN if configured
-	if c.Server.FQDN != "" {
-		return fmt.Sprintf("https://%s", c.Server.FQDN)
+	httpPort, httpsPort := ParsePorts(c.Server.Port, c.Server.SSL.Enabled)
+	protocol, port := "http", httpPort
+	if c.Server.SSL.Enabled || (httpPort == "" && httpsPort != "") {
+		protocol, port = "https", httpsPort
 	}
+	return buildPublicURL(GetFQDN(), protocol, port, c.Server.BaseURL)
+}
 
-	// Otherwise, build from address and port
-	scheme := "http"
-	host := c.Server.Address
-	if host == "" || host == "0.0.0.0" || host == "::" {
-		host = "localhost"
+func buildPublicURL(host, protocol, port, baseURL string) string {
+	host = strings.TrimSpace(host)
+	if host == "" {
+		return ""
 	}
-
-	// Port is a string, parse it
-	port := c.Server.Port
-
-	return fmt.Sprintf("%s://%s:%s", scheme, host, port)
+	if parsed := net.ParseIP(strings.Trim(host, "[]")); parsed != nil && parsed.To4() == nil {
+		host = "[" + strings.Trim(host, "[]") + "]"
+	}
+	if (protocol == "http" && port == "80") || (protocol == "https" && port == "443") {
+		port = ""
+	}
+	if port != "" {
+		host += ":" + port
+	}
+	baseURL = strings.Trim(baseURL, "/")
+	if baseURL != "" {
+		baseURL = "/" + baseURL
+	}
+	return protocol + "://" + host + baseURL
 }
 
 // validateSEOVerification validates SEO verification codes per AI.md PART 16.

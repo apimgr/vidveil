@@ -11,9 +11,9 @@ import "errors"
 // errGUIUnsupported is returned when the binary was not compiled with -tags gui.
 var errGUIUnsupported = errors.New("GUI not available: binary was not built with -tags gui")
 
-// Config holds the configuration passed to the GUI launcher.
+// GUIConfig holds the configuration passed to the GUI launcher.
 // Defined here (not in gui.go) so both stub and real builds share the same type.
-type Config struct {
+type GUIConfig struct {
 	ServerURL        string
 	Token            string
 	APIVersion       string
@@ -32,12 +32,12 @@ type Config struct {
 	ApplyUpdate      func() error
 }
 
-// IsAvailable returns false in standard (non-GUI) builds.
-func IsAvailable() bool {
+// IsGUIAvailable returns false in standard (non-GUI) builds.
+func IsGUIAvailable() bool {
 	return false
 }
 
 // Launch always returns errGUIUnsupported in standard builds.
-func Launch(_ *Config) error {
+func Launch(_ *GUIConfig) error {
 	return errGUIUnsupported
 }

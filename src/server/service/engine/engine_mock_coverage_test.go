@@ -14,6 +14,8 @@ import (
 	"github.com/apimgr/vidveil/src/config"
 	"github.com/apimgr/vidveil/src/mode"
 	"github.com/apimgr/vidveil/src/server/model"
+	svcmetrics "github.com/apimgr/vidveil/src/server/service/metric"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 )
 
 // ── mock SearchEngine ─────────────────────────────────────────────────────────
@@ -51,6 +53,34 @@ func newMgrWithMock(name string, results []model.VideoResult, err error, avail b
 		tier:    1,
 	}
 	return m
+}
+
+func TestEngineManagerRecordsPerEngineMetrics(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		searchErr error
+		wantError float64
+	}{
+		{name: "metrics-success"},
+		{name: "metrics-failure", searchErr: errors.New("provider unavailable"), wantError: 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			requests := svcmetrics.EngineRequestsTotal.WithLabelValues(test.name)
+			errors := svcmetrics.EngineErrorsTotal.WithLabelValues(test.name)
+			requestsBefore := testutil.ToFloat64(requests)
+			errorsBefore := testutil.ToFloat64(errors)
+			manager := newMgrWithMock(test.name, nil, test.searchErr, true)
+			if response := manager.Search(context.Background(), "test query", 1, []string{test.name}, ""); response == nil {
+				t.Fatal("Search returned nil response")
+			}
+			if got := testutil.ToFloat64(requests) - requestsBefore; got != 1 {
+				t.Errorf("engine request metric delta = %v, want 1", got)
+			}
+			if got := testutil.ToFloat64(errors) - errorsBefore; got != test.wantError {
+				t.Errorf("engine error metric delta = %v, want %v", got, test.wantError)
+			}
+		})
+	}
 }
 
 // validResult creates a VideoResult that passes all filters.

@@ -373,7 +373,13 @@ html.theme-auto .theme-button .icon-auto {
 }
 
 .engine-stats .stat-value {
+    display: inline;
+    margin-block-end: 0;
     color: var(--accent);
+}
+
+.engine-stats .stat:first-child {
+    white-space: nowrap;
 }
 
 .engine-stats .divider {
@@ -504,7 +510,7 @@ html.theme-auto .theme-button .icon-auto {
 .video-card {
     background: var(--bg-card);
     border-radius: var(--radius-lg);
-    overflow: hidden;
+    overflow: visible;
     transition: transform 0.2s, box-shadow 0.2s;
     border: 1px solid var(--border);
     width: 100%;
@@ -512,6 +518,10 @@ html.theme-auto .theme-button .icon-auto {
     min-width: 0;
     margin: 0 auto;
     position: relative;
+}
+
+.video-card:focus-within {
+    z-index: 20;
 }
 
 .video-card:hover {
@@ -530,6 +540,8 @@ html.theme-auto .theme-button .icon-auto {
     width: 100%;
     aspect-ratio: 16/9;
     overflow: hidden;
+    border-start-start-radius: inherit;
+    border-start-end-radius: inherit;
 }
 
 .video-card .thumb-static {
@@ -635,8 +647,14 @@ html.theme-auto .theme-button .icon-auto {
     display: flex;
     justify-content: space-between;
     align-items: center;
+    flex-wrap: wrap;
+    gap: var(--space-2);
     font-size: var(--font-size-xs);
     color: var(--text-secondary);
+}
+
+.video-card .views {
+    white-space: nowrap;
 }
 
 .video-card .video-source {
@@ -719,11 +737,45 @@ html.theme-auto .theme-button .icon-auto {
     transform: scale(0.95);
 }
 
+.card-menu-container {
+    position: absolute;
+    inset-block-start: var(--space-2);
+    inset-inline-end: var(--space-2);
+    z-index: 20;
+}
+
+.card-menu-trigger {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 44px;
+    height: 44px;
+    color: var(--color-on-accent);
+    background: var(--color-scrim-70);
+    border-radius: var(--radius-full);
+    cursor: pointer;
+    list-style: none;
+    transition: background 0.1s ease;
+}
+
+.card-menu-trigger:hover {
+    background: var(--color-scrim-90);
+}
+
+.card-menu-trigger::-webkit-details-marker {
+    display: none;
+}
+
+.card-menu-trigger:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+}
+
 .card-menu {
     position: absolute;
-    inset-block-start: 32px;
+    inset-block-start: calc(100% + var(--space-1));
     inset-inline-end: 0;
-    min-width: 160px;
+    min-width: 11rem;
     background: var(--bg-card);
     border: 1px solid var(--border);
     border-radius: var(--radius-lg);
@@ -735,6 +787,7 @@ html.theme-auto .theme-button .icon-auto {
     display: flex;
     align-items: center;
     width: 100%;
+    min-height: 44px;
     padding: var(--space-2) var(--space-3);
     background: none;
     border: none;
@@ -746,6 +799,12 @@ html.theme-auto .theme-button .icon-auto {
 }
 
 .card-menu-item:hover {
+    background: var(--bg-tertiary);
+}
+
+.card-menu-item:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
     background: var(--bg-tertiary);
 }
 
@@ -1311,7 +1370,7 @@ html.theme-auto .theme-button .icon-auto {
     /* column-reverse stacks the newest toast on top per AI.md PART 16 */
     flex-direction: column-reverse;
     gap: var(--space-2);
-    max-height: calc(100vh - 2rem);
+    max-height: calc(100dvh - 2rem);
     overflow: hidden;
     pointer-events: none;
 }
@@ -1473,6 +1532,8 @@ body[data-toast-position="bottom-left"] .toast-container {
     background: var(--bg-secondary);
     border-block-start: 1px solid var(--border);
     padding: var(--space-2) var(--space-4);
+    padding-block-end: calc(var(--space-2) + env(safe-area-inset-bottom));
+    padding-inline: calc(var(--space-4) + max(env(safe-area-inset-left), env(safe-area-inset-right)));
     display: flex;
     justify-content: space-between;
     align-items: center;
@@ -1690,7 +1751,7 @@ body[data-toast-position="bottom-left"] .toast-container {
 
 /* Age gate styles */
 .age-gate {
-    min-height: 100vh;
+    min-height: 100dvh;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -2123,6 +2184,8 @@ a:focus-visible {
     color: var(--color-on-warning);
     text-align: center;
     padding: var(--space-3);
+    padding-block-start: calc(var(--space-3) + env(safe-area-inset-top));
+    padding-inline: calc(var(--space-3) + max(env(safe-area-inset-left), env(safe-area-inset-right)));
     font-weight: 500;
     z-index: 9999;
     animation: slideDown 0.3s ease;
@@ -2222,7 +2285,7 @@ a:focus-visible {
 
 /* Error Page */
 .error-page {
-    min-height: 100vh;
+    min-height: 100dvh;
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -2318,7 +2381,7 @@ a:focus-visible {
     font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
     background: var(--bg-primary);
     color: var(--text-primary);
-    min-height: 100vh;
+    min-height: 100dvh;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -2424,6 +2487,8 @@ a:focus-visible {
     background: var(--bg-secondary);
     border-block-start: 1px solid var(--border);
     padding: var(--space-4);
+    padding-block-end: calc(var(--space-4) + env(safe-area-inset-bottom));
+    padding-inline: calc(var(--space-4) + max(env(safe-area-inset-left), env(safe-area-inset-right)));
     z-index: 9999;
     box-shadow: 0 -2px 10px var(--shadow);
 }
@@ -2510,14 +2575,13 @@ a:focus-visible {
     margin-block-end: var(--space-4);
 }
 
-.form-group label {
+.form-group .form-label {
     display: block;
     margin-block-end: var(--space-2);
     font-weight: 500;
     color: var(--color-text);
 }
 
-.form-group input,
 .form-group .form-input {
     width: 100%;
     padding: var(--space-2) var(--space-4);
@@ -2529,7 +2593,6 @@ a:focus-visible {
     transition: border-color 0.2s, box-shadow 0.2s;
 }
 
-.form-group input:focus,
 .form-group .form-input:focus {
     border-color: var(--color-primary);
     box-shadow: 0 0 0 3px var(--color-primary-bg);
@@ -2537,41 +2600,34 @@ a:focus-visible {
 
 /* Zero-JS error styling per AI.md PART 16 — :user-invalid matches only after
    the user has interacted with the field, never while they are still typing */
-.form-group input:user-invalid,
 .form-group .form-input:user-invalid {
     border-color: var(--color-error);
 }
 
 /* Reveal the styled message element purely via CSS once the field is invalid */
-.form-group input:user-invalid ~ .field-error,
 .form-group .form-input:user-invalid ~ .field-error {
     display: block;
 }
 
 /* Server-rendered and JS-mirrored invalid state */
-.form-group input[aria-invalid="true"],
 .form-group .form-input[aria-invalid="true"] {
     border-color: var(--color-error);
 }
 
 /* Error state */
-.form-group.error input,
 .form-group.error .form-input {
     border-color: var(--color-error);
 }
 
-.form-group.error input:focus,
 .form-group.error .form-input:focus {
     box-shadow: 0 0 0 3px var(--color-error-bg);
 }
 
 /* Success state */
-.form-group.success input,
 .form-group.success .form-input {
     border-color: var(--color-success);
 }
 
-.form-group.success input:focus,
 .form-group.success .form-input:focus {
     box-shadow: 0 0 0 3px var(--color-success-bg);
 }
@@ -3105,27 +3161,6 @@ a:focus-visible {
 .health-footer .auto-refresh {
     margin-block-start: var(--space-2);
     opacity: 0.7;
-}
-
-/* Stats grid variant for healthz (single column on mobile, 3 columns on desktop) */
-/* grid-auto-flow: column keeps each dt/dd pair in its own column instead of */
-/* the default row-flow, which splits pairs across rows in a 3-column grid */
-.health-section .stats-grid {
-    grid-template-columns: 1fr;
-}
-
-.health-section .stats-grid dt,
-.health-section .stats-grid dd {
-    text-align: center;
-}
-
-/* sm */
-@media (min-width: 640px) {
-    .health-section .stats-grid {
-        grid-template-columns: repeat(3, 1fr);
-        grid-template-rows: repeat(2, auto);
-        grid-auto-flow: column;
-    }
 }
 
 /* Page header */
@@ -3898,7 +3933,7 @@ a:focus-visible {
     display: flex;
     align-items: center;
     justify-content: center;
-    min-height: 100vh;
+    min-height: 100dvh;
     margin: 0;
     font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
     background: var(--color-bg);
@@ -4120,7 +4155,7 @@ a:focus-visible {
     position: fixed;
     z-index: -1;
     content: "";
-    inset-block: -100vh;
+    inset-block: -100dvh;
     inset-inline: -100vw;
     background: var(--color-scrim-65);
 }
@@ -4475,21 +4510,6 @@ dialog {
 }
 
 /* Checkbox/Radio */
-.checkbox,
-.radio {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  cursor: pointer;
-}
-
-.checkbox input,
-.radio input {
-  width: 18px;
-  height: 18px;
-  accent-color: var(--accent);
-}
-
 /* Alert boxes */
 .alert {
   padding: var(--space-4);
@@ -4854,7 +4874,9 @@ code {
   width: min(var(--drawer-width), 85vw);
   height: 100dvh;
   overflow-y: auto;
+  padding-block-start: env(safe-area-inset-top);
   padding-block-end: env(safe-area-inset-bottom);
+  padding-inline: max(env(safe-area-inset-left), env(safe-area-inset-right));
   background: var(--bg-secondary);
   box-shadow: 0 0 1.25rem var(--shadow);
   clip-path: inset(0 0 0 100%);

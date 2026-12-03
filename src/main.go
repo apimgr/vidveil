@@ -36,7 +36,7 @@ func main() {
 			}
 			return
 		}
-		fmt.Fprintf(os.Stderr, "Server failed: %v\n", err)
+		fmt.Fprintf(os.Stderr, "%s: server failed: %v\n", filepath.Base(os.Args[0]), err)
 		os.Exit(1)
 	}
 }

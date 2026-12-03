@@ -8,13 +8,125 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 
 	"github.com/apimgr/vidveil/src/common/i18n"
 )
+
+func TestAPIErrorCallsitesUseTranslationKeys(t *testing.T) {
+	root := filepath.Clean("..")
+	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if entry.IsDir() {
+			return nil
+		}
+		if filepath.Ext(path) != ".go" || strings.HasSuffix(filepath.Base(path), "_test.go") {
+			return nil
+		}
+		fset := token.NewFileSet()
+		file, err := parser.ParseFile(fset, path, nil, 0)
+		if err != nil {
+			return err
+		}
+		ast.Inspect(file, func(node ast.Node) bool {
+			call, ok := node.(*ast.CallExpr)
+			if !ok || len(call.Args) < 3 {
+				return true
+			}
+			name := ""
+			switch fn := call.Fun.(type) {
+			case *ast.Ident:
+				name = fn.Name
+			case *ast.SelectorExpr:
+				name = fn.Sel.Name
+			}
+			if name != "SendError" && name != "SendNegotiatedError" {
+				return true
+			}
+			if !strings.HasSuffix(filepath.ToSlash(path), "/handler/response.go") {
+				t.Errorf("%s:%d bypasses localized/configured API error helpers", path, fset.Position(call.Pos()).Line)
+			}
+			messageIndex := 2
+			if name == "SendNegotiatedError" {
+				messageIndex = 3
+			}
+			if len(call.Args) > messageIndex {
+				if _, literal := call.Args[messageIndex].(*ast.BasicLit); literal {
+					t.Errorf("%s:%d sends a literal API error message; use a localized key", path, fset.Position(call.Pos()).Line)
+				}
+			}
+			return true
+		})
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSendLocalizedErrorPreservesCodeAndUsesRequestLanguage(t *testing.T) {
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/test?lang=es", nil)
+	request.Header.Set("Accept", "application/json")
+	response := httptest.NewRecorder()
+	SendLocalizedError(response, request, CodeBadRequest, "error.invalid_input")
+
+	var body APIResponse
+	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if response.Code != http.StatusBadRequest || body.Error != CodeBadRequest {
+		t.Fatalf("localized error status/code = %d/%q, want %d/%q", response.Code, body.Error, http.StatusBadRequest, CodeBadRequest)
+	}
+	if body.Message != i18n.Translate("es", "error.invalid_input") {
+		t.Fatalf("localized message = %q, want Spanish translation", body.Message)
+	}
+}
+
+func TestSendNegotiatedLocalizedErrorUsesPlainTextForAPITextAccept(t *testing.T) {
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/test?lang=es", nil)
+	request.Header.Set("Accept", "text/plain")
+	response := httptest.NewRecorder()
+	SendNegotiatedLocalizedError(response, request, CodeBadRequest, "error.invalid_input")
+
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("localized error status = %d, want %d", response.Code, http.StatusBadRequest)
+	}
+	if contentType := response.Header().Get("Content-Type"); !strings.HasPrefix(contentType, "text/plain") {
+		t.Fatalf("localized error Content-Type = %q, want text/plain", contentType)
+	}
+	if strings.Contains(response.Body.String(), `"ok"`) || !strings.Contains(response.Body.String(), i18n.Translate("es", "error.invalid_input")) {
+		t.Fatalf("localized text error body = %q, want translated plain text", response.Body.String())
+	}
+}
+
+func TestSendConfiguredErrorPreservesOperatorMessage(t *testing.T) {
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/test?lang=es", nil)
+	request.Header.Set("Accept", "application/json")
+	response := httptest.NewRecorder()
+	SendConfiguredError(response, request, CodeForbidden, "Operator-defined block message")
+
+	var body APIResponse
+	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if response.Code != http.StatusForbidden || body.Error != CodeForbidden {
+		t.Fatalf("configured error status/code = %d/%q, want %d/%q", response.Code, body.Error, http.StatusForbidden, CodeForbidden)
+	}
+	if body.Message != "Operator-defined block message" {
+		t.Fatalf("configured message = %q, want operator override", body.Message)
+	}
+}
 
 // ---- NewAppError ----
 
@@ -62,11 +174,11 @@ func TestNewAppError_WithRequestID(t *testing.T) {
 	}
 }
 
-// Write must send a JSON error response with the correct status code.
-func TestAppError_Write(t *testing.T) {
+// SendError must send a JSON error response with the correct status code.
+func TestSendError(t *testing.T) {
 	e := NewAppError(CodeNotFound, MsgNotFound)
 	rr := httptest.NewRecorder()
-	e.Write(rr)
+	SendError(rr, e.Code, e.Message)
 
 	if rr.Code != http.StatusNotFound {
 		t.Errorf("Write status = %d, want 404", rr.Code)

@@ -28,7 +28,7 @@ func floodTestServer(t *testing.T, configure func(*config.AppConfig)) (*Server, 
 	if err := schema.EnsureSchema(); err != nil {
 		t.Fatal(err)
 	}
-	svc, err := ipblock.New(context.Background(), schema.GetAppDatabase(), nil, nil)
+	svc, err := ipblock.NewIPBlockService(context.Background(), schema.GetAppDatabase(), nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

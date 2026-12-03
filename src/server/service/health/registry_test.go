@@ -39,12 +39,28 @@ func TestRegistryCachesChecksInRegistrationOrder(t *testing.T) {
 	}
 }
 
+func TestRegistryRefreshHookRunsAfterPublishingChecks(t *testing.T) {
+	registry := NewRegistry()
+	if err := registry.Register("database", true, func() string { return StatusOK }); err != nil {
+		t.Fatal(err)
+	}
+	observed := ""
+	registry.SetRefreshHook("snapshot", func() { observed = registry.Snapshot()[0].Status })
+	registry.Refresh()
+	if observed != StatusOK {
+		t.Fatalf("refresh hook observed %q, want %q", observed, StatusOK)
+	}
+}
+
 func TestRegistryValidatesKeysAndCallback(t *testing.T) {
 	registry := NewRegistry()
-	for _, key := range []string{"", "../country", "GeoIP_country", "data-file"} {
+	for _, key := range []string{"", "../country", "GeoIP_country", "data-file/"} {
 		if err := registry.Register(key, false, func() string { return StatusOK }); err == nil {
 			t.Errorf("Register(%q) succeeded", key)
 		}
+	}
+	if err := registry.Register("blocklist_firehol-level1", false, func() string { return StatusOK }); err != nil {
+		t.Errorf("Register() rejected a blocklist key with a hyphen: %v", err)
 	}
 	if err := registry.Register("geoip_country", false, nil); err == nil {
 		t.Error("Register accepted a nil callback")

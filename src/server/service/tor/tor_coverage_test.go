@@ -149,6 +149,61 @@ func TestBuildTorrc_HiddenServiceDeclared(t *testing.T) {
 	}
 }
 
+func TestBuildTorrcMapsConfiguredCircuitAndHiddenServiceLimits(t *testing.T) {
+	cfg := config.DefaultTorConfig()
+	cfg.MaxCircuits = 41
+	cfg.CircuitTimeout = 73
+	cfg.NumIntroPoints = 5
+	cfg.MaxStreamsPerCircuit = 222
+	cfg.CloseCircuitOnStreamLimit = false
+	got := buildTorrc(&cfg, "/tmp/hs", 64500, "/tmp/log/tor.log")
+	for _, directive := range []string{
+		"MaxClientCircuitsPending 41",
+		"LearnCircuitBuildTimeout 0",
+		"CircuitBuildTimeout 73",
+		"HiddenServiceNumIntroductionPoints 5",
+		"HiddenServiceMaxStreams 222",
+		"HiddenServiceMaxStreamsCloseCircuit 0",
+	} {
+		if !strings.Contains(got, directive) {
+			t.Errorf("torrc missing configured directive %q:\n%s", directive, got)
+		}
+	}
+}
+
+func TestEnforceTorPrivatePathFixesModes(t *testing.T) {
+	root := t.TempDir()
+	directory := filepath.Join(root, "private")
+	if err := os.Mkdir(directory, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := enforceTorPrivatePath(directory, true); err != nil {
+		t.Fatalf("enforce directory permissions: %v", err)
+	}
+	if got := fileMode(t, directory); got != 0700 {
+		t.Fatalf("directory mode = %04o, want 0700", got)
+	}
+	filePath := filepath.Join(directory, "secret")
+	if err := os.WriteFile(filePath, []byte("key"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := enforceTorPrivatePath(filePath, false); err != nil {
+		t.Fatalf("enforce file permissions: %v", err)
+	}
+	if got := fileMode(t, filePath); got != 0600 {
+		t.Fatalf("file mode = %04o, want 0600", got)
+	}
+}
+
+func fileMode(t *testing.T, path string) os.FileMode {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return info.Mode().Perm()
+}
+
 // ── ensureTorrc ───────────────────────────────────────────────────────────────
 
 func TestEnsureTorrc_CreatesFileWhenMissing(t *testing.T) {

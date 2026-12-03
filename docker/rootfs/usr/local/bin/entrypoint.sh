@@ -3,7 +3,7 @@ set -eo pipefail
 
 # =============================================================================
 # Container Entrypoint Script - MINIMAL
-# Only: set env, start services, start binary, handle signals
+# Only: set environment defaults and exec the binary
 # Binary handles: directories, permissions, user/group, Tor, etc.
 # =============================================================================
 
@@ -19,21 +19,7 @@ export LOG_DIR="${LOG_DIR:-/data/log/${APP_NAME}}"
 export DATABASE_DIR="${DATABASE_DIR:-/data/db/sqlite}"
 export BACKUP_DIR="${BACKUP_DIR:-/data/backups/${APP_NAME}}"
 
-# Track background PIDs for cleanup
-declare -a PIDS=()
-
 log() { echo "[entrypoint] $(date '+%Y-%m-%dT%H:%M:%S%z') $*"; }
-
-# Signal handling for graceful shutdown
-cleanup() {
-    log "Shutdown signal received..."
-    for ((i=${#PIDS[@]}-1; i>=0; i--)); do
-        kill -TERM "${PIDS[i]}" 2>/dev/null || true
-    done
-    wait
-    exit 0
-}
-trap cleanup SIGTERM SIGINT SIGQUIT
 
 # =============================================================================
 # Log startup info

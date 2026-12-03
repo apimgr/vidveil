@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/apimgr/vidveil/src/common/httputil"
 	sharedtheme "github.com/apimgr/vidveil/src/common/theme"
 )
 
@@ -19,7 +20,7 @@ func DetectTheme(r *http.Request) string {
 				return cookie.Value
 			}
 		}
-		if value := r.URL.Query().Get("theme"); value == "dark" || value == "light" || value == "auto" {
+		if value := httputil.QueryTextValue(r, "theme"); value == "dark" || value == "light" || value == "auto" {
 			return value
 		}
 	}

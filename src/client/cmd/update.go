@@ -94,11 +94,11 @@ func RunCLIUpdateCommand(args []string) error {
 	case "yes", "":
 		return runCLIUpdateApply()
 	case "branch":
-		return fmt.Errorf("update channels are selected by the server and cannot be set by the CLI")
+		return NewExitError(ExitUsage, fmt.Errorf("update channels are selected by the server and cannot be set by the CLI"))
 	default:
 		fmt.Fprintf(os.Stderr, "unknown update command: %s\n", cmd)
 		printCLIUpdateHelp()
-		return fmt.Errorf("unknown update command: %s", cmd)
+		return NewExitError(ExitUsage, fmt.Errorf("unknown update command: %s", cmd))
 	}
 }
 

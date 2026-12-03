@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"strings"
 
+	"github.com/apimgr/vidveil/src/common/httputil"
 	"github.com/apimgr/vidveil/src/common/i18n"
 )
 
@@ -18,8 +19,8 @@ type requestContextKey struct{}
 
 const maxRequestBody = 1 << 20
 
-// Request is the GraphQL-over-HTTP request shape.
-type Request struct {
+// GraphQLRequest is the GraphQL-over-HTTP request shape.
+type GraphQLRequest struct {
 	Query         string         `json:"query"`
 	OperationName string         `json:"operationName"`
 	Variables     map[string]any `json:"variables,omitempty"`
@@ -39,9 +40,9 @@ type graphQLRequestErrorItem struct {
 	Message string `json:"message"`
 }
 
-// Handle accepts standard GraphQL GET and POST requests. All parsing, validation,
+// HandleGraphQLRequest accepts standard GraphQL GET and POST requests. All parsing, validation,
 // operation selection, and execution are delegated to the executable schema.
-func (h *Handler) Handle(w http.ResponseWriter, r *http.Request) {
+func (h *GraphQLHandler) HandleGraphQLRequest(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	switch r.Method {
 	case http.MethodGet, http.MethodPost:
@@ -51,7 +52,7 @@ func (h *Handler) Handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	req, err := readRequest(r)
+	req, err := readGraphQLRequest(r)
 	if err != nil {
 		writeGraphQLRequestError(w, http.StatusBadRequest, err.Error())
 		return
@@ -85,16 +86,19 @@ func (h *Handler) Handle(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func readRequest(r *http.Request) (Request, error) {
-	var req Request
+func readGraphQLRequest(r *http.Request) (GraphQLRequest, error) {
+	var req GraphQLRequest
 	if r.Method == http.MethodGet {
-		values := r.URL.Query()
+		values := httputil.QueryTextParameters(r)
 		req.Query = values.Get("query")
 		req.OperationName = values.Get("operationName")
 		if variables := values.Get("variables"); variables != "" {
 			if err := json.Unmarshal([]byte(variables), &req.Variables); err != nil || req.Variables == nil {
 				return req, errInvalidVariables
 			}
+		}
+		if err := httputil.NormalizeTextFields(&req); err != nil {
+			return req, errInvalidJSON
 		}
 		return req, nil
 	}
@@ -122,6 +126,9 @@ func readRequest(r *http.Request) (Request, error) {
 		if err != nil {
 			return req, err
 		}
+	}
+	if err := httputil.NormalizeTextFields(&req); err != nil {
+		return req, errInvalidJSON
 	}
 	return req, nil
 }

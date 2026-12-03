@@ -64,7 +64,8 @@ func TestReportsRejectsUnsupportedMediaTypeWithCanonicalError(t *testing.T) {
 	if err := json.Unmarshal(rr.Body.Bytes(), &response); err != nil {
 		t.Fatalf("decode canonical error: %v", err)
 	}
-	if response["ok"] != false || response["error"] != CodeUnsupportedMediaType || response["message"] != MsgUnsupportedMediaType {
+	message, _ := response["message"].(string)
+	if response["ok"] != false || response["error"] != CodeUnsupportedMediaType || message == "" {
 		t.Fatalf("error response = %#v", response)
 	}
 }

@@ -5,8 +5,8 @@ package blocklist
 import (
 	"bufio"
 	"bytes"
+	"compress/gzip"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,6 +28,13 @@ import (
 	"golang.org/x/net/publicsuffix"
 )
 
+const (
+	maxBlocklistTransferred = 64 << 20
+	maxBlocklistExpanded    = 256 << 20
+)
+
+var errBlocklistTooLarge = errors.New("blocklist exceeds size limit")
+
 // BlocklistService manages IP and domain blocklists per PART 11
 type BlocklistService struct {
 	appConfig *config.AppConfig
@@ -42,6 +49,7 @@ type BlocklistService struct {
 	loadedAt           map[string]time.Time
 	sourceData         map[string]*parsedBlocklist
 	updateFailed       map[string]bool
+	lastError          map[string]string
 	sourcesOverride    []config.BlocklistSource
 	sourcesOverrideSet bool
 }
@@ -58,6 +66,7 @@ func NewBlocklistService(appConfig *config.AppConfig) *BlocklistService {
 		domains:    make(map[string]bool),
 		loadedAt:   make(map[string]time.Time),
 		sourceData: make(map[string]*parsedBlocklist),
+		lastError:  make(map[string]string),
 	}
 }
 
@@ -106,6 +115,7 @@ func (s *BlocklistService) ReloadConfig(appConfig *config.AppConfig, registry *h
 	s.loadedAt = candidate.loadedAt
 	s.sourceData = candidate.sourceData
 	s.updateFailed = candidate.updateFailed
+	s.lastError = candidate.lastError
 	s.mu.Unlock()
 	s.RegisterHealthChecks(registry)
 	if registry != nil {
@@ -152,49 +162,12 @@ func (s *BlocklistService) RegisterHealthChecks(registry *health.Registry) {
 
 func blocklistHealthKeys(sources []config.BlocklistSource) []string {
 	keys := make([]string, len(sources))
-	baseCounts := make(map[string]int)
-	for _, source := range sources {
-		if source.Enabled {
-			if id := healthCheckID(source.ID); id != "" {
-				baseCounts[id]++
-			}
-		}
-	}
-	used := make(map[string]int)
 	for index, source := range sources {
-		if !source.Enabled {
-			continue
+		if source.Enabled && source.ID != "" {
+			keys[index] = "blocklist_" + source.ID
 		}
-		id := healthCheckID(source.ID)
-		if id == "" {
-			continue
-		}
-		if baseCounts[id] > 1 {
-			digest := sha256.Sum256([]byte(source.ID))
-			id = fmt.Sprintf("%s_%x", id, digest[:4])
-		}
-		used[id]++
-		if used[id] > 1 {
-			id = fmt.Sprintf("%s_%d", id, used[id])
-		}
-		keys[index] = "blocklist_" + id
 	}
 	return keys
-}
-
-func healthCheckID(value string) string {
-	var b strings.Builder
-	lastUnderscore := false
-	for _, r := range strings.ToLower(value) {
-		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
-			b.WriteRune(r)
-			lastUnderscore = false
-		} else if !lastUnderscore && b.Len() > 0 {
-			b.WriteByte('_')
-			lastUnderscore = true
-		}
-	}
-	return strings.Trim(b.String(), "_")
 }
 
 // Update downloads and updates all enabled blocklists per PART 11
@@ -235,7 +208,7 @@ func (s *BlocklistService) update(ctx context.Context, force bool) (retErr error
 	}
 
 	sources := s.sources()
-	var errors []string
+	var failures []string
 
 	for _, source := range sources {
 		if !source.Enabled {
@@ -251,7 +224,7 @@ func (s *BlocklistService) update(ctx context.Context, force bool) (retErr error
 			}
 		}
 		if err := atomicBlocklistWrite(attemptPath, []byte(time.Now().UTC().Format(time.RFC3339)), 0600); err != nil {
-			errors = append(errors, fmt.Sprintf("%s: record update attempt: %v", source.ID, err))
+			failures = append(failures, fmt.Sprintf("%s: record update attempt: %v", source.ID, err))
 			continue
 		}
 		if err := s.downloadAndParse(ctx, source); err != nil {
@@ -259,9 +232,17 @@ func (s *BlocklistService) update(ctx context.Context, force bool) (retErr error
 			if s.updateFailed == nil {
 				s.updateFailed = make(map[string]bool)
 			}
+			if s.lastError == nil {
+				s.lastError = make(map[string]string)
+			}
 			s.updateFailed[source.ID] = true
+			if errors.Is(err, errBlocklistTooLarge) {
+				s.lastError[source.ID] = "too_large"
+			} else {
+				s.lastError[source.ID] = "update_failed"
+			}
 			s.mu.Unlock()
-			errors = append(errors, fmt.Sprintf("%s: %v", source.ID, err))
+			failures = append(failures, fmt.Sprintf("%s: %v", source.ID, err))
 			continue
 		}
 		s.mu.Lock()
@@ -269,11 +250,12 @@ func (s *BlocklistService) update(ctx context.Context, force bool) (retErr error
 			s.updateFailed = make(map[string]bool)
 		}
 		s.updateFailed[source.ID] = false
+		delete(s.lastError, source.ID)
 		s.mu.Unlock()
 	}
 
-	if len(errors) > 0 {
-		return fmt.Errorf("blocklist update errors: %s", strings.Join(errors, "; "))
+	if len(failures) > 0 {
+		return fmt.Errorf("blocklist update errors: %s", strings.Join(failures, "; "))
 	}
 
 	return nil
@@ -292,12 +274,15 @@ func (s *BlocklistService) sources() []config.BlocklistSource {
 
 // downloadAndParse downloads and parses a blocklist source
 func (s *BlocklistService) downloadAndParse(ctx context.Context, source config.BlocklistSource) error {
-	client := &http.Client{Timeout: 30 * time.Second}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.DisableCompression = true
+	client := &http.Client{Timeout: 30 * time.Second, Transport: transport}
 
 	req, err := http.NewRequestWithContext(ctx, "GET", source.URL, nil)
 	if err != nil {
 		return fmt.Errorf("failed to create request: %w", err)
 	}
+	req.Header.Set("Accept-Encoding", "gzip")
 
 	resp, err := client.Do(req)
 	if err != nil {
@@ -309,12 +294,12 @@ func (s *BlocklistService) downloadAndParse(ctx context.Context, source config.B
 		return fmt.Errorf("download failed with status: %d", resp.StatusCode)
 	}
 
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20+1))
+	data, err := readBlocklistResponse(resp, maxBlocklistTransferred, maxBlocklistExpanded)
 	if err != nil {
 		return fmt.Errorf("read blocklist response: %w", err)
 	}
-	if len(data) == 0 || len(data) > 32<<20 {
-		return fmt.Errorf("blocklist response is empty or exceeds 32 MiB")
+	if len(data) == 0 {
+		return fmt.Errorf("blocklist response is empty")
 	}
 	parsed := newParsedBlocklist()
 	valid, skipped, err := parsed.parse(data, source, s.trustedProxyPrefixes())
@@ -340,6 +325,46 @@ func (s *BlocklistService) downloadAndParse(ctx context.Context, source config.B
 	return nil
 }
 
+func readBlocklistResponse(resp *http.Response, maxTransferred, maxExpanded int64) ([]byte, error) {
+	transferred := &countingReader{reader: io.LimitReader(resp.Body, maxTransferred+1)}
+	var expanded io.Reader = transferred
+	var gzipReader *gzip.Reader
+	encoding := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Encoding")))
+	if encoding == "gzip" {
+		var err error
+		gzipReader, err = gzip.NewReader(transferred)
+		if err != nil {
+			if transferred.count > maxTransferred {
+				return nil, errBlocklistTooLarge
+			}
+			return nil, fmt.Errorf("open gzip blocklist: %w", err)
+		}
+		defer func() { _ = gzipReader.Close() }()
+		expanded = gzipReader
+	} else if encoding != "" && encoding != "identity" {
+		return nil, fmt.Errorf("unsupported blocklist content encoding %q", encoding)
+	}
+	data, err := io.ReadAll(io.LimitReader(expanded, maxExpanded+1))
+	if transferred.count > maxTransferred || int64(len(data)) > maxExpanded {
+		return nil, errBlocklistTooLarge
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read blocklist: %w", err)
+	}
+	return data, nil
+}
+
+type countingReader struct {
+	reader io.Reader
+	count  int64
+}
+
+func (r *countingReader) Read(buffer []byte) (int, error) {
+	n, err := r.reader.Read(buffer)
+	r.count += int64(n)
+	return n, err
+}
+
 // loadBlocklist loads a blocklist file into memory
 func (s *BlocklistService) loadBlocklist(filename, blockType string) error {
 	return s.loadBlocklistSource(filename, config.BlocklistSource{ID: strings.TrimSuffix(filepath.Base(filename), filepath.Ext(filename)), Type: blockType, Format: "auto"})
@@ -352,12 +377,12 @@ func (s *BlocklistService) loadBlocklistSource(filename string, source config.Bl
 	}
 	defer func() { _ = file.Close() }()
 
-	data, err := io.ReadAll(io.LimitReader(file, 32<<20+1))
+	data, err := io.ReadAll(io.LimitReader(file, maxBlocklistExpanded+1))
 	if err != nil {
 		return fmt.Errorf("read blocklist: %w", err)
 	}
-	if len(data) > 32<<20 {
-		return fmt.Errorf("blocklist exceeds 32 MiB")
+	if int64(len(data)) > maxBlocklistExpanded {
+		return errBlocklistTooLarge
 	}
 	parsed := newParsedBlocklist()
 	valid, _, err := parsed.parse(data, source, s.trustedProxyPrefixes())
@@ -403,7 +428,7 @@ func (p *parsedBlocklist) parse(data []byte, source config.BlocklistSource, trus
 		}
 		fields := strings.Fields(line)
 		if source.Format == "hosts" || (source.Format == "auto" && len(fields) > 1 && net.ParseIP(fields[0]) != nil) {
-			if source.Type != "ip" || len(fields) < 2 {
+			if source.Type != "ip" || len(fields) == 0 {
 				skipped++
 				continue
 			}
@@ -871,6 +896,39 @@ func (s *BlocklistService) GetStats() map[string]interface{} {
 		"domain_count": len(s.domains),
 		"data_dir":     s.dataDir,
 	}
+}
+
+// GetCacheSummary returns only per-source rule counts and freshness metadata.
+func (s *BlocklistService) GetCacheSummary() map[string]any {
+	sources := s.sources()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	items := make([]map[string]any, 0, len(sources))
+	totalRules := 0
+	for _, source := range sources {
+		if !source.Enabled {
+			continue
+		}
+		data := s.sourceData[source.ID]
+		ruleCount := 0
+		if data != nil {
+			ruleCount = len(data.ipBlocks) + len(data.subnets) + len(data.domains)
+		}
+		totalRules += ruleCount
+		updatedAt := ""
+		if updated := s.loadedAt[source.ID]; !updated.IsZero() {
+			updatedAt = updated.UTC().Format(time.RFC3339)
+		}
+		items = append(items, map[string]any{
+			"id":         source.ID,
+			"rule_count": ruleCount,
+			"updated_at": updatedAt,
+		})
+		if lastError := s.lastError[source.ID]; lastError != "" {
+			items[len(items)-1]["last_error"] = lastError
+		}
+	}
+	return map[string]any{"sources": items, "total_rules": totalRules}
 }
 
 // LastUpdate returns the last update timestamp

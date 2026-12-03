@@ -4,11 +4,15 @@ package server
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -16,14 +20,18 @@ import (
 	"strings"
 	"time"
 
+	"github.com/apimgr/vidveil/src/common/httputil"
+	"github.com/apimgr/vidveil/src/common/i18n"
 	"github.com/apimgr/vidveil/src/server/handler"
 	"github.com/apimgr/vidveil/src/server/service/apitoken"
+	svcmetrics "github.com/apimgr/vidveil/src/server/service/metric"
+	"github.com/apimgr/vidveil/src/server/service/secret"
 	"github.com/apimgr/vidveil/src/server/service/urlvar"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 )
 
-const ownerTokenRevealCookie = "vidveil_token_reveal_once"
+const ownerTokenRevealCookie = "vidveil_token_view"
 
 func (s *Server) ownerTokenPrincipal(w http.ResponseWriter, r *http.Request, actionSensitive ...bool) (apitoken.Principal, bool) {
 	w.Header().Set("Cache-Control", "no-store")
@@ -36,35 +44,45 @@ func (s *Server) ownerTokenPrincipal(w http.ResponseWriter, r *http.Request, act
 	header := r.Header.Get("Authorization")
 	token, bearer := bearerToken(strings.TrimSpace(header))
 	if !bearer {
+		svcmetrics.RecordAuthAttempt(r, "owner_token", "failure")
 		if sensitive && !s.allowStrictTokenAction(w, strictIdentity) {
 			return apitoken.Principal{}, false
 		}
 		handler.SetBearerChallenge(w, "")
-		handler.SendError(w, "UNAUTHORIZED", "Authentication required")
+		handler.SendLocalizedError(w, r, "UNAUTHORIZED", "error.unauthorized")
 		return apitoken.Principal{}, false
 	}
 	if s.tokenManager == nil {
+		svcmetrics.RecordAuthAttempt(r, "owner_token", "failure")
 		if sensitive && !s.allowStrictTokenAction(w, strictIdentity) {
 			return apitoken.Principal{}, false
 		}
-		handler.SendError(w, "SERVER_ERROR", "Token management is unavailable")
+		handler.SendLocalizedError(w, r, "SERVER_ERROR", "error.server")
 		return apitoken.Principal{}, false
 	}
-	principal, err := s.tokenManager.Authenticate(r.Context(), token)
+	var principal apitoken.Principal
+	var err error
+	if httputil.IsHeadRequest(r) {
+		principal, err = s.tokenManager.ValidateReadOnly(r.Context(), token)
+	} else {
+		principal, err = s.tokenManager.Authenticate(r.Context(), token)
+	}
 	if err != nil {
+		svcmetrics.RecordAuthAttempt(r, "owner_token", "failure")
 		if sensitive && !s.allowStrictTokenAction(w, strictIdentity) {
 			return apitoken.Principal{}, false
 		}
 		handler.SetBearerChallenge(w, "invalid_token")
-		handler.SendError(w, "UNAUTHORIZED", "Invalid token")
+		handler.SendLocalizedError(w, r, "UNAUTHORIZED", "error.unauthorized")
 		return apitoken.Principal{}, false
 	}
+	svcmetrics.RecordAuthAttempt(r, "owner_token", "success")
 	if sensitive && !s.allowStrictTokenAction(w, "owner:"+principal.OwnerID) {
 		return apitoken.Principal{}, false
 	}
 	if principal.Kind != "primary" {
 		handler.SetBearerChallenge(w, "insufficient_scope")
-		handler.SendError(w, "FORBIDDEN", "Token management requires the primary token")
+		handler.SendLocalizedError(w, r, "FORBIDDEN", "error.forbidden")
 		return apitoken.Principal{}, false
 	}
 	return principal, true
@@ -97,7 +115,7 @@ const ownerTokenCookieName = apitoken.OwnerCookieName
 
 func (s *Server) ownerTokenCookieMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if s.tokenManager != nil && !strings.HasPrefix(r.URL.Path, "/api/") {
+		if !httputil.IsHeadRequest(r) && s.tokenManager != nil && !strings.HasPrefix(r.URL.Path, "/api/") {
 			if cookie, err := r.Cookie(ownerTokenCookieName); err == nil {
 				principal, authErr := s.tokenManager.Authenticate(r.Context(), cookie.Value)
 				if authErr == nil && principal.Kind == "primary" {
@@ -115,21 +133,24 @@ func (s *Server) ownerTokenWebPrincipal(w http.ResponseWriter, r *http.Request, 
 	w.Header().Set("Cache-Control", "no-store")
 	cookie, err := r.Cookie(apitoken.OwnerCookieName)
 	if err != nil || s.tokenManager == nil {
+		svcmetrics.RecordAuthAttempt(r, "owner_token", "failure")
 		if sensitive && !s.allowStrictTokenAction(w, "ip:"+urlvar.ResolveClientIP(r)) {
 			return apitoken.Principal{}, false
 		}
-		http.Error(w, "A primary owner token is required", http.StatusForbidden)
+		http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.forbidden"), http.StatusForbidden)
 		return apitoken.Principal{}, false
 	}
 	principal, err := s.tokenManager.Authenticate(r.Context(), cookie.Value)
 	if err != nil || principal.Kind != "primary" {
+		svcmetrics.RecordAuthAttempt(r, "owner_token", "failure")
 		if sensitive && !s.allowStrictTokenAction(w, "ip:"+urlvar.ResolveClientIP(r)) {
 			return apitoken.Principal{}, false
 		}
 		http.SetCookie(w, &http.Cookie{Name: apitoken.OwnerCookieName, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: true, SameSite: http.SameSiteStrictMode})
-		http.Error(w, "A primary owner token is required", http.StatusForbidden)
+		http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.forbidden"), http.StatusForbidden)
 		return apitoken.Principal{}, false
 	}
+	svcmetrics.RecordAuthAttempt(r, "owner_token", "success")
 	if sensitive && !s.allowStrictTokenAction(w, "owner:"+principal.OwnerID) {
 		return apitoken.Principal{}, false
 	}
@@ -144,39 +165,31 @@ func (s *Server) setOwnerTokenCookie(w http.ResponseWriter, raw string) {
 	http.SetCookie(w, &http.Cookie{Name: apitoken.OwnerCookieName, Value: raw, Path: "/", MaxAge: maxAge, HttpOnly: true, Secure: true, SameSite: http.SameSiteStrictMode})
 }
 
-func (s *Server) redirectOwnerTokenReveal(w http.ResponseWriter, r *http.Request, token, id string, primary bool, notice string) {
-	var nonce [24]byte
-	if _, err := rand.Read(nonce[:]); err != nil {
-		http.Error(w, "Could not prepare token reveal", http.StatusInternalServerError)
+func (s *Server) redirectOwnerTokenReveal(w http.ResponseWriter, r *http.Request, id string, primary bool, notice string) {
+	if s.secretsMgr == nil || s.migrationMgr == nil || s.migrationMgr.GetAppDatabase() == nil {
+		http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.server"), http.StatusServiceUnavailable)
 		return
 	}
-	key := hex.EncodeToString(nonce[:])
-	now := time.Now()
-	s.tokenRevealMu.Lock()
-	if s.tokenReveals == nil {
-		s.tokenReveals = make(map[string]tokenRevealFlash)
+	key, err := s.secretsMgr.Get(r.Context(), secret.CookieSigningKey)
+	if err != nil {
+		http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.server"), http.StatusServiceUnavailable)
+		return
 	}
-	for existing, flash := range s.tokenReveals {
-		if !flash.expiresAt.After(now) {
-			delete(s.tokenReveals, existing)
-		}
+	var nonce [24]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.server"), http.StatusInternalServerError)
+		return
 	}
-	if len(s.tokenReveals) >= 256 {
-		for existing := range s.tokenReveals {
-			delete(s.tokenReveals, existing)
-			break
-		}
+	card := id
+	if primary {
+		card = "primary"
 	}
-	s.tokenReveals[key] = tokenRevealFlash{token: token, id: id, primary: primary, expiresAt: now.Add(time.Minute)}
-	s.tokenRevealMu.Unlock()
-	time.AfterFunc(time.Minute, func() {
-		s.tokenRevealMu.Lock()
-		if flash, ok := s.tokenReveals[key]; ok && !flash.expiresAt.After(time.Now()) {
-			delete(s.tokenReveals, key)
-		}
-		s.tokenRevealMu.Unlock()
-	})
-	http.SetCookie(w, &http.Cookie{Name: ownerTokenRevealCookie, Value: key, Path: "/", MaxAge: 60, HttpOnly: true, Secure: true, SameSite: http.SameSiteStrictMode})
+	nonceText := hex.EncodeToString(nonce[:])
+	expires := time.Now().Add(time.Minute).Unix()
+	unsigned := fmt.Sprintf("%s.%s.%d", card, nonceText, expires)
+	mac := hmac.New(sha256.New, key)
+	_, _ = mac.Write([]byte(unsigned))
+	value := unsigned + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 	fragment := "#primary"
 	if !primary {
 		fragment = "#token-" + id
@@ -185,26 +198,68 @@ func (s *Server) redirectOwnerTokenReveal(w http.ResponseWriter, r *http.Request
 	if notice != "" {
 		target += "?notice=" + url.QueryEscape(notice)
 	}
+	http.SetCookie(w, &http.Cookie{Name: ownerTokenRevealCookie, Value: value, Path: "/server/preferences/tokens", MaxAge: 60, HttpOnly: true, Secure: !isI2PBackendRequest(r), SameSite: http.SameSiteStrictMode})
 	http.Redirect(w, r, target+fragment, http.StatusSeeOther)
 }
 
 func (s *Server) ownerTokenRevealMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		cookie, err := r.Cookie(ownerTokenRevealCookie)
-		if err == nil {
-			http.SetCookie(w, &http.Cookie{Name: ownerTokenRevealCookie, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: true, SameSite: http.SameSiteStrictMode})
-			s.tokenRevealMu.Lock()
-			flash, found := s.tokenReveals[cookie.Value]
-			if found {
-				delete(s.tokenReveals, cookie.Value)
-			}
-			s.tokenRevealMu.Unlock()
-			if found && flash.expiresAt.After(time.Now()) {
-				r = r.WithContext(handler.WithOwnerTokenReveal(r.Context(), handler.OwnerTokenReveal{ID: flash.id, Primary: flash.primary, Token: flash.token}))
+		if err == nil && r.URL.Path == "/server/preferences/tokens" && !httputil.IsHeadRequest(r) {
+			http.SetCookie(w, &http.Cookie{Name: ownerTokenRevealCookie, Value: "", Path: "/server/preferences/tokens", MaxAge: 0, HttpOnly: true, Secure: !isI2PBackendRequest(r), SameSite: http.SameSiteStrictMode})
+			if reveal, valid := s.validateOwnerTokenRevealCookie(r.Context(), cookie.Value); valid {
+				r = r.WithContext(handler.WithOwnerTokenReveal(r.Context(), reveal))
 			}
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+func (s *Server) validateOwnerTokenRevealCookie(ctx context.Context, value string) (handler.OwnerTokenReveal, bool) {
+	if s.secretsMgr == nil || s.migrationMgr == nil || s.migrationMgr.GetAppDatabase() == nil {
+		return handler.OwnerTokenReveal{}, false
+	}
+	parts := strings.Split(value, ".")
+	if len(parts) != 4 || parts[1] == "" {
+		return handler.OwnerTokenReveal{}, false
+	}
+	expires, err := strconv.ParseInt(parts[2], 10, 64)
+	if err != nil || expires <= time.Now().Unix() {
+		return handler.OwnerTokenReveal{}, false
+	}
+	switch {
+	case parts[0] == "primary":
+	case uuid.Validate(parts[0]) == nil:
+	default:
+		return handler.OwnerTokenReveal{}, false
+	}
+	sig, err := base64.RawURLEncoding.DecodeString(parts[3])
+	if err != nil {
+		return handler.OwnerTokenReveal{}, false
+	}
+	key, err := s.secretsMgr.Get(ctx, secret.CookieSigningKey)
+	if err != nil {
+		return handler.OwnerTokenReveal{}, false
+	}
+	unsigned := strings.Join(parts[:3], ".")
+	mac := hmac.New(sha256.New, key)
+	_, _ = mac.Write([]byte(unsigned))
+	if !hmac.Equal(sig, mac.Sum(nil)) {
+		return handler.OwnerTokenReveal{}, false
+	}
+	inserted := false
+	if err := s.migrationMgr.GetAppDatabase().Write(ctx, func(tx *sql.Tx) error {
+		result, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO token_view_nonces (nonce, expires_at) VALUES (?, ?)`, parts[1], expires)
+		if err != nil {
+			return err
+		}
+		count, err := result.RowsAffected()
+		inserted = err == nil && count == 1
+		return err
+	}); err != nil || !inserted {
+		return handler.OwnerTokenReveal{}, false
+	}
+	return handler.OwnerTokenReveal{ID: parts[0], Primary: parts[0] == "primary"}, true
 }
 
 func (s *Server) ownerTokenWebForget(w http.ResponseWriter, r *http.Request) {
@@ -218,13 +273,8 @@ func (s *Server) ownerTokenWebRevealPrimary(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
-	token, err := s.tokenManager.Reveal(r.Context(), principal, principal.TokenID)
-	if err != nil {
-		s.ownerTokenOperationError(w, err)
-		return
-	}
 	s.auditOwnerToken("token.revealed", principal.OwnerID, principal.Prefix, r)
-	s.redirectOwnerTokenReveal(w, r, token, "", true, "")
+	s.redirectOwnerTokenReveal(w, r, "", true, "")
 }
 
 func (s *Server) ownerTokenWebRotatePrimary(w http.ResponseWriter, r *http.Request) {
@@ -232,18 +282,18 @@ func (s *Server) ownerTokenWebRotatePrimary(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
-	if err := r.ParseForm(); err != nil || r.FormValue("confirm") != "rotate" {
-		http.Error(w, "Primary token rotation confirmation is required", http.StatusBadRequest)
+	if err := r.ParseForm(); err != nil || httputil.FormTextValue(r, "confirm") != "rotate" {
+		http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.invalid_input"), http.StatusBadRequest)
 		return
 	}
 	issued, err := s.tokenManager.Rotate(r.Context(), principal, principal.TokenID)
 	if err != nil {
-		s.ownerTokenOperationError(w, err)
+		s.ownerTokenOperationError(w, r, err)
 		return
 	}
 	s.setOwnerTokenCookie(w, issued.Token)
 	s.auditOwnerToken("token.rotated", principal.OwnerID, issued.Prefix, r)
-	s.redirectOwnerTokenReveal(w, r, issued.Token, "", true, "token-rotated")
+	s.redirectOwnerTokenReveal(w, r, "", true, "token-rotated")
 }
 
 func (s *Server) ownerTokenWebRevokePrimary(w http.ResponseWriter, r *http.Request) {
@@ -252,16 +302,16 @@ func (s *Server) ownerTokenWebRevokePrimary(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if err := r.ParseForm(); err != nil {
-		http.Error(w, "Invalid token revocation form", http.StatusBadRequest)
+		http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.invalid_input"), http.StatusBadRequest)
 		return
 	}
-	counts, err := s.tokenManager.RevokePrimary(r.Context(), principal, r.FormValue("confirm"))
+	counts, err := s.tokenManager.RevokePrimary(r.Context(), principal, httputil.FormTextValue(r, "confirm"))
 	if errors.Is(err, apitoken.ErrInvalidConfirmation) {
-		http.Error(w, "Primary-token confirmation did not match", http.StatusBadRequest)
+		http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.invalid_input"), http.StatusBadRequest)
 		return
 	}
 	if err != nil {
-		s.ownerTokenOperationError(w, err)
+		s.ownerTokenOperationError(w, r, err)
 		return
 	}
 	if s.logger != nil {
@@ -281,25 +331,25 @@ func (s *Server) ownerTokenWebCreateLinked(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if err := r.ParseForm(); err != nil {
-		http.Error(w, "Invalid token form", http.StatusBadRequest)
+		http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.invalid_input"), http.StatusBadRequest)
 		return
 	}
 	expires, err := ownerTokenExpiryFromForm(r)
 	if err != nil {
-		http.Error(w, "Invalid token expiry", http.StatusBadRequest)
+		http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.invalid_input"), http.StatusBadRequest)
 		return
 	}
-	scope := r.FormValue("scope")
+	scope := httputil.FormTextValue(r, "scope")
 	if scope == "" {
 		scope = "read-write"
 	}
-	issued, err := s.tokenManager.CreateLinkedWithScope(r.Context(), principal, r.FormValue("name"), scope, expires, s.appConfig.Server.Tokens.MaxLinked)
+	issued, err := s.tokenManager.CreateLinkedWithScope(r.Context(), principal, httputil.FormTextValue(r, "name"), scope, expires, s.appConfig.Server.Tokens.MaxLinked)
 	if err != nil {
-		s.ownerTokenOperationError(w, err)
+		s.ownerTokenOperationError(w, r, err)
 		return
 	}
 	s.auditOwnerToken("token.created", principal.OwnerID, issued.Prefix, r)
-	s.redirectOwnerTokenReveal(w, r, issued.Token, issued.TokenID, false, "token-created")
+	s.redirectOwnerTokenReveal(w, r, issued.TokenID, false, "token-created")
 }
 
 func (s *Server) ownerTokenWebLinkedID(w http.ResponseWriter, r *http.Request, sensitive bool) (apitoken.Principal, string, bool) {
@@ -307,7 +357,7 @@ func (s *Server) ownerTokenWebLinkedID(w http.ResponseWriter, r *http.Request, s
 	if !ok {
 		return apitoken.Principal{}, "", false
 	}
-	id := chi.URLParam(r, "id")
+	id := httputil.PathTextValue(chi.URLParam(r, "id"))
 	parsed, err := uuid.Parse(id)
 	if err != nil || parsed.Version() != 7 {
 		http.NotFound(w, r)
@@ -321,13 +371,24 @@ func (s *Server) ownerTokenWebRevealLinked(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	token, err := s.tokenManager.Reveal(r.Context(), principal, id)
+	linked, err := s.tokenManager.ListLinked(r.Context(), principal)
 	if err != nil {
-		s.ownerTokenOperationError(w, err)
+		s.ownerTokenOperationError(w, r, err)
 		return
 	}
-	s.auditOwnerToken("token.revealed", principal.OwnerID, token[:12], r)
-	s.redirectOwnerTokenReveal(w, r, token, id, false, "")
+	prefix := ""
+	for _, item := range linked {
+		if item.ID == id {
+			prefix = item.Prefix
+			break
+		}
+	}
+	if prefix == "" {
+		s.ownerTokenOperationError(w, r, apitoken.ErrInvalidToken)
+		return
+	}
+	s.auditOwnerToken("token.revealed", principal.OwnerID, prefix, r)
+	s.redirectOwnerTokenReveal(w, r, id, false, "")
 }
 
 func (s *Server) ownerTokenWebRotateLinked(w http.ResponseWriter, r *http.Request) {
@@ -337,11 +398,11 @@ func (s *Server) ownerTokenWebRotateLinked(w http.ResponseWriter, r *http.Reques
 	}
 	issued, err := s.tokenManager.Rotate(r.Context(), principal, id)
 	if err != nil {
-		s.ownerTokenOperationError(w, err)
+		s.ownerTokenOperationError(w, r, err)
 		return
 	}
 	s.auditOwnerToken("token.rotated", principal.OwnerID, issued.Prefix, r)
-	s.redirectOwnerTokenReveal(w, r, issued.Token, id, false, "token-rotated")
+	s.redirectOwnerTokenReveal(w, r, id, false, "token-rotated")
 }
 
 func (s *Server) ownerTokenWebUpdateLinked(w http.ResponseWriter, r *http.Request) {
@@ -350,16 +411,16 @@ func (s *Server) ownerTokenWebUpdateLinked(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if err := r.ParseForm(); err != nil {
-		http.Error(w, "Invalid token form", http.StatusBadRequest)
+		http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.invalid_input"), http.StatusBadRequest)
 		return
 	}
 	expires, err := ownerTokenExpiryFromForm(r)
 	if err != nil {
-		http.Error(w, "Invalid token expiry", http.StatusBadRequest)
+		http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.invalid_input"), http.StatusBadRequest)
 		return
 	}
-	if err := s.tokenManager.UpdateLinked(r.Context(), principal, id, r.FormValue("name"), expires); err != nil {
-		s.ownerTokenOperationError(w, err)
+	if err := s.tokenManager.UpdateLinked(r.Context(), principal, id, httputil.FormTextValue(r, "name"), expires); err != nil {
+		s.ownerTokenOperationError(w, r, err)
 		return
 	}
 	http.Redirect(w, r, urlvar.BuildURL(r, "/server/preferences/tokens")+"?notice=token-renamed#token-"+id, http.StatusSeeOther)
@@ -380,7 +441,7 @@ func (s *Server) ownerTokenWebRevokeLinked(w http.ResponseWriter, r *http.Reques
 		}
 	}
 	if err := s.tokenManager.RevokeLinked(r.Context(), principal, id); err != nil {
-		s.ownerTokenOperationError(w, err)
+		s.ownerTokenOperationError(w, r, err)
 		return
 	}
 	s.auditOwnerToken("token.revoked", principal.OwnerID, prefix, r)
@@ -390,22 +451,27 @@ func (s *Server) ownerTokenWebRevokeLinked(w http.ResponseWriter, r *http.Reques
 func (s *Server) ownerTokenRestore(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if s.tokenManager == nil {
-		handler.SendError(w, "SERVER_ERROR", "Token management is unavailable")
+		handler.SendLocalizedError(w, r, "SERVER_ERROR", "error.server")
 		return
 	}
 	if !s.allowStrictTokenAction(w, "ip:"+urlvar.ResolveClientIP(r)) {
 		return
 	}
 	if err := r.ParseForm(); err != nil {
-		handler.SendError(w, "BAD_REQUEST", "Invalid token form")
+		handler.SendLocalizedError(w, r, "BAD_REQUEST", "error.invalid_input")
 		return
 	}
-	principal, err := s.tokenManager.Authenticate(r.Context(), strings.TrimSpace(r.FormValue("token")))
+	principal, err := s.tokenManager.Authenticate(r.Context(), strings.TrimSpace(httputil.FormTextValue(r, "token")))
+	status := "failure"
+	if err == nil {
+		status = "success"
+	}
+	svcmetrics.RecordAuthAttempt(r, "owner_token", status)
 	if err != nil || principal.Kind != "primary" {
-		handler.SendError(w, "FORBIDDEN", "A valid primary token is required")
+		handler.SendLocalizedError(w, r, "FORBIDDEN", "error.forbidden")
 		return
 	}
-	s.setOwnerTokenCookie(w, strings.TrimSpace(r.FormValue("token")))
+	s.setOwnerTokenCookie(w, strings.TrimSpace(httputil.FormTextValue(r, "token")))
 	s.auditOwnerToken("token.restored", principal.OwnerID, principal.Prefix, r)
 	http.Redirect(w, r, urlvar.BuildURL(r, "/server/preferences/tokens")+"#primary", http.StatusSeeOther)
 }
@@ -417,19 +483,24 @@ func (s *Server) ownerTokenWebIssuePrimary(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if s.tokenManager == nil {
-		handler.SendError(w, "SERVER_ERROR", "Token management is unavailable")
+		handler.SendLocalizedError(w, r, "SERVER_ERROR", "error.server")
 		return
 	}
 	if cookie, err := r.Cookie(ownerTokenCookieName); err == nil {
 		_, ownerErr := s.tokenManager.ValidateOnly(r.Context(), cookie.Value)
+		status := "failure"
+		if ownerErr == nil {
+			status = "success"
+		}
+		svcmetrics.RecordAuthAttempt(r, "owner_token", status)
 		if s.matchesOperatorToken(cookie.Value) || ownerErr == nil {
-			handler.SendError(w, "CONFLICT", "A valid token is already present")
+			handler.SendLocalizedError(w, r, "CONFLICT", "error.generic")
 			return
 		}
 	}
 	issued, err := s.tokenManager.IssuePrimary(r.Context())
 	if err != nil {
-		handler.SendError(w, "SERVER_ERROR", "Could not issue a primary token")
+		handler.SendLocalizedError(w, r, "SERVER_ERROR", "error.server")
 		return
 	}
 	s.setOwnerTokenCookie(w, issued.Token)
@@ -438,7 +509,7 @@ func (s *Server) ownerTokenWebIssuePrimary(w http.ResponseWriter, r *http.Reques
 			"owner_id": issued.OwnerID, "token_prefix": issued.Prefix, "source": "issue",
 		})
 	}
-	s.redirectOwnerTokenReveal(w, r, issued.Token, "", true, "token-created")
+	s.redirectOwnerTokenReveal(w, r, "", true, "token-created")
 }
 
 func (s *Server) ownerTokensAPIList(w http.ResponseWriter, r *http.Request) {
@@ -448,12 +519,12 @@ func (s *Server) ownerTokensAPIList(w http.ResponseWriter, r *http.Request) {
 	}
 	primary, err := s.tokenManager.PrimaryMetadata(r.Context(), principal)
 	if err != nil {
-		handler.SendError(w, "SERVER_ERROR", "Could not load token details")
+		handler.SendLocalizedError(w, r, "SERVER_ERROR", "error.server")
 		return
 	}
 	linked, err := s.tokenManager.ListLinked(r.Context(), principal)
 	if err != nil {
-		handler.SendError(w, "SERVER_ERROR", "Could not load linked tokens")
+		handler.SendLocalizedError(w, r, "SERVER_ERROR", "error.server")
 		return
 	}
 	items := make([]map[string]any, 0, len(linked))
@@ -525,23 +596,26 @@ func (s *Server) ownerTokensAPIIssuePrimary(w http.ResponseWriter, r *http.Reque
 
 	if raw, ok := bearerToken(strings.TrimSpace(r.Header.Get("Authorization"))); ok {
 		if s.matchesOperatorToken(raw) {
-			handler.SendError(w, "CONFLICT", "A valid token is already present")
+			svcmetrics.RecordAuthAttempt(r, "operator_token", "success")
+			handler.SendLocalizedError(w, r, "CONFLICT", "error.generic")
 			return
 		}
 		if s.tokenManager != nil {
 			if _, err := s.tokenManager.ValidateOnly(r.Context(), raw); err == nil {
-				handler.SendError(w, "CONFLICT", "A valid token is already present")
+				svcmetrics.RecordAuthAttempt(r, "owner_token", "success")
+				handler.SendLocalizedError(w, r, "CONFLICT", "error.generic")
 				return
 			}
+			svcmetrics.RecordAuthAttempt(r, "owner_token", "failure")
 		}
 	}
 	if s.tokenManager == nil {
-		handler.SendError(w, "SERVER_ERROR", "Token management is unavailable")
+		handler.SendLocalizedError(w, r, "SERVER_ERROR", "error.server")
 		return
 	}
 	issued, err := s.tokenManager.IssuePrimary(r.Context())
 	if err != nil {
-		handler.SendError(w, "SERVER_ERROR", "Could not issue a primary token")
+		handler.SendLocalizedError(w, r, "SERVER_ERROR", "error.server")
 		return
 	}
 	if s.logger != nil {
@@ -567,19 +641,23 @@ func (s *Server) ownerTokensAPICreate(w http.ResponseWriter, r *http.Request) {
 	decoder := json.NewDecoder(io.LimitReader(r.Body, 8<<10))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&input); err != nil {
-		handler.SendError(w, "VALIDATION_FAILED", "Invalid token payload")
+		handler.SendLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
 		return
 	}
 	if err := decoder.Decode(&struct{}{}); err != io.EOF {
-		handler.SendError(w, "VALIDATION_FAILED", "Invalid token payload")
+		handler.SendLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
+		return
+	}
+	if err := httputil.NormalizeTextFields(&input); err != nil {
+		handler.SendLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
 		return
 	}
 	if len(strings.TrimSpace(input.Name)) < 1 || len(strings.TrimSpace(input.Name)) > 64 {
-		handler.SendError(w, "VALIDATION_FAILED", "Token name must be 1 to 64 characters")
+		handler.SendLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
 		return
 	}
 	if input.Expires != "" && input.ExpiresOn != "" {
-		handler.SendError(w, "VALIDATION_FAILED", "Choose either expires or expires_on")
+		handler.SendLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
 		return
 	}
 	expires, err := parseOwnerTokenExpiry(input.Expires)
@@ -587,19 +665,19 @@ func (s *Server) ownerTokensAPICreate(w http.ResponseWriter, r *http.Request) {
 		expires, err = parseOwnerTokenDate(input.ExpiresOn)
 	}
 	if err != nil {
-		handler.SendError(w, "VALIDATION_FAILED", "Invalid token expiry")
+		handler.SendLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
 		return
 	}
 	if input.Scope == "" {
 		input.Scope = "read-write"
 	}
 	if input.Scope != "read" && input.Scope != "read-write" {
-		handler.SendError(w, "VALIDATION_FAILED", "Invalid linked-token scope")
+		handler.SendLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
 		return
 	}
 	issued, err := s.tokenManager.CreateLinkedWithScope(r.Context(), principal, input.Name, input.Scope, expires, s.appConfig.Server.Tokens.MaxLinked)
 	if err != nil {
-		s.ownerTokenOperationError(w, err)
+		s.ownerTokenOperationError(w, r, err)
 		return
 	}
 	s.auditOwnerToken("token.created", principal.OwnerID, issued.Prefix, r)
@@ -621,7 +699,7 @@ func (s *Server) ownerTokensAPIRevealPrimary(w http.ResponseWriter, r *http.Requ
 	}
 	token, err := s.tokenManager.Reveal(r.Context(), principal, principal.TokenID)
 	if err != nil {
-		s.ownerTokenOperationError(w, err)
+		s.ownerTokenOperationError(w, r, err)
 		return
 	}
 	s.auditOwnerToken("token.revealed", principal.OwnerID, token[:12], r)
@@ -635,7 +713,7 @@ func (s *Server) ownerTokensAPIRotatePrimary(w http.ResponseWriter, r *http.Requ
 	}
 	issued, err := s.tokenManager.Rotate(r.Context(), principal, principal.TokenID)
 	if err != nil {
-		s.ownerTokenOperationError(w, err)
+		s.ownerTokenOperationError(w, r, err)
 		return
 	}
 	s.auditOwnerToken("token.rotated", principal.OwnerID, issued.Prefix, r)
@@ -653,16 +731,20 @@ func (s *Server) ownerTokensAPIRevokePrimary(w http.ResponseWriter, r *http.Requ
 	decoder := json.NewDecoder(io.LimitReader(r.Body, 8<<10))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&input); err != nil {
-		handler.SendError(w, "VALIDATION_FAILED", "A valid confirmation is required")
+		handler.SendLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
 		return
 	}
 	if err := decoder.Decode(&struct{}{}); err != io.EOF {
-		handler.SendError(w, "VALIDATION_FAILED", "A valid confirmation is required")
+		handler.SendLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
+		return
+	}
+	if err := httputil.NormalizeTextFields(&input); err != nil {
+		handler.SendLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
 		return
 	}
 	counts, err := s.tokenManager.RevokePrimary(r.Context(), principal, input.Confirm)
 	if err != nil {
-		s.ownerTokenOperationError(w, err)
+		s.ownerTokenOperationError(w, r, err)
 		return
 	}
 	if s.logger != nil {
@@ -681,13 +763,13 @@ func (s *Server) ownerTokensAPIRevealLinked(w http.ResponseWriter, r *http.Reque
 	}
 	token, err := s.tokenManager.Reveal(r.Context(), principal, id)
 	if err != nil {
-		s.ownerTokenOperationError(w, err)
+		s.ownerTokenOperationError(w, r, err)
 		return
 	}
 	s.auditOwnerToken("token.revealed", principal.OwnerID, token[:12], r)
 	result, err := s.linkedTokenJSON(r.Context(), principal, id)
 	if err != nil {
-		s.ownerTokenOperationError(w, err)
+		s.ownerTokenOperationError(w, r, err)
 		return
 	}
 	result["linked_token"] = token
@@ -701,13 +783,13 @@ func (s *Server) ownerTokensAPIRotateLinked(w http.ResponseWriter, r *http.Reque
 	}
 	issued, err := s.tokenManager.Rotate(r.Context(), principal, id)
 	if err != nil {
-		s.ownerTokenOperationError(w, err)
+		s.ownerTokenOperationError(w, r, err)
 		return
 	}
 	s.auditOwnerToken("token.rotated", principal.OwnerID, issued.Prefix, r)
 	result, err := s.linkedTokenJSON(r.Context(), principal, id)
 	if err != nil {
-		s.ownerTokenOperationError(w, err)
+		s.ownerTokenOperationError(w, r, err)
 		return
 	}
 	result["linked_token"] = issued.Token
@@ -727,20 +809,24 @@ func (s *Server) ownerTokensAPIUpdateLinked(w http.ResponseWriter, r *http.Reque
 	decoder := json.NewDecoder(io.LimitReader(r.Body, 8<<10))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&input); err != nil {
-		handler.SendError(w, "VALIDATION_FAILED", "Invalid token payload")
+		handler.SendLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
 		return
 	}
 	if err := decoder.Decode(&struct{}{}); err != io.EOF {
-		handler.SendError(w, "VALIDATION_FAILED", "Invalid token payload")
+		handler.SendLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
+		return
+	}
+	if err := httputil.NormalizeTextFields(&input); err != nil {
+		handler.SendLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
 		return
 	}
 	if input.Expires != nil && input.ExpiresOn != nil {
-		handler.SendError(w, "VALIDATION_FAILED", "Choose either expires or expires_on")
+		handler.SendLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
 		return
 	}
 	current, err := s.linkedTokenJSON(r.Context(), principal, id)
 	if err != nil {
-		s.ownerTokenOperationError(w, err)
+		s.ownerTokenOperationError(w, r, err)
 		return
 	}
 	name := current["name"].(string)
@@ -748,7 +834,7 @@ func (s *Server) ownerTokensAPIUpdateLinked(w http.ResponseWriter, r *http.Reque
 		name = *input.Name
 	}
 	if len(strings.TrimSpace(name)) < 1 || len(strings.TrimSpace(name)) > 64 {
-		handler.SendError(w, "VALIDATION_FAILED", "Token name must be 1 to 64 characters")
+		handler.SendLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
 		return
 	}
 	var expires *int64
@@ -770,16 +856,16 @@ func (s *Server) ownerTokensAPIUpdateLinked(w http.ResponseWriter, r *http.Reque
 		}
 	}
 	if err != nil {
-		handler.SendError(w, "VALIDATION_FAILED", "Invalid token expiry")
+		handler.SendLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
 		return
 	}
 	if err := s.tokenManager.UpdateLinked(r.Context(), principal, id, name, expires); err != nil {
-		s.ownerTokenOperationError(w, err)
+		s.ownerTokenOperationError(w, r, err)
 		return
 	}
 	result, err := s.linkedTokenJSON(r.Context(), principal, id)
 	if err != nil {
-		s.ownerTokenOperationError(w, err)
+		s.ownerTokenOperationError(w, r, err)
 		return
 	}
 	handler.SendOK(w, result)
@@ -800,7 +886,7 @@ func (s *Server) ownerTokensAPIRevokeLinked(w http.ResponseWriter, r *http.Reque
 		}
 	}
 	if err := s.tokenManager.RevokeLinked(r.Context(), principal, id); err != nil {
-		s.ownerTokenOperationError(w, err)
+		s.ownerTokenOperationError(w, r, err)
 		return
 	}
 	s.auditOwnerToken("token.revoked", principal.OwnerID, prefix, r)
@@ -812,27 +898,27 @@ func (s *Server) ownerTokenRequestID(w http.ResponseWriter, r *http.Request, act
 	if !ok {
 		return apitoken.Principal{}, "", false
 	}
-	id := chi.URLParam(r, "id")
+	id := httputil.PathTextValue(chi.URLParam(r, "id"))
 	parsed, err := uuid.Parse(id)
 	if err != nil || parsed.Version() != 7 {
-		handler.SendError(w, "NOT_FOUND", "Token not found")
+		handler.SendLocalizedError(w, r, "NOT_FOUND", "error.not_found")
 		return apitoken.Principal{}, "", false
 	}
 	return principal, parsed.String(), true
 }
 
-func (s *Server) ownerTokenOperationError(w http.ResponseWriter, err error) {
+func (s *Server) ownerTokenOperationError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, apitoken.ErrManagementForbidden):
-		handler.SendError(w, "FORBIDDEN", "Token management requires the primary token")
+		handler.SendLocalizedError(w, r, "FORBIDDEN", "error.forbidden")
 	case errors.Is(err, apitoken.ErrInvalidToken):
-		handler.SendError(w, "NOT_FOUND", "Token not found")
+		handler.SendLocalizedError(w, r, "NOT_FOUND", "error.not_found")
 	case errors.Is(err, apitoken.ErrLinkedTokenLimit), errors.Is(err, apitoken.ErrDuplicateTokenName):
-		handler.SendError(w, "CONFLICT", err.Error())
+		handler.SendLocalizedError(w, r, "CONFLICT", "error.generic")
 	case errors.Is(err, apitoken.ErrInvalidConfirmation):
-		handler.SendError(w, "VALIDATION_FAILED", "Primary-token confirmation did not match")
+		handler.SendLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
 	default:
-		handler.SendError(w, "SERVER_ERROR", "Token operation failed")
+		handler.SendLocalizedError(w, r, "SERVER_ERROR", "error.server")
 	}
 }
 
@@ -870,9 +956,9 @@ func parseOwnerTokenDate(value string) (*int64, error) {
 }
 
 func ownerTokenExpiryFromForm(r *http.Request) (*int64, error) {
-	if preset := r.FormValue("expires_preset"); preset != "" {
+	if preset := httputil.FormTextValue(r, "expires_preset"); preset != "" {
 		if preset == "custom" {
-			date := strings.TrimSpace(r.FormValue("expires_date"))
+			date := strings.TrimSpace(httputil.FormTextValue(r, "expires_date"))
 			if date == "" {
 				return nil, errors.New("custom expiry date is required")
 			}
@@ -880,8 +966,8 @@ func ownerTokenExpiryFromForm(r *http.Request) (*int64, error) {
 		}
 		return parseOwnerTokenExpiry(preset)
 	}
-	if date := strings.TrimSpace(r.FormValue("expires_date")); date != "" {
+	if date := strings.TrimSpace(httputil.FormTextValue(r, "expires_date")); date != "" {
 		return parseOwnerTokenExpiry(date)
 	}
-	return parseOwnerTokenExpiry(r.FormValue("expires"))
+	return parseOwnerTokenExpiry(httputil.FormTextValue(r, "expires"))
 }

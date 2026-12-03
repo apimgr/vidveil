@@ -8,11 +8,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
+	"github.com/apimgr/vidveil/src/common/httputil"
 	"golang.org/x/text/feature/plural"
 	"golang.org/x/text/language"
 	"golang.org/x/text/message"
@@ -22,7 +26,15 @@ import (
 type ctxKey int
 
 // langKey is the context key for the resolved locale.
-const langKey ctxKey = iota
+const (
+	langKey ctxKey = iota
+	torTimeKey
+)
+
+// WithTorRequest marks a request so locale-aware display times use UTC.
+func WithTorRequest(ctx context.Context) context.Context {
+	return context.WithValue(ctx, torTimeKey, true)
+}
 
 // LocaleFromContext returns the locale stored by LanguageMiddleware,
 // or DefaultLocale ("en") if none is present.
@@ -59,11 +71,32 @@ func DetectLocale(r *http.Request) string {
 	return GlobalTranslator().GetLocale(r)
 }
 
+// LocaleJSONHandler serves an embedded locale catalog for frontend scripts.
+func LocaleJSONHandler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		locale := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/locales/"), ".json")
+		if _, supported := LocaleInfoFor(locale); !supported {
+			http.NotFound(w, r)
+			return
+		}
+		data, err := localesFS.ReadFile("locales/" + locale + ".json")
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Cache-Control", "public, max-age=3600")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(data)
+	})
+}
+
 // Translator handles translations per AI.md PART 30
 type Translator struct {
 	// translations: locale -> key -> translation
 	translations map[string]map[string]string
 	fallback     string
+	enabled      []string
 	mu           sync.RWMutex
 }
 
@@ -378,7 +411,7 @@ func replaceNamedValues(translation string, args ...interface{}) string {
 // GetLocale extracts the preferred locale from an HTTP request per AI.md
 func (t *Translator) GetLocale(r *http.Request) string {
 	// Check query parameter first
-	if locale := r.URL.Query().Get("lang"); locale != "" {
+	if locale := httputil.QueryTextValue(r, "lang"); locale != "" {
 		if matched, ok := t.matchLocale(locale); ok {
 			return matched
 		}
@@ -479,12 +512,34 @@ func (t *Translator) HasLocale(locale string) bool {
 func (t *Translator) AvailableLocales() []string {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
+	if t.enabled != nil {
+		return append([]string(nil), t.enabled...)
+	}
 
 	locales := make([]string, 0, len(t.translations))
 	for locale := range t.translations {
 		locales = append(locales, locale)
 	}
 	return locales
+}
+
+// SetAvailableLocales narrows request matching to the configured locale set.
+func (t *Translator) SetAvailableLocales(locales []string) {
+	allowed := make(map[string]struct{}, len(locales))
+	for _, locale := range locales {
+		if _, ok := LocaleInfoFor(locale); ok {
+			allowed[locale] = struct{}{}
+		}
+	}
+	ordered := make([]string, 0, len(allowed))
+	for _, info := range SupportedLanguageRegistry {
+		if _, ok := allowed[info.Code]; ok {
+			ordered = append(ordered, info.Code)
+		}
+	}
+	t.mu.Lock()
+	t.enabled = ordered
+	t.mu.Unlock()
 }
 
 // AddTranslation adds or updates a translation
@@ -529,9 +584,8 @@ func (t *Translator) GetAllTranslations(locale string) map[string]string {
 	return nil
 }
 
-// Middleware returns an HTTP middleware that detects the request language, persists
-// it via cookie when ?lang= is provided, and adds the locale to the request context
-// per AI.md PART 30: ?lang= → lang cookie → Accept-Language → default (en).
+// Middleware detects the request language, persists an accepted query preference,
+// and adds the locale to the request context per AI.md PART 30.
 func (t *Translator) Middleware(next http.Handler) http.Handler {
 	return t.MiddlewareWithSecure(func(r *http.Request) bool { return r.TLS != nil })(next)
 }
@@ -539,23 +593,33 @@ func (t *Translator) Middleware(next http.Handler) http.Handler {
 // MiddlewareWithSecure resolves language preferences and lets the application
 // supply its trusted request-scheme decision for cookie security attributes.
 func (t *Translator) MiddlewareWithSecure(isSecure func(*http.Request) bool) func(http.Handler) http.Handler {
+	return t.MiddlewareWithSecureAndConsent(isSecure, hasPreferencesConsent)
+}
+
+// MiddlewareWithSecureAndConsent resolves language preferences and persists a
+// query-selected locale only when the visitor accepted preference cookies.
+func (t *Translator) MiddlewareWithSecureAndConsent(isSecure func(*http.Request) bool, canPersist func(*http.Request) bool) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			locale := ""
 
-			// 1. ?lang= query parameter — highest priority; also sets the lang cookie
-			if q := strings.TrimSpace(r.URL.Query().Get("lang")); q != "" {
+			// 1. ?lang= query parameter — highest priority; persistence needs consent.
+			if q := strings.TrimSpace(httputil.QueryTextValue(r, "lang")); q != "" {
 				if matched, ok := t.matchLocale(q); ok {
 					locale = matched
-					http.SetCookie(w, &http.Cookie{
-						Name:  "lang",
-						Value: locale,
-						Path:  "/",
-						// 1 year retention
-						MaxAge:   365 * 24 * 60 * 60,
-						SameSite: http.SameSiteLaxMode,
-						Secure:   isSecure != nil && isSecure(r),
-					})
+					if canPersist != nil && canPersist(r) {
+						http.SetCookie(w, &http.Cookie{
+							Name:  "lang",
+							Value: locale,
+							Path:  "/",
+							// 1 year retention
+							MaxAge:   365 * 24 * 60 * 60,
+							SameSite: http.SameSiteLaxMode,
+							Secure:   isSecure != nil && isSecure(r),
+						})
+					}
+				} else {
+					locale = DefaultLocale
 				}
 			}
 
@@ -583,6 +647,21 @@ func (t *Translator) MiddlewareWithSecure(isSecure func(*http.Request) bool) fun
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
+}
+
+func hasPreferencesConsent(r *http.Request) bool {
+	cookie, err := r.Cookie("cookie_consent")
+	if err != nil || cookie.Value == "" {
+		return false
+	}
+	value, err := url.QueryUnescape(cookie.Value)
+	if err != nil {
+		return false
+	}
+	var consent struct {
+		Preferences bool `json:"preferences"`
+	}
+	return json.Unmarshal([]byte(value), &consent) == nil && consent.Preferences
 }
 
 // TemplateFunc returns a template function for use in Go templates
@@ -634,6 +713,58 @@ func FormatNumber(value float64, locale string) string {
 		tag = language.English
 	}
 	return message.NewPrinter(tag).Sprintf("%.2f", value)
+}
+
+// FormatTime formats a request-facing timestamp in the configured server zone,
+// using UTC for requests marked as Tor traffic.
+func FormatTime(r *http.Request, value time.Time, locale string) string {
+	zone := strings.TrimSpace(os.Getenv("TZ"))
+	if zone == "" {
+		zone = "America/New_York"
+	}
+	if r != nil {
+		if tor, _ := r.Context().Value(torTimeKey).(bool); tor {
+			zone = "UTC"
+		}
+	}
+	return FormatTimeInZone(value, locale, zone)
+}
+
+// FormatTimeInZone formats a timestamp without consulting the host's local zone.
+func FormatTimeInZone(value time.Time, locale, zone string) string {
+	return formatInZone(value, locale, zone, "format.datetime", "2006-01-02 15:04:05")
+}
+
+// FormatDateInZone formats a date using the locale's reference-time layout.
+func FormatDateInZone(value time.Time, locale, zone string) string {
+	return formatInZone(value, locale, zone, "format.date", "2006-01-02")
+}
+
+func formatInZone(value time.Time, locale, zone, key, fallback string) string {
+	location, err := time.LoadLocation(zone)
+	if err != nil {
+		location = time.UTC
+	}
+	layout := Translate(locale, key)
+	if layout == key || layout == "" {
+		layout = fallback
+	}
+	formatted := value.In(location).Format(layout)
+	formatted = strings.ReplaceAll(formatted, "AM", Translate(locale, "format.am"))
+	formatted = strings.ReplaceAll(formatted, "PM", Translate(locale, "format.pm"))
+	digits := []rune(Translate(locale, "format.digits"))
+	if len(digits) == 10 {
+		var localized strings.Builder
+		for _, character := range formatted {
+			if character >= '0' && character <= '9' {
+				localized.WriteRune(digits[character-'0'])
+			} else {
+				localized.WriteRune(character)
+			}
+		}
+		formatted = localized.String()
+	}
+	return formatted
 }
 
 // TranslateFormat is a convenience function for the global translator with formatting

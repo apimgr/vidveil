@@ -12,7 +12,10 @@ import (
 func withPublicOfflineCache(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && acceptsHTMLDocument(r) && !hasPrivatePageCredential(r) {
-			w.Header().Set("X-Offline-Cache", "public")
+			header := w.Header()
+			header.Set("X-Offline-Cache", "public")
+			header.Set("Vary", "Cookie, Accept-Language")
+			header.Set("Cache-Control", "no-store")
 		}
 		next(w, r)
 	}

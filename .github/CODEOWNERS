@@ -21,11 +21,17 @@
 # Security-sensitive runtime code
 /src/server/service/ssl/         @apimgr
 /src/server/service/totp/        @apimgr
+/src/server/service/apitoken/    @apimgr
+/src/server/service/secret/      @apimgr
+/src/server/service/secreport/   @apimgr
+/src/server/service/maintenance/ @apimgr
 /src/server/service/blocklist/   @apimgr
 /src/server/service/geoip/       @apimgr
 /src/server/service/cve/         @apimgr
 /src/server/service/ratelimit/   @apimgr
 /src/server/service/admin/       @apimgr
+/src/app/maint_*                 @apimgr
+/src/client/cmd/update*          @apimgr
 
 # Spec / docs / governance
 /AI.md     @apimgr

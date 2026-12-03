@@ -13,7 +13,7 @@ import (
 // Per AI.md PART 32: Built-in shell completion support
 func RunShellCommand(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: %s --shell [completions|init|--help] [shell]", BinaryName)
+		return NewExitError(ExitUsage, fmt.Errorf("usage: %s --shell [completions|init|--help] [shell]", BinaryName))
 	}
 
 	shellType := ""
@@ -30,7 +30,7 @@ func RunShellCommand(args []string) error {
 		printShellCommandHelp()
 		return nil
 	default:
-		return fmt.Errorf("unknown shell command: %s", args[0])
+		return NewExitError(2, fmt.Errorf("unknown shell command: %s", args[0]))
 	}
 }
 
@@ -92,7 +92,7 @@ func OutputShellCompletionScript(shellType string) error {
 	case "powershell", "pwsh":
 		return OutputPowershellCompletionScript()
 	default:
-		return NewExitError(2, fmt.Errorf("unsupported completion shell: %s (use bash, zsh, fish, powershell, or pwsh)", shellType))
+		return NewExitError(ExitUsage, fmt.Errorf("unsupported completion shell: %s (use bash, zsh, fish, powershell, or pwsh)", shellType))
 	}
 }
 
@@ -117,7 +117,7 @@ func OutputShellInitSnippet(shellType string) error {
 	case "powershell", "pwsh":
 		fmt.Printf("Invoke-Expression (& %s --shell completions powershell)\n", binaryName)
 	default:
-		return fmt.Errorf("unsupported shell: %s (use bash, zsh, fish, sh, dash, ksh, powershell, or pwsh)", shellType)
+		return NewExitError(1, fmt.Errorf("unsupported shell: %s (use bash, zsh, fish, sh, dash, ksh, powershell, or pwsh)", shellType))
 	}
 	return nil
 }
@@ -145,7 +145,7 @@ _%s_completions() {
     prev="${COMP_WORDS[COMP_CWORD-1]}"
 
     commands="search engines bangs probe health favorites api login"
-    opts="--shell --server --token --token-file --config --output --color --timeout --debug -h --help -v --version"
+    opts="--shell --server --token --token-file --config --output --color --timeout --lang --update --debug -h --help -v --version"
 
     case "${prev}" in
         --server|--token|--token-file|--config)
@@ -156,10 +156,17 @@ _%s_completions() {
             return 0
             ;;
         --color)
-            COMPREPLY=( $(compgen -W "always never auto" -- "${cur}") )
+            COMPREPLY=( $(compgen -W "auto yes no" -- "${cur}") )
             return 0
             ;;
         --timeout)
+            return 0
+            ;;
+        --lang)
+            return 0
+            ;;
+        --update)
+            COMPREPLY=( $(compgen -W "check yes --help" -- "${cur}") )
             return 0
             ;;
         --shell)
@@ -213,7 +220,9 @@ __%s() {
         '--token-file[Token file]:file:_files'
         '--config[Config file]:file:_files'
         '--output[Output format]:format:(json yaml csv table plain)'
-        '--color[Color output]:color:(always never auto)'
+        '--color[Color output]:color:(auto yes no)'
+        '--lang[Language for output]:code:'
+        '--update[Self-update]:command:(check yes --help)'
         '--timeout[Request timeout in seconds]:seconds:'
         '--debug[Enable debug output]'
         '-h[Show help]'
@@ -272,7 +281,9 @@ complete -c %s -l token -d "API token" -r
 complete -c %s -l token-file -d "Token file" -r -F
 complete -c %s -l config -d "Config file" -r -F
 complete -c %s -l output -d "Output format" -r -a "json yaml csv table plain"
-complete -c %s -l color -d "Color output" -r -a "always never auto"
+complete -c %s -l color -d "Color output" -r -a "auto yes no"
+complete -c %s -l lang -d "Language for output" -r
+complete -c %s -l update -d "Self-update" -r -a "check yes --help"
 complete -c %s -l timeout -d "Request timeout" -r
 complete -c %s -l debug -d "Enable debug output"
 complete -c %s -s h -l help -d "Show help"
@@ -283,7 +294,7 @@ complete -c %s -n "__fish_seen_argument -l shell; and __fish_prev_arg_in complet
 complete -c %s -n "__fish_seen_argument -l shell; and __fish_prev_arg_in init" -a "bash zsh fish sh dash ksh powershell pwsh"
 `, BinaryName, BinaryName, BinaryName, BinaryName, BinaryName, BinaryName, BinaryName, BinaryName, BinaryName,
 		BinaryName, BinaryName, BinaryName, BinaryName, BinaryName, BinaryName, BinaryName, BinaryName,
-		BinaryName, BinaryName, BinaryName, BinaryName, BinaryName, BinaryName, BinaryName)
+		BinaryName, BinaryName, BinaryName, BinaryName, BinaryName, BinaryName, BinaryName, BinaryName, BinaryName)
 	return nil
 }
 
@@ -314,7 +325,9 @@ Register-ArgumentCompleter -Native -CommandName %s -ScriptBlock {
         [CompletionResult]::new('--token-file', '--token-file', 'ParameterName', 'Token file')
         [CompletionResult]::new('--config', '--config', 'ParameterName', 'Config file')
         [CompletionResult]::new('--output', '--output', 'ParameterName', 'Output format')
-        [CompletionResult]::new('--color', '--color', 'ParameterName', 'Color output (always/never/auto)')
+        [CompletionResult]::new('--color', '--color', 'ParameterName', 'Color output (auto/yes/no)')
+        [CompletionResult]::new('--lang', '--lang', 'ParameterName', 'Language for output')
+        [CompletionResult]::new('--update', '--update', 'ParameterName', 'Self-update')
         [CompletionResult]::new('--timeout', '--timeout', 'ParameterName', 'Timeout')
         [CompletionResult]::new('--debug', '--debug', 'ParameterName', 'Debug mode')
         [CompletionResult]::new('-h', '-h', 'ParameterName', 'Help')

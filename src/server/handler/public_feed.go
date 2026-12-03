@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/apimgr/vidveil/src/common/i18n"
 	"github.com/apimgr/vidveil/src/config"
 	"github.com/apimgr/vidveil/src/server/service/urlvar"
 )
@@ -18,7 +19,7 @@ import (
 func (h *SearchHandler) PublicFeed(w http.ResponseWriter, r *http.Request, atom bool) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		w.Header().Set("Allow", "GET, HEAD")
-		http.Error(w, http.StatusText(http.StatusMethodNotAllowed), http.StatusMethodNotAllowed)
+		http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.method_not_allowed"), http.StatusMethodNotAllowed)
 		return
 	}
 	cfg := h.appConfig

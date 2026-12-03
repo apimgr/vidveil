@@ -20,13 +20,13 @@ services:
     logging: *default-logging
     environment:
       PORT: 80
-      TZ: America/New_York
+      TZ: ${TZ:-America/New_York}
       CACHE_URL: valkey://vidveil-cache:6379
     volumes:
       - './volumes/config:/config:z'
       - './volumes/data:/data:z'
     ports:
-      - '172.17.0.1:64893:80'
+      - '172.17.0.1:${HOST_PORT:-64893}:80'
     depends_on:
       vidveil-cache:
         condition: service_healthy

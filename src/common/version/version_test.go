@@ -57,6 +57,15 @@ func TestGetShortVersionNoVPrefix(t *testing.T) {
 	}
 }
 
+func TestGetShortCommitIDUsesSevenCharacters(t *testing.T) {
+	original := CommitID
+	t.Cleanup(func() { CommitID = original })
+	CommitID = "abcdef123456"
+	if got := GetShortCommitID(); got != "abcdef1" {
+		t.Errorf("GetShortCommitID() = %q, want %q", got, "abcdef1")
+	}
+}
+
 // --- GetFullVersion ---
 
 // GetFullVersion must contain the binary name, version, build time, Go version, OS, and Arch.
@@ -74,7 +83,7 @@ func TestGetFullVersionContainsRequiredFields(t *testing.T) {
 	got := GetFullVersion()
 
 	wantBinary := filepath.Base(os.Args[0])
-	for _, want := range []string{wantBinary, "4.5.6", "2026-01-02T15:04:05Z"} {
+	for _, want := range []string{wantBinary + " 4.5.6 (" + GetShortCommitID() + ")", "2026-01-02T15:04:05Z"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("GetFullVersion() = %q, missing %q", got, want)
 		}
@@ -159,98 +168,6 @@ func TestGetVersionInfoReturnsFreshMap(t *testing.T) {
 	if info2["version"] == "mutated" {
 		t.Error("GetVersionInfo() returned same map reference; mutations leak between calls")
 	}
-}
-
-// --- readVersionFile ---
-
-// readVersionFile returns trimmed content from a valid file.
-func TestReadVersionFileTrimmed(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "release.txt")
-	if err := os.WriteFile(path, []byte("  1.0.0\n"), 0o644); err != nil {
-		t.Fatalf("WriteFile: %v", err)
-	}
-	got := readVersionFile(path)
-	if got != "1.0.0" {
-		t.Errorf("readVersionFile() = %q, want %q", got, "1.0.0")
-	}
-}
-
-// readVersionFile returns empty string for a non-existent path.
-func TestReadVersionFileMissing(t *testing.T) {
-	got := readVersionFile("/nonexistent/path/release.txt")
-	if got != "" {
-		t.Errorf("readVersionFile(missing) = %q, want empty", got)
-	}
-}
-
-// readVersionFile on an empty file returns empty string (not an error).
-func TestReadVersionFileEmpty(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "release.txt")
-	if err := os.WriteFile(path, []byte("   \n\t"), 0o644); err != nil {
-		t.Fatalf("WriteFile: %v", err)
-	}
-	got := readVersionFile(path)
-	if got != "" {
-		t.Errorf("readVersionFile(whitespace-only) = %q, want empty", got)
-	}
-}
-
-// readVersionFile handles a file with only a newline correctly.
-func TestReadVersionFileNewlineOnly(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "release.txt")
-	if err := os.WriteFile(path, []byte("\n"), 0o644); err != nil {
-		t.Fatalf("WriteFile: %v", err)
-	}
-	got := readVersionFile(path)
-	if got != "" {
-		t.Errorf("readVersionFile(newline-only) = %q, want empty", got)
-	}
-}
-
-// --- loadVersionFromFile ---
-
-// loadVersionFromFile picks up a release.txt in the current working directory.
-func TestLoadVersionFromFileCurrentDir(t *testing.T) {
-	dir := t.TempDir()
-
-	orig, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("Getwd: %v", err)
-	}
-	if err := os.Chdir(dir); err != nil {
-		t.Fatalf("Chdir: %v", err)
-	}
-	t.Cleanup(func() { _ = os.Chdir(orig) })
-
-	if err := os.WriteFile(filepath.Join(dir, "release.txt"), []byte("5.0.0\n"), 0o644); err != nil {
-		t.Fatalf("WriteFile: %v", err)
-	}
-
-	got := loadVersionFromFile()
-	if got != "5.0.0" {
-		t.Errorf("loadVersionFromFile() = %q, want %q", got, "5.0.0")
-	}
-}
-
-// loadVersionFromFile returns empty when no release.txt exists in any searched location.
-func TestLoadVersionFromFileAbsent(t *testing.T) {
-	dir := t.TempDir()
-
-	orig, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("Getwd: %v", err)
-	}
-	if err := os.Chdir(dir); err != nil {
-		t.Fatalf("Chdir: %v", err)
-	}
-	t.Cleanup(func() { _ = os.Chdir(orig) })
-
-	got := loadVersionFromFile()
-	// May or may not find a parent-dir release.txt depending on the host; just ensure no panic.
-	_ = got
 }
 
 // --- Package-level vars ---

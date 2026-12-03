@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/apimgr/vidveil/src/common/httputil"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -24,9 +25,9 @@ const maxReportBodyBytes = 64 * 1024
 // Reports accepts the documented machine-only report intake route and limits
 // report names to the browser groups emitted by the server.
 func (h *ServerHandler) Reports(w http.ResponseWriter, r *http.Request) {
-	name := chi.URLParam(r, "name")
+	name := httputil.PathTextValue(chi.URLParam(r, "name"))
 	if name != "csp" && name != "nel" && name != "default" && name != "deprecation" && name != "intervention" && name != "crash" && name != "error" {
-		SendError(w, CodeNotFound, MsgNotFound)
+		SendLocalizedError(w, r, CodeNotFound, "error.not_found")
 		return
 	}
 	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
@@ -42,7 +43,7 @@ func (h *ServerHandler) Reports(w http.ResponseWriter, r *http.Request) {
 		wantMediaType = "application/json"
 	}
 	if err != nil || mediaType != wantMediaType {
-		SendError(w, CodeUnsupportedMediaType, MsgUnsupportedMediaType)
+		SendLocalizedError(w, r, CodeUnsupportedMediaType, "error.invalid_input")
 		return
 	}
 	switch name {
@@ -81,6 +82,9 @@ func (h *ServerHandler) ingestReport(w http.ResponseWriter, r *http.Request, nam
 func reportCount(mediaType string, body []byte) int {
 	var payload interface{}
 	if json.Unmarshal(body, &payload) != nil {
+		return 0
+	}
+	if err := httputil.NormalizeTextFields(&payload); err != nil {
 		return 0
 	}
 	if mediaType == "application/csp-report" {
@@ -122,6 +126,10 @@ func summarizeReport(contentType string, body []byte) map[string]interface{} {
 	var parsed interface{}
 	if err := json.Unmarshal(body, &parsed); err != nil {
 		// Do not log raw untrusted bytes back; only note that it was malformed.
+		fields["report"] = "malformed"
+		return fields
+	}
+	if err := httputil.NormalizeTextFields(&parsed); err != nil {
 		fields["report"] = "malformed"
 		return fields
 	}

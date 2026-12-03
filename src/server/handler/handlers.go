@@ -20,6 +20,7 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"mime"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -35,6 +36,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/apimgr/vidveil/src/common/httputil"
 	"github.com/go-chi/chi/v5"
 
 	"github.com/apimgr/vidveil/src/common/apiroute"
@@ -263,39 +265,44 @@ func getClientIP(r *http.Request) string {
 
 // SearchHandler holds dependencies for HTTP handlers
 type SearchHandler struct {
-	appConfig          *config.AppConfig
-	dataDir            string
-	configDir          string
-	engineMgr          *engine.EngineManager
-	searchCache        cache.SearchResultCache
-	cacheDegraded      bool
-	rateLimitFallback  func() bool
-	metrics            *ServerMetrics
-	torSvc             TorStatusChecker
-	i2pSvc             I2PStatusChecker
-	geoipSvc           GeoIPChecker
-	secretsMgr         *secret.Manager
-	store              *database.AppDatabase
-	healthRegistry     *health.Registry
-	maintenanceStatus  atomic.Pointer[maintenance.MaintenanceStatus]
-	tokenManager       *apitoken.Manager
-	ownerAudit         OwnerTokenAuditLogger
-	ownerTokenDelivery func(http.ResponseWriter, *http.Request, string)
-	sched              SchedulerHealth
-	recentSearchMu     sync.Mutex
-	recentSearches     []recentSearch
-	cliVersionsMu      sync.Mutex
-	cliVersionsSig     string
-	cliVersionsCache   map[string]cliBinarySnapshot
+	appConfig               *config.AppConfig
+	dataDir                 string
+	configDir               string
+	engineMgr               *engine.EngineManager
+	searchCache             cache.SearchResultCache
+	cacheDegraded           bool
+	rateLimitFallback       func() bool
+	metrics                 *ServerMetrics
+	torSvc                  TorStatusChecker
+	i2pSvc                  I2PStatusChecker
+	geoipSvc                GeoIPChecker
+	secretsMgr              *secret.Manager
+	store                   *database.AppDatabase
+	healthRegistry          *health.Registry
+	healthSnapshotMu        sync.RWMutex
+	healthSnapshot          *healthResponseSnapshot
+	maintenanceStatus       atomic.Pointer[maintenance.MaintenanceStatus]
+	tokenManager            *apitoken.Manager
+	ownerAudit              OwnerTokenAuditLogger
+	ownerTokenDelivery      func(http.ResponseWriter, *http.Request, string)
+	favoriteMetadataFetcher func(context.Context, string) (importFavoriteEntry, bool)
+	sched                   SchedulerHealth
+	recentSearchMu          sync.Mutex
+	recentSearches          []recentSearch
+	cliVersionsMu           sync.Mutex
+	cliVersionsSig          string
+	cliVersionsCache        map[string]cliBinarySnapshot
 }
 
 func (h *SearchHandler) SetMaintenanceStatus(status *maintenance.MaintenanceStatus) {
 	if status == nil {
 		h.maintenanceStatus.Store(nil)
+		h.RefreshHealthSnapshot()
 		return
 	}
 	statusCopy := *status
 	h.maintenanceStatus.Store(&statusCopy)
+	h.RefreshHealthSnapshot()
 }
 
 func (h *SearchHandler) currentMaintenanceStatus() (*maintenance.MaintenanceStatus, bool) {
@@ -356,7 +363,7 @@ func NewSearchHandler(appConfig *config.AppConfig, engineMgr *engine.EngineManag
 	if appConfig == nil {
 		appConfig = config.DefaultAppConfig()
 	}
-	searchCache, cacheDegraded := newSearchResultCache(appConfig.Server.Cache)
+	searchCache, cacheDegraded := newSearchResultCache(appConfig.Server.Cache, appConfig.Runtime.ConfigDir)
 
 	return &SearchHandler{
 		appConfig:     appConfig,
@@ -370,7 +377,7 @@ func NewSearchHandler(appConfig *config.AppConfig, engineMgr *engine.EngineManag
 // AI.md PART 12 from the server cache config, selecting the memory/valkey/redis
 // driver. On any backend error it falls back to the in-process memory cache so
 // search never hard-fails on a missing external cache.
-func newSearchResultCache(cc config.CacheConfig) (cache.SearchResultCache, bool) {
+func newSearchResultCache(cc config.CacheConfig, configDir string) (cache.SearchResultCache, bool) {
 	if cc.Type == "none" {
 		return nil, false
 	}
@@ -379,6 +386,25 @@ func newSearchResultCache(cc config.CacheConfig) (cache.SearchResultCache, bool)
 	var addr string
 	if cc.URL == "" && cc.Host != "" {
 		addr = net.JoinHostPort(cc.Host, strconv.Itoa(cc.Port))
+	}
+	if configDir == "" {
+		configDir = config.GetAppPaths("", "").Config
+	}
+	sslDir := filepath.Join(configDir, "ssl")
+	tlsCA, err := resolveCacheTLSFile(sslDir, cc.TLSCA)
+	if err != nil {
+		log.Printf("cache: invalid TLS CA file configuration: %v", err)
+		return cache.NewSearchCache(time.Duration(cc.TTL)*time.Second, 1000), true
+	}
+	tlsCert, err := resolveCacheTLSFile(sslDir, cc.TLSCert)
+	if err != nil {
+		log.Printf("cache: invalid TLS client certificate configuration: %v", err)
+		return cache.NewSearchCache(time.Duration(cc.TTL)*time.Second, 1000), true
+	}
+	tlsKey, err := resolveCacheTLSFile(sslDir, cc.TLSKey)
+	if err != nil {
+		log.Printf("cache: invalid TLS client key configuration: %v", err)
+		return cache.NewSearchCache(time.Duration(cc.TTL)*time.Second, 1000), true
 	}
 	cfg := cache.CacheConfig{
 		Type:          cache.CacheType(cc.Type),
@@ -391,6 +417,9 @@ func newSearchResultCache(cc config.CacheConfig) (cache.SearchResultCache, bool)
 		Prefix:        cc.Prefix,
 		TLS:           cc.TLS,
 		TLSSkipVerify: cc.TLSSkipVerify,
+		TLSCA:         tlsCA,
+		TLSCert:       tlsCert,
+		TLSKey:        tlsKey,
 		PoolSize:      cc.PoolSize,
 		MinIdle:       cc.MinIdle,
 	}
@@ -402,10 +431,77 @@ func newSearchResultCache(cc config.CacheConfig) (cache.SearchResultCache, bool)
 	return c, false
 }
 
+func resolveCacheTLSFile(sslDir, name string) (string, error) {
+	if name == "" {
+		return "", nil
+	}
+	if strings.ContainsRune(name, '\x00') {
+		return "", fmt.Errorf("TLS file path contains a null byte")
+	}
+	root, err := filepath.Abs(sslDir)
+	if err != nil {
+		return "", fmt.Errorf("resolve TLS directory: %w", err)
+	}
+	path := name
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(root, path)
+	}
+	path, err = filepath.Abs(path)
+	if err != nil {
+		return "", fmt.Errorf("resolve TLS file: %w", err)
+	}
+	rel, err := filepath.Rel(root, path)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("TLS file path escapes {config_dir}/ssl")
+	}
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", fmt.Errorf("resolve TLS file: %w", err)
+	}
+	rel, err = filepath.Rel(root, resolved)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("TLS file resolves outside {config_dir}/ssl")
+	}
+	info, err := os.Stat(resolved)
+	if err != nil {
+		return "", fmt.Errorf("inspect TLS file: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("TLS file must be a regular file")
+	}
+	if info.Mode().Perm() != 0600 {
+		if err := os.Chmod(resolved, 0600); err != nil {
+			return "", fmt.Errorf("secure TLS file: %w", err)
+		}
+		info, err = os.Stat(resolved)
+		if err != nil {
+			return "", fmt.Errorf("verify TLS file permissions: %w", err)
+		}
+		if info.Mode().Perm() != 0600 {
+			return "", fmt.Errorf("TLS file must have mode 0600")
+		}
+	}
+	return resolved, nil
+}
+
+// WarmCache stores the safe dataset summaries in a cache backend that supports
+// cross-process cache warming.
+func (h *SearchHandler) WarmCache(ctx context.Context, data cache.WarmCacheData) error {
+	if h == nil || h.searchCache == nil {
+		return nil
+	}
+	warmable, ok := h.searchCache.(cache.WarmableCache)
+	if !ok {
+		return nil
+	}
+	return warmable.Warm(ctx, data)
+}
+
 // SetDataDir sets the data directory (used for thumbnail disk cache)
 func (h *SearchHandler) SetDataDir(dir string) {
 	h.dataDir = dir
 	h.refreshCLIVersions(true)
+	h.RefreshHealthSnapshot()
 }
 
 func (h *SearchHandler) brandingAssetURL(source, asset string) string {
@@ -432,28 +528,30 @@ func (h *SearchHandler) SetMetrics(m *ServerMetrics) {
 // SetTorService sets the Tor service for healthz display
 func (h *SearchHandler) SetTorService(t TorStatusChecker) {
 	h.torSvc = t
+	h.RefreshHealthSnapshot()
 }
 
 // SetI2PService wires the optional eepsite status provider.
 func (h *SearchHandler) SetI2PService(service I2PStatusChecker) {
 	h.i2pSvc = service
-}
-
-func (h *SearchHandler) i2pStatus() string {
-	if h.i2pSvc == nil {
-		return "disabled"
-	}
-	return h.i2pSvc.Status()
+	h.RefreshHealthSnapshot()
 }
 
 func (h *SearchHandler) i2pHealthStatus(check string) string {
 	if h.i2pSvc == nil || !h.i2pSvc.Enabled() {
 		return "disabled"
 	}
-	if check != "ok" {
+	switch h.i2pState() {
+	case "starting", "building":
+		return "starting"
+	case "running":
+		if check == "ok" && h.i2pSvc.IsRunning() {
+			return "healthy"
+		}
+		return "unavailable"
+	default:
 		return "unavailable"
 	}
-	return h.i2pStatus()
 }
 
 func (h *SearchHandler) i2pState() string {
@@ -485,6 +583,7 @@ func (h *SearchHandler) SetGeoIPService(g GeoIPChecker) {
 // SetDatabase wires the shared store used by request handlers and health checks.
 func (h *SearchHandler) SetDatabase(db *database.AppDatabase) {
 	h.store = db
+	h.RefreshHealthSnapshot()
 }
 
 // SetHealthRegistry wires cached dataset and dependency health checks.
@@ -505,6 +604,7 @@ func (h *SearchHandler) SetHealthRegistry(registry *health.Registry) {
 				log.Printf("health: failed to register %s check: %v", item.key, err)
 			}
 		}
+		registry.SetRefreshHook("public_health_snapshot", func() { h.RefreshHealthSnapshot() })
 	}
 	h.registerProjectHealthStats()
 }
@@ -555,6 +655,7 @@ func (h *SearchHandler) cacheFallback() bool {
 // into cache health and the public feature flag.
 func (h *SearchHandler) SetRateLimitCacheFallback(fallback func() bool) {
 	h.rateLimitFallback = fallback
+	h.RefreshHealthSnapshot()
 }
 
 // SetOwnerTokenManager wires anonymous resource ownership to API tokens.
@@ -572,6 +673,7 @@ func (h *SearchHandler) SetOwnerTokenDelivery(deliver func(http.ResponseWriter, 
 // per AI.md PART 13.
 func (h *SearchHandler) SetScheduler(s SchedulerHealth) {
 	h.sched = s
+	h.RefreshHealthSnapshot()
 }
 
 // getProxyClient fetches caller-supplied proxy URLs directly. PART 31 prohibits
@@ -605,12 +707,12 @@ func (h *SearchHandler) getProxyClient(timeout time.Duration) *http.Client {
 // proxyHostSuffixes lists the engine source domains and CDN hosts used by the
 // built-in search engines. Proxy endpoints accept only these app-owned sources.
 var proxyHostSuffixes = []string{
-	"3movs.com", "4tube.com", "alphaporno.com", "anyporn.com", "c1.ttcache.com",
+	"3movs.com", "4tube.com", "alphaporno.com", "anyporn.com", "bkcdn.net", "c1.ttcache.com", "cdnanp.com",
 	"dl.xnxx.com", "drtst.com", "drtuber.com", "empflix.com", "eporner.com", "flyflv.com",
-	"fux.com", "gotporn.com", "hellporno.com", "hqporner.com", "lovehomeporn.com",
+	"freshxcdn.com", "fux.com", "gotporn.com", "hellporno.com", "hqporner.com", "lovehomeporn.com",
 	"motherless.com", "nonktube.com", "nvdst.com", "nubiles-porn.com", "nuvid.com", "pornbox.com",
 	"pornerbros.com", "pornflip.com", "pornhat.com", "pornhd.com", "pornhub.com",
-	"pornmd.com", "pornone.com", "porntop.com", "porntrex.com", "porntube.com",
+	"pornmd.com", "pornone.com", "porntop.com", "porntrex.com", "porntube.com", "rdtcdn.com",
 	"redtube.com", "sunporno.com", "tnaflix.com", "tube8.com", "tubegalore.com",
 	"txxx.com", "vjav.com", "xbabe.com", "xhamster.com", "xnxx-cdn.com", "xnxx.com",
 	"xvideos-cdn.com", "xvideos.com", "phncdn.com",
@@ -655,24 +757,8 @@ func (h *SearchHandler) getSearchCount() uint64 {
 
 // getTorStatus returns Tor status string per PART 13
 func (h *SearchHandler) getTorStatus() string {
-	if h.torSvc == nil {
+	if h.torSvc == nil || !h.torSvc.IsEnabled() {
 		return "disabled"
-	}
-	info := h.torSvc.GetInfo()
-	if status, ok := info["status"].(string); ok {
-		switch status {
-		case "disabled", "no_tor_binary":
-			if h.torSvc.IsEnabled() {
-				break
-			}
-			return "disabled"
-		case "starting":
-			return "starting"
-		case "connected", "healthy":
-			return "healthy"
-		case "disconnected", "error", "unavailable":
-			return "unavailable"
-		}
 	}
 	if h.torSvc.IsRunning() {
 		return "healthy"
@@ -687,23 +773,8 @@ func (h *SearchHandler) getTorStatus() string {
 }
 
 func (h *SearchHandler) getTorState() string {
-	if h.torSvc == nil {
+	if h.torSvc == nil || !h.torSvc.IsEnabled() {
 		return "disabled"
-	}
-	info := h.torSvc.GetInfo()
-	if state, ok := info["status"].(string); ok {
-		switch state {
-		case "disabled", "no_tor_binary", "no_provider":
-			if !h.torSvc.IsEnabled() {
-				return "disabled"
-			}
-		case "starting", "building":
-			return state
-		case "connected", "healthy", "running":
-			return "running"
-		case "disconnected", "error", "unavailable":
-			return "error"
-		}
 	}
 	if h.torSvc.IsRunning() {
 		return "running"
@@ -967,13 +1038,13 @@ func (h *SearchHandler) AgeVerifyPage(w http.ResponseWriter, r *http.Request) {
 	// If already verified, redirect to home or specified redirect
 	cookie, err := r.Cookie(ageVerifyCookieName)
 	if err == nil && cookie.Value == "1" {
-		redirect := r.URL.Query().Get("redirect")
+		redirect := httputil.QueryTextValue(r, "redirect")
 		redirect = safeLocalRedirect(redirect)
 		http.Redirect(w, r, redirect, http.StatusFound)
 		return
 	}
 
-	redirect := safeLocalRedirect(r.URL.Query().Get("redirect"))
+	redirect := safeLocalRedirect(httputil.QueryTextValue(r, "redirect"))
 
 	h.renderResponse(w, r, "age-verify", map[string]interface{}{
 		"Title":    "Age Verification - " + h.appConfig.Server.Branding.Title,
@@ -993,13 +1064,13 @@ func (h *SearchHandler) AgeVerifySubmit(w http.ResponseWriter, r *http.Request) 
 	h.setAgeVerifyCookie(w)
 
 	// Redirect to the original destination
-	redirect := r.FormValue("redirect")
+	redirect := httputil.FormTextValue(r, "redirect")
 	redirect = safeLocalRedirect(redirect)
 
 	http.Redirect(w, r, redirect, http.StatusFound)
 }
 
-// AnnouncementDismiss handles POST /announcements/dismiss per AI.md PART 16
+// AnnouncementDismiss handles POST /server/announcements/dismiss per AI.md PART 16
 // "Site Banner" — the zero-JS dismissal flow. Appends the submitted id to the
 // dismissed_announcements cookie (comma-separated, JS-readable so the
 // progressive-enhancement handler in app.js can update it client-side too)
@@ -1011,7 +1082,7 @@ func (h *SearchHandler) AnnouncementDismiss(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	id := strings.TrimSpace(r.PostFormValue("id"))
+	id := strings.TrimSpace(httputil.PostFormTextValue(r, "id"))
 	if id != "" {
 		dismissed := dismissedAnnouncementIDs(r)
 		if dismissed == nil {
@@ -1036,7 +1107,7 @@ func (h *SearchHandler) AnnouncementDismiss(w http.ResponseWriter, r *http.Reque
 		})
 	}
 
-	target := safeReturnPath(r.PostFormValue("return_to"), r)
+	target := safeReturnPath(httputil.PostFormTextValue(r, "return_to"), r)
 	if target == "" {
 		target = "/"
 	}
@@ -1124,7 +1195,7 @@ func (h *SearchHandler) SearchPage(w http.ResponseWriter, r *http.Request) {
 	requestStart := time.Now()
 
 	// Strip leading/trailing whitespace from query per AI.md
-	query := strings.TrimSpace(r.URL.Query().Get("q"))
+	query := strings.TrimSpace(httputil.QueryTextValue(r, "q"))
 	if query == "" {
 		http.Redirect(w, r, "/", http.StatusFound)
 		return
@@ -1137,7 +1208,9 @@ func (h *SearchHandler) SearchPage(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/", http.StatusFound)
 		return
 	}
-	h.recordRecentSearch(query)
+	if !httputil.IsHeadRequest(r) {
+		h.recordRecentSearch(query)
+	}
 
 	engineNames := requestEngineNames(r, parsed.Engines, h.engineMgr.ListEngines())
 
@@ -1146,7 +1219,7 @@ func (h *SearchHandler) SearchPage(w http.ResponseWriter, r *http.Request) {
 	// Page parameter — server-driven pagination (IDEA.md "Search behavior":
 	// the server decides how/how much to send, not client-side JS).
 	page := 1
-	if p := r.URL.Query().Get("page"); p != "" {
+	if p := httputil.QueryTextValue(r, "page"); p != "" {
 		if pn, err := strconv.Atoi(p); err == nil && pn > 0 {
 			page = pn
 		}
@@ -1276,7 +1349,7 @@ func (h *SearchHandler) SearchPage(w http.ResponseWriter, r *http.Request) {
 			"SpellSuggestion":    spellSuggestion,
 			"EnginesParam":       enginesParam,
 			"FilterDuration":     effectiveFilterValue(r, "duration", "vidveil_pref_default_duration", ""),
-			"FilterQuality":      r.URL.Query().Get("quality"),
+			"FilterQuality":      httputil.QueryTextValue(r, "quality"),
 			"FilterSort":         effectiveFilterValue(r, "sort", "vidveil_pref_default_sort", ""),
 			"Duration":           effectiveFilterValue(r, "duration", "vidveil_pref_default_duration", ""),
 			"Sort":               effectiveFilterValue(r, "sort", "vidveil_pref_default_sort", ""),
@@ -1343,7 +1416,7 @@ func (h *SearchHandler) SearchPage(w http.ResponseWriter, r *http.Request) {
 		resultsJSON, _ := json.Marshal(results.Data.Results)
 		relatedSearches := h.engineMgr.GetValidatedRelatedSearches(searchQuery, 8)
 		spellSuggestion := h.engineMgr.SpellCorrect(searchQuery)
-		enginesParam := r.URL.Query().Get("engines")
+		enginesParam := httputil.QueryTextValue(r, "engines")
 		sources, allSourcesSelected := searchSourceOptions(r, parsed.Engines, h.engineMgr.ListEngines())
 
 		h.renderResponse(w, r, "search", map[string]interface{}{
@@ -1364,7 +1437,7 @@ func (h *SearchHandler) SearchPage(w http.ResponseWriter, r *http.Request) {
 			"Sources":            sources,
 			"AllSourcesSelected": allSourcesSelected,
 			"FilterDuration":     effectiveFilterValue(r, "duration", "vidveil_pref_default_duration", ""),
-			"FilterQuality":      r.URL.Query().Get("quality"),
+			"FilterQuality":      httputil.QueryTextValue(r, "quality"),
 			"FilterSort":         effectiveFilterValue(r, "sort", "vidveil_pref_default_sort", ""),
 			"Duration":           effectiveFilterValue(r, "duration", "vidveil_pref_default_duration", ""),
 			"Sort":               effectiveFilterValue(r, "sort", "vidveil_pref_default_sort", ""),
@@ -1411,6 +1484,18 @@ func (h *SearchHandler) renderPreferenceSyncPage(w http.ResponseWriter, r *http.
 }
 
 func (h *SearchHandler) preferencePageData(w http.ResponseWriter, r *http.Request) map[string]interface{} {
+	languages := make([]i18n.LocaleInfo, 0, len(h.appConfig.Server.I18N.AvailableLanguages))
+	for _, locale := range i18n.SupportedLanguageRegistry {
+		for _, enabled := range h.appConfig.Server.I18N.AvailableLanguages {
+			if locale.Code == enabled {
+				languages = append(languages, locale)
+				break
+			}
+		}
+	}
+	if len(languages) == 0 {
+		languages = append(languages, i18n.SupportedLanguageRegistry...)
+	}
 	var engines []model.EngineInfo
 	if h.engineMgr != nil {
 		engines = h.engineMgr.ListEngines()
@@ -1440,7 +1525,7 @@ func (h *SearchHandler) preferencePageData(w http.ResponseWriter, r *http.Reques
 		"Lang":               h.effectivePreferences(r).Lang,
 		"PreferenceLang":     explicitPreferenceLanguage(r),
 		"DetectedLocaleName": preferenceLocaleName(h.effectivePreferences(r).Lang),
-		"Languages":          i18n.SupportedLanguageRegistry,
+		"Languages":          languages,
 		"Prefs":              h.effectivePreferences(r).Prefs,
 		"CCPAOptedOut":       hasCCPAOptOut(r),
 		"ConsentGiven":       hasConsentCookie(r),
@@ -1465,7 +1550,7 @@ func (h *SearchHandler) preferencePageData(w http.ResponseWriter, r *http.Reques
 }
 
 func explicitPreferenceLanguage(r *http.Request) string {
-	if value := strings.TrimSpace(r.URL.Query().Get("lang")); value != "" {
+	if value := strings.TrimSpace(httputil.QueryTextValue(r, "lang")); value != "" {
 		if locale, ok := canonicalPreferenceLang(value); ok {
 			return locale
 		}
@@ -1589,7 +1674,7 @@ func requestEngineNames(r *http.Request, bangEngines []string, engines []model.E
 	if len(bangEngines) > 0 {
 		return bangEngines
 	}
-	if values, present := r.URL.Query()["engines"]; present {
+	if values, present := httputil.QueryTextParameter(r, "engines"); present {
 		var names []string
 		hasAll := false
 		for _, value := range values {
@@ -1743,7 +1828,7 @@ func (h *SearchHandler) getRequestOpenNewTab(r *http.Request) bool {
 // fresh search with no query param at all; otherwise falls back to the
 // existing cookie, defaulting to false.
 func (h *SearchHandler) getRequestPreviewFirst(w http.ResponseWriter, r *http.Request) bool {
-	if v := r.URL.Query().Get("preview_first"); v == "0" || v == "1" {
+	if v := httputil.QueryTextValue(r, "preview_first"); v == "0" || v == "1" {
 		previewFirst := v == "1"
 		http.SetCookie(w, newSecureCookie(previewFirstCookieName, v, "/", 365*24*60*60, h.appConfig.Server.SSL.Enabled))
 		return previewFirst
@@ -1752,7 +1837,7 @@ func (h *SearchHandler) getRequestPreviewFirst(w http.ResponseWriter, r *http.Re
 }
 
 func requestPreviewFirst(r *http.Request) bool {
-	if value := r.URL.Query().Get("preview_first"); value == "0" || value == "1" {
+	if value := httputil.QueryTextValue(r, "preview_first"); value == "0" || value == "1" {
 		return value == "1"
 	}
 	if c, err := r.Cookie(previewFirstCookieName); err == nil {
@@ -1764,7 +1849,7 @@ func requestPreviewFirst(r *http.Request) bool {
 }
 
 func requestShowAIContent(r *http.Request) bool {
-	if values, ok := r.URL.Query()["show_ai"]; ok && len(values) > 0 {
+	if values, ok := httputil.QueryTextParameter(r, "show_ai"); ok && len(values) > 0 {
 		return values[len(values)-1] == "1"
 	}
 	return preferenceCookieValue(r, "vidveil_pref_show_ai_content", "0") == "1"
@@ -1787,7 +1872,7 @@ func preferenceCookieValue(r *http.Request, name, fallback string) string {
 }
 
 func effectiveFilterValue(r *http.Request, queryName, cookieName, fallback string) string {
-	if values, ok := r.URL.Query()[queryName]; ok && len(values) > 0 {
+	if values, ok := httputil.QueryTextParameter(r, queryName); ok && len(values) > 0 {
 		return values[len(values)-1]
 	}
 	value := preferenceCookieValue(r, cookieName, fallback)
@@ -1862,6 +1947,7 @@ func (h *SearchHandler) PreferencesSave(w http.ResponseWriter, r *http.Request) 
 	if err := r.ParseForm(); err != nil {
 		r.PostForm = url.Values{}
 	}
+	httputil.NormalizeFormValues(r.PostForm)
 	if r.PostForm.Get("action") == "reset" {
 		resetPreferenceCookies(w, r)
 		writePreferenceRedirect(w, r)
@@ -1916,7 +2002,7 @@ func (h *SearchHandler) PreferencesSave(w http.ResponseWriter, r *http.Request) 
 	}
 	if strings.HasPrefix(r.URL.Path, "/api/") {
 		if len(result.Applied) == 0 {
-			SendError(w, "VALIDATION_FAILED", "No valid preferences were supplied")
+			SendLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
 			return
 		}
 		SendOK(w, result)
@@ -1981,7 +2067,7 @@ func (h *SearchHandler) PreferencesSyncSave(w http.ResponseWriter, r *http.Reque
 	if err := r.ParseForm(); err != nil {
 		r.PostForm = url.Values{}
 	}
-	values := importPreferenceValues(r.PostForm.Get("code"), r.URL.Query(), nil)
+	values := importPreferenceValues(httputil.PostFormTextValue(r, "code"), httputil.QueryTextParameters(r), nil)
 	h.applyPreferences(w, r, values)
 	writePreferenceRedirect(w, r)
 }
@@ -2047,7 +2133,7 @@ func decodePreferenceCode(code string) (string, bool) {
 // is written or looked up server-side.
 func (h *SearchHandler) PreferencesImport(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	q := importPreferenceValues(r.URL.Query().Get("code"), r.URL.Query(), nil)
+	q := importPreferenceValues(httputil.QueryTextValue(r, "code"), httputil.QueryTextParameters(r), nil)
 	result := h.applyPreferences(w, r, q)
 	if strings.HasPrefix(r.URL.Path, "/api/") {
 		SendOK(w, result)
@@ -2057,7 +2143,7 @@ func (h *SearchHandler) PreferencesImport(w http.ResponseWriter, r *http.Request
 }
 
 func preferenceRedirect(r *http.Request) string {
-	if redirect := safeRelativePreferenceRedirect(r.FormValue("redirect"), r); redirect != "" {
+	if redirect := safeRelativePreferenceRedirect(httputil.FormTextValue(r, "redirect"), r); redirect != "" {
 		return redirect
 	}
 	if referer := safeRefererPreferenceRedirect(r.Referer(), r); referer != "" {
@@ -2178,7 +2264,7 @@ func parseResultFilterOptions(r *http.Request) engine.ResultFilterOptions {
 	}
 
 	minQualityValue := preferenceCookieValue(r, "vidveil_pref_min_quality", "360")
-	if values, ok := r.URL.Query()["min_quality"]; ok && len(values) > 0 {
+	if values, ok := httputil.QueryTextParameter(r, "min_quality"); ok && len(values) > 0 {
 		minQualityValue = values[len(values)-1]
 	}
 	if mq := minQualityValue; mq != "" {
@@ -2186,7 +2272,7 @@ func parseResultFilterOptions(r *http.Request) engine.ResultFilterOptions {
 			opts.MinQuality = qv
 		}
 	}
-	switch r.URL.Query().Get("quality") {
+	switch httputil.QueryTextValue(r, "quality") {
 	case "4k":
 		opts.MinQuality = maxInt(opts.MinQuality, engine.Quality4K)
 	case "1080":
@@ -2196,7 +2282,7 @@ func parseResultFilterOptions(r *http.Request) engine.ResultFilterOptions {
 	}
 
 	minDurationValue := preferenceCookieValue(r, "vidveil_pref_min_duration", "600")
-	if values, ok := r.URL.Query()["min_duration"]; ok && len(values) > 0 {
+	if values, ok := httputil.QueryTextParameter(r, "min_duration"); ok && len(values) > 0 {
 		minDurationValue = values[len(values)-1]
 	}
 	if md := minDurationValue; md != "" {
@@ -2230,7 +2316,7 @@ func maxInt(a, b int) int {
 // the page. Session tokens are intentionally omitted so a native link back to
 // an earlier page can return the same results.
 func searchPaginationURL(r *http.Request, page int) string {
-	query := r.URL.Query()
+	query := httputil.QueryTextParameters(r)
 	query.Set("page", strconv.Itoa(page))
 	query.Del("session")
 	return "/search?" + query.Encode()
@@ -2246,6 +2332,16 @@ func formatResultCountFormats(maximum int, locale string) []string {
 
 // detectResponseFormat determines response format per AI.md PART 14 (Content Negotiation)
 func detectResponseFormat(r *http.Request) string {
+	if strings.HasPrefix(r.URL.Path, "/api/") {
+		if acceptsExplicit(r.Header.Get("Accept"), "text/event-stream") {
+			return "text/event-stream"
+		}
+		if getAPIResponseFormat(r) == "text" {
+			return "text/plain"
+		}
+		return "application/json"
+	}
+
 	// 0. Check URL path extension FIRST per AI.md PART 14
 	// Use original path from context if available (set by extensionStripMiddleware)
 	path := r.URL.Path
@@ -2269,7 +2365,7 @@ func detectResponseFormat(r *http.Request) string {
 	}
 
 	// 0b. Check ?format= query parameter
-	switch r.URL.Query().Get("format") {
+	switch httputil.QueryTextValue(r, "format") {
 	case "rss":
 		return "application/rss+xml"
 	case "atom":
@@ -2282,27 +2378,27 @@ func detectResponseFormat(r *http.Request) string {
 		return "text/plain"
 	}
 
-	// 1. Check Accept header (explicit preference)
+	// Explicit media types use exact parsing; substring matches can confuse
+	// application/jsonp with application/json and ignore q=0 exclusions.
 	accept := r.Header.Get("Accept")
 
-	// SSE streaming takes priority for search endpoints
-	if strings.Contains(accept, "text/event-stream") {
-		return "text/event-stream"
+	if acceptsExplicit(accept, "application/json") {
+		return "application/json"
 	}
-	if strings.Contains(accept, "application/rss+xml") {
-		return "application/rss+xml"
-	}
-	if strings.Contains(accept, "application/atom+xml") {
-		return "application/atom+xml"
-	}
-	if strings.Contains(accept, "text/html") {
+	if acceptsExplicit(accept, "text/html") {
 		return "text/html"
 	}
-	if strings.Contains(accept, "text/plain") {
+	if acceptsExplicit(accept, "text/plain") {
 		return "text/plain"
 	}
-	if strings.Contains(accept, "application/json") {
-		return "application/json"
+	if acceptsExplicit(accept, "text/event-stream") {
+		return "text/event-stream"
+	}
+	if acceptsExplicit(accept, "application/rss+xml") {
+		return "application/rss+xml"
+	}
+	if acceptsExplicit(accept, "application/atom+xml") {
+		return "application/atom+xml"
 	}
 
 	// 2. Check User-Agent for browser detection
@@ -2339,6 +2435,23 @@ func detectResponseFormat(r *http.Request) string {
 	return "text/html"
 }
 
+func acceptsExplicit(accept, mediaType string) bool {
+	for _, item := range strings.Split(accept, ",") {
+		parsedType, params, err := mime.ParseMediaType(strings.TrimSpace(item))
+		if err != nil || !strings.EqualFold(parsedType, mediaType) {
+			continue
+		}
+		if rawQuality, ok := params["q"]; ok {
+			quality, err := strconv.ParseFloat(rawQuality, 64)
+			if err != nil || quality <= 0 || quality > 1 {
+				continue
+			}
+		}
+		return true
+	}
+	return false
+}
+
 // getAPIResponseFormat determines format for /api/** routes per AI.md PART 14
 // Returns "text" or "json" (raw strings, not MIME types)
 // Priority: .txt extension > Accept header > CLI detection > default JSON
@@ -2356,10 +2469,10 @@ func getAPIResponseFormat(r *http.Request) string {
 
 	// 2. Check Accept header (explicit preference - overrides UA detection)
 	accept := r.Header.Get("Accept")
-	if strings.Contains(accept, "application/json") {
+	if acceptsExplicit(accept, "application/json") {
 		return "json"
 	}
-	if strings.Contains(accept, "text/plain") {
+	if acceptsExplicit(accept, "text/plain") {
 		return "text"
 	}
 
@@ -2417,6 +2530,182 @@ type HealthResponse struct {
 	Stats    StatsInfo    `json:"stats"`
 }
 
+type healthResponseSnapshot struct {
+	response        HealthResponse
+	checks          map[string]string
+	httpStatus      int
+	refreshedAt     time.Time
+	uptime          time.Duration
+	maintenanceInfo *maintenance.MaintenanceStatus
+}
+
+// RefreshHealthSnapshot captures every stable public health field together
+// with the cached checks. active_connections remains a per-response sample.
+func (h *SearchHandler) RefreshHealthSnapshot() {
+	if h == nil {
+		return
+	}
+	h.refreshHealthSnapshotAt(time.Now().UTC())
+}
+
+func (h *SearchHandler) refreshHealthSnapshotAt(now time.Time) {
+	h.healthSnapshotMu.Lock()
+	h.healthSnapshot = h.buildHealthSnapshot(now.UTC())
+	h.healthSnapshotMu.Unlock()
+}
+
+func (h *SearchHandler) buildHealthSnapshot(now time.Time) *healthResponseSnapshot {
+	checks := make(map[string]string)
+	datasetChecks := make([]health.CheckResult, 0)
+	datasetKeys := make(map[string]bool)
+	criticalDatasets := make(map[string]bool)
+	if h.healthRegistry != nil {
+		for _, item := range h.healthRegistry.Snapshot() {
+			checks[item.Key] = item.Status
+			if item.Key == "database" || item.Key == "cache" || item.Key == "disk" || item.Key == "scheduler" {
+				continue
+			}
+			datasetChecks = append(datasetChecks, item)
+			datasetKeys[item.Key] = true
+			criticalDatasets[item.Key] = item.Critical
+		}
+	}
+	core := []struct {
+		key      string
+		fallback func() string
+	}{
+		{"database", func() string { return h.checkDatabase(context.Background()) }},
+		{"cache", h.checkCache},
+		{"disk", h.checkDisk},
+		{"scheduler", h.checkScheduler},
+	}
+	for _, item := range core {
+		if checks[item.key] == "" {
+			checks[item.key] = item.fallback()
+		}
+	}
+	if check := h.checkTor(); check != "" {
+		checks["tor"] = check
+	}
+	if check := h.checkI2P(context.Background()); check != "" {
+		checks["i2p"] = check
+	}
+	status, httpStatus := healthStatusFromChecksWithDatasets(checks, datasetKeys, criticalDatasets)
+	maintenanceInfo, inMaintenance := h.currentMaintenanceStatus()
+	if inMaintenance {
+		status = "maintenance"
+		httpStatus = http.StatusServiceUnavailable
+	}
+	if status == "healthy" && h.appConfig != nil && h.appConfig.PendingRestart {
+		status = "restart_required"
+	}
+	if signalstate.IsShuttingDown() {
+		status = "shutting_down"
+		httpStatus = http.StatusServiceUnavailable
+	}
+	mode := "production"
+	if h.appConfig != nil {
+		mode = config.NormalizeMode(h.appConfig.Server.Mode)
+	}
+	projectName, tagline, description := "VidVeil", "Privacy-first video search", "Privacy-respecting adult video meta search"
+	if h.appConfig != nil {
+		if h.appConfig.Server.Branding.Title != "" {
+			projectName = h.appConfig.Server.Branding.Title
+		}
+		if h.appConfig.Server.Branding.Tagline != "" {
+			tagline = h.appConfig.Server.Branding.Tagline
+		}
+		if h.appConfig.Server.Branding.Description != "" {
+			description = h.appConfig.Server.Branding.Description
+		}
+	}
+	tor := TorInfo{Enabled: h.torSvc != nil && h.torSvc.IsEnabled(), Running: h.torSvc != nil && h.torSvc.IsRunning(), State: h.getTorState(), Status: h.getTorStatus()}
+	if tor.Running && tor.Status == "healthy" {
+		tor.Hostname = h.getTorHostname()
+	}
+	i2pStatus := h.i2pHealthStatus(checks["i2p"])
+	i2p := I2PInfo{Enabled: h.i2pSvc != nil && h.i2pSvc.Enabled(), Running: i2pStatus == "healthy", State: h.i2pState(), Status: i2pStatus, Provider: h.i2pProvider()}
+	if i2p.Running && i2p.Status == "healthy" {
+		i2p.Hostname = h.i2pAddress()
+	}
+	response := HealthResponse{
+		Project: ProjectInfo{Name: projectName, Tagline: tagline, Description: description},
+		Status:  status, Version: version.GetVersion(), GoVersion: runtime.Version(),
+		Build:  BuildInfo{Commit: version.CommitID, Date: version.BuildTime},
+		Uptime: formatHealthUptime(now.Sub(serverStartTime)), Mode: mode,
+		DBType: h.databaseType(), DBLocality: h.databaseLocality(), Timestamp: now.UTC().Truncate(time.Second).Format(time.RFC3339),
+		Maintenance: publicHealthMaintenance(maintenanceInfo),
+		Features:    FeaturesInfo{Tor: tor, I2P: i2p, GeoIP: "active", Cache: CacheInfo{Fallback: h.cacheFallback()}},
+		Checks:      ChecksInfo{Database: checks["database"], Cache: checks["cache"], Disk: checks["disk"], Scheduler: checks["scheduler"], Tor: checks["tor"], I2P: checks["i2p"], Datasets: datasetChecks},
+		Stats:       StatsInfo{RequestsTotal: h.getRequestsTotal(), Requests24h: h.getRequests24h(), ActiveConnections: h.getActiveConnections(), Registered: h.registeredHealthStats()},
+	}
+	if h.appConfig != nil && h.appConfig.PendingRestart {
+		response.PendingRestart = true
+		response.RestartReason = append([]string(nil), h.appConfig.RestartReasons...)
+	}
+	return &healthResponseSnapshot{response: response, checks: checks, httpStatus: httpStatus, refreshedAt: now.UTC(), uptime: now.Sub(serverStartTime), maintenanceInfo: cloneMaintenanceStatus(maintenanceInfo)}
+}
+
+func (h *SearchHandler) currentHealthSnapshot() *healthResponseSnapshot {
+	h.healthSnapshotMu.RLock()
+	snapshot := h.healthSnapshot
+	h.healthSnapshotMu.RUnlock()
+	if snapshot == nil {
+		return h.buildHealthSnapshot(time.Now().UTC())
+	}
+	copy := *snapshot
+	copy.response.RestartReason = append([]string(nil), snapshot.response.RestartReason...)
+	copy.response.Checks.Datasets = append([]health.CheckResult(nil), snapshot.response.Checks.Datasets...)
+	copy.response.Stats.Registered = append([]health.StatResult(nil), snapshot.response.Stats.Registered...)
+	copy.checks = make(map[string]string, len(snapshot.checks))
+	for key, value := range snapshot.checks {
+		copy.checks[key] = value
+	}
+	if snapshot.maintenanceInfo != nil {
+		copy.maintenanceInfo = cloneMaintenanceStatus(snapshot.maintenanceInfo)
+	}
+	if snapshot.response.Maintenance != nil {
+		maintenanceCopy := *snapshot.response.Maintenance
+		maintenanceCopy.SelfHealing.LastAttempt = cloneTimePointer(snapshot.response.Maintenance.SelfHealing.LastAttempt)
+		maintenanceCopy.SelfHealing.NextAttempt = cloneTimePointer(snapshot.response.Maintenance.SelfHealing.NextAttempt)
+		copy.response.Maintenance = &maintenanceCopy
+	}
+	if signalstate.IsShuttingDown() {
+		copy.response.Status = "shutting_down"
+		copy.httpStatus = http.StatusServiceUnavailable
+	}
+	copy.response.Stats.ActiveConnections = h.getActiveConnections()
+	return &copy
+}
+
+func cloneTimePointer(value *time.Time) *time.Time {
+	if value == nil {
+		return nil
+	}
+	cloned := *value
+	return &cloned
+}
+
+func cloneMaintenanceStatus(status *maintenance.MaintenanceStatus) *maintenance.MaintenanceStatus {
+	if status == nil {
+		return nil
+	}
+	cloned := *status
+	cloned.SelfHealing.LastAttempt = cloneTimePointer(status.SelfHealing.LastAttempt)
+	cloned.SelfHealing.NextAttempt = cloneTimePointer(status.SelfHealing.NextAttempt)
+	return &cloned
+}
+
+func (h *SearchHandler) cachedHealthSnapshot() *healthResponseSnapshot {
+	h.healthSnapshotMu.RLock()
+	ready := h.healthSnapshot != nil
+	h.healthSnapshotMu.RUnlock()
+	if !ready {
+		return nil
+	}
+	return h.currentHealthSnapshot()
+}
+
 // HealthMaintenanceInfo is the public-safe maintenance shape. Diagnostics
 // remain available to local operator state but are never exposed by health.
 type HealthMaintenanceInfo struct {
@@ -2432,7 +2721,10 @@ func publicHealthMaintenance(status *maintenance.MaintenanceStatus) *HealthMaint
 	}
 	return &HealthMaintenanceInfo{
 		Reason: status.Reason, Message: status.Message,
-		Since: status.Since.UTC(), SelfHealing: status.SelfHealing,
+		Since: status.Since.UTC(), SelfHealing: maintenance.SelfHealingStatus{
+			Enabled: status.SelfHealing.Enabled, Exhausted: status.SelfHealing.Exhausted, Attempts: status.SelfHealing.Attempts,
+			LastAttempt: cloneTimePointer(status.SelfHealing.LastAttempt), NextAttempt: cloneTimePointer(status.SelfHealing.NextAttempt),
+		},
 	}
 }
 
@@ -2455,8 +2747,8 @@ type BuildInfo struct {
 type FeaturesInfo struct {
 	Tor   TorInfo   `json:"tor"`
 	I2P   I2PInfo   `json:"i2p"`
-	Cache CacheInfo `json:"cache"`
 	GeoIP string    `json:"geoip"`
+	Cache CacheInfo `json:"cache"`
 }
 
 type CacheInfo struct {
@@ -2477,11 +2769,10 @@ type TorInfo struct {
 type I2PInfo struct {
 	Enabled  bool   `json:"enabled"`
 	Running  bool   `json:"running"`
+	State    string `json:"state"`
 	Status   string `json:"status"`
 	Hostname string `json:"hostname"`
 	Provider string `json:"provider"`
-	State    string `json:"state"`
-	Address  string `json:"address,omitempty"`
 }
 
 // ChecksInfo holds component health checks — "ok"/"error" only, no details,
@@ -2712,12 +3003,12 @@ func (h *SearchHandler) cachedDatasetChecks() ([]health.CheckResult, map[string]
 	return datasets, keys, critical
 }
 
-func frontendHealthTimestamp(value string) string {
+func frontendHealthTimestamp(value string, r *http.Request, locale string) string {
 	parsed, err := time.Parse(time.RFC3339, value)
 	if err != nil {
 		return value
 	}
-	return parsed.UTC().Format("January 02, 2006 at 15:04:05 MST")
+	return i18n.FormatTime(r, parsed, locale)
 }
 
 func frontendHealthCheckStatus(status, locale string) string {
@@ -2748,10 +3039,16 @@ func localizedMaintenanceMessage(locale string, status *maintenance.MaintenanceS
 	return i18n.Translate(locale, key)
 }
 
-func (h *SearchHandler) writeFrontendHealthText(w http.ResponseWriter, httpStatus int, locale, projectName, tagline, status string, checks map[string]string, maintenanceInfo *maintenance.MaintenanceStatus, pendingRestart bool, restartReasons []string) {
+func (h *SearchHandler) writeFrontendHealthText(w http.ResponseWriter, httpStatus int, locale, projectName, tagline, status string, checks map[string]string, maintenanceInfo *maintenance.MaintenanceStatus, pendingRestart bool, restartReasons []string, snapshot *healthResponseSnapshot) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.WriteHeader(httpStatus)
 	label := func(key string) string { return i18n.Translate(locale, key) }
+	if snapshot != nil {
+		response := snapshot.response
+		pendingRestart, restartReasons = response.PendingRestart, response.RestartReason
+		status = response.Status
+		projectName, tagline = response.Project.Name, response.Project.Tagline
+	}
 	_, _ = fmt.Fprintf(w, "%s - %s\n\n", projectName, tagline)
 	statusLabel := status
 	switch status {
@@ -2763,6 +3060,10 @@ func (h *SearchHandler) writeFrontendHealthText(w http.ResponseWriter, httpStatu
 		statusLabel = label("healthz.status_unhealthy")
 	case "maintenance":
 		statusLabel = label("healthz.status_maintenance")
+	case "restart_required":
+		statusLabel = label("healthz.restart_label") + " " + label("healthz.restart_required")
+	case "shutting_down":
+		statusLabel = label("healthz.status_shutting_down")
 	}
 	_, _ = fmt.Fprintf(w, "%-10s %s\n", label("healthz.status_header")+":", statusLabel)
 	if pendingRestart {
@@ -2771,42 +3072,58 @@ func (h *SearchHandler) writeFrontendHealthText(w http.ResponseWriter, httpStatu
 			_, _ = fmt.Fprintf(w, "%-10s %s\n", "Reason:", reason)
 		}
 	}
-	_, _ = fmt.Fprintf(w, "%-10s %s\n", label("healthz.version_label")+":", version.GetVersion())
-	_, _ = fmt.Fprintf(w, "%-10s %s\n", label("healthz.build_label")+":", version.CommitID+" ("+frontendHealthTimestamp(version.BuildTime)+")")
-	_, _ = fmt.Fprintf(w, "%-10s %s\n", label("healthz.go_version_label")+":", runtime.Version())
-	_, _ = fmt.Fprintf(w, "%-10s %s\n", label("healthz.uptime_label")+":", humanformat.Duration(time.Since(serverStartTime), locale))
-	mode := "production"
+	versionValue, commitValue, buildDate, goVersion := version.GetVersion(), version.CommitID, version.BuildTime, runtime.Version()
+	uptime := humanformat.Duration(time.Since(serverStartTime), locale)
+	mode, databaseType, databaseLocality := "production", h.databaseType(), h.databaseLocality()
+	timestamp := time.Now().UTC().Format(time.RFC3339)
 	if h.appConfig != nil {
 		mode = config.NormalizeMode(h.appConfig.Server.Mode)
 	}
+	if snapshot != nil {
+		response := snapshot.response
+		versionValue, commitValue, buildDate, goVersion = response.Version, response.Build.Commit, response.Build.Date, response.GoVersion
+		uptime, mode, databaseType, databaseLocality, timestamp = humanformat.Duration(snapshot.uptime, locale), response.Mode, response.DBType, response.DBLocality, response.Timestamp
+		maintenanceInfo = snapshot.maintenanceInfo
+		checks = snapshot.checks
+	}
+	_, _ = fmt.Fprintf(w, "%-10s %s\n", label("healthz.version_label")+":", versionValue)
+	_, _ = fmt.Fprintf(w, "%-10s %s\n", label("healthz.build_label")+":", commitValue+" ("+frontendHealthTimestamp(buildDate, nil, locale)+")")
+	_, _ = fmt.Fprintf(w, "%-10s %s\n", label("healthz.go_version_label")+":", goVersion)
+	_, _ = fmt.Fprintf(w, "%-10s %s\n", label("healthz.uptime_label")+":", uptime)
 	_, _ = fmt.Fprintf(w, "%-10s %s\n", label("healthz.mode_label")+":", mode)
-	_, _ = fmt.Fprintf(w, "%-10s %s (%s)\n", label("healthz.database_label")+":", h.databaseType(), h.databaseLocality())
+	_, _ = fmt.Fprintf(w, "%-10s %s (%s)\n", label("healthz.database_label")+":", databaseType, databaseLocality)
 	if maintenanceInfo != nil {
 		_, _ = fmt.Fprintf(w, "%-10s %s\n", label("healthz.maintenance_reason")+":", maintenanceInfo.Reason)
 		_, _ = fmt.Fprintf(w, "%-10s %s\n", label("healthz.maintenance_recovery")+":", localizedMaintenanceMessage(locale, maintenanceInfo))
 		if maintenanceInfo.SelfHealing.Enabled {
 			nextAttempt := ""
 			if maintenanceInfo.SelfHealing.NextAttempt != nil {
-				nextAttempt = frontendHealthTimestamp(maintenanceInfo.SelfHealing.NextAttempt.Format(time.RFC3339))
+				nextAttempt = frontendHealthTimestamp(maintenanceInfo.SelfHealing.NextAttempt.Format(time.RFC3339), nil, locale)
 			}
 			_, _ = fmt.Fprintf(w, "%-10s %d (next %s)\n", label("healthz.maintenance_attempts")+":", maintenanceInfo.SelfHealing.Attempts, nextAttempt)
 		} else if maintenanceInfo.SelfHealing.Exhausted {
 			_, _ = fmt.Fprintf(w, "%s\n", i18n.TranslateFormat(locale, "healthz.maintenance_attempts_exhausted", "attempts", maintenanceInfo.SelfHealing.Attempts))
 		}
 	}
-	_, _ = fmt.Fprintf(w, "%-10s %s\n", label("healthz.last_checked"), frontendHealthTimestamp(time.Now().UTC().Format(time.RFC3339)))
+	_, _ = fmt.Fprintf(w, "%-10s %s\n", label("healthz.last_checked"), frontendHealthTimestamp(timestamp, nil, locale))
 
 	_, _ = fmt.Fprintf(w, "\n%s\n", label("healthz.features_title"))
 	torStatus := h.getTorStatus()
+	torHostname := h.getTorHostname()
+	i2pStatus := h.i2pHealthStatus(checks["i2p"])
+	i2pHostname := h.i2pAddress()
+	if snapshot != nil {
+		torStatus, torHostname = snapshot.response.Features.Tor.Status, snapshot.response.Features.Tor.Hostname
+		i2pStatus, i2pHostname = snapshot.response.Features.I2P.Status, snapshot.response.Features.I2P.Hostname
+	}
 	torLine := "  " + strings.TrimSuffix(label("healthz.tor_label"), ":") + ": " + torStatus
-	if torStatus == "healthy" && h.getTorHostname() != "" {
-		torLine += " - " + h.getTorHostname()
+	if torStatus == "healthy" && torHostname != "" {
+		torLine += " - " + torHostname
 	}
 	_, _ = fmt.Fprintln(w, torLine)
-	i2pStatus := h.i2pHealthStatus(checks["i2p"])
 	i2pLine := "  " + strings.TrimSuffix(label("healthz.i2p_label"), ":") + ": " + i2pStatus
-	if i2pStatus == "healthy" && h.i2pAddress() != "" {
-		i2pLine += " - " + h.i2pAddress()
+	if i2pStatus == "healthy" && i2pHostname != "" {
+		i2pLine += " - " + i2pHostname
 	}
 	_, _ = fmt.Fprintln(w, i2pLine)
 	_, _ = fmt.Fprintf(w, "  %s: %s\n", strings.TrimSuffix(label("healthz.geoip_label"), ":"), label("healthz.always_active"))
@@ -2826,17 +3143,114 @@ func (h *SearchHandler) writeFrontendHealthText(w http.ResponseWriter, httpStatu
 			_, _ = fmt.Fprintf(w, "  %-20s %s\n", strings.ToUpper(key[:1])+key[1:]+":", frontendHealthCheckStatus(value, locale))
 		}
 	}
-	if h.healthRegistry != nil {
+	if snapshot != nil {
+		for _, item := range snapshot.response.Checks.Datasets {
+			_, _ = fmt.Fprintf(w, "  %-20s %s\n", healthCheckLabel(locale, item.Key)+":", frontendHealthCheckStatus(item.Status, locale))
+		}
+	} else if h.healthRegistry != nil {
 		for _, item := range h.healthRegistry.Snapshot() {
 			_, _ = fmt.Fprintf(w, "  %-20s %s\n", healthCheckLabel(locale, item.Key)+":", frontendHealthCheckStatus(item.Status, locale))
 		}
 	}
 	_, _ = fmt.Fprintf(w, "\n%s\n", label("healthz.statistics_title"))
-	_, _ = fmt.Fprintf(w, "  %-24s %s\n", label("healthz.requests_total_label")+":", humanformat.Count(int64(h.getRequestsTotal()), locale))
-	_, _ = fmt.Fprintf(w, "  %-24s %s\n", label("healthz.requests_24h_label")+":", humanformat.Count(int64(h.getRequests24h()), locale))
-	_, _ = fmt.Fprintf(w, "  %-24s %s\n", label("healthz.active_connections_label")+":", humanformat.Count(h.getActiveConnections(), locale))
-	for _, item := range h.registeredHealthStats() {
+	requestsTotal, requests24h, activeConnections := h.getRequestsTotal(), h.getRequests24h(), h.getActiveConnections()
+	registeredStats := h.registeredHealthStats()
+	if snapshot != nil {
+		requestsTotal, requests24h = snapshot.response.Stats.RequestsTotal, snapshot.response.Stats.Requests24h
+		activeConnections, registeredStats = snapshot.response.Stats.ActiveConnections, snapshot.response.Stats.Registered
+	}
+	_, _ = fmt.Fprintf(w, "  %-24s %s\n", label("healthz.requests_total_label")+":", humanformat.Count(int64(requestsTotal), locale))
+	_, _ = fmt.Fprintf(w, "  %-24s %s\n", label("healthz.requests_24h_label")+":", humanformat.Count(int64(requests24h), locale))
+	_, _ = fmt.Fprintf(w, "  %-24s %s\n", label("healthz.active_connections_label")+":", humanformat.Count(activeConnections, locale))
+	for _, item := range registeredStats {
 		_, _ = fmt.Fprintf(w, "  %-24s %s\n", healthStatLabel(locale, item.Key)+":", humanformat.Count(int64(item.Value), locale))
+	}
+}
+
+func (h *SearchHandler) writeCachedHealthResponse(w http.ResponseWriter, r *http.Request, format string, snapshot *healthResponseSnapshot, api bool) {
+	response := snapshot.response
+	if api {
+		if format == "text" {
+			h.writeAPIHealthText(w, snapshot)
+			return
+		}
+		writeHealthJSON(w, snapshot.httpStatus, response)
+		return
+	}
+	switch format {
+	case "application/json":
+		writeHealthJSON(w, snapshot.httpStatus, response)
+	case "text/plain":
+		h.writeFrontendHealthText(w, snapshot.httpStatus, resolveLocale(r), response.Project.Name, response.Project.Tagline, response.Status, snapshot.checks, snapshot.maintenanceInfo, response.PendingRestart, response.RestartReason, snapshot)
+	default:
+		h.renderHealthzHTML(w, r, response.Status, snapshot.httpStatus, response.Mode, response.Uptime, response.Timestamp, snapshot.checks, snapshot)
+	}
+}
+
+func (h *SearchHandler) writeAPIHealthText(w http.ResponseWriter, snapshot *healthResponseSnapshot) {
+	response := snapshot.response
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.WriteHeader(snapshot.httpStatus)
+	_, _ = fmt.Fprintf(w, "project.name: %s\n", response.Project.Name)
+	_, _ = fmt.Fprintf(w, "project.tagline: %s\n", response.Project.Tagline)
+	_, _ = fmt.Fprintf(w, "project.description: %s\n", response.Project.Description)
+	_, _ = fmt.Fprintf(w, "status: %s\n", response.Status)
+	if response.PendingRestart {
+		_, _ = fmt.Fprintln(w, "pending_restart: true")
+		for _, reason := range response.RestartReason {
+			_, _ = fmt.Fprintf(w, "restart_reason: %s\n", reason)
+		}
+	}
+	_, _ = fmt.Fprintf(w, "version: %s\n", response.Version)
+	_, _ = fmt.Fprintf(w, "go_version: %s\n", response.GoVersion)
+	_, _ = fmt.Fprintf(w, "build.commit: %s\n", response.Build.Commit)
+	_, _ = fmt.Fprintf(w, "build.date: %s\n", response.Build.Date)
+	_, _ = fmt.Fprintf(w, "uptime: %s\n", response.Uptime)
+	_, _ = fmt.Fprintf(w, "mode: %s\n", response.Mode)
+	_, _ = fmt.Fprintf(w, "timestamp: %s\n", response.Timestamp)
+	if snapshot.maintenanceInfo != nil {
+		status := snapshot.maintenanceInfo
+		_, _ = fmt.Fprintf(w, "maintenance.reason: %s\n", status.Reason)
+		_, _ = fmt.Fprintf(w, "maintenance.message: %s\n", status.Message)
+		_, _ = fmt.Fprintf(w, "maintenance.since: %s\n", status.Since.UTC().Format(time.RFC3339))
+		_, _ = fmt.Fprintf(w, "maintenance.self_healing.enabled: %t\n", status.SelfHealing.Enabled)
+		_, _ = fmt.Fprintf(w, "maintenance.self_healing.attempts: %d\n", status.SelfHealing.Attempts)
+		if status.SelfHealing.NextAttempt != nil {
+			_, _ = fmt.Fprintf(w, "maintenance.self_healing.next_attempt: %s\n", status.SelfHealing.NextAttempt.UTC().Format(time.RFC3339))
+		}
+	}
+	_, _ = fmt.Fprintf(w, "features.tor.enabled: %t\n", response.Features.Tor.Enabled)
+	_, _ = fmt.Fprintf(w, "features.tor.running: %t\n", response.Features.Tor.Running)
+	_, _ = fmt.Fprintf(w, "features.tor.status: %s\n", response.Features.Tor.Status)
+	if response.Features.Tor.Hostname != "" {
+		_, _ = fmt.Fprintf(w, "features.tor.hostname: %s\n", response.Features.Tor.Hostname)
+	}
+	_, _ = fmt.Fprintf(w, "features.i2p.enabled: %t\n", response.Features.I2P.Enabled)
+	_, _ = fmt.Fprintf(w, "features.i2p.running: %t\n", response.Features.I2P.Running)
+	_, _ = fmt.Fprintf(w, "features.i2p.status: %s\n", response.Features.I2P.Status)
+	if response.Features.I2P.Hostname != "" {
+		_, _ = fmt.Fprintf(w, "features.i2p.hostname: %s\n", response.Features.I2P.Hostname)
+	}
+	_, _ = fmt.Fprintf(w, "features.i2p.provider: %s\n", response.Features.I2P.Provider)
+	_, _ = fmt.Fprintln(w, "features.geoip: active")
+	_, _ = fmt.Fprintf(w, "checks.database: %s\n", response.Checks.Database)
+	_, _ = fmt.Fprintf(w, "checks.cache: %s\n", response.Checks.Cache)
+	_, _ = fmt.Fprintf(w, "checks.disk: %s\n", response.Checks.Disk)
+	_, _ = fmt.Fprintf(w, "checks.scheduler: %s\n", response.Checks.Scheduler)
+	if response.Checks.Tor != "" {
+		_, _ = fmt.Fprintf(w, "checks.tor: %s\n", response.Checks.Tor)
+	}
+	if response.Checks.I2P != "" {
+		_, _ = fmt.Fprintf(w, "checks.i2p: %s\n", response.Checks.I2P)
+	}
+	for _, item := range response.Checks.Datasets {
+		_, _ = fmt.Fprintf(w, "checks.%s: %s\n", item.Key, item.Status)
+	}
+	_, _ = fmt.Fprintf(w, "stats.requests_total: %d\n", response.Stats.RequestsTotal)
+	_, _ = fmt.Fprintf(w, "stats.requests_24h: %d\n", response.Stats.Requests24h)
+	_, _ = fmt.Fprintf(w, "stats.active_connections: %d\n", response.Stats.ActiveConnections)
+	for _, item := range response.Stats.Registered {
+		_, _ = fmt.Fprintf(w, "stats.%s: %d\n", item.Key, item.Value)
 	}
 }
 
@@ -2845,9 +3259,12 @@ func (h *SearchHandler) writeFrontendHealthText(w http.ResponseWriter, httpStatu
 func (h *SearchHandler) HealthCheck(w http.ResponseWriter, r *http.Request) {
 	r = withOperatorConfig(r, h.appConfig)
 	format := detectResponseFormat(r)
+	if snapshot := h.cachedHealthSnapshot(); snapshot != nil {
+		h.writeCachedHealthResponse(w, r, format, snapshot, false)
+		return
+	}
 
 	// Build health response per AI.md PART 13
-	hostname, _ := os.Hostname()
 	uptime := getUptime()
 	timestamp := time.Now().UTC().Format(time.RFC3339)
 
@@ -2987,11 +3404,11 @@ func (h *SearchHandler) HealthCheck(w http.ResponseWriter, r *http.Request) {
 				return nil
 			}
 			return h.appConfig.RestartReasons
-		}())
+		}(), nil)
 
 	default:
 		// HTML format (default) per AI.md PART 13 with full template
-		h.renderHealthzHTML(w, r, status, httpStatus, appMode, uptime, hostname, timestamp, checks)
+		h.renderHealthzHTML(w, r, status, httpStatus, appMode, uptime, timestamp, checks, nil)
 	}
 }
 
@@ -3011,11 +3428,12 @@ func (h *SearchHandler) databaseLocality() string {
 
 // HealthzHTMLData holds all data for healthz template per AI.md PART 13
 type HealthzHTMLData struct {
-	Title         string
-	Theme         string
-	APIBase       string
-	Version       string
-	BuildDateTime string
+	Title          string
+	Theme          string
+	OfflineVariant string
+	APIBase        string
+	Version        string
+	BuildDateTime  string
 
 	// AI.md PART 30: locale + direction for <html lang dir>
 	Lang         string
@@ -3108,6 +3526,8 @@ type HealthzHTMLData struct {
 	DBLocality         string
 	Maintenance        *maintenance.MaintenanceStatus
 	MaintenanceMessage string
+	PendingRestart     bool
+	RestartReasons     []string
 
 	// Features
 	Features FeaturesData
@@ -3189,6 +3609,14 @@ func datasetHealthDisplay(registry *health.Registry, locale string) []HealthChec
 	return display
 }
 
+func datasetHealthDisplayFromResults(results []health.CheckResult, locale string) []HealthCheckDisplay {
+	display := make([]HealthCheckDisplay, 0, len(results))
+	for _, item := range results {
+		display = append(display, HealthCheckDisplay{Label: healthCheckLabel(locale, item.Key), Status: item.Status, StatusText: frontendHealthCheckStatus(item.Status, locale)})
+	}
+	return display
+}
+
 // StatsData holds statistics for healthz display per AI.md PART 13
 type StatsData struct {
 	RequestsTotal     uint64
@@ -3203,18 +3631,19 @@ type HealthStatDisplay struct {
 }
 
 // renderHealthzHTML renders the healthz HTML template per AI.md PART 13
-func (h *SearchHandler) renderHealthzHTML(w http.ResponseWriter, r *http.Request, status string, httpStatus int, appMode, uptime, hostname, timestamp string, checks map[string]string) {
+func (h *SearchHandler) renderHealthzHTML(w http.ResponseWriter, r *http.Request, status string, httpStatus int, appMode, uptime, timestamp string, checks map[string]string, snapshot *healthResponseSnapshot) {
 	// Parse timestamp
 	ts, _ := time.Parse(time.RFC3339, timestamp)
 
 	// Build template data per AI.md PART 13
 	lang := resolveLocale(r)
 	data := HealthzHTMLData{
-		Title:         "Vidveil - Health Status",
-		Theme:         h.getRequestTheme(r),
-		APIBase:       h.appConfig.APIBasePath(),
-		Version:       version.GetVersion(),
-		BuildDateTime: version.BuildTime,
+		Title:          "Vidveil - Health Status",
+		Theme:          h.getRequestTheme(r),
+		OfflineVariant: offlineVariant(h.getRequestTheme(r), lang, r),
+		APIBase:        h.appConfig.APIBasePath(),
+		Version:        version.GetVersion(),
+		BuildDateTime:  version.BuildTime,
 
 		// AI.md PART 30: lang/dir for <html>
 		Lang: lang,
@@ -3253,14 +3682,21 @@ func (h *SearchHandler) renderHealthzHTML(w http.ResponseWriter, r *http.Request
 		ProjectDescription: "Privacy-respecting adult video meta search",
 
 		// Version info
-		GoVersion:   runtime.Version(),
-		BuildCommit: version.CommitID,
-		BuildDate:   version.BuildTime,
-		Uptime:      uptime,
-		Mode:        appMode,
-		DBType:      h.databaseType(),
-		DBLocality:  h.databaseLocality(),
-		Maintenance: func() *maintenance.MaintenanceStatus { status, _ := h.currentMaintenanceStatus(); return status }(),
+		GoVersion:      runtime.Version(),
+		BuildCommit:    version.CommitID,
+		BuildDate:      version.BuildTime,
+		Uptime:         humanformat.Duration(time.Since(serverStartTime), lang),
+		Mode:           appMode,
+		DBType:         h.databaseType(),
+		DBLocality:     h.databaseLocality(),
+		Maintenance:    func() *maintenance.MaintenanceStatus { status, _ := h.currentMaintenanceStatus(); return status }(),
+		PendingRestart: h.appConfig != nil && h.appConfig.PendingRestart,
+		RestartReasons: func() []string {
+			if h.appConfig == nil {
+				return nil
+			}
+			return append([]string(nil), h.appConfig.RestartReasons...)
+		}(),
 
 		// Checks
 		Checks: ChecksData{
@@ -3304,9 +3740,38 @@ func (h *SearchHandler) renderHealthzHTML(w http.ResponseWriter, r *http.Request
 
 		// Timestamp
 		Timestamp:        timestamp,
-		TimestampDisplay: ts.Format("Jan 02, 2006 3:04 PM"),
+		TimestampDisplay: i18n.FormatTime(r, ts, lang),
 	}
 	data.MaintenanceMessage = localizedMaintenanceMessage(lang, data.Maintenance)
+	if snapshot != nil {
+		response := snapshot.response
+		data.ProjectName, data.ProjectTagline, data.ProjectDescription = response.Project.Name, response.Project.Tagline, response.Project.Description
+		data.Version, data.GoVersion, data.BuildCommit, data.BuildDate = response.Version, response.GoVersion, response.Build.Commit, response.Build.Date
+		data.Uptime = humanformat.Duration(snapshot.uptime, lang)
+		data.Mode, data.DBType, data.DBLocality = response.Mode, response.DBType, response.DBLocality
+		data.Maintenance = snapshot.maintenanceInfo
+		data.MaintenanceMessage = localizedMaintenanceMessage(lang, data.Maintenance)
+		data.PendingRestart, data.RestartReasons = response.PendingRestart, append([]string(nil), response.RestartReason...)
+		if parsed, err := time.Parse(time.RFC3339, response.Timestamp); err == nil {
+			data.Timestamp, data.TimestampDisplay = response.Timestamp, i18n.FormatTime(r, parsed, lang)
+		}
+		data.Checks = ChecksData{
+			Database: response.Checks.Database, DatabaseText: frontendHealthCheckStatus(response.Checks.Database, lang),
+			Cache: response.Checks.Cache, CacheText: frontendHealthCheckStatus(response.Checks.Cache, lang),
+			Disk: response.Checks.Disk, DiskText: frontendHealthCheckStatus(response.Checks.Disk, lang),
+			Scheduler: response.Checks.Scheduler, SchedulerText: frontendHealthCheckStatus(response.Checks.Scheduler, lang),
+			Tor: response.Checks.Tor, TorText: frontendHealthCheckStatus(response.Checks.Tor, lang),
+			I2P: response.Checks.I2P, I2PText: frontendHealthCheckStatus(response.Checks.I2P, lang),
+			Datasets: datasetHealthDisplayFromResults(response.Checks.Datasets, lang),
+		}
+		data.Stats = StatsData{RequestsTotal: response.Stats.RequestsTotal, Requests24h: response.Stats.Requests24h, ActiveConnections: response.Stats.ActiveConnections, Registered: healthStatDisplay(response.Stats.Registered, lang)}
+		data.Features = FeaturesData{
+			TorEnabled: response.Features.Tor.Enabled, TorStarting: response.Features.Tor.Status == "starting", TorStatus: response.Features.Tor.Status, TorOnionAddr: response.Features.Tor.Hostname,
+			I2PEnabled: response.Features.I2P.Enabled, I2PRunning: response.Features.I2P.Running, I2PStatus: response.Features.I2P.Status, I2PAddress: response.Features.I2P.Hostname, I2PProvider: response.Features.I2P.Provider, GeoIP: response.Features.GeoIP,
+		}
+		data.TorEnabled, data.TorRunning, data.OnionAddress = response.Features.Tor.Enabled, response.Features.Tor.Running, response.Features.Tor.Hostname
+		data.I2PEnabled, data.I2PRunning, data.I2PAddress = response.Features.I2P.Enabled, response.Features.I2P.Running, response.Features.I2P.Hostname
+	}
 
 	// Status display
 	switch status {
@@ -3322,6 +3787,14 @@ func (h *SearchHandler) renderHealthzHTML(w http.ResponseWriter, r *http.Request
 		data.StatusClass = "unhealthy"
 		data.StatusIcon = "WARN"
 		data.StatusText = i18n.Translate(lang, "healthz.status_maintenance")
+	case "restart_required":
+		data.StatusClass = "degraded"
+		data.StatusIcon = "WARN"
+		data.StatusText = i18n.Translate(lang, "healthz.restart_label") + " " + i18n.Translate(lang, "healthz.restart_required")
+	case "shutting_down":
+		data.StatusClass = "unhealthy"
+		data.StatusIcon = "WARN"
+		data.StatusText = i18n.Translate(lang, "healthz.status_shutting_down")
 	default:
 		data.StatusClass = "degraded"
 		data.StatusIcon = "WARN"
@@ -3425,6 +3898,17 @@ func (h *SearchHandler) renderHealthzHTML(w http.ResponseWriter, r *http.Request
 		data.Features.I2PStatus = h.i2pHealthStatus(checks["i2p"])
 		data.Features.I2PAddress = h.i2pAddress()
 		data.Features.I2PProvider = h.i2pProvider()
+	}
+	if snapshot != nil {
+		response := snapshot.response
+		data.ProjectName, data.ProjectTagline, data.ProjectDescription = response.Project.Name, response.Project.Tagline, response.Project.Description
+		data.Version, data.GoVersion, data.BuildCommit, data.BuildDate = response.Version, response.GoVersion, response.Build.Commit, response.Build.Date
+		data.Uptime = humanformat.Duration(snapshot.uptime, lang)
+		data.Mode, data.DBType, data.DBLocality = response.Mode, response.DBType, response.DBLocality
+		data.Features = FeaturesData{TorEnabled: response.Features.Tor.Enabled, TorStarting: response.Features.Tor.Status == "starting", TorStatus: response.Features.Tor.Status, TorOnionAddr: response.Features.Tor.Hostname, I2PEnabled: response.Features.I2P.Enabled, I2PRunning: response.Features.I2P.Running, I2PStatus: response.Features.I2P.Status, I2PAddress: response.Features.I2P.Hostname, I2PProvider: response.Features.I2P.Provider, GeoIP: response.Features.GeoIP}
+		data.TorEnabled, data.TorRunning, data.OnionAddress = response.Features.Tor.Enabled, response.Features.Tor.Running, response.Features.Tor.Hostname
+		data.I2PEnabled, data.I2PRunning, data.I2PAddress = response.Features.I2P.Enabled, response.Features.I2P.Running, response.Features.I2P.Hostname
+		data.PendingRestart, data.RestartReasons = response.PendingRestart, append([]string(nil), response.RestartReason...)
 	}
 
 	// Guard against uninitialized template filesystem
@@ -3646,12 +4130,16 @@ func (h *SearchHandler) SecurityTxt(w http.ResponseWriter, r *http.Request) {
 	} else {
 		mailto := h.appConfig.Web.Security.Contact
 		if mailto == "" {
-			mailto = "security@" + h.appConfig.Server.FQDN
+			if fqdn := config.GetFQDN(); fqdn != "" {
+				mailto = "security@" + fqdn
+			}
 		}
-		if !strings.HasPrefix(mailto, "mailto:") {
+		if mailto != "" && !strings.HasPrefix(mailto, "mailto:") {
 			mailto = "mailto:" + mailto
 		}
-		contacts = append(contacts, mailto)
+		if mailto != "" {
+			contacts = append(contacts, mailto)
+		}
 	}
 
 	expires := h.appConfig.Web.Security.Expires
@@ -3918,7 +4406,7 @@ func (h *SearchHandler) SitemapXML(w http.ResponseWriter, r *http.Request) {
 	}
 	data, err := xml.Marshal(doc)
 	if err != nil {
-		http.Error(w, "failed to generate sitemap", http.StatusInternalServerError)
+		http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.server"), http.StatusInternalServerError)
 		return
 	}
 	w.Header().Set("Content-Type", "application/xml; charset=utf-8")
@@ -3993,7 +4481,7 @@ func (h *SearchHandler) APISearch(w http.ResponseWriter, r *http.Request) {
 	// Detect response format per AI.md PART 14
 	format := detectResponseFormat(r)
 
-	query := r.URL.Query().Get("q")
+	query := httputil.QueryTextValue(r, "q")
 	if query == "" {
 		h.jsonError(w, "Query parameter 'q' is required", CodeValidation, http.StatusBadRequest)
 		return
@@ -4008,7 +4496,7 @@ func (h *SearchHandler) APISearch(w http.ResponseWriter, r *http.Request) {
 	}
 
 	page := 1
-	if p := r.URL.Query().Get("page"); p != "" {
+	if p := httputil.QueryTextValue(r, "page"); p != "" {
 		if pn, err := strconv.Atoi(p); err == nil && pn > 0 {
 			page = pn
 		}
@@ -4027,7 +4515,9 @@ func (h *SearchHandler) APISearch(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	h.recordRecentSearch(query)
+	if !httputil.IsHeadRequest(r) {
+		h.recordRecentSearch(query)
+	}
 
 	// Check if user wants to show AI content (overrides server default)
 	showAI := requestShowAIContent(r)
@@ -4045,7 +4535,7 @@ func (h *SearchHandler) APISearch(w http.ResponseWriter, r *http.Request) {
 	minQuality := filterOpts.MinQuality
 	userMinDuration := filterOpts.UserMinDuration
 
-	sessionID := r.URL.Query().Get("session")
+	sessionID := httputil.QueryTextValue(r, "session")
 
 	// Honor the user's results-per-page preference server-side on both the
 	// SSE and JSON paths (IDEA.md "Pagination": the server determines each
@@ -4070,7 +4560,7 @@ func (h *SearchHandler) APISearch(w http.ResponseWriter, r *http.Request) {
 	if h.geoipSvc != nil {
 		policyIDs = h.geoipSvc.RestrictedContentIDs(getClientIP(r), h.isTorRequest(r))
 	}
-	skipCache := r.URL.Query().Get("nocache") == "1" || len(policyIDs) > 0
+	skipCache := httputil.QueryTextValue(r, "nocache") == "1" || len(policyIDs) > 0
 	cacheKey := cache.CacheKey(searchQuery, page, engineNames)
 	cacheKey += fmt.Sprintf("|filters:%d:%d:%d:%s|ai:%t|preview:%t|results:%d", filterOpts.MinQuality, filterOpts.UserMinDuration, filterOpts.MaxDuration, filterOpts.SortBy, showAI, previewFirst, resultsPerPage)
 	if len(parsed.Exclusions) > 0 {
@@ -4215,7 +4705,7 @@ func (h *SearchHandler) APISearch(w http.ResponseWriter, r *http.Request) {
 
 	// Overwrite SearchTimeMS with total request-to-response time (from first byte received)
 	results.Data.SearchTimeMS = time.Since(requestStart).Milliseconds()
-	if r.URL.Query().Get("display") == "human" {
+	if httputil.QueryTextValue(r, "display") == "human" {
 		response := *results
 		response.Data = results.Data
 		response.Data.Display = &model.SearchDisplay{
@@ -4329,7 +4819,7 @@ func (h *SearchHandler) handleSearchSSE(w http.ResponseWriter, r *http.Request, 
 }
 
 func parseDisplayCountOffset(r *http.Request) int {
-	offset, err := strconv.Atoi(r.URL.Query().Get("display_offset"))
+	offset, err := strconv.Atoi(httputil.QueryTextValue(r, "display_offset"))
 	if err != nil || offset < 0 {
 		return 0
 	}
@@ -4367,7 +4857,7 @@ func (h *SearchHandler) APIAutocomplete(w http.ResponseWriter, r *http.Request) 
 	// Detect response format per AI.md PART 14
 	format := detectResponseFormat(r)
 
-	q := r.URL.Query().Get("q")
+	q := httputil.QueryTextValue(r, "q")
 	if q == "" {
 		// Return popular searches when query is empty
 		popular := engine.GetPopularSearches(10)
@@ -4580,7 +5070,7 @@ func (h *SearchHandler) APIEngineDetails(w http.ResponseWriter, r *http.Request)
 	// Detect response format per AI.md PART 14
 	format := detectResponseFormat(r)
 
-	name := chi.URLParam(r, "name")
+	name := httputil.PathTextValue(chi.URLParam(r, "name"))
 	eng, ok := h.engineMgr.GetEngine(name)
 	if !ok {
 		h.jsonError(w, "Engine not found", CodeNotFound, http.StatusNotFound)
@@ -4689,6 +5179,10 @@ func (h *SearchHandler) APIVersion(w http.ResponseWriter, r *http.Request) {
 func (h *SearchHandler) APIHealthCheck(w http.ResponseWriter, r *http.Request) {
 	// API routes default to JSON but support text output per AI.md PART 14
 	// Format detection: .txt extension > Accept header > client type > default JSON
+	if snapshot := h.cachedHealthSnapshot(); snapshot != nil {
+		h.writeCachedHealthResponse(w, r, getAPIResponseFormat(r), snapshot, true)
+		return
+	}
 
 	// Build health response per AI.md PART 13
 	uptime := getUptime()
@@ -4908,19 +5402,26 @@ func (h *SearchHandler) APIHealthCheck(w http.ResponseWriter, r *http.Request) {
 // serverStartTime is set when the server starts
 var serverStartTime = time.Now()
 
-// getUptime returns the server uptime as a human-readable string
+// getUptime returns the compact machine-surface uptime required by PART 13.
 func getUptime() string {
-	uptime := time.Since(serverStartTime)
-	hours := int(uptime.Hours())
-	minutes := int(uptime.Minutes()) % 60
-	seconds := int(uptime.Seconds()) % 60
+	return formatHealthUptime(time.Since(serverStartTime))
+}
 
-	if hours > 24 {
-		days := hours / 24
-		hours = hours % 24
-		return fmt.Sprintf("%dd %dh %dm %ds", days, hours, minutes, seconds)
+func formatHealthUptime(uptime time.Duration) string {
+	seconds := int64(uptime / time.Second)
+	if seconds < 60 {
+		return fmt.Sprintf("%ds", seconds)
 	}
-	return fmt.Sprintf("%dh %dm %ds", hours, minutes, seconds)
+	minutes := seconds / 60
+	if minutes < 60 {
+		return fmt.Sprintf("%dm", minutes)
+	}
+	hours := minutes / 60
+	if hours < 24 {
+		return fmt.Sprintf("%dh %dm", hours, minutes%60)
+	}
+	days := hours / 24
+	return fmt.Sprintf("%dd %dh %dm", days, hours%24, minutes%60)
 }
 
 // Helper methods
@@ -4997,12 +5498,12 @@ func (h *SearchHandler) renderSearchOverloadPage(w http.ResponseWriter, r *http.
 		"NextPage":           page + 1,
 		"HasMore":            false,
 		"InfiniteScroll":     false,
-		"EnginesParam":       r.URL.Query().Get("engines"),
+		"EnginesParam":       httputil.QueryTextValue(r, "engines"),
 		"Sources":            sources,
 		"AllSourcesSelected": allSourcesSelected,
-		"FilterDuration":     r.URL.Query().Get("duration"),
-		"FilterQuality":      r.URL.Query().Get("quality"),
-		"FilterSort":         r.URL.Query().Get("sort"),
+		"FilterDuration":     httputil.QueryTextValue(r, "duration"),
+		"FilterQuality":      httputil.QueryTextValue(r, "quality"),
+		"FilterSort":         httputil.QueryTextValue(r, "sort"),
 		"PreviewFirst":       h.getRequestPreviewFirst(w, r),
 		"OpenNewTab":         h.getRequestOpenNewTab(r),
 		"Version":            version.GetVersion(),
@@ -5045,7 +5546,7 @@ func (h *SearchHandler) NotFoundHandler(w http.ResponseWriter, r *http.Request) 
 			_, _ = w.Write([]byte(MsgNotFound + "\n"))
 			return
 		}
-		SendError(w, CodeNotFound, MsgNotFound)
+		SendLocalizedError(w, r, CodeNotFound, "error.not_found")
 		return
 	}
 	h.RenderErrorPage(w, r, http.StatusNotFound, "Page Not Found",
@@ -5170,6 +5671,21 @@ func (h *SearchHandler) renderTemplate(w http.ResponseWriter, r *http.Request, n
 	if data["APIBase"] == nil {
 		data["APIBase"] = h.appConfig.APIBasePath()
 	}
+	if data["Theme"] == nil && r != nil {
+		data["Theme"] = h.getRequestTheme(r)
+	}
+	if data["Lang"] == nil && r != nil {
+		data["Lang"] = resolveLocale(r)
+	}
+	if r != nil {
+		themeName, _ := data["Theme"].(string)
+		locale, _ := data["Lang"].(string)
+		variant := offlineVariant(themeName, locale, r)
+		data["OfflineVariant"] = variant
+		if w.Header().Get("X-Offline-Cache") == "public" {
+			w.Header().Set("X-Offline-Variant", variant)
+		}
+	}
 
 	// Footer onion-address row per AI.md PART 16 — dropped entirely unless
 	// Tor is both enabled and actually running.
@@ -5234,15 +5750,9 @@ func (h *SearchHandler) renderTemplate(w http.ResponseWriter, r *http.Request, n
 		data["BrandingFavicon"] = h.brandingAssetURL(h.appConfig.Server.Branding.Favicon, "favicon-32.png")
 	}
 	if data["AppURL"] == nil {
-		// Fallback only — renderResponse (the production entry point, which has
-		// the *http.Request in scope) already sets AppURL via urlvar.BuildURL
-		// per AI.md PART 12. This static config-based fallback exists solely for
-		// direct renderTemplate() test calls that construct data maps without r.
-		scheme := "https"
-		if !h.appConfig.Server.SSL.Enabled {
-			scheme = "http"
-		}
-		data["AppURL"] = scheme + "://" + h.appConfig.Server.FQDN
+		// Request-aware rendering sets AppURL earlier; direct rendering uses
+		// the same detected-host resolver without inventing an origin.
+		data["AppURL"] = h.appConfig.GetPublicURL()
 	}
 	r = withOperatorVariables(r, data)
 	injectSEOData(r, h.appConfig, data)
@@ -5375,6 +5885,25 @@ func (h *SearchHandler) renderTemplate(w http.ResponseWriter, r *http.Request, n
 	_, _ = w.Write(buf.Bytes())
 }
 
+func offlineVariant(themeName, locale string, r *http.Request) string {
+	if themeName != "dark" && themeName != "light" && themeName != "auto" {
+		themeName = "auto"
+	}
+	if locale == "" {
+		locale = i18n.DefaultLocale
+	}
+	consent := ""
+	if r != nil {
+		for _, name := range []string{"cookie_consent", "ccpa_opt_out"} {
+			if cookie, err := r.Cookie(name); err == nil {
+				consent += name + "=" + cookie.Value + "\x00"
+			}
+		}
+	}
+	hash := sha256.Sum256([]byte(consent))
+	return themeName + "." + locale + "." + hex.EncodeToString(hash[:])
+}
+
 // privateCIDRs lists every range the SSRF guard treats as off-limits:
 // private, loopback, link-local, carrier-grade NAT, and unique-local.
 var privateCIDRs = func() []*net.IPNet {
@@ -5438,9 +5967,9 @@ func isPrivateHost(hostname string) bool {
 // Per IDEA.md: Privacy proxy for thumbnails
 func (h *SearchHandler) ProxyThumbnail(w http.ResponseWriter, r *http.Request) {
 	// Get URL parameter
-	encodedURL := r.URL.Query().Get("url")
+	encodedURL := httputil.QueryTextValue(r, "url")
 	if encodedURL == "" {
-		SendError(w, CodeBadRequest, i18n.Translate(i18n.DetectLocale(r), "error.proxy_missing_url"))
+		SendNegotiatedLocalizedError(w, r, CodeBadRequest, "error.proxy_missing_url")
 		return
 	}
 
@@ -5451,17 +5980,17 @@ func (h *SearchHandler) ProxyThumbnail(w http.ResponseWriter, r *http.Request) {
 	// Validate URL
 	parsedURL, err := url.Parse(thumbURL)
 	if err != nil || (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") {
-		SendError(w, CodeBadRequest, i18n.Translate(i18n.DetectLocale(r), "error.proxy_invalid_url"))
+		SendNegotiatedLocalizedError(w, r, CodeBadRequest, "error.proxy_invalid_url")
 		return
 	}
 
 	// SSRF guard: block requests targeting private/loopback/link-local addresses
 	if isPrivateHost(parsedURL.Hostname()) {
-		SendError(w, CodeBadRequest, i18n.Translate(i18n.DetectLocale(r), "error.proxy_invalid_url"))
+		SendNegotiatedLocalizedError(w, r, CodeBadRequest, "error.proxy_invalid_url")
 		return
 	}
 	if !isAllowedProxyHost(parsedURL.Hostname()) {
-		SendError(w, CodeBadRequest, i18n.Translate(i18n.DetectLocale(r), "error.proxy_invalid_url"))
+		SendNegotiatedLocalizedError(w, r, CodeBadRequest, "error.proxy_invalid_url")
 		return
 	}
 
@@ -5511,7 +6040,7 @@ func (h *SearchHandler) ProxyThumbnail(w http.ResponseWriter, r *http.Request) {
 	// Create request with headers to avoid hotlink protection
 	req, err := http.NewRequest("GET", thumbURL, nil)
 	if err != nil {
-		SendError(w, CodeServerError, i18n.Translate(i18n.DetectLocale(r), "error.proxy_fetch_failed"))
+		SendNegotiatedLocalizedError(w, r, CodeServerError, "error.proxy_fetch_failed")
 		return
 	}
 	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
@@ -5609,9 +6138,9 @@ func writeThumbnailFallback(w http.ResponseWriter, etag string) {
 // Per IDEA.md: Privacy proxy for video previews
 func (h *SearchHandler) ProxyVideo(w http.ResponseWriter, r *http.Request) {
 	// Get URL parameter
-	encodedURL := r.URL.Query().Get("url")
+	encodedURL := httputil.QueryTextValue(r, "url")
 	if encodedURL == "" {
-		SendError(w, CodeBadRequest, i18n.Translate(i18n.DetectLocale(r), "error.proxy_missing_url"))
+		SendNegotiatedLocalizedError(w, r, CodeBadRequest, "error.proxy_missing_url")
 		return
 	}
 
@@ -5622,24 +6151,24 @@ func (h *SearchHandler) ProxyVideo(w http.ResponseWriter, r *http.Request) {
 	// Validate URL
 	parsedURL, err := url.Parse(videoURL)
 	if err != nil || (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") {
-		SendError(w, CodeBadRequest, i18n.Translate(i18n.DetectLocale(r), "error.proxy_invalid_url"))
+		SendNegotiatedLocalizedError(w, r, CodeBadRequest, "error.proxy_invalid_url")
 		return
 	}
 
 	// SSRF guard: block requests targeting private/loopback/link-local addresses
 	if isPrivateHost(parsedURL.Hostname()) {
-		SendError(w, CodeBadRequest, i18n.Translate(i18n.DetectLocale(r), "error.proxy_invalid_url"))
+		SendNegotiatedLocalizedError(w, r, CodeBadRequest, "error.proxy_invalid_url")
 		return
 	}
 	if !isAllowedProxyHost(parsedURL.Hostname()) {
-		SendError(w, CodeBadRequest, i18n.Translate(i18n.DetectLocale(r), "error.proxy_invalid_url"))
+		SendNegotiatedLocalizedError(w, r, CodeBadRequest, "error.proxy_invalid_url")
 		return
 	}
 
 	// Create request with range support
 	req, err := http.NewRequest("GET", videoURL, nil)
 	if err != nil {
-		SendError(w, CodeServerError, i18n.Translate(i18n.DetectLocale(r), "error.proxy_fetch_failed"))
+		SendNegotiatedLocalizedError(w, r, CodeServerError, "error.proxy_fetch_failed")
 		return
 	}
 
@@ -5659,7 +6188,7 @@ func (h *SearchHandler) ProxyVideo(w http.ResponseWriter, r *http.Request) {
 
 	resp, err := client.Do(req)
 	if err != nil {
-		SendError(w, CodeServerError, i18n.Translate(i18n.DetectLocale(r), "error.proxy_fetch_failed"))
+		SendNegotiatedLocalizedError(w, r, CodeServerError, "error.proxy_fetch_failed")
 		return
 	}
 	defer func() { _ = resp.Body.Close() }()
@@ -5667,7 +6196,7 @@ func (h *SearchHandler) ProxyVideo(w http.ResponseWriter, r *http.Request) {
 	// Never forward the upstream status verbatim - it would leak upstream state
 	// to the client and can fall outside the canonical error-code table
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
-		SendError(w, CodeNotFound, i18n.Translate(i18n.DetectLocale(r), "error.proxy_not_found"))
+		SendNegotiatedLocalizedError(w, r, CodeNotFound, "error.proxy_not_found")
 		return
 	}
 
@@ -5908,14 +6437,16 @@ func csvEscape(s string) string {
 
 // SearchRSSFeed serves a web RSS feed at /search.rss
 func (h *SearchHandler) SearchRSSFeed(w http.ResponseWriter, r *http.Request) {
-	query := r.URL.Query().Get("q")
+	query := httputil.QueryTextValue(r, "q")
 	if query == "" {
 		http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.missing_query"), http.StatusBadRequest)
 		return
 	}
-	h.recordRecentSearch(query)
+	if !httputil.IsHeadRequest(r) {
+		h.recordRecentSearch(query)
+	}
 	page := 1
-	if p := r.URL.Query().Get("page"); p != "" {
+	if p := httputil.QueryTextValue(r, "page"); p != "" {
 		if pn, err := strconv.Atoi(p); err == nil && pn > 0 {
 			page = pn
 		}
@@ -5934,14 +6465,16 @@ func (h *SearchHandler) SearchRSSFeed(w http.ResponseWriter, r *http.Request) {
 
 // SearchAtomFeed serves a web Atom feed at /search.atom
 func (h *SearchHandler) SearchAtomFeed(w http.ResponseWriter, r *http.Request) {
-	query := r.URL.Query().Get("q")
+	query := httputil.QueryTextValue(r, "q")
 	if query == "" {
 		http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.missing_query"), http.StatusBadRequest)
 		return
 	}
-	h.recordRecentSearch(query)
+	if !httputil.IsHeadRequest(r) {
+		h.recordRecentSearch(query)
+	}
 	page := 1
-	if p := r.URL.Query().Get("page"); p != "" {
+	if p := httputil.QueryTextValue(r, "page"); p != "" {
 		if pn, err := strconv.Atoi(p); err == nil && pn > 0 {
 			page = pn
 		}
@@ -5980,6 +6513,10 @@ func (h *SearchHandler) BatchSearch(w http.ResponseWriter, r *http.Request) {
 
 	var req BatchSearchRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		h.jsonError(w, "Invalid JSON body", CodeBadRequest, http.StatusBadRequest)
+		return
+	}
+	if err := httputil.NormalizeTextFields(&req); err != nil {
 		h.jsonError(w, "Invalid JSON body", CodeBadRequest, http.StatusBadRequest)
 		return
 	}

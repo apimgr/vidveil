@@ -10,76 +10,76 @@ import (
 
 // --- ColorPalette field completeness ---
 
-// Every field of the Dark palette must be non-empty.
+// Every field of the ThemePaletteDark palette must be non-empty.
 func TestDarkPaletteAllFieldsNonEmpty(t *testing.T) {
 	fields := map[string]string{
-		"Background": Dark.Background,
-		"Foreground": Dark.Foreground,
-		"Primary":    Dark.Primary,
-		"Secondary":  Dark.Secondary,
-		"Accent":     Dark.Accent,
-		"Success":    Dark.Success,
-		"Warning":    Dark.Warning,
-		"Error":      Dark.Error,
-		"Info":       Dark.Info,
-		"Surface":    Dark.Surface,
-		"SurfaceAlt": Dark.SurfaceAlt,
-		"Border":     Dark.Border,
-		"Muted":      Dark.Muted,
+		"Background": ThemePaletteDark.Background,
+		"Foreground": ThemePaletteDark.Foreground,
+		"Primary":    ThemePaletteDark.Primary,
+		"Secondary":  ThemePaletteDark.Secondary,
+		"Accent":     ThemePaletteDark.Accent,
+		"Success":    ThemePaletteDark.Success,
+		"Warning":    ThemePaletteDark.Warning,
+		"Error":      ThemePaletteDark.Error,
+		"Info":       ThemePaletteDark.Info,
+		"Surface":    ThemePaletteDark.Surface,
+		"SurfaceAlt": ThemePaletteDark.SurfaceAlt,
+		"Border":     ThemePaletteDark.Border,
+		"Muted":      ThemePaletteDark.Muted,
 	}
 	for name, val := range fields {
 		if val == "" {
-			t.Errorf("Dark.%s is empty, want non-empty hex color", name)
+			t.Errorf("ThemePaletteDark.%s is empty, want non-empty hex color", name)
 		}
 	}
 }
 
-// Every field of the Light palette must be non-empty.
+// Every field of the ThemePaletteLight palette must be non-empty.
 func TestLightPaletteAllFieldsNonEmpty(t *testing.T) {
 	fields := map[string]string{
-		"Background": Light.Background,
-		"Foreground": Light.Foreground,
-		"Primary":    Light.Primary,
-		"Secondary":  Light.Secondary,
-		"Accent":     Light.Accent,
-		"Success":    Light.Success,
-		"Warning":    Light.Warning,
-		"Error":      Light.Error,
-		"Info":       Light.Info,
-		"Surface":    Light.Surface,
-		"SurfaceAlt": Light.SurfaceAlt,
-		"Border":     Light.Border,
-		"Muted":      Light.Muted,
+		"Background": ThemePaletteLight.Background,
+		"Foreground": ThemePaletteLight.Foreground,
+		"Primary":    ThemePaletteLight.Primary,
+		"Secondary":  ThemePaletteLight.Secondary,
+		"Accent":     ThemePaletteLight.Accent,
+		"Success":    ThemePaletteLight.Success,
+		"Warning":    ThemePaletteLight.Warning,
+		"Error":      ThemePaletteLight.Error,
+		"Info":       ThemePaletteLight.Info,
+		"Surface":    ThemePaletteLight.Surface,
+		"SurfaceAlt": ThemePaletteLight.SurfaceAlt,
+		"Border":     ThemePaletteLight.Border,
+		"Muted":      ThemePaletteLight.Muted,
 	}
 	for name, val := range fields {
 		if val == "" {
-			t.Errorf("Light.%s is empty, want non-empty hex color", name)
+			t.Errorf("ThemePaletteLight.%s is empty, want non-empty hex color", name)
 		}
 	}
 }
 
-// Dark and Light palettes must differ in at least Background color.
+// ThemePaletteDark and ThemePaletteLight palettes must differ in at least Background color.
 func TestDarkAndLightPalettesDiffer(t *testing.T) {
-	if Dark.Background == Light.Background {
-		t.Errorf("Dark.Background == Light.Background (%q), palettes must differ", Dark.Background)
+	if ThemePaletteDark.Background == ThemePaletteLight.Background {
+		t.Errorf("ThemePaletteDark.Background == ThemePaletteLight.Background (%q), palettes must differ", ThemePaletteDark.Background)
 	}
 }
 
 // --- GetColorPalette ---
 
-// "dark" must return the Dark palette.
+// "dark" must return the ThemePaletteDark palette.
 func TestGetColorPaletteDark(t *testing.T) {
 	p := GetColorPalette("dark")
-	if p.Background != Dark.Background {
-		t.Errorf("GetColorPalette(\"dark\").Background = %q, want %q", p.Background, Dark.Background)
+	if p.Background != ThemePaletteDark.Background {
+		t.Errorf("GetColorPalette(\"dark\").Background = %q, want %q", p.Background, ThemePaletteDark.Background)
 	}
 }
 
-// "light" must return the Light palette.
+// "light" must return the ThemePaletteLight palette.
 func TestGetColorPaletteLight(t *testing.T) {
 	p := GetColorPalette("light")
-	if p.Background != Light.Background {
-		t.Errorf("GetColorPalette(\"light\").Background = %q, want %q", p.Background, Light.Background)
+	if p.Background != ThemePaletteLight.Background {
+		t.Errorf("GetColorPalette(\"light\").Background = %q, want %q", p.Background, ThemePaletteLight.Background)
 	}
 }
 
@@ -91,30 +91,30 @@ func TestGetColorPaletteAuto(t *testing.T) {
 	}
 }
 
-// An empty mode string must return the Dark palette (default).
+// An empty mode string must return the ThemePaletteDark palette (default).
 func TestGetColorPaletteEmptyIsDefault(t *testing.T) {
 	p := GetColorPalette("")
-	if p.Background != Dark.Background {
-		t.Errorf("GetColorPalette(\"\").Background = %q, want Dark (%q)", p.Background, Dark.Background)
+	if p.Background != ThemePaletteDark.Background {
+		t.Errorf("GetColorPalette(\"\").Background = %q, want ThemePaletteDark (%q)", p.Background, ThemePaletteDark.Background)
 	}
 }
 
-// "auto" with light GTK_THEME must return the Light palette.
+// "auto" with light GTK_THEME must return the ThemePaletteLight palette.
 func TestGetColorPaletteAutoLight(t *testing.T) {
 	t.Setenv("GTK_THEME", "Adwaita")
 	t.Setenv("QT_QPA_PLATFORMTHEME", "")
 	t.Setenv("COLOR_SCHEME", "")
 	p := GetColorPalette("auto")
-	if p.Background != Light.Background {
-		t.Errorf("GetColorPalette(\"auto\") with GTK_THEME=Adwaita = Background %q, want Light (%q)", p.Background, Light.Background)
+	if p.Background != ThemePaletteLight.Background {
+		t.Errorf("GetColorPalette(\"auto\") with GTK_THEME=Adwaita = Background %q, want ThemePaletteLight (%q)", p.Background, ThemePaletteLight.Background)
 	}
 }
 
-// An unknown mode string must return the Dark palette (default).
+// An unknown mode string must return the ThemePaletteDark palette (default).
 func TestGetColorPaletteUnknownIsDefault(t *testing.T) {
 	p := GetColorPalette("unknown")
-	if p.Background != Dark.Background {
-		t.Errorf("GetColorPalette(\"unknown\").Background = %q, want Dark (%q)", p.Background, Dark.Background)
+	if p.Background != ThemePaletteDark.Background {
+		t.Errorf("GetColorPalette(\"unknown\").Background = %q, want ThemePaletteDark (%q)", p.Background, ThemePaletteDark.Background)
 	}
 }
 
@@ -165,65 +165,65 @@ func TestGetColorPaletteNameAutoLight(t *testing.T) {
 
 // --- ColorPalette.ToCSS ---
 
-// Dark.ToCSS must open with ":root {" and close with "}\n".
+// ThemePaletteDark.ToCSS must open with ":root {" and close with "}\n".
 func TestDarkToCSSStructure(t *testing.T) {
-	css := Dark.ToCSS()
+	css := ThemePaletteDark.ToCSS()
 	if !strings.Contains(css, ":root {") {
-		t.Errorf("Dark.ToCSS() = %q, want to contain \":root {\"", css)
+		t.Errorf("ThemePaletteDark.ToCSS() = %q, want to contain \":root {\"", css)
 	}
 	if !strings.HasSuffix(css, "}\n") {
-		t.Errorf("Dark.ToCSS() does not end with \"}\\n\"")
+		t.Errorf("ThemePaletteDark.ToCSS() does not end with \"}\\n\"")
 	}
 }
 
-// Dark.ToCSS must include the Dark background color as --bg-color.
+// ThemePaletteDark.ToCSS must include the ThemePaletteDark background color as --bg-color.
 func TestDarkToCSSBackgroundColor(t *testing.T) {
-	css := Dark.ToCSS()
+	css := ThemePaletteDark.ToCSS()
 	if !strings.Contains(css, "--bg-color: #282a36") {
-		t.Errorf("Dark.ToCSS() = %q, want to contain \"--bg-color: #282a36\"", css)
+		t.Errorf("ThemePaletteDark.ToCSS() = %q, want to contain \"--bg-color: #282a36\"", css)
 	}
 }
 
-// Dark.ToCSS must include --text-color.
+// ThemePaletteDark.ToCSS must include --text-color.
 func TestDarkToCSSTextColor(t *testing.T) {
-	css := Dark.ToCSS()
+	css := ThemePaletteDark.ToCSS()
 	if !strings.Contains(css, "--text-color:") {
-		t.Errorf("Dark.ToCSS() = %q, want to contain \"--text-color:\"", css)
+		t.Errorf("ThemePaletteDark.ToCSS() = %q, want to contain \"--text-color:\"", css)
 	}
 }
 
-// Dark.ToCSS must include --primary-color.
+// ThemePaletteDark.ToCSS must include --primary-color.
 func TestDarkToCSSSPrimaryColor(t *testing.T) {
-	css := Dark.ToCSS()
+	css := ThemePaletteDark.ToCSS()
 	if !strings.Contains(css, "--primary-color:") {
-		t.Errorf("Dark.ToCSS() = %q, want to contain \"--primary-color:\"", css)
+		t.Errorf("ThemePaletteDark.ToCSS() = %q, want to contain \"--primary-color:\"", css)
 	}
 }
 
-// Light.ToCSS must include the Light background (#ffffff).
+// ThemePaletteLight.ToCSS must include the ThemePaletteLight background (#ffffff).
 func TestLightToCSSBackgroundColor(t *testing.T) {
-	css := Light.ToCSS()
+	css := ThemePaletteLight.ToCSS()
 	if !strings.Contains(css, "#ffffff") {
-		t.Errorf("Light.ToCSS() = %q, want to contain \"#ffffff\"", css)
+		t.Errorf("ThemePaletteLight.ToCSS() = %q, want to contain \"#ffffff\"", css)
 	}
 }
 
 // --- ColorPalette.ToCSSClass ---
 
-// Dark.ToCSSClass("night") must open with ".night {" and close with "}\n".
+// ThemePaletteDark.ToCSSClass("night") must open with ".night {" and close with "}\n".
 func TestDarkToCSSClassStructure(t *testing.T) {
-	css := Dark.ToCSSClass("night")
+	css := ThemePaletteDark.ToCSSClass("night")
 	if !strings.HasPrefix(css, ".night {") {
-		t.Errorf("Dark.ToCSSClass(\"night\") = %q, want prefix \".night {\"", css)
+		t.Errorf("ThemePaletteDark.ToCSSClass(\"night\") = %q, want prefix \".night {\"", css)
 	}
 	if !strings.HasSuffix(css, "}\n") {
-		t.Errorf("Dark.ToCSSClass(\"night\") does not end with \"}\\n\"")
+		t.Errorf("ThemePaletteDark.ToCSSClass(\"night\") does not end with \"}\\n\"")
 	}
 }
 
 // ToCSSClass must include all 13 CSS custom properties.
 func TestDarkToCSSClassAllVariables(t *testing.T) {
-	css := Dark.ToCSSClass("night")
+	css := ThemePaletteDark.ToCSSClass("night")
 	vars := []string{
 		"--bg-color:", "--text-color:", "--primary-color:", "--secondary-color:",
 		"--accent-color:", "--success-color:", "--warning-color:", "--danger-color:",
@@ -232,24 +232,24 @@ func TestDarkToCSSClassAllVariables(t *testing.T) {
 	}
 	for _, v := range vars {
 		if !strings.Contains(css, v) {
-			t.Errorf("Dark.ToCSSClass(\"night\") missing CSS variable %q", v)
+			t.Errorf("ThemePaletteDark.ToCSSClass(\"night\") missing CSS variable %q", v)
 		}
 	}
 }
 
 // --- ColorPalette.ToLipgloss ---
 
-// Dark.ToLipgloss must return a map with exactly 13 keys.
+// ThemePaletteDark.ToLipgloss must return a map with exactly 13 keys.
 func TestDarkToLipglossKeyCount(t *testing.T) {
-	m := Dark.ToLipgloss()
+	m := ThemePaletteDark.ToLipgloss()
 	if len(m) != 13 {
-		t.Errorf("Dark.ToLipgloss() returned %d entries, want 13", len(m))
+		t.Errorf("ThemePaletteDark.ToLipgloss() returned %d entries, want 13", len(m))
 	}
 }
 
-// Dark.ToLipgloss must contain all required semantic keys.
+// ThemePaletteDark.ToLipgloss must contain all required semantic keys.
 func TestDarkToLipglossRequiredKeys(t *testing.T) {
-	m := Dark.ToLipgloss()
+	m := ThemePaletteDark.ToLipgloss()
 	keys := []string{
 		"background", "foreground", "primary", "secondary", "accent",
 		"success", "warning", "error", "info",
@@ -257,24 +257,24 @@ func TestDarkToLipglossRequiredKeys(t *testing.T) {
 	}
 	for _, k := range keys {
 		if _, ok := m[k]; !ok {
-			t.Errorf("Dark.ToLipgloss() missing key %q", k)
+			t.Errorf("ThemePaletteDark.ToLipgloss() missing key %q", k)
 		}
 	}
 }
 
-// Light.ToLipgloss must have the correct background value.
+// ThemePaletteLight.ToLipgloss must have the correct background value.
 func TestLightToLipglossBackground(t *testing.T) {
-	m := Light.ToLipgloss()
+	m := ThemePaletteLight.ToLipgloss()
 	if m["background"] != "#ffffff" {
-		t.Errorf("Light.ToLipgloss()[\"background\"] = %q, want %q", m["background"], "#ffffff")
+		t.Errorf("ThemePaletteLight.ToLipgloss()[\"background\"] = %q, want %q", m["background"], "#ffffff")
 	}
 }
 
-// All values in Dark.ToLipgloss must be non-empty.
+// All values in ThemePaletteDark.ToLipgloss must be non-empty.
 func TestDarkToLipglossAllValuesNonEmpty(t *testing.T) {
-	for k, v := range Dark.ToLipgloss() {
+	for k, v := range ThemePaletteDark.ToLipgloss() {
 		if v == "" {
-			t.Errorf("Dark.ToLipgloss()[%q] is empty, want non-empty", k)
+			t.Errorf("ThemePaletteDark.ToLipgloss()[%q] is empty, want non-empty", k)
 		}
 	}
 }

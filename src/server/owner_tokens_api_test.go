@@ -12,12 +12,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/apimgr/vidveil/src/common/dbstore"
 	"github.com/apimgr/vidveil/src/config"
 	"github.com/apimgr/vidveil/src/server/handler"
 	"github.com/apimgr/vidveil/src/server/service/apitoken"
 	"github.com/apimgr/vidveil/src/server/service/database"
+	svcmetrics "github.com/apimgr/vidveil/src/server/service/metric"
 	"github.com/apimgr/vidveil/src/server/service/ratelimit"
 	"github.com/apimgr/vidveil/src/server/service/secret"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 )
 
 func TestOwnerTokenExpiryFormAcceptsChosenDate(t *testing.T) {
@@ -53,36 +56,66 @@ func TestOwnerTokenExpiryPresetIgnoresStaleCustomDate(t *testing.T) {
 }
 
 func TestOwnerTokenRevealRedirectsAndIsConsumedOnce(t *testing.T) {
+	schema, err := database.NewSchemaManager(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = schema.Close() }()
+	if err := schema.EnsureSchema(); err != nil {
+		t.Fatal(err)
+	}
+	secrets := secret.NewManager(schema.GetAppDatabase())
+	if err := secrets.EnsureSecrets(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 	request := httptest.NewRequest(http.MethodPost, "/server/preferences/token/reveal?lang=es", nil)
 	response := httptest.NewRecorder()
-	s := &Server{}
-	secretToken := "own_0123456789abcdefghijkmnpqrstuv"
-	s.redirectOwnerTokenReveal(response, request, secretToken, "", true, "")
+	s := &Server{migrationMgr: schema, secretsMgr: secrets}
+	s.redirectOwnerTokenReveal(response, request, "", true, "")
 	if response.Code != http.StatusSeeOther || !strings.Contains(response.Header().Get("Location"), "/server/preferences/tokens#primary") {
 		t.Fatalf("reveal redirect = %d %q", response.Code, response.Header().Get("Location"))
 	}
 	cookies := response.Result().Cookies()
-	if len(cookies) != 1 || cookies[0].Name != ownerTokenRevealCookie {
+	if len(cookies) != 1 || cookies[0].Name != ownerTokenRevealCookie || cookies[0].Path != "/server/preferences/tokens" || !cookies[0].HttpOnly || !cookies[0].Secure || cookies[0].SameSite != http.SameSiteStrictMode {
 		t.Fatalf("reveal cookie = %#v", cookies)
 	}
-	request = httptest.NewRequest(http.MethodGet, "/server/preferences/tokens", nil)
-	request.AddCookie(cookies[0])
 	var got handler.OwnerTokenReveal
 	called := 0
 	next := http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		called++
 		got, _ = handler.OwnerTokenRevealFromContext(r.Context())
 	})
+	tampered := *cookies[0]
+	tampered.Value += "x"
+	request = httptest.NewRequest(http.MethodGet, "/server/preferences/tokens", nil)
+	request.AddCookie(&tampered)
 	s.ownerTokenRevealMiddleware(next).ServeHTTP(httptest.NewRecorder(), request)
-	if got.Token != secretToken || !got.Primary || called != 1 {
-		t.Fatalf("reveal flash = %#v, called %d", got, called)
+	if got.ID != "" || got.Primary {
+		t.Fatalf("tampered reveal cookie context = %#v", got)
 	}
 	got = handler.OwnerTokenReveal{}
 	request = httptest.NewRequest(http.MethodGet, "/server/preferences/tokens", nil)
 	request.AddCookie(cookies[0])
 	s.ownerTokenRevealMiddleware(next).ServeHTTP(httptest.NewRecorder(), request)
-	if got.Token != "" || called != 2 {
-		t.Fatal("one-time reveal was not consumed")
+	if got.ID != "primary" || !got.Primary || called != 2 {
+		t.Fatalf("reveal context = %#v, called %d", got, called)
+	}
+	got = handler.OwnerTokenReveal{}
+	request = httptest.NewRequest(http.MethodGet, "/server/preferences/tokens", nil)
+	request.AddCookie(cookies[0])
+	otherInstance := &Server{migrationMgr: schema, secretsMgr: secrets}
+	otherInstance.ownerTokenRevealMiddleware(next).ServeHTTP(httptest.NewRecorder(), request)
+	if got.ID != "" || got.Primary || called != 3 {
+		t.Fatal("one-time reveal was not enforced across server instances")
+	}
+	var nonceCount int
+	if err := schema.GetAppDatabase().Read(context.Background(), func(ctx context.Context, reader dbstore.Reader) error {
+		return reader.QueryRowContext(ctx, `SELECT COUNT(*) FROM token_view_nonces`).Scan(&nonceCount)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if nonceCount != 1 {
+		t.Fatalf("stored token-view nonce count = %d, want 1", nonceCount)
 	}
 }
 
@@ -136,6 +169,8 @@ func TestOwnerTokensAPIRequiresPrimaryBearerAndMasksList(t *testing.T) {
 	s := &Server{appConfig: config.DefaultAppConfig(), tokenManager: manager}
 	s.tokenActionLimiter = ratelimit.NewRateLimiter(true, 1, 900)
 	defer s.tokenActionLimiter.Stop()
+	failedAuth := svcmetrics.AuthAttemptsTotal.WithLabelValues("owner_token", "failure")
+	failedAuthBefore := testutil.ToFloat64(failedAuth)
 	for attempt, want := range []int{http.StatusUnauthorized, http.StatusTooManyRequests} {
 		request := httptest.NewRequest(http.MethodPost, "/api/v1/server/preferences/tokens/primary/rotate", nil)
 		response := httptest.NewRecorder()
@@ -146,6 +181,9 @@ func TestOwnerTokensAPIRequiresPrimaryBearerAndMasksList(t *testing.T) {
 		if attempt == 0 && response.Header().Get("WWW-Authenticate") != `Bearer realm="vidveil"` {
 			t.Fatalf("missing token challenge = %q", response.Header().Get("WWW-Authenticate"))
 		}
+	}
+	if got := testutil.ToFloat64(failedAuth) - failedAuthBefore; got != 2 {
+		t.Errorf("missing owner token auth metric delta = %v, want 2", got)
 	}
 
 	withoutBearer := httptest.NewRequest(http.MethodGet, "/api/v1/server/preferences/tokens", nil)
@@ -273,7 +311,11 @@ func TestOwnerTokenWebIssuePrimarySetsCookieAndRejectsExistingIdentity(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &Server{appConfig: config.DefaultAppConfig(), tokenManager: manager}
+	secrets := secret.NewManager(schema.GetAppDatabase())
+	if err := secrets.EnsureSecrets(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{appConfig: config.DefaultAppConfig(), migrationMgr: schema, tokenManager: manager, secretsMgr: secrets}
 	s.tokenActionLimiter = ratelimit.NewRateLimiter(true, 10, 900)
 	defer s.tokenActionLimiter.Stop()
 

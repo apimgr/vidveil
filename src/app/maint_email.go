@@ -71,14 +71,13 @@ func handleMaintenanceEmail(arg, configDir, dataDir string) error {
 		fmt.Fprintln(os.Stderr, "WARN:", warning)
 	}
 	if host == "" {
-		host, port = email.AutodetectSMTP(email.SMTPAutodetectHosts(appConfig.Server.FQDN), nil)
+		host, port = email.AutodetectSMTP(email.SMTPAutodetectHosts(config.GetFQDN()), nil)
 	}
 	if err := email.TestSMTPConfigMode(host, port, tlsMode); err != nil {
 		return fmt.Errorf("SMTP is unavailable: %w", err)
 	}
-	appConfig.Server.Notifications.Email.SMTP.Host = host
-	appConfig.Server.Notifications.Email.SMTP.Port = port
-	appConfig.Server.Notifications.Email.Enabled = true
+	service.SetRuntimeSMTP(host, port)
+	service.SetTransportAvailable(true)
 	logger, closeLogger, err := newCLIAuditLogger(appConfig, configDir, dataDir)
 	if err != nil {
 		return fmt.Errorf("initialize audit log: %w", err)

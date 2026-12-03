@@ -1,11 +1,3 @@
-Subject: SSL Certificate Renewed - {app_name}
+Subject: {localized_subject}
 ---
-Hello,
-
-Your SSL certificate for {domain} has been renewed.
-
-Valid until: {valid_until}
-
---
-{app_name}
-{app_url}
+{localized_body}

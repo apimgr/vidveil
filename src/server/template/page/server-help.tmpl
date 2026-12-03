@@ -3,9 +3,9 @@
 {{end}}
 
 {{define "content"}}
-{{- $bangsCommand := printf "curl %s%s/bangs" .BaseURL .APIBase -}}
-{{- $autocompleteCommand := printf "curl \"%s%s/bangs/autocomplete?q=!p\"" .BaseURL .APIBase -}}
-{{- $apiExamples := printf "curl \"%s%s/search?q=+lesbian+-amateur\"\n\ncurl -H \"Accept: text/event-stream\" \"%s%s/search?q=sunset\"\n\ncurl \"%s%s/search?q=sunset&engines=ph,xv\"\n\ncurl \"%s%s/engines\"\n\ncurl \"%s%s/server/healthz\"\n\ncurl \"%s%s/search.txt?q=sunset\"" .BaseURL .APIBase .BaseURL .APIBase .BaseURL .APIBase .BaseURL .APIBase .BaseURL .APIBase .BaseURL .APIBase -}}
+{{- $bangsCommand := printf "curl -q -LSsf %s%s/bangs" .BaseURL .APIBase -}}
+{{- $autocompleteCommand := printf "curl -q -LSsf \"%s%s/bangs/autocomplete?q=!p\"" .BaseURL .APIBase -}}
+{{- $apiExamples := printf "curl -q -LSsf \"%s%s/search?q=+lesbian+-amateur\"\n\ncurl -q -LSsf -H \"Accept: text/event-stream\" \"%s%s/search?q=sunset\"\n\ncurl -q -LSsf \"%s%s/search?q=sunset&engines=ph,xv\"\n\ncurl -q -LSsf \"%s%s/engines\"\n\ncurl -q -LSsf \"%s%s/server/healthz\"\n\ncurl -q -LSsf \"%s%s/search.txt?q=sunset\"" .BaseURL .APIBase .BaseURL .APIBase .BaseURL .APIBase .BaseURL .APIBase .BaseURL .APIBase .BaseURL .APIBase -}}
 <div class="container container-md">
         <header class="page-header">
             <h1 class="page-title">{{ t "help.title" }}</h1>

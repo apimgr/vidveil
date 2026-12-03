@@ -4,12 +4,37 @@ package cache
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
 	"github.com/apimgr/vidveil/src/server/model"
 	"github.com/redis/go-redis/v9"
 )
+
+func TestMarshalWarmCacheDataUsesRequiredKeysAndTTLs(t *testing.T) {
+	entries, err := marshalWarmCacheData(WarmCacheData{
+		BlocklistSummary: map[string]any{"sources": []any{}, "total_rules": 0},
+		GeoIPInfo:        map[string]any{"databases": []any{}},
+	})
+	if err != nil {
+		t.Fatalf("marshalWarmCacheData() error: %v", err)
+	}
+	if len(entries) != 2 || entries[0].key != "security:blocklist" || entries[0].ttl != time.Hour || entries[1].key != "geoip:info" || entries[1].ttl != 7*24*time.Hour {
+		t.Fatalf("warm cache entries = %#v", entries)
+	}
+	for _, entry := range entries {
+		if !json.Valid(entry.value) {
+			t.Errorf("%s contains invalid JSON: %q", entry.key, entry.value)
+		}
+	}
+}
+
+func TestMarshalWarmCacheDataReturnsMarshalErrors(t *testing.T) {
+	if _, err := marshalWarmCacheData(WarmCacheData{BlocklistSummary: map[string]any{"bad": func() {}}}); err == nil {
+		t.Fatal("marshalWarmCacheData() error = nil, want serialization error")
+	}
+}
 
 // newClosedValkeyCache builds a ValkeyCache with closed=true pointing at a
 // non-listening address so none of the live-path branches can be reached.
@@ -34,9 +59,8 @@ func TestSearchCacheWarmIsNoOpReturnsNil(t *testing.T) {
 	})
 
 	err := c.Warm(context.Background(), WarmCacheData{
-		BlocklistHashes: []string{"a", "b"},
-		GeoIPInfo:       map[string]string{"version": "1"},
-		EngineStatus:    map[string]bool{"engine1": true},
+		BlocklistSummary: map[string]any{"sources": []any{}, "total_rules": 0},
+		GeoIPInfo:        map[string]any{"databases": []any{}},
 	})
 	if err != nil {
 		t.Errorf("SearchCache.Warm() = %v, want nil", err)

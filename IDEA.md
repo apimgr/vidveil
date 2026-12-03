@@ -22,6 +22,7 @@ owner_token:       vidveil_owner_token_ab5213f6
 **Target users:**
 - Privacy-conscious visitors searching adult video content.
 - Self-hosters who want to operate a private search service.
+- Small and medium-sized businesses and enterprise operators, including those without deep technical experience.
 - Developers who need a unified video search service.
 - Visitors who access the service through Tor or I2P.
 

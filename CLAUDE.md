@@ -71,7 +71,7 @@ Purpose:
 4. All features work without JavaScript
 5. Tor hidden service support (auto-enabled if Tor found)
 6. Built-in scheduler, GeoIP, metrics, email, backup, update
-7. All settings configurable via API and config file
+7. Settings are file-based and hot-reloaded; there is no runtime settings API or admin UI
 8. Client binary for ALL projects
 9. Commit via `gitcommit --dir {project_dir} all` with a fresh accurate `.git/COMMIT_MESS`; subagents never commit
 

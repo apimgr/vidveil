@@ -117,7 +117,7 @@ explicitly noted in the release notes.
 When operating VidVeil, follow this minimum baseline:
 
 - Run behind HTTPS (Let's Encrypt or your own CA).
-- Configure `server.fqdn` to your real domain so emitted links match.
+- Set `DOMAIN` to your public domain so generated links use the correct host; `server.fqdn` is informational only.
 - Keep the operator token in `secrets.yml` private and use it only for
   operator-protected API and maintenance actions.
 - Keep the always-on rate limits at their documented defaults or tune the

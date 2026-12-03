@@ -37,6 +37,10 @@ On a Vidveil deployment, these routes provide security information. Replace
 the route with your instance URL when making a request:
 
 - `GET /.well-known/security.txt` — machine-readable security contact metadata.
+- `GET /server/security` — security overview and coordinated-disclosure guidance.
+- `GET /server/security/policy` — disclosure policy.
+- `GET /server/security/report/{tracking_id}` — private report status without the report body.
+- `GET /server/contact?security_id=...` — coordinated-disclosure form; use the current security ID linked from `/server/security`.
 - `GET /server/healthz` — server status, version, build info (no sensitive data).
 - `GET /server/contact` — public contact page.
 

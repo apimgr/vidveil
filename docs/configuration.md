@@ -161,24 +161,24 @@ enabled only for a specific origin, never with `*`. CORS preflight allows the
 documented API methods and authentication headers, and defaults to a 24-hour
 preflight cache.
 
-Restore uploads use independent compressed and expanded archive limits. The
-server validates advertised archive metadata before writing each entry and
-enforces the same limits while streaming. The defaults follow AI.md PART 21:
+Operator restores use compressed and expanded archive limits, plus entry-count
+and path-length limits. Restore has no compression-ratio or per-file limit;
+the configured expanded-size ceiling applies to the complete archive. The
+defaults follow AI.md PART 21:
 
 ```yaml
 server:
   restore:
-    max_archive_size: "1G"
-    max_expanded_size: "4G"
-    max_files: 10000
-    max_file_size: "512M"
-    max_ratio: 100
+    max_archive_size: "20GB"
+    max_expanded_size: "50GB"
+    max_files: 1000000
+    max_path_length: 4096
 ```
 
-`max_archive_size`, `max_expanded_size`, and `max_file_size` accept bytes or
-binary `K`, `KB`, `M`, `MB`, `G`, `GB`, `T`, or `TB` values. `max_files` and
-`max_ratio` must be positive integers. Archives exceeding a limit are rejected
-and partial extracted files are removed.
+`max_archive_size` and `max_expanded_size` accept bytes or binary `K`, `KB`,
+`M`, `MB`, `G`, `GB`, `T`, or `TB` values. `max_files` and `max_path_length`
+must be positive integers. Archives exceeding a limit are rejected and
+partial extracted files are removed.
 
 Set `server.update.cli_min_version` to require a minimum companion CLI version.
 The value is returned by `/api/autodiscover`; an empty value disables the
@@ -232,11 +232,12 @@ For remote syslog, configure `server.logs.remote.syslog.address` and choose
 defaults to 6514. Plain TCP defaults to port 514 when no port is supplied. Plain UDP and TCP
 provide neither confidentiality nor peer authentication. TLS verifies the peer
 by default, requires TLS 1.2 or newer, and may use a custom CA and mutual TLS
-client certificate. TLS file paths are
-resolved inside `{config_dir}/ssl/`; the client private key must have mode
-`0600`. Backups include only referenced syslog TLS files and restore them to
-their configured paths, with the private key restored as `0600`. In cluster
-mode, provision these files on each node; cluster join does not copy them.
+client certificate. Relative TLS file paths resolve from `{config_dir}/ssl/`;
+the resolved files must remain inside `{config_dir}` and must be regular files,
+not symlinks. The client private key must have mode `0600`. Backups include
+only referenced syslog TLS files and restore them to their configured paths,
+with the private key restored as `0600`. In cluster mode, provision these
+files on each node; cluster join does not copy them.
 
 Metrics routes provide Prometheus and Grafana services plus the read-only Loki
 delivery status resource at `/server/metrics/loki`. Each metrics service has
@@ -402,6 +403,10 @@ For `server.cache`, configure either `url` or the individual `host`/`port`/
 `username`/`password` fields. A URL combined with any individual connection
 field is rejected during startup. Clear the individual fields when switching
 an existing configuration to a URL.
+
+Cache TLS files named by `server.cache.tls_ca`, `tls_cert`, and `tls_key` are
+resolved inside `{config_dir}/ssl/`. Backups include only those referenced
+files and restore them with private permissions.
 
 SMTP environment variables override the corresponding email settings when
 non-empty, as explicitly documented by the startup contract:
@@ -581,6 +586,9 @@ server:
         retry_delay: 1h
       healthcheck_self:
         schedule: '@every 5m'
+        enabled: true
+      health_probe:
+        schedule: '@every 30s'
         enabled: true
       keyserver_retry:
         schedule: '@every 15m'
@@ -833,11 +841,10 @@ server:
       on_enter: true
       on_exit: true
   restore:
-    max_archive_size: 1G
-    max_expanded_size: 4G
-    max_files: 10000
-    max_file_size: 512M
-    max_ratio: 100
+    max_archive_size: 20GB
+    max_expanded_size: 50GB
+    max_files: 1000000
+    max_path_length: 4096
   compliance:
     gdpr: false
     ccpa: false
@@ -1071,7 +1078,7 @@ engines:
     browser_version: "131"
 ```
 
-`server.scheduler.tasks.database_check.schedule` and `server.scheduler.tasks.disk_check.schedule` are the sole cadence settings for these checks. Disabling the corresponding notification trigger also disables its scheduler task.
+`server.scheduler.tasks.database_check.schedule` and `server.scheduler.tasks.disk_check.schedule` are the cadence settings for notification checks. Disabling the corresponding notification trigger also disables its scheduler task. `health_probe` independently refreshes cached health checks every 30 seconds and cannot be disabled.
 
 `server.maintenance.self_healing.retry_interval` controls the recovery retry
 schedule. `max_attempts: 0` means retries continue without a limit; a positive

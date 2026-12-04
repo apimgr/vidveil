@@ -851,7 +851,7 @@ func TestCheckDiskSpaceUsesConfiguredThreshold(t *testing.T) {
 }
 
 func setMaintenanceTestDiskSpace(m *MaintenanceManager) {
-	m.diskSpaceFn = func(string) (uint64, uint64, error) { return 1_000_000, 500_000, nil }
+	m.diskSpaceFn = func(string) (uint64, uint64, error) { return 100_000_000, 90_000_000, nil }
 }
 
 // ── RestoreWithPassword / loadRestoreArchive validation branches ──────────────

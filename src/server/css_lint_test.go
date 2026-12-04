@@ -19,6 +19,7 @@ import (
 
 var sharedCSSClasses = map[string]bool{
 	"alert": true, "alert-title": true, "badge": true, "badge-debug": true,
+	"banner-dock":       true,
 	"badge-development": true, "badge-error": true, "badge-info": true,
 	"badge-neutral": true, "badge-ok": true, "badge-production": true,
 	"badge-warning": true, "breadcrumb": true, "btn": true, "btn-danger": true,
@@ -51,12 +52,12 @@ var sharedCSSClasses = map[string]bool{
 	"site-banner-info": true, "site-banner-success": true,
 	"site-banner-text": true, "site-banner-warning": true,
 	"site-brand": true, "site-footer": true, "site-header": true,
-	"site-header-actions": true, "site-header-link": true, "skip-link": true,
+	"site-header-actions": true, "site-header-link": true, "site-main": true, "skip-link": true,
 	"stack": true, "table-wrapper": true, "text-center": true,
 	"text-end": true, "text-mono": true, "text-muted": true,
 	"text-start": true, "tile": true, "tile-icon": true, "tile-label": true,
 	"tile-sm": true, "tile-lg": true, "tile-xl": true,
-	"theme-dark": true, "theme-light": true, "theme-auto": true,
+	"theme-dark": true, "theme-light": true, "theme-auto": true, "theme-button": true,
 	"toast": true, "toast-close": true, "toast-container": true,
 	"toast-icon": true, "toast-message": true, "toast-progress": true,
 	"toggle": true, "toggle-help": true, "toggle-label": true,
@@ -78,7 +79,7 @@ var sharedCSSClasses = map[string]bool{
 	"spinner": true, "stats-grid": true, "status": true,
 	"status-banner": true, "status-error": true, "status-info": true,
 	"status-neutral": true, "status-ok": true, "status-text": true,
-	"status-warning": true, "theme-button": true, "theme-toggle-form": true,
+	"status-warning": true, "theme-toggle-form": true,
 	"uuid": true, "sidebar": true,
 	"swagger-ui": true, "opblock": true, "scheme-container": true,
 	"model-box": true, "info": true, "title": true, "opblock-tag": true,
@@ -137,6 +138,50 @@ func TestEmbeddedProjectStylesheetsFollowCSSArchitecture(t *testing.T) {
 				t.Error(issue)
 			}
 		})
+	}
+}
+
+func TestHomepageMarkupClassesHaveStyles(t *testing.T) {
+	styles, err := fs.Sub(embeddedFS, "static/css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cssClasses = map[string]bool{}
+	if err := fs.WalkDir(styles, ".", func(path string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil || entry.IsDir() || !strings.HasSuffix(path, ".css") || strings.HasPrefix(path, "vendor/") || excludedThemeStylesheet(path) {
+			return walkErr
+		}
+		body, err := fs.ReadFile(styles, path)
+		if err != nil {
+			return err
+		}
+		for _, match := range classPattern.FindAllStringSubmatch(string(body), -1) {
+			cssClasses[match[1]] = true
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	classAttribute := regexp.MustCompile(`class="([^"]+)"`)
+	for _, path := range []string{"template/page/index.tmpl", "template/nojs/home.tmpl"} {
+		body, err := fs.ReadFile(embeddedFS, path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mainStart := strings.Index(string(body), `<main`)
+		mainEnd := strings.Index(string(body), `</main>`)
+		if mainStart < 0 || mainEnd < mainStart {
+			t.Fatalf("%s has no homepage main element", path)
+		}
+		main := string(body[mainStart : mainEnd+len(`</main>`)])
+		for _, attribute := range classAttribute.FindAllStringSubmatch(main, -1) {
+			for _, className := range strings.Fields(attribute[1]) {
+				if strings.HasPrefix(className, "page-") || cssClasses[className] {
+					continue
+				}
+				t.Errorf("%s uses homepage class %q without a stylesheet rule", path, className)
+			}
+		}
 	}
 }
 

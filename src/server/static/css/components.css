@@ -68,6 +68,12 @@
 }
 
 .site-brand {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 45%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     font-size: var(--font-size-2xl);
     font-weight: bold;
     color: var(--accent);
@@ -98,12 +104,13 @@
 
 .site-header-actions {
     display: flex;
+    flex-wrap: nowrap;
     align-items: center;
     gap: var(--space-2);
 }
 
 /* Unified header action buttons (preferences, hamburger) */
-.header-action {
+.theme-button {
     display: flex;
     align-items: center;
     justify-content: center;
@@ -117,12 +124,12 @@
     transition: all 0.2s;
 }
 
-.header-action:hover {
+.theme-button:hover {
     background: var(--accent);
     color: var(--bg-primary);
 }
 
-.header-action .icon {
+.theme-button .icon {
     width: 20px;
     height: 20px;
 }
@@ -1131,7 +1138,7 @@ html.theme-auto .theme-button .icon-auto {
 }
 
 .section-card {
-    margin-block-end: var(--space-4);
+    margin-block-end: 0;
     padding: var(--space-3);
     border: 1px solid var(--color-border);
     border-radius: var(--radius-lg);
@@ -1149,7 +1156,6 @@ html.theme-auto .theme-button .icon-auto {
 /* md */
 @media (min-width: 768px) {
     .section-card {
-        margin-block-end: var(--space-6);
         padding: var(--space-4);
     }
 
@@ -1177,6 +1183,7 @@ html.theme-auto .theme-button .icon-auto {
     gap: var(--space-1, var(--space-1));
     overflow-wrap: anywhere;
     padding: var(--space-3, var(--space-4));
+    min-height: 44px;
     border: 1px solid var(--border);
     border-radius: var(--radius, var(--radius-lg));
     color: var(--text-primary);
@@ -2480,20 +2487,26 @@ a:focus-visible {
 
 /* Cookie Consent Banner per AI.md PART 12 - GDPR/CCPA compliance */
 .cookie-banner {
-    position: fixed;
-    inset-block-end: 0;
-    inset-inline-start: 0;
-    inset-inline-end: 0;
-    background: var(--bg-secondary);
+    width: 100%;
+    padding: var(--space-2) var(--space-4);
+    background: var(--accent);
+    color: var(--color-on-accent);
     border-block-start: 1px solid var(--border);
-    padding: var(--space-4);
-    padding-block-end: calc(var(--space-4) + env(safe-area-inset-bottom));
-    padding-inline: calc(var(--space-4) + max(env(safe-area-inset-left), env(safe-area-inset-right)));
-    z-index: 9999;
     box-shadow: 0 -2px 10px var(--shadow);
 }
 
+.banner-dock {
+    position: fixed;
+    inset-inline: 0;
+    inset-block-end: 0;
+    z-index: var(--z-banner);
+    display: flex;
+    flex-direction: column;
+    padding-block-end: env(safe-area-inset-bottom);
+}
+
 .cookie-banner-content {
+    width: 100%;
     max-width: 1200px;
     margin: 0 auto;
     display: flex;
@@ -2506,52 +2519,37 @@ a:focus-visible {
 
 .cookie-message {
     flex: 1 1 300px;
-    color: var(--text-primary);
+    color: var(--color-on-accent);
     font-size: var(--font-size-sm);
     line-height: 1.5;
 }
 
-.cookie-message .policy-link {
-    color: var(--accent);
+.cookie-banner .policy-link {
+    color: var(--color-on-accent);
     text-decoration: underline;
 }
 
 .cookie-buttons {
     display: flex;
-    gap: var(--space-3);
+    flex-wrap: nowrap;
+    gap: var(--space-2);
     flex-shrink: 0;
-    width: 100%;
     justify-content: center;
 }
 
-.cookie-buttons .btn-decline {
+.cookie-buttons .form-actions {
+    display: flex;
+}
+
+.cookie-banner .btn-secondary {
     background: var(--color-transparent);
-    border: 1px solid var(--border);
-    color: var(--text-secondary);
-    padding: var(--space-2) var(--space-4);
-    border-radius: var(--radius-base);
-    cursor: pointer;
-    transition: all 0.2s;
+    border-color: var(--color-on-accent);
+    color: var(--color-on-accent);
 }
 
-.cookie-buttons .btn-decline:hover {
-    background: var(--bg-tertiary);
-    color: var(--text-primary);
-}
-
-.cookie-buttons .btn-accept {
-    background: var(--accent);
-    border: none;
-    color: var(--bg-primary);
-    padding: var(--space-2) var(--space-5);
-    border-radius: var(--radius-base);
-    cursor: pointer;
-    font-weight: 600;
-    transition: all 0.2s;
-}
-
-.cookie-buttons .btn-accept:hover {
-    background: var(--accent-hover);
+.cookie-banner .btn-primary {
+    background: var(--color-on-accent);
+    color: var(--accent);
 }
 
 /* sm */
@@ -2563,6 +2561,7 @@ a:focus-visible {
 
     .cookie-buttons {
         width: auto;
+        justify-content: flex-end;
     }
 }
 
@@ -4489,6 +4488,7 @@ dialog {
 .select,
 .textarea {
   width: 100%;
+  min-height: 44px;
   padding: var(--space-2) var(--space-3);
   background: var(--bg-secondary);
   border: 1px solid var(--border);
@@ -4707,21 +4707,20 @@ code {
 
 /* PWA update banner per AI.md PART 16 */
 .update-banner {
-  position: fixed;
-  inset-block-end: 1rem;
-  inset-inline-start: 50%;
-  transform: translateX(-50%);
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: center;
   gap: var(--space-3);
   padding: var(--space-3) var(--space-5);
   background: var(--bg-secondary);
   border: 1px solid var(--accent);
   border-radius: var(--radius-lg);
   box-shadow: 0 4px 12px var(--shadow);
-  z-index: 9998;
   font-size: var(--font-size-sm);
-  max-width: calc(100vw - 2rem);
+  width: 100%;
+  max-width: var(--container-xl);
+  margin-inline: auto;
 }
 
 /* ARIA live region for announcements */
@@ -4806,6 +4805,7 @@ code {
 /* Shared header and CSS-only navigation per AI.md PART 16. */
 .site-header {
   display: flex;
+  flex-wrap: nowrap;
   align-items: center;
   gap: var(--space-4);
   padding: var(--space-3) var(--space-6);
@@ -4855,7 +4855,7 @@ code {
   box-shadow: var(--focus-ring);
 }
 
-.header-link {
+.site-header-link {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -4894,7 +4894,7 @@ code {
   transition: clip-path var(--duration-drawer) ease;
 }
 
-.nav-panel-close {
+.nav-close {
   display: flex;
   align-items: center;
   justify-content: flex-end;
@@ -5094,5 +5094,42 @@ body:has(.nav-checkbox:checked) {
 
 .download-link:hover {
   color: var(--accent);
+}
+
+.page-lead {
+  color: var(--text-secondary);
+  font-size: var(--font-size-lg);
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.site-main {
+  flex: 1 0 auto;
+  min-width: 0;
+  width: 100%;
+}
+
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.grid {
+  display: grid;
+  gap: var(--space-4);
+  grid-template-columns: repeat(auto-fit, minmax(min(var(--grid-min, 16rem), 100%), 1fr));
+}
+
+.cluster {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-3);
+}
+
+.hub-item {
+  min-width: 0;
 }
 }

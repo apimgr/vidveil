@@ -3594,16 +3594,11 @@ func validateDatabaseConfig(cfg *DatabaseConfig, defaults DatabaseConfig) {
 		cfg.URL = defaults.URL
 	}
 	if cfg.Driver == "libsql" && strings.TrimSpace(cfg.URL) == "" {
-		fmt.Fprintln(os.Stderr, "Warning: server.database.url is required for libsql; using the SQLite default")
-		cfg.Driver = defaults.Driver
-		cfg.URL = defaults.URL
+		fmt.Fprintln(os.Stderr, "Error: server.database.url is required for libsql; use the URL form")
 	}
 	if cfg.Driver == "libsql" {
 		if err := validateLibSQLURL(cfg.URL); err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: invalid server.database.url: %v; using the SQLite default\n", err)
-			cfg.Driver = defaults.Driver
-			cfg.URL = defaults.URL
-			cfg.Token = defaults.Token
+			fmt.Fprintln(os.Stderr, "Error: invalid server.database.url; use the URL form")
 		}
 	}
 	if cfg.Cache.Path == "" {

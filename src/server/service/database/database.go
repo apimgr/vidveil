@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"log"
 	"math/rand"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -572,6 +574,13 @@ func sqliteDSN(cfg DatabaseConfig, readOnly bool) string {
 }
 
 func openSQLite(cfg DatabaseConfig) (*sql.DB, error) {
+	if cfg.Path != ":memory:" {
+		path := strings.TrimPrefix(cfg.Path, "file:")
+		path, _, _ = strings.Cut(path, "?")
+		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+			return nil, fmt.Errorf("create SQLite database directory: %w", err)
+		}
+	}
 	db, err := sql.Open("sqlite", sqliteDSN(cfg, false))
 	if err != nil {
 		return nil, err

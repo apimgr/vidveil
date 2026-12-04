@@ -18,4 +18,31 @@
     {{ end }}
 </div>
 {{ end }}
+<div class="banner-dock" id="banner-dock" aria-live="polite" data-update-available="{{ t "pwa.update_available" }}" data-update-now="{{ t "pwa.update_now" }}" data-update-later="{{ t "action.later" }}">
+{{ if and (not .HasConsentCookie) (ne .ActiveNav "preferences") }}
+<div id="cookie-consent" class="cookie-banner" data-sold="{{.ConsentDataSold}}">
+    <div class="cookie-banner-content">
+        <span class="cookie-message">
+            {{.ConsentMessage}} -
+            {{if .TorRequest}}{{.ConsentPolicyURL}}{{else}}<a href="{{.ConsentPolicyURL}}" class="policy-link">{{.ConsentPolicyText}}</a>{{end}}
+        </span>
+        {{ if .ConsentShowPreferences }}
+        <a class="policy-link" href="{{ path "/server/privacy" }}#cookie-preferences" data-js-cookie-preferences>{{.ConsentPreferencesText}}</a>
+        {{ end }}
+        <div class="cookie-buttons">
+            <form method="post" action="{{ path "/server/consent" }}" class="form-actions">
+                {{ if .CSRFToken }}<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">{{ end }}
+                <input type="hidden" name="choice" value="decline">
+                <button type="submit" class="btn btn-secondary btn-sm">{{.ConsentDeclineText}}</button>
+            </form>
+            <form method="post" action="{{ path "/server/consent" }}" class="form-actions">
+                {{ if .CSRFToken }}<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">{{ end }}
+                <input type="hidden" name="choice" value="accept">
+                <button type="submit" class="btn btn-primary btn-sm">{{.ConsentAcceptText}}</button>
+            </form>
+        </div>
+    </div>
+</div>
+{{ end }}
+</div>
 {{end}}

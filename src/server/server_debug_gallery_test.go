@@ -35,7 +35,8 @@ func TestDebugComponentsRendersThemeAndDirectionGallery(t *testing.T) {
 }
 
 func TestToastContainersAreNamedPoliteRegions(t *testing.T) {
-	const productionContainer = `<div id="toast-container" class="toast-container" role="region" aria-label="Notifications" aria-live="polite">`
+	const productionAttributes = `id="toast-container" class="toast-container" role="region" aria-label="Notifications" aria-live="polite"`
+	const componentContainer = `<div id="toast-container" class="toast-container" role="region" aria-label="Notifications" aria-live="polite">`
 	const galleryExample = `<div class="toast-container" role="region" aria-label="Notifications" aria-live="polite">`
 	s := newTestServer(t)
 
@@ -48,7 +49,7 @@ func TestToastContainersAreNamedPoliteRegions(t *testing.T) {
 	if pageRecorder.Code != http.StatusOK {
 		t.Fatalf("about page status = %d, want %d", pageRecorder.Code, http.StatusOK)
 	}
-	if strings.Count(pageRecorder.Body.String(), `id="toast-container"`) != 1 || !strings.Contains(pageRecorder.Body.String(), productionContainer) {
+	if strings.Count(pageRecorder.Body.String(), `id="toast-container"`) != 1 || !strings.Contains(pageRecorder.Body.String(), productionAttributes) {
 		t.Error("public page toast container must be a single named polite region")
 	}
 
@@ -65,7 +66,7 @@ func TestToastContainersAreNamedPoliteRegions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read toast component template: %v", err)
 	}
-	if !strings.Contains(string(componentTemplate), productionContainer) {
+	if !strings.Contains(string(componentTemplate), componentContainer) {
 		t.Error("toast component template must define the named polite region")
 	}
 }

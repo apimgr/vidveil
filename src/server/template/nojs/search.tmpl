@@ -4,13 +4,13 @@
 <head>
     {{template "public/head" .}}
 </head>
-<body{{toastDataAttrs}}>
-    {{ trackingNoScript }}
+<body>
+
     <a href="#main-content" class="skip-link">{{ t "a11y.skip_to_main" }}</a>
     <a href="#navigation" class="skip-link">{{ t "a11y.skip_to_nav" }}</a>
     {{template "public/site-banner" .}}
     {{template "public/header" .}}
-    <main class="results" id="main-content" role="main" aria-label="{{ t "a11y.search_results" }}">
+    <main class="site-main results" id="main-content" role="main" aria-label="{{ t "a11y.search_results" }}">
         <p class="meta" aria-live="polite"><span>{{.TotalResults}}</span> {{ t "search.results_for" }} "{{.Query}}"</p>
 
         {{if eq .ErrorCode "RATE_LIMITED"}}

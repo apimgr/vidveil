@@ -8,7 +8,9 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -327,34 +329,10 @@ func NewValkeyCache(cfg CacheConfig, ttl time.Duration) (*ValkeyCache, error) {
 		prefix = "vidveil:"
 	}
 
-	var opts *redis.Options
-	// Per AI.md PART 12: url takes precedence over host/port when set.
-	if cfg.URL != "" {
-		// go-redis only understands redis://[s]; normalize the valkey:// scheme.
-		normalized := cfg.URL
-		if strings.HasPrefix(normalized, "valkeys://") {
-			normalized = "rediss://" + strings.TrimPrefix(normalized, "valkeys://")
-		} else if strings.HasPrefix(normalized, "valkey://") {
-			normalized = "redis://" + strings.TrimPrefix(normalized, "valkey://")
-		}
-		parsed, err := redis.ParseURL(normalized)
-		if err != nil {
-			return nil, fmt.Errorf("valkey/redis url parse failed: %w", err)
-		}
-		opts = parsed
-	} else {
-		addr := cfg.Addr
-		if addr == "" {
-			addr = "localhost:6379"
-		}
-		opts = &redis.Options{
-			Addr:     addr,
-			Username: cfg.Username,
-			Password: cfg.Password,
-			DB:       cfg.DB,
-		}
+	opts, err := valkeyConnectionOptions(cfg)
+	if err != nil {
+		return nil, err
 	}
-
 	if cfg.PoolSize > 0 {
 		opts.PoolSize = cfg.PoolSize
 	}
@@ -410,6 +388,46 @@ func NewValkeyCache(cfg CacheConfig, ttl time.Duration) (*ValkeyCache, error) {
 		prefix: prefix,
 		ttl:    ttl,
 	}, nil
+}
+
+func valkeyConnectionOptions(cfg CacheConfig) (*redis.Options, error) {
+	var opts *redis.Options
+	// Per AI.md PART 12: url takes precedence over host/port when set.
+	if cfg.URL != "" {
+		// go-redis only understands redis://[s]; normalize the valkey:// scheme.
+		normalized := cfg.URL
+		if strings.HasPrefix(strings.ToLower(normalized), "unix://") {
+			parsed, err := url.Parse(normalized)
+			if err != nil || parsed.Path == "" || !filepath.IsAbs(parsed.Path) {
+				return nil, fmt.Errorf("valkey/redis unix socket URL must contain an absolute socket path")
+			}
+			opts = &redis.Options{Network: "unix", Addr: parsed.Path}
+		} else {
+			if strings.HasPrefix(normalized, "valkeys://") {
+				normalized = "rediss://" + strings.TrimPrefix(normalized, "valkeys://")
+			} else if strings.HasPrefix(normalized, "valkey://") {
+				normalized = "redis://" + strings.TrimPrefix(normalized, "valkey://")
+			}
+			parsed, err := redis.ParseURL(normalized)
+			if err != nil {
+				return nil, fmt.Errorf("valkey/redis url parse failed: %w", err)
+			}
+			opts = parsed
+		}
+	} else {
+		addr := cfg.Addr
+		if addr == "" {
+			addr = "localhost:6379"
+		}
+		opts = &redis.Options{
+			Addr:     addr,
+			Username: cfg.Username,
+			Password: cfg.Password,
+			DB:       cfg.DB,
+		}
+	}
+
+	return opts, nil
 }
 
 // Get retrieves a cached search response from Valkey/Redis

@@ -87,7 +87,7 @@ func TestServerHandler_AboutPage_Returns200(t *testing.T) {
 	if !strings.Contains(ct, "text/html") {
 		t.Errorf("AboutPage: Content-Type=%q want text/html", ct)
 	}
-	if !strings.Contains(rr.Body.String(), `class="cookie-preferences" href="/server/preferences"`) {
+	if !strings.Contains(rr.Body.String(), `class="policy-link" href="/server/privacy#cookie-preferences" data-js-cookie-preferences`) {
 		t.Error("AboutPage omitted the configured Manage Preferences link from the consent banner")
 	}
 }

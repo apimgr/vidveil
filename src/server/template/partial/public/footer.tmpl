@@ -50,36 +50,9 @@
         <a class="site-footer-link" href="{{ path "/server/healthz" }}">{{ tf "footer.last_update" "date" .BuildDateTime }}</a>
     </p>
 </footer>
+{{template "public/nav-panel" .}}
 
 {{/* Toast container for notifications */}}
-<div id="toast-container" class="toast-container" role="region" aria-label="Notifications" aria-live="polite"></div>
-
-{{/* Cookie Consent Banner per AI.md PART 12 - server-rendered (visible) only
-     when no valid cookie_consent cookie exists; forms work with zero JS and
-     app.js only intercepts the submits to skip the reload */}}
-{{ if and (not .HasConsentCookie) (ne .ActiveNav "preferences") }}
-<div id="cookie-consent" class="cookie-banner" data-sold="{{.ConsentDataSold}}">
-    <div class="cookie-banner-content">
-        <span class="cookie-message">
-            {{.ConsentMessage}} -
-            {{if .TorRequest}}{{.ConsentPolicyURL}}{{else}}<a href="{{.ConsentPolicyURL}}" class="policy-link">{{.ConsentPolicyText}}</a>{{end}}
-        </span>
-        {{ if .ConsentShowPreferences }}
-        <a class="cookie-preferences" href="{{ path "/server/preferences" }}">{{.ConsentPreferencesText}}</a>
-        {{ end }}
-        <div class="cookie-buttons">
-            <form method="post" action="{{ path "/server/consent" }}">
-                {{ if .CSRFToken }}<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">{{ end }}
-                <input type="hidden" name="choice" value="decline">
-                <button type="submit" class="btn-decline">{{.ConsentDeclineText}}</button>
-            </form>
-            <form method="post" action="{{ path "/server/consent" }}">
-                {{ if .CSRFToken }}<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">{{ end }}
-                <input type="hidden" name="choice" value="accept">
-                <button type="submit" class="btn-accept">{{.ConsentAcceptText}}</button>
-            </form>
-        </div>
-    </div>
-</div>
-{{ end }}
+<div id="toast-container" class="toast-container" role="region" aria-label="Notifications" aria-live="polite"{{toastDataAttrs}}></div>
+{{trackingNoScript}}
 {{end}}

@@ -2,8 +2,8 @@
 // AI.md PART 16: PWA Support
 
 // The server rewrites this cache-name placeholder and the asset stamp on each build.
-const CACHE_NAME = 'vidveil-cache-v1';
 const ASSET_STAMP = '__ASSET_STAMP__';
+const CACHE_NAME = 'vidveil-cache-' + ASSET_STAMP;
 const STRINGS_CACHE = 'vidveil-offline-strings';
 const VARIANT_CACHE = 'vidveil-offline-variant';
 const STATIC_META_CACHE = 'vidveil-static-meta-v1';
@@ -26,6 +26,7 @@ const DEFAULT_STRINGS = {
   dir: 'ltr',
   title: 'Offline',
   heading: 'You are offline',
+  siteUnresponsive: 'This site did not respond',
   message: 'This page could not be loaded and no cached copy is available. Check your connection and try again.',
   reload: 'Reload'
 };
@@ -58,8 +59,10 @@ async function offlineFallbackResponse() {
 
   const document = '<!doctype html><html lang="' + escapeHtml(strings.lang) + '" dir="' + escapeHtml(strings.dir)
     + '"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+    + '<meta name="color-scheme" content="dark light"><meta http-equiv="refresh" content="10">'
     + '<title>' + escapeHtml(strings.title) + '</title></head><body><main><h1>'
-    + escapeHtml(strings.heading) + '</h1><p>' + escapeHtml(strings.message) + '</p>'
+    + escapeHtml(navigator.onLine === false ? strings.heading : (strings.siteUnresponsive || DEFAULT_STRINGS.siteUnresponsive))
+    + '</h1><p>' + escapeHtml(strings.message) + '</p>'
     + '<a href="">' + escapeHtml(strings.reload) + '</a></main></body></html>';
   return new Response(document, {
     status: 503,
@@ -74,6 +77,14 @@ function variantCacheRequest(clientId) {
 
 function validOfflineVariant(value) {
   return typeof value === 'string' && /^(dark|light|auto)\.[a-z0-9-]{2,16}\.[a-f0-9]{64}$/.test(value);
+}
+
+async function fetchNavigation(request) {
+  try {
+    return await withTimeout(fetch(request), NAV_TIMEOUT_MS);
+  } catch (_) {
+    return withTimeout(fetch(request), NAV_TIMEOUT_MS);
+  }
 }
 
 async function offlineVariantForClient(clientId) {
@@ -214,7 +225,7 @@ self.addEventListener('fetch', event => {
       const cache = await caches.open(CACHE_NAME);
       const clientVariant = await offlineVariantForClient(event.clientId);
       try {
-        const response = await withTimeout(fetch(request), NAV_TIMEOUT_MS);
+        const response = await fetchNavigation(request);
         const responseVariant = response.headers.get('X-Offline-Variant');
         if (response.ok && !response.redirected && response.headers.get('X-Offline-Cache') === 'public' && validOfflineVariant(responseVariant)) {
           try {
@@ -281,7 +292,7 @@ self.addEventListener('fetch', event => {
 
 self.addEventListener('message', event => {
   const data = event.data;
-  if (data && data.type === 'SET_OFFLINE_VARIANT' && event.source && event.source.id && validOfflineVariant(data.variant)) {
+  if (data && data.type === 'OFFLINE_VARIANT' && event.source && event.source.id && validOfflineVariant(data.variant)) {
     event.waitUntil(caches.open(VARIANT_CACHE).then(cache => cache.put(
       variantCacheRequest(event.source.id),
       new Response(data.variant, { headers: { 'Content-Type': 'text/plain; charset=utf-8' } })

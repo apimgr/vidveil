@@ -30,21 +30,32 @@ const (
 var (
 	colorConfig struct {
 		mode      ColorMode
+		flagMode  ColorMode
+		flagSet   bool
 		emojiMode ColorMode
 		mu        sync.RWMutex
 	}
 )
 
 // SetColorMode sets the color output mode
-// Per AI.md PART 8: CLI flag > config > NO_COLOR env > auto-detect
+// A non-empty NO_COLOR always wins; terminal capability and a CLI flag are
+// evaluated before configuration.
 func SetColorMode(mode ColorMode) {
 	colorConfig.mu.Lock()
 	defer colorConfig.mu.Unlock()
 	colorConfig.mode = mode
+	colorConfig.flagSet = false
 }
 
-// SetEmojiMode sets the emoji output mode
-// Per AI.md PART 8: Config can force emojis on even when NO_COLOR is set
+// SetColorFlag records a command-line override, distinct from configuration.
+func SetColorFlag(mode ColorMode) {
+	colorConfig.mu.Lock()
+	defer colorConfig.mu.Unlock()
+	colorConfig.flagMode = mode
+	colorConfig.flagSet = true
+}
+
+// SetEmojiMode sets the configured emoji output mode.
 func SetEmojiMode(mode ColorMode) {
 	colorConfig.mu.Lock()
 	defer colorConfig.mu.Unlock()
@@ -65,22 +76,27 @@ func ParseColorFlag(value string) ColorMode {
 }
 
 // ColorEnabled checks if color output should be used
-// Per AI.md PART 8: Priority order (highest to lowest):
-// 1. CLI flag (--color=always/never)
-// 2. Config file (output.color)
-// 3. NO_COLOR env var (non-empty = disable)
-// 4. Auto-detect (TTY check, TERM variable)
+// Per AI.md PART 8, non-TTY output and a non-empty NO_COLOR always disable
+// color. Only --color=on overrides TERM=dumb on a terminal.
 func ColorEnabled() bool {
-	if !term.IsTerminal(int(os.Stdout.Fd())) {
+	return colorEnabled(term.IsTerminal(int(os.Stdout.Fd())))
+}
+
+func colorEnabled(isTerminal bool) bool {
+	if !isTerminal || os.Getenv("NO_COLOR") != "" {
 		return false
 	}
 	colorConfig.mu.RLock()
 	mode := colorConfig.mode
+	flagMode, flagSet := colorConfig.flagMode, colorConfig.flagSet
 	colorConfig.mu.RUnlock()
+	if flagSet {
+		mode = flagMode
+	}
 
 	switch mode {
 	case ColorModeAlways:
-		return true
+		return os.Getenv("TERM") != "dumb" || (flagSet && flagMode == ColorModeAlways)
 	case ColorModeNever:
 		return false
 	default:
@@ -91,13 +107,17 @@ func ColorEnabled() bool {
 // colorAutoDetect performs automatic color detection
 // Per AI.md PART 8
 func colorAutoDetect() bool {
+	return colorAutoDetectFor(term.IsTerminal(int(os.Stdout.Fd())))
+}
+
+func colorAutoDetectFor(isTerminal bool) bool {
 	// Per AI.md PART 8: NO_COLOR env var (non-empty = disable colors)
 	if os.Getenv("NO_COLOR") != "" {
 		return false
 	}
 
 	// Check if stdout is a terminal
-	if !term.IsTerminal(int(os.Stdout.Fd())) {
+	if !isTerminal {
 		return false
 	}
 
@@ -123,28 +143,34 @@ func CanUseANSI(env *display.DisplayEnv) bool {
 }
 
 // StyleEnabled checks if text styling (bold/underline/italic) should be used
-// Per AI.md PART 8: NO_COLOR does NOT affect bold/underline/italic text styling
-// Only TERM=dumb disables ALL ANSI escapes (including styling)
+// Styling follows the same NO_COLOR, terminal and TERM=dumb restrictions as color.
 func StyleEnabled() bool {
-	if !term.IsTerminal(int(os.Stdout.Fd())) || os.Getenv("TERM") == "dumb" {
+	return styleEnabled(term.IsTerminal(int(os.Stdout.Fd())))
+}
+
+func styleEnabled(isTerminal bool) bool {
+	if !isTerminal || os.Getenv("TERM") == "dumb" || os.Getenv("NO_COLOR") != "" {
 		return false
 	}
 
 	colorConfig.mu.RLock()
 	mode := colorConfig.mode
+	if colorConfig.flagSet {
+		mode = colorConfig.flagMode
+	}
 	colorConfig.mu.RUnlock()
 
-	// NO_COLOR does not disable styling, but an explicit color-off mode does.
 	return mode != ColorModeNever
 }
 
 // EmojiEnabled checks if emoji output should be used
-// Per AI.md PART 8:
-// - Config can force emojis on (overrides NO_COLOR for emojis only)
-// - Otherwise, NO_COLOR disables emojis
-// - TERM=dumb disables emojis
+// A non-empty NO_COLOR or TERM=dumb disables emojis, regardless of configuration.
 func EmojiEnabled() bool {
-	if !term.IsTerminal(int(os.Stdout.Fd())) {
+	return emojiEnabled(term.IsTerminal(int(os.Stdout.Fd())))
+}
+
+func emojiEnabled(isTerminal bool) bool {
+	if !isTerminal || os.Getenv("NO_COLOR") != "" {
 		return false
 	}
 	colorConfig.mu.RLock()
@@ -157,18 +183,8 @@ func EmojiEnabled() bool {
 		return false
 	}
 
-	// Config override (force emojis on)
-	if mode == ColorModeAlways {
-		return true
-	}
-
 	// Config disable (force emojis off)
 	if mode == ColorModeNever {
-		return false
-	}
-
-	// Auto-detect: NO_COLOR disables emojis
-	if os.Getenv("NO_COLOR") != "" {
 		return false
 	}
 
@@ -225,8 +241,7 @@ func Color(text, colorCode string) string {
 }
 
 // Style applies styling code if styling is enabled
-// Per AI.md PART 8: NO_COLOR does NOT affect bold/underline/italic
-// Only TERM=dumb disables styling
+// Per AI.md PART 8: NO_COLOR disables all ANSI styling.
 func Style(text, styleCode string) string {
 	if !StyleEnabled() {
 		return text
@@ -235,7 +250,7 @@ func Style(text, styleCode string) string {
 }
 
 // Bold returns bold text
-// Per AI.md PART 8: NOT affected by NO_COLOR (only by TERM=dumb)
+// Per AI.md PART 8: NO_COLOR and TERM=dumb both disable bold output.
 func Bold(text string) string {
 	return Style(text, ANSIBold)
 }

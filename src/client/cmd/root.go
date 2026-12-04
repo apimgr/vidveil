@@ -67,10 +67,10 @@ type CLIOutputConfig struct {
 
 // CLILoggingConfig holds persisted logging preferences.
 type CLILoggingConfig struct {
-	Level    string `yaml:"level"`
-	File     string `yaml:"file"`
-	Rotate   string `yaml:"rotate"`
-	Keep     string `yaml:"keep"`
+	Level  string `yaml:"level"`
+	File   string `yaml:"file"`
+	Rotate string `yaml:"rotate"`
+	Keep   string `yaml:"keep"`
 }
 
 // CLICacheConfig holds persisted cache preferences.
@@ -245,8 +245,8 @@ var (
 	cliConfig                      *CLIConfig
 	apiClient                      *api.APIClient
 	cliConfigHasSavedServerAddress bool
-	configuredTokenOnDisk         string
-	cliFlagParseError             error
+	configuredTokenOnDisk          string
+	cliFlagParseError              error
 	cliLogOutputFile               io.WriteCloser
 )
 
@@ -302,21 +302,21 @@ func ExecuteCLI() error {
 		if os.Getenv("TERM") == "dumb" {
 			displayEnv.Mode = display.DisplayModeCLI
 		} else {
-		switch cliConfig.Display.Mode {
-		case "gui":
-			if !displayEnv.HasDisplay || !gui.IsGUIAvailable() {
-				return NewExitError(ExitGeneral, fmt.Errorf("gui_unavailable: GUI mode is configured but no supported display is available"))
+			switch cliConfig.Display.Mode {
+			case "gui":
+				if !displayEnv.HasDisplay || !gui.IsGUIAvailable() {
+					return NewExitError(ExitGeneral, fmt.Errorf("gui_unavailable: GUI mode is configured but no supported display is available"))
+				}
+				displayEnv.Mode = display.DisplayModeGUI
+			case "tui":
+				if !displayEnv.IsTerminal || !term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stdout.Fd())) {
+					return NewExitError(ExitGeneral, fmt.Errorf("TUI mode is configured but no interactive terminal is available"))
+				}
+				displayEnv.Mode = display.DisplayModeTUI
+			case "", "auto":
+			default:
+				return NewExitError(ExitConfig, fmt.Errorf("invalid display.mode %q; use auto, gui, or tui", cliConfig.Display.Mode))
 			}
-			displayEnv.Mode = display.DisplayModeGUI
-		case "tui":
-			if !displayEnv.IsTerminal || !term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stdout.Fd())) {
-				return NewExitError(ExitGeneral, fmt.Errorf("TUI mode is configured but no interactive terminal is available"))
-			}
-			displayEnv.Mode = display.DisplayModeTUI
-		case "", "auto":
-		default:
-			return NewExitError(ExitConfig, fmt.Errorf("invalid display.mode %q; use auto, gui, or tui", cliConfig.Display.Mode))
-		}
 		}
 
 		// Priority 1: GUI mode — local display, not a remote session
@@ -893,8 +893,11 @@ func LoadCLIConfigFromFile() error {
 	}
 
 	// Per AI.md PART 8: Initialize color mode
-	// Priority: CLI flag > config > NO_COLOR env > auto-detect
+	// A non-empty NO_COLOR takes precedence over the CLI flag and configuration.
 	terminal.SetColorMode(terminal.ParseColorFlag(cliConfig.Output.Color))
+	if colorFlag != "" {
+		terminal.SetColorFlag(terminal.ParseColorFlag(colorFlag))
+	}
 
 	return nil
 }

@@ -1184,7 +1184,6 @@ func BuildDateTime() string {
 func (h *SearchHandler) HomePage(w http.ResponseWriter, r *http.Request) {
 	format := detectResponseFormat(r)
 
-	engineCount := h.engineMgr.EnabledCount()
 	homepage, err := homepageContent(r)
 	if err != nil {
 		WriteJSON(w, http.StatusInternalServerError, APIResponse{OK: false, Error: CodeServerError, Message: "Homepage content is invalid"})
@@ -1204,7 +1203,6 @@ func (h *SearchHandler) HomePage(w http.ResponseWriter, r *http.Request) {
 			"Sections":      homepage.Sections,
 			"Theme":         h.getRequestTheme(r),
 			"BuildDateTime": BuildDateTime(),
-			"EngineCount":   engineCount,
 		})
 	}
 }

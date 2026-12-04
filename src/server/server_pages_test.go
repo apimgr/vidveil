@@ -71,12 +71,13 @@ func TestHomepageAPIAndHTMLShareCanonicalContent(t *testing.T) {
 	}
 	body := pageResponse.Body.String()
 	for _, expected := range []string{
-		`<main class="page-home container" id="main-content" role="main">`,
-		`<h1 class="page-title home-title">` + i18n.Translate("es", "nav.home") + `</h1>`,
-		`<p class="tagline home-description">` + payload.Data.Description + `</p>`,
-		`<form action="/search" method="get"`,
+		`<main id="main-content" class="site-main page-home">`,
+		`<div class="container stack">`,
+		`<header class="page-header text-center">`,
+		`<h1 class="page-title">` + payload.Data.Title + `</h1>`,
+		`<p class="page-lead">` + payload.Data.Description + `</p>`,
+		`id="homepage-section-search"`,
 		`name="q"`,
-		`role="group" aria-label="` + i18n.Translate("es", "a11y.service_stats") + `"`,
 		`href="/static/css/common.css`,
 		`href="/static/css/components.css`,
 		`href="/static/css/public.css`,
@@ -85,8 +86,10 @@ func TestHomepageAPIAndHTMLShareCanonicalContent(t *testing.T) {
 			t.Errorf("GET /: homepage missing %q", expected)
 		}
 	}
-	if strings.Contains(body, `<p class="tagline home-description"></p>`) || strings.Contains(body, `class="engine-stats" role="contentinfo"`) {
-		t.Error("GET /: empty description or nested contentinfo landmark was rendered")
+	for _, unwanted := range []string{"engine-stats", "search-history", "bang-hint"} {
+		if strings.Contains(body, unwanted) {
+			t.Errorf("GET /: homepage contains content outside its data contract: %q", unwanted)
+		}
 	}
 
 	noJSResponse := httptest.NewRecorder()
@@ -99,13 +102,22 @@ func TestHomepageAPIAndHTMLShareCanonicalContent(t *testing.T) {
 		t.Fatalf("GET / as text browser: status=%d body=%s", noJSResponse.Code, noJSResponse.Body.String())
 	}
 	noJSBody := noJSResponse.Body.String()
-	for _, expected := range []string{`id="filter-duration"`, `id="filter-quality"`, `id="filter-sort"`, `id="filter-engines"`} {
+	for _, expected := range []string{
+		`<main id="main-content" class="site-main page-home">`,
+		`<header class="page-header text-center">`,
+		`<h1 class="page-title">` + payload.Data.Title + `</h1>`,
+		`<p class="page-lead">` + payload.Data.Description + `</p>`,
+		`id="homepage-section-search"`,
+		`name="q"`,
+	} {
 		if !strings.Contains(noJSBody, expected) {
 			t.Errorf("no-JavaScript homepage missing native search control %q", expected)
 		}
 	}
-	if strings.Contains(noJSBody, `class="engine-stats" role="contentinfo"`) || strings.Contains(noJSBody, `<p class="home-description"></p>`) {
-		t.Error("no-JavaScript homepage rendered an empty description or nested contentinfo landmark")
+	for _, unwanted := range []string{"engine-stats", "search-history", "bang-hint"} {
+		if strings.Contains(noJSBody, unwanted) {
+			t.Errorf("no-JavaScript homepage contains content outside its data contract: %q", unwanted)
+		}
 	}
 }
 

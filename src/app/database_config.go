@@ -3,8 +3,6 @@ package app
 
 import (
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -55,13 +53,6 @@ func configuredDatabaseConfig(appConfig *config.AppConfig, configDir, dataDir st
 	driver := strings.ToLower(strings.TrimSpace(appConfig.Server.Database.Driver))
 	if driver == "" || driver == "sqlite" || driver == "sqlite2" || driver == "sqlite3" {
 		databaseConfig.Path = config.SQLiteDatabasePath(databaseURL, appPaths.Data)
-		if databaseConfig.Path != ":memory:" {
-			path := strings.TrimPrefix(databaseConfig.Path, "file:")
-			path, _, _ = strings.Cut(path, "?")
-			if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
-				return database.DatabaseConfig{}, fmt.Errorf("create SQLite database directory: %w", err)
-			}
-		}
 	}
 	return databaseConfig, nil
 }

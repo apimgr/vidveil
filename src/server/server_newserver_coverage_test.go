@@ -227,6 +227,9 @@ func TestServiceWorkerUsesBuildStampedPrecacheURLs(t *testing.T) {
 	if !strings.Contains(body, "const ASSET_STAMP = '"+stamp+"'") {
 		t.Fatalf("service worker precache URLs do not contain build asset stamp %q", stamp)
 	}
+	if !strings.Contains(body, "const CACHE_NAME = 'vidveil-cache-' + ASSET_STAMP") {
+		t.Error("service worker cache name must include the complete build stamp")
+	}
 	if strings.Contains(body, "__ASSET_STAMP__") {
 		t.Error("service worker response contains an unreplaced asset stamp placeholder")
 	}
@@ -241,9 +244,32 @@ func TestServiceWorkerUsesBuildStampedPrecacheURLs(t *testing.T) {
 		"cacheStaticResponse(cache, request, response)",
 		"if (url.pathname.startsWith('/api/')) return",
 		"X-Offline-Variant",
+		"async function fetchNavigation(request)",
+		"return withTimeout(fetch(request), NAV_TIMEOUT_MS)",
+		"data.type === 'OFFLINE_VARIANT'",
+		"navigator.onLine === false",
+		"http-equiv=\"refresh\" content=\"10\"",
 	} {
 		if !strings.Contains(body, required) {
 			t.Errorf("service worker response missing offline-cache requirement %q", required)
+		}
+	}
+}
+
+func TestClientRecoveryPurgesBrowserCachesOncePerTab(t *testing.T) {
+	body, err := embeddedFS.ReadFile("static/js/app.js")
+	if err != nil {
+		t.Fatalf("read client application script: %v", err)
+	}
+	script := string(body)
+	for _, required := range []string{
+		"navigator.serviceWorker.getRegistrations()",
+		"keys.map(function(key) { return caches.delete(key); })",
+		"window.addEventListener('load', finishClientStartup",
+		"sessionStorage.getItem(recoveryKey) === '1'",
+	} {
+		if !strings.Contains(script, required) {
+			t.Errorf("client recovery missing scope or readiness rule %q", required)
 		}
 	}
 }

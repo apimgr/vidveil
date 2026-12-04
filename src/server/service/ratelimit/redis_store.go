@@ -5,6 +5,8 @@ import (
 	"context"
 	"crypto/tls"
 	"fmt"
+	urlpkg "net/url"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -93,16 +95,24 @@ func NewRedisWindowStore(cfg config.CacheConfig, keySecret []byte) (*RedisWindow
 	var opts *redis.Options
 	if cfg.URL != "" {
 		url := cfg.URL
-		if strings.HasPrefix(url, "valkeys://") {
+		if strings.HasPrefix(strings.ToLower(url), "unix://") {
+			parsed, err := urlpkg.Parse(url)
+			if err != nil || parsed.Path == "" || !filepath.IsAbs(parsed.Path) {
+				return nil, fmt.Errorf("rate-limit cache unix socket URL must contain an absolute socket path")
+			}
+			opts = &redis.Options{Network: "unix", Addr: parsed.Path}
+		} else if strings.HasPrefix(url, "valkeys://") {
 			url = "rediss://" + strings.TrimPrefix(url, "valkeys://")
 		} else if strings.HasPrefix(url, "valkey://") {
 			url = "redis://" + strings.TrimPrefix(url, "valkey://")
 		}
-		parsed, err := redis.ParseURL(url)
-		if err != nil {
-			return nil, fmt.Errorf("parse rate-limit cache URL: %w", err)
+		if opts == nil {
+			parsed, err := redis.ParseURL(url)
+			if err != nil {
+				return nil, fmt.Errorf("parse rate-limit cache URL: %w", err)
+			}
+			opts = parsed
 		}
-		opts = parsed
 	} else {
 		host := cfg.Host
 		if host == "" {

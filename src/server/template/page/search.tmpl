@@ -4,12 +4,12 @@
 <head>
     {{template "public/head" .}}
 </head>
-<body class="search-page"{{toastDataAttrs}}>
+<body>
     <a href="#main-content" class="skip-link">{{ t "a11y.skip_to_main" }}</a>
     <a href="#navigation" class="skip-link">{{ t "a11y.skip_to_nav" }}</a>
     {{template "public/site-banner" .}}
     {{template "public/header" .}}
-    <main class="page-search results" id="main-content" role="main" aria-label="{{ t "a11y.search_results" }}">
+    <main class="site-main page-search results" id="main-content" role="main" aria-label="{{ t "a11y.search_results" }}">
         {{/* Search header with inline search and collapsible filters */}}
         <div class="search-header" id="search-header">
             <h1 class="page-title">{{ t "search.results" }}</h1>

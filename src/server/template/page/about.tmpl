@@ -4,12 +4,12 @@
 <head>
     {{template "public/head" .}}
 </head>
-<body{{toastDataAttrs}}>
+<body>
     <a href="#main-content" class="skip-link">{{ t "a11y.skip_to_main" }}</a>
     <a href="#navigation" class="skip-link">{{ t "a11y.skip_to_nav" }}</a>
     {{template "public/site-banner" .}}
     {{template "public/header" .}}
-    <main class="page-about container container-lg" id="main-content" role="main">
+    <main class="site-main page-about container container-lg" id="main-content" role="main">
         <h1 class="page-title">{{ t "about.title" }}</h1>
         <section class="section-card">
             <h2 class="section-card-title">{{ t "about.what_is" }}</h2>

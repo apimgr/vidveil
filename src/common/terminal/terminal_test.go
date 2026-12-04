@@ -129,9 +129,41 @@ func TestColorEnabledAutoNonTTY(t *testing.T) {
 	}
 }
 
+func TestNO_COLORCannotBeOverridden(t *testing.T) {
+	resetColorConfig(t)
+	t.Setenv("NO_COLOR", "1")
+	t.Setenv("TERM", "xterm-256color")
+	SetColorMode(ColorModeAlways)
+	SetColorFlag(ColorModeAlways)
+	SetEmojiMode(ColorModeAlways)
+	if colorEnabled(true) || styleEnabled(true) || emojiEnabled(true) {
+		t.Fatal("non-empty NO_COLOR was overridden by a color or emoji setting")
+	}
+}
+
+func TestDumbTerminalOnlyExplicitColorFlagEnablesColor(t *testing.T) {
+	resetColorConfig(t)
+	t.Setenv("NO_COLOR", "")
+	t.Setenv("TERM", "dumb")
+	SetColorMode(ColorModeAlways)
+	if colorEnabled(true) || styleEnabled(true) || emojiEnabled(true) {
+		t.Fatal("configuration enabled color, styling, or emojis under TERM=dumb")
+	}
+	SetColorFlag(ColorModeAlways)
+	if !colorEnabled(true) {
+		t.Fatal("explicit --color=on did not enable ANSI colors under TERM=dumb")
+	}
+	if emojiEnabled(true) {
+		t.Fatal("explicit --color=on enabled emojis under TERM=dumb")
+	}
+	if colorEnabled(false) {
+		t.Fatal("explicit --color=on enabled ANSI colors without a terminal")
+	}
+}
+
 // --- SetEmojiMode / EmojiEnabled ---
 
-// ColorModeAlways overrides NO_COLOR but never the TERM=dumb restriction.
+// A CLI color flag never overrides TERM=dumb for emojis.
 func TestEmojiEnabledAlwaysRespectsDumbTerm(t *testing.T) {
 	resetColorConfig(t)
 	t.Setenv("NO_COLOR", "1")
@@ -194,6 +226,17 @@ func TestStyleEnabledAlways(t *testing.T) {
 	}
 }
 
+func TestStyleEnabledColorFlagOffOverridesConfiguration(t *testing.T) {
+	resetColorConfig(t)
+	SetColorMode(ColorModeAlways)
+	SetColorFlag(ColorModeNever)
+	t.Setenv("NO_COLOR", "")
+	t.Setenv("TERM", "xterm-256color")
+	if styleEnabled(true) {
+		t.Fatal("styleEnabled() = true after --color=off, want false")
+	}
+}
+
 // Auto mode with TERM=dumb disables styling.
 func TestStyleEnabledAutoDumbTerm(t *testing.T) {
 	resetColorConfig(t)
@@ -204,9 +247,7 @@ func TestStyleEnabledAutoDumbTerm(t *testing.T) {
 	}
 }
 
-// Auto mode: NO_COLOR must NOT disable styling (spec: only TERM=dumb disables styling).
-// In a non-TTY test runner, StyleEnabled will still be false due to TTY check —
-// the key assertion is that the NO_COLOR path is not the reason (covered by Always mode above).
+// Auto mode disables styling in a non-TTY test runner.
 func TestStyleEnabledAutoNonTTY(t *testing.T) {
 	resetColorConfig(t)
 	SetColorMode(ColorModeAuto)

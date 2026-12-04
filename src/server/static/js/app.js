@@ -3158,6 +3158,62 @@ var serviceWorkerUpdateAccepted = false;
 var serviceWorkerReloading = false;
 var serviceWorkerReloadTimer = null;
 
+var clientWatchdog = window.setTimeout(function() {
+    var recoveryKey = 'vidveil_recovered';
+    var alreadyRecovered = false;
+    try {
+        alreadyRecovered = window.sessionStorage.getItem(recoveryKey) === '1';
+    } catch (_) {
+        alreadyRecovered = true;
+    }
+    if (alreadyRecovered) {
+        var translations = getAppI18n();
+        var main = document.createElement('main');
+        var heading = document.createElement('h1');
+        var message = document.createElement('p');
+        var reload = document.createElement('a');
+        heading.textContent = translations.offlineHeading || 'The site did not respond';
+        message.textContent = translations.offlineMessage || 'This page could not be loaded. Check your connection and try again.';
+        reload.href = window.location.href;
+        reload.textContent = translations.offlineReload || 'Reload';
+        main.appendChild(heading);
+        main.appendChild(message);
+        main.appendChild(reload);
+        document.body.replaceChildren(main);
+        return;
+    }
+    try {
+        window.sessionStorage.setItem(recoveryKey, '1');
+    } catch (_) {
+        // Continue recovery even when session storage is unavailable.
+    }
+    var cleanup = Promise.all([
+        ('serviceWorker' in navigator)
+            ? navigator.serviceWorker.getRegistrations().then(function(registrations) {
+                return Promise.all(registrations.map(function(registration) {
+                    return registration.unregister().catch(function() {});
+                }));
+            }).catch(function() {})
+            : Promise.resolve(),
+        ('caches' in window)
+            ? caches.keys().then(function(keys) {
+                return Promise.all(keys.map(function(key) { return caches.delete(key); }));
+            }).catch(function() {})
+            : Promise.resolve()
+    ]);
+    Promise.race([cleanup, new Promise(function(resolve) { window.setTimeout(resolve, 2000); })])
+        .then(function() { window.location.reload(); });
+}, 10000);
+function finishClientStartup() {
+    window.clearTimeout(clientWatchdog);
+    try {
+        window.sessionStorage.removeItem('vidveil_recovered');
+    } catch (_) {
+        // The recovery marker is optional when session storage is unavailable.
+    }
+}
+window.addEventListener('load', finishClientStartup, { once: true });
+
 function offlineVariant() {
     var meta = document.querySelector('meta[name="offline-variant"]');
     return meta ? meta.content : '';
@@ -3167,7 +3223,7 @@ function notifyOfflineVariant(worker) {
     if (!('serviceWorker' in navigator)) return;
     var target = worker || navigator.serviceWorker.controller;
     if (!target) return;
-    target.postMessage({ type: 'SET_OFFLINE_VARIANT', variant: offlineVariant() });
+    target.postMessage({ type: 'OFFLINE_VARIANT', variant: offlineVariant() });
 }
 
 function storeOfflineStrings() {
@@ -3320,13 +3376,27 @@ window.addEventListener('appinstalled', function() {
 // App update notification (AI.md PART 16: service worker update flow)
 function showUpdateNotification() {
     if (document.getElementById('update-banner')) { return; }
+    var dock = document.getElementById('banner-dock');
+    if (!dock) { return; }
     var banner = document.createElement('div');
     banner.id = 'update-banner';
     banner.className = 'update-banner';
-    banner.innerHTML = '<span>' + getAppI18n().updateAvailable + '</span>'
-        + '<button type="button" data-action="update-app" class="btn btn-primary btn-sm">' + getAppI18n().updateNow + '</button>'
-        + '<button type="button" data-action="dismiss-update" class="btn btn-secondary btn-sm">' + getAppI18n().later + '</button>';
-    document.body.appendChild(banner);
+    var message = document.createElement('span');
+    message.textContent = dock.dataset.updateAvailable || '';
+    var update = document.createElement('button');
+    update.type = 'button';
+    update.dataset.action = 'update-app';
+    update.className = 'btn btn-primary btn-sm';
+    update.textContent = dock.dataset.updateNow || '';
+    var dismiss = document.createElement('button');
+    dismiss.type = 'button';
+    dismiss.dataset.action = 'dismiss-update';
+    dismiss.className = 'btn btn-secondary btn-sm';
+    dismiss.textContent = dock.dataset.updateLater || '';
+    banner.appendChild(message);
+    banner.appendChild(update);
+    banner.appendChild(dismiss);
+    dock.appendChild(banner);
 }
 
 function updateApp() {

@@ -369,9 +369,16 @@ challenge.
 | `TZ` | Time zone for scheduler timestamps (any IANA zone, e.g. `America/New_York`) |
 | `APPLICATION_NAME` | First-run application title; saved to `yaml.d/branding.yml` and ignored after initialization |
 | `APPLICATION_TAGLINE` | First-run application description; saved to `yaml.d/branding.yml` and ignored after initialization |
-| `DATABASE_DRIVER` | First-run database driver when `DATABASE_URL` is unset (`sqlite` or `libsql`) |
-| `DATABASE_URL` | First-run database connection string; scheme selects the driver, saved to config (credential-bearing URLs go in `secrets.yml`) and ignored after initialization |
-| `CACHE_URL` | First-run cache connection string (`valkey://` or `redis://`); saved to config (credential-bearing URLs go in `secrets.yml`) and ignored after initialization |
+| `DB_TYPE` | First-run database driver (`sqlite` or `libsql`); `turso` and `sqlite3` are aliases |
+| `DATABASE_DRIVER` | Deprecated first-run alias for `DB_TYPE` |
+| `DB_HOST` | First-run SQLite file path or libSQL host; requires `DB_TYPE` unless it is an absolute path or `file:` URL |
+| `DB_TOKEN` | First-run libSQL token; saved to `secrets.yml` |
+| `DATABASE_URL` | First-run database connection URL; its scheme selects the driver and credentials are saved to `secrets.yml` |
+| `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` | Unsupported for SQLite/libSQL and ignored with one warning when set |
+| `CACHE_TYPE` | First-run cache type (`valkey`, `redis`, `memory`, or `none`) |
+| `CACHE_HOST` | First-run cache host or `unix:///path/to/valkey.sock` socket URL |
+| `CACHE_PORT`, `CACHE_DB`, `CACHE_USER`, `CACHE_PASSWORD` | First-run cache port, database index, ACL user, and password; password is saved to `secrets.yml` |
+| `CACHE_URL` | First-run `valkey://`, `redis://`, or `unix://` cache URL; credentials are saved to `secrets.yml` |
 | `I2P_ENABLED` | Set the I2P eepsite state, subject to the documented CLI and configuration precedence |
 
 For a remote `libsql` database, the optional SQLite read cache is configured
@@ -438,11 +445,12 @@ Read by the CLI rather than the server configuration tree:
 
 The server reads only the named environment variables listed above and in its
 startup contract. There is no generic `VIDVEIL_{SECTION}_{KEY}` mapping.
-`DATABASE_DRIVER`, `DATABASE_URL`, `CACHE_URL`, `APPLICATION_NAME`, and
-`APPLICATION_TAGLINE` seed a fresh installation once; later starts use the
-persisted configuration. `I2P_ENABLED` and the runtime path, network, and SMTP
-variables retain their documented runtime behavior. CLI flags take precedence
-where the startup contract defines them.
+`DB_TYPE`, `DB_HOST`, `DB_TOKEN`, `DATABASE_DRIVER`, `DATABASE_URL`, the
+`CACHE_*` variables, `APPLICATION_NAME`, and `APPLICATION_TAGLINE` seed a fresh
+installation once; later starts use the persisted configuration. `I2P_ENABLED`
+and the runtime path, network, and SMTP variables retain their documented
+runtime behavior. CLI flags take precedence where the startup contract defines
+them.
 
 ## Complete `server.yml` defaults
 

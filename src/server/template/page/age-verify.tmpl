@@ -13,12 +13,12 @@
     <link rel="stylesheet" href="{{ asset "/static/css/public.css" }}">
     <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>&#128269;</text></svg>">
 </head>
-<body{{toastDataAttrs}}>
+<body>
     <a href="#main-content" class="skip-link">{{ t "a11y.skip_to_main" }}</a>
     <a href="#navigation" class="skip-link">{{ t "a11y.skip_to_nav" }}</a>
     {{template "public/site-banner" .}}
     {{template "public/header" .}}
-    <main class="page-age-verify age-gate" id="main-content" role="main">
+    <main class="site-main page-age-verify age-gate" id="main-content" role="main">
         <div class="age-gate-box">
             <div class="warning-icon">&#9888;&#65039;</div>
             <h1 class="page-title">{{ t "age_verify.title" }}</h1>

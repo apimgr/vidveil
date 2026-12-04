@@ -4,72 +4,44 @@
 <head>
     {{template "public/head" .}}
 </head>
-<body{{toastDataAttrs}}>
+<body>
     <a href="#main-content" class="skip-link">{{ t "a11y.skip_to_main" }}</a>
     <a href="#navigation" class="skip-link">{{ t "a11y.skip_to_nav" }}</a>
     {{template "public/site-banner" .}}
     {{template "public/header" .}}
-    <main class="page-home container" id="main-content" role="main">
-        <div class="home-hero">
-            <h1 class="page-title home-title">{{ t "nav.home" }}</h1>
-            {{if .Description}}<p class="tagline home-description">{{.Description}}</p>{{end}}
-
-            {{/* Large search form - consistent with nav search styling */}}
-            <form action="{{ path "/search" }}" method="get" class="search-form search-form--large" role="search" aria-label="{{ t "a11y.video_search" }}" data-action="search-submit">
-                <label for="search-input" class="visually-hidden">{{ t "a11y.search_query" }}</label>
-                <div class="search-wrapper">
-                    <input type="text"
-                           class="search-input"
-                           id="search-input"
-                           name="q"
-                           placeholder="{{ t "search.placeholder" }}"
-                           autofocus
-                           required
-                           aria-required="true"
-                           autocomplete="off"
-                           aria-label="{{ t "a11y.search_input" }}"
-                           aria-autocomplete="list"
-                           aria-controls="autocomplete-dropdown">
-                    <div id="autocomplete-dropdown"
-                         class="autocomplete-dropdown"
-                         role="listbox"
-                         aria-label="{{ t "a11y.bang_suggestions" }}"
-                         hidden></div>
-                </div>
-                <button type="submit" aria-label="{{ t "search.button" }}" class="search-btn">{{ t "search.button" }}</button>
-
-                {{/* Filters live inside this form (not a sibling) so the
-                     duration/quality/sort/engines selects submit natively
-                     with the search query when JS is disabled - AI.md PART
-                     16 "JavaScript enhances, it does not enable". */}}
-                {{template "public/filters" (dict "ShowEngines" true "Compact" false)}}
-            </form>
-
-            <p class="bang-hint">{{ t "search.bang_prefix" }} <code class="bang-code">!ph</code> PornHub, <code class="bang-code">!xv</code> XVideos, <code class="bang-code">!xh</code> xHamster, <code class="bang-code">!rt</code> RedTube</p>
-        </div>
-
-        {{range .Sections}}
-        <section class="section-card" aria-labelledby="homepage-section-{{.ID}}">
-            <h2 class="section-card-title" id="homepage-section-{{.ID}}">{{.Title}}</h2>
-            {{if .Description}}<p class="section-description">{{.Description}}</p>{{end}}
-            {{if .Items}}
-            <ul class="hub-list">
-                {{range .Items}}
-                <li><a href="{{.URL}}">{{.Label}}</a>{{if .Description}} <span>{{.Description}}</span>{{end}}</li>
-                {{end}}
-            </ul>
+    <main id="main-content" class="site-main page-home">
+        <div class="container stack">
+            <header class="page-header text-center">
+                <h1 class="page-title">{{.Title}}</h1>
+                <p class="page-lead">{{.Description}}</p>
+            </header>
+            <section class="section-card stack" id="homepage-section-search" aria-labelledby="homepage-section-title-search">
+                <h2 id="homepage-section-title-search">{{ t "search.button" }}</h2>
+                <form action="{{ path "/search" }}" method="get" class="form-group" role="search">
+                    <label for="homepage-search-query" class="form-label">{{ t "a11y.search_query" }}</label>
+                    <input class="input" id="homepage-search-query" name="q" type="search" placeholder="{{ t "search.placeholder" }}" required>
+                    <div class="cluster">
+                        <button class="btn btn-primary" type="submit">{{ t "search.button" }}</button>
+                    </div>
+                </form>
+            </section>
+            {{range .Sections}}
+            {{$sectionID := .ID}}
+            <section class="section-card stack" id="homepage-section-{{.ID}}" aria-labelledby="homepage-section-title-{{.ID}}">
+                <h2 id="homepage-section-title-{{.ID}}">{{.Title}}</h2>
+                <p class="text-muted">{{.Description}}</p>
+                <ul class="hub-list grid">
+                    {{range .Items}}
+                    <li class="hub-item">
+                        <a class="hub-link" id="homepage-item-{{$sectionID}}-{{.ID}}" href="{{.URL}}">
+                            <span class="hub-title">{{.Label}}</span>
+                            <span class="hub-desc">{{.Description}}</span>
+                        </a>
+                    </li>
+                    {{end}}
+                </ul>
+            </section>
             {{end}}
-        </section>
-        {{end}}
-
-        <div id="search-history" class="search-history" role="region" aria-label="{{ t "a11y.recent_searches" }}"></div>
-
-        <div class="engine-stats" role="group" aria-label="{{ t "a11y.service_stats" }}">
-            <span class="stat"><strong class="stat-value">{{.EngineCount}}</strong> {{ t "home.engines" }}</span>
-            <span class="divider" aria-hidden="true">|</span>
-            <span class="stat">{{ t "home.no_tracking" }}</span>
-            <span class="divider" aria-hidden="true">|</span>
-            <span class="stat">{{ t "home.tor_support" }}</span>
         </div>
     </main>
     {{template "public/footer" .}}

@@ -821,17 +821,18 @@ func run(ctx context.Context) error {
 	daemon := runtimeConfig.Daemon
 
 	// Per AI.md PART 8: Initialize color mode early (before any output)
-	// Priority: CLI flag > config > NO_COLOR env > auto-detect
+	// A non-empty NO_COLOR takes precedence over the CLI flag and configuration.
 	terminal.SetColorMode(terminal.ColorModeAuto)
 	terminal.SetEmojiMode(terminal.ColorModeAuto)
-	if colorFlag != "" {
-		terminal.SetColorMode(terminal.ParseColorFlag(colorFlag))
-	} else if serverConfig.Output.Color != nil {
+	if serverConfig.Output.Color != nil {
 		if *serverConfig.Output.Color {
 			terminal.SetColorMode(terminal.ColorModeAlways)
 		} else {
 			terminal.SetColorMode(terminal.ColorModeNever)
 		}
+	}
+	if colorFlag != "" {
+		terminal.SetColorFlag(terminal.ParseColorFlag(colorFlag))
 	}
 	if serverConfig.Output.Emoji != nil {
 		if *serverConfig.Output.Emoji {
@@ -935,16 +936,7 @@ func run(ctx context.Context) error {
 	}
 	runtimeConfig.PeekDaemonize = startupPeek.Daemonize
 
-	// Manual daemonization happens before privileged sockets are bound. Service
-	// commands return above, and container runtimes must supervise the process.
 	testMode := runtimeConfig.TestMode
-	if !testMode && !system.IsRunningInContainer() && system.ShouldDaemonize(false, daemon, startupPeek.Daemonize) {
-		if err := daemonpkg.Daemonize(); err != nil {
-			fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Failed to daemonize: %v\n", err)
-			requestExit(1)
-		}
-		// If we get here, we're either the child or daemonization failed
-	}
 
 	// Prepare system paths and the service identity before loading the full
 	// configuration. The early startup peek above is the only configuration
@@ -1001,6 +993,16 @@ func run(ctx context.Context) error {
 	auditFileMode, auditPermissionErr := prepareAuditLogPermissions(paths.Log, auditConfig, startedElevated)
 	if auditPermissionErr != nil {
 		fmt.Fprintf(os.Stderr, terminal.WarningIcon()+" Audit log permission setup failed: %v\n", auditPermissionErr)
+	}
+
+	// Manual daemonization follows root directory and audit-log setup, but
+	// remains before privileged sockets are bound. Service commands return
+	// above, and container runtimes must supervise the process.
+	if !testMode && !system.IsRunningInContainer() && system.ShouldDaemonize(false, daemon, startupPeek.Daemonize) {
+		if err := daemonpkg.Daemonize(); err != nil {
+			fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Failed to daemonize: %v\n", err)
+			requestExit(1)
+		}
 	}
 
 	// Bind privileged listeners before dropping privileges; remaining ports

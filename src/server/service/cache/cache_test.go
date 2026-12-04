@@ -50,6 +50,19 @@ func TestNewSearchCacheZeroTTLDefaultsThirtySeconds(t *testing.T) {
 	}
 }
 
+func TestNewValkeyCacheUnixSocketURL(t *testing.T) {
+	options, err := valkeyConnectionOptions(CacheConfig{Type: "valkey", URL: "unix:///run/valkey/valkey.sock"})
+	if err != nil {
+		t.Fatalf("valkeyConnectionOptions() error = %v", err)
+	}
+	if got := options.Network; got != "unix" {
+		t.Fatalf("network = %q, want unix", got)
+	}
+	if got := options.Addr; got != "/run/valkey/valkey.sock" {
+		t.Fatalf("address = %q, want Unix socket path", got)
+	}
+}
+
 func TestNewSearchCacheZeroMaxSizeDefaults1000(t *testing.T) {
 	c := NewSearchCache(5*time.Minute, 0)
 	t.Cleanup(func() {

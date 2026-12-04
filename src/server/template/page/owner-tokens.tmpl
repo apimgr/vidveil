@@ -4,13 +4,13 @@
 <head>
     {{template "public/head" .}}
 </head>
-<body{{toastDataAttrs}}>
-    {{ trackingNoScript }}
+<body>
+
     <a href="#main-content" class="skip-link">{{ t "a11y.skip_to_main" }}</a>
     <a href="#navigation" class="skip-link">{{ t "a11y.skip_to_nav" }}</a>
     {{template "public/site-banner" .}}
     {{template "public/header" .}}
-    <main class="page-owner-tokens" id="main-content" role="main">
+    <main class="site-main page-owner-tokens" id="main-content" role="main">
         <div class="container container-md">
         <header class="page-header">
             <nav class="breadcrumb" aria-label="{{ t "a11y.breadcrumb" }}"><a href="{{.PathPrefix}}/server/preferences">{{ t "nav.back_to_preferences" }}</a></nav>

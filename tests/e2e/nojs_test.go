@@ -272,7 +272,7 @@ func TestNoJSFavoritesFlow(t *testing.T) {
 		t.Run("import-"+fixture.name, func(t *testing.T) {
 			submitNoJSForm(t, tb, http.MethodPost, "/favorites/import",
 				chromedp.SetValue("#favorites-import-urls", fixture.body, chromedp.ByQuery),
-				chromedp.Click(`.favorites-import-form button[type="submit"]`, chromedp.ByQuery),
+				chromedp.Click(`form[action="/favorites/import"] button[type="submit"]`, chromedp.ByQuery),
 			)
 			var importedPage string
 			if err := chromedp.Run(tb.ctx,

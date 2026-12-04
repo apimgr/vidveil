@@ -10,15 +10,17 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/net/html"
 )
 
 const (
-	maxFavoriteImportBytes = 1 << 20
-	maxFavoriteImportURLs  = 200
-	maxMetadataBytes       = 2 << 20
+	maxFavoriteImportBytes       = 1 << 20
+	maxFavoriteImportURLs        = 200
+	maxFavoriteImportConcurrency = 8
+	maxMetadataBytes             = 2 << 20
 )
 
 var importURLPattern = regexp.MustCompile(`https?://[^\s"'<>]+`)
@@ -82,18 +84,56 @@ func parseFavoriteImportURLs(reader io.Reader) ([]string, error) {
 }
 
 func (h *SearchHandler) importFavoriteURLs(ctx context.Context, urls []string) []importFavoriteEntry {
-	entries := make([]importFavoriteEntry, 0, len(urls))
-	for _, raw := range urls {
-		fetch := h.favoriteMetadataFetcher
-		if fetch == nil {
-			fetch = h.fetchFavoriteMetadata
-		}
-		entry, ok := fetch(ctx, raw)
-		if ok {
-			entries = append(entries, entry)
+	if len(urls) == 0 {
+		return []importFavoriteEntry{}
+	}
+	fetch := h.favoriteMetadataFetcher
+	if fetch == nil {
+		fetch = h.fetchFavoriteMetadata
+	}
+	workerCount := min(maxFavoriteImportConcurrency, len(urls))
+	entriesByIndex := make([]importFavoriteEntry, len(urls))
+	accepted := make([]bool, len(urls))
+	jobs := make(chan int)
+	var workers sync.WaitGroup
+	for range workerCount {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			for index := range jobs {
+				if ctx.Err() != nil {
+					continue
+				}
+				entry, ok := fetch(ctx, urls[index])
+				if ok {
+					entriesByIndex[index] = entry
+					accepted[index] = true
+				}
+			}
+		}()
+	}
+	for index := range urls {
+		select {
+		case jobs <- index:
+		case <-ctx.Done():
+			close(jobs)
+			workers.Wait()
+			return collectFavoriteImportEntries(entriesByIndex, accepted)
 		}
 	}
-	return entries
+	close(jobs)
+	workers.Wait()
+	return collectFavoriteImportEntries(entriesByIndex, accepted)
+}
+
+func collectFavoriteImportEntries(entries []importFavoriteEntry, accepted []bool) []importFavoriteEntry {
+	collected := make([]importFavoriteEntry, 0, len(entries))
+	for index, ok := range accepted {
+		if ok {
+			collected = append(collected, entries[index])
+		}
+	}
+	return collected
 }
 
 func (h *SearchHandler) fetchFavoriteMetadata(ctx context.Context, raw string) (importFavoriteEntry, bool) {

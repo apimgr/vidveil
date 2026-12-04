@@ -9,37 +9,60 @@
     <a href="#navigation" class="skip-link">{{ t "a11y.skip_to_nav" }}</a>
     {{template "public/site-banner" .}}
     {{template "public/header" .}}
-    <main class="site-main page-favorites favorites-page" id="main-content" role="main">
-        <div class="favorites-toolbar">
-            <h1 class="page-title">{{ t "favorites.title" }}</h1>
-            <div class="favorites-actions">
-                <span id="favorites-count-label" class="favorites-count">{{tf "favorites.count" "count" (len .Favorites)}}</span>
-                <a class="btn-secondary btn-sm" href="{{ path "/favorites/export" }}">{{ t "favorites.export" }}</a>
-                <form action="{{ path "/favorites/import" }}" method="post" enctype="multipart/form-data" class="favorites-import-form">
+    <main id="main-content" class="site-main page-favorites">
+        <div class="container container-lg stack">
+            <header class="page-header">
+                <h1 class="page-title">{{ t "favorites.title" }}</h1>
+                <p class="page-lead" id="favorites-count-label">{{tf "favorites.count" "count" (len .Favorites)}}</p>
+                <div class="cluster">
+                    <a class="btn btn-secondary" href="{{ path "/favorites/export" }}">{{ t "favorites.export" }}</a>
+                </div>
+            </header>
+
+            <section class="section-card stack" aria-labelledby="favorites-import-heading">
+                <h2 class="section-card-title" id="favorites-import-heading">{{ t "favorites.import_urls" }}</h2>
+                <form action="{{ path "/favorites/import" }}" method="post" enctype="multipart/form-data" class="stack">
                     {{if .CSRFToken}}<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">{{end}}
-                    <label for="favorites-import-urls">{{ t "favorites.import_urls" }}</label>
-                    <textarea id="favorites-import-urls" name="urls" rows="4" class="favorites-import-urls" aria-label="{{ t "favorites.import_urls" }}"></textarea>
-                    <input type="file" name="file" accept=".json,.html,.htm,.txt" class="favorites-import-input" aria-label="{{ t "favorites.import" }}">
-                    <button type="submit" class="btn-secondary btn-sm" data-loading-text="{{ t "action.importing" }}">{{ t "favorites.import" }}</button>
+                    <div class="form-group">
+                        <label class="form-label" for="favorites-import-urls">{{ t "favorites.import_urls" }}</label>
+                        <textarea id="favorites-import-urls" name="urls" rows="4" class="input"></textarea>
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label" for="favorites-import-file">{{ t "favorites.import" }}</label>
+                        <input class="input" id="favorites-import-file" type="file" name="file" accept=".json,.html,.htm,.txt">
+                    </div>
+                    <div class="cluster">
+                        <button type="submit" class="btn btn-primary" data-loading-text="{{ t "action.importing" }}">{{ t "favorites.import" }}</button>
+                    </div>
                 </form>
-                <form action="{{ path "/favorites" }}" method="post" class="favorites-clear-form" data-action="clear-favs-form" data-confirm="{{ t "favorites.confirm_clear" }}">
+            </section>
+
+            {{if .Favorites}}
+            <section class="section-card stack" aria-labelledby="favorites-clear-heading">
+                <h2 class="section-card-title" id="favorites-clear-heading">{{ t "favorites.clear" }}</h2>
+                <div class="cluster">
+                    <button type="button" class="btn btn-danger" popovertarget="favorites-clear-popover">{{ t "favorites.clear" }}</button>
+                </div>
+            </section>
+            <section id="favorites-clear-popover" popover class="section-card stack" aria-labelledby="favorites-clear-confirm-heading">
+                <h2 class="section-card-title" id="favorites-clear-confirm-heading">{{ t "favorites.clear" }}</h2>
+                <p>{{ t "favorites.confirm_clear" }}</p>
+                <form action="{{ path "/favorites" }}" method="post" class="cluster">
                     {{if .CSRFToken}}<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">{{end}}
                     <input type="hidden" name="_method" value="DELETE">
-                    <button type="submit" class="btn-danger btn-sm" id="clear-btn">{{ t "favorites.clear" }}</button>
+                    <button type="button" class="btn btn-secondary" popovertarget="favorites-clear-popover" popovertargetaction="hide">{{ t "action.cancel" }}</button>
+                    <button type="submit" class="btn btn-danger">{{ t "favorites.clear" }}</button>
                 </form>
-            </div>
-        </div>
+            </section>
+            {{end}}
 
-        {{if not .Favorites}}
-        <div id="favorites-empty" class="favorites-empty">
-            <svg class="icon" xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"></path>
-            </svg>
-            <p class="favorites-empty-title">{{ t "favorites.empty" }}</p>
-            <p class="favorites-empty-hint">{{ t "favorites.empty_hint" | safeHTML }}</p>
-            <a href="{{ path "/search" }}" class="btn-primary">{{ t "favorites.start_search" }}</a>
-        </div>
-        {{end}}
+            <section id="favorites-empty" class="section-card" aria-labelledby="favorites-empty-heading" {{if .Favorites}}hidden{{end}}>
+                <div class="empty-state">
+                    <h2 class="section-card-title" id="favorites-empty-heading">{{ t "favorites.empty" }}</h2>
+                    <p>{{ t "favorites.empty_hint" | safeHTML }}</p>
+                    <a href="{{ path "/search" }}" class="btn btn-primary">{{ t "favorites.start_search" }}</a>
+                </div>
+            </section>
 
         {{/* Server-rendered per AI.md PART 16 — view/remove work fully without
              JS via the per-card DELETE form below; app.js layers instant
@@ -64,6 +87,7 @@
                 </form>
             </div>
             {{end}}
+        </div>
         </div>
 
         {{/* Inline JSON payload of the server-rendered favorites. app.js reads

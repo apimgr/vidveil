@@ -3772,11 +3772,7 @@ function renderFavoritesGrid(list) {
 
     var empty = document.getElementById('favorites-empty');
     if (empty) {
-        if (list.length) {
-            empty.style.display = 'none';
-        } else {
-            empty.style.removeProperty('display');
-        }
+        empty.hidden = list.length > 0;
     }
     updateFavoritesCountLabel(list.length);
 }
@@ -3846,7 +3842,7 @@ document.addEventListener('submit', function(e) {
             updateFavoritesCountLabel(count);
             if (grid && count === 0) {
                 var empty = document.getElementById('favorites-empty');
-                if (empty) empty.style.removeProperty('display');
+                if (empty) empty.hidden = false;
             }
         }).catch(function() {
             el.submit();
@@ -3894,25 +3890,6 @@ document.addEventListener('submit', function(e) {
             }
         }).catch(function() {
             el.submit();
-        });
-    }
-    if (el.dataset.action === 'clear-favs-form' || el.dataset.action === 'clear-favorites-form') {
-        e.preventDefault();
-        var message = el.getAttribute('data-confirm') || 'Remove all favorites?';
-        showConfirm(message, function() {
-            window.Vidveil.Favorites.clear().then(function() {
-                var i18n = getFavoritesI18n();
-                showSuccess(i18n.cleared || i18n.favCleared);
-                var grid = document.getElementById('favorites-grid');
-                if (grid) {
-                    grid.innerHTML = '';
-                    var empty = document.getElementById('favorites-empty');
-                    if (empty) empty.style.removeProperty('display');
-                }
-                updateFavoritesCountLabel(0);
-            }).catch(function() {
-                el.submit();
-            });
         });
     }
 });

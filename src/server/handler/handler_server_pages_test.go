@@ -304,6 +304,53 @@ func TestRenderResponse_TextBrowserPagesUseStandaloneNoJSTemplates(t *testing.T)
 	}
 }
 
+func TestFavoritesPageUsesSharedShellAndLabeledImportControls(t *testing.T) {
+	setRealTemplatesFS(t)
+	h := &SearchHandler{appConfig: config.DefaultAppConfig()}
+	for _, test := range []struct {
+		name      string
+		userAgent string
+	}{
+		{name: "browser", userAgent: "Mozilla/5.0"},
+		{name: "text browser", userAgent: "Lynx/2.8.9rel.1"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodGet, "/favorites", nil)
+			request.Header.Set("User-Agent", test.userAgent)
+			response := httptest.NewRecorder()
+			h.renderResponse(response, request, "favorites", map[string]interface{}{
+				"Title":     "Favorites",
+				"Theme":     "dark",
+				"Favorites": []Favorite{{ID: 1, URL: "https://example.test/video", Title: "Saved video"}},
+				"CSRFToken": "csrf-test-token",
+			})
+			if response.Code != http.StatusOK {
+				t.Fatalf("render favorites: status=%d body=%s", response.Code, response.Body.String())
+			}
+			body := response.Body.String()
+			for _, want := range []string{
+				`<main id="main-content" class="site-main page-favorites">`,
+				`<div class="container container-lg stack">`,
+				`<header class="page-header">`,
+				`<label class="form-label" for="favorites-import-urls">`,
+				`<label class="form-label" for="favorites-import-file">`,
+				`name="csrf_token" value="csrf-test-token"`,
+				`popovertarget="favorites-clear-popover"`,
+				`id="favorites-clear-popover" popover`,
+			} {
+				if !strings.Contains(body, want) {
+					t.Errorf("favorites page is missing %q", want)
+				}
+			}
+			for _, obsolete := range []string{"favorites-toolbar", "favorites-import-form", `data-action="clear-favs-form"`} {
+				if strings.Contains(body, obsolete) {
+					t.Errorf("favorites page contains obsolete markup %q", obsolete)
+				}
+			}
+		})
+	}
+}
+
 func TestOwnerTokensPage_TextBrowserUsesStandaloneNoJSTemplate(t *testing.T) {
 	setRealTemplatesFS(t)
 	h := &SearchHandler{appConfig: config.DefaultAppConfig()}

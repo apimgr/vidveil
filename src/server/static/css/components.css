@@ -1121,16 +1121,6 @@ html.theme-auto .theme-button .icon-auto {
     cursor: pointer;
 }
 
-/* Raw file input (favorites import) - color-scheme on :root themes the
-   native browse-button/text chrome; these two properties keep its font and
-   label color matching the surrounding themed form controls. */
-.favorites-import-input {
-    min-width: 0;
-    max-width: 100%;
-    color: var(--text-color);
-    font: inherit;
-}
-
 .section-description {
     color: var(--text-secondary);
     font-size: var(--font-size-sm);
@@ -3974,115 +3964,15 @@ a:focus-visible {
     font-family: monospace;
 }
 
-/* Favorites page */
-.favorites-page {
-    width: 100%;
-    min-width: 0;
-    max-width: 1400px;
-    margin: 0 auto;
-    padding: var(--space-6) var(--space-4);
-}
-
-.favorites-toolbar {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    flex-wrap: wrap;
-    gap: var(--space-3);
-    margin-block-end: var(--space-6);
-}
-
-.favorites-toolbar .page-title {
-    margin: 0;
-    font-size: var(--font-size-2xl);
-    flex: 1 1 auto;
-}
-
-.favorites-actions {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    min-width: 0;
-    max-width: 100%;
-    gap: var(--space-2);
-}
-
-.favorites-import-form {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    min-width: 0;
-    max-width: 100%;
-    gap: var(--space-2);
-}
-
-.favorites-import-urls {
-    flex: 1 1 100%;
-    min-width: 0;
-    max-width: 100%;
-    color: var(--text-color);
-    font: inherit;
-    overflow-wrap: anywhere;
-}
-
 .video-description {
     color: var(--text-secondary);
     font-size: var(--font-size-sm);
     overflow-wrap: anywhere;
 }
 
-.favorites-count {
-    font-size: var(--font-size-sm);
-    color: var(--text-muted);
-    margin-inline-end: var(--space-1);
-}
-
 .btn-sm {
     padding: var(--space-1) var(--space-3);
     font-size: var(--font-size-xs);
-}
-
-.favorites-empty {
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: var(--space-4);
-    padding: var(--space-16) var(--space-4);
-    text-align: center;
-    color: var(--text-muted);
-}
-
-/* Show empty state only when not hidden - prevents [hidden] specificity conflict */
-.favorites-empty:not([hidden]) {
-    display: flex;
-}
-
-.favorites-empty .icon {
-    opacity: 0.3;
-}
-
-.favorites-empty .favorites-empty-title {
-    margin: 0;
-    font-size: var(--font-size-lg);
-}
-
-.favorites-empty-hint {
-    font-size: var(--font-size-sm);
-}
-
-.favorites-nojs {
-    padding: var(--space-8);
-    text-align: center;
-    color: var(--text-muted);
-}
-
-/* Desktop: restore row toolbar */
-/* sm */
-@media (min-width: 640px) {
-    .favorites-toolbar {
-        flex-direction: row;
-        align-items: center;
-    }
 }
 
 /* Long String Handling per AI.md PART 16 */

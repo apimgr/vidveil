@@ -1,12 +1,17 @@
 package handler
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/apimgr/vidveil/src/server/service/apitoken"
 	"github.com/apimgr/vidveil/src/server/service/database"
@@ -128,6 +133,84 @@ func TestFavoritesImportHTMLAPISavesFetchedMetadata(t *testing.T) {
 	}
 	if result.Data.Imported != 1 || result.Data.Skipped != 0 || result.Data.Token != "" {
 		t.Fatalf("HTML API import result = %+v, want 1 imported, none skipped, and no replacement owner token", result.Data)
+	}
+}
+
+func TestImportFavoriteURLsUsesBoundedParallelFetchesAndPreservesOrder(t *testing.T) {
+	const urlCount = 32
+	h := &SearchHandler{}
+	var active atomic.Int32
+	var maxActive atomic.Int32
+	h.favoriteMetadataFetcher = func(_ context.Context, raw string) (importFavoriteEntry, bool) {
+		current := active.Add(1)
+		for previous := maxActive.Load(); current > previous; previous = maxActive.Load() {
+			if maxActive.CompareAndSwap(previous, current) {
+				break
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+		active.Add(-1)
+		return importFavoriteEntry{URL: raw, Title: raw}, true
+	}
+	urls := make([]string, urlCount)
+	for index := range urls {
+		urls[index] = fmt.Sprintf("https://example.test/video/%d", index)
+	}
+
+	entries := h.importFavoriteURLs(context.Background(), urls)
+	if len(entries) != urlCount {
+		t.Fatalf("imported entries = %d, want %d", len(entries), urlCount)
+	}
+	if got := maxActive.Load(); got < 2 || got > maxFavoriteImportConcurrency {
+		t.Fatalf("peak concurrent fetches = %d, want 2 through %d", got, maxFavoriteImportConcurrency)
+	}
+	for index, entry := range entries {
+		if entry.URL != urls[index] {
+			t.Fatalf("entry %d URL = %q, want %q", index, entry.URL, urls[index])
+		}
+	}
+}
+
+func TestFavoritesImportWebFormRedirectsAfterPastedURLs(t *testing.T) {
+	schema, err := database.NewSchemaManager(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = schema.Close() }()
+	if err := schema.EnsureSchema(); err != nil {
+		t.Fatal(err)
+	}
+	manager, err := apitoken.NewManager(schema.GetAppDatabase(), strings.Repeat("58", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, err := manager.IssuePrimary(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newAPITestHandler()
+	h.SetDatabase(schema.GetAppDatabase())
+	h.SetOwnerTokenManager(manager)
+	h.favoriteMetadataFetcher = func(_ context.Context, _ string) (importFavoriteEntry, bool) {
+		return importFavoriteEntry{}, false
+	}
+
+	var body bytes.Buffer
+	form := multipart.NewWriter(&body)
+	if err := form.WriteField("urls", "https://unsupported.example/video"); err != nil {
+		t.Fatal(err)
+	}
+	if err := form.Close(); err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPost, "/favorites/import", &body)
+	request.Header.Set("Content-Type", form.FormDataContentType())
+	request.Header.Set("Accept", "text/html")
+	request.AddCookie(&http.Cookie{Name: apitoken.OwnerCookieName, Value: owner.Token})
+	response := httptest.NewRecorder()
+	h.FavoritesImport(response, request)
+	if response.Code != http.StatusFound || response.Header().Get("Location") != "/favorites" {
+		t.Fatalf("pasted URL import: status=%d location=%q body=%s", response.Code, response.Header().Get("Location"), response.Body.String())
 	}
 }
 

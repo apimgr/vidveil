@@ -134,6 +134,7 @@
   "app.tagline": "プライバシーを尊重する成人向け動画メタ検索",
   "banner.dismiss_label": "お知らせを閉じる",
   "cli.headless.no_interactive": "画面または対話型端末を利用できません。コマンドを指定するか、端末でクライアントを実行してください。",
+  "cli.running_in_mode_label": "実行モード",
   "cli.privilege.declined": "権限昇格が拒否されました",
   "cli.privilege.prompt_unix": "{action}には昇格した権限が必要です。\n\nsudoで昇格しますか？ [Y/n]: ",
   "cli.privilege.prompt_windows": "{action}には昇格した権限が必要です。\n\nUACで昇格しますか？ [Y/n]: ",

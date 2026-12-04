@@ -541,6 +541,12 @@ func (h *ServerHandler) ConsentSubmit(w http.ResponseWriter, r *http.Request) {
 	// Accept enables configured optional preferences, decline disables them,
 	// and save persists the explicit preferences-page category toggle.
 	choice := httputil.PostFormTextValue(r, "choice")
+	switch choice {
+	case "accept", "decline", "save":
+	default:
+		http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.invalid_input"), http.StatusBadRequest)
+		return
+	}
 	prefs := choice == "accept" || (choice == "save" && (httputil.PostFormTextValue(r, "preferences") == "1" || httputil.PostFormTextValue(r, "preferences") == "on"))
 	analytics := choice == "accept" || (choice == "save" && (httputil.PostFormTextValue(r, "analytics") == "1" || httputil.PostFormTextValue(r, "analytics") == "on"))
 	value := fmt.Sprintf(`{"essential":true,"preferences":%t,"analytics":%t,"timestamp":%d}`, prefs, analytics, time.Now().Unix())

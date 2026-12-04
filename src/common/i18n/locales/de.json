@@ -134,6 +134,7 @@
   "app.tagline": "Datenschutzfreundliche Erwachsenen-Video-Metasuche",
   "banner.dismiss_label": "Ankündigung schließen",
   "cli.headless.no_interactive": "Keine Anzeige oder kein interaktives Terminal verfügbar. Gib einen Befehl an oder führe den Client in einem Terminal aus.",
+  "cli.running_in_mode_label": "Betriebsmodus",
   "cli.privilege.declined": "Eskalation der Berechtigungen abgelehnt",
   "cli.privilege.prompt_unix": "{action} erfordert erhöhte Berechtigungen.\n\nMit sudo erhöhen? [y/n]: ",
   "cli.privilege.prompt_windows": "{action} erfordert erhöhte Berechtigungen.\n\nMit UAC erhöhen? [y/n]: ",

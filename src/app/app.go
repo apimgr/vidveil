@@ -31,6 +31,7 @@ import (
 
 	"github.com/apimgr/vidveil/src/common/dbstore"
 	"github.com/apimgr/vidveil/src/common/i18n"
+	"github.com/apimgr/vidveil/src/common/netutil"
 	"github.com/apimgr/vidveil/src/common/terminal"
 	"github.com/apimgr/vidveil/src/common/version"
 	"github.com/apimgr/vidveil/src/config"
@@ -678,6 +679,87 @@ func startupDirectoriesToOwn(paths *config.AppPaths, i2pEnabled bool) []string {
 	return directories
 }
 
+func prepareAuditLogPermissions(logDir string, audit config.AuditLogConfig, systemMode bool) (os.FileMode, error) {
+	if runtime.GOOS == "windows" {
+		return 0600, nil
+	}
+	groupID := -1
+	if audit.Group != "" {
+		if !systemMode {
+			fmt.Fprintln(os.Stderr, "Warning: server.logs.audit.group is ignored in user mode")
+		} else {
+			group, err := user.LookupGroup(audit.Group)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "Warning: audit log group %q does not exist; using private permissions\n", audit.Group)
+			} else if id, parseErr := strconv.Atoi(group.Gid); parseErr != nil {
+				fmt.Fprintf(os.Stderr, "Warning: audit log group %q has an invalid id; using private permissions\n", audit.Group)
+			} else {
+				groupID = id
+			}
+		}
+	}
+
+	dirMode := os.FileMode(0700)
+	fileMode := os.FileMode(0600)
+	if systemMode {
+		dirMode = 0755
+	}
+	if groupID >= 0 {
+		if err := os.Chown(logDir, -1, groupID); err != nil {
+			return 0600, fmt.Errorf("set audit reader group on log directory %q: %w", logDir, err)
+		}
+		dirMode = 02750
+		fileMode = 0640
+	}
+	if err := os.Chmod(logDir, dirMode); err != nil {
+		return 0600, fmt.Errorf("set log directory permissions on %q: %w", logDir, err)
+	}
+	if groupID >= 0 {
+		info, err := os.Stat(logDir)
+		if err != nil {
+			return 0600, fmt.Errorf("verify audit log directory permissions on %q: %w", logDir, err)
+		}
+		if info.Mode()&os.ModeSetgid == 0 {
+			fmt.Fprintf(os.Stderr, "Warning: filesystem does not support a group-readable audit log at %s; using private permissions\n", logDir)
+			groupID = -1
+			dirMode = 0755
+			fileMode = 0600
+			if err := os.Chmod(logDir, dirMode); err != nil {
+				return 0600, fmt.Errorf("set fallback log directory permissions on %q: %w", logDir, err)
+			}
+		}
+	}
+	if !audit.Enabled || audit.Filename == "" {
+		return fileMode, nil
+	}
+	auditPath := filepath.Join(logDir, audit.Filename)
+	if _, err := os.Stat(auditPath); errors.Is(err, os.ErrNotExist) {
+		return fileMode, nil
+	} else if err != nil {
+		return 0600, fmt.Errorf("inspect audit log %q: %w", auditPath, err)
+	}
+	if groupID >= 0 {
+		if err := os.Chown(auditPath, -1, groupID); err != nil {
+			return 0600, fmt.Errorf("set audit reader group on %q: %w", auditPath, err)
+		}
+	}
+	if err := os.Chmod(auditPath, fileMode); err != nil {
+		return 0600, fmt.Errorf("set audit log permissions on %q: %w", auditPath, err)
+	}
+	return fileMode, nil
+}
+
+type acceptNotifyingListener struct {
+	net.Listener
+	ready chan struct{}
+	once  sync.Once
+}
+
+func (l *acceptNotifyingListener) Accept() (net.Conn, error) {
+	l.once.Do(func() { close(l.ready) })
+	return l.Listener.Accept()
+}
+
 func run(ctx context.Context) error {
 	signalpkg.ResetShutdown()
 	startTime := time.Now()
@@ -826,6 +908,25 @@ func run(ctx context.Context) error {
 		// If we get here, we're either the child or daemonization failed
 	}
 
+	// Prepare system paths and the service identity before loading the full
+	// configuration. The early startup peek above is the only configuration
+	// read needed before this root phase.
+	paths := config.GetAppPaths(configDir, dataDir)
+	if logDir != "" {
+		paths.Log = logDir
+	}
+	appName := system.ServiceUserName()
+	dirsToOwn := startupDirectoriesToOwn(paths, false)
+	if !testMode {
+		uid, gid, err := system.EnsureSystemUser(appName, dirsToOwn)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Failed to ensure system user: %v\n", err)
+			requestExit(1)
+		} else if system.IsRunningAsRoot() && uid > 0 {
+			fmt.Printf(terminal.UserIcon()+" Running as user %s (uid=%d, gid=%d)\n", appName, uid, gid)
+		}
+	}
+
 	// Load configuration
 	appConfig, configPath, err := config.LoadAppConfig(configDir, dataDir)
 	if err != nil {
@@ -843,9 +944,16 @@ func run(ctx context.Context) error {
 	if runtimeConfig.I2PSet {
 		appConfig.Server.I2P.Enabled = runtimeConfig.I2P
 	}
+	if appConfig.Server.I2P.Enabled {
+		dirsToOwn = startupDirectoriesToOwn(paths, true)
+		if !testMode && system.IsRunningAsRoot() {
+			if _, _, err := system.EnsureSystemUser(appName, dirsToOwn); err != nil {
+				fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Failed to prepare I2P directories: %v\n", err)
+				requestExit(1)
+			}
+		}
+	}
 
-	// Get paths early so we can override log directory
-	paths := config.GetAppPaths(configDir, dataDir)
 	updateAttempt := maintenance.PendingUpdateAttemptFromEnvironment()
 	updateManager := maintenance.NewMaintenanceManager(paths.Config, paths.Data, version.GetVersion())
 	updateManager.SetBuildEpoch(buildEpoch())
@@ -855,43 +963,78 @@ func run(ctx context.Context) error {
 	}
 	defer updateReadiness.Stop()
 
-	// Ensure system user/group and set directory ownership per AI.md PART 23
-	// "Binary handles EVERYTHING else: directories, permissions, user/group, Tor, etc."
-	appName := system.ServiceUserName()
+	logDirMode := os.FileMode(0755)
+	if !system.IsRunningAsRoot() {
+		logDirMode = 0700
+	}
+	if err := os.MkdirAll(paths.Log, logDirMode); err != nil {
+		fmt.Fprintf(os.Stderr, terminal.WarningIcon()+" Failed to create log directory %s: %v\n", paths.Log, err)
+	} else if err := os.Chmod(paths.Log, logDirMode); err != nil {
+		fmt.Fprintf(os.Stderr, terminal.WarningIcon()+" Failed to set log directory permissions on %s: %v\n", paths.Log, err)
+	}
 
-	// Create user and chown directories (only if running as root)
-	// Include db subdirectory for SQLite database and the Tor data/site
-	// directories per AI.md PART 23 step 8b — Tor dirs must exist and be
-	// owned by the service user before privilege drop, not created later
-	// by the Tor goroutine (which raced the drop and caused permission
-	// errors on the hidden-service key file).
-	dirsToOwn := startupDirectoriesToOwn(paths, appConfig.Server.I2P.Enabled)
-	if !testMode {
-		uid, gid, err := system.EnsureSystemUser(appName, dirsToOwn)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Failed to ensure system user: %v\n", err)
-			requestExit(1)
-		} else if system.IsRunningAsRoot() && uid > 0 {
-			fmt.Printf(terminal.UserIcon()+" Running as user %s (uid=%d, gid=%d)\n", appName, uid, gid)
+	auditFileMode, auditPermissionErr := prepareAuditLogPermissions(paths.Log, appConfig.Server.Logs.Audit, startedElevated)
+	if auditPermissionErr != nil {
+		fmt.Fprintf(os.Stderr, terminal.WarningIcon()+" Audit log permission setup failed: %v\n", auditPermissionErr)
+	}
+
+	// Apply command line overrides after config and runtime paths are resolved.
+	if err := applyServerOverrides(appConfig, address, port, baseURL, modeStr, configPath); err != nil {
+		fmt.Fprintf(os.Stderr, terminal.WarningIcon()+" Failed to persist port to config: %v\n", err)
+	}
+
+	// Bind privileged listeners while root is still available. Unprivileged
+	// listeners are opened after services start and privileges are dropped.
+	httpPort, httpsPort := config.ParsePorts(appConfig.Server.Port, appConfig.Server.SSL.Enabled)
+	var httpListener, httpsListener net.Listener
+	if loadedServerConfig != nil && loadedServerConfig.Runtime.Listener != nil {
+		httpListener = loadedServerConfig.Runtime.Listener
+		httpPort = strconv.Itoa(httpListener.Addr().(*net.TCPAddr).Port)
+		httpsPort = ""
+	} else {
+		for _, listener := range []struct {
+			port   string
+			target *net.Listener
+		}{{httpPort, &httpListener}, {httpsPort, &httpsListener}} {
+			portNumber, parseErr := strconv.Atoi(listener.port)
+			if parseErr != nil || portNumber >= 1024 {
+				continue
+			}
+			addr := net.JoinHostPort(strings.Trim(appConfig.Server.Address, "[]"), listener.port)
+			*listener.target, err = netutil.ListenTCP(addr)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Failed to bind privileged listener %s: %v\n", addr, err)
+				requestExit(1)
+			}
 		}
 	}
+	primaryPort := httpsPort
+	primaryIsHTTPS := true
+	if primaryPort == "" {
+		primaryPort = httpPort
+		primaryIsHTTPS = false
+	}
+	listenAddr := net.JoinHostPort(strings.Trim(appConfig.Server.Address, "[]"), primaryPort)
 
-	// Override log directory if specified
-	if logDir != "" {
-		paths.Log = logDir
+	// Bind privileged sockets and secure the audit log before dropping root;
+	// database and service initialization then runs under the service identity.
+	if !testMode && system.ShouldDropPrivileges() {
+		if err := system.DropPrivileges(appName, paths.Config, paths.Data); err != nil {
+			fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Failed to drop privileges: %v\n", err)
+			requestExit(1)
+		}
+		fmt.Printf(terminal.UserIcon()+" Dropped privileges to %s\n", appName)
+	}
+	logger, err := logging.NewAppLogger(appConfig)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Logger initialization failed: %v\n", err)
+		return fmt.Errorf("initialize required logging: %w", err)
+	}
+	defer logger.Close()
+	if err := logger.SetAuditFileMode(auditFileMode); err != nil {
+		fmt.Fprintf(os.Stderr, terminal.WarningIcon()+" Audit log file mode update failed: %v\n", err)
 	}
 
-	// Write PID file per AI.md PART 8. The default path comes from paths.PIDFile
-	// (already resolved from --pid > PID_FILE > OS default by GetAppPaths), so a
-	// bare `vidveil server` still gets the documented PID file rather than none.
-	// A --pid/PID_FILE value is an explicit operator request and always wins;
-	// otherwise the server.pidfile config key decides (default true).
-	// Uses signal package which handles stale PID detection per AI.md PART 8
-	// - Checks if PID file exists and process is running
-	// - Verifies process is actually our binary (not PID reuse)
-	// - Removes stale PID files automatically
-	// Containers never get a PID file per AI.md PART 8: the runtime supervises the
-	// process and PIDs are namespace-local, so a shared-volume PID file is misleading
 	pidFileExplicit := runtimeConfig.PIDFileSet || os.Getenv("PID_FILE") != ""
 	if pidFile == "" {
 		pidFile = paths.PIDFile
@@ -904,18 +1047,13 @@ func run(ctx context.Context) error {
 		defer func() { _ = signalpkg.RemovePIDFile(pidFile) }()
 	}
 
-	// Apply command line overrides after config and runtime paths are resolved.
-	if err := applyServerOverrides(appConfig, address, port, baseURL, modeStr, configPath); err != nil {
-		fmt.Fprintf(os.Stderr, terminal.WarningIcon()+" Failed to persist port to config: %v\n", err)
-	}
-
 	// Initialize database per AI.md PART 10
 	// VidVeil is stateless/privacy-first: only server.db (admin/config/audit).
 	// The project definition excludes regular user accounts, organizations, and custom domains.
-	migrationMgr, err := openConfiguredSchemaManager(appConfig, configDir, dataDir)
+	migrationMgr, err := openStartupSchemaManager(appConfig, configDir, dataDir)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Failed to initialize database: %v\n", err)
-		requestExit(1)
+		return fmt.Errorf("failed to prepare database: %w", err)
 	}
 	defer func() { _ = migrationMgr.Close() }()
 
@@ -957,18 +1095,11 @@ func run(ctx context.Context) error {
 		fmt.Fprintf(os.Stderr, terminal.WarningIcon()+" GeoIP service initialization failed: %v\n", err)
 	}
 
-	// Initialize logger per PART 11
-	logger, err := logging.NewAppLogger(appConfig)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, terminal.WarningIcon()+" Logger initialization failed: %v\n", err)
-		// Create a basic logger that doesn't write to files
-		logger = &logging.AppLogger{}
-	}
+	// Attach database-backed audit mirroring after database initialization.
 	logger.SetAuditMirror(func(entry logging.AuditEntry) error {
 		return migrationMgr.InsertAuditMirror(context.Background(), entry)
 	})
 	logger.ReportAuditChainIssue()
-	defer logger.Close()
 	for _, key := range appConfig.GeneratedSecretKeys {
 		logger.Audit("config.secret_generated", "system", "system", "", "success", map[string]interface{}{"key_name": key})
 	}
@@ -1571,43 +1702,6 @@ func run(ctx context.Context) error {
 	configWatcher.Start()
 	defer configWatcher.Stop()
 
-	// Per AI.md PART 15: split the configured port into HTTP and HTTPS ports.
-	// Single port = HTTP (or HTTPS when 443 / ssl.enabled); dual "80,443" = HTTP + HTTPS.
-	httpPort, httpsPort := config.ParsePorts(appConfig.Server.Port, appConfig.Server.SSL.Enabled)
-
-	// Per AI.md PART 23: bind privileged ports as root BEFORE starting the goroutine
-	// so we can drop privileges while still in the main goroutine.
-	// This satisfies: "Bind privileged ports as root, then drop"
-	var httpListener, httpsListener net.Listener
-	if loadedServerConfig != nil && loadedServerConfig.Runtime.Listener != nil {
-		httpListener = loadedServerConfig.Runtime.Listener
-		httpPort = strconv.Itoa(httpListener.Addr().(*net.TCPAddr).Port)
-		httpsPort = ""
-	} else if httpPort != "" {
-		addr := net.JoinHostPort(strings.Trim(appConfig.Server.Address, "[]"), httpPort)
-		httpListener, err = srv.Listen(addr)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Failed to bind %s: %v\n", addr, err)
-			requestExit(1)
-		}
-	}
-	if httpsPort != "" {
-		addr := net.JoinHostPort(strings.Trim(appConfig.Server.Address, "[]"), httpsPort)
-		httpsListener, err = srv.Listen(addr)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Failed to bind %s: %v\n", addr, err)
-			requestExit(1)
-		}
-	}
-
-	// Primary listener drives the startup banner: HTTPS when present, else HTTP.
-	primaryPort := httpsPort
-	primaryIsHTTPS := true
-	if primaryPort == "" {
-		primaryPort = httpPort
-		primaryIsHTTPS = false
-	}
-	listenAddr := net.JoinHostPort(strings.Trim(appConfig.Server.Address, "[]"), primaryPort)
 	// Re-apply ownership immediately before dropping privileges per AI.md PART 23
 	// step 8c — catches files created since the initial EnsureSystemUser call
 	// above (step 15's database file, downloaded GeoIP databases), which the
@@ -1618,16 +1712,28 @@ func run(ctx context.Context) error {
 			requestExit(1)
 		}
 	}
-
-	// Drop privileges to the vidveil system user after port is bound per AI.md PART 23.
-	// ShouldDropPrivileges() returns true only on Unix when current uid == 0.
-	if !testMode && system.ShouldDropPrivileges() {
-		if err := system.DropPrivileges(appName, paths.Config, paths.Data); err != nil {
-			fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Failed to drop privileges: %v\n", err)
-			requestExit(1)
+	for _, listener := range []struct {
+		port   string
+		target *net.Listener
+	}{{httpPort, &httpListener}, {httpsPort, &httpsListener}} {
+		if listener.port == "" || *listener.target != nil {
+			continue
 		}
-		fmt.Printf(terminal.UserIcon()+" Dropped privileges to %s\n", appName)
+		addr := net.JoinHostPort(strings.Trim(appConfig.Server.Address, "[]"), listener.port)
+		*listener.target, err = netutil.ListenTCP(addr)
+		if err != nil {
+			logger.Error("listener bind failed", map[string]interface{}{"address": addr, "error": err.Error()})
+		}
 	}
+	if httpListener == nil && httpsListener == nil {
+		return errors.New("no configured HTTP listener could be bound")
+	}
+	if httpsListener != nil {
+		primaryPort, primaryIsHTTPS = httpsPort, true
+	} else {
+		primaryPort, primaryIsHTTPS = httpPort, false
+	}
+	listenAddr = net.JoinHostPort(strings.Trim(appConfig.Server.Address, "[]"), primaryPort)
 
 	if appConfig.Server.I2P.Enabled {
 		go func() {
@@ -1727,9 +1833,54 @@ func run(ctx context.Context) error {
 		close(torStartupComplete)
 	}
 
-	// Start server goroutine — serves on the pre-bound listener
+	// Start server goroutine — serves on the pre-bound listener.
+	signalReady := make(chan struct{})
 	serverErrors := make(chan error, 1)
 	go func() {
+		serverReady := make([]<-chan struct{}, 0, 2)
+		startServing := func(listener net.Listener, serve func(net.Listener) error, label string) {
+			if listener == nil {
+				return
+			}
+			ready := make(chan struct{})
+			serverReady = append(serverReady, ready)
+			notifyingListener := &acceptNotifyingListener{Listener: listener, ready: ready}
+			go func() {
+				if err := serve(notifyingListener); err != nil && err != http.ErrServerClosed && !errors.Is(err, net.ErrClosed) {
+					serverErrors <- fmt.Errorf("%s: %w", label, err)
+				}
+			}()
+		}
+		if httpListener != nil && httpsListener != nil {
+			startServing(httpListener, func(listener net.Listener) error { return srv.ServeHTTPRedirectOn(listener, httpsPort) }, "HTTP redirect server")
+		} else {
+			startServing(httpListener, srv.ServeOn, "HTTP server")
+		}
+		startServing(httpsListener, srv.ServeTLSOn, "HTTPS server")
+		for _, ready := range serverReady {
+			select {
+			case <-ready:
+			case err := <-serverErrors:
+				serverErrors <- err
+				return
+			case <-time.After(5 * time.Second):
+				serverErrors <- errors.New("HTTP listener did not begin accepting connections within 5 seconds")
+				return
+			}
+		}
+		if loadedServerConfig != nil && loadedServerConfig.Runtime.Ready != nil {
+			select {
+			case <-loadedServerConfig.Runtime.Ready:
+			default:
+				close(loadedServerConfig.Runtime.Ready)
+			}
+		}
+		select {
+		case <-signalReady:
+		case <-ctx.Done():
+			return
+		}
+
 		// Per AI.md PART 8: Display Rules
 		// - Never show: 0.0.0.0, 127.0.0.1, localhost
 		// - Show only: One address, the most relevant
@@ -1813,7 +1964,7 @@ func run(ctx context.Context) error {
 		serverbanner.PrintServerStartupBanner(serverbanner.ServerBannerInfo{
 			AppName:         "VidVeil",
 			Version:         version.GetVersion(),
-			AppMode:         appConfig.Server.Mode,
+			AppMode:         mode.AppModeString(),
 			StartupDatetime: formatServerStartupTime(time.Now()),
 			URLs:            startupBannerURLs(displayURL),
 			OnionAddress:    onionAddress,
@@ -1835,36 +1986,6 @@ func run(ctx context.Context) error {
 		}
 		fmt.Println()
 
-		// Serve on the pre-bound listeners (bound before privilege drop above)
-		// per AI.md PART 15. In dual mode the HTTP listener serves ACME challenges
-		// and 301-redirects to HTTPS; the HTTPS listener terminates TLS.
-		if httpListener != nil {
-			if httpsListener != nil {
-				// Dual-port: HTTP listener does ACME + HTTPS redirect
-				go func() {
-					if err := srv.ServeHTTPRedirectOn(httpListener, httpsPort); err != nil && err != http.ErrServerClosed {
-						serverErrors <- fmt.Errorf("HTTP redirect server: %w", err)
-					}
-				}()
-			} else {
-				// HTTP-only
-				go func() {
-					if err := srv.ServeOn(httpListener); err != nil && err != http.ErrServerClosed {
-						serverErrors <- fmt.Errorf("HTTP server: %w", err)
-					}
-				}()
-				if loadedServerConfig != nil && loadedServerConfig.Runtime.Ready != nil {
-					close(loadedServerConfig.Runtime.Ready)
-				}
-			}
-		}
-		if httpsListener != nil {
-			go func() {
-				if err := srv.ServeTLSOn(httpsListener); err != nil && err != http.ErrServerClosed {
-					serverErrors <- fmt.Errorf("HTTPS server: %w", err)
-				}
-			}()
-		}
 		if updateReadiness != nil {
 			readyListener := httpListener
 			useTLS := false
@@ -1881,15 +2002,24 @@ func run(ctx context.Context) error {
 				return
 			}
 		}
-		if loadedServerConfig != nil && loadedServerConfig.Runtime.Ready != nil {
-			select {
-			case <-loadedServerConfig.Runtime.Ready:
-			default:
-				close(loadedServerConfig.Runtime.Ready)
-			}
-		}
 		srv.NotifyLifecycle(false, "")
 	}()
+
+	// Register signals after the listeners begin accepting and before the banner,
+	// matching AI.md PART 8 startup steps 18–20.
+	signalpkg.SetLogReopenFunc(func() { logger.Reopen() })
+	signalpkg.SetStatusDumpFunc(func() {
+		fmt.Fprintf(os.Stderr, "[STATUS] Server running on %s\n", net.JoinHostPort(strings.Trim(appConfig.Server.Address, "[]"), appConfig.Server.Port))
+		fmt.Fprintf(os.Stderr, "[STATUS] Mode: %s, Debug: %v\n", appConfig.Server.Mode, mode.IsDebugEnabled())
+		fmt.Fprintf(os.Stderr, "[STATUS] Uptime: %v\n", time.Since(startTime))
+	})
+	signalContext, cancelSignalWait := context.WithCancel(ctx)
+	defer cancelSignalWait()
+	shutdownSignal := make(chan os.Signal, 1)
+	go func() {
+		shutdownSignal <- signalpkg.WaitForShutdown(signalContext)
+	}()
+	close(signalReady)
 
 	// DB health monitor — auto-enters/exits maintenance mode per AI.md PART 5/6.
 	// Maintenance mode triggers ONLY for DB connection failure or file-write failure.
@@ -2011,28 +2141,9 @@ func run(ctx context.Context) error {
 		}()
 	}
 
-	// Configure signal handlers per AI.md PART 8
-	// SIGUSR1 (10) → Reopen logs (log rotation)
-	// SIGUSR2 (12) → Status dump
-	signalpkg.SetLogReopenFunc(func() {
-		logger.Reopen()
-	})
-	signalpkg.SetStatusDumpFunc(func() {
-		// Dump status to stderr
-		fmt.Fprintf(os.Stderr, "[STATUS] Server running on %s\n", net.JoinHostPort(strings.Trim(appConfig.Server.Address, "[]"), appConfig.Server.Port))
-		fmt.Fprintf(os.Stderr, "[STATUS] Mode: %s, Debug: %v\n", appConfig.Server.Mode, mode.IsDebugEnabled())
-		fmt.Fprintf(os.Stderr, "[STATUS] Uptime: %v\n", time.Since(startTime))
-	})
-
 	// Wait for shutdown signal per AI.md PART 8
 	// Handles: SIGTERM(15), SIGINT(2), SIGQUIT(3), SIGRTMIN+3(37)
 	// Ignores: SIGHUP(1) - config auto-reloads via file watcher
-	signalContext, cancelSignalWait := context.WithCancel(ctx)
-	defer cancelSignalWait()
-	shutdownSignal := make(chan os.Signal, 1)
-	go func() {
-		shutdownSignal <- signalpkg.WaitForShutdown(signalContext)
-	}()
 	var sig os.Signal
 	select {
 	case sig = <-shutdownSignal:
@@ -4544,6 +4655,9 @@ func isDatabaseEmpty(configDir, dataDir string) bool {
 func initializeRecoveredDatabase(ctx context.Context, manager *database.SchemaManager, appConfig *config.AppConfig, configPath, configDir, dataDir string) error {
 	if manager == nil || manager.GetAppDatabase() == nil {
 		return fmt.Errorf("database manager is unavailable")
+	}
+	if err := manager.RefreshHandles(ctx); err != nil {
+		return err
 	}
 	store := manager.GetAppDatabase()
 	manager.RegisterDefaultMigrations()

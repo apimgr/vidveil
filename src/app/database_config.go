@@ -13,8 +13,24 @@ import (
 )
 
 func openConfiguredSchemaManager(appConfig *config.AppConfig, configDir, dataDir string) (*database.SchemaManager, error) {
+	databaseConfig, err := configuredDatabaseConfig(appConfig, configDir, dataDir)
+	if err != nil {
+		return nil, err
+	}
+	return database.NewSchemaManagerWithConfig(databaseConfig)
+}
+
+func openStartupSchemaManager(appConfig *config.AppConfig, configDir, dataDir string) (*database.SchemaManager, error) {
+	databaseConfig, err := configuredDatabaseConfig(appConfig, configDir, dataDir)
+	if err != nil {
+		return nil, err
+	}
+	return database.NewStartupSchemaManagerWithConfig(databaseConfig), nil
+}
+
+func configuredDatabaseConfig(appConfig *config.AppConfig, configDir, dataDir string) (database.DatabaseConfig, error) {
 	if appConfig == nil {
-		return nil, fmt.Errorf("application configuration is unavailable")
+		return database.DatabaseConfig{}, fmt.Errorf("application configuration is unavailable")
 	}
 	appPaths := config.GetAppPaths(configDir, dataDir)
 	databaseURL := appConfig.Server.Database.URL
@@ -43,12 +59,11 @@ func openConfiguredSchemaManager(appConfig *config.AppConfig, configDir, dataDir
 			path := strings.TrimPrefix(databaseConfig.Path, "file:")
 			path, _, _ = strings.Cut(path, "?")
 			if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
-				return nil, fmt.Errorf("create SQLite database directory: %w", err)
+				return database.DatabaseConfig{}, fmt.Errorf("create SQLite database directory: %w", err)
 			}
 		}
 	}
-
-	return database.NewSchemaManagerWithConfig(databaseConfig)
+	return databaseConfig, nil
 }
 
 func parseCacheDuration(value string, fallback time.Duration) time.Duration {

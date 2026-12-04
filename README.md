@@ -276,6 +276,9 @@ default and has no suffix form.
 During automatic maintenance, the health endpoint's `maintenance` object
 provides public-safe recovery state and fix guidance. Detailed diagnostics are
 available in the server log; there is no separate `/api/v1/status` endpoint.
+Database maintenance returns `503` for server-side writes until recovery;
+cookie-only consent, opt-out, and announcement-dismissal forms remain
+available because they do not depend on server storage.
 `server.maintenance.self_healing.max_attempts: 0` retries without a limit. A
 positive limit stops retries after that many failed checks, records an exhausted
 health state, and requires correcting the cause and restarting the service.

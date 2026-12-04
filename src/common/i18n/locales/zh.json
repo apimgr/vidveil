@@ -134,6 +134,7 @@
   "app.tagline": "尊重隐私的成人视频元搜索",
   "banner.dismiss_label": "关闭公告",
   "cli.headless.no_interactive": "没有可用的显示器或交互式终端。请提供命令，或在终端中运行客户端。",
+  "cli.running_in_mode_label": "运行模式",
   "cli.privilege.declined": "已拒绝提升权限",
   "cli.privilege.prompt_unix": "{action}需要更高权限。\n\n是否使用 sudo 提权？[Y/n]：",
   "cli.privilege.prompt_windows": "{action}需要更高权限。\n\n是否使用 UAC 提权？[Y/n]：",

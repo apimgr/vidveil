@@ -134,6 +134,7 @@
   "app.tagline": "محرك بحث فيديو للبالغين يحترم الخصوصية",
   "banner.dismiss_label": "إغلاق الإعلان",
   "cli.headless.no_interactive": "لا تتوفر شاشة أو طرفية تفاعلية. أدخل أمرًا أو شغّل العميل في طرفية.",
+  "cli.running_in_mode_label": "وضع التشغيل",
   "cli.privilege.declined": "تم رفض تصعيد الامتيازات",
   "cli.privilege.prompt_unix": "يتطلب {action} امتيازات مرتفعة.\n\nهل تريد التصعيد باستخدام sudo؟ [Y/n]: ",
   "cli.privilege.prompt_windows": "يتطلب {action} امتيازات مرتفعة.\n\nهل تريد التصعيد باستخدام UAC؟ [Y/n]: ",

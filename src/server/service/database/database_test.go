@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -438,6 +439,44 @@ func TestHandleQueryError_NonNilReturnsError(t *testing.T) {
 }
 
 // --- SchemaManager ---
+
+func TestStartupSchemaManagerRetriesDatabaseOpen(t *testing.T) {
+	base := t.TempDir()
+	databaseParent := filepath.Join(base, "db")
+	if err := os.WriteFile(databaseParent, []byte("block"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	manager := NewStartupSchemaManagerWithConfig(DatabaseConfig{
+		Driver: DriverSQLite,
+		Path:   filepath.Join(databaseParent, "server.db"),
+	})
+	if manager == nil || manager.GetAppDatabase() == nil {
+		t.Fatal("startup schema manager did not retain an unavailable database")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := manager.RefreshHandles(ctx); err == nil {
+		t.Fatal("RefreshHandles succeeded while the database parent was a file")
+	}
+	if err := os.Remove(databaseParent); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(databaseParent, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.RefreshHandles(ctx); err != nil {
+		t.Fatalf("RefreshHandles after repairing the path: %v", err)
+	}
+	if manager.db == nil || manager.readDB == nil {
+		t.Fatal("RefreshHandles did not restore schema manager handles")
+	}
+	if err := manager.EnsureSchema(); err != nil {
+		t.Fatalf("EnsureSchema after recovery: %v", err)
+	}
+	if err := manager.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
 
 // TestNewSchemaManager_InMemory verifies SchemaManager opens in-memory SQLite.
 func TestNewSchemaManager_InMemory(t *testing.T) {

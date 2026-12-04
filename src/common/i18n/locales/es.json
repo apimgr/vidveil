@@ -134,6 +134,7 @@
   "app.tagline": "Metabuscador de videos para adultos con respeto a la privacidad",
   "banner.dismiss_label": "Descartar aviso",
   "cli.headless.no_interactive": "No hay pantalla ni terminal interactiva disponible. Proporciona un comando o ejecuta el cliente en una terminal.",
+  "cli.running_in_mode_label": "Modo de ejecución",
   "cli.privilege.declined": "Se rechazó la elevación de privilegios",
   "cli.privilege.prompt_unix": "{action} requiere privilegios elevados.\n\n¿Elevar con sudo? [y/n]: ",
   "cli.privilege.prompt_windows": "{action} requiere privilegios elevados.\n\n¿Elevar con UAC? [y/n]: ",

@@ -956,10 +956,10 @@ func (l *AppLogger) addFileOutput(name, path, rotate, format, keep string) error
 	rotCfg := parseRotationString(rotate)
 	rotCfg.Keep, rotCfg.KeepFor, rotCfg.KeepForever = parseKeepRetention(keep)
 
-	// PART 11 "Audit Log Integrity": audit.log MUST be 0640 (rw-r-----), not
-	// world-readable. All other logs keep the 0644 default.
+	// Audit entries are private by default. System-mode group access is
+	// prepared before privilege drop by the startup permission phase.
 	if name == "audit" {
-		rotCfg.FileMode = 0640
+		rotCfg.FileMode = 0600
 		rotCfg.DisableSize = !rotationHasMaxSize(rotate)
 		if rotCfg.DisableSize {
 			rotCfg.MaxSize = ""
@@ -978,9 +978,12 @@ func (l *AppLogger) addFileOutput(name, path, rotate, format, keep string) error
 	}
 
 	// OpenFile's mode only applies on create; explicitly tighten an
-	// already-existing audit.log that a prior run may have left at 0644.
+	// existing audit log to the private default when no reader group is active.
 	if name == "audit" {
-		_ = os.Chmod(path, 0640)
+		if err := os.Chmod(path, 0600); err != nil {
+			_ = rf.Close()
+			return fmt.Errorf("secure audit log %q: %w", path, err)
+		}
 		l.auditPath = path
 		l.auditAnchor = AuditAnchorPath(path)
 		rf.beforeRotate = l.prepareAuditRotation
@@ -990,6 +993,25 @@ func (l *AppLogger) addFileOutput(name, path, rotate, format, keep string) error
 	if format != "" {
 		l.outputFormats[name] = format
 	}
+	return nil
+}
+
+func (l *AppLogger) SetAuditFileMode(mode os.FileMode) error {
+	if mode != 0600 && mode != 0640 {
+		return fmt.Errorf("unsupported audit log mode %04o", mode)
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	rf, ok := l.outputs["audit"].(*RotatingFile)
+	if !ok {
+		return nil
+	}
+	rf.mu.Lock()
+	defer rf.mu.Unlock()
+	if err := rf.file.Chmod(mode); err != nil {
+		return fmt.Errorf("set audit log mode %04o: %w", mode, err)
+	}
+	rf.fileMode = mode
 	return nil
 }
 

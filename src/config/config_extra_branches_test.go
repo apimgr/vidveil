@@ -32,7 +32,20 @@ func TestLoadAppConfig_InvalidYAML_FallsBackToDefault(t *testing.T) {
 	}
 }
 
-	// ── LoadAppConfig: DATABASE_DIR env overrides the default SQLite path ─────────
+func TestValidateConfigAuditLogPermissionsValues(t *testing.T) {
+	cfg := DefaultAppConfig()
+	cfg.Server.Logs.Audit.Filename = "../outside.log"
+	cfg.Server.Logs.Audit.Group = "bad group"
+	validateConfig(cfg)
+	if cfg.Server.Logs.Audit.Filename != "audit.log" {
+		t.Errorf("invalid audit filename = %q, want audit.log", cfg.Server.Logs.Audit.Filename)
+	}
+	if cfg.Server.Logs.Audit.Group != "" {
+		t.Errorf("invalid audit group = %q, want empty", cfg.Server.Logs.Audit.Group)
+	}
+}
+
+// ── LoadAppConfig: DATABASE_DIR env overrides the default SQLite path ─────────
 
 func TestLoadAppConfig_DatabaseDirEnv_OverridesDefault(t *testing.T) {
 	dir := t.TempDir()

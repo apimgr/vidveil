@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/apimgr/vidveil/src/server/service/logging"
@@ -29,6 +30,34 @@ type SchemaManager struct {
 	appDB  *AppDatabase
 	dbPath string
 	driver Driver
+}
+
+// NewStartupSchemaManagerWithConfig retains the configured database target
+// when it is unavailable so the server can start in maintenance and retry it.
+func NewStartupSchemaManagerWithConfig(cfg DatabaseConfig) *SchemaManager {
+	manager, err := NewSchemaManagerWithConfig(cfg)
+	if err == nil {
+		return manager
+	}
+	return &SchemaManager{
+		appDB:  &AppDatabase{connectMu: &sync.Mutex{}, driver: normalizeDriver(cfg.Driver), config: cfg},
+		dbPath: cfg.Path,
+		driver: normalizeDriver(cfg.Driver),
+	}
+}
+
+// RefreshHandles reconnects an unavailable startup database and updates the
+// schema manager's raw handles before migrations are retried.
+func (sm *SchemaManager) RefreshHandles(ctx context.Context) error {
+	if sm == nil || sm.appDB == nil {
+		return errors.New("database manager is unavailable")
+	}
+	if err := sm.appDB.PingContext(ctx); err != nil {
+		return err
+	}
+	sm.db = sm.appDB.db
+	sm.readDB = sm.appDB.readDB
+	return nil
 }
 
 func (sm *SchemaManager) writeExec(ctx context.Context, query string, args ...any) error {

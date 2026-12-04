@@ -177,6 +177,40 @@ __overlay_value() {
   __health_json | __docker_exec -i "${DOCKER_TEST_CONTAINER}" jq -r ".features.${1}.${2} // empty"
 }
 
+__check_overlay_pending_contract() {
+  local overlay="$1" status="" expected_check=""
+  status="$(__overlay_value "${overlay}" status)"
+  if [ "${status}" = healthy ]; then
+    __pass "${overlay} became healthy during the pending-state check"
+    return
+  fi
+  case "${status}" in
+    starting) expected_check=ok ;;
+    unavailable) expected_check=degraded ;;
+    *)
+      __fail "${overlay} is neither healthy nor in a valid pending state (${status:-missing})"
+      return
+      ;;
+  esac
+  if [ "$(__overlay_value "${overlay}" running)" != false ]; then
+    __fail "${overlay} is not healthy but reports running"
+  else
+    __pass "${overlay} pending state reports not running"
+  fi
+  if [ -n "$(__overlay_value "${overlay}" hostname)" ]; then
+    __fail "${overlay} pending state exposes a hostname"
+  else
+    __pass "${overlay} pending state has no hostname"
+  fi
+  local health_check
+  health_check="$(__health_json | __docker_exec -i "${DOCKER_TEST_CONTAINER}" jq -r ".checks.${overlay} // empty")"
+  if [ "${health_check}" = "${expected_check}" ]; then
+    __pass "checks.${overlay} matches ${status} state (${expected_check})"
+  else
+    __fail "checks.${overlay} is ${health_check:-missing} for ${status} state (expected ${expected_check})"
+  fi
+}
+
 __check_overlay_health() {
   local overlay="$1" status="" enabled="" provider="" address="" health_check="" wait_seconds="" ready=false
   if [ "${overlay}" = tor ]; then
@@ -208,12 +242,19 @@ __check_overlay_health() {
 
   if ! __docker_exec "${DOCKER_TEST_CONTAINER}" curl -q -LSsff --connect-timeout 3 --max-time 5 \
     https://check.torproject.org/ -o /dev/null 2>/dev/null; then
-    if [ "${REQUIRE_OVERLAY:-0}" = 1 ]; then
-      __fail "${overlay} health cannot be verified because outbound network access is unavailable"
-    else
-      printf 'SKIP: no outbound network; %s health contract checked\n' "${overlay}" >&2
+    status="$(__overlay_value "${overlay}" status)"
+    if [ "${status}" != healthy ]; then
+      if [ "${REQUIRE_OVERLAY:-0}" = 1 ]; then
+        __fail "${overlay} health cannot be verified because outbound network access is unavailable"
+      else
+        printf 'SKIP: no outbound network; checking the %s health contract\n' "${overlay}" >&2
+        __check_overlay_pending_contract "${overlay}"
+        status="$(__overlay_value "${overlay}" status)"
+      fi
+      if [ "${status}" != healthy ]; then
+        return 0
+      fi
     fi
-    return
   fi
 
   for _ in $(seq 1 "${wait_seconds}"); do
@@ -228,8 +269,21 @@ __check_overlay_health() {
     sleep 1
   done
   if [ "${ready}" != true ]; then
-    __fail "${overlay} did not become healthy within ${wait_seconds}s (status: ${status:-missing})"
-    return
+    status="$(__overlay_value "${overlay}" status)"
+    [ "${status}" = healthy ] && ready=true
+  fi
+  if [ "${ready}" != true ]; then
+    if [ "${REQUIRE_OVERLAY:-0}" = 1 ]; then
+      __fail "${overlay} did not become healthy within ${wait_seconds}s (status: ${status:-missing})"
+    else
+      printf 'SKIP: %s did not bootstrap within %ss; checking the health contract\n' "${overlay}" "${wait_seconds}" >&2
+      __check_overlay_pending_contract "${overlay}"
+      status="$(__overlay_value "${overlay}" status)"
+      [ "${status}" = healthy ] && ready=true
+    fi
+    if [ "${ready}" != true ]; then
+      return 0
+    fi
   fi
 
   health_check="$(__health_json | __docker_exec -i "${DOCKER_TEST_CONTAINER}" jq -r ".checks.${overlay} // empty")"

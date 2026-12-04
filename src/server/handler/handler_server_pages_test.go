@@ -400,6 +400,30 @@ func TestTrackingJavaScriptRequiresConsent(t *testing.T) {
 	}
 }
 
+func TestConsentSubmitAcceptsOnlyDocumentedChoices(t *testing.T) {
+	h := newServerHandler(t)
+	request := httptest.NewRequest(http.MethodPost, "/server/consent", strings.NewReader("choice=accept"))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	request.Header.Set("Referer", "https://example.test/search?q=video")
+	response := httptest.NewRecorder()
+	h.ConsentSubmit(response, request)
+	if response.Code != http.StatusSeeOther || response.Header().Get("Location") != "/search?q=video" {
+		t.Fatalf("valid consent choice: status=%d location=%q", response.Code, response.Header().Get("Location"))
+	}
+	cookie := response.Result().Cookies()
+	if len(cookie) == 0 || cookie[0].Name != "cookie_consent" {
+		t.Fatalf("valid consent choice did not set cookie: %#v", cookie)
+	}
+
+	invalid := httptest.NewRequest(http.MethodPost, "/server/consent", strings.NewReader("choice=unknown"))
+	invalid.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	invalidResponse := httptest.NewRecorder()
+	h.ConsentSubmit(invalidResponse, invalid)
+	if invalidResponse.Code != http.StatusBadRequest {
+		t.Fatalf("invalid consent choice: status=%d, want %d", invalidResponse.Code, http.StatusBadRequest)
+	}
+}
+
 func TestExternalOnlyTrackingProviderOmitsInitializerAndReturnsNotFound(t *testing.T) {
 	cfg := config.TrackingConfig{Type: "fathom", ID: "site-id"}
 	req := httptest.NewRequest(http.MethodGet, "/server/tracking.js", nil)

@@ -15,7 +15,7 @@ import (
 	"github.com/apimgr/vidveil/src/config"
 )
 
-// ── File mode (PART 11: audit.log is 0640) ────────────────────────────────────
+// ── File mode ────────────────────────────────────────────────────────────────
 
 // A configured FileMode is applied to the created log file.
 func TestNewRotatingFile_HonorsFileMode(t *testing.T) {
@@ -54,6 +54,28 @@ func TestNewRotatingFile_DefaultFileMode(t *testing.T) {
 	}
 	if got := info.Mode().Perm(); got != 0644 {
 		t.Fatalf("default log mode = %o, want 0644", got)
+	}
+}
+
+func TestNewAppLogger_AuditLogUsesPrivateDefaultMode(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "audit.log")
+	cfg := config.DefaultAppConfig()
+	cfg.Server.Logs.Audit.Enabled = true
+	cfg.Server.Logs.Audit.Filename = path
+
+	logger, err := NewAppLogger(cfg)
+	if err != nil {
+		t.Fatalf("NewAppLogger: %v", err)
+	}
+	defer logger.Close()
+
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat audit log: %v", err)
+	}
+	if got := info.Mode().Perm(); got != 0600 {
+		t.Fatalf("audit log mode = %04o, want 0600", got)
 	}
 }
 
@@ -364,6 +386,32 @@ func TestNewAppLogger_AuditLogEnabled(t *testing.T) {
 	defer logger.Close()
 
 	logger.Audit("config.updated", "admin", "admin", "127.0.0.1", "success", nil)
+}
+
+func TestAppLogger_SetAuditFileModeUpdatesRotationMode(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "audit.log")
+	cfg := config.DefaultAppConfig()
+	cfg.Server.Logs.Audit.Enabled = true
+	cfg.Server.Logs.Audit.Filename = path
+	logger, err := NewAppLogger(cfg)
+	if err != nil {
+		t.Fatalf("NewAppLogger: %v", err)
+	}
+	defer logger.Close()
+	if err := logger.SetAuditFileMode(0640); err != nil {
+		t.Fatalf("SetAuditFileMode: %v", err)
+	}
+	rf := logger.outputs["audit"].(*RotatingFile)
+	if rf.fileMode != 0640 {
+		t.Fatalf("rotation mode = %04o, want 0640", rf.fileMode)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0640 {
+		t.Fatalf("audit file mode = %04o, want 0640", got)
+	}
 }
 
 // ── AppLogger.Close — os.File output path ────────────────────────────────────

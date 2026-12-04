@@ -65,6 +65,12 @@ import (
 // templatesFS holds the embedded templates filesystem
 var templatesFS fs.FS
 
+const searchPageSearchTimeout = 6 * time.Second
+
+func searchPageContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(ctx, searchPageSearchTimeout)
+}
+
 // SetTemplatesFS sets the embedded templates filesystem
 func SetTemplatesFS(fsys fs.FS) {
 	templatesFS = fsys
@@ -554,6 +560,17 @@ func (h *SearchHandler) i2pHealthStatus(check string) string {
 	}
 }
 
+func (h *SearchHandler) i2pIsHealthy(check string) bool {
+	return h.i2pHealthStatus(check) == "healthy"
+}
+
+func (h *SearchHandler) i2pHealthHostname(check string) string {
+	if !h.i2pIsHealthy(check) {
+		return ""
+	}
+	return h.i2pAddress()
+}
+
 func (h *SearchHandler) i2pState() string {
 	if h.i2pSvc == nil {
 		return "disabled"
@@ -886,6 +903,8 @@ func (h *SearchHandler) MaintenanceModeMiddleware(next http.Handler) http.Handle
 		// rejected until the recovery monitor clears the critical failure.
 		status, active := h.currentMaintenanceStatus()
 		stateChanging := r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions
+		maintenanceIndependentCookiePost := r.Method == http.MethodPost &&
+			(path == "/server/consent" || path == "/server/ccpa" || path == "/server/announcements/dismiss")
 		databaseReadUnavailable := active && status.Reason == "database_connection" &&
 			(r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodOptions) &&
 			(h.store == nil || !h.store.ReadCacheOfflineMode())
@@ -897,7 +916,7 @@ func (h *SearchHandler) MaintenanceModeMiddleware(next http.Handler) http.Handle
 			(strings.HasSuffix(secretPath, "/server/contact") || strings.HasSuffix(secretPath, "/contact") ||
 				strings.HasSuffix(secretPath, "/server/preferences/tokens") ||
 				h.appConfig.Server.Pages.Contact.Enabled && (strings.HasSuffix(secretPath, "/.well-known/security.txt") || strings.HasSuffix(secretPath, "/server/security") || strings.HasSuffix(secretPath, "/security")))
-		if active && (stateChanging || secretDependentRead || databaseReadUnavailable) {
+		if active && ((stateChanging && !maintenanceIndependentCookiePost) || secretDependentRead || databaseReadUnavailable) {
 			// Maintenance mode is active. Per AI.md PART 5/6 "API Responses in
 			// Maintenance Mode": API/JSON/text clients get the canonical
 			// {"ok":false,"error":"MAINTENANCE",...} envelope with
@@ -1268,8 +1287,11 @@ func (h *SearchHandler) SearchPage(w http.ResponseWriter, r *http.Request) {
 		// native page navigation receives a new token and remains repeatable.
 		sessionID := newSearchSessionID()
 		filterOpts := parseResultFilterOptions(r)
-		searchCtx := h.searchContext(r, withRequestSearchPreferences(r.Context(), r))
+		searchCtx, cancelSearch := searchPageContext(
+			h.searchContext(r, withRequestSearchPreferences(r.Context(), r)),
+		)
 		results := h.engineMgr.SearchWithOperators(searchCtx, searchQuery, page, engineNames, parsed.ExactPhrases, parsed.Exclusions, parsed.RequiredTerms, previewFirst, sessionID, resultsPerPageOverride, filterOpts)
+		cancelSearch()
 		results.Data.SearchTimeMS = time.Since(requestStart).Milliseconds()
 		results.Data.InvalidBang = parsed.InvalidBang
 		if h.metrics != nil {
@@ -3364,10 +3386,10 @@ func (h *SearchHandler) HealthCheck(w http.ResponseWriter, r *http.Request) {
 				},
 				I2P: I2PInfo{
 					Enabled:  h.i2pSvc != nil && h.i2pSvc.Enabled(),
-					Running:  h.i2pSvc != nil && h.i2pSvc.IsRunning(),
+					Running:  h.i2pIsHealthy(checks["i2p"]),
 					Status:   h.i2pHealthStatus(checks["i2p"]),
 					State:    h.i2pState(),
-					Hostname: h.i2pAddress(),
+					Hostname: h.i2pHealthHostname(checks["i2p"]),
 					Provider: h.i2pProvider(),
 				},
 				Cache: CacheInfo{Fallback: h.cacheFallback()},
@@ -3871,7 +3893,7 @@ func (h *SearchHandler) renderHealthzHTML(w http.ResponseWriter, r *http.Request
 		data.TorRunning = true
 		data.OnionAddress = h.getTorHostname()
 	}
-	if h.i2pSvc != nil && h.i2pSvc.Enabled() && h.i2pSvc.IsRunning() {
+	if h.i2pIsHealthy(checks["i2p"]) {
 		data.I2PEnabled = true
 		data.I2PRunning = true
 		data.I2PAddress = h.i2pAddress()
@@ -3894,9 +3916,11 @@ func (h *SearchHandler) renderHealthzHTML(w http.ResponseWriter, r *http.Request
 	}
 	if h.i2pSvc != nil {
 		data.Features.I2PEnabled = h.i2pSvc.Enabled()
-		data.Features.I2PRunning = h.i2pSvc.IsRunning()
 		data.Features.I2PStatus = h.i2pHealthStatus(checks["i2p"])
-		data.Features.I2PAddress = h.i2pAddress()
+		data.Features.I2PRunning = data.Features.I2PStatus == "healthy"
+		if data.Features.I2PRunning {
+			data.Features.I2PAddress = h.i2pAddress()
+		}
 		data.Features.I2PProvider = h.i2pProvider()
 	}
 	if snapshot != nil {
@@ -5299,7 +5323,7 @@ func (h *SearchHandler) APIHealthCheck(w http.ResponseWriter, r *http.Request) {
 			_, _ = fmt.Fprintf(w, "features.tor.hostname: %s\n", h.getTorHostname())
 		}
 		i2pEnabled := h.i2pSvc != nil && h.i2pSvc.Enabled()
-		i2pRunning := h.i2pSvc != nil && h.i2pSvc.IsRunning()
+		i2pRunning := h.i2pIsHealthy(checks["i2p"])
 		_, _ = fmt.Fprintf(w, "features.i2p.enabled: %v\n", i2pEnabled)
 		_, _ = fmt.Fprintf(w, "features.i2p.running: %v\n", i2pRunning)
 		_, _ = fmt.Fprintf(w, "features.i2p.status: %s\n", h.i2pHealthStatus(checks["i2p"]))
@@ -5364,10 +5388,10 @@ func (h *SearchHandler) APIHealthCheck(w http.ResponseWriter, r *http.Request) {
 			},
 			I2P: I2PInfo{
 				Enabled:  h.i2pSvc != nil && h.i2pSvc.Enabled(),
-				Running:  h.i2pSvc != nil && h.i2pSvc.IsRunning(),
+				Running:  h.i2pIsHealthy(checks["i2p"]),
 				Status:   h.i2pHealthStatus(checks["i2p"]),
 				State:    h.i2pState(),
-				Hostname: h.i2pAddress(),
+				Hostname: h.i2pHealthHostname(checks["i2p"]),
 				Provider: h.i2pProvider(),
 			},
 			Cache: CacheInfo{Fallback: h.cacheFallback()},
@@ -5694,7 +5718,7 @@ func (h *SearchHandler) renderTemplate(w http.ResponseWriter, r *http.Request, n
 		data["TorRunning"] = true
 		data["OnionAddress"] = h.getTorHostname()
 	}
-	if h.i2pSvc != nil && h.i2pSvc.Enabled() && h.i2pSvc.IsRunning() {
+	if h.i2pSvc != nil && h.i2pSvc.Enabled() && h.i2pState() == "running" && h.i2pSvc.IsRunning() {
 		data["I2PEnabled"] = true
 		data["I2PRunning"] = true
 		data["I2PAddress"] = h.i2pAddress()

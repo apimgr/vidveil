@@ -173,7 +173,7 @@ func (failedHealthWhileRunningI2PChecker) CheckHealth(context.Context) error {
 func TestHealthOverlayRunningMeansHealthyService(t *testing.T) {
 	h := newHealthyHealthHandler(t)
 	h.SetI2PService(failedHealthWhileRunningI2PChecker{fakeI2PChecker{
-	enabled: true, state: "running", address: "private.b32.i2p",
+		enabled: true, state: "running", address: "private.b32.i2p",
 	}})
 	request := httptest.NewRequest(http.MethodGet, "/server/healthz", nil)
 	request.Header.Set("Accept", "application/json")
@@ -593,7 +593,8 @@ func TestHealthRoutes_I2PLifecycleContract(t *testing.T) {
 			}{{"frontend", (*SearchHandler).HealthCheck}, {"api", (*SearchHandler).APIHealthCheck}} {
 				t.Run(route.name, func(t *testing.T) {
 					h := newHealthyHealthHandler(t)
-					h.SetI2PService(fakeI2PChecker{enabled: test.enabled, state: test.state, status: test.status, err: test.err})
+					h.appConfig.Server.I2P.Expose = true
+					h.SetI2PService(fakeI2PChecker{enabled: test.enabled, state: test.state, status: test.status, address: "private.b32.i2p", err: test.err})
 					req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
 					req.Header.Set("Accept", "application/json")
 					rr := httptest.NewRecorder()
@@ -614,7 +615,12 @@ func TestHealthRoutes_I2PLifecycleContract(t *testing.T) {
 					if test.status == "unavailable" {
 						wantStatus = "degraded"
 					}
-					if rr.Code != http.StatusOK || response.Status != wantStatus || response.Features.I2P.Enabled != test.enabled || response.Features.I2P.Running != (test.state == "running") || response.Features.I2P.Status != test.status || response.Features.I2P.State != test.state || response.Checks.I2P != test.check {
+					wantRunning := test.status == "healthy"
+					wantHostname := ""
+					if wantRunning {
+						wantHostname = "private.b32.i2p"
+					}
+					if rr.Code != http.StatusOK || response.Status != wantStatus || response.Features.I2P.Enabled != test.enabled || response.Features.I2P.Running != wantRunning || response.Features.I2P.Status != test.status || response.Features.I2P.State != test.state || response.Features.I2P.Hostname != wantHostname || response.Checks.I2P != test.check {
 						t.Errorf("health contract = code:%d status:%s enabled:%t running:%t feature:%s state:%s check:%s", rr.Code, response.Status, response.Features.I2P.Enabled, response.Features.I2P.Running, response.Features.I2P.Status, response.Features.I2P.State, response.Checks.I2P)
 					}
 				})

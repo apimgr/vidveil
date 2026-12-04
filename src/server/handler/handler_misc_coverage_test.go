@@ -45,6 +45,27 @@ func newMiscTestHandler(t *testing.T) *SearchHandler {
 	return handler
 }
 
+func TestSearchPageContextFitsServiceWorkerNavigationTimeout(t *testing.T) {
+	parent := context.WithValue(context.Background(), contextKey("test"), "preserved")
+	ctx, cancel := searchPageContext(parent)
+	defer cancel()
+
+	if got := ctx.Value(contextKey("test")); got != "preserved" {
+		t.Fatalf("search context value = %v, want preserved parent value", got)
+	}
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		t.Fatal("search context has no deadline")
+	}
+	remaining := time.Until(deadline)
+	if remaining <= 0 || remaining > 6*time.Second {
+		t.Fatalf("search context deadline has %v remaining, want at most 6s", remaining)
+	}
+	if searchPageSearchTimeout >= 8*time.Second {
+		t.Fatalf("search page budget %v must finish before the 8s service worker timeout", searchPageSearchTimeout)
+	}
+}
+
 // ── AgeVerifyPage ─────────────────────────────────────────────────────────────
 
 // When the age-verify cookie is already set, AgeVerifyPage redirects immediately.

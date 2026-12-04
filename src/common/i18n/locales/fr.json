@@ -134,6 +134,7 @@
   "app.tagline": "Moteur de recherche de videos adultes respectueux de la vie privee",
   "banner.dismiss_label": "Ignorer l'annonce",
   "cli.headless.no_interactive": "Aucun écran ni terminal interactif n’est disponible. Indiquez une commande ou exécutez le client dans un terminal.",
+  "cli.running_in_mode_label": "Mode d’exécution",
   "cli.privilege.declined": "Élévation des privilèges refusée",
   "cli.privilege.prompt_unix": "{action} nécessite des privilèges élevés.\n\nÉlever avec sudo ? [y/n] : ",
   "cli.privilege.prompt_windows": "{action} nécessite des privilèges élevés.\n\nÉlever avec l’UAC ? [y/n] : ",

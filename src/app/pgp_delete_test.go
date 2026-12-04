@@ -102,9 +102,9 @@ func TestPgpDeleteCore_EmitsAudit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadAppConfig: %v", err)
 	}
-	auditFile := filepath.Join(t.TempDir(), "audit.log")
+	auditFile := filepath.Join(config.GetAppPaths(cfgDir, dataDir).Log, "audit.log")
 	cfg.Server.Logs.Audit.Enabled = true
-	cfg.Server.Logs.Audit.Filename = auditFile
+	cfg.Server.Logs.Audit.Filename = filepath.Base(auditFile)
 	if err := config.SaveAppConfig(cfg, cfgPath); err != nil {
 		t.Fatalf("SaveAppConfig: %v", err)
 	}

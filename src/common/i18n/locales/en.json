@@ -134,6 +134,7 @@
   "app.tagline": "Privacy-respecting adult video meta search",
   "banner.dismiss_label": "Dismiss announcement",
   "cli.headless.no_interactive": "No display or interactive terminal is available. Provide a command or run the client in a terminal.",
+  "cli.running_in_mode_label": "Running in mode",
   "cli.privilege.declined": "Privilege escalation declined",
   "cli.privilege.prompt_unix": "{action} requires elevated privileges.\n\nEscalate with sudo? [Y/n]: ",
   "cli.privilege.prompt_windows": "{action} requires elevated privileges.\n\nEscalate with UAC? [Y/n]: ",

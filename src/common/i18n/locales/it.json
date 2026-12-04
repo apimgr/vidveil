@@ -134,6 +134,7 @@
   "app.tagline": "Meta ricerca di video per adulti nel rispetto della privacy",
   "banner.dismiss_label": "Ignora l'annuncio",
   "cli.headless.no_interactive": "Non è disponibile uno schermo o un terminale interattivo. Fornisci un comando oppure esegui il client in un terminale.",
+  "cli.running_in_mode_label": "Modalità di esecuzione",
   "cli.privilege.declined": "L'escalation dei privilegi è stata rifiutata",
   "cli.privilege.prompt_unix": "{action} richiede privilegi elevati.\n\nEscalare con sudo? [S/n]:",
   "cli.privilege.prompt_windows": "{action} richiede privilegi elevati.\n\nInoltrare l'UAC? [S/n]:",

@@ -562,6 +562,25 @@ func TestMaintenanceModeMiddleware_MaintenanceFlagRejectsWrites(t *testing.T) {
 	}
 }
 
+func TestMaintenanceModeMiddleware_AllowsCookieConsentPost(t *testing.T) {
+	isolateMaintenanceDataDir(t)
+	h := newRenderTestHandler()
+	h.SetMaintenanceStatus(&maintenance.MaintenanceStatus{Reason: "database_connection"})
+
+	called := false
+	handler := h.MaintenanceModeMiddleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		called = true
+		w.WriteHeader(http.StatusSeeOther)
+	}))
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/server/consent", strings.NewReader("choice=accept"))
+	handler.ServeHTTP(recorder, request)
+
+	if !called || recorder.Code != http.StatusSeeOther {
+		t.Fatalf("consent request during database maintenance reached=%t status=%d, want reached=true status=%d", called, recorder.Code, http.StatusSeeOther)
+	}
+}
+
 func TestMaintenanceModeMiddleware_AllowsReadOnlyRequests(t *testing.T) {
 	isolateMaintenanceDataDir(t)
 	h := newRenderTestHandler()

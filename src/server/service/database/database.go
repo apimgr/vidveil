@@ -11,6 +11,7 @@ import (
 	"math/rand"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	// Database drivers - imported for side effects per AI.md PART 10.
@@ -128,6 +129,10 @@ type MetricsRow struct {
 	table     string
 	start     time.Time
 }
+
+type unavailableRow struct{ err error }
+
+func (row unavailableRow) Scan(...any) error { return row.err }
 
 type readPool struct{ db *sql.DB }
 
@@ -340,14 +345,17 @@ func normalizeDriver(driver Driver) Driver {
 
 // AppDatabase provides a unified interface for multiple database backends
 type AppDatabase struct {
-	db     *sql.DB
-	readDB *sql.DB
-	cache  *readCache
-	driver Driver
-	config DatabaseConfig
-	ctx    context.Context
-	cancel context.CancelFunc
+	connectMu *sync.Mutex
+	db        *sql.DB
+	readDB    *sql.DB
+	cache     *readCache
+	driver    Driver
+	config    DatabaseConfig
+	ctx       context.Context
+	cancel    context.CancelFunc
 }
+
+var connectMutexInit sync.Mutex
 
 // NewAppDatabase creates a new database connection based on the driver
 func NewAppDatabase(cfg DatabaseConfig) (*AppDatabase, error) {
@@ -438,12 +446,13 @@ func NewAppDatabase(cfg DatabaseConfig) (*AppDatabase, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 
 	appDB := &AppDatabase{
-		db:     db,
-		readDB: readDB,
-		driver: driver,
-		config: cfg,
-		ctx:    ctx,
-		cancel: cancel,
+		connectMu: &sync.Mutex{},
+		db:        db,
+		readDB:    readDB,
+		driver:    driver,
+		config:    cfg,
+		ctx:       ctx,
+		cancel:    cancel,
 	}
 	if driver == DriverLibSQL && cfg.Cache.Enabled {
 		cache, cacheErr := openReadCache(cfg.Cache)
@@ -462,6 +471,48 @@ func NewAppDatabase(cfg DatabaseConfig) (*AppDatabase, error) {
 	go appDB.pollConnectionMetrics()
 
 	return appDB, nil
+}
+
+// NewStartupAppDatabase returns a database handle even when the configured
+// database cannot currently be opened. PingContext retries the open so startup
+// can enter maintenance and self-heal without losing the configured target.
+func NewStartupAppDatabase(cfg DatabaseConfig) *AppDatabase {
+	appDB, err := NewAppDatabase(cfg)
+	if err == nil {
+		return appDB
+	}
+	return &AppDatabase{connectMu: &sync.Mutex{}, driver: normalizeDriver(cfg.Driver), config: cfg}
+}
+
+func (d *AppDatabase) ensureConnected() error {
+	if d == nil {
+		return errors.New("database handle is unavailable")
+	}
+	if d.db != nil && d.readDB != nil {
+		return nil
+	}
+	if d.connectMu == nil {
+		connectMutexInit.Lock()
+		if d.connectMu == nil {
+			d.connectMu = &sync.Mutex{}
+		}
+		connectMutexInit.Unlock()
+	}
+	d.connectMu.Lock()
+	defer d.connectMu.Unlock()
+	if d.db != nil && d.readDB != nil {
+		return nil
+	}
+	opened, err := NewAppDatabase(d.config)
+	if err != nil {
+		return err
+	}
+	d.db = opened.db
+	d.readDB = opened.readDB
+	d.cache = opened.cache
+	d.ctx = opened.ctx
+	d.cancel = opened.cancel
+	return nil
 }
 
 // pollConnectionMetrics periodically publishes sql.DBStats to the AI.md
@@ -670,6 +721,9 @@ func (d *AppDatabase) Query(query string, args ...interface{}) (*sql.Rows, error
 
 // QueryContext executes a query that returns rows with context
 func (d *AppDatabase) QueryContext(ctx context.Context, query string, args ...interface{}) (*sql.Rows, error) {
+	if err := d.ensureConnected(); err != nil {
+		return nil, err
+	}
 	ctx, cancel := withDefaultTimeout(ctx, TimeoutSimpleSelect)
 	var reader dbstore.Reader = readPool{db: d.readDB}
 	if d.cache != nil {
@@ -693,6 +747,9 @@ func (d *AppDatabase) QueryRow(query string, args ...interface{}) *MetricsRow {
 
 // QueryRowContext defers query metrics and errors until database/sql reports them from Scan.
 func (d *AppDatabase) QueryRowContext(ctx context.Context, query string, args ...interface{}) *MetricsRow {
+	if err := d.ensureConnected(); err != nil {
+		return &MetricsRow{row: unavailableRow{err: err}}
+	}
 	queryCtx, cancel := withDefaultTimeout(ctx, TimeoutSimpleSelect)
 	time.AfterFunc(TimeoutSimpleSelect, cancel)
 	var reader dbstore.Reader = readPool{db: d.readDB}
@@ -716,6 +773,9 @@ func (d *AppDatabase) Ping() error {
 func (d *AppDatabase) PingContext(ctx context.Context) error {
 	if d == nil {
 		return errors.New("database handle is unavailable")
+	}
+	if err := d.ensureConnected(); err != nil {
+		return err
 	}
 	if d.db != nil {
 		if err := d.db.PingContext(ctx); err != nil {
@@ -765,6 +825,9 @@ func withDefaultTimeout(ctx context.Context, timeout time.Duration) (context.Con
 
 // Stats returns database connection statistics
 func (d *AppDatabase) Stats() sql.DBStats {
+	if d == nil || d.db == nil {
+		return sql.DBStats{}
+	}
 	stats := d.db.Stats()
 	if d.readDB != d.db {
 		readStats := d.readDB.Stats()
@@ -840,8 +903,8 @@ func (d *AppDatabase) WithTransaction(ctx context.Context, fn func(*sql.Tx) erro
 
 // Read runs read-only database work with the standard simple-query deadline.
 func (d *AppDatabase) Read(ctx context.Context, fn func(context.Context, dbstore.Reader) error) error {
-	if d == nil || d.readDB == nil {
-		return errors.New("database read handle is unavailable")
+	if err := d.ensureConnected(); err != nil {
+		return fmt.Errorf("database read handle is unavailable: %w", err)
 	}
 	readCtx, cancel := withDefaultTimeout(ctx, TimeoutSimpleSelect)
 	defer cancel()
@@ -952,8 +1015,8 @@ func (d *AppDatabase) WriteRestoreSeedBatch(ctx context.Context, fn func(*sql.Tx
 }
 
 func (d *AppDatabase) write(ctx context.Context, fn func(*sql.Tx) error, restoreSeedBatch bool) error {
-	if d == nil || d.db == nil {
-		return errors.New("database write handle is unavailable")
+	if err := d.ensureConnected(); err != nil {
+		return fmt.Errorf("database write handle is unavailable: %w", err)
 	}
 	writeCtx, cancel := withDefaultTimeout(ctx, TimeoutWrite)
 	defer cancel()

@@ -1130,6 +1130,7 @@ type AuditLogEventsConfig struct {
 type AuditLogConfig struct {
 	Enabled          bool                 `yaml:"enabled"`
 	Filename         string               `yaml:"filename,omitempty"`
+	Group            string               `yaml:"group,omitempty"`
 	Format           string               `yaml:"format"`
 	Custom           string               `yaml:"custom,omitempty"`
 	Keep             string               `yaml:"keep,omitempty"`
@@ -3299,6 +3300,14 @@ func validateConfig(cfg *AppConfig) {
 		fmt.Fprintf(os.Stderr, "Warning: audit log format must be 'json', ignoring %q\n", cfg.Server.Logs.Audit.Format)
 		cfg.Server.Logs.Audit.Format = "json"
 	}
+	if !validAuditLogFilename(cfg.Server.Logs.Audit.Filename) {
+		fmt.Fprintf(os.Stderr, "Warning: invalid audit log filename %q, using default audit.log\n", cfg.Server.Logs.Audit.Filename)
+		cfg.Server.Logs.Audit.Filename = "audit.log"
+	}
+	if group := cfg.Server.Logs.Audit.Group; group != "" && !validAuditLogGroupName(group) {
+		fmt.Fprintf(os.Stderr, "Warning: invalid audit log group %q, ignoring it\n", group)
+		cfg.Server.Logs.Audit.Group = ""
+	}
 
 	// Validate backup retention settings (warn, don't error - server must start) per AI.md PART 21
 	validateBackupRetention(cfg)
@@ -3308,6 +3317,36 @@ func validateConfig(cfg *AppConfig) {
 	}
 	validateMaintenanceConfig(&cfg.Server.Maintenance, defaults.Server.Maintenance)
 	validateRestoreConfig(&cfg.Server.Restore, defaults.Server.Restore)
+}
+
+func validAuditLogFilename(name string) bool {
+	if len(name) < 1 || len(name) > 64 || filepath.Base(name) != name {
+		return false
+	}
+	for i, char := range name {
+		letter := char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z'
+		digit := char >= '0' && char <= '9'
+		valid := letter || digit || char == '.' || char == '_' || char == '-'
+		if !valid || (i == 0 && !letter && !digit) {
+			return false
+		}
+	}
+	return true
+}
+
+func validAuditLogGroupName(name string) bool {
+	if len(name) < 1 || len(name) > 32 {
+		return false
+	}
+	for i, char := range name {
+		letter := char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z'
+		digit := char >= '0' && char <= '9'
+		valid := letter || digit || char == '_' || char == '-'
+		if !valid || (i == 0 && !letter && char != '_') {
+			return false
+		}
+	}
+	return true
 }
 
 func validateMetricsConfig(cfg *MetricsConfig, defaults MetricsConfig) {

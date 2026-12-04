@@ -51,7 +51,7 @@ func TestPrintServerStartupBannerPlainLayoutOmitsExtras(t *testing.T) {
 	PrintServerStartupBanner(ServerBannerInfo{
 		AppName:         "VidVeil",
 		Version:         "1.2.3",
-		AppMode:         "production",
+		AppMode:         "development [debugging]",
 		StartupDatetime: "November 26, 2026 at 5:22:42 PM EST",
 		URLs:            []string{"https://vidveil.example"},
 		OnionAddress:    "example.onion",
@@ -69,10 +69,13 @@ func TestPrintServerStartupBannerPlainLayoutOmitsExtras(t *testing.T) {
 	if err := read.Close(); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"VidVeil v1.2.3", "production", "https://vidveil.example"} {
+	for _, want := range []string{"VidVeil v1.2.3", "Running in mode: development [debugging]", "https://vidveil.example"} {
 		if !strings.Contains(string(output), want) {
 			t.Errorf("banner output %q does not contain %q", output, want)
 		}
+	}
+	if strings.Contains(string(output), "cli.running_in_mode_label") {
+		t.Errorf("banner output %q contains untranslated label key", output)
 	}
 	for _, forbidden := range []string{"example.onion", "example.b32.i2p", "mail.example:25", "November 26", "adm_once"} {
 		if strings.Contains(string(output), forbidden) {

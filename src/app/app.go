@@ -150,6 +150,41 @@ func probeDataDirectoryWrite(dataDir string) error {
 	return nil
 }
 
+func probeBackupDirectoryWrite(backupDir, serviceUser string) error {
+	info, err := os.Stat(backupDir)
+	if err != nil {
+		return fmt.Errorf("inspect backup directory %q: %w", backupDir, err)
+	}
+	owner := "unknown"
+	if stat := reflect.ValueOf(info.Sys()); stat.IsValid() {
+		if stat.Kind() == reflect.Pointer {
+			stat = stat.Elem()
+		}
+		uid := stat.FieldByName("Uid")
+		if uid.IsValid() && uid.CanUint() {
+			ownerID := strconv.FormatUint(uid.Uint(), 10)
+			owner = ownerID
+			if account, lookupErr := user.LookupId(ownerID); lookupErr == nil {
+				owner = account.Username
+			}
+		}
+	}
+	probe, err := os.CreateTemp(backupDir, ".vidveil-backup-write-probe-*")
+	if err == nil {
+		probePath := probe.Name()
+		if closeErr := probe.Close(); closeErr != nil {
+			err = closeErr
+		}
+		if removeErr := os.Remove(probePath); err == nil && removeErr != nil {
+			err = removeErr
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("backup directory %q write probe failed (owner=%s mode=%#o service_user=%s): %w", backupDir, owner, info.Mode().Perm(), serviceUser, err)
+	}
+	return nil
+}
+
 func maintenanceDiagnostic(databaseErr, fileWriteErr error) string {
 	return errors.Join(databaseErr, fileWriteErr).Error()
 }
@@ -885,22 +920,25 @@ func run(ctx context.Context) error {
 	if peekConfigDir == "" {
 		peekConfigDir = pathpkg.GetDefaultConfigDir(pathpkg.IsPrivilegedMode())
 	}
-	peekAddress, peekPort, peekDaemonize := config.PeekServerStartupConfig(filepath.Join(peekConfigDir, "server.yml"))
+	startupPeek := config.PeekServerStartupSettings(filepath.Join(peekConfigDir, "server.yml"))
 	if address == "" {
-		address = peekAddress
+		address = startupPeek.Address
 	}
 	if address == "" {
-		address = "[::]"
+		address = serverConfig.Server.Address
 	}
 	if port == "" {
-		port = peekPort
+		port = startupPeek.Port
 	}
-	runtimeConfig.PeekDaemonize = peekDaemonize
+	if port == "" {
+		port = serverConfig.Server.Port
+	}
+	runtimeConfig.PeekDaemonize = startupPeek.Daemonize
 
 	// Manual daemonization happens before privileged sockets are bound. Service
 	// commands return above, and container runtimes must supervise the process.
 	testMode := runtimeConfig.TestMode
-	if !testMode && !system.IsRunningInContainer() && system.ShouldDaemonize(false, daemon, peekDaemonize) {
+	if !testMode && !system.IsRunningInContainer() && system.ShouldDaemonize(false, daemon, startupPeek.Daemonize) {
 		if err := daemonpkg.Daemonize(); err != nil {
 			fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Failed to daemonize: %v\n", err)
 			requestExit(1)
@@ -916,9 +954,9 @@ func run(ctx context.Context) error {
 		paths.Log = logDir
 	}
 	appName := system.ServiceUserName()
-	dirsToOwn := startupDirectoriesToOwn(paths, false)
-	if !testMode {
-		uid, gid, err := system.EnsureSystemUser(appName, dirsToOwn)
+	dirsToOwn := startupDirectoriesToOwn(paths, true)
+	if !testMode && system.IsRunningAsRoot() {
+		uid, gid, err := system.EnsureSystemUserWithBackupDir(appName, dirsToOwn, paths.Backup)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Failed to ensure system user: %v\n", err)
 			requestExit(1)
@@ -926,8 +964,120 @@ func run(ctx context.Context) error {
 			fmt.Printf(terminal.UserIcon()+" Running as user %s (uid=%d, gid=%d)\n", appName, uid, gid)
 		}
 	}
+	if testMode || !system.IsRunningAsRoot() {
+		for _, directory := range dirsToOwn {
+			if err := os.MkdirAll(directory, 0700); err != nil {
+				return fmt.Errorf("create user startup directory %q: %w", directory, err)
+			}
+			if err := os.Chmod(directory, 0700); err != nil {
+				return fmt.Errorf("secure user startup directory %q: %w", directory, err)
+			}
+		}
+	}
 
-	// Load configuration
+	updateAttempt := maintenance.PendingUpdateAttemptFromEnvironment()
+	updateManager := maintenance.NewMaintenanceManager(paths.Config, paths.Data, version.GetVersion())
+	updateManager.SetBuildEpoch(buildEpoch())
+	updateReadiness, err := updateManager.BeginUpdateReadiness(updateAttempt)
+	if err != nil {
+		return fmt.Errorf("start update readiness watchdog: %w", err)
+	}
+	defer updateReadiness.Stop()
+
+	logDirMode := os.FileMode(0755)
+	if !startedElevated {
+		logDirMode = 0700
+	}
+	if err := os.MkdirAll(paths.Log, logDirMode); err != nil {
+		return fmt.Errorf("create log directory %q: %w", paths.Log, err)
+	}
+	if err := os.Chmod(paths.Log, logDirMode); err != nil {
+		return fmt.Errorf("secure log directory %q: %w", paths.Log, err)
+	}
+
+	auditConfig := serverConfig.Server.Logs.Audit
+	auditConfig.Group = startupPeek.AuditGroup
+	auditConfig.Filename = startupPeek.AuditFilename
+	auditFileMode, auditPermissionErr := prepareAuditLogPermissions(paths.Log, auditConfig, startedElevated)
+	if auditPermissionErr != nil {
+		fmt.Fprintf(os.Stderr, terminal.WarningIcon()+" Audit log permission setup failed: %v\n", auditPermissionErr)
+	}
+
+	// Bind privileged listeners before dropping privileges; remaining ports
+	// are opened after configuration is loaded and services are initialized.
+	earlyHTTPPort, earlyHTTPSPort := config.ParsePorts(port, serverConfig.Server.SSL.Enabled)
+	preboundListeners := make(map[string]net.Listener)
+	if runtimeConfig.Listener != nil {
+		preboundListeners[port] = runtimeConfig.Listener
+	} else {
+		for _, bindPort := range []string{earlyHTTPPort, earlyHTTPSPort} {
+			portNumber, parseErr := strconv.Atoi(bindPort)
+			if parseErr != nil || portNumber >= 1024 {
+				continue
+			}
+			addr := net.JoinHostPort(strings.Trim(address, "[]"), bindPort)
+			listener, listenErr := netutil.ListenTCP(addr)
+			if listenErr != nil {
+				fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Failed to bind privileged listener %s: %v\n", addr, listenErr)
+				requestExit(1)
+			}
+			preboundListeners[bindPort] = listener
+		}
+	}
+
+	if !testMode && system.ShouldDropPrivileges() {
+		if err := system.DropPrivileges(appName, paths.Config, paths.Data); err != nil {
+			fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Failed to drop privileges: %v\n", err)
+			requestExit(1)
+		}
+		fmt.Printf(terminal.UserIcon()+" Dropped privileges to %s\n", appName)
+	}
+	if !testMode && startedElevated {
+		if err := probeBackupDirectoryWrite(paths.Backup, appName); err != nil {
+			fmt.Fprintf(os.Stderr, terminal.WarningIcon()+" %v\n", err)
+		}
+	}
+
+	startupLogConfig := config.DefaultAppConfig()
+	startupLogConfig.Runtime = runtimeConfig
+	startupLogConfig.Server.Logs.Level = "info"
+	startupLogConfig.Server.Logs.Debug.Enabled = false
+	startupLogConfig.Server.Logs.Access.Enabled = false
+	startupLogConfig.Server.Logs.Error.Enabled = false
+	startupLogConfig.Server.Logs.Audit.Enabled = false
+	startupLogConfig.Server.Logs.Security.Enabled = false
+	startupLogConfig.Server.Logs.Auth.Enabled = false
+	startupLogConfig.Server.Logs.App.Enabled = false
+	startupLogConfig.Server.Logs.Server.Enabled = true
+	startupLogConfig.Server.Logs.Server.Filename = "server.log"
+	logger, err := logging.NewAppLogger(startupLogConfig)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Logger initialization failed: %v\n", err)
+		return fmt.Errorf("initialize required startup logging: %w", err)
+	}
+	defer func() {
+		if logger != nil {
+			logger.Close()
+		}
+	}()
+	logger.Info("Server starting, version "+version.GetVersion(), nil)
+
+	pidFileExplicit := runtimeConfig.PIDFileSet || os.Getenv("PID_FILE") != ""
+	pidFileEnabled := serverConfig.Server.PIDFile
+	if startupPeek.PIDFileSet {
+		pidFileEnabled = startupPeek.PIDFile
+	}
+	if pidFile == "" {
+		pidFile = paths.PIDFile
+	}
+	if !testMode && (pidFileExplicit || pidFileEnabled) && pidFile != "" && runtime.GOOS != "windows" && !system.IsRunningInContainer() {
+		if err := signalpkg.WritePIDFile(pidFile, appName); err != nil {
+			fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" %v\n", err)
+			requestExit(1)
+		}
+		defer func() { _ = signalpkg.RemovePIDFile(pidFile) }()
+	}
+
 	appConfig, configPath, err := config.LoadAppConfig(configDir, dataDir)
 	if err != nil {
 		return fmt.Errorf("failed to load configuration: %w", err)
@@ -944,68 +1094,32 @@ func run(ctx context.Context) error {
 	if runtimeConfig.I2PSet {
 		appConfig.Server.I2P.Enabled = runtimeConfig.I2P
 	}
-	if appConfig.Server.I2P.Enabled {
-		dirsToOwn = startupDirectoriesToOwn(paths, true)
-		if !testMode && system.IsRunningAsRoot() {
-			if _, _, err := system.EnsureSystemUser(appName, dirsToOwn); err != nil {
-				fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Failed to prepare I2P directories: %v\n", err)
-				requestExit(1)
-			}
-		}
-	}
-
-	updateAttempt := maintenance.PendingUpdateAttemptFromEnvironment()
-	updateManager := maintenance.NewMaintenanceManager(paths.Config, paths.Data, version.GetVersion())
-	updateManager.SetBuildEpoch(buildEpoch())
-	updateReadiness, err := updateManager.BeginUpdateReadiness(updateAttempt)
-	if err != nil {
-		return fmt.Errorf("start update readiness watchdog: %w", err)
-	}
-	defer updateReadiness.Stop()
-
-	logDirMode := os.FileMode(0755)
-	if !system.IsRunningAsRoot() {
-		logDirMode = 0700
-	}
-	if err := os.MkdirAll(paths.Log, logDirMode); err != nil {
-		fmt.Fprintf(os.Stderr, terminal.WarningIcon()+" Failed to create log directory %s: %v\n", paths.Log, err)
-	} else if err := os.Chmod(paths.Log, logDirMode); err != nil {
-		fmt.Fprintf(os.Stderr, terminal.WarningIcon()+" Failed to set log directory permissions on %s: %v\n", paths.Log, err)
-	}
-
-	auditFileMode, auditPermissionErr := prepareAuditLogPermissions(paths.Log, appConfig.Server.Logs.Audit, startedElevated)
-	if auditPermissionErr != nil {
-		fmt.Fprintf(os.Stderr, terminal.WarningIcon()+" Audit log permission setup failed: %v\n", auditPermissionErr)
-	}
-
-	// Apply command line overrides after config and runtime paths are resolved.
 	if err := applyServerOverrides(appConfig, address, port, baseURL, modeStr, configPath); err != nil {
 		fmt.Fprintf(os.Stderr, terminal.WarningIcon()+" Failed to persist port to config: %v\n", err)
 	}
 
-	// Bind privileged listeners while root is still available. Unprivileged
-	// listeners are opened after services start and privileges are dropped.
+	logger.Close()
+	logger, err = logging.NewAppLogger(appConfig)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Logger initialization failed: %v\n", err)
+		return fmt.Errorf("initialize configured logging: %w", err)
+	}
+	if err := logger.SetAuditFileMode(auditFileMode); err != nil {
+		fmt.Fprintf(os.Stderr, terminal.WarningIcon()+" Audit log file mode update failed: %v\n", err)
+	}
+
 	httpPort, httpsPort := config.ParsePorts(appConfig.Server.Port, appConfig.Server.SSL.Enabled)
 	var httpListener, httpsListener net.Listener
-	if loadedServerConfig != nil && loadedServerConfig.Runtime.Listener != nil {
-		httpListener = loadedServerConfig.Runtime.Listener
-		httpPort = strconv.Itoa(httpListener.Addr().(*net.TCPAddr).Port)
+	if listener := loadedServerConfig.Runtime.Listener; listener != nil {
+		httpListener = listener
+		httpPort = strconv.Itoa(listener.Addr().(*net.TCPAddr).Port)
 		httpsPort = ""
 	} else {
-		for _, listener := range []struct {
-			port   string
-			target *net.Listener
-		}{{httpPort, &httpListener}, {httpsPort, &httpsListener}} {
-			portNumber, parseErr := strconv.Atoi(listener.port)
-			if parseErr != nil || portNumber >= 1024 {
-				continue
-			}
-			addr := net.JoinHostPort(strings.Trim(appConfig.Server.Address, "[]"), listener.port)
-			*listener.target, err = netutil.ListenTCP(addr)
-			if err != nil {
-				fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Failed to bind privileged listener %s: %v\n", addr, err)
-				requestExit(1)
-			}
+		if listener := preboundListeners[httpPort]; listener != nil {
+			httpListener = listener
+		}
+		if listener := preboundListeners[httpsPort]; listener != nil {
+			httpsListener = listener
 		}
 	}
 	primaryPort := httpsPort
@@ -1015,37 +1129,6 @@ func run(ctx context.Context) error {
 		primaryIsHTTPS = false
 	}
 	listenAddr := net.JoinHostPort(strings.Trim(appConfig.Server.Address, "[]"), primaryPort)
-
-	// Bind privileged sockets and secure the audit log before dropping root;
-	// database and service initialization then runs under the service identity.
-	if !testMode && system.ShouldDropPrivileges() {
-		if err := system.DropPrivileges(appName, paths.Config, paths.Data); err != nil {
-			fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Failed to drop privileges: %v\n", err)
-			requestExit(1)
-		}
-		fmt.Printf(terminal.UserIcon()+" Dropped privileges to %s\n", appName)
-	}
-	logger, err := logging.NewAppLogger(appConfig)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Logger initialization failed: %v\n", err)
-		return fmt.Errorf("initialize required logging: %w", err)
-	}
-	defer logger.Close()
-	if err := logger.SetAuditFileMode(auditFileMode); err != nil {
-		fmt.Fprintf(os.Stderr, terminal.WarningIcon()+" Audit log file mode update failed: %v\n", err)
-	}
-
-	pidFileExplicit := runtimeConfig.PIDFileSet || os.Getenv("PID_FILE") != ""
-	if pidFile == "" {
-		pidFile = paths.PIDFile
-	}
-	if !testMode && (pidFileExplicit || appConfig.Server.PIDFile) && pidFile != "" && runtime.GOOS != "windows" && !system.IsRunningInContainer() {
-		if err := signalpkg.WritePIDFile(pidFile, appName); err != nil {
-			fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" %v\n", err)
-			requestExit(1)
-		}
-		defer func() { _ = signalpkg.RemovePIDFile(pidFile) }()
-	}
 
 	// Initialize database per AI.md PART 10
 	// VidVeil is stateless/privacy-first: only server.db (admin/config/audit).
@@ -1707,7 +1790,7 @@ func run(ctx context.Context) error {
 	// above (step 15's database file, downloaded GeoIP databases), which the
 	// earlier one-time chown could not have covered since they did not exist yet.
 	if !testMode && system.IsRunningAsRoot() {
-		if _, _, err := system.EnsureSystemUser(appName, dirsToOwn); err != nil {
+		if _, _, err := system.EnsureSystemUserWithBackupDir(appName, dirsToOwn, paths.Backup); err != nil {
 			fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Failed to re-apply ownership before privilege drop: %v\n", err)
 			requestExit(1)
 		}

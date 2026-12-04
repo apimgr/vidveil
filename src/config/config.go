@@ -2781,17 +2781,28 @@ func PeekServerListenConfig(configPath string) (address, port string) {
 	return address, port
 }
 
-// PeekServerStartupConfig reads the listen settings and daemonize flag from
-// the merged server configuration for startup decisions made before loading
-// the complete application config.
-func PeekServerStartupConfig(configPath string) (address, port string, daemonize bool) {
+// ServerStartupPeek contains only settings permitted during early startup.
+type ServerStartupPeek struct {
+	Address       string
+	Port          string
+	Daemonize     bool
+	PIDFile       bool
+	PIDFileSet    bool
+	AuditGroup    string
+	AuditFilename string
+}
+
+// PeekServerStartupSettings reads only permitted early-startup settings from
+// the merged server configuration before loading the complete application config.
+func PeekServerStartupSettings(configPath string) ServerStartupPeek {
+	var settings ServerStartupPeek
 	data, _, _, err := loadMergedConfigFiles(configPath, false)
 	if err != nil {
-		return "", "", false
+		return settings
 	}
 	var document yaml.Node
 	if yaml.Unmarshal(data, &document) != nil || len(document.Content) == 0 {
-		return "", "", false
+		return settings
 	}
 	lookup := func(node *yaml.Node, key string) *yaml.Node {
 		if node == nil || node.Kind != yaml.MappingNode {
@@ -2806,18 +2817,43 @@ func PeekServerStartupConfig(configPath string) (address, port string, daemonize
 	}
 	serverNode := lookup(document.Content[0], "server")
 	if serverNode == nil || serverNode.Kind != yaml.MappingNode {
-		return "", "", false
+		return settings
 	}
 	if value := lookup(serverNode, "address"); value != nil && value.Kind == yaml.ScalarNode {
-		address = value.Value
+		settings.Address = value.Value
 	}
 	if value := lookup(serverNode, "port"); value != nil && value.Kind == yaml.ScalarNode {
-		port = value.Value
+		settings.Port = value.Value
 	}
 	if value := lookup(serverNode, "daemonize"); value != nil && value.Kind == yaml.ScalarNode {
-		daemonize = strings.EqualFold(value.Value, "true")
+		settings.Daemonize = strings.EqualFold(value.Value, "true")
 	}
-	return address, port, daemonize
+	if value := lookup(serverNode, "pidfile"); value != nil && value.Kind == yaml.ScalarNode {
+		if parsed, parseErr := strconv.ParseBool(value.Value); parseErr == nil {
+			settings.PIDFile = parsed
+			settings.PIDFileSet = true
+		}
+	}
+	logsNode := lookup(serverNode, "logs")
+	auditNode := lookup(logsNode, "audit")
+	if value := lookup(auditNode, "group"); value != nil && value.Kind == yaml.ScalarNode {
+		if validAuditLogGroupName(value.Value) {
+			settings.AuditGroup = value.Value
+		}
+	}
+	settings.AuditFilename = "audit.log"
+	if value := lookup(auditNode, "filename"); value != nil && value.Kind == yaml.ScalarNode {
+		if validAuditLogFilename(value.Value) {
+			settings.AuditFilename = value.Value
+		}
+	}
+	return settings
+}
+
+// PeekServerStartupConfig preserves the legacy early startup peek API.
+func PeekServerStartupConfig(configPath string) (address, port string, daemonize bool) {
+	settings := PeekServerStartupSettings(configPath)
+	return settings.Address, settings.Port, settings.Daemonize
 }
 
 func loadMergedConfig(configPath string) ([]byte, []string, []string, error) {

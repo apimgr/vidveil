@@ -2032,6 +2032,47 @@ func TestPeekServerStartupConfigReadsDaemonize(t *testing.T) {
 	}
 }
 
+func TestPeekServerStartupSettingsReadsPIDAndAuditFields(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "server.yml")
+	data := []byte("server:\n  pidfile: false\n  logs:\n    audit:\n      group: audit-readers\n      filename: compliance.log\n")
+	if err := os.WriteFile(configPath, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	settings := config.PeekServerStartupSettings(configPath)
+	if !settings.PIDFileSet || settings.PIDFile {
+		t.Fatalf("PID file peek = (%t, %t), want (set=true, enabled=false)", settings.PIDFile, settings.PIDFileSet)
+	}
+	if settings.AuditGroup != "audit-readers" || settings.AuditFilename != "compliance.log" {
+		t.Fatalf("audit peek = (%q, %q), want (audit-readers, compliance.log)", settings.AuditGroup, settings.AuditFilename)
+	}
+}
+
+func TestProbeBackupDirectoryWrite(t *testing.T) {
+	backupDir := t.TempDir()
+	if err := probeBackupDirectoryWrite(backupDir, "vidveil"); err != nil {
+		t.Fatalf("probeBackupDirectoryWrite() error = %v", err)
+	}
+	entries, err := os.ReadDir(backupDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("backup write probe left artifacts: %v", entries)
+	}
+}
+
+func TestProbeBackupDirectoryWriteReportsDirectoryDetails(t *testing.T) {
+	backupDir := filepath.Join(t.TempDir(), "missing")
+	err := probeBackupDirectoryWrite(backupDir, "vidveil")
+	if err == nil {
+		t.Fatal("probeBackupDirectoryWrite() succeeded for a missing directory")
+	}
+	if !strings.Contains(err.Error(), backupDir) || !strings.Contains(err.Error(), "inspect backup directory") {
+		t.Fatalf("probeBackupDirectoryWrite() error = %v, want path and failure detail", err)
+	}
+}
+
 func TestPeekServerListenConfigMergesYAMLDOverrides(t *testing.T) {
 	root := t.TempDir()
 	configPath := filepath.Join(root, "server.yml")

@@ -2092,6 +2092,11 @@ func ShouldDaemonize(isServiceStart bool, daemonFlag bool, configDaemonize bool)
 // "Binary handles EVERYTHING else: directories, permissions, user/group, Tor, etc."
 // Returns uid, gid for chown operations. Returns 0, 0 if not running as root.
 func EnsureSystemUser(appName string, dirs []string) (uid, gid int, err error) {
+	return EnsureSystemUserWithBackupDir(appName, dirs, "")
+}
+
+// EnsureSystemUserWithBackupDir keeps backup archives outside recursive ownership repair.
+func EnsureSystemUserWithBackupDir(appName string, dirs []string, backupDir string) (uid, gid int, err error) {
 	// Only create user if running as root
 	if !IsRunningAsRoot() {
 		// Running as non-root user, use current user
@@ -2134,10 +2139,26 @@ func EnsureSystemUser(appName string, dirs []string) (uid, gid int, err error) {
 			continue
 		}
 		if err := os.MkdirAll(dir, 0755); err != nil {
+			if isSamePath(dir, backupDir) {
+				fmt.Fprintf(os.Stderr, "WARN: unable to create backup directory %q: %v\n", dir, err)
+				continue
+			}
 			return 0, 0, fmt.Errorf("create service directory %q: %w", dir, err)
 		}
-		if err := chownServiceTree(dir, uid, gid); err != nil {
-			return 0, 0, err
+		var ownershipErr error
+		switch {
+		case isSamePath(dir, backupDir):
+			ownershipErr = os.Chown(dir, uid, gid)
+			if ownershipErr != nil {
+				fmt.Fprintf(os.Stderr, "WARN: unable to set ownership of backup directory %q: %v\n", dir, ownershipErr)
+			}
+		case isPathAncestor(dir, backupDir):
+			ownershipErr = chownServiceTreeExcept(dir, backupDir, uid, gid)
+		default:
+			ownershipErr = chownServiceTree(dir, uid, gid)
+		}
+		if ownershipErr != nil {
+			return 0, 0, ownershipErr
 		}
 	}
 	if runtime.GOOS == "darwin" {
@@ -2237,6 +2258,39 @@ func chownServiceTree(root string, uid, gid int) error {
 		}
 		return nil
 	})
+}
+
+func chownServiceTreeExcept(root, excluded string, uid, gid int) error {
+	return filepath.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return fmt.Errorf("inspect service path %q: %w", path, walkErr)
+		}
+		if isSamePath(path, excluded) {
+			if entry.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if entry.Type()&os.ModeSymlink != 0 {
+			return nil
+		}
+		if err := os.Chown(path, uid, gid); err != nil {
+			return fmt.Errorf("set ownership of service path %q: %w", path, err)
+		}
+		return nil
+	})
+}
+
+func isSamePath(path, target string) bool {
+	return target != "" && filepath.Clean(path) == filepath.Clean(target)
+}
+
+func isPathAncestor(path, target string) bool {
+	if path == "" || target == "" {
+		return false
+	}
+	relative, err := filepath.Rel(filepath.Clean(path), filepath.Clean(target))
+	return err == nil && relative != "." && relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator))
 }
 
 // reservedSystemIDs is the set of IDs never to assign, per AI.md PART 23.

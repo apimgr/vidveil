@@ -5,8 +5,49 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"testing"
 )
+
+func TestChownServiceTreeExceptSkipsBackupTree(t *testing.T) {
+	if runtime.GOOS != "linux" || os.Geteuid() != 0 {
+		t.Skip("requires root on Linux to verify ownership remains unchanged")
+	}
+
+	root := t.TempDir()
+	backupDir := filepath.Join(root, "backup")
+	if err := os.Mkdir(backupDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	archivePath := filepath.Join(backupDir, "archive.tar")
+	if err := os.WriteFile(archivePath, []byte("archive"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chown(backupDir, 65534, 65534); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chown(archivePath, 65534, 65534); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := chownServiceTreeExcept(root, backupDir, os.Getuid(), os.Getgid()); err != nil {
+		t.Fatalf("chownServiceTreeExcept() error = %v", err)
+	}
+	for _, path := range []string{backupDir, archivePath} {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stat := reflect.ValueOf(info.Sys())
+		if stat.Kind() == reflect.Pointer {
+			stat = stat.Elem()
+		}
+		uid := stat.FieldByName("Uid")
+		if !uid.IsValid() || uid.Uint() != 65534 {
+			t.Errorf("backup path %q owner = %v, want uid 65534", path, info.Sys())
+		}
+	}
+}
 
 func TestSystemdCommandArgsSelectScope(t *testing.T) {
 	if got, want := systemdCommandArgs(false, "restart", "vidveil"), []string{"restart", "vidveil"}; !reflect.DeepEqual(got, want) {
@@ -174,12 +215,12 @@ func TestIsRunningInContainer_KubernetesEnvVar(t *testing.T) {
 
 // validEscalation is the set of values DetectEscalation is allowed to return.
 var validEscalation = map[string]bool{
-	"sudo":   true,
-	"doas":   true,
-	"pkexec": true,
+	"sudo":      true,
+	"doas":      true,
+	"pkexec":    true,
 	"osascript": true,
-	"runas":  true,
-	"":       true,
+	"runas":     true,
+	"":          true,
 }
 
 // TestDetectEscalation_NoPanic verifies the function does not panic.

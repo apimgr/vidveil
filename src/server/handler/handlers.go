@@ -1200,6 +1200,7 @@ func (h *SearchHandler) HomePage(w http.ResponseWriter, r *http.Request) {
 		h.renderResponse(w, r, "home", map[string]interface{}{
 			"Title":         homepage.Title,
 			"Description":   homepage.Description,
+			"Actions":       homepage.Actions,
 			"Sections":      homepage.Sections,
 			"Theme":         h.getRequestTheme(r),
 			"BuildDateTime": BuildDateTime(),

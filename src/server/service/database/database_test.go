@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/apimgr/vidveil/src/config"
 	"github.com/apimgr/vidveil/src/server/service/logging"
 )
 
@@ -405,6 +406,83 @@ func TestAppDatabase_WithTransaction_RollbackOnError(t *testing.T) {
 	})
 	if err != sentinelErr {
 		t.Errorf("WithTransaction rollback = %v, want %v", err, sentinelErr)
+	}
+}
+
+func TestWriteCallbackFailureRollsBackConnection(t *testing.T) {
+	db := newSQLiteDB(t)
+	if err := db.Write(context.Background(), func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(context.Background(), "CREATE TABLE write_rollback_check (value TEXT)")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	wantErr := errors.New("callback failed")
+	if err := db.Write(context.Background(), func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(context.Background(), "INSERT INTO write_rollback_check VALUES ('rolled back')"); err != nil {
+			return err
+		}
+		return wantErr
+	}); !errors.Is(err, wantErr) {
+		t.Fatalf("failed callback error = %v, want %v", err, wantErr)
+	}
+	if err := db.Write(context.Background(), func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(context.Background(), "INSERT INTO write_rollback_check VALUES ('committed')")
+		return err
+	}); err != nil {
+		t.Fatalf("write after callback failure: %v", err)
+	}
+	var count int
+	if err := db.db.QueryRow("SELECT COUNT(*) FROM write_rollback_check").Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("committed rows = %d, want 1", count)
+	}
+}
+
+func TestSQLiteFileURLAndAbsolutePathOpenSameDatabase(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "server.db")
+	fileURL := "file://" + filepath.ToSlash(path)
+	resolvedURLPath, err := config.ResolveSQLiteDatabasePath(fileURL, t.TempDir())
+	if err != nil {
+		t.Fatalf("resolve file URL: %v", err)
+	}
+	first, err := NewAppDatabase(DatabaseConfig{Driver: DriverSQLite, Path: resolvedURLPath})
+	if err != nil {
+		t.Fatalf("open from file URL: %v", err)
+	}
+	if err := first.Write(context.Background(), func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(context.Background(), "CREATE TABLE path_contract (value TEXT)"); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(context.Background(), "INSERT INTO path_contract VALUES ('same file')")
+		return err
+	}); err != nil {
+		t.Fatalf("write through file URL path: %v", err)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatalf("close file URL database: %v", err)
+	}
+
+	resolvedAbsolutePath, err := config.ResolveSQLiteDatabasePath(path, t.TempDir())
+	if err != nil {
+		t.Fatalf("resolve absolute path: %v", err)
+	}
+	if resolvedURLPath != resolvedAbsolutePath {
+		t.Fatalf("resolved paths differ: URL %q, absolute %q", resolvedURLPath, resolvedAbsolutePath)
+	}
+	second, err := NewAppDatabase(DatabaseConfig{Driver: DriverSQLite, Path: resolvedAbsolutePath})
+	if err != nil {
+		t.Fatalf("open from absolute path: %v", err)
+	}
+	defer func() { _ = second.Close() }()
+	var value string
+	if err := second.QueryRowContext(context.Background(), "SELECT value FROM path_contract").Scan(&value); err != nil {
+		t.Fatalf("read through absolute path: %v", err)
+	}
+	if value != "same file" {
+		t.Fatalf("database value = %q, want same file", value)
 	}
 }
 

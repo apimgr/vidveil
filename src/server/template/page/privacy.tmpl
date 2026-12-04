@@ -39,6 +39,17 @@
             <h2 class="section-card-title">{{ t "privacy.what_store" }}</h2>
             <p>{{ t "privacy.store_desc" }}</p>
         </section>
+        <section class="section-card" id="cookie-preferences">
+            <h2 class="section-card-title">{{ t "privacy.cookies" }}</h2>
+            <form method="post" action="{{ path "/server/consent" }}">
+                <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+                <input type="hidden" name="choice" value="save">
+                <label><input type="checkbox" disabled checked> {{ t "privacy.cookie_essential" }}</label>
+                <label><input type="checkbox" name="consent_preferences" value="on"{{if .ConsentPreferences}} checked{{end}}> {{ t "privacy.cookie_preferences" }}</label>
+                <label><input type="checkbox" name="consent_analytics" value="on"{{if .AnalyticsConsent}} checked{{end}}> {{ t "privacy.cookie_analytics" }}</label>
+                <button type="submit" class="btn btn-primary">{{.ConsentPreferencesText}}</button>
+            </form>
+        </section>
         <section>
             <h2>{{ t "privacy.third_party" }}</h2>
             <p>{{ t "privacy.third_party_desc" }}</p>

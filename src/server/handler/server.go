@@ -547,8 +547,8 @@ func (h *ServerHandler) ConsentSubmit(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.invalid_input"), http.StatusBadRequest)
 		return
 	}
-	prefs := choice == "accept" || (choice == "save" && (httputil.PostFormTextValue(r, "preferences") == "1" || httputil.PostFormTextValue(r, "preferences") == "on"))
-	analytics := choice == "accept" || (choice == "save" && (httputil.PostFormTextValue(r, "analytics") == "1" || httputil.PostFormTextValue(r, "analytics") == "on"))
+	prefs := choice == "accept" || (choice == "save" && (httputil.PostFormTextValue(r, "consent_preferences") == "1" || httputil.PostFormTextValue(r, "consent_preferences") == "on"))
+	analytics := choice == "accept" || (choice == "save" && (httputil.PostFormTextValue(r, "consent_analytics") == "1" || httputil.PostFormTextValue(r, "consent_analytics") == "on"))
 	value := fmt.Sprintf(`{"essential":true,"preferences":%t,"analytics":%t,"timestamp":%d}`, prefs, analytics, time.Now().Unix())
 
 	// Secure flag when the request arrived over HTTPS (directly or via proxy)

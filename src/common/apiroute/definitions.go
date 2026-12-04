@@ -29,7 +29,16 @@ type ServerHelpData struct {
 type HomepageData struct {
 	Title       string            `json:"title"`
 	Description string            `json:"description"`
+	Actions     []HomepageAction  `json:"actions"`
 	Sections    []HomepageSection `json:"sections"`
+}
+
+// HomepageAction is a validated call to action in the homepage header.
+type HomepageAction struct {
+	ID      string `json:"id"`
+	Label   string `json:"label"`
+	URL     string `json:"url"`
+	Primary bool   `json:"primary"`
 }
 
 // HomepageSection groups related links on the public homepage.

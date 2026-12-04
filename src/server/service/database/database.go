@@ -559,11 +559,7 @@ func sqliteDSN(cfg DatabaseConfig, readOnly bool) string {
 	if dsn == ":memory:" {
 		return dsn
 	}
-	if strings.HasPrefix(dsn, "file:") {
-		dsn += "&"
-	} else {
-		dsn = "file:" + dsn + "?"
-	}
+	dsn = "file:" + dsn + "?"
 	dsn += "_pragma=busy_timeout(10000)&_pragma=journal_mode(" + strings.ToLower(journalMode) + ")&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(1)"
 	if readOnly {
 		dsn += "&_pragma=query_only(1)"
@@ -575,9 +571,10 @@ func sqliteDSN(cfg DatabaseConfig, readOnly bool) string {
 
 func openSQLite(cfg DatabaseConfig) (*sql.DB, error) {
 	if cfg.Path != ":memory:" {
-		path := strings.TrimPrefix(cfg.Path, "file:")
-		path, _, _ = strings.Cut(path, "?")
-		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		if strings.HasPrefix(cfg.Path, "file:") || strings.Contains(cfg.Path, "?") {
+			return nil, fmt.Errorf("SQLite path must be resolved without a URL scheme or query")
+		}
+		if err := os.MkdirAll(filepath.Dir(cfg.Path), 0755); err != nil {
 			return nil, fmt.Errorf("create SQLite database directory: %w", err)
 		}
 	}
@@ -1037,6 +1034,7 @@ func (d *AppDatabase) write(ctx context.Context, fn func(*sql.Tx) error, restore
 			metric.DBWriteWaitSeconds.Observe(time.Since(attemptStart).Seconds())
 		}
 		if err == nil {
+			defer func() { _ = tx.Rollback() }()
 			if d.driver == DriverLibSQL {
 				if restoreSeedBatch {
 					var result sql.Result

@@ -699,6 +699,12 @@ func (h *SearchHandler) renderResponseStatus(w http.ResponseWriter, r *http.Requ
 	// correctly populated banner instead of missing template keys.
 	if h.appConfig != nil {
 		privacy := h.appConfig.Server.Privacy
+		if data["ConsentPreferences"] == nil {
+			data["ConsentPreferences"] = consentPreferencesEnabled(r, privacy.Cookies.Preferences.Enabled)
+		}
+		if data["AnalyticsConsent"] == nil {
+			data["AnalyticsConsent"] = consentAnalyticsEnabled(r)
+		}
 		if data["ConsentMessage"] == nil {
 			data["ConsentMessage"] = privacy.GetConsentMessage()
 		}

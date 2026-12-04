@@ -502,6 +502,28 @@ func TestSQLiteDatabasePath(t *testing.T) {
 	}
 }
 
+func TestResolveSQLiteDatabasePath(t *testing.T) {
+	dataDir := filepath.Join(t.TempDir(), "data")
+	want := filepath.Join(dataDir, "db", "server.db")
+	for _, input := range []string{
+		"file://" + filepath.ToSlash(want),
+		want,
+	} {
+		got, err := ResolveSQLiteDatabasePath(input, dataDir)
+		if err != nil {
+			t.Fatalf("ResolveSQLiteDatabasePath(%q): %v", input, err)
+		}
+		if got != want {
+			t.Errorf("ResolveSQLiteDatabasePath(%q) = %q, want %q", input, got, want)
+		}
+	}
+	for _, input := range []string{want + "?mode=ro", "file://" + filepath.ToSlash(want) + "?_pragma=foreign_keys(1)"} {
+		if _, err := ResolveSQLiteDatabasePath(input, dataDir); err == nil {
+			t.Errorf("ResolveSQLiteDatabasePath(%q) accepted a query", input)
+		}
+	}
+}
+
 func TestLogsDefaultsInheritanceAndSparseYAML(t *testing.T) {
 	var cfg AppConfig
 	contents := []byte("server:\n  logs:\n    defaults:\n      custom: '{time} {level} {msg}'\n      rotate: daily\n      keep: 7d\n    access:\n      format: apache\n    audit:\n      enabled: true\n      format: json\n      rotate: monthly\n")

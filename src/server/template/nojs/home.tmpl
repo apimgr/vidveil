@@ -15,6 +15,13 @@
             <header class="page-header text-center">
                 <h1 class="page-title">{{.Title}}</h1>
                 <p class="page-lead">{{.Description}}</p>
+                {{if .Actions}}
+                <div class="cluster">
+                    {{range .Actions}}
+                    {{if .Primary}}<a class="btn btn-primary btn-lg" href="{{.URL}}">{{.Label}}</a>{{else}}<a class="btn btn-secondary btn-lg" href="{{.URL}}">{{.Label}}</a>{{end}}
+                    {{end}}
+                </div>
+                {{end}}
             </header>
             <section class="section-card stack" id="homepage-section-search" aria-labelledby="homepage-section-title-search">
                 <h2 id="homepage-section-title-search">{{ t "search.button" }}</h2>

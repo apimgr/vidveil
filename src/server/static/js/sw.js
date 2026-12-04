@@ -80,10 +80,13 @@ function validOfflineVariant(value) {
 }
 
 async function fetchNavigation(request) {
+  const deadline = Date.now() + NAV_TIMEOUT_MS;
   try {
     return await withTimeout(fetch(request), NAV_TIMEOUT_MS);
-  } catch (_) {
-    return withTimeout(fetch(request), NAV_TIMEOUT_MS);
+  } catch (error) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw error;
+    return withTimeout(fetch(request), remaining);
   }
 }
 

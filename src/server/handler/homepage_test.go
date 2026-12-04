@@ -22,7 +22,7 @@ func TestHomepageContentDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("homepageContent() error = %v", err)
 	}
-	if got.Title != paths.ProjectName || got.Description == "" || got.Sections == nil || len(got.Sections) != 0 {
+	if got.Title != paths.ProjectName || got.Description == "" || got.Actions == nil || len(got.Actions) != 0 || got.Sections == nil || len(got.Sections) != 0 {
 		t.Fatalf("homepageContent() = %#v, want project name, localized description, and empty sections", got)
 	}
 }
@@ -47,7 +47,7 @@ func TestValidateHomepageContent(t *testing.T) {
 	}{
 		{
 			name: "valid same-origin and HTTPS URLs",
-			content: apiroute.HomepageData{Sections: []apiroute.HomepageSection{{
+			content: apiroute.HomepageData{Actions: []apiroute.HomepageAction{{ID: "search", Label: "Search", URL: "/search", Primary: true}}, Sections: []apiroute.HomepageSection{{
 				ID: "featured-videos",
 				Items: []apiroute.HomepageItem{
 					{ID: "search", Label: "Search", URL: "/search?q=sample"},
@@ -56,6 +56,10 @@ func TestValidateHomepageContent(t *testing.T) {
 			}}},
 			valid: true,
 		},
+		{name: "too many actions", content: apiroute.HomepageData{Actions: []apiroute.HomepageAction{{ID: "one", URL: "/one"}, {ID: "two", URL: "/two"}, {ID: "three", URL: "/three"}}}},
+		{name: "duplicate action IDs", content: apiroute.HomepageData{Actions: []apiroute.HomepageAction{{ID: "same", URL: "/one"}, {ID: "same", URL: "/two"}}}},
+		{name: "invalid action URL", content: apiroute.HomepageData{Actions: []apiroute.HomepageAction{{ID: "action", URL: "//example.com"}}}},
+		{name: "second action primary", content: apiroute.HomepageData{Actions: []apiroute.HomepageAction{{ID: "one", URL: "/one", Primary: true}, {ID: "two", URL: "/two", Primary: true}}}},
 		{name: "duplicate section IDs", content: apiroute.HomepageData{Sections: []apiroute.HomepageSection{{ID: "news"}, {ID: "news"}}}},
 		{name: "invalid section ID", content: apiroute.HomepageData{Sections: []apiroute.HomepageSection{{ID: "News Section"}}}},
 		{name: "missing item ID", content: apiroute.HomepageData{Sections: []apiroute.HomepageSection{{ID: "news", Items: []apiroute.HomepageItem{{URL: "/search"}}}}}},
@@ -86,13 +90,14 @@ func TestAPIHomepageEnvelope(t *testing.T) {
 		Data struct {
 			Title       string                     `json:"title"`
 			Description string                     `json:"description"`
+			Actions     []apiroute.HomepageAction  `json:"actions"`
 			Sections    []apiroute.HomepageSection `json:"sections"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
-	if !response.OK || response.Data.Title != paths.ProjectName || response.Data.Description == "" || !reflect.DeepEqual(response.Data.Sections, []apiroute.HomepageSection{}) {
+	if !response.OK || response.Data.Title != paths.ProjectName || response.Data.Description == "" || !reflect.DeepEqual(response.Data.Actions, []apiroute.HomepageAction{}) || !reflect.DeepEqual(response.Data.Sections, []apiroute.HomepageSection{}) {
 		t.Fatalf("response = %#v, want successful homepage defaults", response)
 	}
 }

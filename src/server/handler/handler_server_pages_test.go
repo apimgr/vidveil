@@ -424,6 +424,20 @@ func TestConsentSubmitAcceptsOnlyDocumentedChoices(t *testing.T) {
 	}
 }
 
+func TestConsentSubmitSaveUsesGranularFieldNames(t *testing.T) {
+	request := httptest.NewRequest(http.MethodPost, "/server/consent", strings.NewReader("choice=save&consent_preferences=on"))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	response := httptest.NewRecorder()
+	NewServerHandler(config.DefaultAppConfig()).ConsentSubmit(response, request)
+	if response.Code != http.StatusSeeOther {
+		t.Fatalf("save consent status = %d, want %d", response.Code, http.StatusSeeOther)
+	}
+	cookies := response.Result().Cookies()
+	if len(cookies) == 0 || !strings.Contains(cookies[0].Value, "%22preferences%22%3Atrue") || !strings.Contains(cookies[0].Value, "%22analytics%22%3Afalse") {
+		t.Fatalf("save consent cookie = %#v, want preferences on and analytics off", cookies)
+	}
+}
+
 func TestExternalOnlyTrackingProviderOmitsInitializerAndReturnsNotFound(t *testing.T) {
 	cfg := config.TrackingConfig{Type: "fathom", ID: "site-id"}
 	req := httptest.NewRequest(http.MethodGet, "/server/tracking.js", nil)

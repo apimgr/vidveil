@@ -3928,53 +3928,6 @@ document.addEventListener('error', function(e) {
 }, true);
 
 // ============================================================================
-// Cookie Consent — AI.md PART 12
-// Enhancement only: the banner forms POST to /server/consent and work with
-// zero JS (server renders the banner only when no cookie_consent cookie
-// exists). This module intercepts the submits to skip the reload, writing the
-// same cookie_consent cookie the server would set.
-// ============================================================================
-(function() {
-    function saveAndApplyConsent(consent) {
-        document.cookie = 'cookie_consent=' + encodeURIComponent(JSON.stringify(consent)) +
-            '; path=/; max-age=31536000; SameSite=Lax';
-        notifyOfflineVariant();
-        var banner = document.getElementById('cookie-consent');
-        if (banner) banner.remove();
-        applyConsent(consent);
-    }
-    function applyConsent(consent) {
-        if (!consent.preferences) {
-            document.cookie = 'theme=; path=/; max-age=0; SameSite=Lax';
-            document.cookie = 'lang=; path=/; max-age=0; SameSite=Lax';
-            notifyOfflineVariant();
-        }
-    }
-    window.saveAndApplyConsent = saveAndApplyConsent;
-    window.applyConsent = applyConsent;
-
-    onReady(function() {
-        var banner = document.getElementById('cookie-consent');
-        if (!banner) return;
-        // Intercept the zero-JS form submits so the choice applies in place
-        banner.addEventListener('submit', function(e) {
-            var form = e.target;
-            if (!form || form.getAttribute('action') !== '/server/consent') return;
-            e.preventDefault();
-            var choiceInput = form.querySelector('input[name="choice"]');
-            var accepted = choiceInput && choiceInput.value === 'accept';
-            saveAndApplyConsent({
-                essential: true,
-                preferences: accepted,
-                analytics: accepted,
-                timestamp: Math.floor(Date.now() / 1000)
-            });
-            window.location.reload();
-        });
-    });
-})();
-
-// ============================================================================
 // JS-only controls. Elements marked data-js-only ship hidden in the server
 // -rendered HTML and are revealed here, so a no-JS visitor never sees a
 // control that cannot work (e.g. the error page "Go Back" button).

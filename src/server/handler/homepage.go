@@ -21,12 +21,37 @@ func homepageContent(r *http.Request) (apiroute.HomepageData, error) {
 	data := apiroute.HomepageData{
 		Title:       i18n.TranslateFormat(locale, "homepage.title", "project_name", paths.ProjectName),
 		Description: i18n.Translate(locale, "homepage.description"),
+		Actions:     []apiroute.HomepageAction{},
 		Sections:    []apiroute.HomepageSection{},
 	}
 	return validateHomepageContent(data, locale)
 }
 
 func validateHomepageContent(data apiroute.HomepageData, locale string) (apiroute.HomepageData, error) {
+	if len(data.Actions) > 2 {
+		return apiroute.HomepageData{}, fmt.Errorf("homepage has more than two actions")
+	}
+	if data.Actions == nil {
+		data.Actions = []apiroute.HomepageAction{}
+	}
+	seenActions := make(map[string]struct{}, len(data.Actions))
+	for index := range data.Actions {
+		action := &data.Actions[index]
+		if !homepageSectionIDPattern.MatchString(action.ID) {
+			return apiroute.HomepageData{}, fmt.Errorf("action %d has an invalid id", index)
+		}
+		if _, exists := seenActions[action.ID]; exists {
+			return apiroute.HomepageData{}, fmt.Errorf("action id %q is duplicated", action.ID)
+		}
+		seenActions[action.ID] = struct{}{}
+		if !validHomepageURL(action.URL) {
+			return apiroute.HomepageData{}, fmt.Errorf("action %q has an invalid url", action.ID)
+		}
+		if index > 0 && action.Primary {
+			return apiroute.HomepageData{}, fmt.Errorf("only the first action may be primary")
+		}
+		action.Label = i18n.Translate(locale, "homepage.actions."+action.ID+".label")
+	}
 	if data.Sections == nil {
 		data.Sections = []apiroute.HomepageSection{}
 	}

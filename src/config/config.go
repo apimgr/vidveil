@@ -2610,11 +2610,34 @@ func GetDatabaseDir(dataDir string) string {
 
 // SQLiteDatabasePath resolves the configured SQLite URL or its default path.
 func SQLiteDatabasePath(databaseURL, dataDir string) string {
+	path, err := ResolveSQLiteDatabasePath(databaseURL, dataDir)
+	if err != nil {
+		return databaseURL
+	}
+	return path
+}
+
+// ResolveSQLiteDatabasePath converts a SQLite path or file URL into one
+// absolute file path and rejects driver options that the open helper owns.
+func ResolveSQLiteDatabasePath(databaseURL, dataDir string) (string, error) {
 	defaultURL := "{data_dir}/db/server.db"
 	if databaseURL == "" || databaseURL == defaultURL {
-		return filepath.Join(GetDatabaseDir(dataDir), "server.db")
+		return filepath.Abs(filepath.Join(GetDatabaseDir(dataDir), "server.db"))
 	}
-	return strings.ReplaceAll(databaseURL, "{data_dir}", dataDir)
+	value := strings.ReplaceAll(databaseURL, "{data_dir}", dataDir)
+	if strings.HasPrefix(value, "file:") {
+		parsed, err := url.Parse(value)
+		if err != nil || parsed.Scheme != "file" || parsed.Host != "" || parsed.RawQuery != "" || parsed.ForceQuery {
+			return "", fmt.Errorf("SQLite URL must be a local file URL without a query")
+		}
+		value = parsed.Path
+	} else if strings.Contains(value, "://") || strings.Contains(value, "?") {
+		return "", fmt.Errorf("SQLite path must not contain a URL scheme or query")
+	}
+	if !filepath.IsAbs(value) {
+		value = filepath.Join(GetDatabaseDir(dataDir), value)
+	}
+	return filepath.Abs(filepath.Clean(value))
 }
 
 // SQLiteCachePath resolves the optional local read-cache path.
@@ -2752,7 +2775,11 @@ func LoadAppConfig(configDir, dataDir string) (*AppConfig, string, error) {
 
 	databaseDriver := strings.ToLower(strings.TrimSpace(cfg.Server.Database.Driver))
 	if databaseDriver == "" || databaseDriver == "sqlite" || databaseDriver == "sqlite2" || databaseDriver == "sqlite3" {
-		cfg.Server.Database.URL = SQLiteDatabasePath(cfg.Server.Database.URL, paths.Data)
+		resolvedPath, err := ResolveSQLiteDatabasePath(cfg.Server.Database.URL, paths.Data)
+		if err != nil {
+			return nil, "", fmt.Errorf("invalid server.database.url: %w", err)
+		}
+		cfg.Server.Database.URL = resolvedPath
 	}
 	cfg.Server.Database.Cache.Path = SQLiteCachePath(cfg.Server.Database.Cache.Path, paths.Data)
 
@@ -4780,7 +4807,12 @@ func (w *ConfigWatcher) reload() {
 	applyRuntimeEnvironmentOverrides(newCfg)
 	databaseDriver := strings.ToLower(strings.TrimSpace(newCfg.Server.Database.Driver))
 	if databaseDriver == "" || databaseDriver == "sqlite" || databaseDriver == "sqlite2" || databaseDriver == "sqlite3" {
-		newCfg.Server.Database.URL = SQLiteDatabasePath(newCfg.Server.Database.URL, w.appConfig.Runtime.DataDir)
+		resolvedPath, err := ResolveSQLiteDatabasePath(newCfg.Server.Database.URL, w.appConfig.Runtime.DataDir)
+		if err != nil {
+			fmt.Printf("⚠️  Failed to reload config: invalid server.database.url: %v\n", err)
+			return
+		}
+		newCfg.Server.Database.URL = resolvedPath
 	}
 	logConfigSources(dropins, overrides, newCfg.Server.Mode == "debug")
 

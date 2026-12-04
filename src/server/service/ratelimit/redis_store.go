@@ -92,6 +92,25 @@ type RedisWindowStore struct {
 }
 
 func NewRedisWindowStore(cfg config.CacheConfig, keySecret []byte) (*RedisWindowStore, error) {
+	opts, err := redisWindowConnectionOptions(cfg)
+	if err != nil {
+		return nil, err
+	}
+	client := redis.NewClient(opts)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := client.Ping(ctx).Err(); err != nil {
+		_ = client.Close()
+		return nil, fmt.Errorf("connect rate-limit cache: %w", err)
+	}
+	prefix := cfg.Prefix
+	if prefix == "" {
+		prefix = "vidveil:"
+	}
+	return &RedisWindowStore{client: client, prefix: prefix + "rate-limit:", keySecret: append([]byte(nil), keySecret...)}, nil
+}
+
+func redisWindowConnectionOptions(cfg config.CacheConfig) (*redis.Options, error) {
 	var opts *redis.Options
 	if cfg.URL != "" {
 		url := cfg.URL
@@ -115,14 +134,22 @@ func NewRedisWindowStore(cfg config.CacheConfig, keySecret []byte) (*RedisWindow
 		}
 	} else {
 		host := cfg.Host
-		if host == "" {
-			host = "localhost"
+		if strings.HasPrefix(strings.ToLower(host), "unix://") {
+			parsed, err := urlpkg.Parse(host)
+			if err != nil || parsed.Path == "" || !filepath.IsAbs(parsed.Path) || parsed.RawQuery != "" {
+				return nil, fmt.Errorf("rate-limit cache unix socket host must contain an absolute socket path without a query")
+			}
+			opts = &redis.Options{Network: "unix", Addr: parsed.Path, Username: cfg.Username, Password: cfg.Password, DB: cfg.DB}
+		} else {
+			if host == "" {
+				host = "localhost"
+			}
+			port := cfg.Port
+			if port == 0 {
+				port = 6379
+			}
+			opts = &redis.Options{Addr: fmt.Sprintf("%s:%d", host, port), Username: cfg.Username, Password: cfg.Password, DB: cfg.DB}
 		}
-		port := cfg.Port
-		if port == 0 {
-			port = 6379
-		}
-		opts = &redis.Options{Addr: fmt.Sprintf("%s:%d", host, port), Username: cfg.Username, Password: cfg.Password, DB: cfg.DB}
 	}
 	if cfg.PoolSize > 0 {
 		opts.PoolSize = cfg.PoolSize
@@ -133,18 +160,7 @@ func NewRedisWindowStore(cfg config.CacheConfig, keySecret []byte) (*RedisWindow
 	if cfg.TLS && opts.TLSConfig == nil {
 		opts.TLSConfig = &tls.Config{InsecureSkipVerify: cfg.TLSSkipVerify}
 	}
-	client := redis.NewClient(opts)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := client.Ping(ctx).Err(); err != nil {
-		_ = client.Close()
-		return nil, fmt.Errorf("connect rate-limit cache: %w", err)
-	}
-	prefix := cfg.Prefix
-	if prefix == "" {
-		prefix = "vidveil:"
-	}
-	return &RedisWindowStore{client: client, prefix: prefix + "rate-limit:", keySecret: append([]byte(nil), keySecret...)}, nil
+	return opts, nil
 }
 
 func (s *RedisWindowStore) Check(ctx context.Context, identity, class string, now time.Time, classLimit int, classWindow time.Duration, globalLimit int, globalWindow time.Duration) (WindowDecision, error) {

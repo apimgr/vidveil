@@ -63,6 +63,22 @@ func TestNewValkeyCacheUnixSocketURL(t *testing.T) {
 	}
 }
 
+func TestNewValkeyCacheUnixSocketHostUsesSeparateCredentials(t *testing.T) {
+	options, err := valkeyConnectionOptions(CacheConfig{
+		Type:     "valkey",
+		Addr:     "unix:///run/valkey/valkey.sock",
+		Username: "cache-user",
+		Password: "cache-secret",
+		DB:       2,
+	})
+	if err != nil {
+		t.Fatalf("valkeyConnectionOptions() error = %v", err)
+	}
+	if options.Network != "unix" || options.Addr != "/run/valkey/valkey.sock" || options.Username != "cache-user" || options.Password != "cache-secret" || options.DB != 2 {
+		t.Fatalf("options = %#v, want Unix socket and separate credentials/database", options)
+	}
+}
+
 func TestNewSearchCacheZeroMaxSizeDefaults1000(t *testing.T) {
 	c := NewSearchCache(5*time.Minute, 0)
 	t.Cleanup(func() {

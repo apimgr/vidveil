@@ -416,14 +416,28 @@ func valkeyConnectionOptions(cfg CacheConfig) (*redis.Options, error) {
 		}
 	} else {
 		addr := cfg.Addr
-		if addr == "" {
-			addr = "localhost:6379"
-		}
-		opts = &redis.Options{
-			Addr:     addr,
-			Username: cfg.Username,
-			Password: cfg.Password,
-			DB:       cfg.DB,
+		if strings.HasPrefix(strings.ToLower(addr), "unix://") {
+			parsed, err := url.Parse(addr)
+			if err != nil || parsed.Path == "" || !filepath.IsAbs(parsed.Path) || parsed.RawQuery != "" {
+				return nil, fmt.Errorf("valkey/redis unix socket host must contain an absolute socket path without a query")
+			}
+			opts = &redis.Options{
+				Network:  "unix",
+				Addr:     parsed.Path,
+				Username: cfg.Username,
+				Password: cfg.Password,
+				DB:       cfg.DB,
+			}
+		} else {
+			if addr == "" {
+				addr = "localhost:6379"
+			}
+			opts = &redis.Options{
+				Addr:     addr,
+				Username: cfg.Username,
+				Password: cfg.Password,
+				DB:       cfg.DB,
+			}
 		}
 	}
 

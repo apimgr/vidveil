@@ -8,10 +8,26 @@ import (
 	"time"
 
 	"github.com/apimgr/vidveil/src/config"
-	svcmetrics "github.com/apimgr/vidveil/src/server/service/metric"
 	"github.com/apimgr/vidveil/src/server/service/logging"
+	svcmetrics "github.com/apimgr/vidveil/src/server/service/metric"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 )
+
+func TestRedisWindowConnectionOptionsUnixSocketHost(t *testing.T) {
+	options, err := redisWindowConnectionOptions(config.CacheConfig{
+		Host:     "unix:///run/valkey/valkey.sock",
+		Port:     6380,
+		Username: "cache-user",
+		Password: "cache-secret",
+		DB:       2,
+	})
+	if err != nil {
+		t.Fatalf("redisWindowConnectionOptions() error = %v", err)
+	}
+	if options.Network != "unix" || options.Addr != "/run/valkey/valkey.sock" || options.Username != "cache-user" || options.Password != "cache-secret" || options.DB != 2 {
+		t.Fatalf("options = %#v, want Unix socket and separate credentials/database", options)
+	}
+}
 
 func TestNew(t *testing.T) {
 	limiter := NewRateLimiter(true, 100, 60)

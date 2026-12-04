@@ -391,7 +391,11 @@ func newSearchResultCache(cc config.CacheConfig, configDir string) (cache.Search
 	// host/port when no url is supplied.
 	var addr string
 	if cc.URL == "" && cc.Host != "" {
-		addr = net.JoinHostPort(cc.Host, strconv.Itoa(cc.Port))
+		if strings.HasPrefix(strings.ToLower(cc.Host), "unix://") {
+			addr = cc.Host
+		} else {
+			addr = net.JoinHostPort(cc.Host, strconv.Itoa(cc.Port))
+		}
 	}
 	if configDir == "" {
 		configDir = config.GetAppPaths("", "").Config

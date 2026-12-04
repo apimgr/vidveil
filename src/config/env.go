@@ -93,7 +93,7 @@ func seedFirstRunEnvironment(cfg *AppConfig) {
 		}
 		if cacheHost != "" {
 			if strings.HasPrefix(strings.ToLower(cacheHost), "unix://") {
-				cfg.Server.Cache.URL = cacheHost
+				cfg.Server.Cache.Host = cacheHost
 				cfg.Server.Cache.Type = "valkey"
 			} else {
 				cfg.Server.Cache.Host = cacheHost
@@ -102,7 +102,7 @@ func seedFirstRunEnvironment(cfg *AppConfig) {
 				}
 			}
 		}
-		if raw := strings.TrimSpace(os.Getenv("CACHE_PORT")); raw != "" {
+		if raw := strings.TrimSpace(os.Getenv("CACHE_PORT")); raw != "" && !strings.HasPrefix(strings.ToLower(cacheHost), "unix://") {
 			if value, err := strconv.Atoi(raw); err == nil && value >= 1 && value <= 65535 {
 				cfg.Server.Cache.Port = value
 			} else {

@@ -196,3 +196,25 @@ func TestFirstRunCacheSeparateSettings(t *testing.T) {
 		t.Fatal("cache password was not persisted to secrets.yml")
 	}
 }
+
+func TestFirstRunCacheUnixSocketHostRetainsCredentialsAndDatabase(t *testing.T) {
+	configDir := t.TempDir()
+	dataDir := t.TempDir()
+	for _, name := range []string{"DATABASE_URL", "DATABASE_DRIVER", "DB_TYPE", "DB_HOST", "DB_TOKEN", "DB_PORT", "DB_NAME", "DB_USER", "DB_PASSWORD", "CACHE_URL", "CACHE_TYPE"} {
+		t.Setenv(name, "")
+	}
+	t.Setenv("CACHE_HOST", "unix:///run/valkey/valkey.sock")
+	t.Setenv("CACHE_PORT", "6380")
+	t.Setenv("CACHE_DB", "2")
+	t.Setenv("CACHE_USER", "cache-user")
+	t.Setenv("CACHE_PASSWORD", "cache-secret")
+
+	cfg, _, err := LoadAppConfig(configDir, dataDir)
+	if err != nil {
+		t.Fatalf("load first-run config: %v", err)
+	}
+	cache := cfg.Server.Cache
+	if cache.Type != "valkey" || cache.URL != "" || cache.Host != "unix:///run/valkey/valkey.sock" || cache.Port != 6379 || cache.DB != 2 || cache.Username != "cache-user" || cache.Password != "cache-secret" {
+		t.Fatalf("cache settings = %#v, want Unix socket host with credentials/database and default port", cache)
+	}
+}

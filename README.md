@@ -190,6 +190,12 @@ and manage linked tokens. It works without JavaScript. See the
 [authentication guide](docs/api/authentication.md) and
 [token management guide](docs/user-guide/preferences.md#owner-tokens).
 
+Restoring a different primary token while this browser has an owner token merges
+the browser's favorites and linked tokens into the restored owner. Duplicate
+favorites are collapsed, name conflicts are suffixed, and the previous primary
+remains usable as a linked read-write token. The restore is refused if the
+result would exceed the active linked-token limit.
+
 ### Search
 
 Search results are collected from enabled engines until they respond or the

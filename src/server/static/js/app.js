@@ -1224,11 +1224,12 @@ function handleDownloadClick(event, downloadUrl) {
             fetch(apiURL('/bangs/autocomplete?q=' + encodeURIComponent(q)))
                 .then(function(r) { return r.json(); })
                 .then(function(data) {
-                    if (data.ok && data.suggestions && data.suggestions.length > 0) {
-                        state.suggestions = data.suggestions;
-                        state.suggestionType = data.type || 'search';
+                    var payload = data && data.data;
+                    if (data.ok && payload && payload.suggestions && payload.suggestions.length > 0) {
+                        state.suggestions = payload.suggestions;
+                        state.suggestionType = payload.type || 'search';
                         // Trailing phrase the API says a selection should replace
-                        state.replaceToken = data.replace || '';
+                        state.replaceToken = payload.replace || '';
                         state.selectedIndex = -1;
                         render();
                     } else {

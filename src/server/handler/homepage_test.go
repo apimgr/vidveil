@@ -121,13 +121,19 @@ func TestHomepageHTMLUsesCatalogContract(t *testing.T) {
 		`<h1 class="page-title">` + paths.ProjectName + `</h1>`,
 		`class="page-lead"`,
 		`id="homepage-section-search"`,
+		`data-action="search-submit"`,
+		`id="search-input"`,
+		`class="search-wrapper"`,
+		`aria-autocomplete="list"`,
+		`id="autocomplete-dropdown"`,
+		`id="search-history"`,
 		`name="q"`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("homepage is missing %q", want)
 		}
 	}
-	for _, unwanted := range []string{"engine-stats", "search-history", "bang-hint", "API v1.0 - Live"} {
+	for _, unwanted := range []string{"engine-stats", "bang-hint", "API v1.0 - Live"} {
 		if strings.Contains(body, unwanted) {
 			t.Errorf("homepage contains content outside its data contract: %q", unwanted)
 		}

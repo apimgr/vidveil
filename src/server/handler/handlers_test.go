@@ -338,7 +338,11 @@ func TestAPIAutocomplete_Empty(t *testing.T) {
 		t.Error("APIAutocomplete should return ok: true")
 	}
 
-	suggestions, ok := response["suggestions"].([]interface{})
+	payload, ok := response["data"].(map[string]interface{})
+	if !ok {
+		t.Fatal("APIAutocomplete should return the standard data envelope")
+	}
+	suggestions, ok := payload["suggestions"].([]interface{})
 	if !ok {
 		t.Error("APIAutocomplete should return suggestions array")
 	}
@@ -349,8 +353,8 @@ func TestAPIAutocomplete_Empty(t *testing.T) {
 	}
 
 	// Check type is "popular"
-	if response["type"] != "popular" {
-		t.Errorf("APIAutocomplete should return type 'popular' for empty query, got %v", response["type"])
+	if payload["type"] != "popular" {
+		t.Errorf("APIAutocomplete should return type 'popular' for empty query, got %v", payload["type"])
 	}
 }
 

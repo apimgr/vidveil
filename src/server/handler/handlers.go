@@ -4859,10 +4859,13 @@ func (h *SearchHandler) APIBangs(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// APIAutocomplete returns autocomplete suggestions for bangs
+// APIAutocomplete returns search, performer, and bang autocomplete suggestions.
 func (h *SearchHandler) APIAutocomplete(w http.ResponseWriter, r *http.Request) {
 	// Detect response format per AI.md PART 14
 	format := detectResponseFormat(r)
+	writeJSON := func(data map[string]interface{}) {
+		h.jsonResponse(w, map[string]interface{}{"ok": true, "data": data})
+	}
 
 	q := httputil.QueryTextValue(r, "q")
 	if q == "" {
@@ -4877,8 +4880,7 @@ func (h *SearchHandler) APIAutocomplete(w http.ResponseWriter, r *http.Request) 
 			}
 			return
 		}
-		h.jsonResponse(w, map[string]interface{}{
-			"ok":          true,
+		writeJSON(map[string]interface{}{
 			"suggestions": popular,
 			"type":        "popular",
 		})
@@ -4900,8 +4902,7 @@ func (h *SearchHandler) APIAutocomplete(w http.ResponseWriter, r *http.Request) 
 			}
 			return
 		}
-		h.jsonResponse(w, map[string]interface{}{
-			"ok":          true,
+		writeJSON(map[string]interface{}{
 			"suggestions": suggestions,
 			"type":        "bang",
 		})
@@ -4925,8 +4926,7 @@ func (h *SearchHandler) APIAutocomplete(w http.ResponseWriter, r *http.Request) 
 			}
 			return
 		}
-		h.jsonResponse(w, map[string]interface{}{
-			"ok":          true,
+		writeJSON(map[string]interface{}{
 			"suggestions": bangs,
 			"type":        "bang_start",
 		})
@@ -4951,8 +4951,7 @@ func (h *SearchHandler) APIAutocomplete(w http.ResponseWriter, r *http.Request) 
 				return
 			}
 			// replace indicates what to replace in query
-			h.jsonResponse(w, map[string]interface{}{
-				"ok":          true,
+			writeJSON(map[string]interface{}{
 				"suggestions": suggestions,
 				"type":        "bang",
 				"replace":     lastWord,
@@ -5005,8 +5004,7 @@ func (h *SearchHandler) APIAutocomplete(w http.ResponseWriter, r *http.Request) 
 					}
 					return
 				}
-				h.jsonResponse(w, map[string]interface{}{
-					"ok":          true,
+				writeJSON(map[string]interface{}{
 					"suggestions": suggestions,
 					"type":        "performer",
 					"replace":     replaceToken,
@@ -5037,8 +5035,7 @@ func (h *SearchHandler) APIAutocomplete(w http.ResponseWriter, r *http.Request) 
 		}
 		return
 	}
-	h.jsonResponse(w, map[string]interface{}{
-		"ok":          true,
+	writeJSON(map[string]interface{}{
 		"suggestions": searchSuggestions,
 		"type":        "search",
 	})

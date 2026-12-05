@@ -24,13 +24,17 @@
             </header>
             <section class="section-card stack" id="homepage-section-search" aria-labelledby="homepage-section-title-search">
                 <h2 id="homepage-section-title-search">{{ t "search.button" }}</h2>
-                <form action="{{ path "/search" }}" method="get" class="form-group" role="search">
-                    <label for="homepage-search-query" class="form-label">{{ t "a11y.search_query" }}</label>
-                    <input class="input" id="homepage-search-query" name="q" type="search" placeholder="{{ t "search.placeholder" }}" required>
+                <form action="{{ path "/search" }}" method="get" class="form-group" role="search" data-action="search-submit">
+                    <label for="search-input" class="form-label">{{ t "a11y.search_query" }}</label>
+                    <div class="search-wrapper">
+                        <input class="input" id="search-input" name="q" type="search" placeholder="{{ t "search.placeholder" }}" aria-autocomplete="list" aria-controls="autocomplete-dropdown" autocomplete="off" required>
+                        <div id="autocomplete-dropdown" class="autocomplete-dropdown" role="listbox" aria-label="{{ t "a11y.search_suggestions" }}" hidden></div>
+                    </div>
                     <div class="cluster">
                         <button class="btn btn-primary" type="submit">{{ t "search.button" }}</button>
                     </div>
                 </form>
+                <div id="search-history" class="search-history" aria-live="polite"></div>
             </section>
             {{range .Sections}}
             {{$sectionID := .ID}}

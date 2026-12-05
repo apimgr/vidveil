@@ -77,6 +77,7 @@ func TestHomepageAPIAndHTMLShareCanonicalContent(t *testing.T) {
 		`<h1 class="page-title">` + payload.Data.Title + `</h1>`,
 		`<p class="page-lead">` + payload.Data.Description + `</p>`,
 		`id="homepage-section-search"`,
+		`id="search-history"`,
 		`name="q"`,
 		`href="/static/css/common.css`,
 		`href="/static/css/components.css`,
@@ -86,7 +87,7 @@ func TestHomepageAPIAndHTMLShareCanonicalContent(t *testing.T) {
 			t.Errorf("GET /: homepage missing %q", expected)
 		}
 	}
-	for _, unwanted := range []string{"engine-stats", "search-history", "bang-hint"} {
+	for _, unwanted := range []string{"engine-stats", "bang-hint"} {
 		if strings.Contains(body, unwanted) {
 			t.Errorf("GET /: homepage contains content outside its data contract: %q", unwanted)
 		}
@@ -114,7 +115,7 @@ func TestHomepageAPIAndHTMLShareCanonicalContent(t *testing.T) {
 			t.Errorf("no-JavaScript homepage missing native search control %q", expected)
 		}
 	}
-	for _, unwanted := range []string{"engine-stats", "search-history", "bang-hint"} {
+	for _, unwanted := range []string{"engine-stats", "bang-hint"} {
 		if strings.Contains(noJSBody, unwanted) {
 			t.Errorf("no-JavaScript homepage contains content outside its data contract: %q", unwanted)
 		}

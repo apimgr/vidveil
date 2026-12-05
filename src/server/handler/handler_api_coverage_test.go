@@ -237,10 +237,19 @@ func TestAPIAutocomplete_EmptyQuery_PlainText(t *testing.T) {
 func TestAPIAutocomplete_BangQuery_ReturnsJSON(t *testing.T) {
 	h := newAPITestHandler()
 	r := httptest.NewRequest(http.MethodGet, "/api/v1/autocomplete?q=!ph", nil)
+	r.Header.Set("Accept", "application/json")
 	w := httptest.NewRecorder()
 	h.APIAutocomplete(w, r)
 	if w.Code != http.StatusOK {
 		t.Errorf("APIAutocomplete !ph: status = %d, want 200", w.Code)
+	}
+	var response map[string]interface{}
+	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+		t.Fatalf("APIAutocomplete !ph: invalid JSON: %v", err)
+	}
+	payload, ok := response["data"].(map[string]interface{})
+	if response["ok"] != true || !ok || payload["type"] != "bang" {
+		t.Errorf("APIAutocomplete !ph: response = %#v, want standard success envelope with bang payload", response)
 	}
 }
 

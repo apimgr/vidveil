@@ -5,9 +5,13 @@ package terminal
 
 import (
 	"os"
+	"sync"
 
 	"github.com/charmbracelet/x/term"
 )
+
+// ConsoleMu serializes complete startup banners with console log writes.
+var ConsoleMu sync.Mutex
 
 // SizeMode represents terminal size categories
 type SizeMode int
@@ -78,9 +82,6 @@ func calculateMode(cols, rows int) SizeMode {
 		return SizeModeMassive
 	}
 }
-
-// ShowASCIIArt returns true if size is large enough for ASCII art
-func (s SizeMode) ShowASCIIArt() bool { return s >= SizeModeStandard }
 
 // ShowBorders returns true if size is large enough for borders
 func (s SizeMode) ShowBorders() bool { return s >= SizeModeCompact }

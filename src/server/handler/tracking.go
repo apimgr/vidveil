@@ -179,7 +179,10 @@ func trackingCSPOrigins(cfg config.TrackingConfig) (scripts, connections []strin
 	return scripts, connections
 }
 
-func TrackingCSPOrigins(cfg config.TrackingConfig) (scripts, connections []string) {
+func TrackingCSPOrigins(cfg config.TrackingConfig, r *http.Request) (scripts, connections []string) {
+	if r == nil || !trackingAllowed(cfg, r) {
+		return nil, nil
+	}
 	return trackingCSPOrigins(cfg)
 }
 

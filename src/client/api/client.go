@@ -235,6 +235,7 @@ type VersionResponse struct {
 
 // AutodiscoverResponse is the non-versioned client bootstrap response.
 type AutodiscoverResponse struct {
+	Ok      bool   `json:"ok"`
 	Name    string `json:"name"`
 	Version string `json:"version"`
 	API     struct {
@@ -421,6 +422,7 @@ func (c *APIClient) AutodiscoverChannel(_ string) (*AutodiscoverResponse, error)
 	endpoint := fmt.Sprintf("%s/api/autodiscover", c.baseURL)
 
 	var envelope struct {
+		Ok   bool            `json:"ok"`
 		Data json.RawMessage `json:"data"`
 	}
 	if err := c.get(endpoint, &envelope); err != nil {
@@ -431,6 +433,7 @@ func (c *APIClient) AutodiscoverChannel(_ string) (*AutodiscoverResponse, error)
 		if err := json.Unmarshal(envelope.Data, &resp); err != nil {
 			return nil, fmt.Errorf("decoding autodiscover data: %w", err)
 		}
+		resp.Ok = envelope.Ok
 	} else if err := c.get(endpoint, &resp); err != nil {
 		return nil, err
 	}

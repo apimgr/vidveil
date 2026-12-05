@@ -2426,37 +2426,17 @@ func detectResponseFormat(r *http.Request) string {
 		return "application/atom+xml"
 	}
 
-	// 2. Check User-Agent for browser detection
-	ua := r.Header.Get("User-Agent")
-	if ua == "" {
+	// User-Agent fallback follows the explicit Accept priorities above.
+	if isOurCliClient(r) && isImplicitAcceptHeader(accept) {
+		return "application/json"
+	}
+	if isTextBrowser(r) {
 		return "text/html"
 	}
-
-	// Browser User-Agents (common patterns)
-	browsers := []string{
-		"Mozilla/", "Chrome/", "Safari/", "Edge/", "Firefox/",
-		"Opera/", "MSIE", "Trident/",
+	if isHttpTool(r) {
+		return "text/plain"
 	}
-
-	for _, browser := range browsers {
-		if strings.Contains(ua, browser) {
-			return "text/html"
-		}
-	}
-
-	// 3. CLI tools (curl, wget, httpie, etc.)
-	cliTools := []string{
-		"curl/", "Wget/", "HTTPie/", "python-requests/",
-		"Go-http-client/", "node-fetch/",
-	}
-
-	for _, tool := range cliTools {
-		if strings.Contains(ua, tool) {
-			return "text/plain"
-		}
-	}
-
-	// 4. Default: HTML (safest fallback)
+	// Browsers and unrecognized clients default to HTML, including an empty User-Agent.
 	return "text/html"
 }
 

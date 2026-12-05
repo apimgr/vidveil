@@ -279,8 +279,54 @@ func TestDetectResponseFormat_WgetUA(t *testing.T) {
 func TestDetectResponseFormat_GoHTTPClientUA(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	req.Header.Set("User-Agent", "Go-http-client/2.0")
-	if got := detectResponseFormat(req); got != "text/plain" {
-		t.Errorf("detectResponseFormat Go-http-client UA = %q, want text/plain", got)
+	if got := detectResponseFormat(req); got != "text/html" {
+		t.Errorf("detectResponseFormat Go-http-client UA = %q, want text/html", got)
+	}
+}
+
+func TestDetectResponseFormatOwnCLIUsesExplicitAcceptFirst(t *testing.T) {
+	tests := []struct {
+		name   string
+		accept string
+		want   string
+	}{
+		{name: "no Accept falls back to JSON", want: "application/json"},
+		{name: "wildcard Accept falls back to JSON", accept: "*/*", want: "application/json"},
+		{name: "explicit HTML wins", accept: "text/html", want: "text/html"},
+		{name: "explicit plain text wins", accept: "text/plain", want: "text/plain"},
+		{name: "explicit q zero does not trigger CLI fallback", accept: "application/json;q=0", want: "text/html"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			req.Header.Set("User-Agent", "vidveil-cli/1.2.3")
+			req.Header.Set("Accept", test.accept)
+			if got := detectResponseFormat(req); got != test.want {
+				t.Errorf("detectResponseFormat() = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+func TestDetectResponseFormatTextBrowserFallback(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.Header.Set("User-Agent", "lynx/2.9")
+	if got := detectResponseFormat(req); got != "text/html" {
+		t.Errorf("detectResponseFormat lynx = %q, want text/html", got)
+	}
+}
+
+func TestRenderResponseStatusOwnCLIFallbackIsJSON(t *testing.T) {
+	h := newTestSearchHandler(t)
+	req := httptest.NewRequest(http.MethodGet, "/search", nil)
+	req.Header.Set("User-Agent", "vidveil-cli/1.2.3")
+	recorder := httptest.NewRecorder()
+	h.renderResponseStatus(recorder, req, "search", map[string]interface{}{"query": "test"}, http.StatusOK)
+	if got := recorder.Header().Get("Content-Type"); !strings.HasPrefix(got, "application/json") {
+		t.Fatalf("CLI Content-Type = %q, want JSON", got)
+	}
+	if !strings.Contains(recorder.Body.String(), `"query": "test"`) {
+		t.Fatalf("CLI JSON response is missing query data: %s", recorder.Body.String())
 	}
 }
 

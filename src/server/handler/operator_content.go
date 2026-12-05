@@ -164,7 +164,7 @@ func operatorContentConfigured(r *http.Request, name string) bool {
 			invalidOperatorContent(key, "format")
 			return false
 		}
-		return true
+		return strings.TrimSpace(body) != ""
 	}
 	if format != "md" && format != "html" && format != "txt" {
 		invalidOperatorContent(key, "format")

@@ -4,6 +4,7 @@ package apitoken
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"github.com/apimgr/vidveil/src/common/dbstore"
 	"path/filepath"
@@ -316,6 +317,171 @@ func TestPurgeIdleOwnersKeepsOwnersWithResources(t *testing.T) {
 	}
 	if systemOwnerCount != 1 {
 		t.Fatalf("reserved system owner count = %d, want 1 after idle purge", systemOwnerCount)
+	}
+}
+
+func TestRestoreMergesOwnerResourcesAndLinkedTokens(t *testing.T) {
+	schema, err := database.NewSchemaManager(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = schema.Close() }()
+	if err := schema.EnsureSchema(); err != nil {
+		t.Fatal(err)
+	}
+	manager, err := NewManager(schema.GetAppDatabase(), strings.Repeat("ab", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	previous, err := manager.IssuePrimary(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target, err := manager.IssuePrimary(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	previousPrincipal, err := manager.ValidateReadOnly(ctx, previous.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	targetPrincipal, err := manager.ValidateReadOnly(ctx, target.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	previousLinked, err := manager.CreateLinked(ctx, previousPrincipal, "automation", nil, 25)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.CreateLinked(ctx, targetPrincipal, "automation", nil, 25); err != nil {
+		t.Fatal(err)
+	}
+	generatedName := "Linked from this browser (" + time.Now().UTC().Format("2006-01-02") + ")"
+	if _, err := manager.CreateLinked(ctx, targetPrincipal, generatedName, nil, 25); err != nil {
+		t.Fatal(err)
+	}
+	if err := storeExec(ctx, schema.GetAppDatabase(), `INSERT INTO favorites (owner_id, visitor_id, url, title) VALUES (?, ?, ?, ?), (?, ?, ?, ?), (?, ?, ?, ?)`, previous.OwnerID, previous.OwnerID, "https://example.test/shared", "source title", previous.OwnerID, previous.OwnerID, "https://example.test/unique", "unique title", target.OwnerID, target.OwnerID, "https://example.test/shared", "target title"); err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := manager.Restore(ctx, target.Token, previous.Token, 25)
+	if err != nil {
+		t.Fatalf("Restore() error = %v", err)
+	}
+	if !result.Merged || result.Primary.OwnerID != target.OwnerID || result.PreviousOwnerID != previous.OwnerID || result.PreviousPrefix != previous.Prefix || result.MovedLinkedTokens != 2 || result.MovedResources != 1 {
+		t.Fatalf("Restore() result = %+v", result)
+	}
+	previousPrimaryAfter, err := manager.ValidateReadOnly(ctx, previous.Token)
+	if err != nil || previousPrimaryAfter.Kind != "linked" || previousPrimaryAfter.OwnerID != target.OwnerID {
+		t.Fatalf("previous primary after restore = %+v, %v; want linked to target", previousPrimaryAfter, err)
+	}
+	previousLinkedAfter, err := manager.ValidateReadOnly(ctx, previousLinked.Token)
+	if err != nil || previousLinkedAfter.OwnerID != target.OwnerID {
+		t.Fatalf("previous linked token after restore = %+v, %v; want target owner", previousLinkedAfter, err)
+	}
+	linked, err := manager.ListLinked(ctx, targetPrincipal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nameSet := make(map[string]bool, len(linked))
+	for _, item := range linked {
+		nameSet[item.Name] = true
+	}
+	if !nameSet["automation"] || !nameSet["automation (2)"] || !nameSet[generatedName] || !nameSet[generatedName+" (2)"] {
+		t.Fatalf("merged linked token names = %v", nameSet)
+	}
+	var movedOwnerCount, remainingSourceOwners, favorites int
+	if err := storeQueryRow(ctx, schema.GetAppDatabase(), `SELECT COUNT(*) FROM owners WHERE id = ?`, []any{previous.OwnerID}, &remainingSourceOwners); err != nil {
+		t.Fatal(err)
+	}
+	if remainingSourceOwners != 0 {
+		t.Fatalf("previous owner rows = %d, want 0", remainingSourceOwners)
+	}
+	if err := storeQueryRow(ctx, schema.GetAppDatabase(), `SELECT COUNT(*) FROM favorites WHERE owner_id = ?`, []any{target.OwnerID}, &favorites); err != nil {
+		t.Fatal(err)
+	}
+	if favorites != 2 {
+		t.Fatalf("target favorites = %d, want duplicate collapsed and unique moved", favorites)
+	}
+	var title string
+	if err := storeQueryRow(ctx, schema.GetAppDatabase(), `SELECT title FROM favorites WHERE owner_id = ? AND url = ?`, []any{target.OwnerID, "https://example.test/shared"}, &title); err != nil {
+		t.Fatal(err)
+	}
+	if title != "target title" {
+		t.Fatalf("duplicate favorite title = %q, want target owner's row", title)
+	}
+	if err := storeQueryRow(ctx, schema.GetAppDatabase(), `SELECT COUNT(*) FROM favorites WHERE owner_id = ?`, []any{previous.OwnerID}, &movedOwnerCount); err != nil {
+		t.Fatal(err)
+	}
+	if movedOwnerCount != 0 {
+		t.Fatalf("previous owner favorites = %d, want 0", movedOwnerCount)
+	}
+}
+
+func TestRestoreLinkedTokenLimitLeavesBothOwnersUnchanged(t *testing.T) {
+	schema, err := database.NewSchemaManager(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = schema.Close() }()
+	if err := schema.EnsureSchema(); err != nil {
+		t.Fatal(err)
+	}
+	manager, err := NewManager(schema.GetAppDatabase(), strings.Repeat("ab", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	previous, err := manager.IssuePrimary(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target, err := manager.IssuePrimary(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	previousPrincipal, err := manager.ValidateReadOnly(ctx, previous.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	targetPrincipal, err := manager.ValidateReadOnly(ctx, target.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.CreateLinked(ctx, previousPrincipal, "previous automation", nil, 25); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.CreateLinked(ctx, targetPrincipal, "target automation", nil, 25); err != nil {
+		t.Fatal(err)
+	}
+	if err := storeExec(ctx, schema.GetAppDatabase(), `INSERT INTO favorites (owner_id, visitor_id, url, title) VALUES (?, ?, ?, ?), (?, ?, ?, ?)`, previous.OwnerID, previous.OwnerID, "https://example.test/previous", "previous", target.OwnerID, target.OwnerID, "https://example.test/target", "target"); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = manager.Restore(ctx, target.Token, previous.Token, 2)
+	var limitErr *RestoreLinkedTokenLimitError
+	if !errors.As(err, &limitErr) || limitErr.Count != 3 || limitErr.Limit != 2 {
+		t.Fatalf("Restore() error = %v, want count 3 over limit 2", err)
+	}
+	previousAfter, err := manager.ValidateReadOnly(ctx, previous.Token)
+	if err != nil || previousAfter.Kind != "primary" || previousAfter.OwnerID != previous.OwnerID {
+		t.Fatalf("previous primary after rejected restore = %+v, %v", previousAfter, err)
+	}
+	for _, ownerID := range []string{previous.OwnerID, target.OwnerID} {
+		var ownerCount, favoriteCount, linkedCount int
+		if err := storeQueryRow(ctx, schema.GetAppDatabase(), `SELECT COUNT(*) FROM owners WHERE id = ?`, []any{ownerID}, &ownerCount); err != nil {
+			t.Fatal(err)
+		}
+		if err := storeQueryRow(ctx, schema.GetAppDatabase(), `SELECT COUNT(*) FROM favorites WHERE owner_id = ?`, []any{ownerID}, &favoriteCount); err != nil {
+			t.Fatal(err)
+		}
+		if err := storeQueryRow(ctx, schema.GetAppDatabase(), `SELECT COUNT(*) FROM api_tokens WHERE owner_id = ? AND kind = 'linked'`, []any{ownerID}, &linkedCount); err != nil {
+			t.Fatal(err)
+		}
+		if ownerCount != 1 || favoriteCount != 1 || linkedCount != 1 {
+			t.Fatalf("owner %s after rejected restore: owners=%d favorites=%d linked=%d", ownerID, ownerCount, favoriteCount, linkedCount)
+		}
 	}
 }
 

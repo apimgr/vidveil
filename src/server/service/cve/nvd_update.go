@@ -307,6 +307,9 @@ func (s *CVEService) fetchNVDWindow(ctx context.Context, client *http.Client, en
 			return nil, fmt.Errorf("NVD API page exceeds %d bytes", nvdMaxPageBytes)
 		}
 		if response.StatusCode < 200 || response.StatusCode >= 300 {
+			if response.StatusCode == http.StatusNotFound || response.StatusCode == http.StatusGone {
+				s.reportNVDGone(endpoint.String(), response.StatusCode)
+			}
 			return nil, fmt.Errorf("NVD API returned HTTP %d", response.StatusCode)
 		}
 		var page nvdPage

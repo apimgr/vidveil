@@ -8,6 +8,7 @@ import (
 	"crypto/subtle"
 	"crypto/tls"
 	"embed"
+	"encoding/base64"
 	"fmt"
 	"io/fs"
 	"log"
@@ -1357,7 +1358,7 @@ func (s *Server) buildCSPHeader(r *http.Request) string {
 		learnedSuffix += " " + o
 	}
 
-	trackingScripts, trackingConnections := handler.TrackingCSPOrigins(s.appConfig.Server.Tracking)
+	trackingScripts, trackingConnections := handler.TrackingCSPOrigins(s.appConfig.Server.Tracking, r)
 	captchaScripts, captchaFrames, captchaConnections := handler.CaptchaCSPOrigins(s.appConfig.Server.Pages.Contact, r)
 	connectSrc := "'self'" + learnedSuffix
 	for _, origin := range append(trackingConnections, captchaConnections...) {
@@ -1387,12 +1388,16 @@ func (s *Server) buildCSPHeader(r *http.Request) string {
 	for _, origin := range append(trackingScripts, captchaScripts...) {
 		scriptDefaults += " " + origin
 	}
+	scriptSource := scriptDefaults
+	if isNarrowScriptSourceOverride(cfg.ScriptSrcOverride, scriptDefaults) {
+		scriptSource = cfg.ScriptSrcOverride
+	}
 	frameSrc := "'self'"
 	for _, origin := range captchaFrames {
 		frameSrc += " " + origin
 	}
 	policy := directive("default-src", "'self'", "", "") +
-		directive("script-src", scriptDefaults, cfg.ScriptSrcExtra, cfg.ScriptSrcOverride) +
+		directive("script-src", scriptSource, "", "") +
 		directive("style-src", "'self' 'unsafe-inline'", cfg.StyleSrcExtra, cfg.StyleSrcOverride) +
 		directive("img-src", "'self' data: blob: https:", cfg.ImgSrcExtra, "") +
 		directive("font-src", "'self' data: https:", cfg.FontSrcExtra, "") +
@@ -1413,6 +1418,45 @@ func (s *Server) buildCSPHeader(r *http.Request) string {
 			"report-uri " + s.appConfig.APIBasePath() + "/server/reports/csp"
 
 	return policy
+}
+
+func isNarrowScriptSourceOverride(override, allowedSources string) bool {
+	if strings.TrimSpace(override) == "" {
+		return false
+	}
+	allowed := map[string]struct{}{"'self'": {}}
+	for _, source := range strings.Fields(allowedSources) {
+		allowed[source] = struct{}{}
+	}
+	for _, source := range strings.Fields(override) {
+		if _, ok := allowed[source]; ok || source == "'strict-dynamic'" || source == "'report-sample'" {
+			continue
+		}
+		if source == "'nonce-{request_nonce}'" {
+			continue
+		}
+		if isValidScriptHashSource(source) {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func isValidScriptHashSource(source string) bool {
+	if !strings.HasPrefix(source, "'") || !strings.HasSuffix(source, "'") {
+		return false
+	}
+	parts := strings.SplitN(strings.Trim(source, "'"), "-", 2)
+	if len(parts) != 2 {
+		return false
+	}
+	wantBytes := map[string]int{"sha256": 32, "sha384": 48, "sha512": 64}[parts[0]]
+	if wantBytes == 0 {
+		return false
+	}
+	decoded, err := base64.StdEncoding.DecodeString(parts[1])
+	return err == nil && len(decoded) == wantBytes
 }
 
 // requestLogMiddleware logs each request to the console in the same format as

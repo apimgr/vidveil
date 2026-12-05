@@ -124,7 +124,7 @@ type EnginesResponse struct {
 
 // EngineHealthStats holds runtime circuit-breaker and latency stats for one engine
 type EngineHealthStats struct {
-	// closed, open, half-open
+	// closed, open, half-open, or error for a permanently gone source
 	CircuitState string `json:"circuit_state"`
 	// failures toward threshold
 	CircuitFailures int `json:"circuit_failures"`

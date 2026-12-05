@@ -7,17 +7,20 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/apimgr/vidveil/src/client/api"
 	"github.com/apimgr/vidveil/src/client/gui"
 	paths "github.com/apimgr/vidveil/src/client/paths"
+	commonbanner "github.com/apimgr/vidveil/src/common/banner"
 	"github.com/apimgr/vidveil/src/common/display"
 	"github.com/apimgr/vidveil/src/common/i18n"
 	"github.com/apimgr/vidveil/src/common/terminal"
@@ -60,6 +63,7 @@ type CLIAuthConfig struct {
 type CLIOutputConfig struct {
 	Format  string `yaml:"format"`
 	Color   string `yaml:"color"`
+	Emoji   string `yaml:"emoji"`
 	Pager   string `yaml:"pager"`
 	Quiet   bool   `yaml:"quiet"`
 	Verbose bool   `yaml:"verbose"`
@@ -228,6 +232,7 @@ type CLIDisplayConfig struct {
 var (
 	cliConfigFilePath string
 	serverAddressFlag string
+	cliLanguageFlag   string
 	apiTokenFlag      string
 	tokenFilePath     string
 	outputFormatFlag  string
@@ -245,9 +250,13 @@ var (
 	cliConfig                      *CLIConfig
 	apiClient                      *api.APIClient
 	cliConfigHasSavedServerAddress bool
+	configuredServerAddressOnDisk  string
+	cliServerAddressResolved       bool
 	configuredTokenOnDisk          string
 	cliFlagParseError              error
 	cliLogOutputFile               io.WriteCloser
+	ownerTokenNoticeMu             sync.Mutex
+	ownerTokenNoticeShown          bool
 )
 
 // ExecuteCLI runs the CLI application
@@ -274,19 +283,25 @@ func ExecuteCLI() error {
 		return err
 	}
 	logCLIUpdateCompletionIfRestarted()
+	startupDisplayEnv := display.DetectDisplayEnv()
+	if versionFlagRequested {
+		PrintCLIVersionInfo()
+		return nil
+	}
+	if !cliSkipsServerResolution(args) {
+		interactive := len(args) == 0 && (startupDisplayEnv.IsTerminal || startupDisplayEnv.HasDisplay)
+		if err := resolveCLIServerAddress(args, interactive); err != nil {
+			return err
+		}
+	}
 
 	// Initialize API client
 	initAPIClient()
 	if err := persistCLIFlagTokenIfConfirmed(); err != nil {
 		return err
 	}
-	startupDisplayEnv := display.DetectDisplayEnv()
 	if err := checkCLIUpdateBeforeRequests(startupDisplayEnv.IsTerminal); err != nil {
 		return err
-	}
-	if versionFlagRequested {
-		PrintCLIVersionInfo()
-		return nil
 	}
 	startCLIBackgroundDiscovery()
 
@@ -354,6 +369,7 @@ func ExecuteCLI() error {
 				guiCfg.APIVersion = cliConfig.Server.APIVersion
 				guiCfg.Timeout = cliConfig.Server.Timeout
 			}
+			commonbanner.Print(cliStartupBanner())
 			return gui.Launch(guiCfg)
 		}
 
@@ -386,6 +402,7 @@ func ExecuteCLI() error {
 				}
 				startCLIBackgroundDiscovery()
 			}
+			commonbanner.Print(cliStartupBanner())
 			return runInteractiveTUI()
 		}
 		if displayEnv.Mode == display.DisplayModeHeadless {
@@ -633,9 +650,7 @@ func ParseCLIGlobalFlags(args []string) []string {
 			// Per AI.md PART 8: --lang {code} — set UI/output language
 			flagValue, nextIndex, hasFlagValue := readCLILongFlagValue(args, i)
 			if hasFlagValue {
-				// Store in env for downstream use; i18n is handled server-side for
-				// web content, but the CLI uses this for Accept-Language headers.
-				_ = os.Setenv("VIDVEIL_LANG", flagValue)
+				cliLanguageFlag = flagValue
 				i = nextIndex + 1
 			} else {
 				cliFlagParseError = NewExitError(ExitUsage, fmt.Errorf("--lang requires a language code"))
@@ -758,6 +773,7 @@ func LoadCLIConfigFromFile() error {
 	cliConfig.Server.RetryDelay = 1
 	cliConfig.Output.Format = "table"
 	cliConfig.Output.Color = "auto"
+	cliConfig.Output.Emoji = "auto"
 	cliConfig.Output.Pager = "auto"
 	cliConfig.Logging.Level = "warn"
 	cliConfig.Logging.Rotate = "weekly,50MB"
@@ -826,17 +842,14 @@ func LoadCLIConfigFromFile() error {
 		}
 	}
 	cliConfigHasSavedServerAddress = cliConfig.Server.Address != ""
-	fileCLIConfig := *cliConfig
-	// fileCLIConfig mirrors what is on disk, so restore the raw legacy server token.
-	// Without this, a token resolved from auth.token_file would be written back into
-	// server.token whenever a flag triggers a config save.
-	fileCLIConfig.Server.Token = legacyServerToken
+	configuredServerAddressOnDisk = strings.TrimSpace(cliConfig.Server.Address)
+	cliServerAddressResolved = false
 	debugModeEnabled = cliConfig.Debug
 
 	// Per AI.md PART 32: Token priority
 	// 1. --token flag (highest)
 	// 2. --token-file flag
-	// 3. VIDVEIL_TOKEN env var (VIDVEIL_CLI_TOKEN accepted as compatibility alias)
+	// 3. VIDVEIL_TOKEN env var, then TOKEN fallback
 	// 4. config file (already loaded above)
 	// 5. token file at default path (lowest)
 
@@ -867,12 +880,6 @@ func LoadCLIConfigFromFile() error {
 		if err := validateCLIServerURL(serverAddressFlag); err != nil {
 			return NewExitError(ExitUsage, fmt.Errorf("invalid --server URL: %w", err))
 		}
-		if (fileCLIConfig.Server.Address == "" || validateCLIServerURL(fileCLIConfig.Server.Address) != nil) && isCLIConfigPathWritable(cliConfigFilePath) {
-			fileCLIConfig.Server.Address = serverAddressFlag
-			if err := writeCLIConfigFile(fileCLIConfig, cliConfigFilePath); err != nil {
-				return err
-			}
-		}
 		cliConfig.Server.Address = serverAddressFlag
 	}
 	if apiTokenFlag != "" {
@@ -895,6 +902,11 @@ func LoadCLIConfigFromFile() error {
 	// Per AI.md PART 8: Initialize color mode
 	// A non-empty NO_COLOR takes precedence over the CLI flag and configuration.
 	terminal.SetColorMode(terminal.ParseColorFlag(cliConfig.Output.Color))
+	emojiValue := strings.ToLower(strings.TrimSpace(cliConfig.Output.Emoji))
+	if emojiValue != "auto" && emojiValue != "yes" && emojiValue != "no" {
+		return NewExitError(ExitConfig, fmt.Errorf("output.emoji must be auto, yes, or no"))
+	}
+	terminal.SetEmojiMode(terminal.ParseColorFlag(emojiValue))
 	if colorFlag != "" {
 		terminal.SetColorFlag(terminal.ParseColorFlag(colorFlag))
 	}
@@ -970,40 +982,35 @@ func writeCLIAuthTokenFile(tokenFilePath, tokenValue string) error {
 }
 
 func persistCLIOwnerToken(token string) error {
-	tokenPath := tokenFilePath
-	if tokenPath == "" && cliConfig != nil {
-		tokenPath = strings.TrimSpace(cliConfig.Auth.TokenFile)
+	configFilePath := getCLIConfigFilePath()
+	if !isCLIConfigPathWritable(configFilePath) {
+		return fmt.Errorf("selected CLI configuration is read-only: %s", configFilePath)
 	}
-	if tokenPath != "" {
-		if err := writeCLIAuthTokenFile(tokenPath, token); err != nil {
-			return err
-		}
-	} else {
-		configFilePath := getCLIConfigFilePath()
-		if !isCLIConfigPathWritable(configFilePath) {
-			if cliConfig != nil {
-				cliConfig.Auth.Token = token
-				cliConfig.Server.Token = token
-			}
-			return nil
-		}
-		var fileCLIConfig CLIConfig
-		if data, err := os.ReadFile(configFilePath); err == nil {
-			if err := config.UnmarshalConfigYAML(data, &fileCLIConfig); err != nil {
-				return fmt.Errorf("reading CLI configuration for owner token: %w", err)
-			}
-		} else if !os.IsNotExist(err) {
+	var fileCLIConfig CLIConfig
+	if data, err := os.ReadFile(configFilePath); err == nil {
+		if err := config.UnmarshalConfigYAML(data, &fileCLIConfig); err != nil {
 			return fmt.Errorf("reading CLI configuration for owner token: %w", err)
 		}
-		fileCLIConfig.Auth.Token = token
-		if err := writeCLIConfigFile(fileCLIConfig, configFilePath); err != nil {
-			return fmt.Errorf("saving owner token to CLI configuration: %w", err)
-		}
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("reading CLI configuration for owner token: %w", err)
+	}
+	if strings.TrimSpace(fileCLIConfig.Auth.Token) != "" {
+		return nil
+	}
+	fileCLIConfig.Auth.Token = token
+	if err := writeCLIConfigFile(fileCLIConfig, configFilePath); err != nil {
+		return fmt.Errorf("saving owner token to CLI configuration: %w", err)
 	}
 	if cliConfig != nil {
 		cliConfig.Auth.Token = token
 		cliConfig.Server.Token = token
 	}
+	ownerTokenNoticeMu.Lock()
+	if !ownerTokenNoticeShown {
+		_, _ = fmt.Fprintf(os.Stderr, "Saved your owner token to %s\n", configFilePath)
+		ownerTokenNoticeShown = true
+	}
+	ownerTokenNoticeMu.Unlock()
 	return nil
 }
 
@@ -1026,53 +1033,32 @@ func getCLIConfigFilePath() string {
 	return cliConfigFilePath
 }
 
-// getCLIAuthTokenFromEnv returns the canonical CLI token environment variable,
-// falling back to the legacy alias when needed.
+// getCLIAuthTokenFromEnv returns the documented CLI token environment variable.
 func getCLIAuthTokenFromEnv() string {
 	if envToken := os.Getenv("VIDVEIL_TOKEN"); envToken != "" {
 		return envToken
 	}
-
-	return os.Getenv("VIDVEIL_CLI_TOKEN")
+	return os.Getenv("TOKEN")
 }
 
-// getCLIServerAddressFromEnv returns the canonical CLI server environment variable,
-// falling back to the legacy alias when needed.
+// getCLIServerAddressFromEnv returns the documented primary server environment variable.
 func getCLIServerAddressFromEnv() string {
-	if envServerAddress := os.Getenv("VIDVEIL_SERVER_PRIMARY"); envServerAddress != "" {
-		return envServerAddress
-	}
-
-	return os.Getenv("VIDVEIL_SERVER")
+	return os.Getenv("VIDVEIL_SERVER_PRIMARY")
 }
 
-// getCLIOutputFormatFromEnv returns the canonical output format env var,
-// falling back to the generic alias when needed.
+// getCLIOutputFormatFromEnv returns the documented output format environment variable.
 func getCLIOutputFormatFromEnv() string {
-	if envOutputFormat := os.Getenv("VIDVEIL_OUTPUT_FORMAT"); envOutputFormat != "" {
-		return envOutputFormat
-	}
-
-	return os.Getenv("VIDVEIL_FORMAT")
+	return os.Getenv("VIDVEIL_OUTPUT_FORMAT")
 }
 
-// getCLIOutputColorFromEnv returns the canonical output color env var,
-// falling back to the generic alias when needed.
+// getCLIOutputColorFromEnv returns the documented output color environment variable.
 func getCLIOutputColorFromEnv() string {
-	if envOutputColor := os.Getenv("VIDVEIL_OUTPUT_COLOR"); envOutputColor != "" {
-		return envOutputColor
-	}
-
-	return os.Getenv("VIDVEIL_COLOR")
+	return os.Getenv("VIDVEIL_OUTPUT_COLOR")
 }
 
-// getCLITimeoutSecondsFromEnv returns the canonical timeout env var,
-// falling back to the generic alias when needed.
+// getCLITimeoutSecondsFromEnv returns the documented timeout environment variable.
 func getCLITimeoutSecondsFromEnv() (int, error) {
 	timeoutEnvValue := os.Getenv("VIDVEIL_SERVER_TIMEOUT")
-	if timeoutEnvValue == "" {
-		timeoutEnvValue = os.Getenv("VIDVEIL_TIMEOUT")
-	}
 	if timeoutEnvValue == "" {
 		return 0, nil
 	}
@@ -1105,6 +1091,9 @@ func applyCLIEnvironmentOverrides() error {
 	if envOutputColor := getCLIOutputColorFromEnv(); envOutputColor != "" {
 		cliConfig.Output.Color = envOutputColor
 	}
+	if envOutputEmoji := strings.TrimSpace(os.Getenv("VIDVEIL_OUTPUT_EMOJI")); envOutputEmoji != "" {
+		cliConfig.Output.Emoji = envOutputEmoji
+	}
 
 	timeoutSeconds, err := getCLITimeoutSecondsFromEnv()
 	if err != nil {
@@ -1134,10 +1123,179 @@ func validateCLIServerURL(serverURL string) error {
 	if parsedServerURL.Scheme != "http" && parsedServerURL.Scheme != "https" {
 		return fmt.Errorf("URL must start with http:// or https://")
 	}
-	if parsedServerURL.Host == "" {
-		return fmt.Errorf("server URL must include a host")
+	if parsedServerURL.Host == "" || parsedServerURL.User != nil {
+		return fmt.Errorf("server URL must include a host and cannot include credentials")
 	}
 
+	return nil
+}
+
+type cliServerCandidate struct {
+	source   string
+	address  string
+	explicit bool
+	saveFlag bool
+}
+
+func cliSkipsServerResolution(args []string) bool {
+	if versionFlagRequested {
+		return true
+	}
+	for _, arg := range args {
+		if arg == "--help" || arg == "-h" {
+			return true
+		}
+	}
+	return len(args) > 0 && (args[0] == "help" || args[0] == "--shell")
+}
+
+func resolveCLIServerAddress(args []string, interactive bool) error {
+	if cliConfig == nil {
+		return NewExitError(ExitConfig, fmt.Errorf("CLI configuration is unavailable"))
+	}
+	candidates := make([]cliServerCandidate, 0, 5)
+	if serverAddressFlag != "" {
+		candidates = append(candidates, cliServerCandidate{source: "--server", address: serverAddressFlag, explicit: true, saveFlag: true})
+	}
+	if address := strings.TrimSpace(os.Getenv("VIDVEIL_SERVER_PRIMARY")); address != "" {
+		candidates = append(candidates, cliServerCandidate{source: "VIDVEIL_SERVER_PRIMARY", address: address, explicit: true})
+	} else if address, set, err := domainEnvironmentServerAddress(); err != nil {
+		return NewExitError(ExitConfig, err)
+	} else if set {
+		candidates = append(candidates, cliServerCandidate{source: "DOMAIN", address: address, explicit: true})
+	}
+	if configuredServerAddressOnDisk != "" {
+		candidates = append(candidates, cliServerCandidate{source: "server.primary", address: configuredServerAddressOnDisk})
+	}
+	if address := officialSiteServerDefault(); address != "" {
+		candidates = append(candidates, cliServerCandidate{source: "OfficialSite", address: address})
+	}
+
+	tried := make([]string, 0, len(candidates))
+	for _, candidate := range candidates {
+		tried = append(tried, candidate.address)
+		if err := verifyCLIServerAddress(candidate.address); err != nil {
+			if candidate.explicit {
+				return NewExitError(ExitConfig, fmt.Errorf("%s server %q failed project discovery: %w", candidate.source, candidate.address, err))
+			}
+			continue
+		}
+		cliConfig.Server.Address = candidate.address
+		cliServerAddressResolved = true
+		if candidate.saveFlag {
+			if err := saveCLIPrimaryIfUnset(candidate.address); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	cliConfig.Server.Address = ""
+	cliServerAddressResolved = true
+	if interactive && len(args) == 0 {
+		return nil
+	}
+	triedMessage := ""
+	if len(tried) > 0 {
+		triedMessage = "; checked " + strings.Join(tried, ", ")
+	}
+	return NewExitError(ExitConfig, fmt.Errorf("no VidVeil server passed /api/autodiscover; set --server, VIDVEIL_SERVER_PRIMARY, DOMAIN, or cli.yml server.primary%s", triedMessage))
+}
+
+func domainEnvironmentServerAddress() (string, bool, error) {
+	domain := strings.TrimSpace(os.Getenv("DOMAIN"))
+	if domain == "" {
+		return "", false, nil
+	}
+	if strings.Contains(domain, "://") {
+		if err := validateCLIServerURL(domain); err != nil {
+			return "", false, fmt.Errorf("invalid DOMAIN URL: %w", err)
+		}
+		return domain, true, nil
+	}
+	if strings.ContainsAny(domain, "/?#@") {
+		return "", false, fmt.Errorf("DOMAIN must be a host or a full HTTP(S) URL")
+	}
+	port := strings.TrimSpace(os.Getenv("PORT"))
+	if port != "" {
+		portNumber, err := strconv.Atoi(port)
+		if err != nil || portNumber < 1 || portNumber > 65535 {
+			return "", false, fmt.Errorf("PORT must be a valid TCP port")
+		}
+	}
+	host := domain
+	if ip := net.ParseIP(domain); ip != nil {
+		if port != "" {
+			host = net.JoinHostPort(domain, port)
+		} else if strings.Contains(domain, ":") {
+			host = "[" + domain + "]"
+		}
+	} else {
+		parsedHost, err := url.Parse("//" + domain)
+		if err != nil || parsedHost.Hostname() == "" || parsedHost.User != nil || parsedHost.Path != "" {
+			return "", false, fmt.Errorf("DOMAIN must be a valid host")
+		}
+		if port != "" && parsedHost.Port() == "" {
+			host = net.JoinHostPort(parsedHost.Hostname(), port)
+		}
+	}
+	scheme := "https"
+	if port == "80" {
+		scheme = "http"
+	}
+	address := scheme + "://" + host
+	if err := validateCLIServerURL(address); err != nil {
+		return "", false, fmt.Errorf("invalid DOMAIN server: %w", err)
+	}
+	return address, true, nil
+}
+
+func verifyCLIServerAddress(serverAddress string) error {
+	if err := validateCLIServerURL(serverAddress); err != nil {
+		return err
+	}
+	timeout := 30
+	apiVersion := "v1"
+	if cliConfig != nil {
+		if cliConfig.Server.Timeout > 0 {
+			timeout = cliConfig.Server.Timeout
+		}
+		if cliConfig.Server.APIVersion != "" {
+			apiVersion = cliConfig.Server.APIVersion
+		}
+	}
+	serverClient := api.NewAPIClient(serverAddress, "", timeout, apiVersion)
+	discovery, err := serverClient.Autodiscover()
+	if err != nil {
+		return err
+	}
+	if discovery == nil || !discovery.Ok || !strings.EqualFold(discovery.Name, ProjectName) {
+		return fmt.Errorf("discovery response is not for %s", ProjectName)
+	}
+	return nil
+}
+
+func saveCLIPrimaryIfUnset(serverAddress string) error {
+	if !isCLIConfigPathWritable(cliConfigFilePath) {
+		return nil
+	}
+	current := strings.TrimSpace(configuredServerAddressOnDisk)
+	if current != "" && verifyCLIServerAddress(current) == nil {
+		return nil
+	}
+	var fileCLIConfig CLIConfig
+	if data, err := os.ReadFile(cliConfigFilePath); err == nil {
+		if err := config.UnmarshalConfigYAML(data, &fileCLIConfig); err != nil {
+			return fmt.Errorf("reading CLI configuration before saving server address: %w", err)
+		}
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("reading CLI configuration before saving server address: %w", err)
+	}
+	fileCLIConfig.Server.Address = serverAddress
+	if err := writeCLIConfigFile(fileCLIConfig, cliConfigFilePath); err != nil {
+		return err
+	}
+	configuredServerAddressOnDisk = serverAddress
+	cliConfigHasSavedServerAddress = true
 	return nil
 }
 
@@ -1278,7 +1436,7 @@ func initAPIClient() {
 }
 
 func resolveCLILanguage() string {
-	if language := strings.TrimSpace(os.Getenv("VIDVEIL_LANG")); language != "" {
+	if language := strings.TrimSpace(cliLanguageFlag); language != "" {
 		return language
 	}
 	if cliConfig != nil && cliConfig.Lang != "" && cliConfig.Lang != "auto" {
@@ -1416,6 +1574,10 @@ func printConnectionWarning(err error) {
 // printCLIHelpMessage prints CLI help message
 // Per AI.md PART 1: Function names MUST reveal intent - "printHelp" is ambiguous
 func printCLIHelpMessage() {
+	serverHelp := "Server URL"
+	if serverDefault := GetCLIHelpServerDefault(); serverDefault != "" {
+		serverHelp += " (default: " + serverDefault + ")"
+	}
 	fmt.Printf(`%s %s - CLI client for VidVeil video search
 
 Usage:
@@ -1428,7 +1590,7 @@ Flags:
       --shell completions [SHELL]   Print shell completions (auto-detect if SHELL omitted)
       --shell init [SHELL]          Print shell init command (auto-detect if SHELL omitted)
       --shell --help                Show shell integration help
-      --server URL                  Server URL (default: %s)
+      --server URL                  %s
       --token TOKEN                 API token for authentication
       --token-file FILE             Read token from file
       --config FILE                 Config file name or path (default: cli.yml)
@@ -1452,9 +1614,14 @@ Commands:
 Completions: bash, zsh, fish, powershell, pwsh; init also accepts sh, dash, and ksh
 
 Environment Variables:
-  VIDVEIL_SERVER_PRIMARY            Server address (canonical)
-  VIDVEIL_SERVER                    Server address compatibility alias
-  VIDVEIL_TOKEN                     API token
+  VIDVEIL_SERVER_PRIMARY            Server URL
+  DOMAIN, PORT                      Server host and optional port
+  VIDVEIL_TOKEN, TOKEN              API token
+  VIDVEIL_SERVER_TIMEOUT            Request timeout
+  VIDVEIL_OUTPUT_FORMAT             Output format
+  VIDVEIL_OUTPUT_COLOR              Output color
+  VIDVEIL_OUTPUT_EMOJI              Output emoji
+  VIDVEIL_DEBUG                     Debug output
 
 Run without arguments for interactive TUI mode.
 
@@ -1471,11 +1638,58 @@ Examples:
   %s --shell completions bash     Output bash completions
 
 Run '%s <command> --help' for more information about a command.
-`, BinaryName, Version, BinaryName, BinaryName, GetCLIHelpServerDefault(), BinaryName, BinaryName, BinaryName, BinaryName, BinaryName, BinaryName, BinaryName, BinaryName, BinaryName, BinaryName, BinaryName)
+`, BinaryName, Version, BinaryName, BinaryName, serverHelp, BinaryName, BinaryName, BinaryName, BinaryName, BinaryName, BinaryName, BinaryName, BinaryName, BinaryName, BinaryName, BinaryName)
 }
 
 func GetCLIHelpServerDefault() string {
-	return "from --server, environment, or config"
+	return officialSiteServerDefault()
+}
+
+func cliStartupBanner() commonbanner.Banner {
+	name := BinaryName
+	if name == "" {
+		name = filepath.Base(os.Args[0])
+	}
+	groups := [][]commonbanner.Line{{
+		{Plain: name + " · " + Version, Fancy: "🚀 " + name + " · 📦 " + Version},
+	}}
+	serverAddress := ""
+	if cliConfig != nil {
+		serverAddress = strings.TrimSpace(cliConfig.Server.Address)
+	}
+	if serverAddress != "" {
+		groups = append(groups, []commonbanner.Line{{Icon: "📡", Plain: "Server: " + serverAddress}})
+	}
+	micro := name
+	if serverAddress != "" {
+		micro += " " + serverAddress
+	}
+	return commonbanner.Banner{Groups: groups, Micro: micro}
+}
+
+func cliStartupBannerLines() []string {
+	banner := cliStartupBanner()
+	lines := make([]string, 0, len(banner.Groups))
+	for _, group := range banner.Groups {
+		for _, line := range group {
+			if line.Fancy != "" {
+				lines = append(lines, line.Fancy)
+			} else if line.Icon != "" {
+				lines = append(lines, line.Icon+" "+line.Plain)
+			} else {
+				lines = append(lines, line.Plain)
+			}
+		}
+	}
+	return lines
+}
+
+func officialSiteServerDefault() string {
+	parsed, err := url.Parse(strings.TrimSpace(OfficialSite))
+	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Hostname() == "" || parsed.User != nil {
+		return ""
+	}
+	return strings.TrimRight(parsed.String(), "/")
 }
 
 // IsCLITUIEnabled reports whether interactive TUI autostart is enabled.

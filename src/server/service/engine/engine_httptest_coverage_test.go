@@ -628,6 +628,13 @@ func TestBaseEngine_MakeRequest_ClientErrorsRecordFailure(t *testing.T) {
 			if stats.TotalFailures != 1 || stats.TotalSuccesses != 0 {
 				t.Fatalf("health stats = failures %d, successes %d; want 1, 0", stats.TotalFailures, stats.TotalSuccesses)
 			}
+			if status == http.StatusNotFound || status == http.StatusGone {
+				if stats.CircuitState != "error" {
+					t.Fatalf("permanently gone source health = %q, want error", stats.CircuitState)
+				}
+			} else if stats.CircuitState == "error" {
+				t.Fatalf("transient client error health = %q, want circuit state", stats.CircuitState)
+			}
 		})
 	}
 }

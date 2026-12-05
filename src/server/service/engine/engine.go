@@ -21,6 +21,7 @@ import (
 	"github.com/apimgr/vidveil/src/mode"
 	"github.com/apimgr/vidveil/src/server/model"
 	"github.com/apimgr/vidveil/src/server/service/retry"
+	"github.com/apimgr/vidveil/src/server/service/sourcehealth"
 	"github.com/apimgr/vidveil/src/server/service/utl"
 )
 
@@ -167,6 +168,7 @@ type BaseEngine struct {
 	totalSuccesses uint64
 	totalFailures  uint64
 	lastSuccessAt  time.Time
+	sourceGone     bool
 	// Rolling average latency in ms (exponential moving average, alpha=0.2)
 	avgLatencyMs float64
 	// rateLimitedUntil tracks when this engine may be queried again after a 429
@@ -430,11 +432,24 @@ func (e *BaseEngine) MakeRequestWithMod(ctx context.Context, reqURL string, mod 
 			return retry.ErrRateLimit
 		}
 		if resp.StatusCode >= 400 {
+			if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone {
+				e.statsMu.Lock()
+				e.sourceGone = true
+				e.statsMu.Unlock()
+				if logger, ok := debugLogger.(interface {
+					Warn(string, map[string]interface{})
+				}); ok {
+					sourcehealth.ReportGone(e.name, e.baseURL, resp.StatusCode, time.Now(), logger.Warn)
+				}
+			}
 			_, _ = io.Copy(io.Discard, resp.Body)
 			_ = resp.Body.Close()
 			return fmt.Errorf("upstream returned HTTP status %d", resp.StatusCode)
 		}
 
+		e.statsMu.Lock()
+		e.sourceGone = false
+		e.statsMu.Unlock()
 		return nil
 	})
 
@@ -481,6 +496,7 @@ func (e *BaseEngine) GetStats() model.EngineHealthStats {
 	lastSuccess := e.lastSuccessAt
 	avgLatency := e.avgLatencyMs
 	rateLimitedUntil := e.rateLimitedUntil
+	sourceGone := e.sourceGone
 	e.statsMu.Unlock()
 
 	cbState := e.circuitBreaker.GetState()
@@ -494,8 +510,12 @@ func (e *BaseEngine) GetStats() model.EngineHealthStats {
 	}
 
 	now := time.Now()
+	circuitState := cbState.String()
+	if sourceGone {
+		circuitState = "error"
+	}
 	return model.EngineHealthStats{
-		CircuitState:     cbState.String(),
+		CircuitState:     circuitState,
 		CircuitFailures:  cbFailures,
 		LastFailureAt:    lastFailure,
 		TotalSuccesses:   successes,

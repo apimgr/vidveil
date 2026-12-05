@@ -4288,17 +4288,36 @@ document.addEventListener('error', function(e) {
     }, true);
 })();
 
-// The native theme form is complete without JS; this keeps its optional
-// instant preview in sync with the server-computed next theme.
+// The native theme form is complete without JS; this sends the same POST in the background when JS is available.
 onReady(function() {
-    var themeCycle = ['dark', 'light', 'auto'];
+    var themes = ['dark', 'light', 'auto'];
+    function nextTheme(current) {
+        return themes[(themes.indexOf(current) + 1) % themes.length];
+    }
     document.querySelectorAll('.theme-toggle-form').forEach(function(form) {
-        form.addEventListener('submit', function() {
+        form.addEventListener('submit', async function(event) {
+            event.preventDefault();
             var html = document.documentElement;
-            var current = html.classList.contains('theme-dark') ? 'dark' :
-                (html.classList.contains('theme-light') ? 'light' : 'auto');
-            var next = themeCycle[(themeCycle.indexOf(current) + 1) % themeCycle.length];
-            html.className = 'theme-' + next;
+            var match = html.className.match(/\btheme-(dark|light|auto)\b/);
+            var current = match ? match[1] : 'dark';
+            var next = nextTheme(current);
+            form.elements.theme.value = next;
+            try {
+                var response = await fetch(form.action, {
+                    method: 'POST',
+                    body: new FormData(form),
+                    credentials: 'same-origin',
+                    redirect: 'manual'
+                });
+                if (!response.ok && response.type !== 'opaqueredirect') {
+                    throw new Error('theme preference request failed');
+                }
+                themes.forEach(function(theme) { html.classList.remove('theme-' + theme); });
+                html.classList.add('theme-' + next);
+                form.elements.theme.value = nextTheme(next);
+            } catch (error) {
+                form.submit();
+            }
         });
     });
 

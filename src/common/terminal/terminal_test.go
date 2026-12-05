@@ -657,23 +657,6 @@ func TestSizeModeString(t *testing.T) {
 
 // --- SizeMode display capability predicates ---
 
-// ShowASCIIArt is true only for SizeModeStandard and above.
-func TestSizeModeShowASCIIArt(t *testing.T) {
-	yes := []SizeMode{SizeModeStandard, SizeModeWide, SizeModeUltrawide, SizeModeMassive}
-	no := []SizeMode{SizeModeMicro, SizeModeMinimal, SizeModeCompact}
-
-	for _, m := range yes {
-		if !m.ShowASCIIArt() {
-			t.Errorf("%s.ShowASCIIArt() = false, want true", m)
-		}
-	}
-	for _, m := range no {
-		if m.ShowASCIIArt() {
-			t.Errorf("%s.ShowASCIIArt() = true, want false", m)
-		}
-	}
-}
-
 // ShowBorders is true for SizeModeCompact and above.
 func TestSizeModeShowBorders(t *testing.T) {
 	yes := []SizeMode{SizeModeCompact, SizeModeStandard, SizeModeWide, SizeModeUltrawide, SizeModeMassive}

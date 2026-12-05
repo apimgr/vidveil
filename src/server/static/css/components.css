@@ -1,5 +1,11 @@
 @layer components {/* Sticky footer layout using flexbox */
 
+.icon { width: var(--icon-md); height: var(--icon-md); }
+.icon-sm { width: var(--icon-sm); height: var(--icon-sm); }
+.icon-lg { width: var(--icon-lg); height: var(--icon-lg); }
+.icon-xl { width: var(--icon-xl); height: var(--icon-xl); }
+.icon-hero { width: var(--icon-hero); height: var(--icon-hero); }
+
 
 /* Main content grows to push footer down */
 
@@ -1226,7 +1232,7 @@ html.theme-auto .theme-button .icon-auto {
 .api-endpoint {
     display: block;
     padding: var(--space-2);
-    font-family: 'Monaco', 'Menlo', monospace;
+    font-family: var(--font-mono);
     font-size: var(--font-size-sm);
     color: var(--accent-alt);
 }
@@ -1949,7 +1955,7 @@ a:focus-visible {
 }
 
 .autocomplete-item .bang-code {
-    font-family: 'Monaco', 'Menlo', monospace;
+    font-family: var(--font-mono);
     font-size: var(--font-size-sm);
     color: var(--accent);
     font-weight: 600;
@@ -2017,7 +2023,7 @@ a:focus-visible {
     background: var(--bg-tertiary);
     padding: var(--space-px) var(--space-2);
     border-radius: var(--radius-base);
-    font-family: 'Monaco', 'Menlo', monospace;
+    font-family: var(--font-mono);
     font-size: var(--font-size-xs);
     color: var(--accent);
 }
@@ -2375,7 +2381,7 @@ a:focus-visible {
 
 /* Centered body for standalone pages */
 .centered-page-body {
-    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-family: var(--font-sans);
     background: var(--bg-primary);
     color: var(--text-primary);
     min-height: 100dvh;
@@ -3924,7 +3930,7 @@ a:focus-visible {
     justify-content: center;
     min-height: 100dvh;
     margin: 0;
-    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-family: var(--font-sans);
     background: var(--color-bg);
     color: var(--color-text);
 }
@@ -3961,7 +3967,7 @@ a:focus-visible {
     letter-spacing: 0.5em;
     font-size: var(--font-size-2xl);
     text-align: center;
-    font-family: monospace;
+    font-family: var(--font-mono);
 }
 
 .video-description {
@@ -3987,7 +3993,7 @@ a:focus-visible {
 .monospace-data {
     word-break: break-all;
     overflow-wrap: break-word;
-    font-family: monospace;
+    font-family: var(--font-mono);
     font-size: var(--font-size-sm);
 }
 
@@ -4442,7 +4448,7 @@ dialog {
 .monospace-data {
   word-break: break-all;
   overflow-wrap: break-word;
-  font-family: 'SF Mono', 'Fira Code', 'Consolas', monospace;
+  font-family: var(--font-mono);
   font-size: var(--font-size-sm);
 }
 
@@ -4495,7 +4501,7 @@ dialog {
   padding: var(--space-2) var(--space-3);
   background: var(--color-code-bg);
   border-radius: var(--radius-base);
-  font-family: 'SF Mono', 'Fira Code', 'Consolas', monospace;
+  font-family: var(--font-mono);
   font-size: var(--font-size-sm);
   -webkit-overflow-scrolling: touch;
 }

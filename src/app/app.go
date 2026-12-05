@@ -119,6 +119,20 @@ func startupBannerURLs(displayURL string) []string {
 	return []string{displayURL}
 }
 
+func startupOverlayURL(address string) string {
+	if address == "" {
+		return ""
+	}
+	return "http://" + address
+}
+
+func startupSMTPAddress(host string, port int) string {
+	if host == "" || port <= 0 {
+		return ""
+	}
+	return net.JoinHostPort(strings.Trim(host, "[]"), strconv.Itoa(port))
+}
+
 func probeDataDirectoryWrite(dataDir string) error {
 	probe, err := os.CreateTemp(dataDir, ".vidveil-write-probe-*")
 	if err != nil {
@@ -534,6 +548,7 @@ var startedElevated bool
 var errStagedUpdateRestart = errors.New("staged update applied; restart required")
 
 func Run(ctx context.Context, serverConfig config.ServerConfig) (runErr error) {
+	logging.UseLockedConsoleLogger()
 	startedElevated = system.IsRunningElevated()
 	if serverConfig.Runtime.TestMode {
 		serverConfig.Server.Tor.UseNetwork = false
@@ -1130,7 +1145,6 @@ func run(ctx context.Context) error {
 		primaryPort = httpPort
 		primaryIsHTTPS = false
 	}
-	listenAddr := net.JoinHostPort(strings.Trim(appConfig.Server.Address, "[]"), primaryPort)
 
 	// Initialize database per AI.md PART 10
 	// VidVeil is stateless/privacy-first: only server.db (admin/config/audit).
@@ -1176,6 +1190,7 @@ func run(ctx context.Context) error {
 
 	// GeoIP service (PART 19)
 	geoipSvc := geoip.NewGeoIPService(appConfig)
+	geoipSvc.SetLogger(logger)
 	if err := geoipSvc.Initialize(); err != nil {
 		fmt.Fprintf(os.Stderr, terminal.WarningIcon()+" GeoIP service initialization failed: %v\n", err)
 	}
@@ -1214,6 +1229,7 @@ func run(ctx context.Context) error {
 
 	// Blocklist service (PART 11)
 	blocklistSvc := blocklist.NewBlocklistService(appConfig)
+	blocklistSvc.SetLogger(logger)
 	if err := blocklistSvc.Initialize(); err != nil {
 		fmt.Fprintf(os.Stderr, terminal.WarningIcon()+" Blocklist service initialization failed: %v\n", err)
 	}
@@ -1228,6 +1244,7 @@ func run(ctx context.Context) error {
 
 	// CVE service (PART 11)
 	cveSvc := cve.NewCVEService(appConfig)
+	cveSvc.SetLogger(logger)
 	if err := cveSvc.Initialize(); err != nil {
 		fmt.Fprintf(os.Stderr, terminal.WarningIcon()+" CVE service initialization failed: %v\n", err)
 	}
@@ -1818,8 +1835,6 @@ func run(ctx context.Context) error {
 	} else {
 		primaryPort, primaryIsHTTPS = httpPort, false
 	}
-	listenAddr = net.JoinHostPort(strings.Trim(appConfig.Server.Address, "[]"), primaryPort)
-
 	if appConfig.Server.I2P.Enabled {
 		go func() {
 			defer close(i2pStartupComplete)
@@ -1971,10 +1986,6 @@ func run(ctx context.Context) error {
 		// - Show only: One address, the most relevant
 		displayAddr := getDisplayAddress(appConfig, primaryPort)
 
-		// Console output per AI.md PART 7
-		// First run = settings table is empty (no config rows exist yet)
-		isFirstRun := isDBFirstRun(store)
-
 		// Check SMTP status per AI.md PART 17
 		// enabled is determined by SMTP connectivity, not a manual toggle
 		smtpInfo := ""
@@ -1987,7 +1998,7 @@ func run(ctx context.Context) error {
 		if smtpHost != "" && smtpPort > 0 {
 			// Per PART 17: Test configured SMTP on every startup
 			if err := email.TestSMTPConfigMode(smtpHost, smtpPort, smtpTLSMode); err == nil {
-				smtpInfo = fmt.Sprintf("%s:%d", smtpHost, smtpPort)
+				smtpInfo = startupSMTPAddress(smtpHost, smtpPort)
 				srv.SetEmailTransportAvailable(true)
 			} else {
 				// Per PART 17: On failure disable email, log a warning, keep running, retry next startup
@@ -2003,9 +2014,9 @@ func run(ctx context.Context) error {
 			detectedHost, detectedPort := email.AutodetectSMTP(email.SMTPAutodetectHosts(config.GetFQDN()), nil)
 			if detectedHost != "" && detectedPort > 0 {
 				smtpHost = detectedHost
+				smtpInfo = startupSMTPAddress(detectedHost, detectedPort)
 				srv.SetRuntimeSMTP(detectedHost, detectedPort)
 				srv.SetEmailTransportAvailable(true)
-				smtpInfo = fmt.Sprintf("%s:%d (auto)", detectedHost, detectedPort)
 			}
 		}
 		if smtpHost == "" {
@@ -2035,12 +2046,7 @@ func run(ctx context.Context) error {
 			logger.Warn("public host unresolved; omitting startup URL", nil)
 		}
 
-		// Print responsive startup banner per AI.md PART 7
-		var forceColor *bool
-		if colorFlag == "yes" || colorFlag == "no" {
-			value := colorFlag == "yes"
-			forceColor = &value
-		}
+		// Print the responsive startup banner after resolving every public address.
 		onionAddress, i2pAddress := waitForOverlayAddresses(torSvc, i2pSvc, torStartupComplete, i2pStartupComplete)
 		setupToken := ""
 		if appConfig.GeneratedServerToken {
@@ -2052,24 +2058,12 @@ func run(ctx context.Context) error {
 			AppMode:         mode.AppModeString(),
 			StartupDatetime: formatServerStartupTime(time.Now()),
 			URLs:            startupBannerURLs(displayURL),
-			OnionAddress:    onionAddress,
-			I2PAddress:      i2pAddress,
+			OnionURL:        startupOverlayURL(onionAddress),
+			I2PURL:          startupOverlayURL(i2pAddress),
 			SMTPAddress:     smtpInfo,
-			SetupToken:      setupToken,
-			ForceColor:      forceColor,
+			AdminToken:      setupToken,
 			Lang:            langFlag,
 		})
-
-		if isFirstRun {
-			fmt.Printf("[INFO] First run detected. Edit %s to configure.\n", configPath)
-		}
-
-		// Log INFO lines per AI.md PART 11
-		fmt.Printf("[INFO] Listening on %s\n", listenAddr)
-		if smtpInfo != "" {
-			fmt.Printf("[INFO] SMTP configured: %s\n", smtpInfo)
-		}
-		fmt.Println()
 
 		if updateReadiness != nil {
 			readyListener := httpListener

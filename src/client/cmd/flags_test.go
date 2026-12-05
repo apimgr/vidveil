@@ -275,15 +275,16 @@ func TestParseCLIGlobalFlagsResolvesNamedConfigFiles(t *testing.T) {
 
 func TestGetCLIAuthTokenFromEnv(t *testing.T) {
 	t.Setenv("VIDVEIL_TOKEN", "")
-	t.Setenv("VIDVEIL_CLI_TOKEN", "")
+	t.Setenv("VIDVEIL_CLI_TOKEN", "ignored-compatibility-alias")
+	t.Setenv("TOKEN", "")
 
 	if gotToken := getCLIAuthTokenFromEnv(); gotToken != "" {
 		t.Fatalf("token with no env = %q, want empty", gotToken)
 	}
 
-	t.Setenv("VIDVEIL_CLI_TOKEN", "legacy-token")
-	if gotToken := getCLIAuthTokenFromEnv(); gotToken != "legacy-token" {
-		t.Fatalf("legacy token = %q, want %q", gotToken, "legacy-token")
+	t.Setenv("TOKEN", "fallback-token")
+	if gotToken := getCLIAuthTokenFromEnv(); gotToken != "fallback-token" {
+		t.Fatalf("fallback token = %q, want %q", gotToken, "fallback-token")
 	}
 
 	t.Setenv("VIDVEIL_TOKEN", "canonical-token")
@@ -294,20 +295,81 @@ func TestGetCLIAuthTokenFromEnv(t *testing.T) {
 
 func TestGetCLIServerAddressFromEnv(t *testing.T) {
 	t.Setenv("VIDVEIL_SERVER_PRIMARY", "")
-	t.Setenv("VIDVEIL_SERVER", "")
+	t.Setenv("VIDVEIL_SERVER", "ignored-compatibility-alias")
 
 	if gotServerAddress := getCLIServerAddressFromEnv(); gotServerAddress != "" {
 		t.Fatalf("server address with no env = %q, want empty", gotServerAddress)
 	}
 
-	t.Setenv("VIDVEIL_SERVER", "https://legacy.example.com")
-	if gotServerAddress := getCLIServerAddressFromEnv(); gotServerAddress != "https://legacy.example.com" {
-		t.Fatalf("legacy server address = %q, want %q", gotServerAddress, "https://legacy.example.com")
+	if gotServerAddress := getCLIServerAddressFromEnv(); gotServerAddress != "" {
+		t.Fatalf("compatibility alias address = %q, want empty", gotServerAddress)
 	}
 
 	t.Setenv("VIDVEIL_SERVER_PRIMARY", "https://canonical.example.com")
 	if gotServerAddress := getCLIServerAddressFromEnv(); gotServerAddress != "https://canonical.example.com" {
 		t.Fatalf("canonical server address = %q, want %q", gotServerAddress, "https://canonical.example.com")
+	}
+}
+
+func TestDomainEnvironmentServerAddress(t *testing.T) {
+	testCases := []struct {
+		name    string
+		domain  string
+		port    string
+		want    string
+		wantSet bool
+		wantErr bool
+	}{
+		{name: "domain uses HTTPS by default", domain: "example.com", want: "https://example.com", wantSet: true},
+		{name: "port 80 uses HTTP", domain: "example.com", port: "80", want: "http://example.com:80", wantSet: true},
+		{name: "other port uses HTTPS", domain: "example.com", port: "8443", want: "https://example.com:8443", wantSet: true},
+		{name: "full URL ignores port", domain: "https://example.com/path", port: "80", want: "https://example.com/path", wantSet: true},
+		{name: "invalid port fails", domain: "example.com", port: "bad", wantErr: true},
+		{name: "unset domain", wantSet: false},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Setenv("DOMAIN", testCase.domain)
+			t.Setenv("PORT", testCase.port)
+			got, gotSet, err := domainEnvironmentServerAddress()
+			if (err != nil) != testCase.wantErr {
+				t.Fatalf("error = %v, wantErr = %t", err, testCase.wantErr)
+			}
+			if gotSet != testCase.wantSet || got != testCase.want {
+				t.Fatalf("server address = (%q, %t), want (%q, %t)", got, gotSet, testCase.want, testCase.wantSet)
+			}
+		})
+	}
+}
+
+func TestVerifyCLIServerAddressRequiresProjectDiscovery(t *testing.T) {
+	originalCLIConfig := cliConfig
+	cliConfig = &CLIConfig{}
+	cliConfig.Server.Timeout = 2
+	cliConfig.Server.APIVersion = "v1"
+	t.Cleanup(func() { cliConfig = originalCLIConfig })
+
+	for _, testCase := range []struct {
+		name    string
+		project string
+		wantErr bool
+	}{
+		{name: "matching project", project: ProjectName},
+		{name: "different project", project: "another-project", wantErr: true},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+				if request.URL.Path != "/api/autodiscover" {
+					t.Errorf("request path = %q, want /api/autodiscover", request.URL.Path)
+				}
+				writer.Header().Set("Content-Type", "application/json")
+				_, _ = writer.Write([]byte(`{"ok":true,"data":{"name":"` + testCase.project + `"}}`))
+			}))
+			defer server.Close()
+			if err := verifyCLIServerAddress(server.URL); (err != nil) != testCase.wantErr {
+				t.Fatalf("verifyCLIServerAddress() error = %v, wantErr = %t", err, testCase.wantErr)
+			}
+		})
 	}
 }
 
@@ -322,7 +384,8 @@ func TestLoadCLIConfigFromFileWritesServerPrimaryWhenConfigEmpty(t *testing.T) {
 	t.Setenv("VIDVEIL_CLI_TOKEN", "")
 
 	cliConfigFilePath = filepath.Join(paths.ConfigDir(), "cli.yml")
-	serverAddressFlag = "https://saved.example.com"
+	server := newVidveilAutodiscoverTestServer(t)
+	serverAddressFlag = server.URL
 	apiTokenFlag = ""
 	tokenFilePath = ""
 	outputFormatFlag = ""
@@ -334,9 +397,12 @@ func TestLoadCLIConfigFromFileWritesServerPrimaryWhenConfigEmpty(t *testing.T) {
 	if err := LoadCLIConfigFromFile(); err != nil {
 		t.Fatalf("loading config: %v", err)
 	}
+	if err := resolveCLIServerAddress([]string{"--server"}, false); err != nil {
+		t.Fatalf("resolving verified server: %v", err)
+	}
 
-	if cliConfig.Server.Address != "https://saved.example.com" {
-		t.Fatalf("server address = %q, want %q", cliConfig.Server.Address, "https://saved.example.com")
+	if cliConfig.Server.Address != server.URL {
+		t.Fatalf("server address = %q, want %q", cliConfig.Server.Address, server.URL)
 	}
 
 	configData, err := os.ReadFile(cliConfigFilePath)
@@ -344,7 +410,7 @@ func TestLoadCLIConfigFromFileWritesServerPrimaryWhenConfigEmpty(t *testing.T) {
 		t.Fatalf("reading config file: %v", err)
 	}
 	configText := string(configData)
-	if !strings.Contains(configText, "primary: https://saved.example.com") {
+	if !strings.Contains(configText, "primary: "+server.URL) {
 		t.Fatalf("config file missing server.primary entry:\n%s", configText)
 	}
 	if strings.Contains(configText, "address:") {
@@ -396,7 +462,7 @@ func TestLoadCLIConfigFromFilePreservesExistingServerPrimary(t *testing.T) {
 	}
 }
 
-func TestLoadCLIConfigFromFileReplacesInvalidServerPrimary(t *testing.T) {
+func TestLoadCLIConfigFromFileSkipsInvalidServerWithoutSavingOfficialSite(t *testing.T) {
 	homeDir := t.TempDir()
 	t.Setenv("HOME", homeDir)
 	t.Setenv("APPDATA", filepath.Join(homeDir, "AppData", "Roaming"))
@@ -407,7 +473,11 @@ func TestLoadCLIConfigFromFileReplacesInvalidServerPrimary(t *testing.T) {
 	t.Setenv("VIDVEIL_CLI_TOKEN", "")
 
 	cliConfigFilePath = filepath.Join(paths.ConfigDir(), "cli.yml")
-	serverAddressFlag = "https://replacement.example.com"
+	server := newVidveilAutodiscoverTestServer(t)
+	originalOfficialSite := OfficialSite
+	t.Cleanup(func() { OfficialSite = originalOfficialSite })
+	OfficialSite = server.URL
+	serverAddressFlag = ""
 	apiTokenFlag = ""
 	tokenFilePath = ""
 	outputFormatFlag = ""
@@ -424,12 +494,18 @@ func TestLoadCLIConfigFromFileReplacesInvalidServerPrimary(t *testing.T) {
 	if err := LoadCLIConfigFromFile(); err != nil {
 		t.Fatalf("loading config: %v", err)
 	}
+	if err := resolveCLIServerAddress([]string{"list"}, false); err != nil {
+		t.Fatalf("resolving valid fallback server: %v", err)
+	}
+	if cliConfig.Server.Address != server.URL {
+		t.Fatalf("resolved address = %q, want OfficialSite %q", cliConfig.Server.Address, server.URL)
+	}
 	contents, err := os.ReadFile(cliConfigFilePath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(contents), "primary: https://replacement.example.com") {
-		t.Fatalf("invalid saved URL was not replaced:\n%s", contents)
+	if !strings.Contains(string(contents), "primary: invalid-url") {
+		t.Fatalf("OfficialSite fallback overwrote saved config:\n%s", contents)
 	}
 }
 
@@ -886,16 +962,18 @@ func TestWriteCLIDefaultTokenFileUsesRestrictedPermissions(t *testing.T) {
 	}
 }
 
-func TestPersistCLIOwnerTokenUsesSelectedProfileAndTokenFile(t *testing.T) {
+func TestPersistCLIOwnerTokenUsesSelectedProfileConfig(t *testing.T) {
 	homeDir := t.TempDir()
 	t.Setenv("HOME", homeDir)
 	t.Setenv("APPDATA", filepath.Join(homeDir, "AppData", "Roaming"))
 	t.Setenv("LOCALAPPDATA", filepath.Join(homeDir, "AppData", "Local"))
 	previousConfig, previousConfigPath, previousTokenPath := cliConfig, cliConfigFilePath, tokenFilePath
+	previousNotice := ownerTokenNoticeShown
 	t.Cleanup(func() {
 		cliConfig = previousConfig
 		cliConfigFilePath = previousConfigPath
 		tokenFilePath = previousTokenPath
+		ownerTokenNoticeShown = previousNotice
 	})
 	cliConfigFilePath = filepath.Join(homeDir, ".config", "apimgr", "vidveil", "profiles", "work.yml")
 	tokenFilePath = ""
@@ -913,18 +991,17 @@ func TestPersistCLIOwnerTokenUsesSelectedProfileAndTokenFile(t *testing.T) {
 		t.Fatalf("selected profile did not receive the token: %s", profileData)
 	}
 
-	configuredTokenFile := filepath.Join(homeDir, ".config", "apimgr", "vidveil", "profile-token")
-	cliConfig.Auth.TokenFile = configuredTokenFile
+	cliConfig.Auth.TokenFile = filepath.Join(homeDir, ".config", "apimgr", "vidveil", "profile-token")
 	fileToken := "own_1234567890ABCDEFGHIJKLMNOPQRSTUV"
 	if err := persistCLIOwnerToken(fileToken); err != nil {
-		t.Fatalf("persisting configured token file: %v", err)
+		t.Fatalf("persisting owner token to config: %v", err)
 	}
-	fileData, err := os.ReadFile(configuredTokenFile)
+	fileData, err := os.ReadFile(cliConfigFilePath)
 	if err != nil {
-		t.Fatalf("reading configured token file: %v", err)
+		t.Fatalf("reading selected profile: %v", err)
 	}
-	if string(fileData) != fileToken {
-		t.Fatalf("configured token file = %q, want selected owner token", fileData)
+	if !strings.Contains(string(fileData), "token: "+profileToken) || strings.Contains(string(fileData), fileToken) {
+		t.Fatalf("selected profile owner token changed unexpectedly: %s", fileData)
 	}
 }
 
@@ -1338,7 +1415,7 @@ func TestRunProbeCommandUsesOutputVerboseFromConfig(t *testing.T) {
 	}
 }
 
-func TestLoadCLIConfigFromFileDoesNotUseOfficialSiteAsServerDefault(t *testing.T) {
+func TestLoadCLIConfigFromFileUsesOfficialSiteAsServerDefault(t *testing.T) {
 	homeDir := t.TempDir()
 	t.Setenv("HOME", homeDir)
 	t.Setenv("APPDATA", filepath.Join(homeDir, "AppData", "Roaming"))
@@ -1356,7 +1433,8 @@ func TestLoadCLIConfigFromFileDoesNotUseOfficialSiteAsServerDefault(t *testing.T
 	t.Cleanup(func() {
 		OfficialSite = originalOfficialSite
 	})
-	OfficialSite = "https://x.scour.li"
+	server := newVidveilAutodiscoverTestServer(t)
+	OfficialSite = server.URL
 
 	cliConfigFilePath = filepath.Join(paths.ConfigDir(), "cli.yml")
 	serverAddressFlag = ""
@@ -1373,26 +1451,42 @@ func TestLoadCLIConfigFromFileDoesNotUseOfficialSiteAsServerDefault(t *testing.T
 	}
 
 	if cliConfig.Server.Address != "" {
-		t.Fatalf("server address = %q, want no built-in server URL", cliConfig.Server.Address)
+		t.Fatalf("server address after loading = %q, want unresolved", cliConfig.Server.Address)
+	}
+	if err := resolveCLIServerAddress([]string{"list"}, false); err != nil {
+		t.Fatalf("resolving OfficialSite: %v", err)
+	}
+	if cliConfig.Server.Address != server.URL {
+		t.Fatalf("server address = %q, want verified OfficialSite %q", cliConfig.Server.Address, server.URL)
 	}
 }
 
-func TestIsServerConfiguredDoesNotTreatOfficialSiteAsSavedServer(t *testing.T) {
+func TestIsServerConfiguredUsesOfficialSiteDefault(t *testing.T) {
 	originalCLIConfig := cliConfig
 	originalCLIConfigHasSavedServerAddress := cliConfigHasSavedServerAddress
 	originalOfficialSite := OfficialSite
+	originalResolved := cliServerAddressResolved
 	t.Cleanup(func() {
 		cliConfig = originalCLIConfig
 		cliConfigHasSavedServerAddress = originalCLIConfigHasSavedServerAddress
 		OfficialSite = originalOfficialSite
+		cliServerAddressResolved = originalResolved
 	})
 
 	cliConfig = &CLIConfig{}
 	cliConfigHasSavedServerAddress = false
+	cliServerAddressResolved = false
+	t.Setenv("VIDVEIL_SERVER_PRIMARY", "")
+	t.Setenv("DOMAIN", "")
 	OfficialSite = "https://x.scour.li"
 
 	if IsServerConfigured() {
-		t.Fatal("expected official site default not to count as saved configuration")
+		t.Fatal("unverified OfficialSite counted as a resolved server")
+	}
+	cliConfig.Server.Address = "https://verified.example"
+	cliServerAddressResolved = true
+	if !IsServerConfigured() {
+		t.Fatal("verified OfficialSite server was not reported as configured")
 	}
 }
 
@@ -1400,14 +1494,19 @@ func TestIsServerConfiguredUsesSavedConfigServer(t *testing.T) {
 	originalCLIConfig := cliConfig
 	originalCLIConfigHasSavedServerAddress := cliConfigHasSavedServerAddress
 	originalOfficialSite := OfficialSite
+	originalResolved := cliServerAddressResolved
 	t.Cleanup(func() {
 		cliConfig = originalCLIConfig
 		cliConfigHasSavedServerAddress = originalCLIConfigHasSavedServerAddress
 		OfficialSite = originalOfficialSite
+		cliServerAddressResolved = originalResolved
 	})
 
+	t.Setenv("VIDVEIL_SERVER_PRIMARY", "")
+	t.Setenv("DOMAIN", "")
 	cliConfig = &CLIConfig{}
 	cliConfigHasSavedServerAddress = true
+	cliServerAddressResolved = false
 	OfficialSite = "https://x.scour.li"
 
 	if !IsServerConfigured() {
@@ -1415,7 +1514,7 @@ func TestIsServerConfiguredUsesSavedConfigServer(t *testing.T) {
 	}
 }
 
-func TestPrintCLIHelpMessageDoesNotUseOfficialSiteAsServerDefault(t *testing.T) {
+func TestPrintCLIHelpMessageUsesOfficialSiteAsServerDefault(t *testing.T) {
 	originalBinaryName := BinaryName
 	originalVersion := Version
 	originalOfficialSite := OfficialSite
@@ -1448,11 +1547,24 @@ func TestPrintCLIHelpMessageDoesNotUseOfficialSiteAsServerDefault(t *testing.T) 
 	}
 
 	helpOutput := outputBuffer.String()
-	if !strings.Contains(helpOutput, "--server URL                  Server URL (default: from --server, environment, or config)") {
-		t.Fatalf("help output missing operator-provided server URL guidance:\n%s", helpOutput)
+	if !strings.Contains(helpOutput, "--server URL                  Server URL (default: https://x.scour.li)") {
+		t.Fatalf("help output missing official server default:\n%s", helpOutput)
 	}
 	if !strings.Contains(helpOutput, "--output FORMAT               Output format: json, yaml, csv, table, plain (default: table)") {
 		t.Fatalf("help output missing yaml/csv output formats:\n%s", helpOutput)
+	}
+}
+
+func TestOfficialSiteServerDefaultAcceptsProjectRepositoryURL(t *testing.T) {
+	originalOfficialSite := OfficialSite
+	t.Cleanup(func() { OfficialSite = originalOfficialSite })
+	OfficialSite = "https://github.com/apimgr/vidveil"
+	if got := officialSiteServerDefault(); got != OfficialSite {
+		t.Fatalf("officialSiteServerDefault() = %q, want %q", got, OfficialSite)
+	}
+	OfficialSite = "file:///tmp/site"
+	if got := officialSiteServerDefault(); got != "" {
+		t.Fatalf("officialSiteServerDefault() = %q for non-HTTP URL, want empty", got)
 	}
 }
 

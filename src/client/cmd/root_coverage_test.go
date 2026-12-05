@@ -167,7 +167,7 @@ func TestValidateCLIServerURL(t *testing.T) {
 func TestGetCLIAuthTokenFromEnvCoverage(t *testing.T) {
 	t.Run("primary env var takes precedence", func(t *testing.T) {
 		t.Setenv("VIDVEIL_TOKEN", "primary-token")
-		t.Setenv("VIDVEIL_CLI_TOKEN", "fallback-token")
+		t.Setenv("TOKEN", "fallback-token")
 
 		got := getCLIAuthTokenFromEnv()
 		if got != "primary-token" {
@@ -175,9 +175,10 @@ func TestGetCLIAuthTokenFromEnvCoverage(t *testing.T) {
 		}
 	})
 
-	t.Run("fallback used when primary unset", func(t *testing.T) {
+	t.Run("TOKEN fallback used when primary unset", func(t *testing.T) {
 		t.Setenv("VIDVEIL_TOKEN", "")
-		t.Setenv("VIDVEIL_CLI_TOKEN", "fallback-token")
+		t.Setenv("VIDVEIL_CLI_TOKEN", "ignored-compatibility-alias")
+		t.Setenv("TOKEN", "fallback-token")
 
 		got := getCLIAuthTokenFromEnv()
 		if got != "fallback-token" {
@@ -187,7 +188,8 @@ func TestGetCLIAuthTokenFromEnvCoverage(t *testing.T) {
 
 	t.Run("empty when both unset", func(t *testing.T) {
 		t.Setenv("VIDVEIL_TOKEN", "")
-		t.Setenv("VIDVEIL_CLI_TOKEN", "")
+		t.Setenv("VIDVEIL_CLI_TOKEN", "ignored-compatibility-alias")
+		t.Setenv("TOKEN", "")
 
 		got := getCLIAuthTokenFromEnv()
 		if got != "" {
@@ -207,13 +209,13 @@ func TestGetCLIServerAddressFromEnvCoverage(t *testing.T) {
 		}
 	})
 
-	t.Run("fallback used when primary unset", func(t *testing.T) {
+	t.Run("compatibility alias is ignored", func(t *testing.T) {
 		t.Setenv("VIDVEIL_SERVER_PRIMARY", "")
 		t.Setenv("VIDVEIL_SERVER", "https://fallback.example.com")
 
 		got := getCLIServerAddressFromEnv()
-		if got != "https://fallback.example.com" {
-			t.Fatalf("address = %q, want %q", got, "https://fallback.example.com")
+		if got != "" {
+			t.Fatalf("address = %q, want empty", got)
 		}
 	})
 
@@ -239,13 +241,13 @@ func TestGetCLIOutputFormatFromEnv(t *testing.T) {
 		}
 	})
 
-	t.Run("fallback used when canonical unset", func(t *testing.T) {
+	t.Run("compatibility alias is ignored", func(t *testing.T) {
 		t.Setenv("VIDVEIL_OUTPUT_FORMAT", "")
 		t.Setenv("VIDVEIL_FORMAT", "yaml")
 
 		got := getCLIOutputFormatFromEnv()
-		if got != "yaml" {
-			t.Fatalf("format = %q, want %q", got, "yaml")
+		if got != "" {
+			t.Fatalf("format = %q, want empty", got)
 		}
 	})
 
@@ -271,13 +273,13 @@ func TestGetCLIOutputColorFromEnv(t *testing.T) {
 		}
 	})
 
-	t.Run("fallback used when canonical unset", func(t *testing.T) {
+	t.Run("compatibility alias is ignored", func(t *testing.T) {
 		t.Setenv("VIDVEIL_OUTPUT_COLOR", "")
 		t.Setenv("VIDVEIL_COLOR", "never")
 
 		got := getCLIOutputColorFromEnv()
-		if got != "never" {
-			t.Fatalf("color = %q, want %q", got, "never")
+		if got != "" {
+			t.Fatalf("color = %q, want empty", got)
 		}
 	})
 
@@ -319,7 +321,7 @@ func TestGetCLITimeoutSecondsFromEnv(t *testing.T) {
 		}
 	})
 
-	t.Run("fallback env var used when primary unset", func(t *testing.T) {
+	t.Run("compatibility alias is ignored", func(t *testing.T) {
 		t.Setenv("VIDVEIL_SERVER_TIMEOUT", "")
 		t.Setenv("VIDVEIL_TIMEOUT", "60")
 
@@ -327,8 +329,8 @@ func TestGetCLITimeoutSecondsFromEnv(t *testing.T) {
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if got != 60 {
-			t.Fatalf("seconds = %d, want 60", got)
+		if got != 0 {
+			t.Fatalf("seconds = %d, want 0", got)
 		}
 	})
 
@@ -353,12 +355,12 @@ func TestGetCLITimeoutSecondsFromEnv(t *testing.T) {
 	})
 }
 
-func TestCLIHelpServerDefaultDoesNotUseOfficialSite(t *testing.T) {
+func TestCLIHelpServerDefaultUsesOfficialSite(t *testing.T) {
 	originalSite := OfficialSite
 	t.Cleanup(func() { OfficialSite = originalSite })
 	OfficialSite = "https://example.com"
-	if got := GetCLIHelpServerDefault(); got == OfficialSite {
-		t.Fatalf("CLI server default exposed OfficialSite %q", got)
+	if got := GetCLIHelpServerDefault(); got != OfficialSite {
+		t.Fatalf("CLI server default = %q, want OfficialSite %q", got, OfficialSite)
 	}
 }
 

@@ -17,6 +17,8 @@ import (
 
 	"github.com/apimgr/vidveil/src/config"
 	"github.com/apimgr/vidveil/src/server/service/health"
+	"github.com/apimgr/vidveil/src/server/service/logging"
+	"github.com/apimgr/vidveil/src/server/service/sourcehealth"
 )
 
 const maxNVDDataAge = 72 * time.Hour
@@ -29,10 +31,27 @@ type CVEService struct {
 	mu              sync.RWMutex
 	cveData         map[string]CVEItem
 	updateFailed    bool
+	sourceGone      bool
+	logger          *logging.AppLogger
 	trivyFailed     bool
 	trivyValid      bool
 	requestInterval time.Duration
 	httpClient      *http.Client
+}
+
+// SetLogger attaches the application logger used for permanent source warnings.
+func (s *CVEService) SetLogger(logger *logging.AppLogger) {
+	s.logger = logger
+}
+
+func (s *CVEService) reportNVDGone(sourceURL string, statusCode int) {
+	s.mu.Lock()
+	s.sourceGone = true
+	logger := s.logger
+	s.mu.Unlock()
+	if logger != nil {
+		sourcehealth.ReportGone("cve_nvd", sourceURL, statusCode, time.Now(), logger.Warn)
+	}
 }
 
 // CVEItem is the searchable subset of a raw NVD CVE record.
@@ -98,7 +117,11 @@ func (s *CVEService) RegisterHealthChecks(registry *health.Registry) {
 		s.mu.RLock()
 		loaded := len(s.cveData) > 0
 		updateFailed := s.updateFailed
+		sourceGone := s.sourceGone
 		s.mu.RUnlock()
+		if sourceGone {
+			return health.StatusError
+		}
 		if !loaded {
 			return health.StatusError
 		}
@@ -266,6 +289,9 @@ func (s *CVEService) Update(ctx context.Context) (retErr error) {
 	nvdErr := s.updateNVD(ctx)
 	s.mu.Lock()
 	s.updateFailed = nvdErr != nil
+	if nvdErr == nil {
+		s.sourceGone = false
+	}
 	s.mu.Unlock()
 	trivyErr := s.updateTrivy(ctx)
 	s.mu.Lock()

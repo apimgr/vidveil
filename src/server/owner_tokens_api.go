@@ -117,7 +117,13 @@ func (s *Server) ownerTokenCookieMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !httputil.IsHeadRequest(r) && s.tokenManager != nil && !strings.HasPrefix(r.URL.Path, "/api/") {
 			if cookie, err := r.Cookie(ownerTokenCookieName); err == nil {
-				principal, authErr := s.tokenManager.Authenticate(r.Context(), cookie.Value)
+				var principal apitoken.Principal
+				var authErr error
+				if strings.HasSuffix(strings.TrimRight(r.URL.Path, "/"), "/server/preferences/token/restore") {
+					principal, authErr = s.tokenManager.ValidateReadOnly(r.Context(), cookie.Value)
+				} else {
+					principal, authErr = s.tokenManager.Authenticate(r.Context(), cookie.Value)
+				}
 				if authErr == nil && principal.Kind == "primary" {
 					s.setOwnerTokenCookie(w, cookie.Value)
 				} else {
@@ -461,19 +467,55 @@ func (s *Server) ownerTokenRestore(w http.ResponseWriter, r *http.Request) {
 		handler.SendLocalizedError(w, r, "BAD_REQUEST", "error.invalid_input")
 		return
 	}
-	principal, err := s.tokenManager.Authenticate(r.Context(), strings.TrimSpace(httputil.FormTextValue(r, "token")))
+	targetToken := strings.TrimSpace(httputil.FormTextValue(r, "token"))
+	currentToken := ""
+	if cookie, err := r.Cookie(ownerTokenCookieName); err == nil {
+		currentToken = cookie.Value
+	}
+	maxLinked := 25
+	if s.appConfig != nil {
+		maxLinked = s.appConfig.Server.Tokens.MaxLinked
+	}
+	result, err := s.tokenManager.Restore(r.Context(), targetToken, currentToken, maxLinked)
+	var limitErr *apitoken.RestoreLinkedTokenLimitError
+	limitExceeded := errors.As(err, &limitErr)
 	status := "failure"
-	if err == nil {
+	if err == nil || limitExceeded {
 		status = "success"
 	}
 	svcmetrics.RecordAuthAttempt(r, "owner_token", status)
-	if err != nil || principal.Kind != "primary" {
+	if limitExceeded {
+		query := url.Values{
+			"notice": {"restore-limit"},
+			"count":  {strconv.Itoa(limitErr.Count)},
+			"limit":  {strconv.Itoa(limitErr.Limit)},
+		}
+		location := urlvar.BuildURL(r, "/server/preferences/tokens?"+query.Encode()+"#primary")
+		http.Redirect(w, r, location, http.StatusSeeOther)
+		return
+	}
+	if err != nil || result.Primary.Kind != "primary" {
 		handler.SendLocalizedError(w, r, "FORBIDDEN", "error.forbidden")
 		return
 	}
-	s.setOwnerTokenCookie(w, strings.TrimSpace(httputil.FormTextValue(r, "token")))
-	s.auditOwnerToken("token.restored", principal.OwnerID, principal.Prefix, r)
-	http.Redirect(w, r, urlvar.BuildURL(r, "/server/preferences/tokens")+"#primary", http.StatusSeeOther)
+	s.setOwnerTokenCookie(w, targetToken)
+	s.auditOwnerToken("token.restored", result.Primary.OwnerID, result.Primary.Prefix, r)
+	location := urlvar.BuildURL(r, "/server/preferences/tokens") + "#primary"
+	if result.Merged {
+		if s.logger != nil {
+			s.logger.Audit("token.merged", result.Primary.OwnerID, "owner", urlvar.ResolveClientIP(r), "success", map[string]interface{}{
+				"source_owner_id":     result.PreviousOwnerID,
+				"target_owner_id":     result.Primary.OwnerID,
+				"source_token_prefix": result.PreviousPrefix,
+				"target_token_prefix": result.Primary.Prefix,
+				"moved_linked_tokens": result.MovedLinkedTokens,
+				"moved_resources":     result.MovedResources,
+			})
+		}
+		query := url.Values{"notice": {"token-merged"}, "moved": {strconv.FormatInt(result.MovedResources, 10)}}
+		location = urlvar.BuildURL(r, "/server/preferences/tokens?"+query.Encode()+"#primary")
+	}
+	http.Redirect(w, r, location, http.StatusSeeOther)
 }
 
 // ownerTokenWebIssuePrimary creates the visitor's first anonymous identity.

@@ -24,6 +24,8 @@ import (
 
 	"github.com/apimgr/vidveil/src/config"
 	"github.com/apimgr/vidveil/src/server/service/health"
+	"github.com/apimgr/vidveil/src/server/service/logging"
+	"github.com/apimgr/vidveil/src/server/service/sourcehealth"
 	"golang.org/x/net/idna"
 	"golang.org/x/net/publicsuffix"
 )
@@ -52,6 +54,12 @@ type BlocklistService struct {
 	lastError          map[string]string
 	sourcesOverride    []config.BlocklistSource
 	sourcesOverrideSet bool
+	logger             *logging.AppLogger
+}
+
+// SetLogger attaches the application logger used for permanent source warnings.
+func (s *BlocklistService) SetLogger(logger *logging.AppLogger) {
+	s.logger = logger
 }
 
 // NewBlocklistService creates a new blocklist service
@@ -103,6 +111,7 @@ func (s *BlocklistService) ReloadConfig(appConfig *config.AppConfig, registry *h
 	candidate.dataDir = s.dataDir
 	candidate.sourcesOverride = append([]config.BlocklistSource(nil), s.sourcesOverride...)
 	candidate.sourcesOverrideSet = s.sourcesOverrideSet
+	candidate.logger = s.logger
 	s.mu.RUnlock()
 	if err := candidate.Initialize(); err != nil {
 		return err
@@ -228,6 +237,10 @@ func (s *BlocklistService) update(ctx context.Context, force bool) (retErr error
 			continue
 		}
 		if err := s.downloadAndParse(ctx, source); err != nil {
+			var statusErr *sourcehealth.HTTPStatusError
+			if errors.As(err, &statusErr) && (statusErr.StatusCode == http.StatusNotFound || statusErr.StatusCode == http.StatusGone) && s.logger != nil {
+				sourcehealth.ReportGone(source.ID, source.URL, statusErr.StatusCode, time.Now(), s.logger.Warn)
+			}
 			s.mu.Lock()
 			if s.updateFailed == nil {
 				s.updateFailed = make(map[string]bool)
@@ -291,7 +304,7 @@ func (s *BlocklistService) downloadAndParse(ctx context.Context, source config.B
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("download failed with status: %d", resp.StatusCode)
+		return &sourcehealth.HTTPStatusError{StatusCode: resp.StatusCode}
 	}
 
 	data, err := readBlocklistResponse(resp, maxBlocklistTransferred, maxBlocklistExpanded)

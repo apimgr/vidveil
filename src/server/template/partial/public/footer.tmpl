@@ -1,6 +1,9 @@
 {{define "public/footer"}}
 {{/* AI.md PART 16: Footer contains the standard pages, API docs, language link, project attribution and version. */}}
 <footer class="site-footer" role="contentinfo">
+    {{ if operatorContentConfigured "footer" }}
+    {{ operatorHTML "footer" }}
+    {{ end }}
     {{/* Onion address - shown only if Tor is enabled, running, and published (AI.md PART 16) */}}
     {{ if and .TorEnabled .TorRunning .OnionAddress }}
     <p class="footer-onion">
@@ -34,16 +37,11 @@
         <a class="site-footer-link" href="{{ path "/server/preferences" }}#language">{{.LanguageName}}</a>
     </p>
 
-    {{/* The operator footer replaces only the default branding block. */}}
-    {{ if operatorContentConfigured "footer" }}
-        {{ operatorHTML "footer" }}
-    {{ else }}
-        <p class="site-footer-branding">
-            <a class="site-footer-link" href="https://github.com/apimgr/vidveil" target="_blank">{{ t "footer.made_with" }}</a> &#10084;&#65039;
-            <span class="site-footer-separator">&#8226;</span>
-            <span class="site-footer-version">{{.Version}}</span>
-        </p>
-    {{ end }}
+    <p class="site-footer-branding">
+        <a class="site-footer-link" href="https://github.com/apimgr/vidveil" target="_blank">{{ t "footer.made_with" }}</a> &#10084;&#65039;
+        <span class="site-footer-separator">&#8226;</span>
+        <span class="site-footer-version">{{.Version}}</span>
+    </p>
 
     {{/* Build stamp */}}
     <p class="site-footer-build">

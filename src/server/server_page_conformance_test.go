@@ -152,6 +152,53 @@ func TestServerPageConformance(t *testing.T) {
 	})
 }
 
+func TestFooterBrandingExtendsBuiltInFooter(t *testing.T) {
+	s := newTestServer(t)
+	s.appConfig.Server.Branding.Content.Footer = config.BrandingPageContent{
+		Format: "html",
+		Body:   config.LocalizedContentBody{Text: `<p id="operator-footer">Operator footer</p>`},
+	}
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "/server/about", nil)
+	request.Header.Set("Accept", "text/html")
+	request.Header.Set("User-Agent", "Mozilla/5.0")
+	request.AddCookie(&http.Cookie{Name: "age_verified", Value: "1"})
+	s.router.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("GET /server/about returned %d: %s", recorder.Code, recorder.Body.String())
+	}
+	body := recorder.Body.String()
+	customIndex := strings.Index(body, "Operator footer")
+	navIndex := strings.Index(body, `class="site-footer-nav"`)
+	brandingIndex := strings.Index(body, `class="site-footer-branding"`)
+	if customIndex < 0 || navIndex < 0 || brandingIndex < 0 || customIndex > navIndex || navIndex > brandingIndex {
+		t.Fatalf("custom footer must precede the built-in footer rows, which must remain present: %q", body)
+	}
+}
+
+func TestEmptyOperatorFooterDoesNotRenderABlock(t *testing.T) {
+	s := newTestServer(t)
+	s.appConfig.Server.Branding.Content.Footer = config.BrandingPageContent{
+		Format: "html",
+		Body:   config.LocalizedContentBody{Text: " \n\t "},
+	}
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "/server/about", nil)
+	request.Header.Set("Accept", "text/html")
+	request.Header.Set("User-Agent", "Mozilla/5.0")
+	request.AddCookie(&http.Cookie{Name: "age_verified", Value: "1"})
+	s.router.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("GET /server/about returned %d: %s", recorder.Code, recorder.Body.String())
+	}
+	if strings.Contains(recorder.Body.String(), `class="site-footer-custom"`) {
+		t.Fatalf("empty operator footer rendered a custom block: %q", recorder.Body.String())
+	}
+	if !strings.Contains(recorder.Body.String(), `class="site-footer-branding"`) {
+		t.Fatal("default footer branding is missing")
+	}
+}
+
 func TestAgeVerificationPagesLoadSharedStylesheets(t *testing.T) {
 	s := newTestServer(t)
 	for _, test := range []struct {

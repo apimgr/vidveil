@@ -301,6 +301,13 @@ func testServerConnection(serverURL, token string) tea.Cmd {
 func validateSetupServerConnection(serverURL, token string) (string, error) {
 	testClient := api.NewAPIClient(serverURL, token, SetupTestConnectionTimeoutSecs, "v1")
 	testClient.SetLanguage(resolveCLILanguage())
+	discovery, err := testClient.Autodiscover()
+	if err != nil {
+		return "", err
+	}
+	if discovery == nil || !discovery.Ok || !strings.EqualFold(discovery.Name, ProjectName) {
+		return "", fmt.Errorf("server is not a %s server", ProjectName)
+	}
 	healthy, err := testClient.Health()
 	if err != nil {
 		return "", err
@@ -411,6 +418,9 @@ func SaveSetupWizardConfig(serverURL, token string, saveToFile bool, setAsDefaul
 	if err := validateCLIServerURL(serverURL); err != nil {
 		return fmt.Errorf("%s: %w", i18n.Translate(resolveCLILanguage(), "cli.setup.invalid_server_url_prefix"), err)
 	}
+	if err := verifyCLIServerAddress(serverURL); err != nil {
+		return fmt.Errorf("server is not a valid %s server: %w", ProjectName, err)
+	}
 	if cliConfig != nil {
 		cliConfig.Server.Address = serverURL
 		cliConfig.Server.Token = token
@@ -486,17 +496,13 @@ func runSetupWizard() error {
 // Per AI.md PART 32: Check for config file before showing wizard
 // Per AI.md PART 1: Function names MUST reveal intent
 func IsServerConfigured() bool {
-	// Check config file
-	if cliConfigHasSavedServerAddress {
+	if cliServerAddressResolved {
+		return cliConfig != nil && strings.TrimSpace(cliConfig.Server.Address) != ""
+	}
+	if cliConfig != nil && strings.TrimSpace(cliConfig.Server.Address) != "" {
 		return true
 	}
-
-	// Check environment variable
-	if getCLIServerAddressFromEnv() != "" {
-		return true
-	}
-
-	return false
+	return cliConfigHasSavedServerAddress || getCLIServerAddressFromEnv() != "" || strings.TrimSpace(os.Getenv("DOMAIN")) != ""
 }
 
 // EnsureServerConfigured ensures a server is configured, running wizard if needed

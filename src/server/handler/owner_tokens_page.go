@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -80,8 +81,22 @@ func (h *SearchHandler) OwnerTokensPage(w http.ResponseWriter, r *http.Request) 
 		"token-renamed": "owner_tokens.notice_renamed",
 		"token-revoked": "owner_tokens.notice_revoked",
 	}
-	if key, ok := noticeKeys[httputil.QueryTextValue(r, "notice")]; ok {
-		data["Notice"] = i18n.Translate(i18n.DetectLocale(r), key)
+	locale := i18n.DetectLocale(r)
+	notice := httputil.QueryTextValue(r, "notice")
+	if key, ok := noticeKeys[notice]; ok {
+		data["Notice"] = i18n.Translate(locale, key)
+	} else if notice == "token-merged" {
+		if moved, err := strconv.ParseInt(httputil.QueryTextValue(r, "moved"), 10, 64); err == nil && moved >= 0 {
+			resources := i18n.Translate(locale, "owner_tokens.resource_items")
+			data["Notice"] = i18n.TranslateFormat(locale, "owner_tokens.notice_merged", "moved", moved, "resources", resources)
+		}
+	} else if notice == "restore-limit" {
+		count, countErr := strconv.Atoi(httputil.QueryTextValue(r, "count"))
+		limit, limitErr := strconv.Atoi(httputil.QueryTextValue(r, "limit"))
+		if countErr == nil && limitErr == nil && count > 0 && limit >= 0 {
+			data["Notice"] = i18n.TranslateFormat(locale, "owner_tokens.notice_restore_limit", "count", count, "limit", limit)
+			data["NoticeError"] = true
+		}
 	}
 	if h.tokenManager != nil {
 		if cookie, err := r.Cookie(apitoken.OwnerCookieName); err == nil {

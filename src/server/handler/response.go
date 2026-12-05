@@ -635,8 +635,9 @@ func (h *SearchHandler) renderResponse(w http.ResponseWriter, r *http.Request, n
 // branch below, so every branch (JSON, text/plain, no-JS HTML, full HTML)
 // honors it without needing its own status parameter.
 func (h *SearchHandler) renderResponseStatus(w http.ResponseWriter, r *http.Request, name string, data map[string]interface{}, status int) {
-	// 1. Our CLI client - INTERACTIVE, receives JSON, renders own TUI/GUI
-	if isOurCliClient(r) {
+	accept := r.Header.Get("Accept")
+	// Explicit media preferences take priority; the User-Agent is only a fallback.
+	if acceptsExplicit(accept, "application/json") || (isOurCliClient(r) && isImplicitAcceptHeader(accept)) {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		WriteJSON(w, status, data)
 		return
@@ -738,12 +739,15 @@ func (h *SearchHandler) renderResponseStatus(w http.ResponseWriter, r *http.Requ
 		data["Announcements"] = activeAnnouncements(h.appConfig, r)
 	}
 
-	accept := r.Header.Get("Accept")
+	// An explicit HTML preference precedes the text-browser fallback.
+	if acceptsExplicit(accept, "text/html") {
+		w.WriteHeader(status)
+		h.renderTemplate(w, r, name, data)
+		return
+	}
 
-	// 2. Accept: text/plain explicitly requested — per AI.md PART 14 returns formatted text
-	//    via HTML2TextConverter (same output as HTTP tools), not raw data strings.
-	//    Only applies when text/html is NOT also in the Accept header.
-	if strings.Contains(accept, "text/plain") && !strings.Contains(accept, "text/html") {
+	// Explicit plain text uses the same formatted output as HTTP tools.
+	if acceptsExplicit(accept, "text/plain") {
 		html := h.renderSimpleHTML(name, data)
 		text := convertHTMLToText(html, 80)
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -896,6 +900,16 @@ func isOurCliClient(r *http.Request) bool {
 	ua := r.Header.Get("User-Agent")
 	// Check for vidveil-cli/ prefix
 	return len(ua) >= 12 && ua[:12] == "vidveil-cli/"
+}
+
+func isImplicitAcceptHeader(accept string) bool {
+	for _, mediaRange := range strings.Split(accept, ",") {
+		mediaType := strings.TrimSpace(strings.SplitN(mediaRange, ";", 2)[0])
+		if mediaType != "" && mediaType != "*/*" && !strings.HasSuffix(mediaType, "/*") {
+			return false
+		}
+	}
+	return true
 }
 
 func isTextBrowser(r *http.Request) bool {

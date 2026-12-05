@@ -213,7 +213,8 @@ func TestSetupWizardModel_View_NoPanic(t *testing.T) {
 }
 
 func TestSaveSetupWizardConfig_NoSave_ReturnsNil(t *testing.T) {
-	err := SaveSetupWizardConfig("https://example.com", "mytoken", false)
+	server := newVidveilAutodiscoverTestServer(t)
+	err := SaveSetupWizardConfig(server.URL, "mytoken", false)
 	if err != nil {
 		t.Errorf("SaveSetupWizardConfig(saveToFile=false): expected nil, got %v", err)
 	}

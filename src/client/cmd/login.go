@@ -67,6 +67,9 @@ func saveCLILogin(serverURL, apiTokenInput string) error {
 	if err := validateCLIServerURL(serverURL); err != nil {
 		return fmt.Errorf("invalid server URL: %w", err)
 	}
+	if err := verifyCLIServerAddress(serverURL); err != nil {
+		return fmt.Errorf("server is not a valid %s server: %w", ProjectName, err)
+	}
 	if strings.TrimSpace(apiTokenInput) == "" {
 		return fmt.Errorf("token is required")
 	}
@@ -111,6 +114,9 @@ func saveCLIServerConfiguration(serverURL, apiTokenInput string) error {
 	if err := validateCLIServerURL(serverURL); err != nil {
 		return fmt.Errorf("invalid server URL: %w", err)
 	}
+	if err := verifyCLIServerAddress(serverURL); err != nil {
+		return fmt.Errorf("server is not a valid %s server: %w", ProjectName, err)
+	}
 	if strings.TrimSpace(apiTokenInput) != "" {
 		return saveCLILogin(serverURL, apiTokenInput)
 	}
@@ -146,10 +152,10 @@ The token is saved securely to %s
 The server URL is saved to the selected config file (default: %s)
 
 You can also use environment variables or flags:
-  VIDVEIL_SERVER_PRIMARY Server URL (canonical)
-  VIDVEIL_SERVER    Server URL compatibility alias
-  VIDVEIL_TOKEN     API token (canonical)
-  VIDVEIL_CLI_TOKEN API token compatibility alias
+  VIDVEIL_SERVER_PRIMARY Server URL
+  DOMAIN, PORT           Server host and optional port
+  VIDVEIL_TOKEN          API token
+  TOKEN                  API token fallback
   --token-file      Read token from a file
 `, BinaryName, paths.TokenFile(), paths.ConfigFile())
 }

@@ -1210,6 +1210,27 @@ func TestStartupBannerURLsOmitUnresolvedHost(t *testing.T) {
 	}
 }
 
+func TestStartupOverlayURL(t *testing.T) {
+	if got := startupOverlayURL(""); got != "" {
+		t.Fatalf("startupOverlayURL(empty) = %q, want empty", got)
+	}
+	if got := startupOverlayURL("example.onion"); got != "http://example.onion" {
+		t.Fatalf("startupOverlayURL(host) = %q, want full HTTP URL", got)
+	}
+}
+
+func TestStartupSMTPAddress(t *testing.T) {
+	if got := startupSMTPAddress("", 25); got != "" {
+		t.Fatalf("startupSMTPAddress(empty host) = %q, want empty", got)
+	}
+	if got := startupSMTPAddress("mail.example", 25); got != "mail.example:25" {
+		t.Fatalf("startupSMTPAddress() = %q, want mail.example:25", got)
+	}
+	if got := startupSMTPAddress("2001:db8::1", 25); got != "[2001:db8::1]:25" {
+		t.Fatalf("startupSMTPAddress(IPv6) = %q, want bracketed address", got)
+	}
+}
+
 func TestUpdateCommandRejectsUnlistedRollbackVerb(t *testing.T) {
 	var exitCode int
 	var stderr string

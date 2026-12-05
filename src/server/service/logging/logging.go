@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -19,6 +20,7 @@ import (
 	"time"
 
 	"github.com/apimgr/vidveil/src/common/outsan"
+	"github.com/apimgr/vidveil/src/common/terminal"
 	"github.com/apimgr/vidveil/src/common/version"
 	"github.com/apimgr/vidveil/src/config"
 	"github.com/apimgr/vidveil/src/server/service/urlvar"
@@ -26,6 +28,29 @@ import (
 
 // RotationInterval represents time-based rotation intervals
 type RotationInterval int
+
+// ConsoleMu is the shared console lock used by banner rendering and log output.
+var ConsoleMu = &terminal.ConsoleMu
+
+var consoleLoggerOnce sync.Once
+
+type lockedConsoleWriter struct {
+	writer io.Writer
+}
+
+func (w lockedConsoleWriter) Write(data []byte) (int, error) {
+	ConsoleMu.Lock()
+	defer ConsoleMu.Unlock()
+	return w.writer.Write(data)
+}
+
+// UseLockedConsoleLogger makes standard log lines share the banner write lock.
+func UseLockedConsoleLogger() {
+	consoleLoggerOnce.Do(func() {
+		logger := log.Default()
+		logger.SetOutput(lockedConsoleWriter{writer: os.Stderr})
+	})
+}
 
 const (
 	RotationNone RotationInterval = iota
@@ -1171,6 +1196,8 @@ func (rf *RotatingFile) Reopen() error {
 
 // log writes a log entry
 func (l *AppLogger) log(level Level, output string, message string, fields map[string]interface{}) {
+	ConsoleMu.Lock()
+	defer ConsoleMu.Unlock()
 	if level < l.level {
 		return
 	}

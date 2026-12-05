@@ -1,8 +1,11 @@
 package handler
 
 import (
+	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/apimgr/vidveil/src/config"
 )
 
 func TestStripExternalAnchorLinks(t *testing.T) {
@@ -17,6 +20,25 @@ func TestStripExternalAnchorLinks(t *testing.T) {
 		if strings.Contains(got, unwanted) {
 			t.Errorf("stripped markup %q still contains external URL %q", got, unwanted)
 		}
+	}
+}
+
+func TestOperatorFooterConfiguredRequiresNonblankBody(t *testing.T) {
+	cfg := &config.AppConfig{}
+	cfg.Server.Branding.Content.Footer = config.BrandingPageContent{
+		Format: "html",
+		Body:   config.LocalizedContentBody{Text: " \n\t "},
+	}
+	request := httptest.NewRequest("GET", "/", nil)
+	request = request.WithContext(contextWithOperatorConfig(request, cfg))
+	if operatorContentConfigured(request, "footer") {
+		t.Fatal("whitespace-only footer was reported as configured")
+	}
+	cfg.Server.Branding.Content.Footer.Body.Text = "<p>Custom</p>"
+	request = httptest.NewRequest("GET", "/", nil)
+	request = request.WithContext(contextWithOperatorConfig(request, cfg))
+	if !operatorContentConfigured(request, "footer") {
+		t.Fatal("non-empty footer was not reported as configured")
 	}
 }
 

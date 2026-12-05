@@ -20,6 +20,8 @@ import (
 
 	"github.com/apimgr/vidveil/src/config"
 	"github.com/apimgr/vidveil/src/server/service/health"
+	"github.com/apimgr/vidveil/src/server/service/logging"
+	"github.com/apimgr/vidveil/src/server/service/sourcehealth"
 )
 
 // Database URLs per AI.md PART 19.
@@ -64,6 +66,8 @@ type GeoIPService struct {
 	cityDBv6 *maxminddb.Reader
 
 	updateFailed map[string]bool
+	sourceGone   map[string]bool
+	logger       *logging.AppLogger
 }
 
 // asnRecord for ASN database queries
@@ -117,7 +121,13 @@ func NewGeoIPService(appConfig *config.AppConfig) *GeoIPService {
 		appConfig:    appConfig,
 		dataDir:      dataDir,
 		updateFailed: make(map[string]bool),
+		sourceGone:   make(map[string]bool),
 	}
+}
+
+// SetLogger attaches the application logger used for permanent source warnings.
+func (s *GeoIPService) SetLogger(logger *logging.AppLogger) {
+	s.logger = logger
 }
 
 // Initialize downloads databases if needed and opens them
@@ -163,6 +173,13 @@ func (s *GeoIPService) downloadIfMissingWith(download func(url, path string) err
 			return
 		}
 		if err := download(url, stagePath); err != nil {
+			var statusErr *sourcehealth.HTTPStatusError
+			if errors.As(err, &statusErr) && (statusErr.StatusCode == http.StatusNotFound || statusErr.StatusCode == http.StatusGone) {
+				s.setSourceGone(database, true)
+				if s.logger != nil {
+					sourcehealth.ReportGone("geoip_"+database, url, statusErr.StatusCode, time.Now(), s.logger.Warn)
+				}
+			}
 			if removeErr := os.Remove(stagePath); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
 				err = errors.Join(err, fmt.Errorf("remove failed %s staging file: %w", name, removeErr))
 			}
@@ -179,12 +196,22 @@ func (s *GeoIPService) downloadIfMissingWith(download func(url, path string) err
 			return
 		}
 		s.setUpdateFailed(database, false)
+		s.setSourceGone(database, false)
 	}
 	tryDownload("ASN", "asn", ASNURL, filepath.Join(s.dataDir, "origin-asn.mmdb"))
 	tryDownload("country", "country", CountryURL, filepath.Join(s.dataDir, "user-country.mmdb"))
 	tryDownload("city IPv4", "city_ipv4", CityURL, filepath.Join(s.dataDir, "dbip-city-ipv4.mmdb"))
 	tryDownload("city IPv6", "city_ipv6", CityURLv6, filepath.Join(s.dataDir, "dbip-city-ipv6.mmdb"))
 	return updateErr
+}
+
+func (s *GeoIPService) setSourceGone(database string, gone bool) {
+	s.mu.Lock()
+	if s.sourceGone == nil {
+		s.sourceGone = make(map[string]bool)
+	}
+	s.sourceGone[database] = gone
+	s.mu.Unlock()
 }
 
 func (s *GeoIPService) setUpdateFailed(database string, failed bool) {
@@ -214,7 +241,7 @@ func (s *GeoIPService) downloadFileWithClient(ctx context.Context, url, path str
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("download failed with status %d", resp.StatusCode)
+		return &sourcehealth.HTTPStatusError{StatusCode: resp.StatusCode}
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return fmt.Errorf("create GeoIP database directory: %w", err)
@@ -763,7 +790,11 @@ func (s *GeoIPService) RegisterHealthChecks(registry *health.Registry) {
 				loaded = s.cityDBv6 != nil
 			}
 			updateFailed := s.updateFailed[markerName]
+			sourceGone := s.sourceGone[name]
 			s.mu.RUnlock()
+			if sourceGone {
+				return health.StatusError
+			}
 			if !loaded {
 				return health.StatusDegraded
 			}

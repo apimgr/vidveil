@@ -1,158 +1,126 @@
 // SPDX-License-Identifier: MIT
-// Package banner provides startup banner printing
-// Per AI.md PART 7 and PART 8
+// Package banner renders startup banners shared by every binary.
 package banner
 
 import (
-	"fmt"
+	"os"
 	"strings"
 
 	"github.com/apimgr/vidveil/src/common/terminal"
+	"github.com/charmbracelet/lipgloss"
+	"golang.org/x/term"
 )
 
-// BannerConfig holds banner configuration
-// Per AI.md PART 7
-type BannerConfig struct {
-	AppName string
-	Version string
-	// AppMode is "production" or "development"
-	AppMode   string
-	Debug     bool
-	URLs      []string
-	StartedAt string
-	// ShowSetup indicates whether to show setup token (server only, first run)
-	ShowSetup  bool
-	SetupToken string
+// Line is one banner line. Fancy wins over Icon plus Plain when set.
+type Line struct {
+	Icon  string
+	Plain string
+	Fancy string
 }
 
-// PrintStartupBanner prints the startup banner based on terminal size
-// Per AI.md PART 7 and PART 8 (respects NO_COLOR)
-func PrintStartupBanner(cfg BannerConfig) {
-	size := terminal.GetTerminalSize()
+func (line Line) fancy() string {
+	if line.Fancy != "" {
+		return line.Fancy
+	}
+	if line.Icon != "" {
+		return line.Icon + " " + line.Plain
+	}
+	return line.Plain
+}
 
+// Banner contains ordered groups, the narrow-terminal line, and unboxed trailing lines.
+type Banner struct {
+	Groups [][]Line
+	Micro  string
+	After  []string
+}
+
+// Render builds the banner for the current stdout terminal.
+func Render(banner Banner) string {
+	fd := int(os.Stdout.Fd())
+	width, _, err := term.GetSize(fd)
+	plain := err != nil || !term.IsTerminal(fd) || !terminal.EmojiEnabled()
+	return RenderAt(banner, width, plain, terminal.ColorEnabled())
+}
+
+// RenderAt renders one layout. It is exported so the server renderer and layout tests use this implementation.
+func RenderAt(banner Banner, width int, plain, color bool) string {
+	var output strings.Builder
 	switch {
-	case size.Mode >= terminal.SizeModeStandard:
-		printStartupBannerFull(cfg)
-	case size.Mode >= terminal.SizeModeCompact:
-		printStartupBannerCompact(cfg)
-	case size.Mode >= terminal.SizeModeMinimal:
-		printStartupBannerMinimal(cfg)
+	case plain:
+		writeLines(&output, banner.Groups, false, color)
+	case width < 40:
+		writeLine(&output, banner.Micro, color)
+	case width < 60:
+		writeLines(&output, banner.Groups, false, color)
+	case width < 80:
+		writeLines(&output, banner.Groups, true, color)
 	default:
-		printStartupBannerMicro(cfg)
-	}
-}
-
-// printStartupBannerFull prints full banner with ASCII art
-// Per AI.md PART 7 and PART 8
-func printStartupBannerFull(cfg BannerConfig) {
-	// Full ASCII art logo
-	fmt.Println(getASCIIArt(cfg.AppName))
-	fmt.Println()
-	fmt.Printf("%s %s v%s\n", terminal.RocketIcon(), cfg.AppName, cfg.Version)
-	printStartupBannerAppModeLine(cfg.AppMode, cfg.Debug, true)
-	fmt.Println()
-	for _, url := range cfg.URLs {
-		fmt.Printf("  %s Listening on %s\n", terminal.GlobeIcon(), url)
-	}
-	if cfg.StartedAt != "" {
-		fmt.Printf("  ✓ Server started on %s\n", cfg.StartedAt)
-	}
-	// Setup token for first run
-	if cfg.ShowSetup && cfg.SetupToken != "" {
-		fmt.Println()
-		fmt.Printf("  %s Setup Token: %s\n", terminal.KeyIcon(), cfg.SetupToken)
-		fmt.Printf("  %s Save the setup token! It will not be shown again.\n", terminal.WarningIcon())
-	}
-	fmt.Println()
-}
-
-// printStartupBannerCompact prints compact banner without ASCII art
-// Per AI.md PART 7 and PART 8
-func printStartupBannerCompact(cfg BannerConfig) {
-	fmt.Printf("%s %s v%s\n", terminal.RocketIcon(), cfg.AppName, cfg.Version)
-	printStartupBannerAppModeLine(cfg.AppMode, cfg.Debug, true)
-	for _, url := range cfg.URLs {
-		fmt.Printf("%s Listening on %s\n", terminal.GlobeIcon(), url)
-	}
-	if cfg.StartedAt != "" {
-		fmt.Printf("✓ Server started on %s\n", cfg.StartedAt)
-	}
-	if cfg.ShowSetup && cfg.SetupToken != "" {
-		fmt.Printf("%s Setup: %s\n", terminal.KeyIcon(), cfg.SetupToken)
-	}
-}
-
-// printStartupBannerMinimal prints minimal banner without icons
-// Per AI.md PART 7 and PART 8
-func printStartupBannerMinimal(cfg BannerConfig) {
-	fmt.Printf("%s %s\n", cfg.AppName, cfg.Version)
-	for _, url := range cfg.URLs {
-		fmt.Printf("Listening on %s\n", url)
-	}
-	if cfg.StartedAt != "" {
-		fmt.Printf("Started: %s\n", cfg.StartedAt)
-	}
-}
-
-// printStartupBannerMicro prints single line for very narrow terminals
-// Per AI.md PART 7 and PART 8
-func printStartupBannerMicro(cfg BannerConfig) {
-	if len(cfg.URLs) > 0 {
-		fmt.Printf("%s Listening on %s\n", cfg.AppName, cfg.URLs[0])
-	} else {
-		fmt.Println(cfg.AppName)
-	}
-	if cfg.StartedAt != "" {
-		fmt.Printf("Started: %s\n", cfg.StartedAt)
-	}
-}
-
-// printStartupBannerAppModeLine prints the mode line with optional icons
-// Per AI.md PART 7 and PART 8
-func printStartupBannerAppModeLine(appMode string, debug bool, useIcons bool) {
-	if useIcons {
-		var icon string
-		if debug {
-			icon = terminal.BugIcon()
-		} else if appMode == "development" {
-			icon = terminal.WrenchIcon()
+		if box, fits := renderBox(banner.Groups, width, color); fits {
+			output.WriteString(box)
 		} else {
-			icon = terminal.LockIcon()
+			writeLines(&output, banner.Groups, true, color)
 		}
-		fmt.Printf("%s Running in mode: %s\n", icon, appMode)
+	}
+	for _, line := range banner.After {
+		writeLine(&output, line, color)
+	}
+	return output.String()
+}
+
+// Print writes the entire banner once under the console lock shared with log output.
+func Print(banner Banner) {
+	terminal.ConsoleMu.Lock()
+	defer terminal.ConsoleMu.Unlock()
+	_, _ = os.Stdout.WriteString(Render(banner))
+}
+
+func writeLines(output *strings.Builder, groups [][]Line, fancy, color bool) {
+	for _, group := range groups {
+		for _, line := range group {
+			value := line.Plain
+			if fancy {
+				value = line.fancy()
+			}
+			writeLine(output, value, color)
+		}
+	}
+}
+
+func writeLine(output *strings.Builder, value string, color bool) {
+	if color {
+		output.WriteString(terminal.ANSICyan)
+		output.WriteString(value)
+		output.WriteString(terminal.ANSIReset)
 	} else {
-		fmt.Printf("Mode: %s\n", appMode)
+		output.WriteString(value)
 	}
+	output.WriteByte('\n')
 }
 
-// getASCIIArt returns ASCII art for the app name
-// Per AI.md PART 7
-func getASCIIArt(appName string) string {
-	// VidVeil ASCII art
-	if strings.ToLower(appName) == "vidveil" {
-		return `
- __      ___     ___      __    _ _
- \ \    / (_)   | \ \    / /   (_) |
-  \ \  / / _  __| |\ \  / /__  _| |
-   \ \/ / | |/ _` + "`" + ` | \ \/ / _ \| | |
-    \  /  | | (_| |  \  /  __/| | |
-     \/   |_|\__,_|   \/ \___||_|_|`
+func renderBox(groups [][]Line, width int, color bool) (string, bool) {
+	innerWidth := 0
+	for _, group := range groups {
+		for _, line := range group {
+			innerWidth = max(innerWidth, lipgloss.Width(line.fancy()))
+		}
 	}
-	// Generic fallback
-	return fmt.Sprintf("=== %s ===", strings.ToUpper(appName))
-}
-
-// extractHostPort extracts host:port from a URL
-// Per AI.md PART 7
-func extractHostPort(url string) string {
-	// Remove protocol
-	s := url
-	if idx := strings.Index(s, "://"); idx >= 0 {
-		s = s[idx+3:]
+	if innerWidth+6 > width {
+		return "", false
 	}
-	// Remove path
-	if idx := strings.Index(s, "/"); idx >= 0 {
-		s = s[:idx]
+	bar := strings.Repeat("─", innerWidth+4)
+	var output strings.Builder
+	writeLine(&output, "╭"+bar+"╮", color)
+	for groupIndex, group := range groups {
+		if groupIndex > 0 {
+			writeLine(&output, "├"+bar+"┤", color)
+		}
+		for _, line := range group {
+			value := line.fancy()
+			padding := strings.Repeat(" ", innerWidth-lipgloss.Width(value))
+			writeLine(&output, "│  "+value+padding+"  │", color)
+		}
 	}
-	return s
+	writeLine(&output, "╰"+bar+"╯", color)
+	return output.String(), true
 }

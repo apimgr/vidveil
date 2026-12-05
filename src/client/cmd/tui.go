@@ -772,10 +772,10 @@ func (m TUIModel) View() string {
 		return viewBuilder.String()
 	}
 
-	// Title - show based on layout config
-	if layout.ShowHeader {
-		viewBuilder.WriteString(tuiStyles.Title.Render("VidVeil "+tuiTranslate(m.language, "tui_title")) + "\n\n")
+	for _, line := range cliStartupBannerLines() {
+		viewBuilder.WriteString(tuiStyles.Title.Render(line) + "\n")
 	}
+	viewBuilder.WriteByte('\n')
 
 	// Search input
 	searchFields := []struct{ label, value string }{

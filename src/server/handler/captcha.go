@@ -268,7 +268,10 @@ func (h *ServerHandler) apiCaptchaDescriptor(r *http.Request) map[string]interfa
 }
 
 func CaptchaCSPOrigins(cfg config.ServerContactPagesConfig, r *http.Request) (scripts, frames, connections []string) {
-	if r != nil && (urlvar.GlobalResolver().IsOverlayRequest(r) || isTextBrowser(r)) {
+	if r == nil || !strings.HasSuffix(strings.TrimRight(r.URL.Path, "/"), "/server/contact") || detectResponseFormat(r) == "application/json" {
+		return nil, nil, nil
+	}
+	if urlvar.GlobalResolver().IsOverlayRequest(r) || isTextBrowser(r) {
 		return nil, nil, nil
 	}
 	switch strings.ToLower(strings.TrimSpace(cfg.Captcha)) {

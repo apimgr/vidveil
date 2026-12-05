@@ -17,7 +17,7 @@
             <h1 class="page-title">{{ t "owner_tokens.title" }}</h1>
             <p class="page-lead">{{ t "owner_tokens.summary" }}</p>
         </header>
-        {{if .Notice}}<div class="alert-success" role="status" aria-live="polite" data-toast-message>{{.Notice}}</div>{{end}}
+        {{if .Notice}}<div class="{{if .NoticeError}}alert-error{{else}}alert-success{{end}}" role="status" aria-live="polite" data-toast-message>{{.Notice}}</div>{{end}}
         {{if .TokensEnabled}}
         <div>
                 <section class="section-card" id="primary" data-token-card aria-labelledby="primary-token-heading">
@@ -142,6 +142,16 @@
                     <h2 class="section-card-title" id="owner-browser-heading">{{ t "owner_tokens.this_browser" }}</h2>
                     <p>{{ t "owner_tokens.saved_browser" }}</p>
                     <p>{{ t "owner_tokens.forget_note" }}</p>
+                    <details>
+                        <summary>{{ t "owner_tokens.use_existing_token" }}</summary>
+                        <p>{{ t "owner_tokens.restore_saved_warning" }}</p>
+                        <form method="post" action="{{$.PathPrefix}}/server/preferences/token/restore">
+                            {{if .CSRFToken}}<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">{{end}}
+                            <label for="owner-token-restore">{{ t "owner_tokens.primary_token" }}</label>
+                            <input class="form-input" id="owner-token-restore" name="token" type="password" autocomplete="off" placeholder="{{ t "owner_tokens.paste_hint" }}" required>
+                            <button type="submit" class="btn btn-primary">{{ t "owner_tokens.restore_identity" }}</button>
+                        </form>
+                    </details>
                     <details >
                         <summary class="btn btn-danger">{{ t "owner_tokens.forget_saved" }}</summary>
                         <form method="post" action="{{$.PathPrefix}}/server/preferences/token/forget">

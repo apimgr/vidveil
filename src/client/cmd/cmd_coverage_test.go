@@ -262,11 +262,16 @@ func TestIsServerConfigured_TrueWhenFlagSet(t *testing.T) {
 
 func TestGetCLIHelpServerDefault_FallsBackToFromConfig(t *testing.T) {
 	origConfig := cliConfig
-	t.Cleanup(func() { cliConfig = origConfig })
+	origSite := OfficialSite
+	t.Cleanup(func() {
+		cliConfig = origConfig
+		OfficialSite = origSite
+	})
 	cliConfig = nil
+	OfficialSite = ""
 	got := GetCLIHelpServerDefault()
-	if got == "" {
-		t.Error("GetCLIHelpServerDefault() returned empty string")
+	if got != "" {
+		t.Errorf("GetCLIHelpServerDefault() = %q, want empty without OfficialSite", got)
 	}
 }
 

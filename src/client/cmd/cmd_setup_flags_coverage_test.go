@@ -5,6 +5,8 @@
 package cmd
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +15,19 @@ import (
 	paths "github.com/apimgr/vidveil/src/client/paths"
 	tea "github.com/charmbracelet/bubbletea"
 )
+
+func newVidveilAutodiscoverTestServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.URL.Path != "/api/autodiscover" {
+			t.Errorf("request path = %q, want /api/autodiscover", request.URL.Path)
+		}
+		writer.Header().Set("Content-Type", "application/json")
+		_, _ = writer.Write([]byte(`{"ok":true,"data":{"name":"vidveil"}}`))
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
 
 // ── SetupWizardModel.handleEnterKey ──────────────────────────────────────────
 
@@ -63,7 +78,8 @@ func TestSaveSetupWizardConfig_SavesNamedAndDefaultProfiles(t *testing.T) {
 	})
 	cliConfigFilePath = filepath.Join(filepath.Dir(paths.ResolveConfigFilePath("")), "profiles", "staging.yml")
 	cliConfig = &CLIConfig{}
-	if err := SaveSetupWizardConfig("https://setup.example", "secret-token", true, true); err != nil {
+	server := newVidveilAutodiscoverTestServer(t)
+	if err := SaveSetupWizardConfig(server.URL, "secret-token", true, true); err != nil {
 		t.Fatal(err)
 	}
 	for _, path := range []string{cliConfigFilePath, paths.ResolveConfigFilePath("")} {
@@ -71,7 +87,7 @@ func TestSaveSetupWizardConfig_SavesNamedAndDefaultProfiles(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read saved config %s: %v", path, err)
 		}
-		if !strings.Contains(string(data), "https://setup.example") || !strings.Contains(string(data), "secret-token") {
+		if !strings.Contains(string(data), server.URL) || !strings.Contains(string(data), "secret-token") {
 			t.Errorf("saved config %s is missing setup values: %s", path, data)
 		}
 	}
@@ -114,9 +130,10 @@ func TestSetupWizardInputHandlesUnicodeRunes(t *testing.T) {
 }
 
 func TestHandleEnterKey_SaveConfig_NoSave_Completes(t *testing.T) {
+	server := newVidveilAutodiscoverTestServer(t)
 	m := CreateSetupWizardModel()
 	m.state = SetupStateSaveConfig
-	m.serverURL = "http://localhost:8080"
+	m.serverURL = server.URL
 	m.saveToConfig = false
 	newM, cmd := m.handleEnterKey()
 	wm := newM.(SetupWizardModel)
@@ -129,10 +146,11 @@ func TestHandleEnterKey_SaveConfig_NoSave_Completes(t *testing.T) {
 func TestHandleEnterKey_SaveConfig_SaveTrue_WritesConfig(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", tmp)
+	server := newVidveilAutodiscoverTestServer(t)
 
 	m := CreateSetupWizardModel()
 	m.state = SetupStateSaveConfig
-	m.serverURL = "http://localhost:8080"
+	m.serverURL = server.URL
 	m.apiToken = "token123"
 	m.saveToConfig = true
 
@@ -390,10 +408,10 @@ func TestIsServerConfigured_WithEnvVar_ReturnsTrue(t *testing.T) {
 	orig := cliConfigHasSavedServerAddress
 	cliConfigHasSavedServerAddress = false
 	t.Cleanup(func() { cliConfigHasSavedServerAddress = orig })
-	t.Setenv("VIDVEIL_SERVER", "http://env-server.com")
+	t.Setenv("DOMAIN", "env-server.com")
 
 	if !IsServerConfigured() {
-		t.Error("IsServerConfigured: expected true when VIDVEIL_SERVER is set")
+		t.Error("IsServerConfigured: expected true when DOMAIN is set")
 	}
 }
 
@@ -401,8 +419,8 @@ func TestIsServerConfigured_NothingSet_ReturnsFalse(t *testing.T) {
 	orig := cliConfigHasSavedServerAddress
 	cliConfigHasSavedServerAddress = false
 	t.Cleanup(func() { cliConfigHasSavedServerAddress = orig })
-	t.Setenv("VIDVEIL_SERVER", "")
-	t.Setenv("VIDVEIL_CLI_SERVER", "")
+	t.Setenv("VIDVEIL_SERVER_PRIMARY", "")
+	t.Setenv("DOMAIN", "")
 
 	result := IsServerConfigured()
 	_ = result
@@ -492,10 +510,12 @@ func TestParseCLIGlobalFlags_ColorFlag(t *testing.T) {
 	}
 }
 
-func TestParseCLIGlobalFlags_LangFlag_SetsEnv(t *testing.T) {
+func TestParseCLIGlobalFlags_LangFlagSetsLanguageFlag(t *testing.T) {
+	originalLanguageFlag := cliLanguageFlag
+	t.Cleanup(func() { cliLanguageFlag = originalLanguageFlag })
 	ParseCLIGlobalFlags([]string{"--lang", "fr"})
-	if os.Getenv("VIDVEIL_LANG") != "fr" {
-		t.Errorf("--lang: VIDVEIL_LANG = %q, want 'fr'", os.Getenv("VIDVEIL_LANG"))
+	if cliLanguageFlag != "fr" {
+		t.Errorf("--lang: cliLanguageFlag = %q, want 'fr'", cliLanguageFlag)
 	}
 }
 

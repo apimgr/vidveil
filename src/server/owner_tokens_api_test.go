@@ -380,6 +380,109 @@ func TestOwnerTokenRestoreSetsStrictPrimaryCookie(t *testing.T) {
 	if cookie.Name != ownerTokenCookieName || cookie.Value != issued.Token || !cookie.HttpOnly || !cookie.Secure || cookie.SameSite != http.SameSiteStrictMode || cookie.Path != "/" {
 		t.Fatalf("restored cookie does not match required owner-cookie attributes: %#v", cookie)
 	}
+	var lastUsed sql.NullInt64
+	if err := schema.GetAppDatabase().Read(context.Background(), func(ctx context.Context, reader dbstore.Reader) error {
+		return reader.QueryRowContext(ctx, `SELECT last_used_at FROM api_tokens WHERE owner_id = ? AND kind = 'primary'`, issued.OwnerID).Scan(&lastUsed)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if lastUsed.Valid {
+		t.Fatalf("restore changed primary last_used_at to %d", lastUsed.Int64)
+	}
+}
+
+func TestOwnerTokenRestoreMergesSavedOwnerAndShowsNotice(t *testing.T) {
+	schema, err := database.NewSchemaManager(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = schema.Close() }()
+	if err := schema.EnsureSchema(); err != nil {
+		t.Fatal(err)
+	}
+	manager, err := apitoken.NewManager(schema.GetAppDatabase(), strings.Repeat("ab", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous, err := manager.IssuePrimary(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	target, err := manager.IssuePrimary(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{appConfig: config.DefaultAppConfig(), tokenManager: manager}
+	request := httptest.NewRequest(http.MethodPost, "/server/preferences/token/restore", strings.NewReader("token="+url.QueryEscape(target.Token)))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	request.AddCookie(&http.Cookie{Name: ownerTokenCookieName, Value: previous.Token})
+	response := httptest.NewRecorder()
+	s.ownerTokenRestore(response, request)
+	if response.Code != http.StatusSeeOther || !strings.Contains(response.Header().Get("Location"), "notice=token-merged") || !strings.Contains(response.Header().Get("Location"), "moved=0") {
+		t.Fatalf("merge restore = %d %q: %s", response.Code, response.Header().Get("Location"), response.Body.String())
+	}
+	var targetCookie *http.Cookie
+	for _, cookie := range response.Result().Cookies() {
+		if cookie.Name == ownerTokenCookieName {
+			targetCookie = cookie
+		}
+	}
+	if targetCookie == nil || targetCookie.Value != target.Token {
+		t.Fatalf("restored owner cookie = %#v, want target primary", targetCookie)
+	}
+	previousAfter, err := manager.ValidateReadOnly(context.Background(), previous.Token)
+	if err != nil || previousAfter.Kind != "linked" || previousAfter.OwnerID != target.OwnerID {
+		t.Fatalf("previous primary after handler restore = %+v, %v", previousAfter, err)
+	}
+}
+
+func TestOwnerTokenRestoreLimitRedirectNamesCounts(t *testing.T) {
+	schema, err := database.NewSchemaManager(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = schema.Close() }()
+	if err := schema.EnsureSchema(); err != nil {
+		t.Fatal(err)
+	}
+	manager, err := apitoken.NewManager(schema.GetAppDatabase(), strings.Repeat("ab", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous, err := manager.IssuePrimary(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	target, err := manager.IssuePrimary(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	previousPrincipal, err := manager.ValidateReadOnly(context.Background(), previous.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	targetPrincipal, err := manager.ValidateReadOnly(context.Background(), target.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.CreateLinked(context.Background(), previousPrincipal, "previous", nil, 25); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.CreateLinked(context.Background(), targetPrincipal, "target", nil, 25); err != nil {
+		t.Fatal(err)
+	}
+	appConfig := config.DefaultAppConfig()
+	appConfig.Server.Tokens.MaxLinked = 2
+	s := &Server{appConfig: appConfig, tokenManager: manager}
+	request := httptest.NewRequest(http.MethodPost, "/server/preferences/token/restore", strings.NewReader("token="+url.QueryEscape(target.Token)))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	request.AddCookie(&http.Cookie{Name: ownerTokenCookieName, Value: previous.Token})
+	response := httptest.NewRecorder()
+	s.ownerTokenRestore(response, request)
+	location := response.Header().Get("Location")
+	if response.Code != http.StatusSeeOther || !strings.Contains(location, "notice=restore-limit") || !strings.Contains(location, "count=3") || !strings.Contains(location, "limit=2") {
+		t.Fatalf("limit restore = %d %q: %s", response.Code, location, response.Body.String())
+	}
 }
 
 func TestOperatorRouteDistinguishesValidOwnerToken(t *testing.T) {

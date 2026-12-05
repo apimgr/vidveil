@@ -105,20 +105,18 @@ build CLI binaries itself.
 
 | Variable | Description |
 |----------|-------------|
-| `VIDVEIL_SERVER_PRIMARY` | Server address (canonical) |
-| `VIDVEIL_SERVER` | Server address compatibility alias |
-| `VIDVEIL_SERVER_TIMEOUT` | Request timeout in seconds (canonical) |
-| `VIDVEIL_TIMEOUT` | Request timeout compatibility alias |
-| `VIDVEIL_TOKEN` | API token (canonical) |
-| `VIDVEIL_CLI_TOKEN` | API token compatibility alias |
-| `VIDVEIL_OUTPUT_FORMAT` | Output format (canonical) |
-| `VIDVEIL_FORMAT` | Output format compatibility alias |
-| `VIDVEIL_OUTPUT_COLOR` | Output color mode (canonical) |
-| `VIDVEIL_COLOR` | Output color compatibility alias |
+| `VIDVEIL_SERVER_PRIMARY` | Preferred server URL; checked with `/api/autodiscover` before use |
+| `DOMAIN` | Server host or full URL when `VIDVEIL_SERVER_PRIMARY` is unset |
+| `PORT` | Port for `DOMAIN`; ignored when `DOMAIN` is empty or a full URL |
+| `VIDVEIL_SERVER_TIMEOUT` | Request timeout in seconds |
+| `VIDVEIL_TOKEN` | API token; never saved to `cli.yml` |
+| `TOKEN` | API token fallback when `VIDVEIL_TOKEN` is unset; never saved to `cli.yml` |
+| `VIDVEIL_OUTPUT_FORMAT` | Output format |
+| `VIDVEIL_OUTPUT_COLOR` | Output color mode |
+| `VIDVEIL_OUTPUT_EMOJI` | Emoji output mode |
 | `VIDVEIL_DEBUG` | Enable debug output |
-| `VIDVEIL_LANG` | Language tag sent as the `Accept-Language` header (set by `--lang`) |
 
-For each pair, the canonical name is checked first; the alias applies only when the canonical variable is unset.
+These are the complete environment variable names read by the client. There are no compatibility aliases or generic `VIDVEIL_*` mapping. `DOMAIN` becomes HTTPS by default, HTTP when `PORT=80`, and is never saved. Every resolved server URL must identify VidVeil through `/api/autodiscover`.
 
 ## Commands
 
@@ -397,10 +395,12 @@ Settings are resolved with command-line flags taking precedence over saved value
 In practice:
 
 1. `--server`, `--token`, `--token-file`, `--output`, `--timeout`, `--color`, and `--debug`
-2. Environment variables such as `VIDVEIL_SERVER_PRIMARY`, `VIDVEIL_SERVER_TIMEOUT`, `VIDVEIL_TOKEN`, `VIDVEIL_OUTPUT_FORMAT`, `VIDVEIL_OUTPUT_COLOR`, `VIDVEIL_DEBUG`, and compatibility aliases like `VIDVEIL_SERVER` and `VIDVEIL_CLI_TOKEN`
+2. Environment variables listed above, with `VIDVEIL_SERVER_PRIMARY` and `VIDVEIL_TOKEN` taking precedence over `DOMAIN` and `TOKEN`
 3. Default `cli.yml` config file
 4. Default token file
-5. Built-in defaults such as the 30 second timeout; there is no built-in server URL
+5. Built-in defaults such as the 30 second timeout; the embedded `OfficialSite` is tried as a conditional server candidate only when its `/api/autodiscover` identifies this project
+
+Server candidates are tried in this order: `--server`, `VIDVEIL_SERVER_PRIMARY`, `DOMAIN` with optional `PORT`, `server.primary` in `cli.yml`, then embedded `OfficialSite`. An invalid explicit flag or environment URL is an error. An invalid saved or embedded URL is skipped. When none passes discovery, interactive use opens setup and noninteractive use exits with setup instructions. `--help` shows the embedded `OfficialSite` as the `--server` default when set.
 
 ## Token Storage
 
@@ -410,7 +410,7 @@ Tokens can be stored in multiple locations:
 |----------|--------|
 | Config file | `auth.token` or `auth.token_file` in `cli.yml` |
 | Token file | Default CLI token file at `~/.config/apimgr/vidveil/token` on Unix-like systems |
-| Environment | `VIDVEIL_TOKEN` (canonical) or `VIDVEIL_CLI_TOKEN` (compatibility alias) |
+| Environment | `VIDVEIL_TOKEN` or the `TOKEN` fallback |
 | Command flag | `--token` or `--token-file` |
 
 ## Output Formats

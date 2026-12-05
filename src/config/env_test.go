@@ -29,6 +29,7 @@ func TestFirstRunEnvironmentIsSeededAndThenIgnored(t *testing.T) {
 	t.Setenv("CACHE_DB", "")
 	t.Setenv("CACHE_USER", "")
 	t.Setenv("CACHE_PASSWORD", "")
+	t.Setenv("I2P_ENABLED", "yes")
 
 	first, _, err := LoadAppConfig(configDir, dataDir)
 	if err != nil {
@@ -42,6 +43,9 @@ func TestFirstRunEnvironmentIsSeededAndThenIgnored(t *testing.T) {
 	}
 	if first.Server.Cache.Type != "valkey" || first.Server.Cache.URL != "valkey://cache-user:cache-credential@cache.invalid:6379/0" {
 		t.Fatal("first-run cache connection was not loaded")
+	}
+	if !first.Server.I2P.Enabled {
+		t.Fatal("first-run I2P_ENABLED value was not loaded")
 	}
 	serverData, err := os.ReadFile(filepath.Join(configDir, "server.yml"))
 	if err != nil {
@@ -70,6 +74,7 @@ func TestFirstRunEnvironmentIsSeededAndThenIgnored(t *testing.T) {
 	t.Setenv("DATABASE_URL", "libsql://other.invalid?authToken=changed")
 	t.Setenv("DATABASE_DRIVER", "sqlite")
 	t.Setenv("CACHE_URL", "redis://other.invalid:6379/1")
+	t.Setenv("I2P_ENABLED", "no")
 	portOverride := "64000"
 	if first.Server.Port == portOverride {
 		portOverride = "64001"
@@ -88,22 +93,11 @@ func TestFirstRunEnvironmentIsSeededAndThenIgnored(t *testing.T) {
 	if second.Server.Cache.Type != "valkey" || second.Server.Cache.URL != first.Server.Cache.URL {
 		t.Fatal("init-only cache environment variables replaced persisted values")
 	}
+	if !second.Server.I2P.Enabled {
+		t.Fatal("I2P_ENABLED replaced the first-run setting on a later start")
+	}
 	if second.Server.Port != first.Server.Port {
 		t.Fatal("unlisted VIDVEIL_SERVER_PORT override changed persisted server.port")
-	}
-}
-
-func TestRuntimeEnvironmentOverridesOnlyI2PSetting(t *testing.T) {
-	t.Setenv("I2P_ENABLED", "yes")
-	t.Setenv("VIDVEIL_SERVER_PORT", "64999")
-	cfg := DefaultAppConfig()
-	cfg.Server.Port = "64998"
-	applyRuntimeEnvironmentOverrides(cfg)
-	if !cfg.Server.I2P.Enabled {
-		t.Fatal("I2P_ENABLED did not enable I2P")
-	}
-	if cfg.Server.Port != "64998" {
-		t.Fatal("unlisted environment variable changed server.port")
 	}
 }
 

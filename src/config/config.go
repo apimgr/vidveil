@@ -2783,7 +2783,6 @@ func LoadAppConfig(configDir, dataDir string) (*AppConfig, string, error) {
 	}
 	cfg.Server.Database.Cache.Path = SQLiteCachePath(cfg.Server.Database.Cache.Path, paths.Data)
 
-	applyRuntimeEnvironmentOverrides(cfg)
 	validateUpdateChannel(&cfg.Server.Update, DefaultAppConfig().Server.Update)
 	validateRestoreConfig(&cfg.Server.Restore, DefaultRestoreConfig())
 
@@ -4804,7 +4803,6 @@ func (w *ConfigWatcher) reload() {
 
 	// Invalid values are warned about and replaced with defaults, same as startup
 	validateConfig(newCfg)
-	applyRuntimeEnvironmentOverrides(newCfg)
 	databaseDriver := strings.ToLower(strings.TrimSpace(newCfg.Server.Database.Driver))
 	if databaseDriver == "" || databaseDriver == "sqlite" || databaseDriver == "sqlite2" || databaseDriver == "sqlite3" {
 		resolvedPath, err := ResolveSQLiteDatabasePath(newCfg.Server.Database.URL, w.appConfig.Runtime.DataDir)

@@ -14,6 +14,9 @@ func seedFirstRunEnvironment(cfg *AppConfig) {
 	if cfg == nil {
 		return
 	}
+	if value, ok := os.LookupEnv("I2P_ENABLED"); ok {
+		cfg.Server.I2P.Enabled = ParseBoolOrDefault("I2P_ENABLED", value, cfg.Server.I2P.Enabled)
+	}
 	if value := os.Getenv("APPLICATION_NAME"); value != "" {
 		cfg.Server.Branding.Title = value
 	}
@@ -202,15 +205,4 @@ func warnIgnoredCacheSettings() {
 	if len(names) > 0 {
 		fmt.Fprintf(os.Stderr, "Warning: CACHE_URL overrides cache settings: %s\n", strings.Join(names, ", "))
 	}
-}
-
-func applyRuntimeEnvironmentOverrides(cfg *AppConfig) {
-	if cfg == nil {
-		return
-	}
-	value, ok := os.LookupEnv("I2P_ENABLED")
-	if !ok {
-		return
-	}
-	cfg.Server.I2P.Enabled = ParseBoolOrDefault("I2P_ENABLED", value, cfg.Server.I2P.Enabled)
 }

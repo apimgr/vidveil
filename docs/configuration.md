@@ -307,7 +307,10 @@ the dedicated `onion` field.
 
 The I2P eepsite is enabled by default in an application container and disabled
 by default on bare-metal, VM, and system-container installs. An explicit
-`server.i2p.enabled`, `I2P_ENABLED`, or `--i2p` setting overrides that default.
+`server.i2p.enabled` or `--i2p` setting overrides that default. `I2P_ENABLED`
+seeds `server.i2p.enabled` only when the server creates its configuration for
+the first time; later starts use the saved setting. The `--i2p` flag applies
+at every start and takes precedence over the saved value.
 The server prefers a dedicated `i2pd` process and falls back to a reachable
 SAM bridge. Its destination key is stored under the data directory and the
 backend listener is loopback-only. The `.b32.i2p` address is private by default;
@@ -365,7 +368,7 @@ challenge.
 | `PID_FILE` | Override the pid file location (default: `/var/run/apimgr/vidveil.pid` when root, else `~/.local/share/apimgr/vidveil/vidveil.pid`) |
 | `BASEURL` | Serve under a URL path prefix (e.g. `/app`); ignored when unset or `/` |
 | `DOMAIN` | Force the server FQDN used to build absolute URLs (highest priority) |
-| `HOSTNAME` | Fallback FQDN when `DOMAIN` is unset; also the node id for distributed cache locks |
+| `HOSTNAME` | Operating-system or container-provided hostname, used only as the FQDN fallback after `os.Hostname()` when `DOMAIN` is unset; never stored |
 | `TZ` | Time zone for scheduler timestamps (any IANA zone, e.g. `America/New_York`) |
 | `APPLICATION_NAME` | First-run application title; saved to `yaml.d/branding.yml` and ignored after initialization |
 | `APPLICATION_TAGLINE` | First-run application description; saved to `yaml.d/branding.yml` and ignored after initialization |
@@ -379,7 +382,7 @@ challenge.
 | `CACHE_HOST` | First-run cache host or `unix:///path/to/valkey.sock` socket URL |
 | `CACHE_PORT`, `CACHE_DB`, `CACHE_USER`, `CACHE_PASSWORD` | First-run cache port, database index, ACL user, and password; password is saved to `secrets.yml` |
 | `CACHE_URL` | First-run `valkey://`, `redis://`, or `unix://` cache URL; credentials are saved to `secrets.yml` |
-| `I2P_ENABLED` | Set the I2P eepsite state, subject to the documented CLI and configuration precedence |
+| `I2P_ENABLED` | First-run seed for `server.i2p.enabled`; ignored after configuration is created |
 
 For a remote `libsql` database, the optional SQLite read cache is configured
 under `server.database.cache`. It is disabled by default. When enabled, it uses
@@ -446,11 +449,11 @@ Read by the CLI rather than the server configuration tree:
 The server reads only the named environment variables listed above and in its
 startup contract. There is no generic `VIDVEIL_{SECTION}_{KEY}` mapping.
 `DB_TYPE`, `DB_HOST`, `DB_TOKEN`, `DATABASE_DRIVER`, `DATABASE_URL`, the
-`CACHE_*` variables, `APPLICATION_NAME`, and `APPLICATION_TAGLINE` seed a fresh
-installation once; later starts use the persisted configuration. `I2P_ENABLED`
-and the runtime path, network, and SMTP variables retain their documented
-runtime behavior. CLI flags take precedence where the startup contract defines
-them.
+`CACHE_*` variables, `APPLICATION_NAME`, `APPLICATION_TAGLINE`, and
+`I2P_ENABLED` seed a fresh installation once; later starts use the persisted
+configuration. Runtime path, network, and SMTP variables retain their
+documented runtime behavior. CLI flags take precedence where the startup
+contract defines them.
 
 ## Complete `server.yml` defaults
 

@@ -271,33 +271,34 @@ func getClientIP(r *http.Request) string {
 
 // SearchHandler holds dependencies for HTTP handlers
 type SearchHandler struct {
-	appConfig               *config.AppConfig
-	dataDir                 string
-	configDir               string
-	engineMgr               *engine.EngineManager
-	searchCache             cache.SearchResultCache
-	cacheDegraded           bool
-	rateLimitFallback       func() bool
-	metrics                 *ServerMetrics
-	torSvc                  TorStatusChecker
-	i2pSvc                  I2PStatusChecker
-	geoipSvc                GeoIPChecker
-	secretsMgr              *secret.Manager
-	store                   *database.AppDatabase
-	healthRegistry          *health.Registry
-	healthSnapshotMu        sync.RWMutex
-	healthSnapshot          *healthResponseSnapshot
-	maintenanceStatus       atomic.Pointer[maintenance.MaintenanceStatus]
-	tokenManager            *apitoken.Manager
-	ownerAudit              OwnerTokenAuditLogger
-	ownerTokenDelivery      func(http.ResponseWriter, *http.Request, string)
-	favoriteMetadataFetcher func(context.Context, string) (importFavoriteEntry, bool)
-	sched                   SchedulerHealth
-	recentSearchMu          sync.Mutex
-	recentSearches          []recentSearch
-	cliVersionsMu           sync.Mutex
-	cliVersionsSig          string
-	cliVersionsCache        map[string]cliBinarySnapshot
+	appConfig                *config.AppConfig
+	dataDir                  string
+	configDir                string
+	engineMgr                *engine.EngineManager
+	searchCache              cache.SearchResultCache
+	cacheDegraded            bool
+	rateLimitFallback        func() bool
+	metrics                  *ServerMetrics
+	torSvc                   TorStatusChecker
+	i2pSvc                   I2PStatusChecker
+	geoipSvc                 GeoIPChecker
+	secretsMgr               *secret.Manager
+	store                    *database.AppDatabase
+	healthRegistry           *health.Registry
+	healthSnapshotMu         sync.RWMutex
+	healthSnapshot           *healthResponseSnapshot
+	maintenanceStatus        atomic.Pointer[maintenance.MaintenanceStatus]
+	tokenManager             *apitoken.Manager
+	ownerAudit               OwnerTokenAuditLogger
+	ownerTokenDelivery       func(http.ResponseWriter, *http.Request, string)
+	ownerTokenImportDelivery func(http.ResponseWriter, *http.Request, string)
+	favoriteMetadataFetcher  func(context.Context, string) (importFavoriteEntry, bool)
+	sched                    SchedulerHealth
+	recentSearchMu           sync.Mutex
+	recentSearches           []recentSearch
+	cliVersionsMu            sync.Mutex
+	cliVersionsSig           string
+	cliVersionsCache         map[string]cliBinarySnapshot
 }
 
 func (h *SearchHandler) SetMaintenanceStatus(status *maintenance.MaintenanceStatus) {
@@ -688,6 +689,12 @@ func (h *SearchHandler) SetOwnerTokenManager(manager *apitoken.Manager) {
 // token reveal middleware.
 func (h *SearchHandler) SetOwnerTokenDelivery(deliver func(http.ResponseWriter, *http.Request, string)) {
 	h.ownerTokenDelivery = deliver
+}
+
+// SetOwnerTokenImportDelivery wires one-use browser token delivery after an
+// import creates a new anonymous owner.
+func (h *SearchHandler) SetOwnerTokenImportDelivery(deliver func(http.ResponseWriter, *http.Request, string)) {
+	h.ownerTokenImportDelivery = deliver
 }
 
 // SetScheduler wires the scheduler used by the /server/healthz scheduler check
@@ -5689,6 +5696,9 @@ func (h *SearchHandler) renderTemplate(w http.ResponseWriter, r *http.Request, n
 	case "favorites":
 		templateFile = "template/page/favorites.tmpl"
 		templateName = "favorites"
+	case "favorites-import":
+		templateFile = "template/page/favorites-import.tmpl"
+		templateName = "favorites-import"
 	case "about":
 		templateFile = "template/page/about.tmpl"
 		templateName = "about"
@@ -5726,6 +5736,9 @@ func (h *SearchHandler) renderTemplate(w http.ResponseWriter, r *http.Request, n
 	case "nojs/favorites":
 		templateFile = "template/nojs/favorites.tmpl"
 		templateName = "nojs/favorites"
+	case "nojs/favorites-import":
+		templateFile = "template/nojs/favorites-import.tmpl"
+		templateName = "nojs/favorites-import"
 	case "nojs/error":
 		templateFile = "template/nojs/error.tmpl"
 		templateName = "nojs/error"

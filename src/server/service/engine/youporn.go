@@ -62,10 +62,7 @@ func (e *YouPornEngine) Search(ctx context.Context, query string, page int) ([]m
 		}
 
 		// Build full URL
-		videoURL := href
-		if !strings.HasPrefix(href, "http") {
-			videoURL = e.baseURL + href
-		}
+		videoURL := resolveSourceURL(e.baseURL, href)
 
 		// Get title
 		title := parser.CleanText(s.Find(".video-title-text").First().Text())
@@ -79,23 +76,17 @@ func (e *YouPornEngine) Search(ctx context.Context, query string, page int) ([]m
 		// Get thumbnail
 		img := s.Find("img.thumb-image").First()
 		thumbnail := parser.ExtractAttr(img, "data-src", "data-thumb", "src")
-		if thumbnail != "" && strings.HasPrefix(thumbnail, "//") {
-			thumbnail = "https:" + thumbnail
-		}
+		thumbnail = resolveSourceURL(e.baseURL, thumbnail)
 
 		// Get preview URL - YouPorn uses data-mediabook on the img element
-		previewURL := parser.ExtractAttr(img, "data-mediabook")
+		previewURL := resolveSourceURL(e.baseURL, parser.ExtractAttr(img, "data-mediabook"))
 
 		// Try to extract download URL from data attributes (if available in search results)
 		downloadURL := parser.ExtractAttr(img, "data-video-url", "data-download", "data-mp4")
 		if downloadURL == "" {
 			downloadURL = parser.ExtractAttr(s, "data-video-url", "data-download")
 		}
-		if downloadURL != "" {
-			if strings.HasPrefix(downloadURL, "//") {
-				downloadURL = "https:" + downloadURL
-			}
-		}
+		downloadURL = resolveSourceURL(e.baseURL, downloadURL)
 		// Use video page URL as download URL (works with yt-dlp)
 		if downloadURL == "" {
 			downloadURL = videoURL

@@ -346,7 +346,7 @@ func TestTNAFlixEngine_Search_HttpTest(t *testing.T) {
 
 func TestTNAFlixEngine_Search_ExtractsLivePreviewAttribute(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.WriteString(w, `<div class="col-xs-6 col-md-4"><a href="/v/18" title="TNAFlix Test" data-trailer="https://cdn.example/trailer.mp4"><img src="/t.jpg"></a></div>`)
+		_, _ = io.WriteString(w, `<div class="col-xs-6 col-md-4"><a href="/v/18" title="TNAFlix Test" data-trailer="//cdn.tnaflix.com/trailer.mp4"><img src="/t.jpg"></a></div>`)
 	}))
 	defer srv.Close()
 	e := newTNAFlixEngine(defaultCfg())
@@ -355,8 +355,8 @@ func TestTNAFlixEngine_Search_ExtractsLivePreviewAttribute(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 1 || got[0].PreviewURL != "https://cdn.example/trailer.mp4" {
-		t.Fatalf("Search() = %#v, want one result with trailer preview", got)
+	if len(got) != 1 || got[0].URL != srv.URL+"/v/18" || got[0].Thumbnail != srv.URL+"/t.jpg" || got[0].PreviewURL != "http://cdn.tnaflix.com/trailer.mp4" {
+		t.Fatalf("Search() = %#v, want resolved result, thumbnail, and trailer preview URLs", got)
 	}
 }
 
@@ -540,7 +540,7 @@ func TestYouPornEngine_Search_HttpTest(t *testing.T) {
 
 func TestYouPornEngine_Search_ExtractsViewsRatingAndQuality(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.WriteString(w, `<article class="video-box" data-uploader-name="Model Name"><a class="video-box-image" href="/v/1" title="YouPorn Test"><img class="thumb-image" src="/thumb.jpg" data-mediabook="//cdn.example/preview.mp4"></a><span class="video-duration">10:00</span><div class="info-views-container"><span class="info-views">Rating: 94%</span><span class="info-views">Views: 1.2M</span></div><span class="hd-badge">HD</span></article>`)
+		_, _ = io.WriteString(w, `<article class="video-box" data-uploader-name="Model Name"><a class="video-box-image" href="/v/1" title="YouPorn Test"><img class="thumb-image" src="/thumb.jpg" data-mediabook="//cdn.youporn.com/preview.mp4"></a><span class="video-duration">10:00</span><div class="info-views-container"><span class="info-views">Rating: 94%</span><span class="info-views">Views: 1.2M</span></div><span class="hd-badge">HD</span></article>`)
 	}))
 	defer srv.Close()
 	e := newYouPornEngine(defaultCfg())
@@ -563,6 +563,9 @@ func TestYouPornEngine_Search_ExtractsViewsRatingAndQuality(t *testing.T) {
 	}
 	if got[0].Performer != "Model Name" {
 		t.Errorf("performer = %q, want Model Name", got[0].Performer)
+	}
+	if got[0].URL != srv.URL+"/v/1" || got[0].Thumbnail != srv.URL+"/thumb.jpg" || got[0].PreviewURL != "http://cdn.youporn.com/preview.mp4" {
+		t.Errorf("YouPorn media URLs = (%q, %q, %q), want resolved page, thumbnail, and preview URLs", got[0].URL, got[0].Thumbnail, got[0].PreviewURL)
 	}
 }
 

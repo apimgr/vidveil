@@ -15,26 +15,19 @@
                 <h1 class="page-title">{{ t "favorites.title" }}</h1>
                 <p class="page-lead" id="favorites-count-label">{{tf "favorites.count" "count" (len .Favorites)}}</p>
                 <div class="cluster">
+                    <a class="btn btn-primary" href="{{ path "/favorites/import" }}">{{ t "favorites.import" }}</a>
                     <a class="btn btn-secondary" href="{{ path "/favorites/export" }}">{{ t "favorites.export" }}</a>
                 </div>
             </header>
 
-            <section class="section-card stack" aria-labelledby="favorites-import-heading">
-                <h2 class="section-card-title" id="favorites-import-heading">{{ t "favorites.import_urls" }}</h2>
-                <form action="{{ path "/favorites/import" }}" method="post" enctype="multipart/form-data" class="stack">{{if .CSRFToken}}<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">{{end}}
-                    <div class="form-group">
-                        <label class="form-label" for="favorites-import-urls">{{ t "favorites.import_urls" }}</label>
-                        <textarea id="favorites-import-urls" name="urls" rows="4" class="input"></textarea>
-                    </div>
-                    <div class="form-group">
-                        <label class="form-label" for="favorites-import-file">{{ t "favorites.import" }}</label>
-                        <input class="input" id="favorites-import-file" type="file" name="file" accept=".json,.html,.htm,.txt">
-                    </div>
-                    <div class="cluster">
-                        <button type="submit" class="btn btn-primary" data-loading-text="{{ t "action.importing" }}">{{ t "favorites.import" }}</button>
-                    </div>
-                </form>
+            {{if .TokenReveal}}
+            <section class="section-card stack favorites-token-reveal" aria-labelledby="favorites-token-reveal-heading" data-token-card>
+                <h2 class="section-card-title" id="favorites-token-reveal-heading">{{ t "owner_tokens.primary_token" }}</h2>
+                <code class="copy-value api-token long-string" data-owner-token-value>{{.TokenReveal}}</code>
+                <p><button type="button" class="btn btn-secondary" data-copy-owner-token data-copy-success="{{ t "owner_tokens.copy_success" }}" data-copy-failed="{{ t "owner_tokens.copy_failed" }}">{{ t "owner_tokens.copy" }}</button> <span role="status" aria-live="polite"></span></p>
+                <p>{{ t "owner_tokens.shown_once" }}</p>
             </section>
+            {{end}}
 
             {{if .Favorites}}
             <section class="section-card stack" aria-labelledby="favorites-clear-heading">
@@ -43,7 +36,7 @@
                     <button type="button" class="btn btn-danger" popovertarget="favorites-clear-popover">{{ t "favorites.clear" }}</button>
                 </div>
             </section>
-            <section id="favorites-clear-popover" popover class="section-card stack" aria-labelledby="favorites-clear-confirm-heading">
+            <section id="favorites-clear-popover" popover class="section-card stack favorites-clear-popover" aria-labelledby="favorites-clear-confirm-heading">
                 <h2 class="section-card-title" id="favorites-clear-confirm-heading">{{ t "favorites.clear" }}</h2>
                 <p>{{ t "favorites.confirm_clear" }}</p>
                 <form action="{{ path "/favorites" }}" method="post" class="cluster">{{if .CSRFToken}}<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">{{end}}
@@ -70,13 +63,17 @@
             {{range .Favorites}}
             <div class="video-card" role="listitem" data-source="{{.Source}}" data-fav-id="{{.ID}}">
                 <a class="card-link" href="{{.URL}}" rel="noopener noreferrer nofollow" aria-label="{{.Title}} - {{.Source}}">
+                    <div class="thumb-container"{{if .PreviewURL}} data-preview="{{path $.APIBase}}/proxy/videos?url={{urlquery .PreviewURL}}"{{end}}>
                     {{if .Thumbnail}}<img class="thumb-static" src="{{ path $.APIBase }}/proxy/thumbnails?url={{urlquery .Thumbnail}}" alt="" loading="lazy">{{else}}<img class="thumb-static" src="{{ path "/static/images/placeholder.svg" }}" alt="" loading="lazy">{{end}}
+                    {{if .PreviewURL}}<video class="thumb-preview" src="{{path $.APIBase}}/proxy/videos?url={{urlquery .PreviewURL}}" muted loop playsinline preload="none"></video>{{end}}
+                    </div>
                     <div class="video-info">
                         <h2 class="video-title">{{.Title}}</h2>
                         <p class="video-source">{{.Source}}</p>
                         {{if .Description}}<p class="video-description">{{.Description}}</p>{{end}}
                     </div>
                 </a>
+                {{if .PreviewURL}}<noscript><video class="favorites-preview-controls" src="{{path $.APIBase}}/proxy/videos?url={{urlquery .PreviewURL}}" controls preload="none" playsinline aria-label="{{.Title}}"></video></noscript>{{end}}
                 <form action="{{ path "/favorites" }}" method="post" class="favorite-remove-form" data-action="remove-fav-form">{{if $csrf}}<input type="hidden" name="csrf_token" value="{{$csrf}}">{{end}}
                     <input type="hidden" name="_method" value="DELETE">
                     <input type="hidden" name="id" value="{{.ID}}">

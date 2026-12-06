@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"strings"
 
 	"github.com/PuerkitoBio/goquery"
 	"github.com/apimgr/vidveil/src/config"
@@ -74,9 +73,7 @@ func searchTTCache(ctx context.Context, e *BaseEngine, url string) ([]model.Vide
 		if href == "" {
 			return
 		}
-		if !strings.HasPrefix(href, "http") {
-			href = e.baseURL + href
-		}
+		href = resolveSourceURL(e.baseURL, href)
 
 		title := parser.ExtractAttr(link, "title")
 		if title == "" {
@@ -97,13 +94,7 @@ func searchTTCache(ctx context.Context, e *BaseEngine, url string) ([]model.Vide
 		}
 
 		thumbnail := parser.ExtractAttr(img, "src", "data-src", "data-original")
-		if thumbnail != "" && !strings.HasPrefix(thumbnail, "http") {
-			if strings.HasPrefix(thumbnail, "//") {
-				thumbnail = "https:" + thumbnail
-			} else {
-				thumbnail = e.baseURL + thumbnail
-			}
-		}
+		thumbnail = resolveSourceURL(e.baseURL, thumbnail)
 
 		// Preview URL is constructed from the video ID using the ttcache CDN pattern
 		previewURL := fmt.Sprintf("https://c1.ttcache.com/thumbnail/%s/288x162/preview.mp4", videoID)

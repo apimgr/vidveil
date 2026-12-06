@@ -4,7 +4,6 @@ package engine
 import (
 	"bytes"
 	"context"
-	"strings"
 
 	"github.com/PuerkitoBio/goquery"
 	"github.com/apimgr/vidveil/src/config"
@@ -62,9 +61,7 @@ func (e *TNAFlixEngine) Search(ctx context.Context, query string, page int) ([]m
 		if href == "" {
 			return
 		}
-		if !strings.HasPrefix(href, "http") {
-			href = e.baseURL + href
-		}
+		href = resolveSourceURL(e.baseURL, href)
 
 		// Get title
 		title := parser.ExtractAttr(link, "title")
@@ -78,13 +75,7 @@ func (e *TNAFlixEngine) Search(ctx context.Context, query string, page int) ([]m
 		// Get thumbnail
 		img := s.Find("img").First()
 		thumbnail := parser.ExtractAttr(img, "data-src", "data-original", "src")
-		if thumbnail != "" && !strings.HasPrefix(thumbnail, "http") {
-			if strings.HasPrefix(thumbnail, "//") {
-				thumbnail = "https:" + thumbnail
-			} else {
-				thumbnail = e.baseURL + thumbnail
-			}
-		}
+		thumbnail = resolveSourceURL(e.baseURL, thumbnail)
 
 		// TNAFlix places data-trailer on the video link in current search results.
 		previewURL := parser.ExtractAttr(link, "data-trailer", "data-preview", "data-video-preview", "data-rollover")
@@ -94,13 +85,7 @@ func (e *TNAFlixEngine) Search(ctx context.Context, query string, page int) ([]m
 		if previewURL == "" {
 			previewURL = parser.ExtractAttr(img, "data-trailer", "data-preview", "data-video-preview", "data-rollover")
 		}
-		if previewURL != "" && !strings.HasPrefix(previewURL, "http") {
-			if strings.HasPrefix(previewURL, "//") {
-				previewURL = "https:" + previewURL
-			} else {
-				previewURL = e.baseURL + previewURL
-			}
-		}
+		previewURL = resolveSourceURL(e.baseURL, previewURL)
 
 		// Get duration — TNAFlix uses class "thumb-icon video-duration"
 		durationText := parser.CleanText(s.Find(".thumb-icon.video-duration, .video-duration, .duration, .time, .length").First().Text())

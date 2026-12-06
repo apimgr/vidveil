@@ -120,6 +120,7 @@
                     <input type="hidden" name="url" value="{{.URL}}">
                     <input type="hidden" name="title" value="{{.Title}}">
                     <input type="hidden" name="thumbnail" value="{{.Thumbnail}}">
+                    <input type="hidden" name="preview_url" value="{{.PreviewURL}}">
                     <input type="hidden" name="source" value="{{.Source}}">
                     <input type="hidden" name="redirect" value="{{$.CurrentPath}}">
                     <button type="submit" class="video-card-fav-btn{{if $isFav}} video-card-fav-btn--active{{end}}" aria-label="{{if $isFav}}{{ t "favorites.remove" }}{{else}}{{ t "favorites.add" }}{{end}}" title="{{if $isFav}}{{ t "favorites.remove" }}{{else}}{{ t "favorites.add" }}{{end}}">&#9733;</button>

@@ -304,7 +304,7 @@ func TestRenderResponse_TextBrowserPagesUseStandaloneNoJSTemplates(t *testing.T)
 	}
 }
 
-func TestFavoritesPageUsesSharedShellAndLabeledImportControls(t *testing.T) {
+func TestFavoritesPageUsesSharedShellAndLinksToDedicatedImport(t *testing.T) {
 	setRealTemplatesFS(t)
 	h := &SearchHandler{appConfig: config.DefaultAppConfig()}
 	for _, test := range []struct {
@@ -321,7 +321,7 @@ func TestFavoritesPageUsesSharedShellAndLabeledImportControls(t *testing.T) {
 			h.renderResponse(response, request, "favorites", map[string]interface{}{
 				"Title":     "Favorites",
 				"Theme":     "dark",
-				"Favorites": []Favorite{{ID: 1, URL: "https://example.test/video", Title: "Saved video"}},
+				"Favorites": []Favorite{{ID: 1, URL: "https://example.test/video", Title: "Saved video", Thumbnail: "https://cdn.youporn.com/thumb.jpg", PreviewURL: "https://cdn.youporn.com/preview.mp4"}},
 				"CSRFToken": "csrf-test-token",
 			})
 			if response.Code != http.StatusOK {
@@ -332,9 +332,8 @@ func TestFavoritesPageUsesSharedShellAndLabeledImportControls(t *testing.T) {
 				`<main id="main-content" class="site-main page-favorites">`,
 				`<div class="container container-lg stack">`,
 				`<header class="page-header">`,
-				`<label class="form-label" for="favorites-import-urls">`,
-				`<label class="form-label" for="favorites-import-file">`,
-				`name="csrf_token" value="csrf-test-token"`,
+				`href="/favorites/import"`,
+				`class="favorites-preview-controls"`,
 				`popovertarget="favorites-clear-popover"`,
 				`id="favorites-clear-popover" popover`,
 			} {
@@ -342,10 +341,50 @@ func TestFavoritesPageUsesSharedShellAndLabeledImportControls(t *testing.T) {
 					t.Errorf("favorites page is missing %q", want)
 				}
 			}
-			for _, obsolete := range []string{"favorites-toolbar", "favorites-import-form", `data-action="clear-favs-form"`} {
+			for _, obsolete := range []string{"favorites-import-form", "favorites-import-urls", "favorites-import-file", `data-action="clear-favs-form"`} {
 				if strings.Contains(body, obsolete) {
 					t.Errorf("favorites page contains obsolete markup %q", obsolete)
 				}
+			}
+		})
+	}
+}
+
+func TestFavoritesImportPageRendersPasteAndFileFormsInLTRAndRTL(t *testing.T) {
+	setRealTemplatesFS(t)
+	h := &SearchHandler{appConfig: config.DefaultAppConfig()}
+	for _, test := range []struct {
+		name      string
+		userAgent string
+		lang      string
+		dir       string
+	}{
+		{name: "browser", userAgent: "Mozilla/5.0", lang: "en", dir: "ltr"},
+		{name: "text browser RTL", userAgent: "Lynx/2.8.9rel.1", lang: "ar", dir: "rtl"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodGet, "/favorites/import?lang="+test.lang, nil)
+			request.Header.Set("User-Agent", test.userAgent)
+			response := httptest.NewRecorder()
+			h.FavoritesImportPage(response, request)
+			if response.Code != http.StatusOK {
+				t.Fatalf("render import page: status=%d body=%s", response.Code, response.Body.String())
+			}
+			body := response.Body.String()
+			for _, want := range []string{
+				`<html lang="` + test.lang + `" dir="` + test.dir + `"`,
+				`components.css`,
+				`public.css`,
+				`name="urls"`,
+				`type="file" name="file"`,
+				`action="/favorites/import" method="post"`,
+			} {
+				if !strings.Contains(body, want) {
+					t.Errorf("import page is missing %q", want)
+				}
+			}
+			if !strings.Contains(body, `name="csrf_token"`) {
+				t.Error("import forms are missing CSRF fields")
 			}
 		})
 	}

@@ -575,36 +575,37 @@ else
 fi
 
 CLI_BIN="/app/bin/${DOCKER_PROJECT_NAME}-cli"
+CLI_HOME="/tmp/${DOCKER_INTERNAL_NAME}-cli-home-${DOCKER_TEST_SUFFIX}"
 CLI_HEALTH_STATUS=0
-CLI_HEALTH_OUTPUT=$(__docker_exec "${DOCKER_TEST_CONTAINER}" "${CLI_BIN}" --server http://localhost:8080 --token "${OWNER_TOKEN}" health 2>&1) || CLI_HEALTH_STATUS=$?
+CLI_HEALTH_OUTPUT=$(__docker_exec "${DOCKER_TEST_CONTAINER}" env "HOME=${CLI_HOME}" "${CLI_BIN}" --server http://localhost:8080 --token "${OWNER_TOKEN}" health 2>&1) || CLI_HEALTH_STATUS=$?
 if [ "${CLI_HEALTH_STATUS}" -eq 0 ] && grep -q -- 'Server is healthy' <<<"${CLI_HEALTH_OUTPUT}"; then
   __pass "CLI health command checks the running server"
 else
   __fail "CLI health command failed against the running server"
 fi
-if __docker_exec "${DOCKER_TEST_CONTAINER}" "${CLI_BIN}" --server http://localhost:8080 --token "${OWNER_TOKEN}" engines >/dev/null 2>&1; then
+if __docker_exec "${DOCKER_TEST_CONTAINER}" env "HOME=${CLI_HOME}" "${CLI_BIN}" --server http://localhost:8080 --token "${OWNER_TOKEN}" engines >/dev/null 2>&1; then
   __pass "CLI engines read command uses an API token"
 else
   __fail "CLI engines read command failed with an API token"
 fi
-if __docker_exec "${DOCKER_TEST_CONTAINER}" "${CLI_BIN}" --server http://localhost:8080 --token "${OWNER_TOKEN}" favorites add --url https://example.test/vidveil-cli-check --title VidVeil-CLI-Integration >/dev/null 2>&1; then
+if __docker_exec "${DOCKER_TEST_CONTAINER}" env "HOME=${CLI_HOME}" "${CLI_BIN}" --server http://localhost:8080 --token "${OWNER_TOKEN}" favorites add --url https://example.test/vidveil-cli-check --title VidVeil-CLI-Integration >/dev/null 2>&1; then
   __pass "CLI favorites write command uses an API token"
 else
   __fail "CLI favorites write command failed with an API token"
 fi
-CLI_FAVORITES=$(__docker_exec "${DOCKER_TEST_CONTAINER}" "${CLI_BIN}" --server http://localhost:8080 --token "${OWNER_TOKEN}" favorites list 2>&1 || true)
+CLI_FAVORITES=$(__docker_exec "${DOCKER_TEST_CONTAINER}" env "HOME=${CLI_HOME}" "${CLI_BIN}" --server http://localhost:8080 --token "${OWNER_TOKEN}" favorites list 2>&1 || true)
 if [[ "${CLI_FAVORITES}" == *VidVeil-CLI-Integration* ]]; then
   __pass "CLI favorites read command returns the saved item"
 else
   __fail "CLI favorites read command omitted the saved item"
 fi
-CLI_BAD_TOKEN_OUTPUT=$(__docker_exec "${DOCKER_TEST_CONTAINER}" "${CLI_BIN}" --server http://localhost:8080 --token invalid-token favorites list 2>&1 || true)
+CLI_BAD_TOKEN_OUTPUT=$(__docker_exec "${DOCKER_TEST_CONTAINER}" env "HOME=${CLI_HOME}" "${CLI_BIN}" --server http://localhost:8080 --token invalid-token favorites list 2>&1 || true)
 if [[ "${CLI_BAD_TOKEN_OUTPUT}" == *401* || "${CLI_BAD_TOKEN_OUTPUT}" == *UNAUTHORIZED* || "${CLI_BAD_TOKEN_OUTPUT}" == *unauthorized* ]]; then
   __pass "CLI reports a clear error for an invalid API token"
 else
   __fail "CLI invalid-token failure did not include a clear authentication error: ${CLI_BAD_TOKEN_OUTPUT}"
 fi
-unset OWNER_TOKEN OPERATOR_TOKEN AUTH_OPERATOR_KIND AUTH_OWNER_KIND OPERATOR_ROUTE OPERATOR_NO_TOKEN_STATUS OPERATOR_WRONG_TOKEN_STATUS OPERATOR_OWNER_TOKEN_STATUS OPERATOR_VALID_TOKEN_STATUS OPERATOR_QUERY_TOKEN_STATUS CLI_FAVORITES CLI_BAD_TOKEN_OUTPUT
+unset OWNER_TOKEN OPERATOR_TOKEN AUTH_OPERATOR_KIND AUTH_OWNER_KIND OPERATOR_ROUTE OPERATOR_NO_TOKEN_STATUS OPERATOR_WRONG_TOKEN_STATUS OPERATOR_OWNER_TOKEN_STATUS OPERATOR_VALID_TOKEN_STATUS OPERATOR_QUERY_TOKEN_STATUS CLI_HOME CLI_FAVORITES CLI_BAD_TOKEN_OUTPUT
 
 # Step 8: Test VidVeil-specific endpoints
 __info "Testing vidveil-specific endpoints..."

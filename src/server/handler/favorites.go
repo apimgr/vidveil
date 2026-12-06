@@ -39,6 +39,7 @@ type Favorite struct {
 	Title       string    `json:"title"`
 	Description string    `json:"description,omitempty"`
 	Thumbnail   string    `json:"thumbnail,omitempty"`
+	PreviewURL  string    `json:"preview_url,omitempty"`
 	Source      string    `json:"source,omitempty"`
 	CreatedAt   time.Time `json:"created_at"`
 }
@@ -215,10 +216,10 @@ func (h *SearchHandler) listFavorites(ownerID string) ([]Favorite, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	query := `SELECT id, url, title, description, thumbnail, source, created_at FROM favorites WHERE owner_id = ? ORDER BY created_at DESC`
+	query := `SELECT id, url, title, description, thumbnail, preview_url, source, created_at FROM favorites WHERE owner_id = ? ORDER BY created_at DESC`
 	args := []any{ownerID}
 	if ownerID == "*" {
-		query = `SELECT id, url, title, description, thumbnail, source, created_at FROM favorites ORDER BY created_at DESC`
+		query = `SELECT id, url, title, description, thumbnail, preview_url, source, created_at FROM favorites ORDER BY created_at DESC`
 		args = nil
 	}
 	var out []Favorite
@@ -230,11 +231,12 @@ func (h *SearchHandler) listFavorites(ownerID string) ([]Favorite, error) {
 		defer func() { _ = rows.Close() }()
 		for rows.Next() {
 			var f Favorite
-			var description, thumb, source sql.NullString
-			if err := rows.Scan(&f.ID, &f.URL, &f.Title, &description, &thumb, &source, &f.CreatedAt); err != nil {
+			var description, thumb, preview, source sql.NullString
+			if err := rows.Scan(&f.ID, &f.URL, &f.Title, &description, &thumb, &preview, &source, &f.CreatedAt); err != nil {
 				return err
 			}
 			f.Thumbnail = thumb.String
+			f.PreviewURL = preview.String
 			f.Source = source.String
 			f.Description = description.String
 			out = append(out, f)
@@ -247,7 +249,7 @@ func (h *SearchHandler) listFavorites(ownerID string) ([]Favorite, error) {
 // addFavorite inserts a favorite for an owner. Duplicate url (per the
 // UNIQUE(visitor_id, url) compatibility constraint) is treated as success — favoriting an
 // already-favorited video is idempotent, not an error.
-func (h *SearchHandler) addFavorite(ownerID, url, title, thumbnail, source string) error {
+func (h *SearchHandler) addFavorite(ownerID, url, title, thumbnail, previewURL, source string) error {
 	if h.store == nil || ownerID == "" {
 		return sql.ErrConnDone
 	}
@@ -258,7 +260,7 @@ func (h *SearchHandler) addFavorite(ownerID, url, title, thumbnail, source strin
 	defer cancel()
 
 	return h.store.Write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO favorites (owner_id, visitor_id, url, title, thumbnail, source) VALUES (?, ?, ?, ?, ?, ?)`, ownerID, ownerID, url, title, thumbnail, source)
+		_, err := tx.ExecContext(ctx, `INSERT INTO favorites (owner_id, visitor_id, url, title, thumbnail, preview_url, source) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(visitor_id, url) DO UPDATE SET thumbnail = COALESCE(NULLIF(favorites.thumbnail, ''), NULLIF(excluded.thumbnail, '')), preview_url = COALESCE(NULLIF(favorites.preview_url, ''), NULLIF(excluded.preview_url, ''))`, ownerID, ownerID, url, title, thumbnail, previewURL, source)
 		return err
 	})
 }
@@ -321,6 +323,7 @@ func (h *SearchHandler) clearFavorites(ownerID string) error {
 // does the work, the client displays the result"); JS enhances the same
 // markup afterward via the JSON data island for instant add/remove feedback.
 func (h *SearchHandler) FavoritesPage(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
 	ownerID, _ := h.ownerID(w, r, false, false)
 	favs, err := h.listFavorites(ownerID)
 	if err != nil {
@@ -332,15 +335,32 @@ func (h *SearchHandler) FavoritesPage(w http.ResponseWriter, r *http.Request) {
 		SendOK(w, map[string]interface{}{"favorites": favs})
 
 	default:
+		tokenReveal := ""
+		if reveal, ok := OwnerTokenRevealFromContext(r.Context()); ok && reveal.Primary && ownerID != "" {
+			if cookie, err := r.Cookie(apitoken.OwnerCookieName); err == nil {
+				tokenReveal = cookie.Value
+			}
+		}
 		h.renderResponse(w, r, "favorites", map[string]interface{}{
 			"Title":         "Favorites - " + h.appConfig.Server.Branding.Title,
 			"Theme":         h.getRequestTheme(r),
 			"ActiveNav":     "favorites",
 			"Favorites":     favs,
 			"HasOwner":      ownerID != "",
+			"TokenReveal":   tokenReveal,
 			"BuildDateTime": BuildDateTime(),
 		})
 	}
+}
+
+// FavoritesImportPage renders the no-JS import form without creating an owner.
+func (h *SearchHandler) FavoritesImportPage(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
+	h.renderResponse(w, r, "favorites-import", map[string]interface{}{
+		"Title":     "Import favorites - " + h.appConfig.Server.Branding.Title,
+		"Theme":     h.getRequestTheme(r),
+		"ActiveNav": "favorites",
+	})
 }
 
 // FavoritesSave handles POST /favorites — the single no-JS mutation endpoint
@@ -381,7 +401,7 @@ func (h *SearchHandler) FavoritesSave(w http.ResponseWriter, r *http.Request) {
 			opErr = h.clearFavorites(ownerID)
 		}
 	default:
-		opErr = h.addFavorite(ownerID, httputil.FormTextValue(r, "url"), httputil.FormTextValue(r, "title"), httputil.FormTextValue(r, "thumbnail"), httputil.FormTextValue(r, "source"))
+		opErr = h.addFavorite(ownerID, httputil.FormTextValue(r, "url"), httputil.FormTextValue(r, "title"), normalizeFavoriteMediaURL(httputil.FormTextValue(r, "thumbnail"), ""), normalizeFavoriteMediaURL(httputil.FormTextValue(r, "preview_url"), ""), httputil.FormTextValue(r, "source"))
 	}
 
 	if detectResponseFormat(r) == "application/json" || isOurCliClient(r) {
@@ -446,6 +466,7 @@ type importFavoriteEntry struct {
 	Title       string `json:"title"`
 	Description string `json:"description,omitempty"`
 	Thumbnail   string `json:"thumbnail"`
+	PreviewURL  string `json:"preview_url,omitempty"`
 	Source      string `json:"source"`
 }
 
@@ -529,16 +550,19 @@ func (h *SearchHandler) FavoritesImport(w http.ResponseWriter, r *http.Request) 
 		entries = h.importFavoriteURLs(ctx, urls)
 		cancel()
 	}
-	for _, entry := range entries {
+	for i := range entries {
+		entry := &entries[i]
 		if entry.URL == "" || entry.Title == "" {
 			SendNegotiatedLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
 			return
 		}
+		entry.Thumbnail = normalizeFavoriteMediaURL(entry.Thumbnail, entry.URL)
+		entry.PreviewURL = normalizeFavoriteMediaURL(entry.PreviewURL, entry.URL)
 	}
-	if !apiOnly {
+	if !apiOnly && len(entries) > 0 {
 		ownerID, ownerToken = h.ownerID(w, r, true, false)
 	}
-	if ownerID == "" {
+	if ownerID == "" && (apiOnly || len(entries) > 0) {
 		SendNegotiatedLocalizedError(w, r, ownerIdentityFailureCode(r), "error.generic")
 		return
 	}
@@ -548,16 +572,18 @@ func (h *SearchHandler) FavoritesImport(w http.ResponseWriter, r *http.Request) 
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	if err := h.store.Write(ctx, func(tx *sql.Tx) error {
-		for _, entry := range entries {
-			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO favorites (owner_id, visitor_id, url, title, description, thumbnail, source) VALUES (?, ?, ?, ?, ?, ?, ?)`, ownerID, ownerID, entry.URL, entry.Title, entry.Description, entry.Thumbnail, entry.Source); err != nil {
-				return err
+	if len(entries) > 0 {
+		if err := h.store.Write(ctx, func(tx *sql.Tx) error {
+			for _, entry := range entries {
+				if _, err := tx.ExecContext(ctx, `INSERT INTO favorites (owner_id, visitor_id, url, title, description, thumbnail, preview_url, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(visitor_id, url) DO UPDATE SET thumbnail = COALESCE(NULLIF(favorites.thumbnail, ''), NULLIF(excluded.thumbnail, '')), preview_url = COALESCE(NULLIF(favorites.preview_url, ''), NULLIF(excluded.preview_url, ''))`, ownerID, ownerID, entry.URL, entry.Title, entry.Description, entry.Thumbnail, entry.PreviewURL, entry.Source); err != nil {
+					return err
+				}
 			}
+			return nil
+		}); err != nil {
+			SendNegotiatedLocalizedError(w, r, "SERVER_ERROR", "error.server")
+			return
 		}
-		return nil
-	}); err != nil {
-		SendNegotiatedLocalizedError(w, r, "SERVER_ERROR", "error.server")
-		return
 	}
 
 	if detectResponseFormat(r) == "application/json" || isOurCliClient(r) {
@@ -572,13 +598,14 @@ func (h *SearchHandler) FavoritesImport(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if ownerToken != "" {
-		if h.ownerTokenDelivery != nil {
-			h.ownerTokenDelivery(w, r, ownerToken)
+		if h.ownerTokenImportDelivery != nil {
+			h.ownerTokenImportDelivery(w, r, ownerToken)
 			return
 		}
-		http.Redirect(w, r, "/server/preferences/tokens#primary", http.StatusSeeOther)
+		http.Redirect(w, r, "/favorites", http.StatusSeeOther)
+		return
 	}
-	http.Redirect(w, r, "/favorites", http.StatusFound)
+	http.Redirect(w, r, "/favorites", http.StatusSeeOther)
 }
 
 func decodeFavoriteImport(reader io.Reader) ([]importFavoriteEntry, error) {
@@ -660,7 +687,7 @@ func (h *SearchHandler) FavoritesAPIAdd(w http.ResponseWriter, r *http.Request) 
 		SendLocalizedError(w, r, ownerIdentityFailureCode(r), "error.generic")
 		return
 	}
-	if err := h.addFavorite(ownerID, in.URL, in.Title, in.Thumbnail, in.Source); err != nil {
+	if err := h.addFavorite(ownerID, in.URL, in.Title, normalizeFavoriteMediaURL(in.Thumbnail, in.URL), normalizeFavoriteMediaURL(in.PreviewURL, in.URL), in.Source); err != nil {
 		SendLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
 		return
 	}

@@ -172,6 +172,10 @@ func (s *Server) setOwnerTokenCookie(w http.ResponseWriter, raw string) {
 }
 
 func (s *Server) redirectOwnerTokenReveal(w http.ResponseWriter, r *http.Request, id string, primary bool, notice string) {
+	s.redirectOwnerTokenRevealTo(w, r, id, primary, notice, "/server/preferences/tokens")
+}
+
+func (s *Server) redirectOwnerTokenRevealTo(w http.ResponseWriter, r *http.Request, id string, primary bool, notice, targetPath string) {
 	if s.secretsMgr == nil || s.migrationMgr == nil || s.migrationMgr.GetAppDatabase() == nil {
 		http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.server"), http.StatusServiceUnavailable)
 		return
@@ -190,43 +194,63 @@ func (s *Server) redirectOwnerTokenReveal(w http.ResponseWriter, r *http.Request
 	if primary {
 		card = "primary"
 	}
+	if targetPath != "/server/preferences/tokens" && targetPath != "/favorites" {
+		http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.server"), http.StatusInternalServerError)
+		return
+	}
 	nonceText := hex.EncodeToString(nonce[:])
 	expires := time.Now().Add(time.Minute).Unix()
-	unsigned := fmt.Sprintf("%s.%s.%d", card, nonceText, expires)
+	targetText := base64.RawURLEncoding.EncodeToString([]byte(targetPath))
+	unsigned := fmt.Sprintf("%s.%s.%d.%s", card, nonceText, expires, targetText)
 	mac := hmac.New(sha256.New, key)
 	_, _ = mac.Write([]byte(unsigned))
 	value := unsigned + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
-	fragment := "#primary"
-	if !primary {
-		fragment = "#token-" + id
+	fragment := ""
+	if targetPath == "/server/preferences/tokens" {
+		fragment = "#primary"
+		if !primary {
+			fragment = "#token-" + id
+		}
 	}
-	target := urlvar.BuildURL(r, "/server/preferences/tokens")
+	target := urlvar.BuildURL(r, targetPath)
 	if notice != "" {
 		target += "?notice=" + url.QueryEscape(notice)
 	}
-	http.SetCookie(w, &http.Cookie{Name: ownerTokenRevealCookie, Value: value, Path: "/server/preferences/tokens", MaxAge: 60, HttpOnly: true, Secure: !isI2PBackendRequest(r), SameSite: http.SameSiteStrictMode})
+	cookiePath := strings.TrimRight(urlvar.GetPathPrefix(r), "/") + targetPath
+	http.SetCookie(w, &http.Cookie{Name: ownerTokenRevealCookie, Value: value, Path: cookiePath, MaxAge: 60, HttpOnly: true, Secure: !isI2PBackendRequest(r), SameSite: http.SameSiteStrictMode})
 	http.Redirect(w, r, target+fragment, http.StatusSeeOther)
 }
 
 func (s *Server) ownerTokenRevealMiddleware(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		cookie, err := r.Cookie(ownerTokenRevealCookie)
-		if err == nil && r.URL.Path == "/server/preferences/tokens" && !httputil.IsHeadRequest(r) {
-			http.SetCookie(w, &http.Cookie{Name: ownerTokenRevealCookie, Value: "", Path: "/server/preferences/tokens", MaxAge: 0, HttpOnly: true, Secure: !isI2PBackendRequest(r), SameSite: http.SameSiteStrictMode})
-			if reveal, valid := s.validateOwnerTokenRevealCookie(r.Context(), cookie.Value); valid {
-				r = r.WithContext(handler.WithOwnerTokenReveal(r.Context(), reveal))
-			}
-		}
-		next.ServeHTTP(w, r)
-	})
+	return s.ownerTokenRevealMiddlewareFor("/server/preferences/tokens")(next)
 }
 
-func (s *Server) validateOwnerTokenRevealCookie(ctx context.Context, value string) (handler.OwnerTokenReveal, bool) {
+func (s *Server) ownerTokenRevealMiddlewareFor(targetPath string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			cookie, err := r.Cookie(ownerTokenRevealCookie)
+			if err == nil && r.URL.Path == targetPath && !httputil.IsHeadRequest(r) {
+				cookiePath := strings.TrimRight(urlvar.GetPathPrefix(r), "/") + targetPath
+				http.SetCookie(w, &http.Cookie{Name: ownerTokenRevealCookie, Value: "", Path: cookiePath, MaxAge: 0, HttpOnly: true, Secure: !isI2PBackendRequest(r), SameSite: http.SameSiteStrictMode})
+				if reveal, valid := s.validateOwnerTokenRevealCookie(r.Context(), cookie.Value, targetPath); valid {
+					r = r.WithContext(handler.WithOwnerTokenReveal(r.Context(), reveal))
+				}
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+func (s *Server) validateOwnerTokenRevealCookie(ctx context.Context, value, targetPath string) (handler.OwnerTokenReveal, bool) {
 	if s.secretsMgr == nil || s.migrationMgr == nil || s.migrationMgr.GetAppDatabase() == nil {
 		return handler.OwnerTokenReveal{}, false
 	}
 	parts := strings.Split(value, ".")
-	if len(parts) != 4 || parts[1] == "" {
+	if len(parts) != 5 || parts[1] == "" {
+		return handler.OwnerTokenReveal{}, false
+	}
+	encodedTarget, err := base64.RawURLEncoding.DecodeString(parts[3])
+	if err != nil || string(encodedTarget) != targetPath {
 		return handler.OwnerTokenReveal{}, false
 	}
 	expires, err := strconv.ParseInt(parts[2], 10, 64)
@@ -239,7 +263,7 @@ func (s *Server) validateOwnerTokenRevealCookie(ctx context.Context, value strin
 	default:
 		return handler.OwnerTokenReveal{}, false
 	}
-	sig, err := base64.RawURLEncoding.DecodeString(parts[3])
+	sig, err := base64.RawURLEncoding.DecodeString(parts[4])
 	if err != nil {
 		return handler.OwnerTokenReveal{}, false
 	}
@@ -247,7 +271,7 @@ func (s *Server) validateOwnerTokenRevealCookie(ctx context.Context, value strin
 	if err != nil {
 		return handler.OwnerTokenReveal{}, false
 	}
-	unsigned := strings.Join(parts[:3], ".")
+	unsigned := strings.Join(parts[:4], ".")
 	mac := hmac.New(sha256.New, key)
 	_, _ = mac.Write([]byte(unsigned))
 	if !hmac.Equal(sig, mac.Sum(nil)) {

@@ -13,12 +13,39 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/apimgr/vidveil/src/config"
+	"github.com/apimgr/vidveil/src/server/service/engine"
 )
 
 func TestProxyHostAllowlistIncludesCurrentSourceCDNs(t *testing.T) {
 	for _, host := range []string{"thumb-cdn77.xnxx-cdn.com", "thumb-cdn77.xvideos-cdn.com", "ci.phncdn.com", "g5.nvdst.com", "g1.drtst.com", "g8.drtst.com", "ei.rdtcdn.com", "static-ap.cdnanp.com", "i.freshxcdn.com", "z6v2p9a8.bkcdn.net"} {
 		if !isAllowedProxyHost(host) {
 			t.Errorf("current source CDN host %q is not allowed", host)
+		}
+	}
+}
+
+func TestProxyHostAllowlistIncludesEveryRegisteredEngine(t *testing.T) {
+	manager := engine.NewEngineManager(config.DefaultAppConfig())
+	manager.InitializeEngines()
+	for _, info := range manager.ListEngines() {
+		registered, ok := manager.GetEngine(info.Name)
+		if !ok {
+			t.Fatalf("registered engine %q disappeared", info.Name)
+		}
+		engineURL, ok := registered.(interface{ BaseURL() string })
+		if !ok {
+			t.Errorf("engine %q does not expose its source URL", info.Name)
+			continue
+		}
+		parsed, err := url.Parse(engineURL.BaseURL())
+		if err != nil {
+			t.Errorf("engine %q has invalid base URL: %v", info.Name, err)
+			continue
+		}
+		if !isAllowedProxyHost(parsed.Hostname()) {
+			t.Errorf("registered engine %q host %q is blocked by the media proxy", info.Name, parsed.Hostname())
 		}
 	}
 }

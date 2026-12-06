@@ -2,6 +2,7 @@
 package database
 
 import (
+	"context"
 	"path/filepath"
 	"testing"
 
@@ -116,6 +117,13 @@ func TestEnsureSchemaPreservesLegacyFavoritesAsOwnedResources(t *testing.T) {
 	}
 	if ownerID != "system" || visitorID != "old-visitor" || url != "https://example.test/video" || title != "Saved video" {
 		t.Fatalf("migrated favorite = owner %q, visitor %q, url %q, title %q", ownerID, visitorID, url, title)
+	}
+	columns, err := migrated.tableColumns(context.Background(), "favorites")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !columns["preview_url"] {
+		t.Fatal("legacy favorites schema was not upgraded with preview_url")
 	}
 	var owners int
 	if err := migrated.db.QueryRow(`SELECT COUNT(*) FROM owners WHERE id = ?`, ownerID).Scan(&owners); err != nil {

@@ -119,6 +119,50 @@ func TestOwnerTokenRevealRedirectsAndIsConsumedOnce(t *testing.T) {
 	}
 }
 
+func TestOwnerTokenImportRevealTargetsFavoritesOnce(t *testing.T) {
+	schema, err := database.NewSchemaManager(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = schema.Close() }()
+	if err := schema.EnsureSchema(); err != nil {
+		t.Fatal(err)
+	}
+	secrets := secret.NewManager(schema.GetAppDatabase())
+	if err := secrets.EnsureSecrets(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{migrationMgr: schema, secretsMgr: secrets}
+	request := httptest.NewRequest(http.MethodPost, "/favorites/import", nil)
+	response := httptest.NewRecorder()
+	s.redirectOwnerTokenRevealTo(response, request, "", true, "", "/favorites")
+	location, err := url.Parse(response.Header().Get("Location"))
+	if err != nil || response.Code != http.StatusSeeOther || location.Path != "/favorites" {
+		t.Fatalf("import reveal redirect = %d %q", response.Code, response.Header().Get("Location"))
+	}
+	cookies := response.Result().Cookies()
+	if len(cookies) != 1 || cookies[0].Name != ownerTokenRevealCookie || cookies[0].Path != "/favorites" {
+		t.Fatalf("import reveal cookie = %#v", cookies)
+	}
+	var got handler.OwnerTokenReveal
+	next := http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		got, _ = handler.OwnerTokenRevealFromContext(r.Context())
+	})
+	request = httptest.NewRequest(http.MethodGet, "/favorites", nil)
+	request.AddCookie(cookies[0])
+	s.ownerTokenRevealMiddlewareFor("/favorites")(next).ServeHTTP(httptest.NewRecorder(), request)
+	if got.ID != "primary" || !got.Primary {
+		t.Fatalf("favorites reveal context = %#v", got)
+	}
+	got = handler.OwnerTokenReveal{}
+	request = httptest.NewRequest(http.MethodGet, "/server/preferences/tokens", nil)
+	request.AddCookie(cookies[0])
+	s.ownerTokenRevealMiddleware(next).ServeHTTP(httptest.NewRecorder(), request)
+	if got.ID != "" || got.Primary {
+		t.Fatalf("favorites reveal cookie was accepted on token page: %#v", got)
+	}
+}
+
 func TestOperatorTokenRegenerationRotatesCSRFSecret(t *testing.T) {
 	schema, err := database.NewSchemaManager(":memory:")
 	if err != nil {

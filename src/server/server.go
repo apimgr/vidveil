@@ -1697,6 +1697,9 @@ func (s *Server) setupRoutes() {
 	h.SetOwnerTokenDelivery(func(w http.ResponseWriter, r *http.Request, _ string) {
 		s.redirectOwnerTokenReveal(w, r, "", true, "")
 	})
+	h.SetOwnerTokenImportDelivery(func(w http.ResponseWriter, r *http.Request, _ string) {
+		s.redirectOwnerTokenRevealTo(w, r, "", true, "", "/favorites")
+	})
 	if s.scheduler != nil {
 		h.SetScheduler(s.scheduler)
 	}
@@ -1778,9 +1781,10 @@ func (s *Server) setupRoutes() {
 		r.Post("/server/preferences/tokens/{id}/rotate", s.ownerTokenWebRotateLinked)
 		r.Post("/server/preferences/tokens/{id}/update", s.ownerTokenWebUpdateLinked)
 		r.Post("/server/preferences/tokens/{id}/revoke", s.ownerTokenWebRevokeLinked)
-		r.Get("/favorites", h.FavoritesPage)
+		r.With(s.ownerTokenRevealMiddlewareFor("/favorites")).Get("/favorites", h.FavoritesPage)
 		r.Post("/favorites", h.FavoritesSave)
 		r.Get("/favorites/export", h.FavoritesExport)
+		r.Get("/favorites/import", h.FavoritesImportPage)
 		r.Post("/favorites/import", h.FavoritesImport)
 		// About/privacy are at /server/* per PART 14 Route Scopes
 	})

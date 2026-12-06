@@ -190,37 +190,57 @@ func (h *SearchHandler) fetchFavoriteMetadata(ctx context.Context, raw string) (
 	if err != nil || len(body) > maxMetadataBytes {
 		return importFavoriteEntry{}, false
 	}
-	title, description, thumbnail := extractFavoriteMetadata(body)
+	title, description, thumbnail, preview := extractFavoriteMetadata(body)
 	if title == "" {
 		return importFavoriteEntry{}, false
 	}
-	if thumbnail != "" {
-		if imageURL, parseErr := url.Parse(thumbnail); parseErr == nil {
-			thumbnail = parsed.ResolveReference(imageURL).String()
-			if imageURL.Scheme != "" && imageURL.Scheme != "https" {
-				thumbnail = ""
-			}
-		} else {
-			thumbnail = ""
-		}
-	}
+	thumbnail = normalizeFavoriteMediaURL(thumbnail, parsed.String())
+	preview = normalizeFavoriteMediaURL(preview, parsed.String())
 	if len(title) > 300 {
 		title = title[:300]
 	}
 	if len(description) > 2000 {
 		description = description[:2000]
 	}
-	return importFavoriteEntry{URL: parsed.String(), Title: title, Description: description, Thumbnail: thumbnail, Source: name}, true
+	return importFavoriteEntry{URL: parsed.String(), Title: title, Description: description, Thumbnail: thumbnail, PreviewURL: preview, Source: name}, true
 }
 
-func extractFavoriteMetadata(body []byte) (title, description, thumbnail string) {
+func normalizeFavoriteMediaURL(raw, pageURL string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	mediaURL, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	if pageURL != "" {
+		baseURL, err := url.Parse(pageURL)
+		if err != nil {
+			return ""
+		}
+		mediaURL = baseURL.ResolveReference(mediaURL)
+	}
+	if mediaURL.Scheme != "https" || mediaURL.Hostname() == "" || mediaURL.User != nil ||
+		(mediaURL.Port() != "" && mediaURL.Port() != "443") || !isAllowedProxyHost(mediaURL.Hostname()) {
+		return ""
+	}
+	return mediaURL.String()
+}
+
+func extractFavoriteMetadata(body []byte) (title, description, thumbnail, preview string) {
 	doc, err := html.Parse(strings.NewReader(string(body)))
 	if err != nil {
-		return "", "", ""
+		return "", "", "", ""
 	}
 	var visit func(*html.Node)
 	visit = func(node *html.Node) {
 		if node.Type == html.ElementNode {
+			if node.Data == "video" || (node.Data == "source" && node.Parent != nil && node.Parent.Data == "video") {
+				if value, exists := favoriteHTMLAttribute(node, "src"); exists && preview == "" {
+					preview = value
+				}
+			}
 			if node.Data == "title" && title == "" && node.FirstChild != nil {
 				title = strings.TrimSpace(node.FirstChild.Data)
 			}
@@ -247,6 +267,10 @@ func extractFavoriteMetadata(body []byte) (title, description, thumbnail string)
 					if thumbnail == "" {
 						thumbnail = value
 					}
+				case "og:video", "og:video:url", "og:video:secure_url", "twitter:player:stream":
+					if preview == "" {
+						preview = value
+					}
 				}
 			}
 		}
@@ -255,5 +279,14 @@ func extractFavoriteMetadata(body []byte) (title, description, thumbnail string)
 		}
 	}
 	visit(doc)
-	return title, description, thumbnail
+	return title, description, thumbnail, preview
+}
+
+func favoriteHTMLAttribute(node *html.Node, key string) (string, bool) {
+	for _, attr := range node.Attr {
+		if strings.EqualFold(attr.Key, key) {
+			return strings.TrimSpace(attr.Val), true
+		}
+	}
+	return "", false
 }

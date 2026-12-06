@@ -138,6 +138,9 @@ func (sm *SchemaManager) EnsureSchema() error {
 	if err := sm.ensureFavoriteDescriptionColumn(ctx); err != nil {
 		return err
 	}
+	if err := sm.ensureFavoritePreviewColumn(ctx); err != nil {
+		return err
+	}
 	if err := sm.ensureAuditMirrorColumns(ctx); err != nil {
 		return err
 	}
@@ -241,6 +244,20 @@ func (sm *SchemaManager) ensureFavoriteDescriptionColumn(ctx context.Context) er
 		if err := sm.writeExec(ctx, `ALTER TABLE favorites ADD COLUMN description TEXT`); err != nil {
 			return fmt.Errorf("add favorite description column: %w", err)
 		}
+	}
+	return nil
+}
+
+func (sm *SchemaManager) ensureFavoritePreviewColumn(ctx context.Context) error {
+	columns, err := sm.tableColumns(ctx, "favorites")
+	if err != nil {
+		return fmt.Errorf("inspect favorite preview schema: %w", err)
+	}
+	if columns["preview_url"] {
+		return nil
+	}
+	if err := sm.writeExec(ctx, `ALTER TABLE favorites ADD COLUMN preview_url TEXT`); err != nil {
+		return fmt.Errorf("add favorite preview_url column: %w", err)
 	}
 	return nil
 }
@@ -680,6 +697,7 @@ func (sm *SchemaManager) getSQLiteDDL() []string {
 			title TEXT NOT NULL,
 			description TEXT,
 			thumbnail TEXT,
+			preview_url TEXT,
 			source TEXT,
 			created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 			UNIQUE(visitor_id, url)

@@ -1,3 +1,61 @@
 /* Public page placement; shared components are defined in components.css. */
 @layer pages {
+  .page-favorites-import {
+    max-width: 100%;
+  }
+
+  .favorites-import-card,
+  .favorites-import-form,
+  .favorites-import-form .form-group {
+    min-width: 0;
+  }
+
+  .favorites-import-file {
+    min-height: 44px;
+    padding-block: var(--space-2);
+  }
+
+  .favorites-import-file::file-selector-button {
+    min-height: 36px;
+    margin-inline-end: var(--space-3);
+    padding-inline: var(--space-3);
+    color: var(--text-primary);
+    background: var(--bg-tertiary);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-base);
+    cursor: pointer;
+  }
+
+  .favorites-import-file::file-selector-button:hover {
+    background: var(--bg-hover);
+  }
+
+  .favorites-token-reveal .api-token {
+    display: block;
+    padding: var(--space-3);
+    background: var(--bg-secondary);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-base);
+  }
+
+  .favorites-clear-popover {
+    position: fixed;
+    inset-block: 0;
+    inset-inline: 0;
+    width: min(28rem, calc(100vw - var(--space-8)));
+    max-height: calc(100vh - var(--space-8));
+    max-height: calc(100dvh - var(--space-8));
+    margin: auto;
+    overflow: auto;
+    color: var(--text-primary);
+  }
+
+  .favorites-preview-controls {
+    display: block;
+    width: 100%;
+    max-width: 100%;
+    aspect-ratio: 16 / 9;
+    background: var(--bg-secondary);
+    border-radius: var(--radius-base);
+  }
 }

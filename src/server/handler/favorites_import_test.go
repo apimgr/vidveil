@@ -3,6 +3,7 @@ package handler
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"mime/multipart"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/apimgr/vidveil/src/common/dbstore"
 	"github.com/apimgr/vidveil/src/server/service/apitoken"
 	"github.com/apimgr/vidveil/src/server/service/database"
 )
@@ -106,10 +108,16 @@ func TestFavoritesImportHTMLAPISavesFetchedMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := schema.GetAppDatabase().Write(context.Background(), func(tx *sql.Tx) error {
+		_, err := tx.Exec(`INSERT INTO favorites (owner_id, visitor_id, url, title) VALUES (?, ?, ?, ?)`, owner.OwnerID, owner.OwnerID, "https://videos.example/watch/42", "Old title")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
 	h.favoriteMetadataFetcher = func(_ context.Context, raw string) (importFavoriteEntry, bool) {
 		return importFavoriteEntry{
 			URL: raw, Title: "Imported title", Description: "Imported description",
-			Thumbnail: "https://cdn.example/thumb.jpg", Source: "test-engine",
+			Thumbnail: "https://cdn.youporn.com/thumb.jpg", PreviewURL: "https://cdn.youporn.com/preview.mp4", Source: "test-engine",
 		}, true
 	}
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/favorites/import", strings.NewReader(`<a href="https://videos.example/watch/42">video</a>`))
@@ -133,6 +141,15 @@ func TestFavoritesImportHTMLAPISavesFetchedMetadata(t *testing.T) {
 	}
 	if result.Data.Imported != 1 || result.Data.Skipped != 0 || result.Data.Token != "" {
 		t.Fatalf("HTML API import result = %+v, want 1 imported, none skipped, and no replacement owner token", result.Data)
+	}
+	var previewURL string
+	if err := schema.GetAppDatabase().Read(context.Background(), func(ctx context.Context, reader dbstore.Reader) error {
+		return reader.QueryRowContext(ctx, `SELECT preview_url FROM favorites WHERE url = ?`, "https://videos.example/watch/42").Scan(&previewURL)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if previewURL != "https://cdn.youporn.com/preview.mp4" {
+		t.Fatalf("saved favorite preview URL = %q", previewURL)
 	}
 }
 
@@ -209,8 +226,119 @@ func TestFavoritesImportWebFormRedirectsAfterPastedURLs(t *testing.T) {
 	request.AddCookie(&http.Cookie{Name: apitoken.OwnerCookieName, Value: owner.Token})
 	response := httptest.NewRecorder()
 	h.FavoritesImport(response, request)
-	if response.Code != http.StatusFound || response.Header().Get("Location") != "/favorites" {
+	if response.Code != http.StatusSeeOther || response.Header().Get("Location") != "/favorites" {
 		t.Fatalf("pasted URL import: status=%d location=%q body=%s", response.Code, response.Header().Get("Location"), response.Body.String())
+	}
+}
+
+func TestFavoritesImportNewOwnerUsesImportTokenDelivery(t *testing.T) {
+	schema, err := database.NewSchemaManager(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = schema.Close() }()
+	if err := schema.EnsureSchema(); err != nil {
+		t.Fatal(err)
+	}
+	manager, err := apitoken.NewManager(schema.GetAppDatabase(), strings.Repeat("59", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newAPITestHandler()
+	h.SetDatabase(schema.GetAppDatabase())
+	h.SetOwnerTokenManager(manager)
+	var deliveredToken string
+	legacyDeliveryUsed := false
+	h.SetOwnerTokenImportDelivery(func(w http.ResponseWriter, r *http.Request, token string) {
+		deliveredToken = token
+		http.Redirect(w, r, "/favorites", http.StatusSeeOther)
+	})
+	h.SetOwnerTokenDelivery(func(http.ResponseWriter, *http.Request, string) {
+		legacyDeliveryUsed = true
+	})
+	request := httptest.NewRequest(http.MethodPost, "/favorites/import", strings.NewReader(`[{"url":"https://videos.example/watch/7","title":"Imported"}]`))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Accept", "text/html")
+	response := httptest.NewRecorder()
+	h.FavoritesImport(response, request)
+	if response.Code != http.StatusSeeOther || response.Header().Get("Location") != "/favorites" {
+		t.Fatalf("new-owner import: status=%d location=%q body=%s", response.Code, response.Header().Get("Location"), response.Body.String())
+	}
+	if deliveredToken == "" || legacyDeliveryUsed {
+		t.Fatalf("new-owner import token delivery: import=%t old=%t", deliveredToken != "", legacyDeliveryUsed)
+	}
+}
+
+func TestFavoritesPageRevealsImportedPrimaryTokenOnlyWithViewContext(t *testing.T) {
+	schema, err := database.NewSchemaManager(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = schema.Close() }()
+	if err := schema.EnsureSchema(); err != nil {
+		t.Fatal(err)
+	}
+	manager, err := apitoken.NewManager(schema.GetAppDatabase(), strings.Repeat("60", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, err := manager.IssuePrimary(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newAPITestHandler()
+	h.SetDatabase(schema.GetAppDatabase())
+	h.SetOwnerTokenManager(manager)
+	setRealTemplatesFS(t)
+	request := httptest.NewRequest(http.MethodGet, "/favorites", nil)
+	request.Header.Set("Accept", "text/html")
+	request.AddCookie(&http.Cookie{Name: apitoken.OwnerCookieName, Value: owner.Token})
+	request = request.WithContext(WithOwnerTokenReveal(request.Context(), OwnerTokenReveal{ID: "primary", Primary: true}))
+	response := httptest.NewRecorder()
+	h.FavoritesPage(response, request)
+	if response.Code != http.StatusOK || response.Header().Get("Cache-Control") != "private, no-store" {
+		t.Fatalf("reveal page: status=%d cache=%q", response.Code, response.Header().Get("Cache-Control"))
+	}
+	if !strings.Contains(response.Body.String(), owner.Token) || !strings.Contains(response.Body.String(), "data-copy-owner-token") {
+		t.Fatal("one-use favorites page did not render the token and copy control")
+	}
+	request = httptest.NewRequest(http.MethodGet, "/favorites", nil)
+	request.Header.Set("Accept", "text/html")
+	request.AddCookie(&http.Cookie{Name: apitoken.OwnerCookieName, Value: owner.Token})
+	response = httptest.NewRecorder()
+	h.FavoritesPage(response, request)
+	if strings.Contains(response.Body.String(), owner.Token) {
+		t.Fatal("ordinary favorites page exposed the owner token")
+	}
+}
+
+func TestFavoritesImportEmptyPasteDoesNotCreateOwner(t *testing.T) {
+	schema, err := database.NewSchemaManager(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = schema.Close() }()
+	if err := schema.EnsureSchema(); err != nil {
+		t.Fatal(err)
+	}
+	h := newAPITestHandler()
+	h.SetDatabase(schema.GetAppDatabase())
+	request := httptest.NewRequest(http.MethodPost, "/favorites/import", strings.NewReader(""))
+	request.Header.Set("Content-Type", "text/plain")
+	request.Header.Set("Accept", "text/html")
+	response := httptest.NewRecorder()
+	h.FavoritesImport(response, request)
+	if response.Code != http.StatusSeeOther || response.Header().Get("Location") != "/favorites" {
+		t.Fatalf("empty import: status=%d location=%q body=%s", response.Code, response.Header().Get("Location"), response.Body.String())
+	}
+	var owners int
+	if err := schema.GetAppDatabase().Read(context.Background(), func(ctx context.Context, reader dbstore.Reader) error {
+		return reader.QueryRowContext(ctx, `SELECT COUNT(*) FROM owners WHERE id <> 'system'`).Scan(&owners)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if owners != 0 {
+		t.Fatalf("empty import created %d owners, want 0", owners)
 	}
 }
 
@@ -254,11 +382,36 @@ func TestParseFavoriteImportURLsDeduplicatesAndRejectsUserInfo(t *testing.T) {
 	}
 }
 
+func TestParseFavoriteImportURLsAcceptsValidUnknownSourceURL(t *testing.T) {
+	urls, err := parseFavoriteImportURLs(strings.NewReader("https://vid3k.example/watch/1\r\n"))
+	if err != nil {
+		t.Fatalf("parseFavoriteImportURLs: %v", err)
+	}
+	if len(urls) != 1 || urls[0] != "https://vid3k.example/watch/1" {
+		t.Fatalf("valid unknown-source URL was rejected: %#v", urls)
+	}
+}
+
 func TestExtractFavoriteMetadataPrefersOpenGraph(t *testing.T) {
-	body := []byte(`<html><head><title>Page title</title><meta property="og:title" content="Video title"><meta property="og:description" content="Video description"><meta property="og:image" content="/thumb.jpg"></head></html>`)
-	title, description, thumbnail := extractFavoriteMetadata(body)
-	if title != "Video title" || description != "Video description" || thumbnail != "/thumb.jpg" {
-		t.Fatalf("metadata = %q, %q, %q", title, description, thumbnail)
+	body := []byte(`<html><head><title>Page title</title><meta property="og:title" content="Video title"><meta property="og:description" content="Video description"><meta property="og:image" content="/thumb.jpg"><meta property="og:video:secure_url" content="//cdn.youporn.com/preview.mp4"></head></html>`)
+	title, description, thumbnail, preview := extractFavoriteMetadata(body)
+	if title != "Video title" || description != "Video description" || thumbnail != "/thumb.jpg" || preview != "//cdn.youporn.com/preview.mp4" {
+		t.Fatalf("metadata = %q, %q, %q, %q", title, description, thumbnail, preview)
+	}
+}
+
+func TestNormalizeFavoriteMediaURLResolvesOnlyApprovedHTTPSHosts(t *testing.T) {
+	if got := normalizeFavoriteMediaURL("//cdn.youporn.com/thumb.jpg", "https://www.youporn.com/watch/1"); got != "https://cdn.youporn.com/thumb.jpg" {
+		t.Fatalf("resolved media URL = %q", got)
+	}
+	for _, raw := range []string{
+		"http://cdn.youporn.com/thumb.jpg",
+		"https://not-allowed.example/thumb.jpg",
+		"https://127.0.0.1/thumb.jpg",
+	} {
+		if got := normalizeFavoriteMediaURL(raw, ""); got != "" {
+			t.Errorf("unsafe media URL %q normalized to %q", raw, got)
+		}
 	}
 }
 

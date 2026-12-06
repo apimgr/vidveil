@@ -1,0 +1,54 @@
+{{define "nojs/favorites-import"}}
+<!DOCTYPE html>
+<html lang="{{.Lang}}" dir="{{.Dir}}" class="theme-{{.Theme}}">
+<head>
+    {{template "public/head" .}}
+</head>
+<body>
+    <a href="#main-content" class="skip-link">{{ t "a11y.skip_to_main" }}</a>
+    <a href="#navigation" class="skip-link">{{ t "a11y.skip_to_nav" }}</a>
+    {{template "public/site-banner" .}}
+    {{template "public/header" .}}
+    <main id="main-content" class="site-main page-favorites page-favorites-import">
+        <div class="container container-lg stack">
+            <header class="page-header">
+                <h1 class="page-title">{{ t "favorites.import" }}</h1>
+                <p class="page-lead">{{ t "favorites.import_urls" }}</p>
+                <div class="cluster">
+                    <a class="btn btn-secondary" href="{{ path "/favorites" }}">{{ t "favorites.title" }}</a>
+                </div>
+            </header>
+
+            {{if .Notice}}<div class="alert alert-info" role="status" aria-live="polite">{{.Notice}}</div>{{end}}
+
+            <section class="section-card stack favorites-import-card" aria-labelledby="favorites-import-paste-heading">
+                <h2 class="section-card-title" id="favorites-import-paste-heading">{{ t "favorites.import_urls" }}</h2>
+                <form action="{{ path "/favorites/import" }}" method="post" enctype="multipart/form-data" class="stack favorites-import-form">{{if .CSRFToken}}<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">{{end}}
+                    <div class="form-group">
+                        <label class="form-label" for="favorites-import-urls">{{ t "favorites.import_urls" }}</label>
+                        <textarea id="favorites-import-urls" name="urls" rows="6" class="input textarea" autocomplete="off"></textarea>
+                    </div>
+                    <div class="cluster">
+                        <button type="submit" class="btn btn-primary">{{ t "favorites.import" }}</button>
+                    </div>
+                </form>
+            </section>
+
+            <section class="section-card stack favorites-import-card" aria-labelledby="favorites-import-file-heading">
+                <h2 class="section-card-title" id="favorites-import-file-heading">{{ t "favorites.import" }}</h2>
+                <form action="{{ path "/favorites/import" }}" method="post" enctype="multipart/form-data" class="stack favorites-import-form">{{if .CSRFToken}}<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">{{end}}
+                    <div class="form-group">
+                        <label class="form-label" for="favorites-import-file">{{ t "favorites.import" }}</label>
+                        <input class="input favorites-import-file" id="favorites-import-file" type="file" name="file" accept=".json,.html,.htm,.txt" required>
+                    </div>
+                    <div class="cluster">
+                        <button type="submit" class="btn btn-primary">{{ t "favorites.import" }}</button>
+                    </div>
+                </form>
+            </section>
+        </div>
+    </main>
+    {{template "public/footer" .}}
+</body>
+</html>
+{{end}}

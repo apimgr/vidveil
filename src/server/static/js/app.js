@@ -954,6 +954,7 @@ function handleDownloadClick(event, downloadUrl) {
                 url: f.url,
                 title: f.title || i18n.searchCardUntitled || 'Untitled',
                 thumbnail: f.thumbnail || '',
+                preview_url: f.preview_url || '',
                 source: f.source || ''
             };
         });
@@ -1037,6 +1038,7 @@ function handleDownloadClick(event, downloadUrl) {
             url: video.url,
             title: video.title || i18n.searchCardUntitled || 'Untitled',
             thumbnail: video.thumbnail || '',
+            preview_url: video.preview_url || '',
             source: video.source || ''
         };
         // Browser mutations use the same-origin page route so the server sets
@@ -2205,7 +2207,7 @@ function handleDownloadClick(event, downloadUrl) {
         html += '<div class="card-menu">';
         html += '<button type="button" class="card-menu-item" data-action="newtab" data-url="' + escapeHtmlUtil(r.url) + '"><span>' + escapeHtmlUtil(i18n.searchCardOpenNewTab || 'Open in new tab') + '</span></button>';
         html += '<button type="button" class="card-menu-item" data-action="copy" data-url="' + escapeHtmlUtil(r.url) + '"><span>' + escapeHtmlUtil(i18n.searchCardCopyLink || 'Copy link') + '</span></button>';
-        html += '<button type="button" class="card-menu-item" data-action="favorite" data-video=\'' + escapeHtmlUtil(JSON.stringify({url: r.url, title: r.title || i18n.searchCardUntitled || 'Untitled', thumbnail: r.thumbnail || '', source: r.source || ''})) + '\'><span>' + escapeHtmlUtil(i18n.favoritesAdd || 'Add to favorites') + '</span></button>';
+        html += '<button type="button" class="card-menu-item" data-action="favorite" data-video=\'' + escapeHtmlUtil(JSON.stringify({url: r.url, title: r.title || i18n.searchCardUntitled || 'Untitled', thumbnail: r.thumbnail || '', preview_url: r.preview_url || '', source: r.source || ''})) + '\'><span>' + escapeHtmlUtil(i18n.favoritesAdd || 'Add to favorites') + '</span></button>';
         if (hasDownload) {
             html += '<button type="button" class="card-menu-item" data-action="newtab" data-url="' + escapeHtmlUtil(downloadUrl) + '"><span>' + escapeHtmlUtil(i18n.searchCardDownload || 'Download') + '</span></button>';
         }
@@ -3732,6 +3734,7 @@ function renderFavoritesGrid(list) {
     var same = list.length === renderedCount &&
         list.every(function(f) { return rendered[String(f.id)]; });
     if (same) {
+        grid.querySelectorAll('.video-card').forEach(setupFavoriteCardPreview);
         return;
     }
 
@@ -3749,7 +3752,13 @@ function renderFavoritesGrid(list) {
         var html = '<a href="' + escapeHtmlUtil(f.url) + '" rel="noopener noreferrer nofollow" aria-label="' +
             escapeHtmlUtil((f.title || untitledLabel) + ' - ' + (f.source || '')) + '">';
         var favoriteThumb = f.thumbnail ? apiURL('/proxy/thumbnails?url=' + encodeURIComponent(f.thumbnail)) : '/static/images/placeholder.svg';
+        var favoritePreview = f.preview_url ? apiURL('/proxy/videos?url=' + encodeURIComponent(f.preview_url)) : '';
+        html += '<div class="thumb-container"' + (favoritePreview ? ' data-preview="' + escapeHtmlUtil(favoritePreview) + '"' : '') + '>';
         html += '<img class="thumb-static" src="' + escapeHtmlUtil(favoriteThumb) + '" alt="" loading="lazy" data-fallback="/static/images/placeholder.svg">';
+        if (favoritePreview) {
+            html += '<video class="thumb-preview" src="' + escapeHtmlUtil(favoritePreview) + '" muted loop playsinline preload="none"></video>';
+        }
+        html += '</div>';
         html += '<div class="video-info"><h3 class="video-title">' + escapeHtmlUtil(f.title || untitledLabel) +
             '</h3><p class="video-source">' + escapeHtmlUtil(f.source || '') + '</p></div></a>';
         html += '<form action="/favorites" method="post" class="favorite-remove-form" data-action="remove-fav-form">';
@@ -3763,6 +3772,7 @@ function renderFavoritesGrid(list) {
             escapeHtmlUtil(removeLabel) + '">&#9733;</button></form>';
         card.innerHTML = html;
         grid.appendChild(card);
+        setupFavoriteCardPreview(card);
     });
 
     var empty = document.getElementById('favorites-empty');
@@ -3772,6 +3782,81 @@ function renderFavoritesGrid(list) {
     updateFavoritesCountLabel(list.length);
 }
 window.renderFavoritesGrid = renderFavoritesGrid;
+
+function setupFavoriteCardPreview(card) {
+    var container = card.querySelector('.thumb-container[data-preview]');
+    if (!container || container.dataset.previewReady === 'true') return;
+    var video = container.querySelector('.thumb-preview');
+    var image = container.querySelector('.thumb-static');
+    if (!video || !image) return;
+
+    container.dataset.previewReady = 'true';
+    var prefs = getPreferences();
+    var hoverCapable = window.matchMedia('(hover: hover) and (pointer: fine)').matches;
+    var failed = false;
+    var timer;
+    var playing = false;
+
+    function stopPreview() {
+        clearTimeout(timer);
+        video.classList.remove('is-previewing');
+        image.classList.remove('is-previewing');
+        video.pause();
+        video.currentTime = 0;
+        playing = false;
+    }
+
+    function startPreview() {
+        if (failed || playing) return;
+        video.classList.add('is-previewing');
+        image.classList.add('is-previewing');
+        video.play().then(function() {
+            playing = true;
+        }).catch(function() {
+            failed = true;
+            stopPreview();
+            video.style.display = 'none';
+            container.removeAttribute('data-preview');
+        });
+    }
+
+    video.addEventListener('error', function() {
+        failed = true;
+        video.style.display = 'none';
+        container.removeAttribute('data-preview');
+    });
+
+    if (hoverCapable && prefs.autoplayPreview !== false) {
+        var delay = parseInt(prefs.previewDelay, 10);
+        if (Number.isNaN(delay)) delay = 0;
+        container.addEventListener('mouseenter', function() {
+            if (!failed) timer = setTimeout(startPreview, Math.max(0, delay));
+        });
+        container.addEventListener('mouseleave', stopPreview);
+        return;
+    }
+
+    if (!hoverCapable) {
+        var startX = 0;
+        var startY = 0;
+        container.addEventListener('touchstart', function(event) {
+            startX = event.touches[0].clientX;
+            startY = event.touches[0].clientY;
+        }, {passive: true});
+        container.addEventListener('touchend', function(event) {
+            var dx = event.changedTouches[0].clientX - startX;
+            var dy = Math.abs(event.changedTouches[0].clientY - startY);
+            if (dy < 50 && dx > 50) {
+                event.preventDefault();
+                startPreview();
+                timer = setTimeout(stopPreview, 8000);
+            } else if (dy < 50 && dx < -50) {
+                event.preventDefault();
+                stopPreview();
+            }
+        });
+    }
+}
 
 // Every native form submits once; buttons remain enabled so their name/value
 // stays in FormData and the browser can complete native navigation.
@@ -3901,6 +3986,7 @@ document.addEventListener('submit', function(e) {
         var urlInput = el.querySelector('input[name="url"]');
         var titleInput = el.querySelector('input[name="title"]');
         var thumbInput = el.querySelector('input[name="thumbnail"]');
+        var previewInput = el.querySelector('input[name="preview_url"]');
         var sourceInput = el.querySelector('input[name="source"]');
         if (!urlInput) {
             el.submit();
@@ -3910,6 +3996,7 @@ document.addEventListener('submit', function(e) {
             url: urlInput.value,
             title: titleInput ? titleInput.value : '',
             thumbnail: thumbInput ? thumbInput.value : '',
+            preview_url: previewInput ? previewInput.value : '',
             source: sourceInput ? sourceInput.value : ''
         };
         var btn = el.querySelector('button[type="submit"]');

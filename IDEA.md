@@ -141,6 +141,17 @@ The service must limit the risk of correlating visitors with searches, leaking v
 | Tor request policy defaults to allow | Operators may explicitly deny Tor requests; this project has no eligible content records for TOR content-ID restrictions, and unavailable GeoIP data applies no country or content restrictions. |
 | Search engines are configured for the service as a whole | Visitors may choose among the available engines, while operators control which sources the service contacts. |
 
+### Homepage
+
+- `title`: defaults to `vidveil`.
+- `description`: “Search videos across sources with a privacy-first experience.”
+- `lead_component`: `Search and suggestions`.
+- `sections`, in order:
+  - `id`: `recent-searches`; `title` and `description`: empty; `component`: `Recent searches`.
+- `actions`, `badge`, and `stats`: none by default.
+
+The search form is the primary function of the homepage. Recent searches are private to the visitor and stored only in browser-local storage; the server does not retain per-visitor search history. Both components render directly on the page without section cards or headings.
+
 ### API routes
 
 - `GET /api/{api_version}/homepage`: No authentication; returns the localized homepage title, description, and sections rendered by `/`, including stable IDs on every section and item.
@@ -174,7 +185,7 @@ The shared component catalog and primitives follow AI.md PART 16. These rows ide
 | Video results | `.results`, `.results-grid`, `.results-meta`, `.result-count`, `.result-card`, `.result-info`, `.result-meta`, `.result-source`, `.result-thumbnail`, `.result-title`, `.video-grid`, `.video-card`, `.video-card-fav-btn`, `.video-info`, `.video-title`, `.video-description`, `.video-meta`, `.video-source`, `.views`, `.thumb-container`, `.thumb-static`, `.thumb-preview`, `.duration`, `.quality-badge`, `.download-link`, `.card-menu-container`, `.card-menu-trigger`, `.card-menu`, `.card-menu-item`, `.favorite-toggle-form`, `.favorite-btn` | `--compact`, `--comfortable`, `--small`, `--large`, `--active` | `.favorited`, `.active`, `.loading`, `.no-results`, `.no-more-results`, `.infinite-scroll-sentinel`, `.load-more-indicator`, `.swipe-hint` |
 | Engine selection and status | `.engine-list`, `.engine-toggle`, `.engine-action`, `.engine-actions`, `.engine-stats`, `.engine-tiers`, `.engine-tiers-info`, `.engine-expand`, `.tier-description`, `.tier-engines`, `.tier-expand`, `.tier-group`, `.tier-header`, `.tier-info`, `.tier-title`, `.tier-toggle`, `.stat`, `.stat-item`, `.stat-label`, `.stat-value`, `.divider` | none | `.active`, `.selected`, `.loading`, `.success`, `.error` |
 | Homepage and features | `.home-hero`, `.home-title`, `.home-description`, `.tagline`, `.feature-grid`, `.feature-item`, `.feature-icon`, `.feature-name`, `.section-description`, `.api-endpoints`, `.api-endpoint`, `.mcp-endpoint`, `.info-grid`, `.info-row`, `.info-code`, `.list-plain`, `.list-plain-item` | none | none |
-| Favorites and history | `.favorite-remove-form`, `.history-header`, `.history-clear`, `.history-items`, `.history-item`, `.history-label`, `.history-link`, `.history-time`, `.history-remove` | none | `.active`, `.copied`, `.copy-failed`, `.favorited`, `.show`, `.hidden` |
+| Recent searches | `.search-history`, `.history-header`, `.history-clear`, `.history-items`, `.history-item`, `.history-label`, `.history-link`, `.history-time`, `.history-remove` | none | `.active`, `.show`, `.hidden`, `.is-visible` |
 | Forms and contact review | `.form-input`, `.form-select`, `.form-label`, `.field-error`, `.field-hint`, `.field-success`, `.inline-form`, `.inline-links`, `.contact-review`, `.contact-review-email`, `.contact-review-form`, `.invite-container`, `.invite-box`, `.invite-title`, `.password-strength`, `.password-strength-bar`, `.preferences-form`, `.preferences-reset-popover`, `.preference-export-value`, `.select`, `.slider`, `.textarea` | `--buttons` | `.active`, `.error`, `.success`, `.selected`, `.show`, `.hidden` |
 | Error, health, and maintenance pages | `.error-page`, `.error-title`, `.error-message`, `.error-code`, `.error-actions`, `.warning-banner`, `.warning-icon`, `.health-meta`, `.health-status`, `.health-footer`, `.checks-grid`, `.check-item`, `.check-name`, `.check-status`, `.status-card`, `.status-bar`, `.status-icon`, `.status-degraded`, `.status-disabled`, `.status-healthy`, `.status-unhealthy`, `.maintenance-page`, `.maintenance-title`, `.maintenance-message`, `.offline-banner`, `.update-banner` | none | `.error`, `.success`, `.loading`, `.initial-loading`, `.initial-loading-message` |
 | Age gate and setup | `.age-gate`, `.age-gate-box`, `.age-gate-description`, `.age-buttons`, `.setup-container`, `.setup-header`, `.setup-card`, `.centered-page-body` | none | `.active`, `.selected`, `.show`, `.hidden` |

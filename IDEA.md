@@ -152,6 +152,41 @@ The service must limit the risk of correlating visitors with searches, leaking v
 
 The search form is the primary function of the homepage. Recent searches are private to the visitor and stored only in browser-local storage; the server does not retain per-visitor search history. Both components render directly on the page without section cards or headings.
 
+### Page routes
+
+| Path | Method | Description |
+|------|--------|-------------|
+| `/` | GET | Render the VidVeil search tool homepage and browser-local recent-searches component. |
+| `/search` | GET | Search available video sources and render server-computed results. |
+| `/search.rss` | GET | Render the current search as an RSS feed. |
+| `/search.atom` | GET | Render the current search as an Atom feed. |
+| `/age-verify` | GET | Render the age-verification page. |
+| `/age-verify` | POST | Save the age-verification choice using the cookie-backed page action. |
+| `/favorites` | GET | Render the visitor's private favorites. |
+| `/favorites` | POST | Save or remove a favorite; paired API route: `/api/{api_version}/favorites`. |
+| `/favorites/export` | GET | Export the visitor's favorites. |
+| `/favorites/import` | POST | Import pasted or uploaded favorites; paired API route: `/api/{api_version}/favorites/import`. |
+| `/server/preferences` | GET | Render visitor-scoped preferences. |
+| `/server/preferences` | POST | Save cookie-backed visitor preferences. |
+| `/server/preferences/sync` | GET | Export visitor preferences. |
+| `/server/preferences/sync` | POST | Restore visitor preferences from submitted data. |
+| `/server/preferences/sync/import` | GET | Import preferences from the supplied URL and write preference cookies. |
+| `/server/preferences/tokens` | GET | Render the anonymous owner's token list. |
+| `/server/preferences/tokens` | POST | Create a linked owner token. |
+| `/server/preferences/token/restore` | POST | Restore an owner token in this browser. |
+| `/server/preferences/token/create` | POST | Create the anonymous owner's primary token. |
+| `/server/preferences/token/forget` | POST | Forget the saved owner token from this browser. |
+| `/server/preferences/token/reveal` | POST | Reveal the owner's primary token once. |
+| `/server/preferences/token/rotate` | POST | Rotate the owner's primary token. |
+| `/server/preferences/token/revoke` | POST | Revoke the owner's primary token. |
+| `/server/preferences/tokens/{id}/reveal` | POST | Reveal the selected linked token once. |
+| `/server/preferences/tokens/{id}/rotate` | POST | Rotate the selected linked token. |
+| `/server/preferences/tokens/{id}/update` | POST | Update the selected linked token's metadata. |
+| `/server/preferences/tokens/{id}/revoke` | POST | Revoke the selected linked token. |
+| `/server/announcements/dismiss` | POST | Dismiss a visitor-facing announcement using a cookie-backed page action. |
+| `/server/contact` | GET | Render the contact and security-report forms. |
+| `/server/contact` | POST | Review or submit a contact/security report. |
+
 ### API routes
 
 - `GET /api/{api_version}/homepage`: No authentication; returns the localized homepage title, description, and sections rendered by `/`, including stable IDs on every section and item.

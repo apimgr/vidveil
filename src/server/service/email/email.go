@@ -130,6 +130,10 @@ func (s *EmailService) SendWithTimeout(templateName, to string, vars map[string]
 
 	// Apply global variables
 	globalVars := s.getGlobalVars()
+	if strings.Contains(template, "{app_url}") && strings.TrimSpace(globalVars["app_url"]) == "" {
+		log.Printf("WARN email %s not sent: no public origin is configured or detected", templateName)
+		return fmt.Errorf("email %s requires a public origin, but none is configured or detected", templateName)
+	}
 	subject = s.applyVars(subject, globalVars)
 	body = s.applyVars(body, globalVars)
 

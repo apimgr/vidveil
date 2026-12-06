@@ -37,9 +37,9 @@ func (h *ServerHandler) HelpMCPPage(w http.ResponseWriter, r *http.Request) {
 	canonical := h.appConfig.APIBasePath() + "/server/mcp"
 	h.renderServerTemplate(w, r, "server-help-mcp", map[string]interface{}{
 		"MCPProjectName": paths.ProjectName,
-		"MCPURL":         urlvar.BuildURL(r, canonical),
-		"MCPAPIURL":      urlvar.BuildURL(r, "/api/mcp"),
-		"MCPAliasURL":    urlvar.BuildURL(r, "/mcp"),
+		"MCPURL":         urlvar.BuildPageURL(r, canonical),
+		"MCPAPIURL":      urlvar.BuildPageURL(r, "/api/mcp"),
+		"MCPAliasURL":    urlvar.BuildPageURL(r, "/mcp"),
 		"MCPTools":       tools,
 		"MCPProject":     h.appConfig.Server.Pages.Help.MCP,
 	})
@@ -52,8 +52,8 @@ func (h *ServerHandler) APIHelpMCP(w http.ResponseWriter, r *http.Request) {
 		"ok": true,
 		"data": mcpHelpDocument{
 			Enabled: true,
-			URL:     urlvar.BuildURL(r, canonical),
-			Aliases: []string{urlvar.BuildURL(r, "/api/mcp"), urlvar.BuildURL(r, "/mcp")},
+			URL:     urlvar.BuildPageURL(r, canonical),
+			Aliases: []string{urlvar.BuildPageURL(r, "/api/mcp"), urlvar.BuildPageURL(r, "/mcp")},
 			Auth:    mcpHelpAuth{Scheme: "Bearer"},
 			Tools:   mcpPublicTools(h.appConfig, r),
 			Project: h.appConfig.Server.Pages.Help.MCP,

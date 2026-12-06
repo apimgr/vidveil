@@ -1509,9 +1509,7 @@ func (h *SearchHandler) PreferencesPage(w http.ResponseWriter, r *http.Request) 
 func (h *SearchHandler) renderPreferenceSyncPage(w http.ResponseWriter, r *http.Request) {
 	query := h.exportablePreferenceQuery(r)
 	importURL := ""
-	if baseURL := urlvar.BuildURL(r, "/server/preferences/sync/import"); baseURL != "" {
-		importURL = baseURL + "?" + query
-	}
+	importURL = urlvar.BuildPageURL(r, "/server/preferences/sync/import") + "?" + query
 	data := h.preferencePageData(w, r)
 	data["PreferenceExportURL"] = importURL
 	data["PreferenceExportCode"] = base64.RawURLEncoding.EncodeToString([]byte(query))
@@ -2072,9 +2070,7 @@ func (h *SearchHandler) PreferencesExport(w http.ResponseWriter, r *http.Request
 	w.Header().Set("Cache-Control", "no-store")
 	query := h.exportablePreferenceQuery(r)
 	importURL := ""
-	if baseURL := urlvar.BuildURL(r, "/server/preferences/sync/import"); baseURL != "" {
-		importURL = baseURL + "?" + query
-	}
+	importURL = urlvar.BuildPageURL(r, "/server/preferences/sync/import") + "?" + query
 	code := base64.RawURLEncoding.EncodeToString([]byte(query))
 
 	format := detectResponseFormat(r)
@@ -3905,7 +3901,7 @@ func (h *SearchHandler) renderHealthzHTML(w http.ResponseWriter, r *http.Request
 	data.ThemeColor = getThemeColor(data.Theme)
 	data.NextTheme = nextTheme(data.Theme)
 	data.Robots = robotsDirective(r)
-	data.CanonicalURL = urlvar.BuildURL(r, r.URL.Path)
+	data.CanonicalURL = urlvar.BuildPageURL(r, r.URL.Path)
 
 	// Shared partial data (head.tmpl / footer.tmpl per AI.md PART 16) — same
 	// injection renderTemplate() performs for every other page (handlers.go
@@ -3939,7 +3935,7 @@ func (h *SearchHandler) renderHealthzHTML(w http.ResponseWriter, r *http.Request
 		// Resolved per request via BuildURL (AI.md PART 12) — never frozen at
 		// startup/config, so the URL matches the Host/proto the client
 		// actually used, including behind a reverse proxy.
-		data.AppURL = urlvar.BuildURL(r, "")
+		data.AppURL = urlvar.BuildPageURL(r, "")
 	}
 	// Footer onion-address row — dropped entirely unless Tor is both enabled
 	// and actually running (matches renderTemplate's identical gate).
@@ -4188,7 +4184,7 @@ func (h *SearchHandler) SecurityTxt(w http.ResponseWriter, r *http.Request) {
 	if h.appConfig.Server.Pages.Contact.Enabled && h.secretsMgr != nil {
 		if secret, err := h.secretsMgr.GetInstallationSecret(r.Context()); err == nil {
 			id := secreport.GenerateSecurityID(secret, time.Now())
-			contactURL := urlvar.BuildURL(r, "/server/contact") + "?security_id=" + id
+			contactURL := urlvar.BuildPageURL(r, "/server/contact") + "?security_id=" + id
 			contacts = append(contacts, contactURL)
 		}
 	}
@@ -4274,7 +4270,7 @@ func (h *SearchHandler) HumansTxt(w http.ResponseWriter, r *http.Request) {
 	// Resolved per request via BuildURL (AI.md PART 12) — never frozen at
 	// startup, so the advertised URL matches the Host/proto the client
 	// actually used, including behind a reverse proxy.
-	appURL := urlvar.BuildURL(r, "")
+	appURL := urlvar.BuildPageURL(r, "")
 
 	_, _ = fmt.Fprintf(w, `/* TEAM */
 Name: %s Team
@@ -4314,7 +4310,7 @@ func (h *SearchHandler) LlmsTxt(w http.ResponseWriter, r *http.Request) {
 	}
 
 	apiPath := h.appConfig.APIBasePath()
-	apiBase := urlvar.BuildURL(r, apiPath)
+	apiBase := urlvar.BuildPageURL(r, apiPath)
 
 	// Rate limit: read-class requests per window, normalized to per-minute.
 	rlReqs := h.appConfig.Server.RateLimit.Read.Requests
@@ -4334,7 +4330,7 @@ func (h *SearchHandler) LlmsTxt(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprintf(&b, "Base URL: %s\n", apiBase)
 	fmt.Fprintf(&b, "Authentication: Bearer token for protected endpoints\n")
 	fmt.Fprintf(&b, "Rate limit: %d requests/minute\n", perMinute)
-	fmt.Fprintf(&b, "MCP: %s (Streamable HTTP; same Bearer token as the API)\n", urlvar.BuildURL(r, "/mcp"))
+	fmt.Fprintf(&b, "MCP: %s (Streamable HTTP; same Bearer token as the API)\n", urlvar.BuildPageURL(r, "/mcp"))
 	fmt.Fprintln(&b)
 
 	if h.appConfig.Web.LLMS.IncludeEndpoints {
@@ -5805,7 +5801,7 @@ func (h *SearchHandler) renderTemplate(w http.ResponseWriter, r *http.Request, n
 		data["Robots"] = robotsDirective(r)
 	}
 	if data["CanonicalURL"] == nil && r != nil {
-		data["CanonicalURL"] = urlvar.BuildURL(r, r.URL.Path)
+		data["CanonicalURL"] = urlvar.BuildPageURL(r, r.URL.Path)
 	}
 
 	// Inject SEO and branding data per AI.md PART 16

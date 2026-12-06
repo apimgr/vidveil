@@ -10,9 +10,11 @@ import (
 	"fmt"
 	"io"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"sort"
 	"strings"
 
@@ -210,8 +212,7 @@ func allowedOrigin(cfg *config.AppConfig, r *http.Request, origin string) bool {
 	if err != nil || parsed.Scheme == "" || parsed.Host == "" || parsed.User != nil || parsed.Path != "" || parsed.RawQuery != "" || parsed.Fragment != "" {
 		return false
 	}
-	requestURL, err := url.Parse(urlvar.BuildURL(r, ""))
-	if err == nil && strings.EqualFold(parsed.Scheme, requestURL.Scheme) && strings.EqualFold(parsed.Host, requestURL.Host) {
+	if isOwnOrigin(cfg, r, parsed) {
 		return true
 	}
 	if cfg == nil {
@@ -221,6 +222,108 @@ func allowedOrigin(cfg *config.AppConfig, r *http.Request, origin string) bool {
 		if allowed != "" && allowed != "*" && strings.EqualFold(allowed, origin) {
 			return true
 		}
+	}
+	return false
+}
+
+func isOwnOrigin(cfg *config.AppConfig, r *http.Request, origin *url.URL) bool {
+	if cfg == nil || r == nil || origin == nil {
+		return false
+	}
+	resolver := urlvar.GlobalResolver()
+	if resolver.IsTrustedProxy(r) {
+		if resolved, err := url.Parse(resolver.BuildURL(r, "")); err == nil &&
+			strings.EqualFold(origin.Scheme, resolved.Scheme) && strings.EqualFold(origin.Host, resolved.Host) {
+			return true
+		}
+	}
+	host := strings.TrimSuffix(strings.ToLower(origin.Hostname()), ".")
+	if host == "" || !originPortMatches(cfg, origin) {
+		return false
+	}
+	trusted := make(map[string]struct{})
+	for _, domain := range urlvar.GetAllDomains() {
+		if name, _, err := net.SplitHostPort(domain); err == nil {
+			domain = name
+		}
+		trusted[strings.TrimSuffix(strings.ToLower(strings.Trim(domain, "[]")), ".")] = struct{}{}
+	}
+	if cfg.Server.Tor.Expose && cfg.Server.Tor.OnionAddress != "" {
+		trusted[strings.TrimSuffix(strings.ToLower(cfg.Server.Tor.OnionAddress), ".")] = struct{}{}
+	}
+	if cfg.Server.I2P.Enabled && cfg.Server.I2P.Expose && cfg.Server.I2P.Address != "" {
+		trusted[strings.TrimSuffix(strings.ToLower(cfg.Server.I2P.Address), ".")] = struct{}{}
+	}
+	if resolver.IsTrustedProxy(r) {
+		for _, header := range []string{"X-Forwarded-Host", "X-Real-Host", "X-Original-Host"} {
+			if forwarded := r.Header.Get(header); forwarded != "" {
+				name, _, err := net.SplitHostPort(forwarded)
+				if err == nil {
+					forwarded = name
+				}
+				trusted[strings.TrimSuffix(strings.ToLower(strings.Trim(forwarded, "[]")), ".")] = struct{}{}
+			}
+		}
+	}
+	if len(urlvar.GetAllDomains()) == 0 {
+		trusted["localhost"] = struct{}{}
+		trusted["127.0.0.1"] = struct{}{}
+		trusted["::1"] = struct{}{}
+		if hostname, err := os.Hostname(); err == nil && hostname != "" {
+			trusted[strings.TrimSuffix(strings.ToLower(hostname), ".")] = struct{}{}
+		}
+		for _, iface := range interfaceAddresses() {
+			trusted[iface] = struct{}{}
+		}
+	}
+	_, ok := trusted[host]
+	return ok
+}
+
+func interfaceAddresses() []string {
+	interfaces, err := net.Interfaces()
+	if err != nil {
+		return nil
+	}
+	var addresses []string
+	for _, iface := range interfaces {
+		values, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, value := range values {
+			ip, _, err := net.ParseCIDR(value.String())
+			if err == nil {
+				addresses = append(addresses, strings.ToLower(ip.String()))
+			}
+		}
+	}
+	return addresses
+}
+
+func originPortMatches(cfg *config.AppConfig, origin *url.URL) bool {
+	port := origin.Port()
+	if port == "" {
+		if strings.EqualFold(origin.Scheme, "https") {
+			port = "443"
+		} else if strings.EqualFold(origin.Scheme, "http") {
+			port = "80"
+		} else {
+			return false
+		}
+	}
+	httpPort, httpsPort := config.ParsePorts(cfg.Server.Port, cfg.Server.SSL.Enabled)
+	if strings.EqualFold(origin.Scheme, "http") {
+		if httpPort == "" {
+			httpPort = "80"
+		}
+		return port == httpPort
+	}
+	if strings.EqualFold(origin.Scheme, "https") {
+		if httpsPort == "" {
+			httpsPort = "443"
+		}
+		return port == httpsPort
 	}
 	return false
 }

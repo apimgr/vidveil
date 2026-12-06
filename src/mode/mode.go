@@ -35,7 +35,7 @@ func (m AppMode) String() string {
 	case AppModeDevelopment:
 		return "development"
 	case AppModeDebug:
-		return "debug"
+		return "development"
 	default:
 		return "production"
 	}
@@ -83,10 +83,10 @@ func CurrentAppMode() AppMode {
 	return currentMode
 }
 
-// IsAppModeDevelopment returns true if in development mode
+// IsAppModeDevelopment returns true when development behavior applies, including debug mode.
 // Per AI.md PART 1: Boolean functions must be specific about what they check
 func IsAppModeDevelopment() bool {
-	return currentMode == AppModeDevelopment
+	return currentMode == AppModeDevelopment || currentMode == AppModeDebug
 }
 
 // IsAppModeDebug returns true only when the distinct debug mode is selected.
@@ -167,9 +167,6 @@ func InitializeAppModeWithDebugOverride(modeFlag string, debugFlag, debugFlagSet
 // ConsoleIcon returns an emoji icon for the current mode
 // Used for console output per AI.md
 func ConsoleIcon() string {
-	if currentMode == AppModeDebug {
-		return "🐛"
-	}
 	if IsAppModeProduction() {
 		return "🔒"
 	}
@@ -185,7 +182,7 @@ func ConsoleModeMessage() string {
 // ShouldLogVerbose returns true if verbose logging should be enabled
 // Verbose in development mode OR when debug is enabled
 func ShouldLogVerbose() bool {
-	return IsAppModeDevelopment() || IsAppModeDebug() || IsDebugEnabled()
+	return IsAppModeDevelopment() || IsDebugEnabled()
 }
 
 // ShouldCacheTemplates returns true if templates should be cached
@@ -203,7 +200,7 @@ func ShouldCacheStatic() bool {
 // ShouldShowStackTraces returns true if stack traces should be shown in errors
 // Shown in development mode or when debug is enabled
 func ShouldShowStackTraces() bool {
-	return IsAppModeDevelopment() || IsAppModeDebug() || IsDebugEnabled()
+	return IsAppModeDevelopment() || IsDebugEnabled()
 }
 
 // ShouldEnableDebugEndpoints returns true if debug endpoints should be registered

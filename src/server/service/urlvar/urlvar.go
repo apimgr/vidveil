@@ -7,6 +7,8 @@
 package urlvar
 
 import (
+	"context"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -49,6 +51,9 @@ type domainObservation struct {
 }
 
 var cachedPublicIP atomic.Value
+var cachedPublicIPv4 atomic.Value
+var externalPublicIPv4Lookup = lookupExternalPublicIPv4
+var externalPublicIPv6Lookup = lookupExternalPublicIPv6
 
 // URLResolver handles URL variable resolution per AI.md PART 8/12
 type URLResolver struct {
@@ -531,22 +536,45 @@ func getPublicIP() string {
 	return detectPublicIP()
 }
 
-// RefreshPublicIP refreshes the interface-derived public address used as the
-// lowest-priority host source and returns the resulting address, if any.
+// RefreshPublicIP refreshes the interface-derived public IPv6 and externally
+// detected public IPv4 addresses used as the lowest-priority host sources.
 func RefreshPublicIP() string {
-	address := detectPublicIP()
+	ipv6 := externalPublicIPv6Lookup()
+	if ipv6 == "" {
+		ipv6, _ = detectLocalPublicIPs()
+	}
+	ipv4 := externalPublicIPv4Lookup()
+	cachedPublicIPv4.Store(ipv4)
+	address := ipv6
+	if address == "" {
+		address = ipv4
+	}
 	cachedPublicIP.Store(address)
 	return address
 }
 
+// GetPublicIPv4 returns the externally detected public IPv4 address after refresh.
+// IPv4 remains unresolved when all configured lookup services fail.
+func GetPublicIPv4() string {
+	if value := cachedPublicIPv4.Load(); value != nil {
+		return value.(string)
+	}
+	return ""
+}
+
 func detectPublicIP() string {
+	ipv6, _ := detectLocalPublicIPs()
+	if ipv6 != "" {
+		return ipv6
+	}
+	return ""
+}
+
+func detectLocalPublicIPs() (ipv6, ipv4 string) {
 	addrs, err := net.InterfaceAddrs()
 	if err != nil {
-		return ""
+		return "", ""
 	}
-
-	var ipv6, ipv4 string
-
 	for _, addr := range addrs {
 		ipNet, ok := addr.(*net.IPNet)
 		if !ok {
@@ -577,11 +605,80 @@ func detectPublicIP() string {
 		}
 	}
 
-	// IPv6 preferred per AI.md
-	if ipv6 != "" {
-		return ipv6
+	return ipv6, ipv4
+}
+
+func lookupExternalPublicIPv4() string {
+	return lookupPublicIPWith("tcp4", func(endpoint, network string) string {
+		return requestPublicIP(endpoint, network)
+	})
+}
+
+func lookupExternalPublicIPv6() string {
+	return lookupPublicIPWith("tcp6", func(endpoint, network string) string {
+		return requestPublicIP(endpoint, network)
+	})
+}
+
+func lookupPublicIPWith(network string, lookup func(string, string) string) string {
+	for _, endpoint := range []string{
+		"http://ifcfg.us/",
+		"http://ifconfig.co/ip",
+		"http://ifconfig.me/ip",
+		"http://api.ipify.org",
+		"http://icanhazip.com",
+		"http://checkip.amazonaws.com",
+	} {
+		if ip := parsePublicIP(lookup(endpoint, network), network); ip != "" {
+			return ip
+		}
 	}
-	return ipv4
+	return ""
+}
+
+func requestPublicIP(endpoint, network string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return ""
+	}
+	transport := &http.Transport{
+		DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
+			return (&net.Dialer{Timeout: 3 * time.Second}).DialContext(ctx, network, addr)
+		},
+	}
+	client := &http.Client{
+		Timeout:   3 * time.Second,
+		Transport: transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = response.Body.Close() }()
+	if response.StatusCode != http.StatusOK {
+		return ""
+	}
+	body, err := io.ReadAll(io.LimitReader(response.Body, 64))
+	if err != nil {
+		return ""
+	}
+	return string(body)
+}
+
+func parsePublicIP(value, network string) string {
+	ip := net.ParseIP(strings.TrimSpace(value))
+	if ip == nil || !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() {
+		return ""
+	}
+	if network == "tcp4" && ip.To4() == nil || network == "tcp6" && ip.To4() != nil {
+		return ""
+	}
+	return ip.String()
 }
 
 // recordObservation records a domain observation for learning
@@ -775,6 +872,32 @@ func GetURLVars(req *http.Request) (proto, fqdn, port string) {
 // BuildURL is a convenience function using global resolver
 func BuildURL(req *http.Request, path string) string {
 	return GlobalResolver().BuildURL(req, path)
+}
+
+// BuildPageURL builds an absolute page URL when the public origin is known and
+// otherwise returns the request's bare path with its configured prefix.
+func BuildPageURL(req *http.Request, path string) string {
+	if req != nil {
+		if absolute := BuildURL(req, path); absolute != "" {
+			return absolute
+		}
+	}
+	if req == nil {
+		if path == "" {
+			return "/"
+		}
+		return path
+	}
+	if path == "" {
+		path = "/"
+	} else if !strings.HasPrefix(path, "/") {
+		path = "/" + path
+	}
+	prefix := GlobalResolver().resolvePathPrefix(req)
+	if prefix == "/" {
+		return path
+	}
+	return prefix + path
 }
 
 // GetBaseDomain is a convenience function using global resolver

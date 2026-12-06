@@ -147,6 +147,25 @@ func TestBackupWithOptions_EncryptedBackup_CreatesEncFile(t *testing.T) {
 	}
 }
 
+func TestBackupManifestRecordsSourceDriver(t *testing.T) {
+	m, tmp := newMaintMgrWithTempDirs(t)
+	outFile := filepath.Join(tmp, "backup.tar.gz")
+	if err := m.BackupWithOptions(BackupOptions{Filename: outFile, IncludeData: false}); err != nil {
+		t.Fatalf("BackupWithOptions: %v", err)
+	}
+	archive, err := os.ReadFile(outFile)
+	if err != nil {
+		t.Fatalf("read backup: %v", err)
+	}
+	manifest, err := parseBackupManifest(archive)
+	if err != nil {
+		t.Fatalf("parse backup manifest: %v", err)
+	}
+	if manifest.SourceDriver != "sqlite" {
+		t.Errorf("manifest source_driver = %q, want sqlite", manifest.SourceDriver)
+	}
+}
+
 func TestBackupWithOptions_EncryptedAutoFilename_UsesEncExt(t *testing.T) {
 	m, _ := newMaintMgrWithTempDirs(t)
 

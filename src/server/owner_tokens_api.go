@@ -212,7 +212,7 @@ func (s *Server) redirectOwnerTokenRevealTo(w http.ResponseWriter, r *http.Reque
 			fragment = "#token-" + id
 		}
 	}
-	target := urlvar.BuildURL(r, targetPath)
+	target := urlvar.BuildPageURL(r, targetPath)
 	if notice != "" {
 		target += "?notice=" + url.QueryEscape(notice)
 	}
@@ -295,7 +295,7 @@ func (s *Server) validateOwnerTokenRevealCookie(ctx context.Context, value, targ
 func (s *Server) ownerTokenWebForget(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	http.SetCookie(w, &http.Cookie{Name: apitoken.OwnerCookieName, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: true, SameSite: http.SameSiteStrictMode})
-	http.Redirect(w, r, urlvar.BuildURL(r, "/server/preferences/tokens")+"#primary", http.StatusSeeOther)
+	http.Redirect(w, r, urlvar.BuildPageURL(r, "/server/preferences/tokens")+"#primary", http.StatusSeeOther)
 }
 
 func (s *Server) ownerTokenWebRevealPrimary(w http.ResponseWriter, r *http.Request) {
@@ -352,7 +352,7 @@ func (s *Server) ownerTokenWebRevokePrimary(w http.ResponseWriter, r *http.Reque
 	}
 	http.SetCookie(w, &http.Cookie{Name: apitoken.OwnerCookieName, Value: "", Path: "/", MaxAge: 0, HttpOnly: true, Secure: true, SameSite: http.SameSiteStrictMode})
 	w.Header().Set("Clear-Site-Data", `"storage"`)
-	http.Redirect(w, r, urlvar.BuildURL(r, "/server/preferences/tokens"), http.StatusSeeOther)
+	http.Redirect(w, r, urlvar.BuildPageURL(r, "/server/preferences/tokens"), http.StatusSeeOther)
 }
 
 func (s *Server) ownerTokenWebCreateLinked(w http.ResponseWriter, r *http.Request) {
@@ -453,7 +453,7 @@ func (s *Server) ownerTokenWebUpdateLinked(w http.ResponseWriter, r *http.Reques
 		s.ownerTokenOperationError(w, r, err)
 		return
 	}
-	http.Redirect(w, r, urlvar.BuildURL(r, "/server/preferences/tokens")+"?notice=token-renamed#token-"+id, http.StatusSeeOther)
+	http.Redirect(w, r, urlvar.BuildPageURL(r, "/server/preferences/tokens")+"?notice=token-renamed#token-"+id, http.StatusSeeOther)
 }
 
 func (s *Server) ownerTokenWebRevokeLinked(w http.ResponseWriter, r *http.Request) {
@@ -475,7 +475,7 @@ func (s *Server) ownerTokenWebRevokeLinked(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	s.auditOwnerToken("token.revoked", principal.OwnerID, prefix, r)
-	http.Redirect(w, r, urlvar.BuildURL(r, "/server/preferences/tokens")+"?notice=token-revoked#token-"+id, http.StatusSeeOther)
+	http.Redirect(w, r, urlvar.BuildPageURL(r, "/server/preferences/tokens")+"?notice=token-revoked#token-"+id, http.StatusSeeOther)
 }
 
 func (s *Server) ownerTokenRestore(w http.ResponseWriter, r *http.Request) {
@@ -514,7 +514,7 @@ func (s *Server) ownerTokenRestore(w http.ResponseWriter, r *http.Request) {
 			"count":  {strconv.Itoa(limitErr.Count)},
 			"limit":  {strconv.Itoa(limitErr.Limit)},
 		}
-		location := urlvar.BuildURL(r, "/server/preferences/tokens?"+query.Encode()+"#primary")
+		location := urlvar.BuildPageURL(r, "/server/preferences/tokens?"+query.Encode()+"#primary")
 		http.Redirect(w, r, location, http.StatusSeeOther)
 		return
 	}
@@ -524,7 +524,7 @@ func (s *Server) ownerTokenRestore(w http.ResponseWriter, r *http.Request) {
 	}
 	s.setOwnerTokenCookie(w, targetToken)
 	s.auditOwnerToken("token.restored", result.Primary.OwnerID, result.Primary.Prefix, r)
-	location := urlvar.BuildURL(r, "/server/preferences/tokens") + "#primary"
+	location := urlvar.BuildPageURL(r, "/server/preferences/tokens") + "#primary"
 	if result.Merged {
 		if s.logger != nil {
 			s.logger.Audit("token.merged", result.Primary.OwnerID, "owner", urlvar.ResolveClientIP(r), "success", map[string]interface{}{
@@ -537,7 +537,7 @@ func (s *Server) ownerTokenRestore(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 		query := url.Values{"notice": {"token-merged"}, "moved": {strconv.FormatInt(result.MovedResources, 10)}}
-		location = urlvar.BuildURL(r, "/server/preferences/tokens?"+query.Encode()+"#primary")
+		location = urlvar.BuildPageURL(r, "/server/preferences/tokens?"+query.Encode()+"#primary")
 	}
 	http.Redirect(w, r, location, http.StatusSeeOther)
 }

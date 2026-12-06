@@ -45,12 +45,6 @@ func generateSourceSpec(appConfig *config.AppConfig, r *http.Request) string {
 				"url":  "https://opensource.org/licenses/MIT",
 			},
 		},
-		"servers": []map[string]string{
-			{
-				"url":         sourceServerURL(r),
-				"description": "Current server",
-			},
-		},
 		"paths": map[string]interface{}{
 			apiBase + "/search": map[string]interface{}{
 				"get": map[string]interface{}{
@@ -245,6 +239,7 @@ func generateSourceSpec(appConfig *config.AppConfig, r *http.Request) string {
 			},
 		},
 	}
+	setOpenAPIServerURL(spec, sourceServerURL(r))
 
 	paths := spec["paths"].(map[string]interface{})
 	addOperation := func(path, method, id, summary, description string, parameters []map[string]interface{}, requestBody map[string]interface{}) {
@@ -879,17 +874,23 @@ func generateEmbeddedSpec(appConfig *config.AppConfig, r *http.Request, includeU
 			}
 		}
 	}
-	servers, ok := document["servers"].([]interface{})
-	if ok && len(servers) > 0 {
-		if server, ok := servers[0].(map[string]interface{}); ok {
-			server["url"] = urlvar.BuildURL(r, "")
-		}
-	}
+	setOpenAPIServerURL(document, urlvar.BuildURL(r, ""))
 	output, err := json.MarshalIndent(document, "", "  ")
 	if err != nil {
 		return "{}"
 	}
 	return string(output)
+}
+
+func setOpenAPIServerURL(document map[string]interface{}, serverURL string) {
+	if strings.TrimSpace(serverURL) == "" {
+		delete(document, "servers")
+		return
+	}
+	document["servers"] = []map[string]string{{
+		"url":         serverURL,
+		"description": "Current server",
+	}}
 }
 
 func routeConditionEnabled(condition string, appConfig *config.AppConfig) bool {

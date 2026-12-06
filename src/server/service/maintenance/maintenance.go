@@ -57,6 +57,7 @@ var ErrBackupPasswordWhitespace = errors.New("backup password must not start or 
 type MaintenanceManager struct {
 	paths             *config.AppPaths
 	appDB             *database.AppDatabase
+	sourceDriver      string
 	databaseCachePath string
 	version           string
 	buildEpoch        int64
@@ -72,6 +73,17 @@ type MaintenanceManager struct {
 // export and driver-aware backup behavior.
 func (m *MaintenanceManager) SetDatabase(db *database.AppDatabase) {
 	m.appDB = db
+	m.sourceDriver = string(database.DriverSQLite)
+	if db != nil {
+		m.sourceDriver = string(db.Driver())
+	}
+}
+
+func (m *MaintenanceManager) sourceDriverName() string {
+	if m.sourceDriver == "" {
+		return string(database.DriverSQLite)
+	}
+	return m.sourceDriver
 }
 
 // SetDatabaseCachePath excludes the derived SQLite read replica from backups.
@@ -189,6 +201,7 @@ type BackupOptions struct {
 // BackupManifest contains backup metadata per AI.md PART 21
 type BackupManifest struct {
 	Version          string       `json:"version"`
+	SourceDriver     string       `json:"source_driver"`
 	CreatedAt        string       `json:"created_at"`
 	CreatedBy        string       `json:"created_by"`
 	AppVersion       string       `json:"app_version"`
@@ -280,6 +293,7 @@ func NewMaintenanceManager(configDir, dataDir, version string) *MaintenanceManag
 		paths:             config.GetAppPaths(configDir, dataDir),
 		databaseCachePath: filepath.Join(config.GetDatabaseDir(dataDir), "cache.db"),
 		version:           version,
+		sourceDriver:      string(database.DriverSQLite),
 		limits:            DefaultRestoreLimits(),
 		diskThreshold:     90,
 		diskSpaceFn:       diskSpace,
@@ -877,6 +891,9 @@ func (m *MaintenanceManager) backupWithDatabaseSnapshot(opts BackupOptions, appl
 	if opts.ComplianceMode && opts.Password == "" {
 		return fmt.Errorf("compliance mode requires backup encryption: set a backup password")
 	}
+	if m.appDB != nil && m.appDB.Driver() != database.DriverSQLite {
+		log.Printf("INFO remote database driver=%s; database contents are backed up by its provider", m.sourceDriverName())
+	}
 	secretData, err := m.exportAppSecrets(dbSnapshot)
 	if err != nil {
 		return fmt.Errorf("export application secrets for backup: %w", err)
@@ -1039,19 +1056,20 @@ func (m *MaintenanceManager) backupWithDatabaseSnapshot(opts BackupOptions, appl
 	}
 	deleted := backupDeletedPaths(opts.BaseFiles, currentFiles)
 	manifest := BackupManifest{
-		Version:    "1.0.0",
-		CreatedAt:  time.Now().Format(time.RFC3339),
-		CreatedBy:  "system",
-		AppVersion: m.version,
-		Contents:   contents,
-		Encrypted:  opts.Password != "",
-		Type:       backupType,
-		SnapshotAt: snapshotAt,
-		Files:      manifestFiles,
-		SHA256:     manifestChecksum,
-		BaseBackup: opts.BaseBackup,
-		BaseSHA256: opts.BaseSHA256,
-		Deleted:    deleted,
+		Version:      "1.0.0",
+		SourceDriver: m.sourceDriverName(),
+		CreatedAt:    time.Now().Format(time.RFC3339),
+		CreatedBy:    "system",
+		AppVersion:   m.version,
+		Contents:     contents,
+		Encrypted:    opts.Password != "",
+		Type:         backupType,
+		SnapshotAt:   snapshotAt,
+		Files:        manifestFiles,
+		SHA256:       manifestChecksum,
+		BaseBackup:   opts.BaseBackup,
+		BaseSHA256:   opts.BaseSHA256,
+		Deleted:      deleted,
 	}
 	if opts.Password != "" {
 		manifest.EncryptionMethod = "AES-256-GCM"
@@ -2183,7 +2201,7 @@ func (m *MaintenanceManager) restoreWithPassword(backupFile, password string) (r
 	if entry.manifest.AppVersion != "" && entry.manifest.AppVersion != m.version {
 		fmt.Printf("Warning: backup was created by app version %s, current version is %s\n", entry.manifest.AppVersion, m.version)
 	}
-	restoreFiles, applySecrets, err := m.prepareRestoredSecrets(entry.files, tempDir)
+	restoreFiles, applySecrets, err := m.prepareRestoredSecrets(entry.files, tempDir, entry.manifest)
 	if err != nil {
 		return fmt.Errorf("prepare application secrets for restore: %w", err)
 	}

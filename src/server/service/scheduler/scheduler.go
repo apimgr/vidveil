@@ -1892,7 +1892,7 @@ func (s *Scheduler) RegisterBuiltinTasks(funcs BuiltinTaskFuncs) error {
 		return err
 	}
 	if err := register("public_ip_refresh", "Public IP Refresh",
-		"Refresh interface-derived public IP addresses", "@every 12h", funcs.PublicIPRefresh); err != nil {
+		"Refresh externally detected IPv4 and IPv6 addresses", "@every 12h", funcs.PublicIPRefresh); err != nil {
 		return err
 	}
 	return nil

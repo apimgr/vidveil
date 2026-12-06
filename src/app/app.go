@@ -1298,7 +1298,7 @@ func run(ctx context.Context) error {
 	}
 
 	// Register all built-in tasks per AI.md PART 18
-	urlvar.RefreshPublicIP()
+	go urlvar.RefreshPublicIP()
 	var cacheWarmServer *server.Server
 	serviceManager := svcmgr.NewServiceManager(appName, "", paths.Config, paths.Data)
 	if err := sched.RegisterBuiltinTasks(scheduler.BuiltinTaskFuncs{

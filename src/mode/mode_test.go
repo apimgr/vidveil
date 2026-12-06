@@ -38,7 +38,7 @@ func TestAppModeString(t *testing.T) {
 	}{
 		{AppModeProduction, "production"},
 		{AppModeDevelopment, "development"},
-		{AppModeDebug, "debug"},
+		{AppModeDebug, "development"},
 		// Any unrecognised value falls through to the default branch.
 		{AppMode(99), "production"},
 	}
@@ -151,7 +151,7 @@ func TestIsAppModeDevelopmentAndProduction(t *testing.T) {
 	}{
 		{"production", AppModeProduction, false, true},
 		{"development", AppModeDevelopment, true, false},
-		{"debug", AppModeDebug, false, false},
+		{"debug", AppModeDebug, true, false},
 	}
 
 	for _, tt := range tests {
@@ -174,8 +174,8 @@ func TestIsAppModeDebug(t *testing.T) {
 	if !IsAppModeDebug() {
 		t.Fatal("IsAppModeDebug() = false, want true")
 	}
-	if IsAppModeDevelopment() || IsAppModeProduction() {
-		t.Fatal("debug mode was incorrectly reported as development or production")
+	if !IsAppModeDevelopment() || IsAppModeProduction() {
+		t.Fatal("debug mode was not reported as development")
 	}
 }
 
@@ -205,8 +205,8 @@ func TestAppModeStringVariants(t *testing.T) {
 		{"prod with debug", AppModeProduction, true, "production [debugging]"},
 		{"dev no debug", AppModeDevelopment, false, "development"},
 		{"dev with debug", AppModeDevelopment, true, "development [debugging]"},
-		{"debug without endpoints", AppModeDebug, false, "debug"},
-		{"debug with endpoints", AppModeDebug, true, "debug [debugging]"},
+		{"debug without endpoints", AppModeDebug, false, "development"},
+		{"debug with endpoints", AppModeDebug, true, "development [debugging]"},
 	}
 
 	for _, tt := range tests {
@@ -478,8 +478,8 @@ func TestConsoleModeMessageFormat(t *testing.T) {
 		{"prod with debug", AppModeProduction, true, "🔒", "production [debugging]"},
 		{"dev no debug", AppModeDevelopment, false, "🔧", "development"},
 		{"dev with debug", AppModeDevelopment, true, "🔧", "development [debugging]"},
-		{"debug without endpoints", AppModeDebug, false, "🐛", "debug"},
-		{"debug with endpoints", AppModeDebug, true, "🐛", "debug [debugging]"},
+		{"debug without endpoints", AppModeDebug, false, "🔧", "development"},
+		{"debug with endpoints", AppModeDebug, true, "🔧", "development [debugging]"},
 	}
 
 	for _, tt := range tests {

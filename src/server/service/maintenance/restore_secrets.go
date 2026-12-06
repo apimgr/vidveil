@@ -20,7 +20,7 @@ import (
 	"github.com/apimgr/vidveil/src/server/service/pgp"
 )
 
-func (m *MaintenanceManager) prepareRestoredSecrets(files []restoreFileEntry, tempDir string) ([]restoreFileEntry, func() error, error) {
+func (m *MaintenanceManager) prepareRestoredSecrets(files []restoreFileEntry, tempDir string, manifest BackupManifest) ([]restoreFileEntry, func() error, error) {
 	var secretFile *restoreFileEntry
 	for i := range files {
 		if files[i].name == "app_secrets.json" {
@@ -60,11 +60,14 @@ func (m *MaintenanceManager) prepareRestoredSecrets(files []restoreFileEntry, te
 	}
 
 	if m.appDB != nil && m.appDB.Driver() != database.DriverSQLite {
+		seedSQLiteSnapshot := manifestUsesSQLiteSource(manifest)
 		var snapshot *restoreFileEntry
 		remoteFiles := make([]restoreFileEntry, 0, len(filtered))
 		for i := range filtered {
 			if filtered[i].name == "data/db/server.db" || filtered[i].name == "config/server.db" {
-				snapshot = &filtered[i]
+				if seedSQLiteSnapshot {
+					snapshot = &filtered[i]
+				}
 				continue
 			}
 			remoteFiles = append(remoteFiles, filtered[i])
@@ -160,6 +163,21 @@ func (m *MaintenanceManager) prepareRestoredSecrets(files []restoreFileEntry, te
 		_, err = writeApplicationSecrets(targetDB, secrets, targetDB.Driver() != database.DriverSQLite)
 		return err
 	}, nil
+}
+
+func manifestUsesSQLiteSource(manifest BackupManifest) bool {
+	switch strings.ToLower(strings.TrimSpace(manifest.SourceDriver)) {
+	case string(database.DriverSQLite):
+		return true
+	case "":
+		for _, content := range manifest.Contents {
+			content = strings.Trim(strings.ReplaceAll(content, "\\", "/"), "/")
+			if content == "server.db" || strings.HasSuffix(content, "/server.db") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 const restoreDatabaseBatchSize = 500

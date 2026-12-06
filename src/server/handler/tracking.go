@@ -88,11 +88,11 @@ func trackingScriptMarkup(cfg config.TrackingConfig, r *http.Request) template.H
 		return ""
 	}
 	if tag == "" {
-		localURL := html.EscapeString(urlvar.BuildURL(r, "/server/tracking.js"))
+		localURL := html.EscapeString(urlvar.BuildPageURL(r, "/server/tracking.js"))
 		tag = `<script async src="` + localURL + `"></script>`
 		return template.HTML(tag)
 	}
-	localURL := html.EscapeString(urlvar.BuildURL(r, "/server/tracking.js"))
+	localURL := html.EscapeString(urlvar.BuildPageURL(r, "/server/tracking.js"))
 	if t := strings.ToLower(cfg.Type); t == "google" {
 		return template.HTML(tag + `<script async src="` + localURL + `"></script>`)
 	}

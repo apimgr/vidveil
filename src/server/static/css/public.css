@@ -46,8 +46,26 @@
     max-height: calc(100vh - var(--space-8));
     max-height: calc(100dvh - var(--space-8));
     margin: auto;
+    padding: var(--space-6);
     overflow: auto;
     color: var(--text-primary);
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-xl);
+    box-shadow: var(--shadow-xl);
+  }
+
+  .favorites-clear-popover::backdrop {
+    background: var(--color-scrim-55);
+  }
+
+  .favorites-clear-popover .cluster {
+    justify-content: flex-end;
+    flex-wrap: wrap;
+  }
+
+  .favorites-clear-popover .cluster .btn {
+    min-height: 44px;
   }
 
   .favorites-preview-controls {

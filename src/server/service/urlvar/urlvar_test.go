@@ -769,6 +769,15 @@ func TestPackageBuildURL(t *testing.T) {
 	}
 }
 
+func TestBuildPageURLFallsBackToBarePathWithoutRequest(t *testing.T) {
+	if got := BuildPageURL(nil, "/server/help"); got != "/server/help" {
+		t.Fatalf("BuildPageURL(nil, path) = %q, want bare path", got)
+	}
+	if got := BuildPageURL(nil, ""); got != "/" {
+		t.Fatalf("BuildPageURL(nil, empty path) = %q, want /", got)
+	}
+}
+
 // Package-level GetBaseDomain must not panic and must return a string.
 func TestPackageGetBaseDomain(t *testing.T) {
 	// Just ensure the function delegates without panicking; the value depends
@@ -915,9 +924,66 @@ func TestGetPublicIP_ReturnsStringOrEmpty(t *testing.T) {
 }
 
 func TestRefreshPublicIPUpdatesCachedValue(t *testing.T) {
+	previousIPv4Lookup := externalPublicIPv4Lookup
+	previousIPv6Lookup := externalPublicIPv6Lookup
+	externalPublicIPv4Lookup = func() string { return "8.8.4.4" }
+	externalPublicIPv6Lookup = func() string { return "2001:4860:4860::8888" }
+	t.Cleanup(func() {
+		externalPublicIPv4Lookup = previousIPv4Lookup
+		externalPublicIPv6Lookup = previousIPv6Lookup
+	})
 	refreshed := RefreshPublicIP()
 	if cached := getPublicIP(); cached != refreshed {
 		t.Fatalf("getPublicIP() = %q after refresh, want %q", cached, refreshed)
+	}
+	if refreshed != "2001:4860:4860::8888" {
+		t.Fatalf("RefreshPublicIP() = %q, want external IPv6 preferred", refreshed)
+	}
+	if got := GetPublicIPv4(); got != "8.8.4.4" {
+		t.Fatalf("GetPublicIPv4() = %q, want externally detected IPv4", got)
+	}
+}
+
+func TestLookupPublicIPWithFallsBackAfterInvalidResponse(t *testing.T) {
+	type attempt struct{ endpoint, network string }
+	var attempts []attempt
+	got := lookupPublicIPWith("tcp4", func(endpoint, network string) string {
+		attempts = append(attempts, attempt{endpoint, network})
+		if endpoint == "http://ifcfg.us/" {
+			return "2604:2dc0:100:90a::2"
+		}
+		return "8.8.4.4\n"
+	})
+	if got != "8.8.4.4" {
+		t.Fatalf("lookupPublicIPWith() = %q, want valid fallback IPv4", got)
+	}
+	if len(attempts) != 2 || attempts[0] != (attempt{"http://ifcfg.us/", "tcp4"}) || attempts[1] != (attempt{"http://ifconfig.co/ip", "tcp4"}) {
+		t.Fatalf("lookup attempts = %v, want primary then first fallback over IPv4", attempts)
+	}
+}
+
+func TestLookupPublicIPWithUsesIPv6Family(t *testing.T) {
+	var family string
+	got := lookupPublicIPWith("tcp6", func(endpoint, network string) string {
+		family = network
+		return "2606:4700:4700::1111"
+	})
+	if got != "2606:4700:4700::1111" || family != "tcp6" {
+		t.Fatalf("IPv6 lookup = (%q, %q), want public IPv6 over tcp6", got, family)
+	}
+}
+
+func TestLookupPublicIPWithExhaustsProviders(t *testing.T) {
+	var endpoints []string
+	got := lookupPublicIPWith("tcp4", func(endpoint, network string) string {
+		endpoints = append(endpoints, endpoint)
+		return "not-an-ip"
+	})
+	if got != "" {
+		t.Fatalf("lookupPublicIPWith() = %q, want empty after failures", got)
+	}
+	if len(endpoints) != 6 || endpoints[0] != "http://ifcfg.us/" || endpoints[5] != "http://checkip.amazonaws.com" {
+		t.Fatalf("lookup endpoints = %v, want all six providers in order", endpoints)
 	}
 }
 

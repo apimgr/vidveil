@@ -28,7 +28,7 @@ https://x.scour.li
 | **SSE Streaming** | Real-time result streaming as engines respond |
 | **Video Previews** | Hover (desktop) and swipe (mobile) preview for 8+ engines, with thumbnail fallback when video preview is unavailable |
 | **Thumbnail Proxy** | All thumbnails proxied to prevent engine tracking |
-| **Private Favorites** | Save, organize, export, and import favorites; browser imports use `/favorites/import` and return to `/favorites`, where a newly created primary token is revealed once. Import JSON backups, pasted video URLs, or HTML/text link files with title, description, thumbnail, and playable preview metadata from supported sources. URL imports preserve input order and skip unavailable or unsupported links. |
+| **Private Favorites** | Save, organize, export, and import favorites; browser imports use `/favorites/import` and return to `/favorites`, where a newly created primary token is revealed once. The `/favorites` actions are ordered Import, Export, Clear all, with a confirmation before clearing. Import JSON backups, pasted video URLs, or HTML/text link files with title, description, thumbnail, and playable preview metadata from supported sources. URL imports preserve input order and skip unavailable or unsupported links. |
 | **Preference Sync** | Visitor preferences stay in browser cookies and can be exported or imported with a shareable URL or code |
 | **Offline Access** | Installable PWA with offline copies of eligible public information pages; private pages and forms are never cached or submitted offline |
 | **Autocomplete** | Bang shortcuts, performer names, and search terms autocomplete |

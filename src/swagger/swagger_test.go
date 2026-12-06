@@ -163,6 +163,14 @@ func TestGenerateSourceSpecUsesDeterministicServerURL(t *testing.T) {
 	}
 }
 
+func TestOpenAPIServerIsOmittedWithoutResolvedOrigin(t *testing.T) {
+	document := map[string]interface{}{"servers": []map[string]string{{"url": "https://old.example"}}}
+	setOpenAPIServerURL(document, "")
+	if _, exists := document["servers"]; exists {
+		t.Fatalf("OpenAPI servers = %#v, want servers omitted", document["servers"])
+	}
+}
+
 // TestGenerateSpecWithConfig covers the default-config path: must return valid JSON
 // containing VidVeil branding, the "paths" key, and the two required API paths.
 func TestGenerateSpecWithConfig(t *testing.T) {

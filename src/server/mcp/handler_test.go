@@ -6,12 +6,14 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
 
 	"github.com/apimgr/vidveil/src/config"
+	"github.com/apimgr/vidveil/src/server/service/urlvar"
 )
 
 func TestHandlerServesStatelessOpenAPITools(t *testing.T) {
@@ -136,7 +138,16 @@ func TestHandlerFiltersAndRejectsToolsOutsideTokenScope(t *testing.T) {
 
 func TestHandlerOriginValidation(t *testing.T) {
 	cfg := config.DefaultAppConfig()
+	cfg.Server.Port = "18080"
 	handler := OriginMiddleware(cfg, Handler(cfg, http.NotFoundHandler(), nil, validTestBearer))
+	rebinding := httptest.NewRequest(http.MethodPost, "http://attacker.example:18080/mcp", strings.NewReader(`{}`))
+	rebinding.Header.Set("Origin", "http://attacker.example:18080")
+	rebindingResponse := httptest.NewRecorder()
+	handler.ServeHTTP(rebindingResponse, rebinding)
+	if rebindingResponse.Code != http.StatusForbidden {
+		t.Fatalf("DNS-rebinding origin status = %d, want 403", rebindingResponse.Code)
+	}
+
 	request := httptest.NewRequest(http.MethodPost, "http://api.example.test/mcp", strings.NewReader(`{}`))
 	request.Header.Set("Origin", "https://attacker.example")
 	response := httptest.NewRecorder()
@@ -152,6 +163,24 @@ func TestHandlerOriginValidation(t *testing.T) {
 	handler.ServeHTTP(response, request)
 	if response.Code != http.StatusOK {
 		t.Fatalf("MCP without a foreign origin status = %d, want 200: %s", response.Code, response.Body.String())
+	}
+}
+
+func TestAllowedOriginTrustsConfiguredReverseProxyOrigin(t *testing.T) {
+	cfg := config.DefaultAppConfig()
+	cfg.Server.Port = "18080"
+	urlvar.GlobalResolver().SetAppConfig(cfg)
+	t.Cleanup(func() { urlvar.GlobalResolver().SetAppConfig(nil) })
+	request := httptest.NewRequest(http.MethodPost, "http://internal:18080/mcp", nil)
+	request.RemoteAddr = "127.0.0.1:12345"
+	request.Header.Set("X-Forwarded-Host", "public.example:443")
+	request.Header.Set("X-Forwarded-Proto", "https")
+	origin, err := url.Parse("https://public.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !allowedOrigin(cfg, request, origin.String()) {
+		t.Fatal("trusted reverse-proxy own origin was rejected")
 	}
 }
 

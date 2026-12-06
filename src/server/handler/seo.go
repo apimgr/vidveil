@@ -23,7 +23,7 @@ func injectSEOData(r *http.Request, cfg *config.AppConfig, data map[string]inter
 	}
 	canonicalURL := ""
 	if r != nil {
-		canonicalURL = urlvar.BuildURL(r, r.URL.Path)
+		canonicalURL = urlvar.BuildPageURL(r, r.URL.Path)
 		if seo.Canonical != "" {
 			base, err := url.Parse(seo.Canonical)
 			if err == nil {

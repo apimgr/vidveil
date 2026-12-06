@@ -12,6 +12,27 @@ import (
 	"github.com/apimgr/vidveil/src/server/service/database"
 )
 
+func TestManifestUsesSQLiteSourceForRemoteRestoreSeed(t *testing.T) {
+	tests := []struct {
+		name     string
+		manifest BackupManifest
+		want     bool
+	}{
+		{name: "sqlite source", manifest: BackupManifest{SourceDriver: "sqlite"}, want: true},
+		{name: "remote source with database path", manifest: BackupManifest{SourceDriver: "postgres", Contents: []string{"data/db/server.db"}}},
+		{name: "legacy archive database path", manifest: BackupManifest{Contents: []string{"data/db/server.db"}}, want: true},
+		{name: "legacy archive without database path", manifest: BackupManifest{Contents: []string{"data/"}}},
+		{name: "unknown source", manifest: BackupManifest{SourceDriver: "unknown", Contents: []string{"server.db"}}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := manifestUsesSQLiteSource(test.manifest); got != test.want {
+				t.Errorf("manifestUsesSQLiteSource() = %v, want %v", got, test.want)
+			}
+		})
+	}
+}
+
 func TestRestoreWritesAppSecretsIntoRestoredSQLiteDatabase(t *testing.T) {
 	manager, tempDir := newMaintMgrWithTempDirs(t)
 	backupPath := filepath.Join(tempDir, "app-secrets-restore.tar.gz")
@@ -155,9 +176,9 @@ func TestSeedRemoteDatabaseCopiesNonSecretRowsFromSQLiteSnapshot(t *testing.T) {
 		t.Fatalf("seeded setting = %q, want Archive title", value)
 	}
 	for table, want := range map[string]int{
-		"rate_limits": 1,
-		"ip_blocks": 1,
-		"server_state": 1,
+		"rate_limits":        1,
+		"ip_blocks":          1,
+		"server_state":       1,
 		"update_check_state": 1,
 	} {
 		var count int

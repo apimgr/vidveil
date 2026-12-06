@@ -335,11 +335,18 @@ func TestFavoritesPageUsesSharedShellAndLinksToDedicatedImport(t *testing.T) {
 				`href="/favorites/import"`,
 				`class="favorites-preview-controls"`,
 				`popovertarget="favorites-clear-popover"`,
-				`id="favorites-clear-popover" popover`,
+				`id="favorites-clear-popover" popover="auto"`,
+				`role="dialog" aria-labelledby="favorites-clear-confirm-heading" aria-describedby="favorites-clear-confirm-description"`,
 			} {
 				if !strings.Contains(body, want) {
 					t.Errorf("favorites page is missing %q", want)
 				}
+			}
+			importIndex := strings.Index(body, `href="/favorites/import"`)
+			exportIndex := strings.Index(body, `href="/favorites/export"`)
+			clearIndex := strings.Index(body, `popovertarget="favorites-clear-popover"`)
+			if importIndex < 0 || exportIndex <= importIndex || clearIndex <= exportIndex {
+				t.Errorf("favorites actions are not ordered import, export, clear: import=%d export=%d clear=%d", importIndex, exportIndex, clearIndex)
 			}
 			for _, obsolete := range []string{"favorites-import-form", "favorites-import-urls", "favorites-import-file", `data-action="clear-favs-form"`} {
 				if strings.Contains(body, obsolete) {

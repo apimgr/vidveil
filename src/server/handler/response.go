@@ -677,7 +677,7 @@ func (h *SearchHandler) renderResponseStatus(w http.ResponseWriter, r *http.Requ
 	// in scope) so renderTemplate's own fallback is only ever hit by direct
 	// test calls that construct data maps without going through renderResponse.
 	if data["AppURL"] == nil {
-		data["AppURL"] = urlvar.BuildURL(r, "")
+		data["AppURL"] = urlvar.BuildPageURL(r, "")
 	}
 
 	// The header's <noscript> theme-switch form (AI.md PART 16) posts to

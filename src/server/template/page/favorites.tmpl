@@ -17,6 +17,7 @@
                 <div class="cluster">
                     <a class="btn btn-primary" href="{{ path "/favorites/import" }}">{{ t "favorites.import" }}</a>
                     <a class="btn btn-secondary" href="{{ path "/favorites/export" }}">{{ t "favorites.export" }}</a>
+                    {{if .Favorites}}<button type="button" class="btn btn-danger" popovertarget="favorites-clear-popover" aria-haspopup="dialog" aria-controls="favorites-clear-popover">{{ t "favorites.clear" }}</button>{{end}}
                 </div>
             </header>
 
@@ -30,15 +31,9 @@
             {{end}}
 
             {{if .Favorites}}
-            <section class="section-card stack" aria-labelledby="favorites-clear-heading">
-                <h2 class="section-card-title" id="favorites-clear-heading">{{ t "favorites.clear" }}</h2>
-                <div class="cluster">
-                    <button type="button" class="btn btn-danger" popovertarget="favorites-clear-popover">{{ t "favorites.clear" }}</button>
-                </div>
-            </section>
-            <section id="favorites-clear-popover" popover class="section-card stack favorites-clear-popover" aria-labelledby="favorites-clear-confirm-heading">
+            <section id="favorites-clear-popover" popover="auto" class="section-card stack favorites-clear-popover" role="dialog" aria-labelledby="favorites-clear-confirm-heading" aria-describedby="favorites-clear-confirm-description">
                 <h2 class="section-card-title" id="favorites-clear-confirm-heading">{{ t "favorites.clear" }}</h2>
-                <p>{{ t "favorites.confirm_clear" }}</p>
+                <p id="favorites-clear-confirm-description">{{ t "favorites.confirm_clear" }}</p>
                 <form action="{{ path "/favorites" }}" method="post" class="cluster">{{if .CSRFToken}}<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">{{end}}
                     <input type="hidden" name="_method" value="DELETE">
                     <button type="button" class="btn btn-secondary" popovertarget="favorites-clear-popover" popovertargetaction="hide">{{ t "action.cancel" }}</button>

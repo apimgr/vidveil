@@ -347,7 +347,7 @@ func (h *ServerHandler) renderServerTemplate(w http.ResponseWriter, r *http.Requ
 		"AppDescription": h.appConfig.Server.Branding.Description,
 		"DPOName":        h.appConfig.Server.Contact.DPO.Name,
 		"DPOEmail":       dpoEmail,
-		"BaseURL":        urlvar.BuildURL(r, ""),
+		"BaseURL":        urlvar.BuildPageURL(r, ""),
 		// Versioned API prefix ("/api/{api_version}") so pages never hardcode
 		// "v1" in documented routes or curl examples (AI.md PART 14)
 		"APIBase":       h.appConfig.APIBasePath(),
@@ -387,7 +387,7 @@ func (h *ServerHandler) renderServerTemplate(w http.ResponseWriter, r *http.Requ
 		// SEO meta per AI.md PART 16 "Robots Directive" — /server/* public
 		// pages are indexable; anything else falls closed to noindex,nofollow.
 		"Robots":       robotsDirective(r),
-		"CanonicalURL": urlvar.BuildURL(r, r.URL.Path),
+		"CanonicalURL": urlvar.BuildPageURL(r, r.URL.Path),
 	}
 
 	// Site banner per AI.md PART 16 "Site Banner" / PART 25 "Announcements" —
@@ -1155,7 +1155,12 @@ func (h *ServerHandler) acknowledgeResearcher(r *http.Request, to, rawResearcher
 	if h.emailSvc == nil || to == "" {
 		return false
 	}
-	statusURL := urlvar.BuildURL(r, "/server/security/report/"+trackingID) + "?token=" + reportToken
+	statusURL := urlvar.BuildURL(r, "/server/security/report/"+trackingID)
+	if statusURL == "" {
+		log.Printf("WARN researcher acknowledgment not sent: no public origin is configured or detected")
+		return false
+	}
+	statusURL += "?token=" + reportToken
 	vars := map[string]string{
 		"tracking_id": trackingID,
 		"status_url":  statusURL,
@@ -1222,8 +1227,8 @@ type securityOverviewDetails struct {
 func (h *ServerHandler) securityOverview(r *http.Request) securityOverviewDetails {
 	details := securityOverviewDetails{
 		contacts: make([]string, 0, 3), contactValues: make([]map[string]string, 0, 3),
-		policyURL: urlvar.BuildURL(r, "/server/security/policy"),
-		thanksURL: urlvar.BuildURL(r, "/server/security/thanks"),
+		policyURL: urlvar.BuildPageURL(r, "/server/security/policy"),
+		thanksURL: urlvar.BuildPageURL(r, "/server/security/thanks"),
 	}
 	if reportURL := strings.TrimSpace(h.appConfig.Web.Security.ReportURL); reportURL != "" {
 		details.contacts = append(details.contacts, reportURL)
@@ -1232,8 +1237,8 @@ func (h *ServerHandler) securityOverview(r *http.Request) securityOverviewDetail
 	if h.appConfig.Server.Pages.Contact.Enabled && h.secretsMgr != nil {
 		if installationSecret, err := h.secretsMgr.GetInstallationSecret(r.Context()); err == nil {
 			id := secreport.GenerateSecurityID(installationSecret, time.Now())
-			details.securityContactURL = urlvar.BuildURL(r, "/server/contact") + "?security_id=" + id
-			details.reportURL = urlvar.BuildURL(r, "/server/contact")
+			details.securityContactURL = urlvar.BuildPageURL(r, "/server/contact") + "?security_id=" + id
+			details.reportURL = urlvar.BuildPageURL(r, "/server/contact")
 			details.contacts = append(details.contacts, details.securityContactURL)
 			details.contactValues = append(details.contactValues, map[string]string{"type": "contact_form", "value": details.securityContactURL})
 		}
@@ -1260,13 +1265,13 @@ func (h *ServerHandler) securityOverview(r *http.Request) securityOverviewDetail
 		if err == nil && meta != nil && !meta.Revoked && meta.Fingerprint != "" {
 			if _, statErr := os.Stat(publicKeyPath); statErr == nil {
 				details.pgpAvailable = true
-				keyURL, fingerprint := urlvar.BuildURL(r, "/.well-known/pgp-key.asc"), strings.ToUpper(meta.Fingerprint)
+				keyURL, fingerprint := urlvar.BuildPageURL(r, "/.well-known/pgp-key.asc"), strings.ToUpper(meta.Fingerprint)
 				details.pgpURL, details.pgpFingerprint = &keyURL, &fingerprint
 			}
 		}
 	}
 	if h.appConfig.Server.Pages.Contact.Enabled {
-		details.reportURL = urlvar.BuildURL(r, "/server/contact")
+		details.reportURL = urlvar.BuildPageURL(r, "/server/contact")
 	}
 	return details
 }
@@ -1346,7 +1351,7 @@ func (h *ServerHandler) APISecurityPolicy(w http.ResponseWriter, r *http.Request
 		}, "\n\n"))
 		fmt.Fprintf(&b, "## %s\n\n%s [%s](%s)%s\n", i18n.Translate(lang, "security.policy_safe_harbor_title"),
 			i18n.Translate(lang, "security.policy_safe_harbor_body_pre"), i18n.Translate(lang, "security.policy_safe_harbor_link"),
-			urlvar.BuildURL(r, "/server/security"), i18n.Translate(lang, "security.policy_safe_harbor_body_post"))
+			urlvar.BuildPageURL(r, "/server/security"), i18n.Translate(lang, "security.policy_safe_harbor_body_post"))
 		policy = strings.TrimSpace(b.String())
 	}
 	WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]string{"policy": policy}})
@@ -1453,7 +1458,7 @@ func (h *ServerHandler) APIDPO(w http.ResponseWriter, r *http.Request) {
 	if dpo.Email == "" {
 		dpo.Email = strings.TrimSpace(h.appConfig.Server.Contact.General.Email)
 	}
-	privacyURL := urlvar.BuildURL(r, "/server/privacy")
+	privacyURL := urlvar.BuildPageURL(r, "/server/privacy")
 	if getAPIResponseFormat(r) == "text" {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		_, _ = fmt.Fprintf(w, "name: %s\nemail: %s\nprivacy_url: %s\n", dpo.Name, dpo.Email, privacyURL)

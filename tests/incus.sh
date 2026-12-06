@@ -224,6 +224,10 @@ echo "=== [$INIT_MODE] Test-only rate-limit configuration ==="
 mkdir -p "${CONF_ROOT}/yaml.d"
 cat >"${CONF_ROOT}/yaml.d/90-test-rate-limits.yml" <<'RATE_LIMIT_EOF'
 server:
+  security:
+    allowlist:
+      - cidr: 127.0.0.1/32
+        description: Local Incus integration test client
   rate_limit:
     read:
       requests: 5000

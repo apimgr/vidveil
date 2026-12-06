@@ -275,6 +275,27 @@ func TestClientRecoveryPurgesBrowserCachesOncePerTab(t *testing.T) {
 	}
 }
 
+func TestClientSubmitButtonsUseAccessibleSingleSubmitState(t *testing.T) {
+	body, err := embeddedFS.ReadFile("static/js/app.js")
+	if err != nil {
+		t.Fatalf("read client application script: %v", err)
+	}
+	script := string(body)
+	for _, required := range []string{
+		"form.method === 'dialog'",
+		"form.dataset.submitting",
+		"setAttribute('aria-disabled', 'true')",
+		"window.addEventListener('pageshow'",
+	} {
+		if !strings.Contains(script, required) {
+			t.Errorf("single-submit behavior missing %q", required)
+		}
+	}
+	if strings.Contains(script, "btn.disabled = true") {
+		t.Error("submit behavior disables the button and drops its submitted name/value")
+	}
+}
+
 func TestNewServer_WindowRateLimiterSet(t *testing.T) {
 	s := newTestServer(t)
 	if s.windowLimiter == nil {
@@ -456,14 +477,14 @@ func TestServer_Unknown_Returns404(t *testing.T) {
 
 func TestServer_MCPAliasesShareStatelessEndpoint(t *testing.T) {
 	s := newTestServer(t)
-	s.appConfig.Server.Token = "mcp-test-operator-token"
+	s.appConfig.Server.Token = "adm_00000000000000000000000000000000"
 	s.RefreshOperatorTokenHash()
 	paths := []string{"/api/v1/server/mcp", "/api/mcp", "/mcp"}
 	for _, path := range paths {
 		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/clientCapabilities":{"sampling":{}},"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}`))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Accept", "application/json, text/event-stream")
-		req.Header.Set("Authorization", "Bearer mcp-test-operator-token")
+		req.Header.Set("Authorization", "Bearer adm_00000000000000000000000000000000")
 		req.Header.Set("MCP-Protocol-Version", "2026-07-28")
 		req.Header.Set("Mcp-Method", "tools/list")
 		rr := httptest.NewRecorder()

@@ -8,9 +8,9 @@ package server
 
 import (
 	"encoding/json"
-	"os"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -100,7 +100,7 @@ func (m *mockSrvBlocklist) IsBlocked(_ string) bool { return false }
 
 func TestRefreshOperatorTokenHashAfterConfigReload(t *testing.T) {
 	cfg := config.DefaultAppConfig()
-	cfg.Server.Token = "first-operator-token"
+	cfg.Server.Token = "adm_00000000000000000000000000000000"
 	s := &Server{appConfig: cfg}
 	s.RefreshOperatorTokenHash()
 	first, configured := s.getOperatorTokenHash()
@@ -108,11 +108,21 @@ func TestRefreshOperatorTokenHashAfterConfigReload(t *testing.T) {
 		t.Fatal("expected configured operator token hash")
 	}
 
-	cfg.Server.Token = "second-operator-token"
+	cfg.Server.Token = "adm_11111111111111111111111111111111"
 	s.RefreshOperatorTokenHash()
 	second, configured := s.getOperatorTokenHash()
 	if !configured || first == second {
 		t.Fatal("operator token hash was not refreshed after config reload")
+	}
+}
+
+func TestRefreshOperatorTokenHashRejectsMalformedToken(t *testing.T) {
+	cfg := config.DefaultAppConfig()
+	cfg.Server.Token = "adm_malformed"
+	s := &Server{appConfig: cfg}
+	s.RefreshOperatorTokenHash()
+	if _, configured := s.getOperatorTokenHash(); configured {
+		t.Fatal("malformed operator token was enabled")
 	}
 }
 
@@ -443,7 +453,7 @@ func TestDebugRoutesRequireOperatorToken(t *testing.T) {
 	t.Cleanup(func() { mode.SetDebug(wasDebugEnabled) })
 
 	cfg := config.DefaultAppConfig()
-	cfg.Server.Token = "operator-secret"
+	cfg.Server.Token = "adm_11111111111111111111111111111111"
 	s := &Server{appConfig: cfg, router: chi.NewRouter()}
 	s.RefreshOperatorTokenHash()
 	s.registerDebugRoutes(s.router)
@@ -479,7 +489,7 @@ func TestDebugRoutesRequireOperatorToken(t *testing.T) {
 			}
 
 			req := httptest.NewRequest(http.MethodGet, path, nil)
-			req.Header.Set("Authorization", "Bearer operator-secret")
+			req.Header.Set("Authorization", "Bearer adm_11111111111111111111111111111111")
 			rec := httptest.NewRecorder()
 			s.router.ServeHTTP(rec, req)
 			if rec.Code != http.StatusOK {

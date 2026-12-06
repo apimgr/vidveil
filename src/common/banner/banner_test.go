@@ -4,6 +4,8 @@ package banner
 import (
 	"strings"
 	"testing"
+
+	"github.com/charmbracelet/lipgloss"
 )
 
 func testBanner() Banner {
@@ -58,6 +60,19 @@ func TestRenderAtXlargeFallsBackWhenBoxDoesNotFit(t *testing.T) {
 	output := RenderAt(banner, 80, false, false)
 	if strings.Contains(output, "╭") || !strings.Contains(output, "📡 Listening on ") {
 		t.Fatalf("long URL did not fall back to the large layout: %q", output)
+	}
+}
+
+func TestRenderAtSmallWidthWrapsMicroBannerWithoutOverflow(t *testing.T) {
+	output := RenderAt(testBanner(), 12, false, false)
+	lines := strings.Split(strings.TrimSuffix(output, "\n"), "\n")
+	if len(lines) < 3 || lines[0] != "VidVeil" || !strings.HasPrefix(lines[1], "https://") {
+		t.Fatalf("small banner lines = %q, want app name then wrapped URL", lines)
+	}
+	for _, line := range lines {
+		if got := lipgloss.Width(line); got > 12 {
+			t.Errorf("small banner line width = %d, exceeds 12 columns: %q", got, line)
+		}
 	}
 }
 

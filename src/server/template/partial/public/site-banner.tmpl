@@ -9,8 +9,7 @@
     <span class="site-banner-icon" aria-hidden="true">{{ if eq .Type "error" }}&#10060;{{ else if eq .Type "warning" }}&#9888;{{ else if eq .Type "success" }}&#9989;{{ else }}&#8505;{{ end }}</span>
     <span class="site-banner-text">{{.Message}}</span>
     {{ if .Dismissible }}
-    <form method="post" action="{{ path "/server/announcements/dismiss" }}" class="site-banner-dismiss">
-        {{ if $.CSRFToken }}<input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">{{ end }}
+    <form method="post" action="{{ path "/server/announcements/dismiss" }}" class="site-banner-dismiss">{{ if $.CSRFToken }}<input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">{{ end }}
         <input type="hidden" name="id" value="{{.ID}}">
         <input type="hidden" name="return_to" value="{{$.CurrentPath}}">
         <button type="submit" class="site-banner-close" aria-label="{{ t "banner.dismiss_label" }}">&times;</button>
@@ -30,13 +29,11 @@
         <a class="policy-link" href="{{ path "/server/privacy" }}#cookie-preferences" data-js-cookie-preferences>{{.ConsentPreferencesText}}</a>
         {{ end }}
         <div class="cookie-buttons">
-            <form method="post" action="{{ path "/server/consent" }}" class="form-actions">
-                {{ if .CSRFToken }}<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">{{ end }}
+            <form method="post" action="{{ path "/server/consent" }}" class="form-actions">{{ if .CSRFToken }}<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">{{ end }}
                 <input type="hidden" name="choice" value="decline">
                 <button type="submit" class="btn btn-secondary btn-sm">{{.ConsentDeclineText}}</button>
             </form>
-            <form method="post" action="{{ path "/server/consent" }}" class="form-actions">
-                {{ if .CSRFToken }}<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">{{ end }}
+            <form method="post" action="{{ path "/server/consent" }}" class="form-actions">{{ if .CSRFToken }}<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">{{ end }}
                 <input type="hidden" name="choice" value="accept">
                 <button type="submit" class="btn btn-primary btn-sm">{{.ConsentAcceptText}}</button>
             </form>

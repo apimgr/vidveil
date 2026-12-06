@@ -50,7 +50,7 @@ func RenderAt(banner Banner, width int, plain, color bool) string {
 	case plain:
 		writeLines(&output, banner.Groups, false, color)
 	case width < 40:
-		writeLine(&output, banner.Micro, color)
+		writeMicro(&output, banner.Micro, width, color)
 	case width < 60:
 		writeLines(&output, banner.Groups, false, color)
 	case width < 80:
@@ -63,9 +63,48 @@ func RenderAt(banner Banner, width int, plain, color bool) string {
 		}
 	}
 	for _, line := range banner.After {
-		writeLine(&output, line, color)
+		if !plain && width < 40 {
+			writeWrappedLine(&output, line, width, color)
+		} else {
+			writeLine(&output, line, color)
+		}
 	}
 	return output.String()
+}
+
+func writeMicro(output *strings.Builder, value string, width int, color bool) {
+	if lipgloss.Width(value) <= width {
+		writeLine(output, value, color)
+		return
+	}
+	separator := strings.LastIndex(value, " ")
+	if separator <= 0 {
+		writeWrappedLine(output, value, width, color)
+		return
+	}
+	writeWrappedLine(output, value[:separator], width, color)
+	writeWrappedLine(output, value[separator+1:], width, color)
+}
+
+func writeWrappedLine(output *strings.Builder, value string, width int, color bool) {
+	if width < 1 {
+		width = 1
+	}
+	var line strings.Builder
+	lineWidth := 0
+	for _, char := range value {
+		charWidth := lipgloss.Width(string(char))
+		if lineWidth > 0 && lineWidth+charWidth > width {
+			writeLine(output, line.String(), color)
+			line.Reset()
+			lineWidth = 0
+		}
+		line.WriteRune(char)
+		lineWidth += charWidth
+	}
+	if line.Len() > 0 {
+		writeLine(output, line.String(), color)
+	}
 }
 
 // Print writes the entire banner once under the console lock shared with log output.

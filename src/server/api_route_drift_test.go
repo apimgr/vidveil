@@ -85,6 +85,10 @@ func TestOpenAPIRoutesMatchRegisteredAPIRoutes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	projectPageRoutes, err := parseIDEAPageRoutes(string(ideaDoc))
+	if err != nil {
+		t.Fatal(err)
+	}
 	for route := range registered {
 		parsed, inTemplate := templateRoutes.Routes[route]
 		if inTemplate && parsed.Class != contractRoutePage {
@@ -121,8 +125,10 @@ func TestOpenAPIRoutesMatchRegisteredAPIRoutes(t *testing.T) {
 	for path := range registeredHubPageSet(srv.appConfig) {
 		route := "get " + normalizeContractRoute(path)
 		if _, ok := templateRoutes.Routes[route]; !ok {
-			if _, listedInPageRegistry := pageInventory[path]; !listedInPageRegistry {
-				t.Errorf("page registry path is missing from the AI.md PAGE inventory: GET %s", path)
+			_, listedInAIPageInventory := pageInventory[path]
+			_, listedInProjectPageInventory := projectPageRoutes[route]
+			if !listedInAIPageInventory && !listedInProjectPageInventory {
+				t.Errorf("page registry path is missing from AI.md and IDEA.md PAGE inventories: GET %s", path)
 			}
 		}
 		if _, ok := registered[route]; !ok {
@@ -159,6 +165,39 @@ func TestOpenAPIRoutesMatchRegisteredAPIRoutes(t *testing.T) {
 		}
 		if _, ok := documented[route]; !ok {
 			t.Errorf("IDEA.md ### API routes declares route missing from OpenAPI: %s", route)
+		}
+	}
+	for route := range registered {
+		method, path, _ := strings.Cut(route, " ")
+		if method != "post" || path == "/static/*" {
+			continue
+		}
+		if strings.HasPrefix(path, "/api/") {
+			continue
+		}
+		if _, inTemplate := templateRoutes.Routes[route]; inTemplate {
+			continue
+		}
+		underTemplatePrefix := false
+		for _, prefix := range templateRoutes.Prefixes {
+			if strings.HasPrefix(path, strings.TrimSuffix(prefix.Path, "*")) {
+				underTemplatePrefix = true
+				break
+			}
+		}
+		if underTemplatePrefix {
+			continue
+		}
+		if _, listed := projectPageRoutes[route]; !listed {
+			t.Errorf("registered form action %s is missing from AI.md and IDEA.md page inventories", route)
+		}
+	}
+	for route := range projectPageRoutes {
+		if _, ok := registered[route]; !ok {
+			t.Errorf("IDEA.md ### Page routes declares unregistered route %s", route)
+		}
+		if _, documentedByAPI := documented[route]; documentedByAPI {
+			t.Errorf("IDEA.md PAGE route must not appear in OpenAPI: %s", route)
 		}
 	}
 }
@@ -201,6 +240,62 @@ func parseIDEAMethodRoutes(document string) (map[string]struct{}, error) {
 	}
 	if !foundRouteSection {
 		return nil, fmt.Errorf("IDEA.md is missing the required ### API routes subsection")
+	}
+	return routes, nil
+}
+
+var ideaPagePathPattern = regexp.MustCompile("^`([^`]+)`$")
+
+func parseIDEAPageRoutes(document string) (map[string]struct{}, error) {
+	routes := make(map[string]struct{})
+	inSection := false
+	foundSection := false
+	pathColumn, methodColumn := -1, -1
+	for _, line := range strings.Split(document, "\n") {
+		if strings.HasPrefix(line, "### ") {
+			inSection = line == "### Page routes"
+			foundSection = foundSection || inSection
+			if inSection {
+				pathColumn, methodColumn = -1, -1
+			}
+			continue
+		}
+		if !inSection || !strings.HasPrefix(strings.TrimSpace(line), "|") {
+			continue
+		}
+		cells := strings.Split(strings.Trim(strings.TrimSpace(line), "|"), "|")
+		for index := range cells {
+			cells[index] = strings.TrimSpace(cells[index])
+		}
+		if pathColumn < 0 {
+			for index, cell := range cells {
+				switch strings.ToLower(cell) {
+				case "path":
+					pathColumn = index
+				case "method":
+					methodColumn = index
+				}
+			}
+			if pathColumn < 0 || methodColumn < 0 {
+				continue
+			}
+			continue
+		}
+		if strings.HasPrefix(cells[0], "---") || pathColumn >= len(cells) || methodColumn >= len(cells) {
+			continue
+		}
+		pathMatch := ideaPagePathPattern.FindStringSubmatch(cells[pathColumn])
+		method := strings.ToLower(strings.TrimSpace(cells[methodColumn]))
+		if pathMatch == nil || !strings.HasPrefix(pathMatch[1], "/") || !regexp.MustCompile(`^(get|head|post|put|patch|delete|options)$`).MatchString(method) {
+			return nil, fmt.Errorf("IDEA.md ### Page routes has an invalid path/method row: %s", line)
+		}
+		routes[method+" "+normalizeContractRoute(pathMatch[1])] = struct{}{}
+	}
+	if !foundSection {
+		return nil, fmt.Errorf("IDEA.md is missing the required ### Page routes subsection")
+	}
+	if pathColumn < 0 || methodColumn < 0 {
+		return nil, fmt.Errorf("IDEA.md ### Page routes must have Path and Method columns")
 	}
 	return routes, nil
 }

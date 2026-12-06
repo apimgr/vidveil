@@ -1,7 +1,7 @@
 # vidveil - Test compose (DEBUG enabled, ephemeral valkey cache)
 # Per AI.md PART 26: Uses temp directory workflow - MUST use image, not build
 
-name: vidveil
+name: ${TEST_RUN_NAME:?TEST_RUN_NAME is required}
 
 x-logging: &default-logging
   options:
@@ -13,7 +13,7 @@ services:
   vidveil:
     image: ghcr.io/apimgr/vidveil:devel
     pull_policy: always
-    container_name: vidveil-app
+    container_name: ${TEST_RUN_NAME:?TEST_RUN_NAME is required}-app
     hostname: vidveil
     restart: "no"
     logging: *default-logging
@@ -43,7 +43,7 @@ services:
   vidveil-cache:
     image: valkey/valkey:alpine
     pull_policy: always
-    container_name: vidveil-cache
+    container_name: ${TEST_RUN_NAME:?TEST_RUN_NAME is required}-cache
     restart: "no"
     logging: *default-logging
     tmpfs:
@@ -59,5 +59,5 @@ services:
 
 networks:
   vidveil:
-    name: vidveil
+    name: ${TEST_RUN_NAME:?TEST_RUN_NAME is required}
     external: false

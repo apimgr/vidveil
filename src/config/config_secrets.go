@@ -31,6 +31,8 @@ func ensureGeneratedConfigSecrets(configDir string, cfg *AppConfig) error {
 		cfg.Server.Token = token
 		cfg.GeneratedServerToken = true
 		generated["server.token"] = token
+	} else if !IsValidOperatorToken(cfg.Server.Token) {
+		log.Printf("ERROR: configuration key server.token is invalid; operator authentication is disabled")
 	}
 	if cfg.Server.Security.EncryptionKey == "" {
 		cfg.Server.Security.EncryptionKey = generateToken(32)

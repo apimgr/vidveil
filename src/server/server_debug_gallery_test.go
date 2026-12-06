@@ -88,6 +88,8 @@ func TestDebugComponentsRendersSelectedThemeAndDirection(t *testing.T) {
 		`aria-busy="true"`,
 		`aria-sort="ascending"`,
 		`popovertarget="gallery-popover"`,
+		`class="search-history is-visible"`,
+		`id="recent-searches-gallery"`,
 	} {
 		if !strings.Contains(recorder.Body.String(), want) {
 			t.Errorf("gallery frame does not contain %q", want)

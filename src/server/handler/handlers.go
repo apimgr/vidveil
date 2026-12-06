@@ -1204,7 +1204,10 @@ func (h *SearchHandler) HomePage(w http.ResponseWriter, r *http.Request) {
 		h.renderResponse(w, r, "home", map[string]interface{}{
 			"Title":         homepage.Title,
 			"Description":   homepage.Description,
+			"Badge":         homepage.Badge,
+			"LeadComponent": homepage.LeadComponent,
 			"Actions":       homepage.Actions,
+			"Stats":         homepage.Stats,
 			"Sections":      homepage.Sections,
 			"Theme":         h.getRequestTheme(r),
 			"BuildDateTime": BuildDateTime(),
@@ -2515,10 +2518,11 @@ func getAPIResponseFormat(r *http.Request) string {
 type HealthResponse struct {
 	Project ProjectInfo `json:"project"`
 
-	Status         string                 `json:"status"`
-	PendingRestart bool                   `json:"pending_restart,omitempty"`
-	RestartReason  []string               `json:"restart_reason,omitempty"`
-	Maintenance    *HealthMaintenanceInfo `json:"maintenance,omitempty"`
+	Status          string                 `json:"status"`
+	PendingRestart  bool                   `json:"pending_restart,omitempty"`
+	RestartReason   []string               `json:"restart_reason,omitempty"`
+	DegradedReasons []string               `json:"degraded_reasons,omitempty"`
+	Maintenance     *HealthMaintenanceInfo `json:"maintenance,omitempty"`
 
 	Version   string    `json:"version"`
 	GoVersion string    `json:"go_version"`
@@ -2596,6 +2600,10 @@ func (h *SearchHandler) buildHealthSnapshot(now time.Time) *healthResponseSnapsh
 		checks["i2p"] = check
 	}
 	status, httpStatus := healthStatusFromChecksWithDatasets(checks, datasetKeys, criticalDatasets)
+	degradedReasons := h.healthDegradedReasons()
+	if status == "healthy" && len(degradedReasons) > 0 {
+		status = "degraded"
+	}
 	maintenanceInfo, inMaintenance := h.currentMaintenanceStatus()
 	if inMaintenance {
 		status = "maintenance"
@@ -2607,6 +2615,9 @@ func (h *SearchHandler) buildHealthSnapshot(now time.Time) *healthResponseSnapsh
 	if signalstate.IsShuttingDown() {
 		status = "shutting_down"
 		httpStatus = http.StatusServiceUnavailable
+	}
+	if status != "degraded" {
+		degradedReasons = nil
 	}
 	mode := "production"
 	if h.appConfig != nil {
@@ -2636,8 +2647,9 @@ func (h *SearchHandler) buildHealthSnapshot(now time.Time) *healthResponseSnapsh
 	response := HealthResponse{
 		Project: ProjectInfo{Name: projectName, Tagline: tagline, Description: description},
 		Status:  status, Version: version.GetVersion(), GoVersion: runtime.Version(),
-		Build:  BuildInfo{Commit: version.CommitID, Date: version.BuildTime},
-		Uptime: formatHealthUptime(now.Sub(serverStartTime)), Mode: mode,
+		DegradedReasons: degradedReasons,
+		Build:           BuildInfo{Commit: version.CommitID, Date: version.BuildTime},
+		Uptime:          formatHealthUptime(now.Sub(serverStartTime)), Mode: mode,
 		DBType: h.databaseType(), DBLocality: h.databaseLocality(), Timestamp: now.UTC().Truncate(time.Second).Format(time.RFC3339),
 		Maintenance: publicHealthMaintenance(maintenanceInfo),
 		Features:    FeaturesInfo{Tor: tor, I2P: i2p, GeoIP: "active", Cache: CacheInfo{Fallback: h.cacheFallback()}},
@@ -2651,6 +2663,20 @@ func (h *SearchHandler) buildHealthSnapshot(now time.Time) *healthResponseSnapsh
 	return &healthResponseSnapshot{response: response, checks: checks, httpStatus: httpStatus, refreshedAt: now.UTC(), uptime: now.Sub(serverStartTime), maintenanceInfo: cloneMaintenanceStatus(maintenanceInfo)}
 }
 
+func (h *SearchHandler) healthDegradedReasons() []string {
+	if h == nil || h.appConfig == nil {
+		return nil
+	}
+	reasons := make([]string, 0, 2)
+	if h.appConfig.Server.Token != "" && !config.IsValidOperatorToken(h.appConfig.Server.Token) {
+		reasons = append(reasons, "server_token_invalid")
+	}
+	if h.appConfig.SecretsUnreadable {
+		reasons = append(reasons, "secrets_unreadable")
+	}
+	return reasons
+}
+
 func (h *SearchHandler) currentHealthSnapshot() *healthResponseSnapshot {
 	h.healthSnapshotMu.RLock()
 	snapshot := h.healthSnapshot
@@ -2660,6 +2686,7 @@ func (h *SearchHandler) currentHealthSnapshot() *healthResponseSnapshot {
 	}
 	copy := *snapshot
 	copy.response.RestartReason = append([]string(nil), snapshot.response.RestartReason...)
+	copy.response.DegradedReasons = append([]string(nil), snapshot.response.DegradedReasons...)
 	copy.response.Checks.Datasets = append([]health.CheckResult(nil), snapshot.response.Checks.Datasets...)
 	copy.response.Stats.Registered = append([]health.StatResult(nil), snapshot.response.Stats.Registered...)
 	copy.checks = make(map[string]string, len(snapshot.checks))
@@ -2677,6 +2704,7 @@ func (h *SearchHandler) currentHealthSnapshot() *healthResponseSnapshot {
 	}
 	if signalstate.IsShuttingDown() {
 		copy.response.Status = "shutting_down"
+		copy.response.DegradedReasons = nil
 		copy.httpStatus = http.StatusServiceUnavailable
 	}
 	copy.response.Stats.ActiveConnections = h.getActiveConnections()
@@ -3044,6 +3072,15 @@ func localizedMaintenanceMessage(locale string, status *maintenance.MaintenanceS
 	return i18n.Translate(locale, key)
 }
 
+func healthDegradedReasonLabels(reasons []string, locale string) []HealthDegradedReason {
+	labels := make([]HealthDegradedReason, 0, len(reasons))
+	for _, reason := range reasons {
+		key := "healthz.degraded_reason." + reason
+		labels = append(labels, HealthDegradedReason{Label: i18n.Translate(locale, key)})
+	}
+	return labels
+}
+
 func (h *SearchHandler) writeFrontendHealthText(w http.ResponseWriter, httpStatus int, locale, projectName, tagline, status string, checks map[string]string, maintenanceInfo *maintenance.MaintenanceStatus, pendingRestart bool, restartReasons []string, snapshot *healthResponseSnapshot) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.WriteHeader(httpStatus)
@@ -3076,6 +3113,15 @@ func (h *SearchHandler) writeFrontendHealthText(w http.ResponseWriter, httpStatu
 		for _, reason := range restartReasons {
 			_, _ = fmt.Fprintf(w, "%-10s %s\n", "Reason:", reason)
 		}
+	}
+	var degradedReasons []string
+	if snapshot != nil {
+		degradedReasons = snapshot.response.DegradedReasons
+	} else if status == "degraded" {
+		degradedReasons = h.healthDegradedReasons()
+	}
+	if len(degradedReasons) > 0 {
+		_, _ = fmt.Fprintf(w, "degraded_reasons: %s\n", strings.Join(degradedReasons, ", "))
 	}
 	versionValue, commitValue, buildDate, goVersion := version.GetVersion(), version.CommitID, version.BuildTime, runtime.Version()
 	uptime := humanformat.Duration(time.Since(serverStartTime), locale)
@@ -3206,6 +3252,9 @@ func (h *SearchHandler) writeAPIHealthText(w http.ResponseWriter, snapshot *heal
 			_, _ = fmt.Fprintf(w, "restart_reason: %s\n", reason)
 		}
 	}
+	if len(response.DegradedReasons) > 0 {
+		_, _ = fmt.Fprintf(w, "degraded_reasons: %s\n", strings.Join(response.DegradedReasons, ", "))
+	}
 	_, _ = fmt.Fprintf(w, "version: %s\n", response.Version)
 	_, _ = fmt.Fprintf(w, "go_version: %s\n", response.GoVersion)
 	_, _ = fmt.Fprintf(w, "build.commit: %s\n", response.Build.Commit)
@@ -3302,6 +3351,10 @@ func (h *SearchHandler) HealthCheck(w http.ResponseWriter, r *http.Request) {
 
 	// Overall status - per AI.md PART 13: derive from checks
 	status, httpStatus := healthStatusFromChecksWithDatasets(checks, datasetKeys, criticalDatasets)
+	degradedReasons := h.healthDegradedReasons()
+	if status == "healthy" && len(degradedReasons) > 0 {
+		status = "degraded"
+	}
 	maintenanceInfo, inMaintenance := h.currentMaintenanceStatus()
 	if inMaintenance {
 		status = "maintenance"
@@ -3317,6 +3370,9 @@ func (h *SearchHandler) HealthCheck(w http.ResponseWriter, r *http.Request) {
 	if signalstate.IsShuttingDown() {
 		status = "shutting_down"
 		httpStatus = http.StatusServiceUnavailable
+	}
+	if status != "degraded" {
+		degradedReasons = nil
 	}
 
 	// Get project info from config per PART 16 branding
@@ -3346,9 +3402,10 @@ func (h *SearchHandler) HealthCheck(w http.ResponseWriter, r *http.Request) {
 				Tagline:     projectTagline,
 				Description: projectDescription,
 			},
-			Status:    status,
-			Version:   version.GetVersion(),
-			GoVersion: runtime.Version(),
+			Status:          status,
+			DegradedReasons: degradedReasons,
+			Version:         version.GetVersion(),
+			GoVersion:       runtime.Version(),
 			Build: BuildInfo{
 				Commit: version.CommitID,
 				Date:   version.BuildTime,
@@ -3400,6 +3457,7 @@ func (h *SearchHandler) HealthCheck(w http.ResponseWriter, r *http.Request) {
 			response.PendingRestart = true
 			response.RestartReason = h.appConfig.RestartReasons
 		}
+		response.DegradedReasons = degradedReasons
 
 		writeHealthJSON(w, httpStatus, response)
 
@@ -3516,9 +3574,10 @@ type HealthzHTMLData struct {
 	ProjectDescription string
 
 	// Status
-	StatusClass string
-	StatusIcon  string
-	StatusText  string
+	StatusClass     string
+	StatusIcon      string
+	StatusText      string
+	DegradedReasons []HealthDegradedReason
 
 	// Version info
 	GoVersion          string
@@ -3546,6 +3605,10 @@ type HealthzHTMLData struct {
 	// Timestamp
 	Timestamp        string
 	TimestampDisplay string
+}
+
+type HealthDegradedReason struct {
+	Label string
 }
 
 // FeaturesData holds public-safe feature flags per AI.md PART 13.
@@ -3748,6 +3811,7 @@ func (h *SearchHandler) renderHealthzHTML(w http.ResponseWriter, r *http.Request
 		TimestampDisplay: i18n.FormatTime(r, ts, lang),
 	}
 	data.MaintenanceMessage = localizedMaintenanceMessage(lang, data.Maintenance)
+	data.DegradedReasons = healthDegradedReasonLabels(h.healthDegradedReasons(), lang)
 	if snapshot != nil {
 		response := snapshot.response
 		data.ProjectName, data.ProjectTagline, data.ProjectDescription = response.Project.Name, response.Project.Tagline, response.Project.Description
@@ -3757,6 +3821,7 @@ func (h *SearchHandler) renderHealthzHTML(w http.ResponseWriter, r *http.Request
 		data.Maintenance = snapshot.maintenanceInfo
 		data.MaintenanceMessage = localizedMaintenanceMessage(lang, data.Maintenance)
 		data.PendingRestart, data.RestartReasons = response.PendingRestart, append([]string(nil), response.RestartReason...)
+		data.DegradedReasons = healthDegradedReasonLabels(response.DegradedReasons, lang)
 		if parsed, err := time.Parse(time.RFC3339, response.Timestamp); err == nil {
 			data.Timestamp, data.TimestampDisplay = response.Timestamp, i18n.FormatTime(r, parsed, lang)
 		}
@@ -5227,6 +5292,10 @@ func (h *SearchHandler) APIHealthCheck(w http.ResponseWriter, r *http.Request) {
 		checks[item.Key] = item.Status
 	}
 	status, httpStatus := healthStatusFromChecksWithDatasets(checks, datasetKeys, criticalDatasets)
+	degradedReasons := h.healthDegradedReasons()
+	if status == "healthy" && len(degradedReasons) > 0 {
+		status = "degraded"
+	}
 	maintenanceInfo, inMaintenance := h.currentMaintenanceStatus()
 	if inMaintenance {
 		status = "maintenance"
@@ -5242,6 +5311,9 @@ func (h *SearchHandler) APIHealthCheck(w http.ResponseWriter, r *http.Request) {
 	if signalstate.IsShuttingDown() {
 		status = "shutting_down"
 		httpStatus = http.StatusServiceUnavailable
+	}
+	if status != "degraded" {
+		degradedReasons = nil
 	}
 
 	// Project branding from config
@@ -5270,6 +5342,9 @@ func (h *SearchHandler) APIHealthCheck(w http.ResponseWriter, r *http.Request) {
 		_, _ = fmt.Fprintf(w, "project.description: %s\n", apiProjectDesc)
 		// 2. Status
 		_, _ = fmt.Fprintf(w, "status: %s\n", status)
+		if len(degradedReasons) > 0 {
+			_, _ = fmt.Fprintf(w, "degraded_reasons: %s\n", strings.Join(degradedReasons, ", "))
+		}
 		if h.appConfig != nil && h.appConfig.PendingRestart {
 			_, _ = fmt.Fprintf(w, "pending_restart: true\n")
 			for _, rr := range h.appConfig.RestartReasons {
@@ -5345,9 +5420,10 @@ func (h *SearchHandler) APIHealthCheck(w http.ResponseWriter, r *http.Request) {
 			Tagline:     apiProjectTagline,
 			Description: apiProjectDesc,
 		},
-		Status:    status,
-		Version:   version.GetVersion(),
-		GoVersion: runtime.Version(),
+		Status:          status,
+		DegradedReasons: degradedReasons,
+		Version:         version.GetVersion(),
+		GoVersion:       runtime.Version(),
 		Build: BuildInfo{
 			Commit: version.CommitID,
 			Date:   version.BuildTime,

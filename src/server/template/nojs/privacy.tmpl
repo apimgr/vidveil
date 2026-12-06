@@ -63,8 +63,7 @@
                     {{if .Privacy.Cookies.Analytics.Enabled}}<li><strong>{{ t "privacy.cookie_analytics" }}</strong> — {{ .Privacy.GetAnalyticsDescription }}</li>{{else}}<li><strong>{{ t "privacy.cookie_analytics" }}</strong> — {{ t "privacy.analytics_none" }}</li>{{end}}
                 </ul>
                 <p><a href="{{ path "/server/preferences" }}#cookies">{{ t "privacy.manage_cookies" }}</a></p>
-                <form id="cookie-preferences" method="post" action="{{ path "/server/consent" }}">
-                    <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+                <form id="cookie-preferences" method="post" action="{{ path "/server/consent" }}"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
                     <input type="hidden" name="choice" value="save">
                     <label><input type="checkbox" disabled checked> {{ t "privacy.cookie_essential" }}</label>
                     <label><input type="checkbox" name="consent_preferences" value="on"{{if .ConsentPreferences}} checked{{end}}> {{ t "privacy.cookie_preferences" }}</label>

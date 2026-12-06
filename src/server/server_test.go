@@ -429,7 +429,7 @@ func TestWriteResponseTimingMiddlewarePadsEmptyResponse(t *testing.T) {
 
 func TestRequireOperatorTokenPadsSuccessfulResponse(t *testing.T) {
 	cfg := config.DefaultAppConfig()
-	cfg.Server.Token = "operator-test-token"
+	cfg.Server.Token = "adm_00000000000000000000000000000000"
 	s := &Server{appConfig: cfg}
 	s.RefreshOperatorTokenHash()
 	start := time.Now()
@@ -438,7 +438,7 @@ func TestRequireOperatorTokenPadsSuccessfulResponse(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	}))
 	req := httptest.NewRequest(http.MethodGet, "/debug/engines", nil)
-	req.Header.Set("Authorization", "Bearer operator-test-token")
+	req.Header.Set("Authorization", "Bearer adm_00000000000000000000000000000000")
 	handler.ServeHTTP(response, req)
 	if elapsed := response.committedAt.Sub(start); elapsed < authpad.Floor {
 		t.Errorf("authorized diagnostic response committed after %s, want at least %s", elapsed, authpad.Floor)

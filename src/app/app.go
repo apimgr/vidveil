@@ -550,6 +550,7 @@ var errStagedUpdateRestart = errors.New("staged update applied; restart required
 func Run(ctx context.Context, serverConfig config.ServerConfig) (runErr error) {
 	logging.UseLockedConsoleLogger()
 	startedElevated = system.IsRunningElevated()
+	applyOutputEnvironment(&serverConfig)
 	if serverConfig.Runtime.TestMode {
 		serverConfig.Server.Tor.UseNetwork = false
 		serverConfig.Server.Tor.Expose = false
@@ -585,6 +586,30 @@ func Run(ctx context.Context, serverConfig config.ServerConfig) (runErr error) {
 		requestExit(75)
 	}
 	return runErr
+}
+
+func applyOutputEnvironment(appConfig *config.ServerConfig) {
+	if appConfig == nil {
+		return
+	}
+	for _, setting := range []struct {
+		name  string
+		value **bool
+	}{
+		{name: "VIDVEIL_OUTPUT_COLOR", value: &appConfig.Output.Color},
+		{name: "VIDVEIL_OUTPUT_EMOJI", value: &appConfig.Output.Emoji},
+	} {
+		raw, exists := os.LookupEnv(setting.name)
+		if !exists || strings.TrimSpace(raw) == "" {
+			continue
+		}
+		parsed, err := config.ParseBool(raw, false)
+		if err != nil {
+			continue
+		}
+		value := parsed
+		*setting.value = &value
+	}
 }
 
 func dispatchRuntimeCommand(sub []string, configDir, dataDir, serviceLanguage string) bool {

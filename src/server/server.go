@@ -114,6 +114,7 @@ type Server struct {
 	windowLimiter      *ratelimit.WindowLimiter
 	tokenActionLimiter *ratelimit.RateLimiter
 	searchHandler      *handler.SearchHandler
+	submitOnce         *SubmitOnceStore
 	metrics            *handler.ServerMetrics
 	serverHandler      *handler.ServerHandler
 	emailService       *email.EmailService
@@ -238,6 +239,7 @@ func NewServer(appConfig *config.AppConfig, configDir, dataDir string, engineMgr
 		floodTriggered:     make(map[string]time.Time),
 		metrics:            handler.NewMetrics(appConfig, engineMgr),
 		tokenActionLimiter: ratelimit.NewRateLimiter(true, 10, 15*60),
+		submitOnce:         NewSubmitOnceStore(appConfig.Server.Session.CookieName),
 	}
 	s.maxActiveRequests.Store(int64(config.EffectiveMaxActiveRequests(appConfig.Server.Limits.MaxActiveRequests)))
 	if migrationMgr != nil && migrationMgr.GetAppDatabase() != nil {
@@ -1705,6 +1707,11 @@ func (s *Server) setupRoutes() {
 	// Keep saturation responses inside the statistics, access-log, and
 	// Prometheus instrumentation already registered on the router.
 	s.router.Use(s.activeRequestLimitMiddleware)
+	if s.submitOnce != nil {
+		s.router.Use(s.submitOnce.Middleware)
+	}
+	// Recover inside submission capture so panic responses are replayed exactly.
+	s.router.Use(guaranteedRecoverer)
 
 	// Tor hidden service request counter per AI.md PART 20
 	s.router.Use(torRequestMetricMiddleware)
@@ -2273,7 +2280,7 @@ func (s *Server) RefreshOperatorTokenHash() {
 	defer s.operatorTokenHashMu.Unlock()
 	s.operatorTokenHash = [sha256.Size]byte{}
 	s.operatorTokenSet = false
-	if s.appConfig == nil || s.appConfig.Server.Token == "" {
+	if s.appConfig == nil || !config.IsValidOperatorToken(s.appConfig.Server.Token) {
 		return
 	}
 	s.operatorTokenHash = sha256.Sum256([]byte(s.appConfig.Server.Token))

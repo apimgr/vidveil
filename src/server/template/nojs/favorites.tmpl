@@ -21,8 +21,7 @@
 
             <section class="section-card stack" aria-labelledby="favorites-import-heading">
                 <h2 class="section-card-title" id="favorites-import-heading">{{ t "favorites.import_urls" }}</h2>
-                <form action="{{ path "/favorites/import" }}" method="post" enctype="multipart/form-data" class="stack">
-                    {{if .CSRFToken}}<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">{{end}}
+                <form action="{{ path "/favorites/import" }}" method="post" enctype="multipart/form-data" class="stack">{{if .CSRFToken}}<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">{{end}}
                     <div class="form-group">
                         <label class="form-label" for="favorites-import-urls">{{ t "favorites.import_urls" }}</label>
                         <textarea id="favorites-import-urls" name="urls" rows="4" class="input"></textarea>
@@ -47,8 +46,7 @@
             <section id="favorites-clear-popover" popover class="section-card stack" aria-labelledby="favorites-clear-confirm-heading">
                 <h2 class="section-card-title" id="favorites-clear-confirm-heading">{{ t "favorites.clear" }}</h2>
                 <p>{{ t "favorites.confirm_clear" }}</p>
-                <form action="{{ path "/favorites" }}" method="post" class="cluster">
-                    {{if .CSRFToken}}<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">{{end}}
+                <form action="{{ path "/favorites" }}" method="post" class="cluster">{{if .CSRFToken}}<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">{{end}}
                     <input type="hidden" name="_method" value="DELETE">
                     <button type="button" class="btn btn-secondary" popovertarget="favorites-clear-popover" popovertargetaction="hide">{{ t "action.cancel" }}</button>
                     <button type="submit" class="btn btn-danger">{{ t "favorites.clear" }}</button>
@@ -79,8 +77,7 @@
                         {{if .Description}}<p class="video-description">{{.Description}}</p>{{end}}
                     </div>
                 </a>
-                <form action="{{ path "/favorites" }}" method="post" class="favorite-remove-form" data-action="remove-fav-form">
-                    {{if $csrf}}<input type="hidden" name="csrf_token" value="{{$csrf}}">{{end}}
+                <form action="{{ path "/favorites" }}" method="post" class="favorite-remove-form" data-action="remove-fav-form">{{if $csrf}}<input type="hidden" name="csrf_token" value="{{$csrf}}">{{end}}
                     <input type="hidden" name="_method" value="DELETE">
                     <input type="hidden" name="id" value="{{.ID}}">
                     <button type="submit" class="video-card-fav-btn video-card-fav-btn--active" data-fav-id="{{.ID}}" aria-label="{{ t "favorites.remove" }}" title="{{ t "favorites.remove" }}">&#9733;</button>

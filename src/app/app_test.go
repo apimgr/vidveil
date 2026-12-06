@@ -76,6 +76,21 @@ func TestApplySchedulerConfig(t *testing.T) {
 	}
 }
 
+func TestApplyOutputEnvironmentOverridesConfig(t *testing.T) {
+	cfg := config.DefaultAppConfig()
+	color, emoji := false, false
+	cfg.Output.Color, cfg.Output.Emoji = &color, &emoji
+	t.Setenv("VIDVEIL_OUTPUT_COLOR", "yes")
+	t.Setenv("VIDVEIL_OUTPUT_EMOJI", "off")
+	applyOutputEnvironment(cfg)
+	if cfg.Output.Color == nil || !*cfg.Output.Color {
+		t.Fatal("VIDVEIL_OUTPUT_COLOR did not override output.color")
+	}
+	if cfg.Output.Emoji == nil || *cfg.Output.Emoji {
+		t.Fatal("VIDVEIL_OUTPUT_EMOJI did not override output.emoji")
+	}
+}
+
 func TestRegisteredSchedulerTaskIDs(t *testing.T) {
 	sched := scheduler.NewScheduler()
 	for _, id := range []string{"zeta", "alpha"} {

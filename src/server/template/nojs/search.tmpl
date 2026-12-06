@@ -86,8 +86,7 @@
                         <p class="video-source">{{.Source}}</p>
                     </div>
                 </a>
-                <form action="{{ path "/favorites" }}" method="post">
-                    {{if $csrf}}<input type="hidden" name="csrf_token" value="{{$csrf}}">{{end}}
+                <form action="{{ path "/favorites" }}" method="post">{{if $csrf}}<input type="hidden" name="csrf_token" value="{{$csrf}}">{{end}}
                     {{if $isFav}}<input type="hidden" name="_method" value="DELETE">{{end}}
                     <input type="hidden" name="url" value="{{.URL}}">
                     <input type="hidden" name="title" value="{{.Title}}">

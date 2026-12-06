@@ -2047,12 +2047,37 @@ a:focus-visible {
     font-weight: 700;
 }
 
+/* Homepage lead search: keep the input and submit action together when space allows. */
+.home-search {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-3);
+    justify-content: center;
+    inline-size: 100%;
+    max-inline-size: var(--container-sm);
+    margin-inline: auto;
+}
+
+.home-search > .search-wrapper {
+    flex: 1 1 16rem;
+    min-inline-size: 0;
+}
+
+.home-search .input {
+    inline-size: 100%;
+}
+
 /* Search History */
 .search-history {
     margin-block-start: var(--space-8);
-    max-width: 500px;
-    width: 100%;
+    max-inline-size: 500px;
+    inline-size: 100%;
+    margin-inline: auto;
     display: none;
+}
+
+.search-history.is-visible {
+    display: block;
 }
 
 .history-header {
@@ -4153,6 +4178,27 @@ a:focus-visible {
   cursor: not-allowed;
 }
 
+.btn[aria-busy="true"] { pointer-events: none; }
+.btn[aria-busy="true"]::before {
+  content: "";
+  display: inline-block;
+  vertical-align: -0.125em;
+  width: 1em;
+  height: 1em;
+  border-radius: var(--radius-full);
+  border: 2px solid currentColor;
+  border-inline-end-color: var(--color-transparent);
+  animation: btn-spin 0.8s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .btn[aria-busy="true"]::before { animation-duration: 2.4s; }
+}
+
+@keyframes btn-spin {
+  to { transform: rotate(360deg); }
+}
+
 .btn-sm {
   padding: var(--space-1) var(--space-2);
   font-size: var(--font-size-xs);
@@ -4321,9 +4367,24 @@ dialog {
   color: var(--success);
 }
 
+.badge-ok {
+  background: color-mix(in srgb, var(--success) 20%, var(--color-transparent));
+  color: var(--success);
+}
+
+.badge-info {
+  background: var(--color-primary-bg);
+  color: var(--color-primary);
+}
+
 .badge-warning {
   background: color-mix(in srgb, var(--warning) 20%, var(--color-transparent));
   color: var(--warning);
+}
+
+.badge-neutral {
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
 }
 
 .badge-error {
@@ -4398,6 +4459,12 @@ dialog {
 .textarea:focus {
   border-color: var(--accent);
   box-shadow: 0 0 0 2px var(--focus-ring-shadow);
+}
+
+.input-lg {
+  min-height: 3rem;
+  padding: var(--space-3) var(--space-4);
+  font-size: var(--font-size-lg);
 }
 
 .textarea {

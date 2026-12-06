@@ -141,6 +141,10 @@ The service must limit the risk of correlating visitors with searches, leaking v
 | Tor request policy defaults to allow | Operators may explicitly deny Tor requests; this project has no eligible content records for TOR content-ID restrictions, and unavailable GeoIP data applies no country or content restrictions. |
 | Search engines are configured for the service as a whole | Visitors may choose among the available engines, while operators control which sources the service contacts. |
 
+### Health reporting
+
+The public `/server/healthz` page and API report service status in their negotiated formats. A malformed operator token or unreadable `secrets.yml` is reported as a degraded reason by name; health responses never expose credential values.
+
 ### Homepage
 
 - `title`: defaults to `vidveil`.

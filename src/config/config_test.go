@@ -664,6 +664,95 @@ func TestSaveAppConfigPermissions(t *testing.T) {
 	}
 }
 
+func TestIsValidOperatorTokenUsesExactAdminFormat(t *testing.T) {
+	if !IsValidOperatorToken("adm_0123456789ABCDEFGHIJKLMNOPQRSTUV") {
+		t.Fatal("valid 32-character base62 operator token was rejected")
+	}
+	for _, token := range []string{"", "adm_short", "adm_0123456789ABCDEFGHIJKLMNOPQRSTU!", "mtr_0123456789ABCDEFGHIJKLMNOPQRSTUV"} {
+		if IsValidOperatorToken(token) {
+			t.Errorf("invalid operator token %q was accepted", token)
+		}
+	}
+}
+
+func TestLoadAppConfigPreservesMalformedSecretsFile(t *testing.T) {
+	configDir, dataDir := t.TempDir(), t.TempDir()
+	configPath := filepath.Join(configDir, "server.yml")
+	legacyConfig := `server:
+  token: adm_0123456789ABCDEFGHIJKLMNOPQRSTUV
+  database:
+    driver: libsql
+    url: libsql://database.invalid?jwt=database-token
+    token: database-token
+  cache:
+    type: valkey
+    url: valkey://cache-user:cache-password@cache.invalid:6379/0?pwd=cache-query-password
+    username: cache-user
+    password: cache-password
+  pages:
+    contact:
+      captcha_secret_key: captcha-secret
+  notifications:
+    email:
+      smtp:
+        password: smtp-password
+  contact:
+    admin:
+      webhooks:
+        discord: https://discord.invalid/webhook-secret
+        discord_secret: webhook-secret
+  logs:
+    remote:
+      loki:
+        auth:
+          bearer_token: loki-token
+  backup:
+    encryption_password: backup-password
+  ssl:
+    letsencrypt:
+      dns_credentials:
+        cloudflare: dns-token
+  metrics:
+    auth:
+      tokens:
+        prometheus: metrics-token
+data:
+  cve:
+    api_key: cve-key
+`
+	if err := os.WriteFile(configPath, []byte(legacyConfig), 0600); err != nil {
+		t.Fatalf("write legacy config: %v", err)
+	}
+	secretsPath := filepath.Join(configDir, "secrets.yml")
+	malformed := []byte("server: [broken\n")
+	if err := os.WriteFile(secretsPath, malformed, 0600); err != nil {
+		t.Fatalf("write malformed secrets: %v", err)
+	}
+	loaded, _, err := LoadAppConfig(configDir, dataDir)
+	if err != nil {
+		t.Fatalf("LoadAppConfig with malformed secrets: %v", err)
+	}
+	if !loaded.SecretsUnreadable || loaded.Server.Token != "" {
+		t.Fatalf("malformed secrets state = unreadable:%t token-present:%t", loaded.SecretsUnreadable, loaded.Server.Token != "")
+	}
+	if loaded.Server.Database.Token != "" || loaded.Server.Database.URL != "libsql://database.invalid" || loaded.Server.Cache.Username != "" || loaded.Server.Cache.Password != "" || loaded.Server.Cache.URL != "valkey://cache.invalid:6379/0" {
+		t.Fatal("malformed secrets left database or cache credentials available")
+	}
+	if loaded.Server.Pages.Contact.CaptchaSecretKey != "" || loaded.Server.Notifications.Email.SMTP.Password != "" || len(loaded.Server.Contact.Admin.Webhooks) != 0 {
+		t.Fatal("malformed secrets left contact or SMTP credentials available")
+	}
+	if loaded.Server.Logs.Remote.Loki.Auth.BearerToken != "" || loaded.Server.Backup.EncryptionPassword != "" || !loaded.Server.Backup.PasswordUnreadable || len(loaded.Server.SSL.LetsEncrypt.DNSCredentials) != 0 || loaded.Data.CVE.APIKey != "" || loaded.Server.Metrics.Auth.Tokens.Prometheus != "" {
+		t.Fatal("malformed secrets left service credentials available")
+	}
+	got, err := os.ReadFile(secretsPath)
+	if err != nil {
+		t.Fatalf("read secrets after load: %v", err)
+	}
+	if !reflect.DeepEqual(got, malformed) {
+		t.Fatalf("LoadAppConfig changed malformed secrets file: got %q, want %q", got, malformed)
+	}
+}
+
 func TestDNSCredentialsAreEncryptedOnDiskAndHiddenFromJSON(t *testing.T) {
 	configDir := t.TempDir()
 	dataDir := t.TempDir()

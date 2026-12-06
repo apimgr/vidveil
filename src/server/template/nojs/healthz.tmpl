@@ -17,6 +17,9 @@
             <section class="section-card" aria-labelledby="health-status-title">
                 <h2 class="section-card-title" id="health-status-title">{{ t "healthz.system_health" }}</h2>
                 <div class="status-banner status-{{.StatusClass}}" role="status" aria-live="polite">{{.StatusIcon}} {{.StatusText}}</div>
+                {{if .DegradedReasons}}
+                <ul aria-label="{{ t "healthz.degraded_reasons" }}">{{range .DegradedReasons}}<li>{{.Label}}</li>{{end}}</ul>
+                {{end}}
                 {{if .Maintenance}}
                 <h3>{{ t "healthz.maintenance_title" }}</h3>
                 <p>{{.MaintenanceMessage}}</p>

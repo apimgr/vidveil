@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -114,6 +115,59 @@ func TestHealthRoutesShareCachedSnapshotBytes(t *testing.T) {
 	}
 	if response.Timestamp != "2026-12-03T12:00:00Z" || response.Uptime != "2h 16m" {
 		t.Fatalf("snapshot timestamp/uptime = %q/%q, want 2026-12-03T12:00:00Z/2h 16m", response.Timestamp, response.Uptime)
+	}
+}
+
+func TestHealthReportsCredentialDegradationInEveryFormat(t *testing.T) {
+	h := newHealthyHealthHandler(t)
+	h.appConfig.Server.Token = "malformed-token"
+	h.appConfig.SecretsUnreadable = true
+	h.refreshHealthSnapshotAt(time.Date(2026, time.December, 3, 12, 0, 0, 0, time.UTC))
+
+	jsonResponse := httptest.NewRecorder()
+	jsonRequest := httptest.NewRequest(http.MethodGet, "/server/healthz", nil)
+	jsonRequest.Header.Set("Accept", "application/json")
+	h.HealthCheck(jsonResponse, jsonRequest)
+	var body HealthResponse
+	if err := json.Unmarshal(jsonResponse.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode health response: %v", err)
+	}
+	want := []string{"server_token_invalid", "secrets_unreadable"}
+	if body.Status != "degraded" || !reflect.DeepEqual(body.DegradedReasons, want) {
+		t.Fatalf("JSON status/reasons = %q/%v, want degraded/%v", body.Status, body.DegradedReasons, want)
+	}
+
+	for _, test := range []struct {
+		name   string
+		accept string
+		path   string
+	}{
+		{name: "frontend text", accept: "text/plain", path: "/server/healthz"},
+		{name: "API text", accept: "text/plain", path: "/api/v1/server/healthz"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			response := httptest.NewRecorder()
+			request := httptest.NewRequest(http.MethodGet, test.path, nil)
+			request.Header.Set("Accept", test.accept)
+			if strings.HasPrefix(test.path, "/api/") {
+				h.APIHealthCheck(response, request)
+			} else {
+				h.HealthCheck(response, request)
+			}
+			if !strings.Contains(response.Body.String(), "degraded_reasons: "+strings.Join(want, ", ")) {
+				t.Errorf("text response missing degraded reasons %v: %s", want, response.Body.String())
+			}
+		})
+	}
+
+	setRealTemplatesFS(t)
+	h.refreshHealthSnapshotAt(time.Now().UTC())
+	htmlResponse := httptest.NewRecorder()
+	h.HealthCheck(htmlResponse, httptest.NewRequest(http.MethodGet, "/server/healthz", nil))
+	for _, label := range []string{"Invalid operator token", "Secrets file unreadable"} {
+		if !strings.Contains(htmlResponse.Body.String(), label) {
+			t.Errorf("HTML response missing reason label %q", label)
+		}
 	}
 }
 

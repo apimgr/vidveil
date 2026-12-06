@@ -161,14 +161,12 @@
         <p>{{ t "privacy.ccpa_body" }}</p>
         {{if .CCPAOptedOut}}
         <p role="status">{{ t "privacy.ccpa_status_opted_out" }}</p>
-        <form method="post" action="{{ path "/server/ccpa" }}">
-            <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+        <form method="post" action="{{ path "/server/ccpa" }}"><input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
             <input type="hidden" name="choice" value="opt-in">
             <button type="submit" class="btn btn-secondary">{{ t "privacy.ccpa_opt_in" }}</button>
         </form>
         {{else}}
-        <form method="post" action="{{ path "/server/ccpa" }}">
-            <input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
+        <form method="post" action="{{ path "/server/ccpa" }}"><input type="hidden" name="csrf_token" value="{{ .CSRFToken }}">
             <input type="hidden" name="choice" value="opt-out">
             <button type="submit" class="btn btn-primary">{{ t "privacy.ccpa_opt_out" }}</button>
         </form>

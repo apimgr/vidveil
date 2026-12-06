@@ -59,6 +59,7 @@ type ServerConfig struct {
 	RestartReasons       []string          `yaml:"-" json:"-"`
 	GeneratedSecretKeys  []string          `yaml:"-" json:"-"`
 	GeneratedServerToken bool              `yaml:"-" json:"-"`
+	SecretsUnreadable    bool              `yaml:"-" json:"-"`
 	LegacyAppSecrets     map[string]string `yaml:"-" json:"-"`
 	Runtime              RuntimeConfig     `yaml:"-" json:"-"`
 	Version              string            `yaml:"-" json:"-"`
@@ -2708,8 +2709,25 @@ func LoadAppConfig(configDir, dataDir string) (*AppConfig, string, error) {
 		fmt.Fprintf(os.Stderr, "Warning: configuration migration skipped: %v\n", migrationErr)
 	}
 
+	// A malformed secrets file is preserved and excluded from the merge so
+	// startup can continue without generating credentials over the operator's file.
+	secretsPath := filepath.Join(paths.Config, "secrets.yml")
+	secretsUnreadable := false
+	if secretData, readErr := os.ReadFile(secretsPath); readErr == nil {
+		if _, decodeErr := decodeConfigMap(secretData); decodeErr != nil {
+			secretsUnreadable = true
+			line := 1
+			if match := regexp.MustCompile(`line\s+([0-9]+)`).FindStringSubmatch(decodeErr.Error()); len(match) == 2 {
+				if parsed, parseErr := strconv.Atoi(match[1]); parseErr == nil {
+					line = parsed
+				}
+			}
+			log.Printf("ERROR: configuration file secrets.yml line %d is unreadable; credentials are unavailable until the file is repaired", line)
+		}
+	}
+
 	// Load existing config
-	data, dropins, overrides, err := loadMergedConfig(configPath)
+	data, dropins, overrides, err := loadMergedConfigFiles(configPath, !secretsUnreadable)
 	if err != nil {
 		if strings.Contains(err.Error(), "yaml:") {
 			fmt.Fprintf(os.Stderr, "Warning: failed to parse %s (%v), using default configuration\n", configPath, err)
@@ -2736,31 +2754,48 @@ func LoadAppConfig(configDir, dataDir string) (*AppConfig, string, error) {
 		cfg = DefaultAppConfig()
 		clearGeneratedSecretDefaults(cfg)
 	}
-	cfg.LegacyAppSecrets = legacySecrets
+	if !secretsUnreadable {
+		cfg.LegacyAppSecrets = legacySecrets
+	}
+	cfg.SecretsUnreadable = secretsUnreadable
+	if secretsUnreadable {
+		clearUnavailableConfigSecrets(cfg)
+	}
 	if cfg.Server.Backup.EncryptionPassword == "********" {
 		cfg.Server.Backup.EncryptionPassword = ""
 	}
-	if len(cfg.LegacyAppSecrets) == 0 {
+	if !secretsUnreadable && len(cfg.LegacyAppSecrets) == 0 {
 		cfg.LegacyAppSecrets = readLegacySecretsFromBackup(configPath)
 	}
-	if err := ensureGeneratedConfigSecrets(paths.Config, cfg); err != nil {
-		return nil, "", fmt.Errorf("ensure generated config secrets: %w", err)
+	if !secretsUnreadable {
+		if err := ensureGeneratedConfigSecrets(paths.Config, cfg); err != nil {
+			return nil, "", fmt.Errorf("ensure generated config secrets: %w", err)
+		}
 	}
 	credentialFiles := append([]string{configPath}, dropins...)
-	if _, err := os.Stat(filepath.Join(paths.Config, "secrets.yml")); err == nil {
-		credentialFiles = append(credentialFiles, filepath.Join(paths.Config, "secrets.yml"))
+	if _, err := os.Stat(secretsPath); err == nil && !secretsUnreadable {
+		credentialFiles = append(credentialFiles, secretsPath)
 	}
-	if err := persistEncryptedCredentials(credentialFiles, cfg.Server.Security.EncryptionKey); err != nil {
-		return nil, "", fmt.Errorf("protect encrypted credentials: %w", err)
+	if !secretsUnreadable {
+		if err := persistEncryptedCredentials(credentialFiles, cfg.Server.Security.EncryptionKey); err != nil {
+			return nil, "", fmt.Errorf("protect encrypted credentials: %w", err)
+		}
 	}
 	for name, value := range cfg.Server.SSL.LetsEncrypt.DNSCredentials {
+		if secretsUnreadable {
+			cfg.Server.SSL.LetsEncrypt.DNSCredentials[name] = ""
+			continue
+		}
 		plain, decryptErr := decryptDNSCredential(value, cfg.Server.Security.EncryptionKey)
 		if decryptErr != nil {
 			return nil, "", fmt.Errorf("decrypt DNS credential %s: %w", name, decryptErr)
 		}
 		cfg.Server.SSL.LetsEncrypt.DNSCredentials[name] = plain
 	}
-	backupPassword, backupPasswordErr := decryptDNSCredential(cfg.Server.Backup.EncryptionPassword, cfg.Server.Security.EncryptionKey)
+	backupPassword, backupPasswordErr := "", error(nil)
+	if !secretsUnreadable {
+		backupPassword, backupPasswordErr = decryptDNSCredential(cfg.Server.Backup.EncryptionPassword, cfg.Server.Security.EncryptionKey)
+	}
 	if backupPasswordErr != nil {
 		fmt.Fprintln(os.Stderr, "WARN: backup.password_unreadable: scheduled backups are disabled until the configured encryption key is restored")
 		cfg.Server.Backup.EncryptionPassword = ""
@@ -2789,6 +2824,24 @@ func LoadAppConfig(configDir, dataDir string) (*AppConfig, string, error) {
 	return cfg, configPath, nil
 }
 
+// IsValidOperatorToken reports whether a configured operator token has the
+// required public prefix and 32-character base62 secret.
+func IsValidOperatorToken(token string) bool {
+	if len(token) != len("adm_")+32 || !strings.HasPrefix(token, "adm_") {
+		return false
+	}
+	for _, char := range token[len("adm_"):] {
+		switch {
+		case char >= '0' && char <= '9':
+		case char >= 'A' && char <= 'Z':
+		case char >= 'a' && char <= 'z':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 func clearGeneratedSecretDefaults(cfg *AppConfig) {
 	if cfg == nil {
 		return
@@ -2797,6 +2850,45 @@ func clearGeneratedSecretDefaults(cfg *AppConfig) {
 	cfg.Server.Security.EncryptionKey = ""
 	cfg.Server.Security.EncryptionKeyVersion = 0
 	cfg.Server.Metrics.Auth.Tokens = MetricsTokensConfig{}
+}
+
+func clearUnavailableConfigSecrets(cfg *AppConfig) {
+	clearGeneratedSecretDefaults(cfg)
+	cfg.Server.Pages.Contact.CaptchaSecretKey = ""
+	cfg.Server.Notifications.Email.SMTP.Password = ""
+	cfg.Server.Contact.Admin.Webhooks = nil
+	cfg.Server.Contact.Security.Webhooks = nil
+	cfg.Server.Contact.Abuse.Webhooks = nil
+	cfg.Server.Contact.General.Webhooks = nil
+	cfg.Server.Database.Token = ""
+	cfg.Server.Database.URL = removeConnectionCredentials(cfg.Server.Database.URL)
+	cfg.Server.Cache.Username = ""
+	cfg.Server.Cache.Password = ""
+	cfg.Server.Cache.URL = removeConnectionCredentials(cfg.Server.Cache.URL)
+	cfg.Server.Logs.Remote.Loki.Auth.BearerToken = ""
+	cfg.Server.Logs.Remote.Loki.Auth.Username = ""
+	cfg.Server.Logs.Remote.Loki.Auth.Password = ""
+	cfg.Server.SSL.LetsEncrypt.DNSCredentials = nil
+	cfg.Server.Backup.EncryptionPassword = ""
+	cfg.Server.Backup.PasswordUnreadable = true
+	cfg.Data.CVE.APIKey = ""
+}
+
+func removeConnectionCredentials(raw string) string {
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	parsed.User = nil
+	query := parsed.Query()
+	for key := range query {
+		lowerKey := strings.ToLower(key)
+		if lowerKey == "pwd" || lowerKey == "jwt" || strings.Contains(lowerKey, "token") || strings.Contains(lowerKey, "password") || strings.Contains(lowerKey, "secret") || strings.Contains(lowerKey, "key") || strings.Contains(lowerKey, "auth") {
+			query.Del(key)
+		}
+	}
+	parsed.RawQuery = query.Encode()
+	return parsed.String()
 }
 
 // PeekServerListenConfig reads listen settings from the same merged server.yml

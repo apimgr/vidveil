@@ -27,10 +27,26 @@ type ServerHelpData struct {
 
 // HomepageData is the shared server-rendered and JSON homepage model.
 type HomepageData struct {
-	Title       string            `json:"title"`
-	Description string            `json:"description"`
-	Actions     []HomepageAction  `json:"actions"`
-	Sections    []HomepageSection `json:"sections"`
+	Title         string            `json:"title"`
+	Description   string            `json:"description"`
+	Badge         *HomepageBadge    `json:"badge"`
+	LeadComponent string            `json:"lead_component"`
+	Actions       []HomepageAction  `json:"actions"`
+	Stats         []HomepageStat    `json:"stats"`
+	Sections      []HomepageSection `json:"sections"`
+}
+
+// HomepageBadge is an optional real service-state indicator on the homepage.
+type HomepageBadge struct {
+	Label  string `json:"label"`
+	Status string `json:"status"`
+}
+
+// HomepageStat is one factual, server-known value shown in the homepage lead.
+type HomepageStat struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
+	Value string `json:"value"`
 }
 
 // HomepageAction is a validated call to action in the homepage header.
@@ -46,15 +62,16 @@ type HomepageSection struct {
 	ID          string         `json:"id"`
 	Title       string         `json:"title"`
 	Description string         `json:"description"`
-	Items       []HomepageItem `json:"items"`
+	Items       []HomepageItem `json:"items,omitempty"`
+	Component   string         `json:"component,omitempty"`
 }
 
 // HomepageItem is one validated link rendered within a homepage section.
 type HomepageItem struct {
-	ID          string `json:"id"`
-	Label       string `json:"label"`
-	URL         string `json:"url"`
-	Description string `json:"description"`
+	ID          string  `json:"id"`
+	Label       string  `json:"label"`
+	URL         *string `json:"url"`
+	Description string  `json:"description"`
 }
 
 // ErrorEnvelope is the common error response used by JSON API operations.

@@ -1199,12 +1199,34 @@
                           },
                           "type": "array"
                         },
+                        "badge": {
+                          "nullable": true,
+                          "properties": {
+                            "label": {
+                              "type": "string"
+                            },
+                            "status": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "label",
+                            "status"
+                          ],
+                          "type": "object"
+                        },
                         "description": {
+                          "type": "string"
+                        },
+                        "lead_component": {
                           "type": "string"
                         },
                         "sections": {
                           "items": {
                             "properties": {
+                              "component": {
+                                "type": "string"
+                              },
                               "description": {
                                 "type": "string"
                               },
@@ -1224,6 +1246,7 @@
                                       "type": "string"
                                     },
                                     "url": {
+                                      "nullable": true,
                                       "type": "string"
                                     }
                                   },
@@ -1244,8 +1267,29 @@
                             "required": [
                               "id",
                               "title",
-                              "description",
-                              "items"
+                              "description"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "stats": {
+                          "items": {
+                            "properties": {
+                              "id": {
+                                "type": "string"
+                              },
+                              "label": {
+                                "type": "string"
+                              },
+                              "value": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "label",
+                              "value"
                             ],
                             "type": "object"
                           },
@@ -1258,7 +1302,10 @@
                       "required": [
                         "title",
                         "description",
+                        "badge",
+                        "lead_component",
                         "actions",
+                        "stats",
                         "sections"
                       ],
                       "type": "object"

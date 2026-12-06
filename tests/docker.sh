@@ -81,6 +81,10 @@ server:
 EOF
 cat >"${DOCKER_TEMP_DIR}/config/yaml.d/security.yml" <<'EOF'
 server:
+  security:
+    allowlist:
+      - cidr: 127.0.0.1/32
+        description: Local Docker integration test client
   rate_limit:
     read:
       requests: 5000
@@ -598,7 +602,7 @@ CLI_BAD_TOKEN_OUTPUT=$(__docker_exec "${DOCKER_TEST_CONTAINER}" "${CLI_BIN}" --s
 if [[ "${CLI_BAD_TOKEN_OUTPUT}" == *401* || "${CLI_BAD_TOKEN_OUTPUT}" == *UNAUTHORIZED* || "${CLI_BAD_TOKEN_OUTPUT}" == *unauthorized* ]]; then
   __pass "CLI reports a clear error for an invalid API token"
 else
-  __fail "CLI invalid-token failure did not include a clear authentication error"
+  __fail "CLI invalid-token failure did not include a clear authentication error: ${CLI_BAD_TOKEN_OUTPUT}"
 fi
 unset OWNER_TOKEN OPERATOR_TOKEN AUTH_OPERATOR_KIND AUTH_OWNER_KIND OPERATOR_ROUTE OPERATOR_NO_TOKEN_STATUS OPERATOR_WRONG_TOKEN_STATUS OPERATOR_OWNER_TOKEN_STATUS OPERATOR_VALID_TOKEN_STATUS OPERATOR_QUERY_TOKEN_STATUS CLI_FAVORITES CLI_BAD_TOKEN_OUTPUT
 

@@ -177,6 +177,17 @@
       <div class="table-wrapper"><table class="data-table data-table-sm"><caption>Many rows (scroll within the wrapper)</caption><thead><tr><th scope="col">Name</th><th scope="col">Status</th></tr></thead><tbody><tr><td>First</td><td>OK</td></tr><tr><td>Second</td><td>Warning</td></tr><tr><td>Third</td><td>Error</td></tr></tbody></table></div>
     </section>
 
+    <section aria-labelledby="recent-searches-gallery">
+      <h2 id="recent-searches-gallery">Recent searches</h2>
+      <div class="search-history is-visible" aria-live="polite">
+        <div class="history-header"><span class="history-label">Recent searches</span><button type="button" class="history-clear">Clear history</button></div>
+        <div class="history-items">
+          <div class="history-item"><a class="history-link" href="#recent-searches-gallery">Search example</a><span class="history-time">Just now</span><button type="button" class="history-remove" aria-label="Delete search">×</button></div>
+          <div class="history-item"><a class="history-link" href="#recent-searches-gallery">Another example</a><span class="history-time">5 minutes ago</span><button type="button" class="history-remove" aria-label="Delete search">×</button></div>
+        </div>
+      </div>
+    </section>
+
     <section aria-labelledby="modal-gallery">
       <h2 id="modal-gallery">Modal and popover</h2>
       <dialog open aria-labelledby="gallery-modal-title" aria-modal="true"><header class="modal-header"><h3 class="modal-title" id="gallery-modal-title">Open modal</h3><form method="dialog"><button class="modal-close" aria-label="Close">×</button></form></header><div class="modal-body"><p>Open state, focusable controls, and dialog content.</p><button class="btn btn-primary">Primary action</button></div><footer class="modal-footer"><form method="dialog"><button class="btn btn-secondary">Cancel</button></form></footer></dialog>

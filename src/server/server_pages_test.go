@@ -48,15 +48,16 @@ func TestHomepageAPIAndHTMLShareCanonicalContent(t *testing.T) {
 	var payload struct {
 		OK   bool `json:"ok"`
 		Data struct {
-			Title       string `json:"title"`
-			Description string `json:"description"`
-			Sections    []any  `json:"sections"`
+			Title         string `json:"title"`
+			Description   string `json:"description"`
+			LeadComponent string `json:"lead_component"`
+			Sections      []any  `json:"sections"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(apiResponse.Body.Bytes(), &payload); err != nil {
 		t.Fatalf("decode homepage response: %v", err)
 	}
-	if !payload.OK || payload.Data.Title != "vidveil" || payload.Data.Description != i18n.Translate("es", "homepage.description") || payload.Data.Sections == nil || len(payload.Data.Sections) != 0 {
+	if !payload.OK || payload.Data.Title != "vidveil" || payload.Data.Description != i18n.Translate("es", "homepage.description") || payload.Data.LeadComponent != "Search and suggestions" || payload.Data.Sections == nil || len(payload.Data.Sections) != 1 {
 		t.Fatalf("homepage API data = %+v, want the canonical default model", payload.Data)
 	}
 
@@ -73,11 +74,12 @@ func TestHomepageAPIAndHTMLShareCanonicalContent(t *testing.T) {
 	for _, expected := range []string{
 		`<main id="main-content" class="site-main page-home">`,
 		`<div class="container stack">`,
-		`<header class="page-header text-center">`,
+		`<header class="page-header text-center stack">`,
 		`<h1 class="page-title">` + payload.Data.Title + `</h1>`,
 		`<p class="page-lead">` + payload.Data.Description + `</p>`,
-		`id="homepage-section-search"`,
-		`id="search-history"`,
+		`class="home-search"`,
+		`id="homepage-section-recent-searches"`,
+		`data-home-history`,
 		`name="q"`,
 		`href="/static/css/common.css`,
 		`href="/static/css/components.css`,
@@ -86,6 +88,9 @@ func TestHomepageAPIAndHTMLShareCanonicalContent(t *testing.T) {
 		if !strings.Contains(body, expected) {
 			t.Errorf("GET /: homepage missing %q", expected)
 		}
+	}
+	if strings.Contains(body, `class="section-card`) || strings.Contains(body, `homepage-section-title-recent-searches`) {
+		t.Error("GET /: tool homepage wrapped a functional component in a card or heading")
 	}
 	for _, unwanted := range []string{"engine-stats", "bang-hint"} {
 		if strings.Contains(body, unwanted) {
@@ -105,10 +110,10 @@ func TestHomepageAPIAndHTMLShareCanonicalContent(t *testing.T) {
 	noJSBody := noJSResponse.Body.String()
 	for _, expected := range []string{
 		`<main id="main-content" class="site-main page-home">`,
-		`<header class="page-header text-center">`,
+		`<header class="page-header text-center stack">`,
 		`<h1 class="page-title">` + payload.Data.Title + `</h1>`,
 		`<p class="page-lead">` + payload.Data.Description + `</p>`,
-		`id="homepage-section-search"`,
+		`class="home-search"`,
 		`name="q"`,
 	} {
 		if !strings.Contains(noJSBody, expected) {

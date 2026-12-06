@@ -20,6 +20,9 @@
                     <span class="status-icon">{{.StatusIcon}}</span>
                     <span class="status-text">{{.StatusText}}</span>
                 </div>
+                {{if .DegradedReasons}}
+                <ul aria-label="{{ t "healthz.degraded_reasons" }}">{{range .DegradedReasons}}<li>{{.Label}}</li>{{end}}</ul>
+                {{end}}
                 {{if .Maintenance}}
                 <h3>{{ t "healthz.maintenance_title" }}</h3>
                 <p>{{.MaintenanceMessage}}</p>

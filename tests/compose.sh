@@ -60,15 +60,18 @@ if ! command -v python3 >/dev/null 2>&1; then
   exit 69
 fi
 
-for COMPOSE_RESOURCE in "${COMPOSE_PROJECT_NAME}-app" "${COMPOSE_PROJECT_NAME}-cache"; do
+TEST_RUN_NAME="${COMPOSE_PROJECT_NAME}-$(python3 -c 'import secrets; print(secrets.token_hex(4))')"
+export TEST_RUN_NAME
+
+for COMPOSE_RESOURCE in "${TEST_RUN_NAME}-app" "${TEST_RUN_NAME}-cache"; do
   if docker container inspect "${COMPOSE_RESOURCE}" >/dev/null 2>&1; then
     echo "ERROR: container ${COMPOSE_RESOURCE} already exists; refusing to alter another stack" >&2
     exit 1
   fi
 done
 
-if docker network inspect "${COMPOSE_PROJECT_NAME}" >/dev/null 2>&1; then
-  echo "ERROR: network ${COMPOSE_PROJECT_NAME} already exists; refusing to alter another stack" >&2
+if docker network inspect "${TEST_RUN_NAME}" >/dev/null 2>&1; then
+  echo "ERROR: network ${TEST_RUN_NAME} already exists; refusing to alter another stack" >&2
   exit 1
 fi
 
@@ -113,6 +116,7 @@ __cleanup_compose_test() {
 
   if [ "${COMPOSE_TEST_STARTED}" -eq 1 ]; then
     if ! timeout -k 30 "${COMPOSE_TIMEOUT}" docker compose \
+      -p "${TEST_RUN_NAME}" \
       --project-directory "${COMPOSE_TEMP_DIR}" \
       -f "${COMPOSE_TEMP_DIR}/docker-compose.yml" down --volumes --remove-orphans; then
       echo "ERROR: failed to stop the Compose test stack" >&2
@@ -138,6 +142,7 @@ trap 'exit 143' TERM
 echo "Starting the Docker Compose integration stack on 172.17.0.1:${TEST_HOST_PORT}..."
 COMPOSE_TEST_STARTED=1
 timeout -k 30 "${COMPOSE_TIMEOUT}" docker compose \
+  -p "${TEST_RUN_NAME}" \
   --project-directory "${COMPOSE_TEMP_DIR}" \
   -f "${COMPOSE_TEMP_DIR}/docker-compose.yml" \
   up --detach --wait --wait-timeout "${COMPOSE_WAIT_TIMEOUT}"

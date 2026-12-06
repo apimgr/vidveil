@@ -176,6 +176,14 @@ func TestHomepageMarkupClassesHaveStyles(t *testing.T) {
 		main := string(body[mainStart : mainEnd+len(`</main>`)])
 		for _, attribute := range classAttribute.FindAllStringSubmatch(main, -1) {
 			for _, className := range strings.Fields(attribute[1]) {
+				if className == "badge-{{.Badge.Status}}" {
+					for _, status := range []string{"ok", "info", "warning", "neutral"} {
+						if !cssClasses["badge-"+status] {
+							t.Errorf("%s has no stylesheet rule for badge status %q", path, status)
+						}
+					}
+					continue
+				}
 				if strings.HasPrefix(className, "page-") || cssClasses[className] {
 					continue
 				}

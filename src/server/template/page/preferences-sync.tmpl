@@ -31,8 +31,7 @@
         </section>
         <section class="section-card" aria-labelledby="sync-import-heading">
             <h2 class="section-card-title" id="sync-import-heading">{{ t "prefs.sync_import" }}</h2>
-            <form method="post" action="{{ path "/server/preferences/sync" }}">
-                <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+            <form method="post" action="{{ path "/server/preferences/sync" }}"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
                 <div class="form-group">
                     <label for="sync-import-code">{{ t "prefs.sync_import_label" }}</label>
                     <input class="form-input" type="text" id="sync-import-code" name="code" placeholder="{{ t "prefs.sync_import_placeholder" }}">

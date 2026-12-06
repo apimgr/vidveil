@@ -12,9 +12,17 @@
     {{template "public/header" .}}
     <main id="main-content" class="site-main page-home">
         <div class="container stack">
-            <header class="page-header text-center">
+            <header class="page-header text-center stack">
+                {{if .Badge}}<p><span class="badge badge-{{.Badge.Status}}">{{.Badge.Label}}</span></p>{{end}}
                 <h1 class="page-title">{{.Title}}</h1>
                 <p class="page-lead">{{.Description}}</p>
+                {{if eq .LeadComponent "Search and suggestions"}}<form action="{{ path "/search" }}" method="get" class="home-search" role="search">
+                    <label for="homepage-search-query" class="visually-hidden">{{ t "a11y.search_query" }}</label>
+                    <div class="search-wrapper">
+                        <input class="input input-lg" id="homepage-search-query" name="q" type="search" placeholder="{{ t "search.placeholder" }}" required>
+                    </div>
+                    <button class="btn btn-primary btn-lg" type="submit">{{ t "search.button" }}</button>
+                </form>{{end}}
                 {{if .Actions}}
                 <div class="cluster">
                     {{range .Actions}}
@@ -23,32 +31,29 @@
                 </div>
                 {{end}}
             </header>
-            <section class="section-card stack" id="homepage-section-search" aria-labelledby="homepage-section-title-search">
-                <h2 id="homepage-section-title-search">{{ t "search.button" }}</h2>
-                <form action="{{ path "/search" }}" method="get" class="form-group" role="search">
-                    <label for="homepage-search-query" class="form-label">{{ t "a11y.search_query" }}</label>
-                    <input class="input" id="homepage-search-query" name="q" type="search" placeholder="{{ t "search.placeholder" }}" required>
-                    <div class="cluster">
-                        <button class="btn btn-primary" type="submit">{{ t "search.button" }}</button>
-                    </div>
-                </form>
-            </section>
+            {{if .Stats}}
+            <dl class="stats-grid grid text-center">
+                {{range .Stats}}<div><dt>{{.Label}}</dt><dd>{{.Value}}</dd></div>{{end}}
+            </dl>
+            {{end}}
             {{range .Sections}}
+            {{if not .Component}}
             {{$sectionID := .ID}}
-            <section class="section-card stack" id="homepage-section-{{.ID}}" aria-labelledby="homepage-section-title-{{.ID}}">
-                <h2 id="homepage-section-title-{{.ID}}">{{.Title}}</h2>
-                <p class="text-muted">{{.Description}}</p>
+            <section class="stack" id="homepage-section-{{.ID}}" aria-labelledby="homepage-section-title-{{.ID}}">
+                <h2 class="text-center" id="homepage-section-title-{{.ID}}">{{.Title}}</h2>
+                <p class="text-muted text-center">{{.Description}}</p>
                 <ul class="hub-list grid">
                     {{range .Items}}
                     <li class="hub-item">
-                        <a class="hub-link" id="homepage-item-{{$sectionID}}-{{.ID}}" href="{{.URL}}">
+                        {{if .URL}}<a class="hub-link" id="homepage-item-{{$sectionID}}-{{.ID}}" href="{{.URL}}">{{else}}<div class="hub-link" id="homepage-item-{{$sectionID}}-{{.ID}}">{{end}}
                             <span class="hub-title">{{.Label}}</span>
                             <span class="hub-desc">{{.Description}}</span>
-                        </a>
+                        {{if .URL}}</a>{{else}}</div>{{end}}
                     </li>
                     {{end}}
                 </ul>
             </section>
+            {{end}}
             {{end}}
         </div>
     </main>

@@ -1309,7 +1309,7 @@ function handleDownloadClick(event, downloadUrl) {
 
     function initHomePage() {
         var homeInput = document.getElementById('search-input');
-        homeHistoryDiv = document.getElementById('search-history');
+        homeHistoryDiv = document.querySelector('[data-home-history]');
 
         if (!homeInput) return; // Not on home page
 
@@ -1321,20 +1321,6 @@ function handleDownloadClick(event, downloadUrl) {
     }
 
     function handleSearchSubmit(form) {
-        var btn = form.querySelector('button[type="submit"]') || form.querySelector('button');
-        if (!btn) return true;
-        if (btn.disabled) return false;
-        // Keep the submitter enabled until the browser starts its native GET
-        // navigation; Chromium can cancel that action if the submit event
-        // disables the active button synchronously.
-        window.setTimeout(function() { btn.disabled = true; }, 0);
-
-        if (btn.classList.contains('search-btn--compact') || btn.querySelector('svg')) {
-            btn.classList.add('btn-loading');
-        } else {
-            btn.innerHTML = '<span class="btn-spinner"></span> ' + getAppI18n().searchSearching;
-        }
-
         // Hide all autocomplete dropdowns
         if (window.hideAllAutocomplete) window.hideAllAutocomplete();
 
@@ -1413,13 +1399,14 @@ function handleDownloadClick(event, downloadUrl) {
 
     function formatTimeAgo(timestamp) {
         var seconds = Math.floor((Date.now() - timestamp) / 1000);
-        if (seconds < 60) return 'just now';
+        var i18n = getAppI18n();
+        if (seconds < 60) return i18n.timeNow || '';
         var minutes = Math.floor(seconds / 60);
-        if (minutes < 60) return minutes + 'm ago';
+        if (minutes < 60) return (i18n.timeMinutes || '').replace('{count}', minutes);
         var hours = Math.floor(minutes / 60);
-        if (hours < 24) return hours + 'h ago';
+        if (hours < 24) return (i18n.timeHours || '').replace('{count}', hours);
         var days = Math.floor(hours / 24);
-        if (days < 7) return days + 'd ago';
+        if (days < 7) return (i18n.timeDays || '').replace('{count}', days);
         return new Date(timestamp).toLocaleDateString();
     }
 
@@ -1445,14 +1432,18 @@ function handleDownloadClick(event, downloadUrl) {
         });
         history = deduped;
 
-        var html = '<div class="history-header"><span class="history-label">Recent Searches</span><button type="button" data-action="home-clear-history" class="history-clear" aria-label="Clear search history">Clear</button></div>';
+        var i18n = getAppI18n();
+        var historyLabel = escapeHtmlUtil(i18n.recentSearches || '');
+        var clearLabel = escapeHtmlUtil(i18n.clearHistory || '');
+        var deleteLabel = escapeHtmlUtil(i18n.deleteItem || '');
+        var html = '<div class="history-header"><span class="history-label">' + historyLabel + '</span><button type="button" data-action="home-clear-history" class="history-clear" aria-label="' + clearLabel + '">' + clearLabel + '</button></div>';
         html += '<div class="history-items">';
 
         history.slice(0, 8).forEach(function(item) {
             html += '<div class="history-item">';
             html += '<a href="/search?q=' + encodeURIComponent(item.query) + '" class="history-link" data-action="search-spinner">' + escapeHtmlUtil(item.query) + '</a>';
             html += '<span class="history-time">' + formatTimeAgo(item.timestamp) + '</span>';
-            html += '<button type="button" data-action="home-remove-history" data-query="' + escapeHtmlUtil(item.query) + '" class="history-remove" aria-label="Remove from history">×</button>';
+            html += '<button type="button" data-action="home-remove-history" data-query="' + escapeHtmlUtil(item.query) + '" class="history-remove" aria-label="' + deleteLabel + '">×</button>';
             html += '</div>';
         });
 
@@ -2548,6 +2539,9 @@ function handleDownloadClick(event, downloadUrl) {
             if (statusText) statusText.textContent = formatResultCount(allResults.length) + ' (' + appI18n.searchStreaming + ')';
             if (engineStatus) engineStatus.textContent = fmtI18n(appI18n.searchEnginesResponding, {count: formatSearchNumber(enginesWithResults.size)});
         } else {
+            document.querySelectorAll('form[data-action="filters-submit"][data-submitting]').forEach(function(form) {
+                setSubmitBusy(form, false);
+            });
             var msg = formatResultCount(totalResults);
             if (minDuration > 0) {
                 msg += ' ' + fmtI18n(appI18n.searchMinimumDuration, {minutes: formatSearchNumber(Math.floor(minDuration / 60))});
@@ -3779,35 +3773,83 @@ function renderFavoritesGrid(list) {
 }
 window.renderFavoritesGrid = renderFavoritesGrid;
 
-// AI.md PART 16 "Buttons" - single-submit-only. Any submit button carrying
-// data-loading-text is locked at its current width, disabled and relabelled the
-// moment its form submits, so a double click can never post twice. Enhancement
-// only: without JS the form still posts normally, just without the lock.
-// Re-enabled by restoreSubmitButton() when a JS-intercepted request settles.
-function lockSubmitButton(btn) {
-    if (!btn || btn.disabled || !btn.dataset.loadingText) return;
-    btn.style.minWidth = btn.getBoundingClientRect().width + 'px';
-    btn.dataset.idleText = btn.textContent;
-    btn.textContent = btn.dataset.loadingText;
-    btn.setAttribute('aria-busy', 'true');
-    btn.disabled = true;
+// Every native form submits once; buttons remain enabled so their name/value
+// stays in FormData and the browser can complete native navigation.
+function setSubmitBusy(form, busy) {
+    if (!form || !form.elements) return;
+    if (busy) form.dataset.submitting = 'true';
+    else delete form.dataset.submitting;
+    Array.from(form.elements).filter(function(element) { return element.type === 'submit'; }).forEach(function(button) {
+        if (busy) {
+            if (button.dataset.idleText === undefined) {
+                button.dataset.idleText = button.textContent;
+                if (button.hasAttribute('aria-label')) button.dataset.idleAriaLabel = button.getAttribute('aria-label');
+            }
+            button.style.minWidth = button.getBoundingClientRect().width + 'px';
+            button.setAttribute('aria-busy', 'true');
+            button.setAttribute('aria-disabled', 'true');
+            var loadingText = button.dataset.loadingText || getAppI18n().submitting || 'Submitting...';
+            button.setAttribute('aria-label', loadingText);
+            if (button.tagName === 'INPUT') {
+                var indicator = button.nextElementSibling;
+                if (!indicator || indicator.dataset.submitStatus !== 'true') {
+                    indicator = document.createElement('span');
+                    indicator.className = 'status-text';
+                    indicator.setAttribute('role', 'status');
+                    indicator.dataset.submitStatus = 'true';
+                    var spinner = document.createElement('span');
+                    spinner.className = 'btn-spinner';
+                    spinner.setAttribute('aria-hidden', 'true');
+                    indicator.appendChild(spinner);
+                    button.insertAdjacentElement('afterend', indicator);
+                }
+                var spinner = indicator.querySelector('.btn-spinner');
+                indicator.replaceChildren(document.createTextNode(loadingText), spinner);
+            } else {
+                button.textContent = loadingText;
+            }
+        } else {
+            button.removeAttribute('aria-busy');
+            button.removeAttribute('aria-disabled');
+            if (button.dataset.idleAriaLabel !== undefined) {
+                button.setAttribute('aria-label', button.dataset.idleAriaLabel);
+                delete button.dataset.idleAriaLabel;
+            } else {
+                button.removeAttribute('aria-label');
+            }
+            var indicator = button.nextElementSibling;
+            if (button.tagName === 'INPUT' && indicator && indicator.dataset.submitStatus === 'true') indicator.remove();
+            if (button.dataset.idleText !== undefined) {
+                if (button.tagName !== 'INPUT') button.textContent = button.dataset.idleText;
+                delete button.dataset.idleText;
+            }
+            button.style.minWidth = '';
+        }
+    });
 }
-function restoreSubmitButton(btn) {
-    if (!btn || !btn.dataset.idleText) return;
-    btn.textContent = btn.dataset.idleText;
-    btn.removeAttribute('aria-busy');
-    btn.disabled = false;
-}
-window.restoreSubmitButton = restoreSubmitButton;
+window.restoreSubmitButton = function(button) {
+    if (button && button.form) setSubmitBusy(button.form, false);
+};
+
+document.addEventListener('submit', function(event) {
+    var form = event.target;
+    if (!form || !form.elements || form.method === 'dialog') return;
+    if (form.dataset.submitting) {
+        event.preventDefault();
+        return;
+    }
+    setSubmitBusy(form, true);
+}, true);
+
+window.addEventListener('pageshow', function(event) {
+    if (!event.persisted) return;
+    document.querySelectorAll('form[data-submitting]').forEach(function(form) {
+        setSubmitBusy(form, false);
+    });
+});
 
 document.addEventListener('submit', function(e) {
     var form = e.target;
-    if (form && form.querySelectorAll) {
-        var pending = form.querySelectorAll('button[data-loading-text]');
-        for (var i = 0; i < pending.length; i++) {
-            lockSubmitButton(pending[i]);
-        }
-    }
     var el = e.target.closest('[data-action]');
     if (!el) return;
     if (el.dataset.action === 'search-submit') {
@@ -3847,6 +3889,8 @@ document.addEventListener('submit', function(e) {
             }
         }).catch(function() {
             el.submit();
+        }).finally(function() {
+            setSubmitBusy(el, false);
         });
     }
     if (el.dataset.action === 'favorite-toggle-form') {
@@ -3891,6 +3935,8 @@ document.addEventListener('submit', function(e) {
             }
         }).catch(function() {
             el.submit();
+        }).finally(function() {
+            setSubmitBusy(el, false);
         });
     }
 });
@@ -4318,6 +4364,8 @@ onReady(function() {
                 form.elements.theme.value = nextTheme(next);
             } catch (error) {
                 form.submit();
+            } finally {
+                setSubmitBusy(form, false);
             }
         });
     });

@@ -324,13 +324,12 @@ func TestReportingHeadersUseSeparateDefaultAndNELGroups(t *testing.T) {
 	}
 }
 
-func TestNewServer_RegistersBrandingRefreshAndSeedsDefaultOGImage(t *testing.T) {
+func TestNewServerKeepsBrandingRefreshInternalAndSeedsDefaultOGImage(t *testing.T) {
 	s := newTestServer(t)
-	if _, err := s.scheduler.GetTask("branding_refresh"); err != nil {
-		t.Fatalf("branding refresh task was not registered: %v", err)
-	}
-	if task, err := s.scheduler.GetTask("owner_idle_purge"); err != nil || task.Schedule != "@daily" {
-		t.Fatalf("idle owner purge task = %#v, %v; want daily task", task, err)
+	for _, id := range []string{"branding_refresh", "owner_idle_purge"} {
+		if _, err := s.scheduler.GetTask(id); err == nil {
+			t.Fatalf("unexpected task %q was registered", id)
+		}
 	}
 	if !s.brandingImages.Has("og-1200x630.png") {
 		t.Fatal("embedded OpenGraph fallback image was not generated")

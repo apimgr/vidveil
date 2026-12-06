@@ -312,6 +312,66 @@ func TestFavoritesPageRevealsImportedPrimaryTokenOnlyWithViewContext(t *testing.
 	}
 }
 
+func TestFavoritesPageLinksFollowOpenNewTabPreference(t *testing.T) {
+	schema, err := database.NewSchemaManager(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = schema.Close() }()
+	if err := schema.EnsureSchema(); err != nil {
+		t.Fatal(err)
+	}
+	manager, err := apitoken.NewManager(schema.GetAppDatabase(), strings.Repeat("61", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, err := manager.IssuePrimary(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newAPITestHandler()
+	h.SetDatabase(schema.GetAppDatabase())
+	h.SetOwnerTokenManager(manager)
+	if err := h.addFavorite(owner.OwnerID, "https://example.test/video", "Saved video", "", "", "example"); err != nil {
+		t.Fatal(err)
+	}
+	setRealTemplatesFS(t)
+
+	for _, test := range []struct {
+		name       string
+		userAgent  string
+		preference string
+		wantTarget bool
+	}{
+		{name: "same tab browser", userAgent: "Mozilla/5.0", preference: "0", wantTarget: false},
+		{name: "new tab browser", userAgent: "Mozilla/5.0", preference: "1", wantTarget: true},
+		{name: "same tab no-JS", userAgent: "Lynx/2.8.9rel.1", preference: "0", wantTarget: false},
+		{name: "new tab no-JS", userAgent: "Lynx/2.8.9rel.1", preference: "1", wantTarget: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodGet, "/favorites", nil)
+			request.Header.Set("Accept", "text/html")
+			request.Header.Set("User-Agent", test.userAgent)
+			request.AddCookie(&http.Cookie{Name: apitoken.OwnerCookieName, Value: owner.Token})
+			request.AddCookie(&http.Cookie{Name: openNewTabCookieName, Value: test.preference})
+			response := httptest.NewRecorder()
+			h.FavoritesPage(response, request)
+			if response.Code != http.StatusOK {
+				t.Fatalf("favorites page status = %d, body = %s", response.Code, response.Body.String())
+			}
+			link := `href="https://example.test/video"`
+			if test.wantTarget {
+				link += ` target="_blank"`
+			} else {
+				link += ` rel="noopener noreferrer nofollow"`
+			}
+			if !strings.Contains(response.Body.String(), link) {
+				t.Fatalf("favorite link missing preference-specific attributes %q", link)
+			}
+		})
+	}
+}
+
 func TestFavoritesImportEmptyPasteDoesNotCreateOwner(t *testing.T) {
 	schema, err := database.NewSchemaManager(":memory:")
 	if err != nil {

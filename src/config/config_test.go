@@ -53,9 +53,6 @@ func TestDefaultAppConfig(t *testing.T) {
 	if cfg.Server.Branding.Title != "Vidveil" {
 		t.Errorf("Expected title 'Vidveil', got '%s'", cfg.Server.Branding.Title)
 	}
-	if cfg.Server.Branding.RefreshInterval != "24h" {
-		t.Errorf("Expected daily branding refresh interval, got %q", cfg.Server.Branding.RefreshInterval)
-	}
 	if cfg.Server.SEO.Sitemap.MaxURLs != 50000 || cfg.Server.SEO.Sitemap.IncludeImages {
 		t.Errorf("Expected always-on sitemap defaults 50000/no images, got %+v", cfg.Server.SEO.Sitemap)
 	}

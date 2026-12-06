@@ -50,7 +50,7 @@ owner_token:       vidveil_owner_token_ab5213f6
 | Preview playback | On or off | On |
 | Preview start delay | 0, 200, 500, or 1000 milliseconds | 0 |
 | Results per page | 0 (infinite scrolling), 20, 50, or 100 | Infinite scrolling |
-| Open results in a new tab | On or off | On |
+| Open search results and Favorites in a new tab | On or off | On |
 | Show preview before opening a result | On or off | On |
 | Show AI-generated content | On or off | Off |
 | Default duration filter | Any, short, medium, long | Any |

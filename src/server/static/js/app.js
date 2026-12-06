@@ -3749,7 +3749,8 @@ function renderFavoritesGrid(list) {
         card.setAttribute('role', 'listitem');
         card.setAttribute('data-source', f.source || '');
         card.setAttribute('data-fav-id', f.id);
-        var html = '<a href="' + escapeHtmlUtil(f.url) + '" rel="noopener noreferrer nofollow" aria-label="' +
+        var targetAttr = userPrefs.openNewTab !== false ? ' target="_blank"' : '';
+        var html = '<a href="' + escapeHtmlUtil(f.url) + '"' + targetAttr + ' rel="noopener noreferrer nofollow" aria-label="' +
             escapeHtmlUtil((f.title || untitledLabel) + ' - ' + (f.source || '')) + '">';
         var favoriteThumb = f.thumbnail ? apiURL('/proxy/thumbnails?url=' + encodeURIComponent(f.thumbnail)) : '/static/images/placeholder.svg';
         var favoritePreview = f.preview_url ? apiURL('/proxy/videos?url=' + encodeURIComponent(f.preview_url)) : '';

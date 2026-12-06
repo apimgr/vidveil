@@ -1300,6 +1300,26 @@ func run(ctx context.Context) error {
 	// Register all built-in tasks per AI.md PART 18
 	go urlvar.RefreshPublicIP()
 	var cacheWarmServer *server.Server
+	torHealthTask := scheduler.TaskFunc(nil)
+	if torSvc.IsAvailable() {
+		torHealthTask = func(ctx context.Context) error {
+			running := torSvc.IsRunning()
+			if !running {
+				if err := torSvc.Restart(ctx); err != nil {
+					svcmetrics.SetTorState(torSvc.IsEnabled(), torSvc.IsRunning(),
+						torSvc.GetStatus() == tor.TorServiceStatusConnected)
+					return fmt.Errorf("restart unhealthy Tor service: %w", err)
+				}
+			}
+			running = torSvc.IsRunning()
+			circuit := torSvc.GetStatus() == tor.TorServiceStatusConnected
+			svcmetrics.SetTorState(torSvc.IsEnabled(), running, circuit)
+			if !running || !circuit {
+				return fmt.Errorf("tor service is not connected after health check")
+			}
+			return nil
+		}
+	}
 	serviceManager := svcmgr.NewServiceManager(appName, "", paths.Config, paths.Data)
 	if err := sched.RegisterBuiltinTasks(scheduler.BuiltinTaskFuncs{
 		SSLRenewal: func(ctx context.Context) error {
@@ -1416,6 +1436,20 @@ func run(ctx context.Context) error {
 			if removedChallenges > 0 {
 				logger.Info("expired CAPTCHA challenges removed", map[string]interface{}{"count": removedChallenges})
 			}
+			idleDays := appConfig.Server.Tokens.IdlePurgeDays
+			if idleDays > 0 {
+				manager, err := apitoken.NewManager(store, appConfig.Server.Security.EncryptionKey)
+				if err != nil {
+					return fmt.Errorf("initialize idle owner purge: %w", err)
+				}
+				purged, err := manager.PurgeIdleOwners(cleanupCtx, idleDays)
+				if err != nil {
+					return fmt.Errorf("purge idle owners: %w", err)
+				}
+				if purged > 0 {
+					logger.Info("idle owner identities purged", map[string]interface{}{"count": purged})
+				}
+			}
 			return nil
 		},
 		IPBlockCleanup: func(ctx context.Context) error { return ipBlockSvc.CleanupExpired(ctx) },
@@ -1483,35 +1517,22 @@ func run(ctx context.Context) error {
 			return nil
 		},
 		HealthcheckSelf: func(ctx context.Context) error {
-			// Self health check per PART 13
 			if err := store.Read(ctx, func(readCtx context.Context, db dbstore.Reader) error { return db.PingContext(readCtx) }); err != nil {
 				return fmt.Errorf("database health check failed: %w", err)
 			}
 			if !sched.IsRunning() {
 				return fmt.Errorf("scheduler health check failed: scheduler is stopped")
 			}
-			return nil
-		},
-		TorHealth: func(ctx context.Context) error {
-			// Tor health check per PART 31 - only if hidden service enabled
-			// Per PART 31: Tor supports hidden service and optional outbound network routing
-			if torSvc == nil {
-				// Refresh the PART 20 Tor gauges even when Tor is absent so a
-				// scrape reports a definite 0 instead of a stale value.
-				svcmetrics.SetTorState(false, false, false)
-				return nil
+			listener, useTLS := httpListener, false
+			if httpsListener != nil {
+				listener, useTLS = httpsListener, true
 			}
-			running := torSvc.IsRunning()
-			// A connected status means Tor finished bootstrap and published the
-			// hidden service descriptor, which requires a live circuit.
-			circuit := torSvc.GetStatus() == tor.TorServiceStatusConnected
-			svcmetrics.SetTorState(torSvc.IsEnabled(), running, circuit)
-			// Check if Tor service is running
-			if !running {
-				return fmt.Errorf("tor service is not running")
+			if listener == nil {
+				return fmt.Errorf("self health check has no bound HTTP listener")
 			}
-			return nil
+			return probeLocalHealthEndpoint(ctx, listener, useTLS, appConfig.Server.BaseURL)
 		},
+		TorHealth: torHealthTask,
 		I2PHealth: i2pHealthTask,
 		UpdateCheck: func(ctx context.Context) error {
 			// Update check per AI.md PART 18/22 — daily at 06:00
@@ -2968,6 +2989,47 @@ func localUpdateHealthURL(listener net.Listener, useTLS bool) (string, error) {
 		protocol = "https"
 	}
 	return protocol + "://" + net.JoinHostPort(host, strconv.Itoa(address.Port)) + "/server/healthz.json", nil
+}
+
+func probeLocalHealthEndpoint(ctx context.Context, listener net.Listener, useTLS bool, basePath string) error {
+	address, ok := listener.Addr().(*net.TCPAddr)
+	if !ok || address.Port < 1 {
+		return fmt.Errorf("self health check requires a bound TCP listener")
+	}
+	host := "127.0.0.1"
+	if address.IP != nil && !address.IP.IsUnspecified() {
+		host = address.IP.String()
+	} else if address.IP != nil && address.IP.To4() == nil {
+		host = "::1"
+	}
+	protocol := "http"
+	if useTLS {
+		protocol = "https"
+	}
+	path := strings.TrimRight(basePath, "/") + "/server/healthz"
+	endpoint := protocol + "://" + net.JoinHostPort(host, strconv.Itoa(address.Port)) + path
+	transport := &http.Transport{Proxy: nil}
+	if useTLS {
+		transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+	}
+	client := &http.Client{Transport: transport, Timeout: 5 * time.Second}
+	defer transport.CloseIdleConnections()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return fmt.Errorf("create local health request: %w", err)
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		return fmt.Errorf("request local health endpoint: %w", err)
+	}
+	if response.StatusCode != http.StatusOK {
+		_ = response.Body.Close()
+		return fmt.Errorf("local health endpoint returned HTTP %d", response.StatusCode)
+	}
+	if err := response.Body.Close(); err != nil {
+		return fmt.Errorf("close local health response: %w", err)
+	}
+	return nil
 }
 
 func waitForLocalUpdateReadiness(listener net.Listener, useTLS bool, timeout time.Duration) error {

@@ -495,16 +495,16 @@ func TestRegisterBuiltinTasks_SSLRenewalRegistered(t *testing.T) {
 func TestRegisterBuiltinTasks_MultipleTasksRegistered(t *testing.T) {
 	s := NewScheduler()
 	if err := s.RegisterBuiltinTasks(BuiltinTaskFuncs{
-		SSLRenewal:           func(_ context.Context) error { return nil },
-		GeoIPUpdate:          func(_ context.Context) error { return nil },
-		BlocklistUpdate:      func(_ context.Context) error { return nil },
-		CVEUpdate:            func(_ context.Context) error { return nil },
-		LogRotation:          func(_ context.Context) error { return nil },
-		BackupDaily:          func(_ context.Context) error { return nil },
-		HealthcheckSelf:      func(_ context.Context) error { return nil },
-		HealthProbe:          func(_ context.Context) error { return nil },
-		KeyserverRetry:       func(_ context.Context) error { return nil },
-		PublicIPRefresh:      func(_ context.Context) error { return nil },
+		SSLRenewal:      func(_ context.Context) error { return nil },
+		GeoIPUpdate:     func(_ context.Context) error { return nil },
+		BlocklistUpdate: func(_ context.Context) error { return nil },
+		CVEUpdate:       func(_ context.Context) error { return nil },
+		LogRotation:     func(_ context.Context) error { return nil },
+		BackupDaily:     func(_ context.Context) error { return nil },
+		HealthcheckSelf: func(_ context.Context) error { return nil },
+		HealthProbe:     func(_ context.Context) error { return nil },
+		KeyserverRetry:  func(_ context.Context) error { return nil },
+		PublicIPRefresh: func(_ context.Context) error { return nil },
 	}); err != nil {
 		t.Fatalf("RegisterBuiltinTasks: %v", err)
 	}
@@ -549,6 +549,16 @@ func TestRegisterBuiltinTasks_TokenCleanupAndTorHealth(t *testing.T) {
 	}
 	if _, err := s.GetTask("session_cleanup"); err == nil {
 		t.Error("session_cleanup must not be registered (not in PART 18 spec)")
+	}
+}
+
+func TestRegisterBuiltinTasks_OmitsTorHealthWhenTorUnavailable(t *testing.T) {
+	s := NewScheduler()
+	if err := s.RegisterBuiltinTasks(BuiltinTaskFuncs{}); err != nil {
+		t.Fatalf("RegisterBuiltinTasks: %v", err)
+	}
+	if _, err := s.GetTask("tor_health"); err == nil {
+		t.Fatal("tor_health task was registered without an available Tor service")
 	}
 }
 

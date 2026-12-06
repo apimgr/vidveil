@@ -57,7 +57,7 @@
             {{$csrf := .CSRFToken}}
             {{range .Favorites}}
             <div class="video-card" role="listitem" data-source="{{.Source}}" data-fav-id="{{.ID}}">
-                <a class="card-link" href="{{.URL}}" rel="noopener noreferrer nofollow" aria-label="{{.Title}} - {{.Source}}">
+                <a class="card-link" href="{{.URL}}" {{if $.OpenNewTab}}target="_blank" {{end}}rel="noopener noreferrer nofollow" aria-label="{{.Title}} - {{.Source}}">
                     {{if .Thumbnail}}<img class="thumb-static" src="{{ path $.APIBase }}/proxy/thumbnails?url={{urlquery .Thumbnail}}" alt="" loading="lazy">{{else}}<img class="thumb-static" src="{{ path "/static/images/placeholder.svg" }}" alt="" loading="lazy">{{end}}
                     <div class="video-info">
                         <h2 class="video-title">{{.Title}}</h2>

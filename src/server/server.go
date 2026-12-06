@@ -293,8 +293,21 @@ func NewServer(appConfig *config.AppConfig, configDir, dataDir string, engineMgr
 	s.brandingRefreshWG.Add(1)
 	go func() {
 		defer s.brandingRefreshWG.Done()
-		if err := s.RefreshBrandingImages(brandingCtx); err != nil && brandingCtx.Err() == nil {
-			log.Printf("initial branding image refresh failed")
+		refresh := func() {
+			if err := s.RefreshBrandingImages(brandingCtx); err != nil && brandingCtx.Err() == nil {
+				log.Printf("branding image refresh failed")
+			}
+		}
+		refresh()
+		ticker := time.NewTicker(24 * time.Hour)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-brandingCtx.Done():
+				return
+			case <-ticker.C:
+				refresh()
+			}
 		}
 	}()
 	if sched != nil {
@@ -331,32 +344,6 @@ func NewServer(appConfig *config.AppConfig, configDir, dataDir string, engineMgr
 					s.logger.Error("disk check task disable failed", map[string]interface{}{"error": err.Error()})
 				}
 			}
-		}
-		interval := parseDuration(appConfig.Server.Branding.RefreshInterval, 24*time.Hour)
-		if interval <= 0 {
-			interval = 24 * time.Hour
-		}
-		if err := sched.RegisterTask("branding_refresh", "Branding Image Refresh", "Refresh and resize configured branding images", "@every "+interval.String(), func(ctx context.Context) error {
-			return s.RefreshBrandingImages(ctx)
-		}); err != nil {
-			log.Printf("branding image refresh task registration failed: %v", err)
-		}
-		if err := sched.RegisterTask("owner_idle_purge", "Idle Owner Purge", "Remove owner tokens for owners with no favorites after the configured idle period", "@daily", func(ctx context.Context) error {
-			idleDays := appConfig.Server.Tokens.IdlePurgeDays
-			if idleDays <= 0 || s.migrationMgr == nil {
-				return nil
-			}
-			manager, err := apitoken.NewManager(s.migrationMgr.GetAppDatabase(), appConfig.Server.Security.EncryptionKey)
-			if err != nil {
-				return err
-			}
-			purged, err := manager.PurgeIdleOwners(ctx, idleDays)
-			if err == nil && purged > 0 {
-				log.Printf("purged %d idle owner identities", purged)
-			}
-			return err
-		}); err != nil {
-			log.Printf("idle owner purge task registration failed: %v", err)
 		}
 		if err := sched.RegisterTask("security_cleanup", "Security Report Cleanup", "Delete expired reports and old audit mirror rows", "30 3 * * *", func(ctx context.Context) error {
 			if _, err := pgp.CleanupRetiredPrivateKey(configDir, time.Now().UTC()); err != nil {

@@ -347,6 +347,7 @@ func (h *SearchHandler) FavoritesPage(w http.ResponseWriter, r *http.Request) {
 			"ActiveNav":     "favorites",
 			"Favorites":     favs,
 			"HasOwner":      ownerID != "",
+			"OpenNewTab":    h.getRequestOpenNewTab(r),
 			"TokenReveal":   tokenReveal,
 			"BuildDateTime": BuildDateTime(),
 		})

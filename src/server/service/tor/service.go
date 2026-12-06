@@ -776,6 +776,14 @@ func (s *TorService) IsEnabled() bool {
 	return s.status != TorServiceStatusDisabled && s.status != TorServiceStatusNoTorBinary
 }
 
+// IsAvailable reports whether a Tor executable can be found for this service.
+func (s *TorService) IsAvailable() bool {
+	s.mu.RLock()
+	cfg := s.torConfig
+	s.mu.RUnlock()
+	return findTorBinary(cfg) != ""
+}
+
 // IsRunning returns whether Tor process is actually running
 func (s *TorService) IsRunning() bool {
 	s.mu.RLock()

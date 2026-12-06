@@ -242,6 +242,27 @@ func TestWaitForLocalUpdateReadinessRequiresSuccessfulHealthResponse(t *testing.
 	}
 }
 
+func TestProbeLocalHealthEndpointUsesBasePathAndRequiresOK(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = listener.Close() }()
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/mounted/server/healthz" || r.Method != http.MethodGet {
+			t.Errorf("self health request = %s %s", r.Method, r.URL.Path)
+		}
+		w.WriteHeader(http.StatusOK)
+	})}
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(func() { _ = server.Close() })
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := probeLocalHealthEndpoint(ctx, listener, false, "/mounted/"); err != nil {
+		t.Fatalf("probeLocalHealthEndpoint: %v", err)
+	}
+}
+
 func TestStartupDirectoriesToOwn(t *testing.T) {
 	root := t.TempDir()
 	paths := &config.AppPaths{

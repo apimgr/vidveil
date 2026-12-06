@@ -132,11 +132,8 @@ type ServerBrandingConfig struct {
 	// Logo is a local file path or remote URL for the header logo; empty = embedded default.
 	Logo string `yaml:"logo"`
 	// Favicon is a local file path or remote URL for the favicon; empty = embedded default.
-	Favicon string `yaml:"favicon"`
-	// RefreshInterval controls the internal scheduler refresh interval for remote images.
-	// Defaults to daily; local image sources are also reprocessed at this interval.
-	RefreshInterval string                `yaml:"refresh_interval"`
-	Content         BrandingContentConfig `yaml:"content"`
+	Favicon string                `yaml:"favicon"`
+	Content BrandingContentConfig `yaml:"content"`
 }
 
 type BrandingContentConfig struct {
@@ -2153,10 +2150,9 @@ func DefaultAppConfig() *AppConfig {
 				Blocklists:     BlocklistsConfig{Enabled: true, AutoUpdate: true, Action: "reject", LogBlocked: true, ExtraSources: []BlocklistSource{}},
 			},
 			Branding: ServerBrandingConfig{
-				Title:           "Vidveil",
-				Tagline:         "Privacy-first video search",
-				Description:     "Privacy-respecting adult video search",
-				RefreshInterval: "24h",
+				Title:       "Vidveil",
+				Tagline:     "Privacy-first video search",
+				Description: "Privacy-respecting adult video search",
 			},
 			SEO: SEOConfig{
 				TitleSeparator: " - ",

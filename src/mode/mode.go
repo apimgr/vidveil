@@ -35,7 +35,7 @@ func (m AppMode) String() string {
 	case AppModeDevelopment:
 		return "development"
 	case AppModeDebug:
-		return "development"
+		return "debug"
 	default:
 		return "production"
 	}
@@ -108,7 +108,7 @@ func IsDebugEnabled() bool {
 }
 
 // AppModeString returns mode string with debug suffix if enabled
-// Example: "production", "production [debugging]", "development [debugging]"
+// Example: "production", "development", "debug [debugging]"
 // Per AI.md PART 1: Function names must reveal intent
 func AppModeString() string {
 	s := currentMode.String()

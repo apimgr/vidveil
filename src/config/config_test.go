@@ -3,6 +3,7 @@ package config
 
 import (
 	"encoding/json"
+	"errors"
 	"math"
 	"os"
 	"path/filepath"
@@ -1384,11 +1385,47 @@ func TestGetPublicURL(t *testing.T) {
 	if got := cfg.GetPublicURL(); got != "https://public.example.com:8080" {
 		t.Errorf("GetPublicURL with TLS = %q, want HTTPS URL", got)
 	}
+	cfg.Server.SSL.Enabled = false
+	cfg.Server.Port = "8080,8443"
+	if got := cfg.GetPublicURL(); got != "https://public.example.com:8443" {
+		t.Errorf("GetPublicURL with dual ports = %q, want HTTPS URL on the second port", got)
+	}
 	if got := buildPublicURL("", "http", "8080", "/prefix/"); got != "" {
 		t.Errorf("buildPublicURL unresolved host = %q, want empty", got)
 	}
 	if got := buildPublicURL("2001:4860:4860::8888", "https", "443", "/prefix/"); got != "https://[2001:4860:4860::8888]/prefix" {
 		t.Errorf("buildPublicURL IPv6 = %q", got)
+	}
+}
+
+func TestInitialServerConfigCreationAndModeUpdate(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "server.yml")
+	if err := CreateInitialServerConfig(path); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0600 {
+		t.Errorf("server.yml permissions = %04o, want 0600", info.Mode().Perm())
+	}
+	if err := SetServerMode(path, "debug"); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var loaded AppConfig
+	if err := yaml.Unmarshal(data, &loaded); err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Server.Mode != "debug" || loaded.Server.Address != "[::]" {
+		t.Errorf("updated config mode/address = %q/%q, want debug/[::]", loaded.Server.Mode, loaded.Server.Address)
+	}
+	if err := CreateInitialServerConfig(path); !errors.Is(err, os.ErrExist) {
+		t.Errorf("second initial config creation error = %v, want os.ErrExist", err)
 	}
 }
 
@@ -1415,6 +1452,38 @@ func TestResolveFQDNFromSourcesLeavesUnresolvedHostEmpty(t *testing.T) {
 		if !isLoopback(host) {
 			t.Errorf("isLoopback(%q) = false, want true", host)
 		}
+	}
+}
+
+func TestNormalizeDomainEntry(t *testing.T) {
+	tests := []struct {
+		name    string
+		input   string
+		want    string
+		changed bool
+	}{
+		{name: "scheme path port and case", input: " https://MyApp.com:8443/path?x=1#top ", want: "myapp.com", changed: true},
+		{name: "bare trailing dot", input: "Example.COM.", want: "example.com", changed: true},
+		{name: "bare normalized host", input: "example.com", want: "example.com"},
+		{name: "unsupported scheme", input: "ftp://example.com", changed: true},
+		{name: "userinfo", input: "https://user@example.com", changed: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got, changed := NormalizeDomainEntry(test.input)
+			if got != test.want || changed != test.changed {
+				t.Errorf("NormalizeDomainEntry(%q) = (%q, %t), want (%q, %t)", test.input, got, changed, test.want, test.changed)
+			}
+		})
+	}
+}
+
+func TestConfiguredDomainsNormalizesAndDeduplicates(t *testing.T) {
+	t.Setenv("DOMAIN", "https://Example.com:8443/path, example.com., ftp://ignored.example, https://user@ignored.example")
+	got := ConfiguredDomains()
+	want := []string{"example.com"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("ConfiguredDomains() = %q, want %q", got, want)
 	}
 }
 

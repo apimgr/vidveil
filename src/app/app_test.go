@@ -1034,6 +1034,29 @@ func TestPrintBashCompletions_ContainsHelpFlag(t *testing.T) {
 	}
 }
 
+func TestMaintenanceCompletionsListSupportedCommands(t *testing.T) {
+	commands := []string{"backup", "restore", "update", "mode", "setup", "pgp", "security", "secret", "token", "data", "compliance", "scheduler", "email", "tor"}
+	completions := []struct {
+		name string
+		fn   func(string)
+	}{
+		{name: "bash", fn: printBashCompletions},
+		{name: "zsh", fn: printZshCompletions},
+		{name: "fish", fn: printFishCompletions},
+		{name: "powershell", fn: printPowerShellCompletions},
+	}
+	for _, completion := range completions {
+		t.Run(completion.name, func(t *testing.T) {
+			output := captureStdout(func() { completion.fn("vidveil") })
+			for _, command := range commands {
+				if !strings.Contains(output, command) {
+					t.Errorf("%s completions omit maintenance command %q", completion.name, command)
+				}
+			}
+		})
+	}
+}
+
 // ── printZshCompletions ───────────────────────────────────────────────────────
 
 func TestPrintZshCompletions_ContainsBinaryName(t *testing.T) {
@@ -1408,23 +1431,57 @@ func TestHandleShellCommand_Completions_AutoDetect(t *testing.T) {
 	}
 }
 
-// ── handleMaintenanceCommand (setup sub-command, no os.Exit) ─────────────────
+// Setup and mode persistence are covered by config package tests. The CLI setup
+// flow requires privilege-dependent authorization and interactive confirmation.
 
-func TestHandleMaintenanceCommand_Setup_NoPanic(t *testing.T) {
-	out := captureStdout(func() {
-		handleMaintenanceCommand("setup", "", "", "")
-	})
-	if out == "" {
-		t.Error("handleMaintenanceCommand setup: empty output")
+func TestSetupDatabaseIsEmptyChecksEveryTable(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "setup.db")
+	writer, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, statement := range []string{
+		"CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT)",
+		"CREATE TABLE resources (id INTEGER PRIMARY KEY, value TEXT)",
+		"INSERT INTO resources (value) VALUES ('existing')",
+	} {
+		if _, err := writer.Exec(statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	readOnly, err := database.OpenReadOnlySQLite(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = readOnly.Close() }()
+	empty, err := setupDatabaseIsEmpty(readOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if empty {
+		t.Fatal("database with resource rows was reported empty because settings was empty")
 	}
 }
 
-func TestHandleMaintenanceCommand_Setup_ContainsServerYML(t *testing.T) {
-	out := captureStdout(func() {
-		handleMaintenanceCommand("setup", "", "", "")
-	})
-	if !strings.Contains(out, "server.yml") {
-		t.Error("handleMaintenanceCommand setup: output does not mention server.yml")
+func TestConfigurationRecoveryAdviceInspectsConfigWithoutWriting(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "server.yml")
+	original := []byte("server: [invalid\n")
+	if err := os.WriteFile(path, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	advice := configurationRecoveryAdvice(path)
+	if !strings.Contains(advice, "invalid YAML") || !strings.Contains(advice, "Repair its syntax manually") {
+		t.Fatalf("recovery guidance did not diagnose invalid YAML: %s", advice)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != string(original) {
+		t.Fatal("recovery guidance modified the existing configuration")
 	}
 }
 
@@ -1476,74 +1533,6 @@ func TestHandleMaintenanceCommand_Backup_WithPassword_NoPanic(t *testing.T) {
 
 	captureStdout(func() {
 		handleMaintenanceCommand("backup", "", cfgDir, dataDir)
-	})
-}
-
-// TestHandleMaintenanceCommand_ModeOn enables maintenance mode (writes flag file).
-func TestHandleMaintenanceCommand_ModeOn_NoPanic(t *testing.T) {
-	base := t.TempDir()
-	cfgDir := base + "/config"
-	dataDir := base + "/data"
-	if err := os.MkdirAll(cfgDir, 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(dataDir, 0755); err != nil {
-		t.Fatal(err)
-	}
-
-	captureStdout(func() {
-		handleMaintenanceCommand("mode", "on", cfgDir, dataDir)
-	})
-}
-
-// TestHandleMaintenanceCommand_ModeOff disables maintenance mode.
-func TestHandleMaintenanceCommand_ModeOff_NoPanic(t *testing.T) {
-	base := t.TempDir()
-	cfgDir := base + "/config"
-	dataDir := base + "/data"
-	if err := os.MkdirAll(cfgDir, 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(dataDir, 0755); err != nil {
-		t.Fatal(err)
-	}
-
-	captureStdout(func() {
-		handleMaintenanceCommand("mode", "off", cfgDir, dataDir)
-	})
-}
-
-// TestHandleMaintenanceCommand_ModeTrue covers the "true" alias.
-func TestHandleMaintenanceCommand_ModeTrue_NoPanic(t *testing.T) {
-	base := t.TempDir()
-	cfgDir := base + "/config"
-	dataDir := base + "/data"
-	if err := os.MkdirAll(cfgDir, 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(dataDir, 0755); err != nil {
-		t.Fatal(err)
-	}
-
-	captureStdout(func() {
-		handleMaintenanceCommand("mode", "true", cfgDir, dataDir)
-	})
-}
-
-// TestHandleMaintenanceCommand_ModeFalse covers the "false" alias.
-func TestHandleMaintenanceCommand_ModeFalse_NoPanic(t *testing.T) {
-	base := t.TempDir()
-	cfgDir := base + "/config"
-	dataDir := base + "/data"
-	if err := os.MkdirAll(cfgDir, 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(dataDir, 0755); err != nil {
-		t.Fatal(err)
-	}
-
-	captureStdout(func() {
-		handleMaintenanceCommand("mode", "false", cfgDir, dataDir)
 	})
 }
 

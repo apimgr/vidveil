@@ -24,6 +24,8 @@ Common options:
   --shell <completions|init|help>
   --service <command>
   --maintenance <command>
+  Maintenance commands: backup, restore, update, mode, setup, pgp, security,
+    secret, token, data, compliance, scheduler, email, tor
   --maintenance scheduler <list|show|run|enable|disable|history>
   --update [check|yes|branch <stable|beta|devel>]
   tor <command>

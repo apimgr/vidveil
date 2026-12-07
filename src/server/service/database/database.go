@@ -622,7 +622,7 @@ func OpenReadOnlySQLite(path string) (*AppDatabase, error) {
 		_ = readDB.Close()
 		return nil, err
 	}
-	return &AppDatabase{readDB: readDB, driver: DriverSQLite}, nil
+	return &AppDatabase{db: readDB, readDB: readDB, driver: DriverSQLite}, nil
 }
 
 // openLibSQL opens a libsql/Turso remote database connection per AI.md PART 3.

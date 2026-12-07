@@ -673,7 +673,9 @@ func dispatchMaintenanceCommand(arguments []string, configDir, dataDir string) b
 		return true
 	}
 	maintenanceArgument := ""
-	if (arguments[0] == "data" || arguments[0] == "security" || arguments[0] == "email" || (arguments[0] == "backup" && len(arguments) > 1 && arguments[1] == "test")) && len(arguments) > 1 {
+	if arguments[0] == "mode" || arguments[0] == "setup" {
+		maintenanceArgument = strings.Join(arguments[1:], " ")
+	} else if (arguments[0] == "data" || arguments[0] == "security" || arguments[0] == "email" || (arguments[0] == "backup" && len(arguments) > 1 && arguments[1] == "test")) && len(arguments) > 1 {
 		maintenanceArgument = strings.Join(arguments[1:], " ")
 	} else if len(arguments) > 1 && !strings.HasPrefix(arguments[1], "--") {
 		maintenanceArgument = arguments[1]
@@ -2342,7 +2344,8 @@ Server Configuration:
 
 Service Management:
 --service CMD                          - Service management (run --service help for details)
---maintenance CMD                      - Maintenance operations (run --maintenance help for details)
+--maintenance {backup|restore|update|mode|setup|pgp|security|secret|token|data|compliance|scheduler|email|tor}
+                                       - Maintenance operations
 --maintenance scheduler CMD            - Scheduler: list, show, run, enable, disable, history
 --update [CMD]                         - Check/perform updates (run --update help for details)
 
@@ -2639,7 +2642,7 @@ func printInit(shell, binaryName string) {
 func printBashCompletions(binaryName string) {
 	fmt.Printf(`_%s_completions() {
     local cur="${COMP_WORDS[COMP_CWORD]}"
-    local opts="--help --version --shell --config --data --cache --log --backup --pid --address --port --baseurl --mode --status --daemon --debug --i2p --color --lang --service --maintenance --update tor"
+    local opts="--help --version --shell --config --data --cache --log --backup --pid --address --port --baseurl --mode --status --daemon --debug --i2p --color --lang --service --maintenance backup restore update mode setup pgp security secret token data compliance scheduler email tor --help --update tor"
     COMPREPLY=($(compgen -W "$opts" -- "$cur"))
 }
 complete -F _%s_completions %s
@@ -2670,7 +2673,7 @@ _arguments \
     '--color[Color output]:color:(auto yes no)' \
     '--lang[Output language]:code:' \
     '--service[Service command]:command:(start stop restart reload status --install --uninstall --disable)' \
-    '--maintenance[Maintenance command]:command:(backup restore update mode setup)' \
+    '--maintenance[Maintenance command]:command:(backup restore update mode setup pgp security secret token data compliance scheduler email tor help --help)' \
     '--update[Update command]:command:(check yes branch)' \
     '1:command:(tor)' \
     '2:tor command:(status validate restart regenerate vanity import-keys help)'
@@ -2697,7 +2700,7 @@ complete -c %s -l debug -d 'Enable debug mode'
 complete -c %s -l color -d 'Color output' -xa 'auto yes no'
 complete -c %s -l lang -d 'Output language'
 complete -c %s -l service -d 'Service command' -xa 'start stop restart reload status --install --uninstall --disable'
-complete -c %s -l maintenance -d 'Maintenance command' -xa 'backup restore update mode setup'
+complete -c %s -l maintenance -d 'Maintenance command' -xa 'backup restore update mode setup pgp security secret token data compliance scheduler email tor help --help'
 complete -c %s -l update -d 'Update command' -xa 'check yes branch'
 complete -c %s -n '__fish_use_subcommand' -a tor -d 'Tor hidden service management'
 complete -c %s -n '__fish_seen_subcommand_from tor' -a 'status validate restart regenerate vanity import-keys help'
@@ -2710,7 +2713,10 @@ func printPowerShellCompletions(binaryName string) {
     $completions = @(
         '--help', '--version', '--shell', '--config', '--data', '--cache',
         '--log', '--backup', '--pid', '--address', '--port', '--baseurl', '--mode',
-			'--status', '--daemon', '--debug', '--i2p', '--color', '--lang', '--service', '--maintenance', '--update', 'check', 'yes', 'branch', 'tor'
+        '--status', '--daemon', '--debug', '--i2p', '--color', '--lang', '--service', '--maintenance',
+        'backup', 'restore', 'update', 'mode', 'setup', 'pgp', 'security', 'secret', 'token',
+        'data', 'compliance', 'scheduler', 'email', 'tor', 'help', '--help',
+        '--update', 'check', 'yes', 'branch'
     )
     $completions | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
         [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
@@ -3258,6 +3264,138 @@ func backupTestPassword(files []string) (string, error) {
 	return promptPassword("Enter backup password: "), nil
 }
 
+type setupCompleteError struct{}
+
+func (setupCompleteError) Error() string {
+	return "Setup is complete. Edit server.yml directly and restart the server. For root-only operator-recovery guidance, run: sudo vidveil --maintenance setup"
+}
+
+func handleMaintenanceSetup(configDir, dataDir string) error {
+	paths := config.GetAppPaths(configDir, dataDir)
+	serverPath := filepath.Join(paths.Config, "server.yml")
+	legacyPath := filepath.Join(paths.Config, "server.yaml")
+	if _, err := os.Lstat(serverPath); err == nil {
+		if !system.IsRunningAsRoot() {
+			return setupCompleteError{}
+		}
+		fmt.Println(configurationRecoveryAdvice(serverPath))
+		return nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("inspect server configuration: %w", err)
+	}
+	if _, err := os.Lstat(legacyPath); err == nil {
+		if !system.IsRunningAsRoot() {
+			return setupCompleteError{}
+		}
+		fmt.Println(configurationRecoveryAdvice(legacyPath))
+		return nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("inspect legacy server configuration: %w", err)
+	}
+	databasePath := config.SQLiteDatabasePath("", paths.Data)
+	if _, err := os.Stat(databasePath); err == nil {
+		readOnly, openErr := database.OpenReadOnlySQLite(databasePath)
+		if openErr != nil {
+			return fmt.Errorf("check existing database without modifying it: %w", openErr)
+		}
+		empty, checkErr := setupDatabaseIsEmpty(readOnly)
+		_ = readOnly.Close()
+		if checkErr != nil {
+			return fmt.Errorf("check existing database without modifying it: %w", checkErr)
+		}
+		if !empty && !system.IsRunningAsRoot() {
+			return setupCompleteError{}
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("inspect database: %w", err)
+	}
+	if system.IsRunningAsRoot() {
+		fmt.Printf("Creating missing configuration at %s. Type SETUP to confirm: ", serverPath)
+		if promptLine("") != "SETUP" {
+			fmt.Println("Setup cancelled.")
+			return nil
+		}
+	}
+	if err := config.CreateInitialServerConfig(serverPath); err != nil {
+		return fmt.Errorf("create initial server configuration: %w", err)
+	}
+	fmt.Printf("Created %s. Review it, then restart the service after configuration changes.\n", serverPath)
+	return nil
+}
+
+func setupDatabaseIsEmpty(db *database.AppDatabase) (bool, error) {
+	var tables []string
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := db.Read(ctx, func(readCtx context.Context, readDB dbstore.Reader) error {
+		rows, err := readDB.QueryContext(readCtx, "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var name string
+			if err := rows.Scan(&name); err != nil {
+				_ = rows.Close()
+				return err
+			}
+			tables = append(tables, name)
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		if err := rows.Close(); err != nil {
+			return err
+		}
+		for _, table := range tables {
+			quotedTable := strings.ReplaceAll(table, `"`, `""`)
+			var row int
+			err := readDB.QueryRowContext(readCtx, `SELECT 1 FROM "`+quotedTable+`" LIMIT 1`).Scan(&row)
+			if err == nil {
+				return errSetupDatabaseHasData
+			}
+			if !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		if errors.Is(err, errSetupDatabaseHasData) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
+}
+
+var errSetupDatabaseHasData = errors.New("setup database contains rows")
+
+func configurationRecoveryAdvice(path string) string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Sprintf("Cannot read existing configuration at %s: %v. Check file ownership and permissions, then inspect the service logs. No files were changed.", path, err)
+	}
+	var document yaml.Node
+	if err := yaml.Unmarshal(data, &document); err != nil {
+		return fmt.Sprintf("Configuration at %s has invalid YAML: %v. Repair its syntax manually, then restart the service. Credentials, database, tokens, and runtime data were not changed.", path, err)
+	}
+	if len(document.Content) == 0 || document.Content[0].Kind != yaml.MappingNode {
+		return fmt.Sprintf("Configuration at %s must have a YAML mapping at its root. Repair the structure manually, then restart the service. Credentials, database, tokens, and runtime data were not changed.", path)
+	}
+	root := document.Content[0]
+	var server *yaml.Node
+	for i := 0; i+1 < len(root.Content); i += 2 {
+		if root.Content[i].Value == "server" {
+			server = root.Content[i+1]
+			break
+		}
+	}
+	if server != nil && server.Kind != yaml.MappingNode {
+		return fmt.Sprintf("Configuration at %s has a non-mapping server section. Repair server: manually, then restart the service. Credentials, database, tokens, and runtime data were not changed.", path)
+	}
+	return fmt.Sprintf("Configuration at %s has valid YAML structure. If startup still fails, inspect server.mode, server.address, server.port, server.database, TLS paths, and the service logs. Check secrets.yml permissions separately. Recovery is read-only; credentials, database, tokens, and runtime data were not changed.", path)
+}
+
 func handleMaintenanceCommand(cmd, arg, configDir, dataDir string) {
 	binaryName := filepath.Base(os.Args[0])
 	maint := maintenance.NewMaintenanceManager(configDir, dataDir, version.GetVersion())
@@ -3457,43 +3595,31 @@ func handleMaintenanceCommand(cmd, arg, configDir, dataDir string) {
 		fmt.Println(restoreCompletionMessage(command, detected))
 
 	case "mode":
-		// Per AI.md PART 5 "Sensitive Operations": --maintenance mode requires
-		// server.token OR root (no empty-database exception - it changes live
-		// server behavior, not data).
+		if arg != "production" && arg != "development" && arg != "debug" {
+			fmt.Fprintf(os.Stderr, "Usage: %s --maintenance mode <production|development|debug>\n", binaryName)
+			requestExit(2)
+		}
 		if err := authorizeSensitiveOperation(configDir, dataDir); err != nil {
 			fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" %v\n", err)
 			requestExit(1)
 		}
 
-		if arg == "" {
-			fmt.Println(terminal.StatusIcon(false) + " Missing mode argument")
-			fmt.Println("   Usage: vidveil --maintenance mode <on|off>")
+		paths := config.GetAppPaths(configDir, dataDir)
+		if err := config.SetServerMode(filepath.Join(paths.Config, "server.yml"), arg); err != nil {
+			fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Failed to update server mode: %v\n", err)
 			requestExit(1)
 		}
-
-		// Parse boolean per AI.md (1, yes, true, enable, enabled, on)
-		enabled := false
-		switch strings.ToLower(arg) {
-		case "1", "yes", "true", "enable", "enabled", "on":
-			enabled = true
-		case "0", "no", "false", "disable", "disabled", "off":
-			enabled = false
-		default:
-			fmt.Printf(terminal.StatusIcon(false)+" Invalid mode value: %s\n", arg)
-			fmt.Println("   Valid values: on, off, true, false, yes, no, enable, disable")
-			requestExit(1)
-		}
-
-		if err := maint.SetMaintenanceMode(enabled); err != nil {
-			fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Failed: %v\n", err)
-			requestExit(1)
-		}
+		fmt.Printf("Server mode set to %s. Restart the service to apply it: %s --service restart\n", arg, binaryName)
 
 	case "setup":
-		// Configuration is entirely via server.yml — no admin web UI exists.
-		fmt.Println("VidVeil has no admin web UI. All configuration is via server.yml.")
-		fmt.Println("Edit /etc/apimgr/vidveil/server.yml to configure the server.")
-		fmt.Printf("Restart the service after making changes: %s --service restart\n", binaryName)
+		if arg != "" {
+			fmt.Fprintf(os.Stderr, "Usage: %s --maintenance setup\n", binaryName)
+			requestExit(2)
+		}
+		if err := handleMaintenanceSetup(configDir, dataDir); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			requestExit(1)
+		}
 
 	case "compliance":
 		// Per AI.md PART 5 "Compliance Routes": operators run
@@ -3572,7 +3698,7 @@ func handleMaintenanceCommand(cmd, arg, configDir, dataDir string) {
       backup test [file]               Verify archive without touching live data
   %s --maintenance restore [file]     Restore from backup (prompts if encrypted)
   %s --maintenance update             Check and apply updates
-  %s --maintenance mode <on|off>      Enable/disable maintenance mode
+  %s --maintenance mode <production|development|debug>  Set server mode
   %s --maintenance compliance report  Show regulatory compliance summary
   %s --maintenance pgp <action>       Manage the security PGP keypair
   %s --maintenance secret rotate <n>  Rotate installation_secret or encryption_key
@@ -3585,7 +3711,7 @@ func handleMaintenanceCommand(cmd, arg, configDir, dataDir string) {
                                       Export one owner's data (GDPR)
   %s --maintenance data delete --owner <prefix> [--yes]
                                       Delete one owner's data (GDPR erasure)
-  %s --maintenance setup              Show configuration instructions
+  %s --maintenance setup              Initialize or inspect configuration
 
 PGP actions (AI.md PART 12 "GPG Keypair Management"):
   generate                            Generate the security keypair
@@ -3617,7 +3743,7 @@ Examples:
   %s --maintenance backup backup.tar      # Backup to specific file
   %s --maintenance restore            # Restore from most recent
   %s --maintenance restore backup.tar.gz.enc  # Restore an encrypted archive
-  %s --maintenance mode on            # Enable maintenance mode
+  %s --maintenance mode development   # Set configured server mode
   %s --maintenance pgp generate       # Generate the security keypair
   %s --maintenance pgp rotate         # Rotate the security keypair
   %s --maintenance pgp publish        # Publish the public key to keyservers
@@ -3629,7 +3755,7 @@ Examples:
 
 	default:
 		fmt.Printf(terminal.StatusIcon(false)+" Unknown maintenance command: %s\n", cmd)
-		fmt.Printf("\nUsage: %s --maintenance [backup|restore|update|mode|compliance|pgp|secret|token|security|setup|--help]\n\nRun '%s --maintenance --help' for detailed help.\n", binaryName, binaryName)
+		fmt.Printf("\nUsage: %s --maintenance [backup|restore|update|mode|setup|pgp|security|secret|token|data|compliance|scheduler|email|tor|--help]\n\nRun '%s --maintenance --help' for detailed help.\n", binaryName, binaryName)
 		requestExit(1)
 	}
 }

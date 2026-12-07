@@ -26,7 +26,7 @@ type ServerBannerInfo struct {
 func serverBanner(info ServerBannerInfo) common.Banner {
 	translate := func(key string) string { return i18n.Translate(info.Lang, key) }
 	modeIcon := "🔒"
-	if strings.HasPrefix(info.AppMode, "development") {
+	if strings.HasPrefix(info.AppMode, "development") || strings.HasPrefix(info.AppMode, "debug") {
 		modeIcon = "🔧"
 	}
 	banner := common.Banner{Micro: info.AppName}

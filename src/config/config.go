@@ -23,6 +23,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
@@ -4477,6 +4478,116 @@ func sparseLogsConfig(logs LogsConfig) LogsConfig {
 	return logs
 }
 
+func CreateInitialServerConfig(path string) error {
+	if _, err := os.Lstat(path); err == nil {
+		return os.ErrExist
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("inspect server configuration: %w", err)
+	}
+
+	parent := filepath.Dir(path)
+	dirPerm := os.FileMode(0755)
+	if os.Getuid() != 0 {
+		dirPerm = 0700
+	}
+	if err := os.MkdirAll(parent, dirPerm); err != nil {
+		return fmt.Errorf("create configuration directory: %w", err)
+	}
+	cfg := DefaultAppConfig()
+	clearGeneratedSecretDefaults(cfg)
+	cfg.Server.SSL.CertPath = filepath.Join(parent, "ssl", "certs")
+	encoded, err := marshalYAML(cfg)
+	if err != nil {
+		return fmt.Errorf("encode default configuration: %w", err)
+	}
+	root, err := decodeConfigMap(encoded)
+	if err != nil {
+		return fmt.Errorf("prepare default configuration: %w", err)
+	}
+	extractSecretSettings(root)
+	parts, _ := partitionConfig(root, "server.yml")
+	serverData, err := marshalYAML(parts["server.yml"])
+	if err != nil {
+		return fmt.Errorf("encode default server configuration: %w", err)
+	}
+	return atomicConfigCreate(path, append([]byte(serverConfigHeader+"\n"), serverData...))
+}
+
+func SetServerMode(path, mode string) error {
+	if mode != "production" && mode != "development" && mode != "debug" {
+		return fmt.Errorf("invalid server mode %q", mode)
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return fmt.Errorf("inspect server configuration: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("server configuration is not a regular file")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("read server configuration: %w", err)
+	}
+	var document yaml.Node
+	if err := yaml.Unmarshal(data, &document); err != nil {
+		return fmt.Errorf("parse server configuration: %w", err)
+	}
+	if err := validateYAMLNode(&document, path, ""); err != nil {
+		return err
+	}
+	if len(document.Content) == 0 || document.Content[0].Kind != yaml.MappingNode {
+		return fmt.Errorf("server configuration root must be a mapping")
+	}
+	root := document.Content[0]
+	server := yamlMapValue(root, "server")
+	if server == nil {
+		server = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+		root.Content = append(root.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "server"}, server)
+	} else if server.Kind != yaml.MappingNode {
+		return fmt.Errorf("server configuration section must be a mapping")
+	}
+	modeNode := yamlMapValue(server, "mode")
+	if modeNode == nil {
+		server.Content = append(server.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "mode"}, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: mode})
+	} else {
+		modeNode.Kind, modeNode.Tag, modeNode.Value = yaml.ScalarNode, "!!str", mode
+		modeNode.Content = nil
+	}
+	updated, err := marshalYAML(&document)
+	if err != nil {
+		return fmt.Errorf("encode server configuration: %w", err)
+	}
+	return atomicConfigWrite(path, updated)
+}
+
+func atomicConfigCreate(path string, data []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	defer func() { _ = os.Remove(tmpPath) }()
+	if err := tmp.Chmod(0600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Link(tmpPath, path); err != nil {
+		return err
+	}
+	return nil
+}
+
 func SaveAppConfig(cfg *AppConfig, path string) (saveErr error) {
 	configToSave := *cfg
 	if (len(configToSave.Server.SSL.LetsEncrypt.DNSCredentials) > 0 || configToSave.Server.Backup.EncryptionPassword != "") && configToSave.Server.Security.EncryptionKey == "" {
@@ -4813,6 +4924,91 @@ func IsValidSSLHost(host string) bool {
 	return IsValidHost(host, false, paths.ProjectName)
 }
 
+var configuredDomainsState struct {
+	sync.Mutex
+	raw     string
+	domains []string
+	loaded  bool
+}
+
+// NormalizeDomainEntry converts an operator-provided DOMAIN entry to a bare,
+// lowercase hostname. Unsupported schemes and userinfo are rejected.
+func NormalizeDomainEntry(entry string) (string, bool) {
+	trimmed := strings.TrimSpace(entry)
+	if trimmed == "" {
+		return "", false
+	}
+	input := trimmed
+	scheme := "http"
+	if index := strings.Index(input, "://"); index >= 0 {
+		scheme = strings.ToLower(input[:index])
+		if scheme != "http" && scheme != "https" {
+			return "", true
+		}
+		input = input[index+3:]
+	}
+	parsed, err := url.Parse(scheme + "://" + input)
+	if err != nil || parsed.Host == "" || parsed.User != nil || parsed.Opaque != "" {
+		return "", true
+	}
+	host := strings.TrimSuffix(strings.ToLower(parsed.Hostname()), ".")
+	if host == "" {
+		return "", true
+	}
+	return host, host != entry
+}
+
+// ConfiguredDomains returns normalized, unique DOMAIN entries and logs each
+// normalization once when the environment value changes.
+func ConfiguredDomains() []string {
+	raw := os.Getenv("DOMAIN")
+	configuredDomainsState.Lock()
+	defer configuredDomainsState.Unlock()
+	if configuredDomainsState.loaded && configuredDomainsState.raw == raw {
+		return append([]string(nil), configuredDomainsState.domains...)
+	}
+	domains := normalizeDomainEntries(raw)
+	seen := make(map[string]struct{})
+	for _, entry := range strings.Split(raw, ",") {
+		domain, changed := NormalizeDomainEntry(entry)
+		if domain == "" {
+			if strings.TrimSpace(entry) != "" {
+				log.Printf("WARN invalid DOMAIN entry skipped")
+			}
+			continue
+		}
+		if _, exists := seen[domain]; exists {
+			log.Printf("INFO duplicate DOMAIN entry collapsed: %s", domain)
+			continue
+		}
+		seen[domain] = struct{}{}
+		if changed {
+			log.Printf("INFO DOMAIN entry normalized: %s", domain)
+		}
+	}
+	configuredDomainsState.raw = raw
+	configuredDomainsState.domains = domains
+	configuredDomainsState.loaded = true
+	return append([]string(nil), domains...)
+}
+
+func normalizeDomainEntries(raw string) []string {
+	domains := make([]string, 0)
+	seen := make(map[string]struct{})
+	for _, entry := range strings.Split(raw, ",") {
+		domain, _ := NormalizeDomainEntry(entry)
+		if domain == "" {
+			continue
+		}
+		if _, exists := seen[domain]; exists {
+			continue
+		}
+		seen[domain] = struct{}{}
+		domains = append(domains, domain)
+	}
+	return domains
+}
+
 // LiveReload per AI.md PART 8 NON-NEGOTIABLE
 // Watches config file and reloads on changes
 
@@ -5111,12 +5307,16 @@ func GetDisplayHost(_ *AppConfig) string {
 // GetFQDN returns the best detected public host per AI.md PART 8.
 func GetFQDN() string {
 	hostname, _ := os.Hostname()
-	return resolveFQDNFromSources(os.Getenv("DOMAIN"), hostname, os.Getenv("HOSTNAME"), getGlobalIPv6(), getGlobalIPv4())
+	return resolveFQDNFromDomains(ConfiguredDomains(), hostname, os.Getenv("HOSTNAME"), getGlobalIPv6(), getGlobalIPv4())
 }
 
 func resolveFQDNFromSources(domain, hostname, environmentHostname, ipv6, ipv4 string) string {
-	for _, candidate := range strings.Split(domain, ",") {
-		if candidate = strings.TrimSpace(candidate); candidate != "" && !isLoopback(candidate) {
+	return resolveFQDNFromDomains(normalizeDomainEntries(domain), hostname, environmentHostname, ipv6, ipv4)
+}
+
+func resolveFQDNFromDomains(domains []string, hostname, environmentHostname, ipv6, ipv4 string) string {
+	for _, candidate := range domains {
+		if candidate != "" && !isLoopback(candidate) {
 			return candidate
 		}
 	}
@@ -5272,7 +5472,7 @@ func (c *AppConfig) APIBasePath() string {
 func (c *AppConfig) GetPublicURL() string {
 	httpPort, httpsPort := ParsePorts(c.Server.Port, c.Server.SSL.Enabled)
 	protocol, port := "http", httpPort
-	if c.Server.SSL.Enabled || (httpPort == "" && httpsPort != "") {
+	if c.Server.SSL.Enabled || httpsPort != "" {
 		protocol, port = "https", httpsPort
 	}
 	return buildPublicURL(GetFQDN(), protocol, port, c.Server.BaseURL)

@@ -398,13 +398,9 @@ func (r *URLResolver) resolveFQDN(req *http.Request) string {
 	}
 
 	// Priority 2: DOMAIN env var (first in comma-separated list)
-	if domain := os.Getenv("DOMAIN"); domain != "" {
-		parts := strings.Split(domain, ",")
-		for _, part := range parts {
-			candidate := strings.TrimSpace(part)
-			if candidate != "" && r.validConfiguredHost(candidate) {
-				return candidate
-			}
+	for _, candidate := range config.ConfiguredDomains() {
+		if r.validConfiguredHost(candidate) {
+			return candidate
 		}
 	}
 
@@ -460,12 +456,11 @@ func (r *URLResolver) validConfiguredHost(host string) bool {
 }
 
 func (r *URLResolver) requestHostAllowed(host string) bool {
-	domain := strings.TrimSpace(os.Getenv("DOMAIN"))
-	if domain == "" {
+	domains := config.ConfiguredDomains()
+	if len(domains) == 0 {
 		return true
 	}
-	for _, entry := range strings.Split(domain, ",") {
-		allowed := strings.TrimSpace(entry)
+	for _, allowed := range domains {
 		if allowed == "" || !r.validConfiguredHost(allowed) {
 			continue
 		}
@@ -830,19 +825,7 @@ func (r *URLResolver) GetLearnedDomains() []string {
 
 // GetAllDomains returns all domains from DOMAIN env var
 func GetAllDomains() []string {
-	domain := os.Getenv("DOMAIN")
-	if domain == "" {
-		return nil
-	}
-
-	parts := strings.Split(domain, ",")
-	domains := make([]string, 0, len(parts))
-	for _, p := range parts {
-		if d := strings.TrimSpace(p); d != "" {
-			domains = append(domains, d)
-		}
-	}
-	return domains
+	return config.ConfiguredDomains()
 }
 
 // GetLearnedDomains returns hosts learned by the process-wide URL resolver.

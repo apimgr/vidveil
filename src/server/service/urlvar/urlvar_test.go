@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"testing"
 	"time"
 
@@ -267,6 +268,32 @@ func TestResolveFQDNDomainEnvVarMultipleUsesFirst(t *testing.T) {
 	_, fqdn, _ := r.GetURLVars(req)
 	if fqdn != "first.example.com" {
 		t.Errorf("fqdn = %q, want first.example.com", fqdn)
+	}
+}
+
+func TestResolveFQDNNormalizesAndDeduplicatesConfiguredDomains(t *testing.T) {
+	t.Setenv("DOMAIN", "https://First.Example.com:8443/path, first.example.com., second.example.com:8080/ignored")
+
+	r := NewURLResolver(DefaultURLVarsConfig())
+	req := httptest.NewRequest("GET", "/", nil)
+	_, fqdn, _ := r.GetURLVars(req)
+	if fqdn != "first.example.com" {
+		t.Errorf("fqdn = %q, want normalized primary domain", fqdn)
+	}
+	if got, want := GetAllDomains(), []string{"first.example.com", "second.example.com"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("GetAllDomains() = %q, want %q", got, want)
+	}
+}
+
+func TestRequestHostAllowedUsesNormalizedConfiguredDomains(t *testing.T) {
+	t.Setenv("DOMAIN", "https://primary.example.com:8443/path, secondary.example.com.")
+	r := NewURLResolver(DefaultURLVarsConfig())
+
+	if !r.requestHostAllowed("secondary.example.com") {
+		t.Fatal("normalized secondary DOMAIN entry was not allowed")
+	}
+	if r.requestHostAllowed("unlisted.example.com") {
+		t.Fatal("unlisted request host was allowed")
 	}
 }
 

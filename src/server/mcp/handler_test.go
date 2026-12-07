@@ -267,6 +267,40 @@ func TestHandlerMCPValidationContract(t *testing.T) {
 	}
 }
 
+func TestHandlerRejectsNotificationsAfterOriginAuthAndVersionChecks(t *testing.T) {
+	cfg := config.DefaultAppConfig()
+	handler := OriginMiddleware(cfg, Handler(cfg, http.NotFoundHandler(), nil, validTestBearer))
+
+	request := httptest.NewRequest(http.MethodPost, "http://api.example.test/mcp", strings.NewReader(`{"jsonrpc":"2.0","method":"notifications/cancelled"}`))
+	request.Header.Set("Authorization", "Bearer test-token")
+	request.Header.Set("MCP-Protocol-Version", "2026-07-28")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"id":null`) || !strings.Contains(response.Body.String(), `"code":-32600`) || !strings.Contains(response.Body.String(), `"message":"Invalid Request"`) {
+		t.Fatalf("valid-version notification response = %d %s", response.Code, response.Body.String())
+	}
+
+	for _, protocol := range []string{"", "2025-11-25"} {
+		request = httptest.NewRequest(http.MethodPost, "http://api.example.test/mcp", strings.NewReader(`{"jsonrpc":"2.0","method":"notifications/cancelled"}`))
+		request.Header.Set("Authorization", "Bearer test-token")
+		if protocol != "" {
+			request.Header.Set("MCP-Protocol-Version", protocol)
+		}
+		response = httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "UnsupportedProtocolVersionError") || strings.Contains(response.Body.String(), `-32600`) {
+			t.Errorf("notification protocol %q response = %d %s", protocol, response.Code, response.Body.String())
+		}
+	}
+
+	request = httptest.NewRequest(http.MethodPost, "http://api.example.test/mcp", strings.NewReader(`{"jsonrpc":"2.0","method":"notifications/cancelled"}`))
+	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated notification status = %d, want 401", response.Code)
+	}
+}
+
 func TestToolAnnotationsFollowHTTPMethod(t *testing.T) {
 	get := toolAnnotations(http.MethodGet)
 	if !get.ReadOnlyHint || get.IdempotentHint || get.DestructiveHint != nil {

@@ -96,9 +96,9 @@ func Handler(cfg *config.AppConfig, api http.Handler, isOperator OperatorAuthori
 			return
 		}
 		var envelope struct {
-			ID     any            `json:"id"`
-			Method string         `json:"method"`
-			Meta   map[string]any `json:"_meta"`
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+			Meta   map[string]any  `json:"_meta"`
 			Params struct {
 				Name            string         `json:"name"`
 				URI             string         `json:"uri"`
@@ -119,6 +119,14 @@ func Handler(cfg *config.AppConfig, api http.Handler, isOperator OperatorAuthori
 		initializeVersion := envelope.Params.ProtocolVersion
 		if (envelope.Method == "initialize" && protocol == "" && bodyProtocol == "" && r.Header.Get("Mcp-Method") == "" && r.Header.Get("Mcp-Name") == "") || (protocol != "" && protocol != "2026-07-28") || (envelope.Method == "initialize" && initializeVersion != "" && initializeVersion != "2026-07-28") {
 			writeRPCError(w, http.StatusBadRequest, envelope.ID, -32000, "UnsupportedProtocolVersionError: supported version is 2026-07-28")
+			return
+		}
+		if len(envelope.ID) == 0 {
+			if protocol != "2026-07-28" {
+				writeRPCError(w, http.StatusBadRequest, nil, -32000, "UnsupportedProtocolVersionError: supported version is 2026-07-28")
+				return
+			}
+			writeRPCError(w, http.StatusBadRequest, nil, -32600, "Invalid Request")
 			return
 		}
 		if protocol == "" || bodyProtocol == "" || protocol != bodyProtocol || r.Header.Get("Mcp-Method") != envelope.Method {
@@ -156,7 +164,7 @@ func Handler(cfg *config.AppConfig, api http.Handler, isOperator OperatorAuthori
 
 func supportedMethod(method string) bool {
 	switch method {
-	case "initialize", "notifications/initialized", "ping", "tools/list", "tools/call":
+	case "initialize", "ping", "tools/list", "tools/call":
 		return true
 	default:
 		return false

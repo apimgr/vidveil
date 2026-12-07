@@ -141,6 +141,22 @@ func TestEmbeddedProjectStylesheetsFollowCSSArchitecture(t *testing.T) {
 	}
 }
 
+func TestFavoritesClearPopoverIsHiddenUntilOpened(t *testing.T) {
+	body, err := embeddedFS.ReadFile("static/css/public.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	css := string(body)
+	for _, rule := range []string{
+		".favorites-clear-popover {\n    display: none;",
+		".favorites-clear-popover[popover]:popover-open {\n    display: flex;",
+	} {
+		if !strings.Contains(css, rule) {
+			t.Errorf("public.css is missing popover visibility rule %q", rule)
+		}
+	}
+}
+
 func TestHomepageMarkupClassesHaveStyles(t *testing.T) {
 	styles, err := fs.Sub(embeddedFS, "static/css")
 	if err != nil {

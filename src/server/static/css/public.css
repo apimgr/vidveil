@@ -39,6 +39,7 @@
   }
 
   .favorites-clear-popover {
+    display: none;
     position: fixed;
     inset-block: 0;
     inset-inline: 0;
@@ -53,6 +54,10 @@
     border: 1px solid var(--border);
     border-radius: var(--radius-xl);
     box-shadow: var(--shadow-xl);
+  }
+
+  .favorites-clear-popover[popover]:popover-open {
+    display: flex;
   }
 
   .favorites-clear-popover::backdrop {

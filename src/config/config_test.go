@@ -109,10 +109,11 @@ func TestDefaultScheduleConfig(t *testing.T) {
 	if schedule.Tasks["geoip_update"].RetryOnFail || schedule.Tasks["geoip_update"].RetryDelay != "" {
 		t.Fatalf("geoip retry defaults = %+v", schedule.Tasks["geoip_update"])
 	}
-	for _, taskID := range []string{"blocklist_update", "cve_update"} {
-		if !schedule.Tasks[taskID].RetryOnFail || schedule.Tasks[taskID].RetryDelay != "1h" {
-			t.Fatalf("%s retry defaults = %+v", taskID, schedule.Tasks[taskID])
-		}
+	if !schedule.Tasks["blocklist_update"].RetryOnFail || schedule.Tasks["blocklist_update"].RetryDelay != "1h" {
+		t.Fatalf("blocklist retry defaults = %+v", schedule.Tasks["blocklist_update"])
+	}
+	if !schedule.Tasks["cve_update"].RetryOnFail || schedule.Tasks["cve_update"].RetryDelay != "5m" {
+		t.Fatalf("CVE retry defaults = %+v", schedule.Tasks["cve_update"])
 	}
 }
 

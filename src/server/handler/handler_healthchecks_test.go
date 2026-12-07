@@ -261,6 +261,37 @@ func TestHealthTorIgnoresStaleConnectedStatusWithoutRunningService(t *testing.T)
 	}
 }
 
+type changingTorChecker struct {
+	*testTorChecker
+	runningCalls int
+}
+
+func (checker *changingTorChecker) IsRunning() bool {
+	checker.runningCalls++
+	return checker.runningCalls == 2
+}
+
+func TestHealthTorFieldsRemainConsistentDuringStateChange(t *testing.T) {
+	h := newHealthyHealthHandler(t)
+	checker := &changingTorChecker{testTorChecker: &testTorChecker{enabled: true}}
+	h.SetTorService(checker)
+	request := httptest.NewRequest(http.MethodGet, "/server/healthz", nil)
+	request.Header.Set("Accept", "application/json")
+	response := httptest.NewRecorder()
+	h.HealthCheck(response, request)
+
+	var body HealthResponse
+	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode health response: %v", err)
+	}
+	if body.Features.Tor.Running || body.Features.Tor.Status != "unavailable" || body.Checks.Tor != "degraded" {
+		t.Fatalf("Tor state transition produced running:%t status:%q check:%q; want false/unavailable/degraded", body.Features.Tor.Running, body.Features.Tor.Status, body.Checks.Tor)
+	}
+	if checker.runningCalls != 1 {
+		t.Fatalf("health response sampled Tor running state %d times, want once", checker.runningCalls)
+	}
+}
+
 type fakeI2PChecker struct {
 	enabled bool
 	address string
@@ -709,5 +740,53 @@ func TestHealthCheckHTMLHidesI2PAddressUnlessExposed(t *testing.T) {
 	h.HealthCheck(rr, req)
 	if strings.Contains(rr.Body.String(), "private.b32.i2p") {
 		t.Fatalf("health page published an unexposed I2P address: %s", rr.Body.String())
+	}
+}
+
+func TestHealthCheckHTMLUsesFrontendStatusAndFeatureMarkup(t *testing.T) {
+	setRealTemplatesFS(t)
+	h := newHealthyHealthHandler(t)
+	h.SetI2PService(fakeI2PChecker{enabled: true, status: "healthy"})
+	req := httptest.NewRequest(http.MethodGet, "/server/healthz", nil)
+	req.Header.Set("Accept", "text/html")
+	rr := httptest.NewRecorder()
+	h.HealthCheck(rr, req)
+
+	body := rr.Body.String()
+	for _, expected := range []string{
+		`class="status-banner status-ok"`,
+		"✅",
+		`class="page-lead">`,
+		`</p>` + "\n                <p>",
+		"Last checked:",
+		`class="text-muted health-checked"`,
+		"Server Statistics",
+	} {
+		if !strings.Contains(body, expected) {
+			t.Errorf("health page is missing %q", expected)
+		}
+	}
+	for _, unexpected := range []string{"Tor::", "I2P::", "GeoIP::", `data-copy=""`} {
+		if strings.Contains(body, unexpected) {
+			t.Errorf("health page contains invalid markup %q", unexpected)
+		}
+	}
+}
+
+func TestHealthCheckHTMLUsesWarningStatusClassAndIcon(t *testing.T) {
+	setRealTemplatesFS(t)
+	h := newHealthyHealthHandler(t)
+	req := httptest.NewRequest(http.MethodGet, "/server/healthz", nil)
+	rr := httptest.NewRecorder()
+	h.renderHealthzHTML(rr, req, "degraded", http.StatusOK, "development", "1m", "2026-01-05T14:03:07Z", map[string]string{
+		"database":  "ok",
+		"cache":     "ok",
+		"disk":      "ok",
+		"scheduler": "ok",
+	}, nil)
+
+	body := rr.Body.String()
+	if !strings.Contains(body, `class="status-banner status-warning"`) || !strings.Contains(body, "⚠️") || strings.Contains(body, ">WARN<") {
+		t.Fatalf("degraded health banner does not use frontend warning markup: %s", body)
 	}
 }

@@ -668,7 +668,7 @@
   "healthz.runtime_title": "実行環境",
   "healthz.scheduler_label": "スケジューラー",
   "healthz.seconds_suffix": "秒",
-  "healthz.statistics_title": "統計",
+  "healthz.statistics_title": "サーバー統計",
   "healthz.status_degraded": "システムの状態が低下しています",
   "healthz.status_header": "状態",
   "healthz.status_healthy": "すべてのシステムが稼働中",

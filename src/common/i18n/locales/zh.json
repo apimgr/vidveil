@@ -668,7 +668,7 @@
   "healthz.runtime_title": "运行环境",
   "healthz.scheduler_label": "调度器",
   "healthz.seconds_suffix": "秒",
-  "healthz.statistics_title": "统计信息",
+  "healthz.statistics_title": "服务器统计信息",
   "healthz.status_degraded": "系统性能下降",
   "healthz.status_header": "状态",
   "healthz.status_healthy": "所有系统运行正常",

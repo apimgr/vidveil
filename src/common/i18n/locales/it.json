@@ -668,7 +668,7 @@
   "healthz.runtime_title": "Ambiente di esecuzione",
   "healthz.scheduler_label": "Pianificatore",
   "healthz.seconds_suffix": "S",
-  "healthz.statistics_title": "Statistiche",
+  "healthz.statistics_title": "Statistiche del server",
   "healthz.status_degraded": "Sistema degradato",
   "healthz.status_header": "Stato",
   "healthz.status_healthy": "Tutti i sistemi sono operativi",

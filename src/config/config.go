@@ -2525,7 +2525,7 @@ func defaultScheduleConfig() ScheduleConfig {
 			"blocklist_update":  {Schedule: "0 4 * * *", Enabled: true, RetryOnFail: true, RetryDelay: "1h", Timeout: "1h"},
 			"security_cleanup":  {Schedule: "30 3 * * *", Enabled: true, Timeout: "1h"},
 			"keyserver_retry":   {Schedule: "@every 15m", Enabled: true, Timeout: "1h"},
-			"cve_update":        {Schedule: "0 5 * * *", Enabled: true, RetryOnFail: true, RetryDelay: "1h", Timeout: "1h"},
+			"cve_update":        {Schedule: "0 5 * * *", Enabled: true, RetryOnFail: true, RetryDelay: "5m", Timeout: "1h"},
 			"update_check":      {Schedule: "0 6 * * *", Enabled: true, Timeout: "1h"},
 			"token_cleanup":     {Schedule: "@every 15m", Enabled: true, Timeout: "1h"},
 			"ip_block_cleanup":  {Schedule: "@every 1m", Enabled: true, Timeout: "1h"},

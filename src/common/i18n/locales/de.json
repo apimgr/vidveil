@@ -668,7 +668,7 @@
   "healthz.runtime_title": "Laufzeit",
   "healthz.scheduler_label": "Planer",
   "healthz.seconds_suffix": "s",
-  "healthz.statistics_title": "Statistiken",
+  "healthz.statistics_title": "Serverstatistiken",
   "healthz.status_degraded": "System beeinträchtigt",
   "healthz.status_header": "Systemstatus",
   "healthz.status_healthy": "Alle Systeme arbeiten normal",

@@ -1258,7 +1258,7 @@ func run(ctx context.Context) error {
 	blocklistSvc := blocklist.NewBlocklistService(appConfig)
 	blocklistSvc.SetLogger(logger)
 	if err := blocklistSvc.Initialize(); err != nil {
-		fmt.Fprintf(os.Stderr, terminal.WarningIcon()+" Blocklist service initialization failed: %v\n", err)
+		logger.Warn("Failed to start blocklist service", map[string]interface{}{"error": err.Error()})
 	}
 	ipBlockDB := store
 	if !databaseReady {
@@ -1273,7 +1273,7 @@ func run(ctx context.Context) error {
 	cveSvc := cve.NewCVEService(appConfig)
 	cveSvc.SetLogger(logger)
 	if err := cveSvc.Initialize(); err != nil {
-		fmt.Fprintf(os.Stderr, terminal.WarningIcon()+" CVE service initialization failed: %v\n", err)
+		logger.Warn("Failed to start CVE service", map[string]interface{}{"error": err.Error()})
 	}
 	healthRegistry := health.NewRegistry()
 	geoipSvc.RegisterHealthChecks(healthRegistry)

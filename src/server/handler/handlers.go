@@ -800,20 +800,37 @@ func (h *SearchHandler) getTorStatus() string {
 	return "disabled"
 }
 
-func (h *SearchHandler) getTorState() string {
-	if h.torSvc == nil || !h.torSvc.IsEnabled() {
-		return "disabled"
+func (h *SearchHandler) torHealthInfo() TorInfo {
+	if h.torSvc == nil {
+		return TorInfo{Status: "disabled", State: "disabled"}
+	}
+	info := TorInfo{Enabled: h.torSvc.IsEnabled()}
+	if !info.Enabled {
+		info.Status, info.State = "disabled", "disabled"
+		return info
 	}
 	if h.torSvc.IsRunning() {
-		return "running"
+		info.Running, info.Status, info.State = true, "healthy", "running"
+		info.Hostname = h.getTorHostname()
+		return info
 	}
 	if h.torSvc.IsStarting() {
-		return "starting"
+		info.Status, info.State = "starting", "starting"
+		return info
 	}
-	if h.torSvc.IsEnabled() {
-		return "error"
+	info.Status, info.State = "unavailable", "error"
+	return info
+}
+
+func torHealthCheck(status string) string {
+	switch status {
+	case "starting", "healthy":
+		return "ok"
+	case "unavailable":
+		return "degraded"
+	default:
+		return ""
 	}
-	return "disabled"
 }
 
 // getTorHostname returns Tor .onion address per PART 31
@@ -2596,7 +2613,8 @@ func (h *SearchHandler) buildHealthSnapshot(now time.Time) *healthResponseSnapsh
 			checks[item.key] = item.fallback()
 		}
 	}
-	if check := h.checkTor(); check != "" {
+	tor := h.torHealthInfo()
+	if check := torHealthCheck(tor.Status); check != "" {
 		checks["tor"] = check
 	}
 	if check := h.checkI2P(context.Background()); check != "" {
@@ -2637,10 +2655,6 @@ func (h *SearchHandler) buildHealthSnapshot(now time.Time) *healthResponseSnapsh
 		if h.appConfig.Server.Branding.Description != "" {
 			description = h.appConfig.Server.Branding.Description
 		}
-	}
-	tor := TorInfo{Enabled: h.torSvc != nil && h.torSvc.IsEnabled(), Running: h.torSvc != nil && h.torSvc.IsRunning(), State: h.getTorState(), Status: h.getTorStatus()}
-	if tor.Running && tor.Status == "healthy" {
-		tor.Hostname = h.getTorHostname()
 	}
 	i2pStatus := h.i2pHealthStatus(checks["i2p"])
 	i2p := I2PInfo{Enabled: h.i2pSvc != nil && h.i2pSvc.Enabled(), Running: i2pStatus == "healthy", State: h.i2pState(), Status: i2pStatus, Provider: h.i2pProvider()}
@@ -2988,19 +3002,6 @@ func (h *SearchHandler) checkI2P(ctx context.Context) string {
 	}
 }
 
-func (h *SearchHandler) checkTor() string {
-	if h.torSvc == nil || !h.torSvc.IsEnabled() {
-		return ""
-	}
-	if h.torSvc.IsRunning() {
-		return "ok"
-	}
-	if h.torSvc.IsStarting() {
-		return "ok"
-	}
-	return "degraded"
-}
-
 func healthStatusFromChecksWithDatasets(checks map[string]string, datasets, critical map[string]bool) (string, int) {
 	status := "healthy"
 	for key, check := range checks {
@@ -3042,9 +3043,20 @@ func (h *SearchHandler) cachedDatasetChecks() ([]health.CheckResult, map[string]
 func frontendHealthTimestamp(value string, r *http.Request, locale string) string {
 	parsed, err := time.Parse(time.RFC3339, value)
 	if err != nil {
-		return value
+		return i18n.Translate(locale, "cli.service.value_unknown")
 	}
-	return i18n.FormatTime(r, parsed, locale)
+	zone := strings.TrimSpace(os.Getenv("TZ"))
+	if zone == "" {
+		zone = "America/New_York"
+	}
+	if r != nil && urlvar.IsTorRequest(r) {
+		zone = "UTC"
+	}
+	location, err := time.LoadLocation(zone)
+	if err != nil {
+		location = time.UTC
+	}
+	return parsed.In(location).Format("January 02, 2006 at 15:04:05 MST")
 }
 
 func frontendHealthCheckStatus(status, locale string) string {
@@ -3162,17 +3174,16 @@ func (h *SearchHandler) writeFrontendHealthText(w http.ResponseWriter, httpStatu
 	_, _ = fmt.Fprintf(w, "%-10s %s\n", label("healthz.last_checked"), frontendHealthTimestamp(timestamp, nil, locale))
 
 	_, _ = fmt.Fprintf(w, "\n%s\n", label("healthz.features_title"))
-	torStatus := h.getTorStatus()
-	torHostname := h.getTorHostname()
+	torInfo := h.torHealthInfo()
 	i2pStatus := h.i2pHealthStatus(checks["i2p"])
 	i2pHostname := h.i2pAddress()
 	if snapshot != nil {
-		torStatus, torHostname = snapshot.response.Features.Tor.Status, snapshot.response.Features.Tor.Hostname
+		torInfo = snapshot.response.Features.Tor
 		i2pStatus, i2pHostname = snapshot.response.Features.I2P.Status, snapshot.response.Features.I2P.Hostname
 	}
-	torLine := "  " + strings.TrimSuffix(label("healthz.tor_label"), ":") + ": " + torStatus
-	if torStatus == "healthy" && torHostname != "" {
-		torLine += " - " + torHostname
+	torLine := "  " + strings.TrimSuffix(label("healthz.tor_label"), ":") + ": " + torInfo.Status
+	if torInfo.Status == "healthy" && torInfo.Hostname != "" {
+		torLine += " - " + torInfo.Hostname
 	}
 	_, _ = fmt.Fprintln(w, torLine)
 	i2pLine := "  " + strings.TrimSuffix(label("healthz.i2p_label"), ":") + ": " + i2pStatus
@@ -3341,7 +3352,8 @@ func (h *SearchHandler) HealthCheck(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Overlay checks follow PART 13: bootstrapping is ok and unavailable is degraded.
-	if torCheck := h.checkTor(); torCheck != "" {
+	tor := h.torHealthInfo()
+	if torCheck := torHealthCheck(tor.Status); torCheck != "" {
 		checks["tor"] = torCheck
 	}
 	if i2pCheck := h.checkI2P(r.Context()); i2pCheck != "" {
@@ -3420,13 +3432,7 @@ func (h *SearchHandler) HealthCheck(w http.ResponseWriter, r *http.Request) {
 			Timestamp:   timestamp,
 			Maintenance: publicHealthMaintenance(maintenanceInfo),
 			Features: FeaturesInfo{
-				Tor: TorInfo{
-					Enabled:  h.torSvc != nil && h.torSvc.IsEnabled(),
-					Running:  h.torSvc != nil && h.torSvc.IsRunning(),
-					State:    h.getTorState(),
-					Status:   h.getTorStatus(),
-					Hostname: h.getTorHostname(),
-				},
+				Tor: tor,
 				I2P: I2PInfo{
 					Enabled:  h.i2pSvc != nil && h.i2pSvc.Enabled(),
 					Running:  h.i2pIsHealthy(checks["i2p"]),
@@ -3703,9 +3709,7 @@ type HealthStatDisplay struct {
 
 // renderHealthzHTML renders the healthz HTML template per AI.md PART 13
 func (h *SearchHandler) renderHealthzHTML(w http.ResponseWriter, r *http.Request, status string, httpStatus int, appMode, uptime, timestamp string, checks map[string]string, snapshot *healthResponseSnapshot) {
-	// Parse timestamp
-	ts, _ := time.Parse(time.RFC3339, timestamp)
-
+	torInfo := h.torHealthInfo()
 	// Build template data per AI.md PART 13
 	lang := resolveLocale(r)
 	data := HealthzHTMLData{
@@ -3755,7 +3759,7 @@ func (h *SearchHandler) renderHealthzHTML(w http.ResponseWriter, r *http.Request
 		// Version info
 		GoVersion:      runtime.Version(),
 		BuildCommit:    version.CommitID,
-		BuildDate:      version.BuildTime,
+		BuildDate:      frontendHealthTimestamp(version.BuildTime, r, lang),
 		Uptime:         humanformat.Duration(time.Since(serverStartTime), lang),
 		Mode:           appMode,
 		DBType:         h.databaseType(),
@@ -3811,23 +3815,23 @@ func (h *SearchHandler) renderHealthzHTML(w http.ResponseWriter, r *http.Request
 
 		// Timestamp
 		Timestamp:        timestamp,
-		TimestampDisplay: i18n.FormatTime(r, ts, lang),
+		TimestampDisplay: frontendHealthTimestamp(timestamp, r, lang),
 	}
 	data.MaintenanceMessage = localizedMaintenanceMessage(lang, data.Maintenance)
 	data.DegradedReasons = healthDegradedReasonLabels(h.healthDegradedReasons(), lang)
 	if snapshot != nil {
 		response := snapshot.response
+		torInfo = response.Features.Tor
 		data.ProjectName, data.ProjectTagline, data.ProjectDescription = response.Project.Name, response.Project.Tagline, response.Project.Description
-		data.Version, data.GoVersion, data.BuildCommit, data.BuildDate = response.Version, response.GoVersion, response.Build.Commit, response.Build.Date
+		data.Version, data.GoVersion, data.BuildCommit = response.Version, response.GoVersion, response.Build.Commit
+		data.BuildDate = frontendHealthTimestamp(response.Build.Date, r, lang)
 		data.Uptime = humanformat.Duration(snapshot.uptime, lang)
 		data.Mode, data.DBType, data.DBLocality = response.Mode, response.DBType, response.DBLocality
 		data.Maintenance = snapshot.maintenanceInfo
 		data.MaintenanceMessage = localizedMaintenanceMessage(lang, data.Maintenance)
 		data.PendingRestart, data.RestartReasons = response.PendingRestart, append([]string(nil), response.RestartReason...)
 		data.DegradedReasons = healthDegradedReasonLabels(response.DegradedReasons, lang)
-		if parsed, err := time.Parse(time.RFC3339, response.Timestamp); err == nil {
-			data.Timestamp, data.TimestampDisplay = response.Timestamp, i18n.FormatTime(r, parsed, lang)
-		}
+		data.Timestamp, data.TimestampDisplay = response.Timestamp, frontendHealthTimestamp(response.Timestamp, r, lang)
 		data.Checks = ChecksData{
 			Database: response.Checks.Database, DatabaseText: frontendHealthCheckStatus(response.Checks.Database, lang),
 			Cache: response.Checks.Cache, CacheText: frontendHealthCheckStatus(response.Checks.Cache, lang),
@@ -3842,35 +3846,35 @@ func (h *SearchHandler) renderHealthzHTML(w http.ResponseWriter, r *http.Request
 			TorEnabled: response.Features.Tor.Enabled, TorStarting: response.Features.Tor.Status == "starting", TorStatus: response.Features.Tor.Status, TorOnionAddr: response.Features.Tor.Hostname,
 			I2PEnabled: response.Features.I2P.Enabled, I2PRunning: response.Features.I2P.Running, I2PStatus: response.Features.I2P.Status, I2PAddress: response.Features.I2P.Hostname, I2PProvider: response.Features.I2P.Provider, GeoIP: response.Features.GeoIP,
 		}
-		data.TorEnabled, data.TorRunning, data.OnionAddress = response.Features.Tor.Enabled, response.Features.Tor.Running, response.Features.Tor.Hostname
+		data.TorEnabled, data.TorRunning, data.OnionAddress = torInfo.Enabled, torInfo.Running, torInfo.Hostname
 		data.I2PEnabled, data.I2PRunning, data.I2PAddress = response.Features.I2P.Enabled, response.Features.I2P.Running, response.Features.I2P.Hostname
 	}
 
 	// Status display
 	switch status {
 	case "healthy":
-		data.StatusClass = "healthy"
-		data.StatusIcon = "OK"
+		data.StatusClass = "ok"
+		data.StatusIcon = "✅"
 		data.StatusText = i18n.Translate(lang, "healthz.status_healthy")
 	case "unhealthy":
-		data.StatusClass = "unhealthy"
-		data.StatusIcon = "DOWN"
+		data.StatusClass = "error"
+		data.StatusIcon = "❌"
 		data.StatusText = i18n.Translate(lang, "healthz.status_unhealthy")
 	case "maintenance":
-		data.StatusClass = "unhealthy"
-		data.StatusIcon = "WARN"
+		data.StatusClass = "error"
+		data.StatusIcon = "🚧"
 		data.StatusText = i18n.Translate(lang, "healthz.status_maintenance")
 	case "restart_required":
-		data.StatusClass = "degraded"
-		data.StatusIcon = "WARN"
+		data.StatusClass = "warning"
+		data.StatusIcon = "🔄"
 		data.StatusText = i18n.Translate(lang, "healthz.restart_label") + " " + i18n.Translate(lang, "healthz.restart_required")
 	case "shutting_down":
-		data.StatusClass = "unhealthy"
-		data.StatusIcon = "WARN"
+		data.StatusClass = "error"
+		data.StatusIcon = "🛑"
 		data.StatusText = i18n.Translate(lang, "healthz.status_shutting_down")
 	default:
-		data.StatusClass = "degraded"
-		data.StatusIcon = "WARN"
+		data.StatusClass = "warning"
+		data.StatusIcon = "⚠️"
 		data.StatusText = i18n.Translate(lang, "healthz.status_degraded")
 	}
 
@@ -3939,10 +3943,10 @@ func (h *SearchHandler) renderHealthzHTML(w http.ResponseWriter, r *http.Request
 	}
 	// Footer onion-address row — dropped entirely unless Tor is both enabled
 	// and actually running (matches renderTemplate's identical gate).
-	if h.torSvc != nil && h.torSvc.IsEnabled() && h.torSvc.IsRunning() {
+	if torInfo.Enabled && torInfo.Running {
 		data.TorEnabled = true
 		data.TorRunning = true
-		data.OnionAddress = h.getTorHostname()
+		data.OnionAddress = torInfo.Hostname
 	}
 	if h.i2pIsHealthy(checks["i2p"]) {
 		data.I2PEnabled = true
@@ -3954,17 +3958,12 @@ func (h *SearchHandler) renderHealthzHTML(w http.ResponseWriter, r *http.Request
 
 	// Features — public-safe only; /metrics is internal (PART 20)
 	if h.appConfig != nil {
-		// Tor status per AI.md PART 13
-		if h.torSvc != nil {
-			data.Features.TorEnabled = h.torSvc.IsEnabled()
-			data.Features.TorStarting = h.getTorStatus() == "starting"
-			data.Features.TorStatus = h.getTorStatus()
-			if h.torSvc.IsRunning() {
-				data.Features.TorOnionAddr = h.getTorHostname()
-			}
-		}
 		data.Features.GeoIP = "active"
 	}
+	data.Features.TorEnabled = torInfo.Enabled
+	data.Features.TorStarting = torInfo.Status == "starting"
+	data.Features.TorStatus = torInfo.Status
+	data.Features.TorOnionAddr = torInfo.Hostname
 	if h.i2pSvc != nil {
 		data.Features.I2PEnabled = h.i2pSvc.Enabled()
 		data.Features.I2PStatus = h.i2pHealthStatus(checks["i2p"])
@@ -5282,9 +5281,8 @@ func (h *SearchHandler) APIHealthCheck(w http.ResponseWriter, r *http.Request) {
 	// Add scheduler check - per AI.md PART 13: real probe, must match HealthCheck
 	checks["scheduler"] = h.cachedCoreCheck("scheduler", h.checkScheduler)
 	// Tor and I2P checks are optional and degraded overlays keep the server ready.
-	torEnabled := h.torSvc != nil && h.torSvc.IsEnabled()
-	torRunning := h.torSvc != nil && h.torSvc.IsRunning()
-	if torCheck := h.checkTor(); torCheck != "" {
+	tor := h.torHealthInfo()
+	if torCheck := torHealthCheck(tor.Status); torCheck != "" {
 		checks["tor"] = torCheck
 	}
 	if i2pCheck := h.checkI2P(r.Context()); i2pCheck != "" {
@@ -5374,11 +5372,11 @@ func (h *SearchHandler) APIHealthCheck(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		// 5. Features
-		_, _ = fmt.Fprintf(w, "features.tor.enabled: %v\n", torEnabled)
-		_, _ = fmt.Fprintf(w, "features.tor.running: %v\n", torRunning)
-		_, _ = fmt.Fprintf(w, "features.tor.status: %s\n", h.getTorStatus())
-		if torRunning {
-			_, _ = fmt.Fprintf(w, "features.tor.hostname: %s\n", h.getTorHostname())
+		_, _ = fmt.Fprintf(w, "features.tor.enabled: %v\n", tor.Enabled)
+		_, _ = fmt.Fprintf(w, "features.tor.running: %v\n", tor.Running)
+		_, _ = fmt.Fprintf(w, "features.tor.status: %s\n", tor.Status)
+		if tor.Running {
+			_, _ = fmt.Fprintf(w, "features.tor.hostname: %s\n", tor.Hostname)
 		}
 		i2pEnabled := h.i2pSvc != nil && h.i2pSvc.Enabled()
 		i2pRunning := h.i2pIsHealthy(checks["i2p"])
@@ -5438,13 +5436,7 @@ func (h *SearchHandler) APIHealthCheck(w http.ResponseWriter, r *http.Request) {
 		Timestamp:   timestamp,
 		Maintenance: publicHealthMaintenance(maintenanceInfo),
 		Features: FeaturesInfo{
-			Tor: TorInfo{
-				Enabled:  torEnabled,
-				Running:  torRunning,
-				State:    h.getTorState(),
-				Status:   h.getTorStatus(),
-				Hostname: h.getTorHostname(),
-			},
+			Tor: tor,
 			I2P: I2PInfo{
 				Enabled:  h.i2pSvc != nil && h.i2pSvc.Enabled(),
 				Running:  h.i2pIsHealthy(checks["i2p"]),

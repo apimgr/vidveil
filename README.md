@@ -276,6 +276,8 @@ GET /server/healthz.txt
 ```
 
 The canonical frontend health route is `/server/healthz`.
+The browser page shows version, runtime, feature, component, and public-safe
+statistics, and remains usable when JavaScript is disabled.
 API health is JSON by default; request the `.txt` form or send
 `Accept: text/plain` for text. The root `/healthz` alias is disabled by
 default and has no suffix form.

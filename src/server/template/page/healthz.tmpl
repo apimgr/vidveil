@@ -11,15 +11,20 @@
     <main class="site-main page-healthz" id="main-content" role="main">
         <div class="container container-md">
             <header class="page-header">
-                <h1 class="page-title">{{.ProjectName}}</h1>
-                <p class="page-lead">{{.ProjectTagline}} {{.ProjectDescription}}</p>
+                <h1 class="page-title">📦 {{.ProjectName}}</h1>
+                <p class="page-lead">{{.ProjectTagline}}</p>
+                <p>{{.ProjectDescription}}</p>
             </header>
-            <section class="section-card" aria-labelledby="health-status-title">
-                <h2 class="section-card-title" id="health-status-title">{{ t "healthz.system_health" }}</h2>
+            <div class="health-status">
+                <span class="visually-hidden">{{ t "healthz.system_health" }}</span>
                 <div class="status-banner status-{{.StatusClass}}" role="status" aria-live="polite">
                     <span class="status-icon">{{.StatusIcon}}</span>
                     <span class="status-text">{{.StatusText}}</span>
                 </div>
+            </div>
+            {{if or .DegradedReasons .Maintenance .PendingRestart}}
+            <section class="section-card stack" aria-labelledby="health-guidance-title">
+                <h2 class="section-card-title" id="health-guidance-title">{{ t "healthz.system_health" }}</h2>
                 {{if .DegradedReasons}}
                 <ul aria-label="{{ t "healthz.degraded_reasons" }}">{{range .DegradedReasons}}<li>{{.Label}}</li>{{end}}</ul>
                 {{end}}
@@ -38,6 +43,7 @@
                 <ul>{{range .RestartReasons}}<li><code>{{.}}</code></li>{{end}}</ul>
                 {{end}}
             </section>
+            {{end}}
             <section class="section-card" aria-labelledby="health-version-title">
                 <h2 class="section-card-title" id="health-version-title">{{ t "healthz.version_title" }}</h2>
                 <dl>
@@ -57,9 +63,9 @@
             <section class="section-card" aria-labelledby="health-features-title">
                 <h2 class="section-card-title" id="health-features-title">{{ t "healthz.features_title" }}</h2>
                 <ul>
-                    <li>{{ t "healthz.tor_label" }}: <span class="badge status-{{if eq .Features.TorStatus "unavailable"}}degraded{{else if eq .Features.TorStatus "disabled"}}disabled{{else}}ok{{end}}">{{.Features.TorStatus}}</span>{{if .Features.TorOnionAddr}} <div class="code-block"><code class="code-content">{{.Features.TorOnionAddr}}</code><button type="button" class="copy-btn" data-js-copy data-copy="{{.Features.TorOnionAddr}}" aria-label="{{ t "action.copy" }}"><span class="copy-icon">📋</span><span class="copy-text" aria-live="polite">{{ t "action.copy" }}</span></button></div>{{end}}</li>
-                    <li>{{ t "healthz.i2p_label" }}: <span class="badge status-{{if eq .Features.I2PStatus "unavailable"}}degraded{{else if eq .Features.I2PStatus "disabled"}}disabled{{else}}ok{{end}}">{{.Features.I2PStatus}}</span>{{if .Features.I2PRunning}} <div class="code-block"><code class="code-content">{{.Features.I2PAddress}}</code><button type="button" class="copy-btn" data-js-copy data-copy="{{.Features.I2PAddress}}" aria-label="{{ t "action.copy" }}"><span class="copy-icon">📋</span><span class="copy-text" aria-live="polite">{{ t "action.copy" }}</span></button></div>{{end}}</li>
-                    <li>{{ t "healthz.geoip_label" }}: <span class="badge badge-success">{{ t "healthz.always_active" }}</span></li>
+                    <li class="feature-enabled">🧅 {{ t "healthz.tor_label" }} <span class="badge status-{{if eq .Features.TorStatus "unavailable"}}degraded{{else if eq .Features.TorStatus "disabled"}}disabled{{else}}ok{{end}}">{{.Features.TorStatus}}</span>{{if .Features.TorOnionAddr}} <div class="code-block"><code class="code-content">{{.Features.TorOnionAddr}}</code><button type="button" class="copy-btn" data-js-copy data-copy="{{.Features.TorOnionAddr}}" aria-label="{{ t "action.copy" }}"><span class="copy-icon">📋</span><span class="copy-text" aria-live="polite">{{ t "action.copy" }}</span></button></div>{{end}}</li>
+                    <li class="feature-enabled">🔗 {{ t "healthz.i2p_label" }} <span class="badge status-{{if eq .Features.I2PStatus "unavailable"}}degraded{{else if eq .Features.I2PStatus "disabled"}}disabled{{else}}ok{{end}}">{{.Features.I2PStatus}}</span>{{if .Features.I2PAddress}} <div class="code-block"><code class="code-content">{{.Features.I2PAddress}}</code><button type="button" class="copy-btn" data-js-copy data-copy="{{.Features.I2PAddress}}" aria-label="{{ t "action.copy" }}"><span class="copy-icon">📋</span><span class="copy-text" aria-live="polite">{{ t "action.copy" }}</span></button></div>{{end}}</li>
+                    <li class="feature-enabled">🌍 {{ t "healthz.geoip_label" }} <span class="badge badge-success">{{ t "healthz.always_active" }}</span></li>
                 </ul>
             </section>
             <section class="section-card" aria-labelledby="health-checks-title">
@@ -88,11 +94,10 @@
                     {{range .Stats.Registered}}<dt>{{.Label}}</dt><dd>{{.Value}}</dd>{{end}}
                 </dl>
             </section>
-            <section class="section-card" aria-labelledby="health-checked-title">
-                <h2 class="section-card-title" id="health-checked-title">{{ t "healthz.last_checked" }}</h2>
-                <p><time id="hz-timestamp" datetime="{{.Timestamp}}">{{.TimestampDisplay}}</time></p>
+            <div class="text-muted health-checked">
+                <p>{{ t "healthz.last_checked" }} <time id="hz-timestamp" datetime="{{.Timestamp}}">{{.TimestampDisplay}}</time></p>
                 <p>{{ t "healthz.auto_refreshing_in" }} <span id="countdown">30</span>{{ t "healthz.seconds_suffix" }}</p>
-            </section>
+            </div>
         </div>
     </main>
     {{template "public/footer" .}}

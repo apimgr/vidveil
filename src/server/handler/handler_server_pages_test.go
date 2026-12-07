@@ -256,6 +256,16 @@ func TestHealthz_TextBrowserGetsNoJSTemplate(t *testing.T) {
 	if response.Code != http.StatusOK || !strings.Contains(body, "System Health") || !strings.Contains(body, `href="#main-content"`) || !strings.Contains(body, `href="#navigation"`) {
 		t.Fatalf("healthz text-browser response: status=%d body=%s", response.Code, body)
 	}
+	for _, expected := range []string{"📦 Vidveil", `class="status-banner status-ok"`, "Server Statistics", `class="text-muted health-checked"`} {
+		if !strings.Contains(body, expected) {
+			t.Errorf("healthz text-browser response is missing %q", expected)
+		}
+	}
+	for _, unexpected := range []string{"Tor::", "I2P::", "GeoIP::", "Last checked</h2>"} {
+		if strings.Contains(body, unexpected) {
+			t.Errorf("healthz text-browser response contains invalid markup %q", unexpected)
+		}
+	}
 }
 
 func TestRenderResponse_TextBrowserPagesUseStandaloneNoJSTemplates(t *testing.T) {

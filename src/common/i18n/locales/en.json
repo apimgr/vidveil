@@ -668,7 +668,7 @@
   "healthz.runtime_title": "Runtime",
   "healthz.scheduler_label": "Scheduler",
   "healthz.seconds_suffix": "s",
-  "healthz.statistics_title": "Statistics",
+  "healthz.statistics_title": "Server Statistics",
   "healthz.status_degraded": "System Degraded",
   "healthz.status_header": "Status",
   "healthz.status_healthy": "All Systems Operational",

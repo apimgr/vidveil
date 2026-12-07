@@ -668,7 +668,7 @@
   "healthz.runtime_title": "بيئة التشغيل",
   "healthz.scheduler_label": "المجدول",
   "healthz.seconds_suffix": "ث",
-  "healthz.statistics_title": "الإحصائيات",
+  "healthz.statistics_title": "إحصائيات الخادم",
   "healthz.status_degraded": "النظام متدهور",
   "healthz.status_header": "الحالة",
   "healthz.status_healthy": "جميع الأنظمة تعمل",

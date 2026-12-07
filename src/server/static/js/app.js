@@ -1091,6 +1091,15 @@ function handleDownloadClick(event, downloadUrl) {
     };
 
     document.addEventListener('DOMContentLoaded', function() {
+        // The favorites page already contains the authoritative server
+        // rendering. Hydrate the client cache from its data island without
+        // rebuilding the cards; JavaScript should not be able to blank a
+        // working no-JS page during initial load.
+        var island = loadFromDataIsland();
+        if (island) {
+            cache = island;
+            return;
+        }
         ensureLoaded().then(function(list) {
             if (typeof window.renderFavoritesGrid === 'function') {
                 window.renderFavoritesGrid(list);
@@ -3727,7 +3736,10 @@ function renderFavoritesGrid(list) {
     // case where nothing needed restoring.
     var rendered = {};
     var renderedCount = 0;
-    grid.querySelectorAll('[data-fav-id]').forEach(function(card) {
+    // Each server-rendered favorite also puts data-fav-id on its remove
+    // button. Count cards only, or the matching check always fails and
+    // needlessly destroys the server-rendered grid during enhancement.
+    grid.querySelectorAll('.video-card[data-fav-id]').forEach(function(card) {
         rendered[card.getAttribute('data-fav-id')] = true;
         renderedCount++;
     });

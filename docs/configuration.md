@@ -604,7 +604,7 @@ server:
         schedule: "0 5 * * *"
         enabled: true
         retry_on_fail: true
-        retry_delay: 1h
+        retry_delay: 5m
       geoip_update:
         schedule: "0 3 * * 0"
         enabled: true

@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/apimgr/vidveil/src/server/model"
 	"golang.org/x/net/html"
 )
 
@@ -136,6 +137,36 @@ func collectFavoriteImportEntries(entries []importFavoriteEntry, accepted []bool
 	return collected
 }
 
+func (h *SearchHandler) enrichFavoriteMedia(ctx context.Context, entries []importFavoriteEntry) []importFavoriteEntry {
+	urls := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if entry.Thumbnail == "" || entry.PreviewURL == "" {
+			urls = append(urls, entry.URL)
+		}
+	}
+	if len(urls) == 0 {
+		return entries
+	}
+
+	fetched := make(map[string]importFavoriteEntry, len(urls))
+	for _, entry := range h.importFavoriteURLs(ctx, urls) {
+		fetched[entry.URL] = entry
+	}
+	for i := range entries {
+		metadata, ok := fetched[entries[i].URL]
+		if !ok {
+			continue
+		}
+		if entries[i].Thumbnail == "" {
+			entries[i].Thumbnail = metadata.Thumbnail
+		}
+		if entries[i].PreviewURL == "" {
+			entries[i].PreviewURL = metadata.PreviewURL
+		}
+	}
+	return entries
+}
+
 func (h *SearchHandler) fetchFavoriteMetadata(ctx context.Context, raw string) (importFavoriteEntry, bool) {
 	parsed, err := url.Parse(raw)
 	if err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" || (parsed.Port() != "" && parsed.Port() != "443") || parsed.User != nil || isPrivateHost(parsed.Hostname()) {
@@ -191,7 +222,7 @@ func (h *SearchHandler) fetchFavoriteMetadata(ctx context.Context, raw string) (
 		return importFavoriteEntry{}, false
 	}
 	title, description, thumbnail, preview := extractFavoriteMetadata(body)
-	if title == "" {
+	if title == "" || !model.IsValidVideoMetadata(title, description) {
 		return importFavoriteEntry{}, false
 	}
 	thumbnail = normalizeFavoriteMediaURL(thumbnail, parsed.String())

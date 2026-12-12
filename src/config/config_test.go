@@ -106,7 +106,7 @@ func TestDefaultScheduleConfig(t *testing.T) {
 	if schedule.Tasks["health_probe"].Schedule != "@every 30s" || !schedule.Tasks["health_probe"].Enabled {
 		t.Fatalf("health probe schedule = %+v", schedule.Tasks["health_probe"])
 	}
-	if schedule.Tasks["geoip_update"].RetryOnFail || schedule.Tasks["geoip_update"].RetryDelay != "" {
+	if !schedule.Tasks["geoip_update"].RetryOnFail || schedule.Tasks["geoip_update"].RetryDelay != "1h" {
 		t.Fatalf("geoip retry defaults = %+v", schedule.Tasks["geoip_update"])
 	}
 	if !schedule.Tasks["blocklist_update"].RetryOnFail || schedule.Tasks["blocklist_update"].RetryDelay != "1h" {

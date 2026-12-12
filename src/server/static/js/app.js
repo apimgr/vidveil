@@ -1037,6 +1037,7 @@ function handleDownloadClick(event, downloadUrl) {
         var fields = {
             url: video.url,
             title: video.title || i18n.searchCardUntitled || 'Untitled',
+            description: video.description || '',
             thumbnail: video.thumbnail || '',
             preview_url: video.preview_url || '',
             source: video.source || ''
@@ -2216,7 +2217,7 @@ function handleDownloadClick(event, downloadUrl) {
         html += '<div class="card-menu">';
         html += '<button type="button" class="card-menu-item" data-action="newtab" data-url="' + escapeHtmlUtil(r.url) + '"><span>' + escapeHtmlUtil(i18n.searchCardOpenNewTab || 'Open in new tab') + '</span></button>';
         html += '<button type="button" class="card-menu-item" data-action="copy" data-url="' + escapeHtmlUtil(r.url) + '"><span>' + escapeHtmlUtil(i18n.searchCardCopyLink || 'Copy link') + '</span></button>';
-        html += '<button type="button" class="card-menu-item" data-action="favorite" data-video=\'' + escapeHtmlUtil(JSON.stringify({url: r.url, title: r.title || i18n.searchCardUntitled || 'Untitled', thumbnail: r.thumbnail || '', preview_url: r.preview_url || '', source: r.source || ''})) + '\'><span>' + escapeHtmlUtil(i18n.favoritesAdd || 'Add to favorites') + '</span></button>';
+        html += '<button type="button" class="card-menu-item" data-action="favorite" data-video=\'' + escapeHtmlUtil(JSON.stringify({url: r.url, title: r.title || i18n.searchCardUntitled || 'Untitled', description: r.description || '', thumbnail: r.thumbnail || '', preview_url: r.preview_url || '', source: r.source || ''})) + '\'><span>' + escapeHtmlUtil(i18n.favoritesAdd || 'Add to favorites') + '</span></button>';
         if (hasDownload) {
             html += '<button type="button" class="card-menu-item" data-action="newtab" data-url="' + escapeHtmlUtil(downloadUrl) + '"><span>' + escapeHtmlUtil(i18n.searchCardDownload || 'Download') + '</span></button>';
         }

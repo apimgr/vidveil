@@ -179,6 +179,24 @@ func (s *Scheduler) logSchedulerError(message string, fields map[string]interfac
 	}
 }
 
+func (s *Scheduler) logSchedulerWarn(message string, fields map[string]interface{}) {
+	s.mu.RLock()
+	logger := s.logger
+	s.mu.RUnlock()
+	if logger != nil {
+		logger.Warn(message, fields)
+	}
+}
+
+func (s *Scheduler) logSchedulerDebug(message string, fields map[string]interface{}) {
+	s.mu.RLock()
+	logger := s.logger
+	s.mu.RUnlock()
+	if logger != nil {
+		logger.Debug(message, fields)
+	}
+}
+
 func (s *Scheduler) logSchedulerInfo(message string, fields map[string]interface{}) {
 	s.mu.RLock()
 	logger := s.logger
@@ -1371,6 +1389,7 @@ func (s *Scheduler) runTaskWithOwner(task *ScheduledTask, owner string) {
 
 	status := "success"
 	var retryLog map[string]interface{}
+	retriesExhausted := false
 	if err != nil {
 		status = "error"
 		task.LastResult = "failed"
@@ -1397,6 +1416,7 @@ func (s *Scheduler) runTaskWithOwner(task *ScheduledTask, owner string) {
 				"error":       err.Error(),
 			}
 		} else {
+			retriesExhausted = task.retryOnFail
 			task.retryCount = 0
 		}
 	} else {
@@ -1421,8 +1441,20 @@ func (s *Scheduler) runTaskWithOwner(task *ScheduledTask, owner string) {
 	// Make a copy of task for DB operations outside lock
 	taskCopy := *task
 	s.mu.Unlock()
-	if retryLog != nil {
-		s.logSchedulerError("scheduled task failed; retry scheduled", retryLog)
+	if hist.Result == "success" {
+		s.logSchedulerDebug("scheduled task completed", map[string]interface{}{
+			"task_id": task.ID, "task_name": task.Name, "duration_ms": duration.Milliseconds(),
+		})
+	} else if retryLog != nil {
+		s.logSchedulerWarn("scheduled task failed; retry scheduled", retryLog)
+	} else if retriesExhausted {
+		s.logSchedulerError("scheduled task failed; retries exhausted", map[string]interface{}{
+			"task_id": task.ID, "task_name": task.Name, "error": hist.Error,
+		})
+	} else {
+		s.logSchedulerWarn("scheduled task failed", map[string]interface{}{
+			"task_id": task.ID, "task_name": task.Name, "error": hist.Error,
+		})
 	}
 
 	// Persist state to database per AI.md PART 18
@@ -1597,6 +1629,12 @@ func criticalSchedulerTask(taskID string) bool {
 	default:
 		return false
 	}
+}
+
+// IsRequiredTask reports whether a built-in task must remain enabled per
+// AI.md PART 18.
+func IsRequiredTask(taskID string) bool {
+	return criticalSchedulerTask(taskID)
 }
 
 // SetSchedule updates a task's schedule

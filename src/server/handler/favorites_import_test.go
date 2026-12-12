@@ -153,6 +153,65 @@ func TestFavoritesImportHTMLAPISavesFetchedMetadata(t *testing.T) {
 	}
 }
 
+func TestFavoritesJSONImportSkipsUnavailableAndFillsMissingMedia(t *testing.T) {
+	schema, err := database.NewSchemaManager(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = schema.Close() }()
+	if err := schema.EnsureSchema(); err != nil {
+		t.Fatal(err)
+	}
+	manager, err := apitoken.NewManager(schema.GetAppDatabase(), strings.Repeat("57", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, err := manager.IssuePrimary(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newAPITestHandler()
+	h.SetDatabase(schema.GetAppDatabase())
+	h.SetOwnerTokenManager(manager)
+	h.favoriteMetadataFetcher = func(_ context.Context, raw string) (importFavoriteEntry, bool) {
+		return importFavoriteEntry{
+			URL:        raw,
+			Title:      "Fetched title",
+			Thumbnail:  "https://cdn.youporn.com/thumb.jpg",
+			PreviewURL: "https://cdn.youporn.com/preview.mp4",
+		}, true
+	}
+	payload := `[{"url":"https://www.youporn.com/watch/1","title":"Available video","source":"youporn"},{"url":"https://www.youporn.com/watch/2","title":"Inactive Video | Youporn","source":"youporn"},{"url":"https://www.youporn.com/watch/3","title":"Another scene","description":"This video has been removed.","source":"youporn"}]`
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/favorites/import", strings.NewReader(payload))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Accept", "application/json")
+	request.Header.Set("Authorization", "Bearer "+owner.Token)
+	response := httptest.NewRecorder()
+	h.FavoritesImport(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("import status = %d, body = %s", response.Code, response.Body.String())
+	}
+	var result struct {
+		Data struct {
+			Imported int `json:"imported"`
+			Skipped  int `json:"skipped"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Data.Imported != 1 || result.Data.Skipped != 2 {
+		t.Fatalf("import result = %+v, want one imported and two skipped", result.Data)
+	}
+	var title, thumbnail, preview string
+	if err := schema.GetAppDatabase().QueryRow(`SELECT title, thumbnail, preview_url FROM favorites WHERE owner_id = ?`, owner.OwnerID).Scan(&title, &thumbnail, &preview); err != nil {
+		t.Fatal(err)
+	}
+	if title != "Available video" || thumbnail != "https://cdn.youporn.com/thumb.jpg" || preview != "https://cdn.youporn.com/preview.mp4" {
+		t.Fatalf("saved favorite metadata = (%q, %q, %q)", title, thumbnail, preview)
+	}
+}
+
 func TestImportFavoriteURLsUsesBoundedParallelFetchesAndPreservesOrder(t *testing.T) {
 	const urlCount = 32
 	h := &SearchHandler{}
@@ -332,7 +391,7 @@ func TestFavoritesPageLinksFollowOpenNewTabPreference(t *testing.T) {
 	h := newAPITestHandler()
 	h.SetDatabase(schema.GetAppDatabase())
 	h.SetOwnerTokenManager(manager)
-	if err := h.addFavorite(owner.OwnerID, "https://example.test/video", "Saved video", "", "", "example"); err != nil {
+	if err := h.addFavorite(owner.OwnerID, "https://example.test/video", "Saved video", "", "", "", "example"); err != nil {
 		t.Fatal(err)
 	}
 	setRealTemplatesFS(t)

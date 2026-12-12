@@ -999,6 +999,32 @@ func TestRunTaskUsesConfiguredRetryDelay(t *testing.T) {
 	}
 }
 
+func TestRunTaskAfterRetriesExhaustedUsesNormalSchedule(t *testing.T) {
+	s := NewScheduler()
+	s.ctx = context.Background()
+	if err := s.RegisterTask("retry-exhausted", "Retry Exhausted", "test", "@every 1h", func(context.Context) error {
+		return errors.New("temporary failure")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetRetryPolicy("retry-exhausted", true, "5m"); err != nil {
+		t.Fatal(err)
+	}
+	task := s.tasks["retry-exhausted"]
+	task.retryCount = schedulerMaxRetries
+	started := time.Now()
+	s.runTask(task)
+	if task.retryCount != 0 {
+		t.Fatalf("retry count after exhaustion = %d, want 0", task.retryCount)
+	}
+	if task.FailCount != 1 || task.LastResult != "failed" {
+		t.Fatalf("failure state = (%d, %q), want (1, failed)", task.FailCount, task.LastResult)
+	}
+	if task.NextRun.Before(started.Add(time.Hour)) || task.NextRun.After(started.Add(time.Hour+time.Second)) {
+		t.Fatalf("next run after retries exhausted = %s, want normal one-hour schedule", task.NextRun)
+	}
+}
+
 // --- SetSchedule ---
 
 // TestSetSchedule_UpdatesInterval verifies that switching to a new interval

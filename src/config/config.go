@@ -2521,7 +2521,7 @@ func defaultScheduleConfig() ScheduleConfig {
 		CatchUpWindow: "1h",
 		Tasks: map[string]ScheduleTaskConfig{
 			"ssl_renewal":       {Schedule: "0 3 * * *", Enabled: true, Timeout: "1h"},
-			"geoip_update":      {Schedule: "0 3 * * 0", Enabled: true, Timeout: "1h"},
+			"geoip_update":      {Schedule: "0 3 * * 0", Enabled: true, RetryOnFail: true, RetryDelay: "1h", Timeout: "1h"},
 			"blocklist_update":  {Schedule: "0 4 * * *", Enabled: true, RetryOnFail: true, RetryDelay: "1h", Timeout: "1h"},
 			"security_cleanup":  {Schedule: "30 3 * * *", Enabled: true, Timeout: "1h"},
 			"keyserver_retry":   {Schedule: "@every 15m", Enabled: true, Timeout: "1h"},

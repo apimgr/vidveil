@@ -26,6 +26,7 @@ import (
 
 	"github.com/apimgr/vidveil/src/common/dbstore"
 	"github.com/apimgr/vidveil/src/common/httputil"
+	"github.com/apimgr/vidveil/src/server/model"
 	"github.com/apimgr/vidveil/src/server/service/apitoken"
 	svcmetrics "github.com/apimgr/vidveil/src/server/service/metric"
 	"github.com/apimgr/vidveil/src/server/service/urlvar"
@@ -235,32 +236,41 @@ func (h *SearchHandler) listFavorites(ownerID string) ([]Favorite, error) {
 			if err := rows.Scan(&f.ID, &f.URL, &f.Title, &description, &thumb, &preview, &source, &f.CreatedAt); err != nil {
 				return err
 			}
+			f.Description = description.String
+			if !model.IsValidVideoMetadata(f.Title, f.Description) {
+				continue
+			}
 			f.Thumbnail = thumb.String
 			f.PreviewURL = preview.String
 			f.Source = source.String
-			f.Description = description.String
 			out = append(out, f)
 		}
 		return rows.Err()
 	})
-	return out, err
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // addFavorite inserts a favorite for an owner. Duplicate url (per the
 // UNIQUE(visitor_id, url) compatibility constraint) is treated as success — favoriting an
 // already-favorited video is idempotent, not an error.
-func (h *SearchHandler) addFavorite(ownerID, url, title, thumbnail, previewURL, source string) error {
+func (h *SearchHandler) addFavorite(ownerID, url, title, description, thumbnail, previewURL, source string) error {
 	if h.store == nil || ownerID == "" {
 		return sql.ErrConnDone
 	}
 	if url == "" || title == "" {
 		return sql.ErrNoRows
 	}
+	if !model.IsValidVideoMetadata(title, description) {
+		return sql.ErrNoRows
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
 	return h.store.Write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO favorites (owner_id, visitor_id, url, title, thumbnail, preview_url, source) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(visitor_id, url) DO UPDATE SET thumbnail = COALESCE(NULLIF(favorites.thumbnail, ''), NULLIF(excluded.thumbnail, '')), preview_url = COALESCE(NULLIF(favorites.preview_url, ''), NULLIF(excluded.preview_url, ''))`, ownerID, ownerID, url, title, thumbnail, previewURL, source)
+		_, err := tx.ExecContext(ctx, `INSERT INTO favorites (owner_id, visitor_id, url, title, description, thumbnail, preview_url, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(visitor_id, url) DO UPDATE SET description = COALESCE(NULLIF(favorites.description, ''), NULLIF(excluded.description, '')), thumbnail = COALESCE(NULLIF(favorites.thumbnail, ''), NULLIF(excluded.thumbnail, '')), preview_url = COALESCE(NULLIF(favorites.preview_url, ''), NULLIF(excluded.preview_url, ''))`, ownerID, ownerID, url, title, description, thumbnail, previewURL, source)
 		return err
 	})
 }
@@ -382,6 +392,10 @@ func (h *SearchHandler) FavoritesSave(w http.ResponseWriter, r *http.Request) {
 	if !h.ownerWriteScopeAllowed(w, r) {
 		return
 	}
+	if httputil.FormTextValue(r, "_method") != "DELETE" && !model.IsValidVideoMetadata(httputil.FormTextValue(r, "title"), httputil.FormTextValue(r, "description")) {
+		SendNegotiatedLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
+		return
+	}
 
 	ownerID, newToken := h.ownerID(w, r, httputil.FormTextValue(r, "_method") != "DELETE", false)
 	if ownerID == "" {
@@ -402,7 +416,7 @@ func (h *SearchHandler) FavoritesSave(w http.ResponseWriter, r *http.Request) {
 			opErr = h.clearFavorites(ownerID)
 		}
 	default:
-		opErr = h.addFavorite(ownerID, httputil.FormTextValue(r, "url"), httputil.FormTextValue(r, "title"), normalizeFavoriteMediaURL(httputil.FormTextValue(r, "thumbnail"), ""), normalizeFavoriteMediaURL(httputil.FormTextValue(r, "preview_url"), ""), httputil.FormTextValue(r, "source"))
+		opErr = h.addFavorite(ownerID, httputil.FormTextValue(r, "url"), httputil.FormTextValue(r, "title"), httputil.FormTextValue(r, "description"), normalizeFavoriteMediaURL(httputil.FormTextValue(r, "thumbnail"), ""), normalizeFavoriteMediaURL(httputil.FormTextValue(r, "preview_url"), ""), httputil.FormTextValue(r, "source"))
 	}
 
 	if detectResponseFormat(r) == "application/json" || isOurCliClient(r) {
@@ -540,6 +554,7 @@ func (h *SearchHandler) FavoritesImport(w http.ResponseWriter, r *http.Request) 
 			SendNegotiatedLocalizedError(w, r, "BAD_REQUEST", "error.invalid_input")
 			return
 		}
+		urlCount = len(entries)
 	} else {
 		urls, err := parseFavoriteImportURLs(strings.NewReader(string(content)))
 		if err != nil {
@@ -551,15 +566,23 @@ func (h *SearchHandler) FavoritesImport(w http.ResponseWriter, r *http.Request) 
 		entries = h.importFavoriteURLs(ctx, urls)
 		cancel()
 	}
+	validEntries := entries[:0]
 	for i := range entries {
-		entry := &entries[i]
+		entry := entries[i]
 		if entry.URL == "" || entry.Title == "" {
 			SendNegotiatedLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
 			return
 		}
+		if !model.IsValidVideoMetadata(entry.Title, entry.Description) {
+			continue
+		}
 		entry.Thumbnail = normalizeFavoriteMediaURL(entry.Thumbnail, entry.URL)
 		entry.PreviewURL = normalizeFavoriteMediaURL(entry.PreviewURL, entry.URL)
+		validEntries = append(validEntries, entry)
 	}
+	enrichCtx, cancelEnrich := context.WithTimeout(r.Context(), 60*time.Second)
+	entries = h.enrichFavoriteMedia(enrichCtx, validEntries)
+	cancelEnrich()
 	if !apiOnly && len(entries) > 0 {
 		ownerID, ownerToken = h.ownerID(w, r, true, false)
 	}
@@ -675,7 +698,7 @@ func (h *SearchHandler) FavoritesAPIAdd(w http.ResponseWriter, r *http.Request) 
 		SendLocalizedError(w, r, "BAD_REQUEST", "error.invalid_input")
 		return
 	}
-	if strings.TrimSpace(in.URL) == "" || strings.TrimSpace(in.Title) == "" {
+	if strings.TrimSpace(in.URL) == "" || strings.TrimSpace(in.Title) == "" || !model.IsValidVideoMetadata(in.Title, in.Description) {
 		SendLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
 		return
 	}
@@ -688,7 +711,7 @@ func (h *SearchHandler) FavoritesAPIAdd(w http.ResponseWriter, r *http.Request) 
 		SendLocalizedError(w, r, ownerIdentityFailureCode(r), "error.generic")
 		return
 	}
-	if err := h.addFavorite(ownerID, in.URL, in.Title, normalizeFavoriteMediaURL(in.Thumbnail, in.URL), normalizeFavoriteMediaURL(in.PreviewURL, in.URL), in.Source); err != nil {
+	if err := h.addFavorite(ownerID, in.URL, in.Title, in.Description, normalizeFavoriteMediaURL(in.Thumbnail, in.URL), normalizeFavoriteMediaURL(in.PreviewURL, in.URL), in.Source); err != nil {
 		SendLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
 		return
 	}

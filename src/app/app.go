@@ -244,6 +244,12 @@ func applySchedulerConfig(sched *scheduler.Scheduler, appConfig *config.AppConfi
 			}
 		}
 		enabled := taskConfig.Enabled
+		if scheduler.IsRequiredTask(id) {
+			if !enabled && logger != nil {
+				logger.Warn("required scheduler task cannot be disabled; enabling it", map[string]interface{}{"task_id": id, "key": "server.scheduler.tasks." + id + ".enabled"})
+			}
+			enabled = true
+		}
 		switch id {
 		case "database_check":
 			enabled = enabled && appConfig.Server.Notifications.DatabaseError.Enabled

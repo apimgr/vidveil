@@ -434,6 +434,9 @@ collect:
 			// Filter results by thumbnail validity, minimum duration, term matching, and deduplicate
 			for _, r := range result.results {
 				normalizeResultSource(&r, result.engine, engine)
+				if !model.IsValidVideoMetadata(r.Title, r.Description) {
+					continue
+				}
 				if isContentIDRestricted(ctx, r.ID) {
 					continue
 				}
@@ -1871,6 +1874,9 @@ func (m *EngineManager) SearchStreamWithOperators(ctx context.Context, query str
 				accepted := make([]model.VideoResult, 0, len(results))
 				for _, r := range results {
 					normalizeResultSource(&r, e.Name(), e)
+					if !model.IsValidVideoMetadata(r.Title, r.Description) {
+						continue
+					}
 					if isContentIDRestricted(ctx, r.ID) {
 						continue
 					}

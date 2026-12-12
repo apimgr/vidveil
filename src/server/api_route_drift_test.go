@@ -351,7 +351,7 @@ type routeInventory struct {
 
 var (
 	contractRoutePathPattern = regexp.MustCompile("`(/[^`]+)`")
-	contractConditionPattern = regexp.MustCompile(`server\.[a-zA-Z0-9_.]+`)
+	contractConditionPattern = regexp.MustCompile(`(?:server\.[a-zA-Z0-9_.]+|healthz\.root\.enabled)`)
 )
 
 func parseAIMethodRoutes(document string) routeInventory {
@@ -425,7 +425,7 @@ func parseAIMethodRoutes(document string) routeInventory {
 			condition := headingCondition
 			if conditionColumn >= 0 && conditionColumn < len(cells) {
 				if rowCondition := contractConditionPattern.FindString(cells[conditionColumn]); rowCondition != "" {
-					condition = rowCondition
+					condition = normalizeContractCondition(rowCondition)
 				}
 			}
 			if rowCondition := routeCondition(strings.Join(cells, " ")); rowCondition != "" {
@@ -492,13 +492,20 @@ func routeCondition(value string) string {
 	if match := contractConditionPattern.FindString(value); match != "" {
 		lower := strings.ToLower(value)
 		if strings.Contains(lower, "when") || strings.Contains(lower, "gated") || strings.Contains(lower, "optional") || strings.Contains(lower, "mounted") || strings.Contains(lower, "condition") {
-			return match
+			return normalizeContractCondition(match)
 		}
 	}
 	if strings.Contains(strings.ToLower(value), "--debug") || strings.Contains(strings.ToUpper(value), "DEBUG=TRUE") {
 		return "debug"
 	}
 	return ""
+}
+
+func normalizeContractCondition(condition string) string {
+	if condition == "healthz.root.enabled" {
+		return "server." + condition
+	}
+	return condition
 }
 
 func supportedContractMethod(method string) bool {

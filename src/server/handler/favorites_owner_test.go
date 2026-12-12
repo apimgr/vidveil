@@ -11,9 +11,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/go-chi/chi/v5"
 	"github.com/apimgr/vidveil/src/server/service/apitoken"
 	"github.com/apimgr/vidveil/src/server/service/database"
+	"github.com/go-chi/chi/v5"
 )
 
 func TestFavoritesIssueOwnerTokenAndScopeFavorites(t *testing.T) {
@@ -101,6 +101,87 @@ func TestFavoritesIssueOwnerTokenAndScopeFavorites(t *testing.T) {
 	h.FavoritesAPIList(global, operator)
 	if global.Code != http.StatusOK || !strings.Contains(global.Body.String(), "Saved video") {
 		t.Fatalf("operator favorite list = %d %q", global.Code, global.Body.String())
+	}
+}
+
+func TestFavoritesSaveRejectsUnavailableVideoBeforeCreatingOwner(t *testing.T) {
+	schema, err := database.NewSchemaManager(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = schema.Close() }()
+	if err := schema.EnsureSchema(); err != nil {
+		t.Fatal(err)
+	}
+	manager, err := apitoken.NewManager(schema.GetAppDatabase(), strings.Repeat("58", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newAPITestHandler()
+	h.SetDatabase(schema.GetAppDatabase())
+	h.SetOwnerTokenManager(manager)
+	var ownersBefore int
+	if err := schema.GetAppDatabase().QueryRow(`SELECT COUNT(*) FROM owners`).Scan(&ownersBefore); err != nil {
+		t.Fatal(err)
+	}
+	form := url.Values{"url": {"https://example.test/video"}, "title": {"Video Disabled - Example"}}
+	request := httptest.NewRequest(http.MethodPost, "/favorites", strings.NewReader(form.Encode()))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	response := httptest.NewRecorder()
+	h.FavoritesSave(response, request)
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("unavailable video save status = %d, body = %s", response.Code, response.Body.String())
+	}
+	var owners, favorites int
+	if err := schema.GetAppDatabase().QueryRow(`SELECT COUNT(*) FROM owners`).Scan(&owners); err != nil {
+		t.Fatal(err)
+	}
+	if err := schema.GetAppDatabase().QueryRow(`SELECT COUNT(*) FROM favorites`).Scan(&favorites); err != nil {
+		t.Fatal(err)
+	}
+	if owners != ownersBefore || favorites != 0 {
+		t.Fatalf("unavailable video changed owners from %d to %d and favorites to %d", ownersBefore, owners, favorites)
+	}
+}
+
+func TestListFavoritesOmitsUnavailableSavedVideos(t *testing.T) {
+	schema, err := database.NewSchemaManager(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = schema.Close() }()
+	if err := schema.EnsureSchema(); err != nil {
+		t.Fatal(err)
+	}
+	manager, err := apitoken.NewManager(schema.GetAppDatabase(), strings.Repeat("59", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, err := manager.IssuePrimary(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, favorite := range []struct {
+		url         string
+		title       string
+		description string
+	}{
+		{url: "https://example.test/valid", title: "Available video"},
+		{url: "https://example.test/disabled", title: "Video Disabled - Example"},
+		{url: "https://example.test/removed", title: "Another scene", description: "This video has been removed."},
+	} {
+		if _, err := schema.GetAppDatabase().Exec(`INSERT INTO favorites (owner_id, visitor_id, url, title, description) VALUES (?, ?, ?, ?, ?)`, owner.OwnerID, owner.OwnerID, favorite.url, favorite.title, favorite.description); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h := newAPITestHandler()
+	h.SetDatabase(schema.GetAppDatabase())
+	favorites, err := h.listFavorites(owner.OwnerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(favorites) != 1 || favorites[0].Title != "Available video" {
+		t.Fatalf("favorites after invalid rows were pruned = %+v", favorites)
 	}
 }
 

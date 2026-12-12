@@ -35,9 +35,10 @@ func TestApplySchedulerConfig(t *testing.T) {
 	appConfig := config.DefaultAppConfig()
 	appConfig.Server.Schedule.Timezone = "Asia/Tokyo"
 	appConfig.Server.Schedule.Tasks = map[string]config.ScheduleTaskConfig{
-		"configured":     {Schedule: "@every 2h", Enabled: true, RetryOnFail: true, RetryDelay: "1h"},
-		"database_check": {Schedule: "@every 3m", Enabled: true},
-		"backup_hourly":  {Schedule: "@hourly", Enabled: false},
+		"configured":       {Schedule: "@every 2h", Enabled: true, RetryOnFail: true, RetryDelay: "1h"},
+		"database_check":   {Schedule: "@every 3m", Enabled: true},
+		"backup_hourly":    {Schedule: "@hourly", Enabled: false},
+		"security_cleanup": {Schedule: "30 3 * * *", Enabled: false},
 	}
 	sched := scheduler.NewScheduler()
 	if err := sched.RegisterTask("configured", "Configured", "test", "@every 1h", func(context.Context) error { return nil }); err != nil {
@@ -47,6 +48,9 @@ func TestApplySchedulerConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := sched.RegisterTask("database_check", "Database Check", "test", "@every 1m", func(context.Context) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := sched.RegisterTask("security_cleanup", "Security Cleanup", "test", "30 3 * * *", func(context.Context) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	applySchedulerConfig(sched, appConfig, nil)
@@ -70,6 +74,13 @@ func TestApplySchedulerConfig(t *testing.T) {
 	}
 	if databaseCheck.Schedule != "@every 3m" {
 		t.Fatalf("database check schedule = %q, want @every 3m", databaseCheck.Schedule)
+	}
+	securityCleanup, err := sched.GetTask("security_cleanup")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !securityCleanup.Enabled {
+		t.Fatal("required security_cleanup task was disabled by config")
 	}
 	if got := configured.NextRun.Location().String(); got != "Asia/Tokyo" {
 		t.Fatalf("timezone = %q, want Asia/Tokyo", got)

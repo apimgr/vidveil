@@ -344,6 +344,8 @@ func TestFavoritesPageUsesSharedShellAndLinksToDedicatedImport(t *testing.T) {
 				`<header class="page-header">`,
 				`href="/favorites/import"`,
 				`class="favorites-preview-controls"`,
+				`/proxy/thumbnails?url=https%3A%2F%2Fcdn.youporn.com%2Fthumb.jpg`,
+				`/proxy/videos?url=https%3A%2F%2Fcdn.youporn.com%2Fpreview.mp4`,
 				`popovertarget="favorites-clear-popover"`,
 				`id="favorites-clear-popover" popover="auto"`,
 				`role="dialog" aria-labelledby="favorites-clear-confirm-heading" aria-describedby="favorites-clear-confirm-description"`,

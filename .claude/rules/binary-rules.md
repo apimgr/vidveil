@@ -2,6 +2,8 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
+<!-- Refreshed against AI.md SHA-256 b3aa276765bf9842e54c9ee5f5465580aa0f4db06653bce559d451e60879998c on 2026-12-13. -->
+
 ## CRITICAL - NEVER DO
 - Enable CGO or ship a dynamically linked application binary.
 - Drop required server CLI flags/subcommands, change their names, or add short flags other than `-h` and `-v`.

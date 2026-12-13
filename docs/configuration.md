@@ -420,6 +420,7 @@ value is resolved at each configuration load.
 | `DOMAIN`, `HOSTNAME` | Public hostname override and operating-system hostname fallback. |
 | `PORT`, `LISTEN` | Listener port and address. Flags take precedence. |
 | `MODE`, `DEBUG` | Application mode and independent debug flag. |
+| `LANG`, `LC_ALL` | CLI output locale; the explicit `--lang` flag and saved language setting take precedence. |
 | `PID_FILE`, `TZ` | PID file path and process timezone. |
 | `VIDVEIL_OUTPUT_COLOR`, `VIDVEIL_OUTPUT_EMOJI` | Server and companion binary terminal output. |
 | `CONFIG_DIR`, `DATA_DIR`, `LOG_DIR`, `DATABASE_DIR`, `BACKUP_DIR`, `CACHE_DIR` | Runtime directory selection. Matching flags take precedence where available. |

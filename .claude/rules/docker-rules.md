@@ -2,6 +2,8 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
+<!-- Refreshed against AI.md SHA-256 b3aa276765bf9842e54c9ee5f5465580aa0f4db06653bce559d451e60879998c on 2026-12-13. -->
+
 ## CRITICAL - NEVER DO
 - Place Dockerfiles or compose files in the repository root.
 - Override the canonical container ENTRYPOINT or CMD; startup customization belongs in `entrypoint.sh`.

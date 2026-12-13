@@ -612,8 +612,8 @@ settings for that run and is not rewritten.
 |-----|------|---------|------------------|-------------|
 | `ssl.enabled` | boolean | `false` | Yes | Serve HTTPS directly (false: plain HTTP behind a reverse proxy) |
 | `ssl.letsencrypt.enabled` | boolean | `false` | No | Obtain and renew certificates from Let's Encrypt |
-| `ssl.cert` | string | `""` | Yes | Manual certificate path (user managed, no auto-renewal) |
-| `ssl.key` | string | `""` | Yes | Manual key path (optional) |
+| `ssl.cert` | string | `""` | Yes | Manual certificate path; when set and loadable, it overrides certificate auto-detection and is never auto-renewed |
+| `ssl.key` | string | `""` | Yes | Optional manual key path; empty means the key is in `ssl.cert`; a key without a certificate is ignored with a warning, and an unloadable pair falls back to certificate auto-detection |
 | `ssl.min_version` | string | `"TLS1.2"` | Yes | TLS1.2, TLS1.3 |
 | `ssl.letsencrypt.email` | string | `""` | No | ACME account e-mail; empty uses `contact.admin.email` |
 | `ssl.letsencrypt.challenge` | string | `http-01` | No | http-01, tls-alpn-01, dns-01 |

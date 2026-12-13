@@ -159,7 +159,7 @@ GET /server/healthz
 `/server/healthz` is the canonical frontend health route. The versioned API
 returns JSON by default and supports text through `.txt` or
 `Accept: text/plain`. `/healthz` is an optional root alias controlled by
-`server.healthz.root.enabled`; it has no suffix form and negotiates like
+`healthz.root.enabled`; it has no suffix form and negotiates like
 `/server/healthz`.
 Browser requests receive the server-rendered status page; frontend text
 negotiation uses human-readable values, while JSON and API text responses keep
@@ -173,11 +173,11 @@ critical.
 If a critical database or data-directory write failure occurs, the server
 enters read-only maintenance mode. Read requests and the health endpoints stay
 available; write requests return the standard `503 MAINTENANCE` response with
-`Retry-After` set from `server.maintenance.self_healing.retry_interval` and
+`Retry-After` set from `maintenance.self_healing.retry_interval` and
 `X-Maintenance-*` headers. Health JSON reports the safe failure category and
 self-healing attempt schedule. The server retries on the configured interval
 and clears maintenance mode when database and file-write checks recover unless
-a positive `server.maintenance.self_healing.max_attempts` limit is reached. An
+a positive `maintenance.self_healing.max_attempts` limit is reached. An
 exhausted state requires correcting the cause and restarting the service. The
 health response includes privacy-safe recovery state and fix guidance. There
 is no separate `/api/{api_version}/status` endpoint.
@@ -232,7 +232,7 @@ against the request origin or an explicitly configured CORS origin.
 
 Connection instructions are available at `GET /server/help/mcp`; the JSON
 equivalent is `GET /api/{api_version}/server/help/mcp`. The VidVeil-specific examples are configured by
-`server.pages.help.mcp`.
+`page.help.mcp`.
 
 ## Owner token management
 
@@ -332,7 +332,7 @@ without log content, target URLs, tenant IDs, credentials, or raw errors.
 
 The DPO endpoint always returns `200` with `name`, `email`, and an absolute
 `privacy_url` built from the request's resolved base URL and `/server/privacy`.
-An empty DPO email falls back to `server.contact.general.email`; if neither is
+An empty DPO email falls back to `contact.general.email`; if neither is
 configured, `email` is an empty string. The HTML page is available at
 `/server/dpo` and links to the privacy page and `/server/security` for contact
 options.
@@ -376,10 +376,10 @@ When metrics are enabled, the server exposes `/server/metrics/{service}` and
 `/api/v1/server/metrics/{service}` for `prometheus`, `grafana`, and `loki`, along with
 the base `/server/metrics` Prometheus endpoint. `/metrics[/{service}]` and
 `/api/metrics[/{service}]` are aliases; the root alias is controlled by
-`server.metrics.root.enabled`. Each service requires its own bearer token by
+`metrics.root.enabled`. Each service requires its own bearer token by
 default. The `loki` endpoint returns only outbound sink delivery status; it
 does not expose logs, target URLs, tenant IDs, credentials, or raw errors. Only enable
-`server.metrics.auth.allow_unauthenticated: true` on a firewalled deployment.
+`metrics.auth.allow_unauthenticated: true` on a firewalled deployment.
 
 ## Agent discovery
 

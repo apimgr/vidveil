@@ -7,7 +7,7 @@ validating the operator token. Unprivileged users cannot restore. A managed
 service is stopped while local files are replaced.
 
 ```sh
-# Create a backup using server.backup.encryption_password when configured.
+# Create a backup using backup.encryption.password when configured.
 vidveil --maintenance backup
 
 # Restore an archive; encrypted archives prompt for their password.
@@ -57,7 +57,7 @@ application secrets are applied only when the remote `app_secrets` table has
 no rows; live secrets and PGP key material remain authoritative for a populated
 remote database.
 
-Retention is configured in `server.yml` under `server.backup.retention`. The
+Retention is configured in `server.yml` under `backup.retention`. The
 defaults keep one daily full backup and disable weekly, monthly, and yearly
 retention. `max_total_size` is a size target applied after count retention: all
 archives, including incrementals and their bases, count toward it; pruning

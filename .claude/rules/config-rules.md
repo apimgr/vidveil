@@ -10,7 +10,8 @@
 - Store machine-detected values as build-time or config defaults.
 
 ## CRITICAL - ALWAYS DO
-- Keep operator settings in the prescribed `server.yml`, `yaml.d/`, and `secrets.yml` configuration sources.
+- Keep operator settings in the prescribed `server.yml`, `server.d/`, and `secrets.yml` configuration sources.
+- `config.dir` locates `server.yml`, so it comes only from `--config`, `CONFIG_DIR`, or the platform default; any file value is informational and never used to locate itself.
 - Import legacy database-backed secrets only after the database schema is ready: insert missing rows transactionally, then remove old file values so a crash can safely retry.
 - Validate configuration and every input at the authoritative boundary.
 - Apply the specified production/development/debug state priority and security behavior.
@@ -23,6 +24,6 @@
 - No `.env` file may be required for runtime behavior.
 - Keep the frozen `internal_name` stable; project temp paths and persistent runtime paths derive from the canonical project identity, not a random run suffix.
 - Persistent runtime state such as owner-cookie migration deadlines belongs in the `server_state` database table, not configuration.
-- `server.limits.max_active_requests` defaults to `max(32, min(4096, logical CPUs × 64))`; omitted is normal, while present malformed or out-of-range overrides warn once and use that default. Reject excess executing handlers immediately with `503` and `Retry-After: 1`; apply changes by live reload.
+- `limit.max_active_requests` defaults to `max(32, min(4096, logical CPUs × 64))`; omitted is normal, while present malformed or out-of-range overrides warn once and use that default. Reject excess executing handlers immediately with `503` and `Retry-After: 1`; apply changes by live reload.
 
 For complete details, see AI.md PART 5, 6, 12.

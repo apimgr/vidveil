@@ -39,7 +39,7 @@ https://x.scour.li
 | **AI Integration** | OpenAPI-generated MCP tools and configurable `llms.txt` discovery |
 | **GeoIP Policy** | Always-on country policy checks; content-ID restrictions remain empty because search results are transient |
 | **Traffic Protection** | Configurable request limits, trusted IP allowlists, permanent CIDR blocks, and persistent temporary blocks for request floods |
-| **Operator Management** | Configure through `server.yml`, area files, `secrets.yml`, and the CLI; create, verify, and restore encrypted or unencrypted backups with the maintenance CLI ([backup guide](docs/admin-guide/backup.md)) |
+| **Operator Management** | Configure through `server.yml`, `server.d/` drop-ins, `secrets.yml`, and the CLI; create, verify, and restore encrypted or unencrypted backups with the maintenance CLI ([backup guide](docs/admin-guide/backup.md)) |
 | **Self-Contained Server** | Assets are embedded; no external runtime service is needed for standard operation |
 | **Docker Ready** | Alpine-based container with tini |
 
@@ -154,9 +154,11 @@ Configuration file location (created on first run):
 | Windows (system / user) | `%ProgramData%\apimgr\vidveil\server.yml` / `%AppData%\apimgr\vidveil\server.yml` |
 | Docker | `/config/vidveil/server.yml` |
 
-`server.yml` contains node-specific settings. Other settings live in area files
-under `yaml.d/`, and credentials live in `secrets.yml`. Branding, SEO, and
-operator-authored page content are configured in `yaml.d/branding.yml`.
+`server.yml` is the base configuration. Optional `server.d/*.yml` and
+`server.d/*.yaml` files override it in byte-wise filename order; credentials
+belong in `secrets.yml`. Any setting may live in `server.yml` or a drop-in.
+Older installations using `yaml.d/` are migrated at startup. See the
+[configuration guide](docs/configuration.md) for precedence and file handling.
 
 ### Common Environment Variables
 
@@ -289,7 +291,7 @@ cookie-only consent, opt-out, and announcement-dismissal forms remain
 available because they do not depend on server storage.
 Malformed operator tokens and unreadable `secrets.yml` files appear as named
 degraded reasons in health responses; credential values are never included.
-`server.maintenance.self_healing.max_attempts: 0` retries without a limit. A
+`maintenance.self_healing.max_attempts: 0` retries without a limit. A
 positive limit stops retries after that many failed checks, records an exhausted
 health state, and requires correcting the cause and restarting the service.
 

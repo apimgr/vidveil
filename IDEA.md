@@ -148,7 +148,7 @@ The public `/server/healthz` page and API report service status in their negotia
 
 ### Homepage
 
-- `title`: defaults to `vidveil`.
+- `title`: “Video Search”.
 - `description`: “Search videos across sources with a privacy-first experience.”
 - `lead_component`: `Search and suggestions`.
 - `sections`, in order:

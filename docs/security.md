@@ -34,6 +34,7 @@ internal IPs, query strings, or stack traces.
 | `GET /.well-known/security.txt`     | Machine-readable security contact metadata.   |
 | `GET /.well-known/pgp-key.asc`       | Public reporting key, when configured.         |
 | `GET /.well-known/llms.txt`           | Generated API and agent discovery information. |
+| `GET /.well-known/acme-challenge/{token}` | Let's Encrypt HTTP-01 challenge response, while HTTP-01 validation is active. |
 | `GET /server/security`               | Security contacts and reporting guidance.     |
 
 ## Operator Diagnostics
@@ -43,9 +44,9 @@ guidance. There is no separate `/api/{api_version}/status` endpoint.
 
 Metrics routes are **internal only** and require a per-service bearer token
 by default. An operator can disable token checks with
-`server.metrics.auth.allow_unauthenticated: true`; this is intended only for a
+`metrics.auth.allow_unauthenticated: true`; this is intended only for a
 firewalled deployment. The root `/metrics` alias is controlled by
-`server.metrics.root.enabled`. Detailed performance telemetry never appears on
+`metrics.root.enabled`. Detailed performance telemetry never appears on
 the public health endpoints.
 
 ## Reporting a Vulnerability
@@ -122,8 +123,8 @@ When operating VidVeil, follow this minimum baseline:
   operator-protected API and maintenance actions.
 - Keep the always-on rate limits at their documented defaults or tune the
   endpoint-class limits for the deployment's traffic pattern.
-- Review `server.security.allowlist`, `server.security.blocked_ips`, and
-  `server.security.abuse_detection` for the deployment network. Allowlisted
+- Review `security.allowlist`, `security.blocked_ips`, and
+  `security.abuse_detection` for the deployment network. Allowlisted
   sources bypass rate limits, GeoIP restrictions, and IP blocks.
 - Configure GeoIP / blocklist updates (defaults run via the internal
   scheduler).
@@ -134,8 +135,10 @@ For full operator detail, see [`admin-guide/security.md`](admin-guide/security.m
 
 ## Well-known namespace
 
-VidVeil defines `/.well-known/security.txt`, `/.well-known/llms.txt`, and
-`/.well-known/pgp-key.asc` while a security keypair is available. The agent
-discovery document also has the `/llms.txt` alias. Other `/.well-known/*`
-paths return `404`; feature-gated entries such as WebFinger, OpenID Provider
-Metadata, and mobile-app association files are not enabled by this project.
+VidVeil defines `/.well-known/security.txt` and `/.well-known/llms.txt`;
+`/.well-known/pgp-key.asc` is present while a security keypair is available,
+and `/.well-known/acme-challenge/{token}` is present while Let's Encrypt
+HTTP-01 validation is active. The agent discovery document also has the
+`/llms.txt` alias. Other `/.well-known/*` paths return `404`; feature-gated
+entries such as WebFinger, OpenID Provider Metadata, and mobile-app association
+files are not enabled by this project.

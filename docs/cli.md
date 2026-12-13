@@ -66,7 +66,7 @@ graphics loader. BSD uses the TUI/CLI build.
 | `--server <url>` | Server address (from config or environment; otherwise set it explicitly) |
 | `--token <token>` | API token for authentication |
 | `--token-file <path>` | Read token from file |
-| `--output <format>` | Output format: `json`, `yaml`, `csv`, `table`, `plain` (default: `table`) |
+| `--output <format>` | Output format: `table`, `json`, or `plain` (default: `table`) |
 | `--color <mode>` | Color output: `auto` (default), `yes`, or `no` |
 | `--timeout <seconds>` | Request timeout (default: 30) |
 | `--debug` | Enable debug output |
@@ -257,7 +257,7 @@ vidveil-cli favorites remove 17
 vidveil-cli favorites clear --yes
 ```
 
-`list` supports the global JSON, YAML, CSV, table, and plain output formats.
+`list` supports the global table, JSON, and plain output formats.
 `clear` requires `--yes` to confirm deletion of every favorite belonging to the
 configured token.
 
@@ -362,7 +362,7 @@ auth:
   token_file: ""
 
 output:
-  format: table    # json, yaml, csv, table, plain
+  format: table    # table, json, plain
   color: auto      # auto, yes, no
   pager: auto      # auto, always, never
   quiet: false

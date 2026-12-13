@@ -12,7 +12,7 @@ talk to, plus the integration surfaces it exposes for clients.
 When the server detects a critical database or data-directory write failure,
 its API remains available for reads while writes return `503 MAINTENANCE`.
 Health endpoints report public-safe recovery state and the configured retry
-interval. A positive `server.maintenance.self_healing.max_attempts` limit can
+interval. A positive `maintenance.self_healing.max_attempts` limit can
 stop retries with an exhausted state; correct the cause and restart the service
 to resume recovery.
 
@@ -31,6 +31,9 @@ by VidVeil:
 - **Payment processors / billing systems.** VidVeil is fully free; there
   are no premium tiers, license keys, or paid features.
 - **Custom user / org domains.** These are outside VidVeil's product scope.
+- **Federation and native app links.** VidVeil does not enable WebFinger,
+  OpenID provider metadata, Android App Links, or Apple Universal Links.
+- **Inbound webhooks.** VidVeil does not expose webhook receiver routes.
 
 These are excluded by VidVeil's project definition in `IDEA.md`; they are
 not features left pending implementation from the current `AI.md`.
@@ -44,6 +47,7 @@ not features left pending implementation from the current `AI.md`.
 | Outbound  | ip-location-db GeoIP releases, blocklists, and CVE feeds | GeoIP is always active; all datasets refresh through the internal scheduler. | Each database keeps its last good copy and retries independently. |
 | Outbound  | GitHub Releases for `apimgr/vidveil`            | Scheduled and manual server self-update checks and downloads. The CLI reads release metadata from its configured server. | Existing server version remains installed; failed checks/downloads report an error. |
 | Outbound  | SMTP server (configurable)                    | Security-report notifications and researcher acknowledgements.         | Email delivery reports an error; the server keeps running. |
+| Outbound  | Operator-configured notification webhooks     | Copies of server notifications and contact/report events over Telegram, Discord, Slack, Mattermost, Pushover, Gotify, or a generic HTTPS endpoint. | Failed deliveries are retried or logged according to the response; clearnet webhooks are skipped for Tor and I2P submissions. |
 | Inbound   | Tor hidden service (when `tor` is present)    | Same routes as the public surface.                                      | Hidden service disabled; clearnet unaffected. |
 | Inbound   | I2P eepsite (when enabled)                    | Same routes as the public surface through the I2P HTTP proxy.            | Eepsite disabled; clearnet unaffected.       |
 
@@ -53,6 +57,18 @@ vendor license server. Outbound requests are limited to searches initiated by
 visitors, configured ACME issuance/renewal, scheduled data and server-release
 checks, server updates requested by an operator, configured SMTP notifications,
 and analytics requests enabled by the operator and visitor consent.
+
+### Notification webhooks
+
+Outbound notification webhooks are optional. Configure transport URLs under
+`contact.admin`, `contact.security`, `contact.abuse`, or `contact.general` in
+`server.yml` or a drop-in; configure their signing secrets in `secrets.yml`.
+Role-specific destinations fall back through the documented contact routing
+rules. Generic transports require HTTPS. The server signs deliveries with
+`X-Webhook-Signature`, includes a delivery timestamp and idempotency ID, and
+retries transient failures. Webhooks receive summaries only; a security report
+body is never sent to a webhook. See the [configuration reference](configuration.md)
+for the setting names and [security guide](security.md) for the reporting flow.
 
 ## Integration Surfaces VidVeil Exposes
 
@@ -125,7 +141,7 @@ locally and do not require the visitor's browser to contact a third-party CDN.
 - `GET /metrics` — Prometheus exposition when the root alias is enabled.
   Metrics are internal-only and require a per-service bearer token by default.
   Operators can disable authentication only for a firewalled deployment with
-  `server.metrics.auth.allow_unauthenticated: true`.
+  `metrics.auth.allow_unauthenticated: true`.
 
 ### Well-Known
 

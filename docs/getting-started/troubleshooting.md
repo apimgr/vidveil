@@ -255,7 +255,7 @@ troubleshooting, see the [configuration guide](../configuration.md) and
    - If large, inspect the database and service logs using the documented CLI tools.
 
 2. **Log rotation:**
-   - Review `server.logs.*` rotation settings in `server.yml`
+   - Review `log.*` rotation settings in `server.yml`
    - Restart the service if you need log files reopened immediately
 
 ---

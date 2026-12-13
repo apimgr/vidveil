@@ -425,7 +425,6 @@ value is resolved at each configuration load.
 | `DOMAIN`, `HOSTNAME` | Public hostname override and operating-system hostname fallback. |
 | `PORT`, `LISTEN` | Listener port and address. Flags take precedence. |
 | `MODE`, `DEBUG` | Application mode and independent debug flag. |
-| `LANG`, `LC_ALL` | CLI output locale; the explicit `--lang` flag and saved language setting take precedence. |
 | `PID_FILE`, `TZ` | PID file path and process timezone. |
 | `VIDVEIL_OUTPUT_COLOR`, `VIDVEIL_OUTPUT_EMOJI` | Server and companion binary terminal output. |
 | `CONFIG_DIR`, `DATA_DIR`, `LOG_DIR`, `DATABASE_DIR`, `BACKUP_DIR`, `CACHE_DIR` | Runtime directory selection. Matching flags take precedence where available. |
@@ -433,6 +432,10 @@ value is resolved at each configuration load.
 `DATABASE_DIR` selects the SQLite directory; without it, the default is
 `{data_dir}/db`, including in a container. The container image sets
 `DATABASE_DIR=/data/db/sqlite`.
+
+For CLI language detection only, `LANG` and `LC_ALL` provide the system-locale
+fallback. They are not server configuration overrides and do not appear as a
+source in the server's `--config` output.
 
 ### First-run variables
 
@@ -461,7 +464,9 @@ when set.
 `VIDVEIL_BACKUP_PASSWORD` and `VIDVEIL_BACKUP_PASSWORD_NEW` are read only by the
 restore and backup-test commands as documented in the CLI reference. The updater
 uses the internal `VIDVEIL_UPDATE_ATTEMPT` marker for one candidate process.
-`VIDVEIL_LANG` is read by the CLI and supplies the `Accept-Language` header.
+The CLI's configured language (`defaults.lang`) and `--lang` flag select the
+`Accept-Language` header; `LANG` and `LC_ALL` are used only for automatic
+language detection when no explicit language is configured.
 
 ## Upgrading
 

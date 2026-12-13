@@ -63,12 +63,19 @@ headers, cookies, and `?token=` are ignored.
 
 ## Rate Limiting
 
-Default: 120 requests per minute per IP.
+Limits depend on the endpoint class and use the client IP, or the API token
+identity when a valid token is present. Defaults include 120 read requests per
+minute, 10 write requests per minute, and 120 health requests per minute. Token
+issue, reveal, rotate, and revoke operations allow 10 requests per 15-minute
+window. Failed authentication attempts are limited separately. A global burst
+ceiling also applies across endpoint classes. See the `limit.*` settings in the
+[configuration reference](../configuration.md).
 
-Rate limit headers are included in responses:
+Rate-limited responses include `X-RateLimit-Remaining` and
+`X-RateLimit-Reset`. The server does not disclose the configured threshold in
+a response header.
 
 ```
-X-RateLimit-Limit: 120
 X-RateLimit-Remaining: 115
 X-RateLimit-Reset: 1704067200
 ```

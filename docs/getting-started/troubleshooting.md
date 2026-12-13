@@ -111,10 +111,9 @@ troubleshooting, see the [configuration guide](../configuration.md) and
 
 **Solutions:**
 
-1. **Enable caching:**
+1. **Review result caching:**
    - Review the relevant settings in `server.yml`.
-   - Enable search result caching
-   - Set appropriate cache TTL
+   - Adjust the cache type and TTL for the deployment.
 
 2. **Reduce engines:**
    - Disable slow or unreliable engines
@@ -213,13 +212,15 @@ troubleshooting, see the [configuration guide](../configuration.md) and
 
 1. **Check for runaway searches:**
    ```bash
-   # View active goroutines
-   curl -q -LSsf http://127.0.0.1:64893/debug/pprof/goroutine?debug=2
+   # Start the server with --debug (or DEBUG=true), then use its operator token.
+   # See the Debug endpoints section below for setting SERVER_TOKEN safely.
+   curl -q -LSsf -H "Authorization: Bearer ${SERVER_TOKEN}" \
+     'http://127.0.0.1:64893/debug/pprof/goroutine?debug=2'
    ```
 
-2. **Enable rate limiting:**
+2. **Review rate limits:**
    - Review the rate-limit settings in `server.yml`.
-   - Set appropriate limits
+   - Limits are always active; adjust the documented classes for the traffic pattern.
 
 3. **Reduce concurrent engines:**
    - Lower max concurrent searches

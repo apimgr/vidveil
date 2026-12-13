@@ -69,7 +69,7 @@ The public security overview is `/server/security`; it mirrors the current
 `/server/security/thanks`, the public key, and the machine-readable file.
 Researchers can open the coordinated-disclosure report form from
 `/server/security`; the form is served at `/server/contact?security_id=…` and
-requires the current rotating security ID. A one-shot emailed link opens
+accepts the current or immediately previous 48-hour security ID. A one-shot emailed link opens
 `/server/security/report/{tracking_id}` to show report status without exposing
 the report body.
 

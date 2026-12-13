@@ -16,7 +16,7 @@
 - Enforce the 60% coverage target and follow the exact Docker/Incus tier split in PART 28.
 - Keep every locale's key set and order identical to `en.json`, preserve all named placeholders/plural categories, and update every supported translation with AI-authored best-effort text in the same change as English.
 - Run vendored, version-pinned axe-core checks through chromedp on public/error pages at 320, 768, and 1280 pixels in dark and light themes; include WCAG 2.1 AA contrast and keep the upstream license/provenance.
-- Default test containers to 6g Docker / 6GiB Incus memory; any test Compose stack uses a free runtime-selected 64xxx host port.
+- Use 8g for Go toolchain containers, 6g for the Alpine binary-test container, and 6GiB for Incus; any test Compose stack uses a free runtime-selected 64xxx host port.
 - Keep MkDocs, ReadTheDocs, API/config/security/integration docs, and required theme files current.
 - Use the prescribed translation keys/locales, build-time i18n validation, RTL behavior, and WCAG accessibility checks.
 - Prune stale run directories only after confirming no process or container is using them; keep generated outputs under language-specific paths outside the checkout.

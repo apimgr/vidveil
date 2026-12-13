@@ -123,8 +123,8 @@ When operating VidVeil, follow this minimum baseline:
   operator-protected API and maintenance actions.
 - Keep the always-on rate limits at their documented defaults or tune the
   endpoint-class limits for the deployment's traffic pattern.
-- Review `security.allowlist`, `security.blocked_ips`, and
-  `security.abuse_detection` for the deployment network. Allowlisted
+- Review `security.allowlist` and `security.blocked_ips` for the deployment
+  network. Abuse detection is always on with fixed thresholds; allowlisted
   sources bypass rate limits, GeoIP restrictions, and IP blocks.
 - Configure GeoIP / blocklist updates (defaults run via the internal
   scheduler).

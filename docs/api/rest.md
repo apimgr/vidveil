@@ -194,14 +194,23 @@ GET  /api/v1/server/preferences/sync
 GET  /api/v1/server/preferences/sync/import?theme=dark&lang=en
 ```
 
-`POST /server/preferences` accepts JSON or form fields and applies a partial
-update to the browser's preference cookies. `GET /server/preferences/sync`
-returns the effective `theme`, `lang`, and `prefs` plus a shareable `url` and
-base64url `code`. The import endpoint accepts the URL's preference parameters
-or a `code` parameter and returns the resulting preference state with
-`applied` and `ignored` parameter names. Portable values are `theme`, `lang`,
-and valid `vidveil_pref_*` cookies. Consent, CCPA choices, build stamps,
-sessions, and other credentials are never exported or imported.
+The browser `POST /server/preferences` route is form only. With a valid CSRF
+token, it always redirects with `303`; JSON writes belong to the API mirror at
+`POST /api/v1/server/preferences`, which accepts JSON or form fields and
+returns the resulting state with `applied` and `ignored` parameter names.
+Preference cookies are written only when this device has accepted the
+Preferences cookie category. Without that consent, the browser still redirects
+with `303` and a `consent_required=1` query marker; the API reports
+`consent_required: true` and applies no preference cookies. Accept consent on
+the device, then submit the preference action again.
+
+`GET /server/preferences/sync` returns the effective `theme`, `lang`, and
+`prefs` plus a shareable `url` and base64url `code`. The import endpoint accepts
+the URL's preference parameters or a `code` parameter and returns the
+resulting preference state with `applied` and `ignored` parameter names.
+Portable values are `theme`, `lang`, and valid `vidveil_pref_*` cookies.
+Consent, CCPA choices, build stamps, sessions, and other credentials are never
+exported or imported.
 
 The browser sync page is `/server/preferences/sync`. Its `GET` response is
 content-negotiated (HTML, plain text, or JSON), and its `POST` form applies a

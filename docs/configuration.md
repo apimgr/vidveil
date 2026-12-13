@@ -36,6 +36,14 @@ For example, if `server.yml` sets `server.port: 8080`,
 sets `PORT=8082`, the effective value is `8082`. The `--port` flag takes
 precedence over all three when supplied.
 
+Directory startup paths use a dedicated order: the matching flag, the matching
+environment variable, the YAML `data.dir`, `cache.dir`, `log.dir`, or
+`backup.dir` value, then the platform default. `config.dir` is accepted but
+ignored; `--config`, `CONFIG_DIR`, or the platform default selects the
+directory before the file is read. The server creates the resolved directories
+at startup. Changing any of these five YAML keys during hot reload keeps the
+active paths and reports that a restart is required.
+
 ## Missing, empty and invalid values
 
 Missing, `null`, or empty values fall through to the next lower layer unless
@@ -505,7 +513,7 @@ settings for that run and is not rewritten.
 
 | Key | Type | Default | Restart required | Description |
 |-----|------|---------|------------------|-------------|
-| `config.dir` | string | `{config_dir}` | Yes | Configuration directory (`--config`, then `CONFIG_DIR`, then the platform default; the file locates itself through these, so a value written here is informational and never used to find the file) |
+| `config.dir` | string | `{config_dir}` | Yes | Accepted and ignored; `--config`, then `CONFIG_DIR`, then the platform default locates the file |
 
 #### `data.*`: Directories
 

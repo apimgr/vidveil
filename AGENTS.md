@@ -87,6 +87,6 @@ Purpose:
 - Project structure: `.claude/rules/project-rules.md` (PART 2, 3, 4)
 - Frontend/WebUI: `.claude/rules/frontend-rules.md` (PART 16)
 - All 13 rule files: `.claude/rules/`
-- Full spec: `AI.md` (53k+ lines) ← **SOURCE OF TRUTH**
+- Full spec: `AI.md` (full specification) ← **SOURCE OF TRUTH**
 
 Progress is tracked in `TODO.AI.md` and `PLAN.AI.md`, not in this loader.

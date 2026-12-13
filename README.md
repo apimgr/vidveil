@@ -237,13 +237,15 @@ envelope. The `/` HTML page renders the same content.
 {
   "ok": true,
   "data": {
-    "query": "!ph amateur",
-    "search_query": "amateur",
-    "has_bang": true,
-    "bang_engines": ["pornhub"],
-    "results": [...],
-    "engines_used": ["pornhub"],
-    "search_time_ms": 450
+    "title": "Video Search",
+    "description": "Search videos across sources with a privacy-first experience.",
+    "badge": null,
+    "lead_component": "Search and suggestions",
+    "actions": [],
+    "stats": [],
+    "sections": [
+      { "id": "recent-searches", "title": "", "description": "", "component": "Recent searches" }
+    ]
   }
 }
 ```

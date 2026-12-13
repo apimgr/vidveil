@@ -2,7 +2,7 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 5651fda3febf4c894066fff8023dc9df6d4170dc4c140f430baf3baae0acf4ab on 2026-12-13. -->
+<!-- Refreshed against AI.md SHA-256 61faf42105e2c5096324328ef1bb879cb6e679189877d3aa589a19805dc9b5a1 on 2026-12-13. -->
 
 ## CRITICAL - NEVER DO
 - Return raw internal errors, secrets, tokens, paths, or unsafe diagnostics to callers or logs.

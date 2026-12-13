@@ -46,9 +46,12 @@ valid primary owner cookie can create a new primary identity with
 shows the raw token once. Save it securely. To recover an existing owner on a
 new browser, restore its primary token. Token management is available when the
 primary owner cookie is valid. The owner-token management API is available under
-`/api/{api_version}/server/preferences/tokens`. Send the primary owner token
-as `Authorization: Bearer …` for list, create, reveal, rotate, update, and
-revoke operations. Linked tokens receive `403` on token-management routes.
+`/api/{api_version}/server/preferences/tokens`. `POST
+/api/{api_version}/server/preferences/tokens/primary` issues a new primary
+token without credentials; it returns `409` if the caller already presents a
+valid token. All other token-management operations require the primary owner
+token as `Authorization: Bearer …`. Linked tokens receive `403` on those
+routes.
 List responses contain masked values only. Reveal and rotation responses use
 `Cache-Control: no-store` and return a raw token only for that explicit action.
 Use a separately named linked token for each automation or MCP client; linked

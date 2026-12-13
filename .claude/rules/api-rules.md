@@ -2,7 +2,7 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 5651fda3febf4c894066fff8023dc9df6d4170dc4c140f430baf3baae0acf4ab on 2026-12-13. -->
+<!-- Refreshed against AI.md SHA-256 61faf42105e2c5096324328ef1bb879cb6e679189877d3aa589a19805dc9b5a1 on 2026-12-13. -->
 
 ## CRITICAL - NEVER DO
 - Leave a defined API route unimplemented, undocumented, or inconsistent with its contract.
@@ -24,5 +24,6 @@
 - Route changes require matching API documentation and tests for supported response formats.
 - The homepage API and `/` use one locale-resolved data model. Human-readable values come from the stable `homepage.*` translation keys; section and item IDs are unique lowercase slugs, and every item has a stable ID.
 - Browser report intake uses `/server/reports/{name}`; media types, empty 204, 429/Retry-After, 415, and the generated OpenAPI path parameter must match PART 11 and 14.
+- A compatibility layer is an adapter over canonical services: implement only the requested route inventory and preserve the target wire format while enforcing canonical authorization, limits, validation, logging, and privacy.
 
 For complete details, see AI.md PART 13, 14, 15.

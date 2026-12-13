@@ -44,23 +44,28 @@ in cookies; it does not change server configuration. See
 GET /api/v1/homepage
 ```
 
-The response uses the standard success envelope. `data` contains exactly
-`title`, `description`, and `sections`. Human-readable fields use the request's
-active locale and the stable `homepage.*` translation keys. The default title
-is the project name and the localized description is a welcome lead; the
-sections array is empty when IDEA.md defines no sections. Each section has a
-stable slug `id`, localized `title` and `description`, and `items`; each item
-has a stable slug `id`, localized `label` and `description`, and `url`. Section
-IDs are unique in the response, and item IDs are unique within their section.
-Item URLs are same-origin absolute paths or HTTPS URLs.
+The response uses the standard success envelope. `data` contains the homepage
+catalog fields: `title`, `description`, `badge`, `lead_component`, `actions`,
+`stats`, and `sections`. Human-readable fields use the request's active locale
+and the stable `homepage.*` translation keys. VidVeil's default title is
+`Video Search`; the description is the localized search lead, and the
+`recent-searches` component is rendered directly without a section card. Each
+catalog section or item has a stable slug ID, and links are validated as
+same-origin paths or HTTPS URLs.
 
 ```json
 {
   "ok": true,
   "data": {
-    "title": "vidveil",
+    "title": "Video Search",
     "description": "Search videos across sources with a privacy-first experience.",
-    "sections": []
+    "badge": null,
+    "lead_component": "Search and suggestions",
+    "actions": [],
+    "stats": [],
+    "sections": [
+      { "id": "recent-searches", "title": "", "description": "", "component": "Recent searches" }
+    ]
   }
 }
 ```
@@ -259,6 +264,23 @@ midnight UTC on the next day. A `read` token can read the owner's resources but
 cannot mutate them; rejected writes return `403` with an
 `insufficient_scope` Bearer challenge. Token scope cannot be changed after
 creation; revoke and replace the token to change it.
+
+The API mirrors these actions. Issuing a new primary token needs no credential;
+all other management operations require the primary owner token. API routes
+ignore owner cookies.
+
+| Method | Route | Action |
+|---|---|---|
+| `GET` | `/api/v1/server/preferences/tokens` | List masked tokens. |
+| `POST` | `/api/v1/server/preferences/tokens/primary` | Issue a primary token for a new owner; returns the token once. |
+| `POST` | `/api/v1/server/preferences/tokens` | Create a linked token. |
+| `POST` | `/api/v1/server/preferences/tokens/primary/reveal` | Reveal the primary token once. |
+| `POST` | `/api/v1/server/preferences/tokens/primary/rotate` | Rotate the primary token in place. |
+| `DELETE` | `/api/v1/server/preferences/tokens/primary` | Revoke the primary token and delete its owner, linked tokens, and resources. |
+| `POST` | `/api/v1/server/preferences/tokens/{id}/reveal` | Reveal a linked token once. |
+| `POST` | `/api/v1/server/preferences/tokens/{id}/rotate` | Rotate a linked token in place. |
+| `PATCH` | `/api/v1/server/preferences/tokens/{id}` | Rename a linked token or change its expiry. |
+| `DELETE` | `/api/v1/server/preferences/tokens/{id}` | Revoke a linked token. |
 
 ## Favorites
 

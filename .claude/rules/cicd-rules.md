@@ -2,7 +2,7 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 5651fda3febf4c894066fff8023dc9df6d4170dc4c140f430baf3baae0acf4ab on 2026-12-13. -->
+<!-- Refreshed against AI.md SHA-256 61faf42105e2c5096324328ef1bb879cb6e679189877d3aa589a19805dc9b5a1 on 2026-12-13. -->
 
 ## CRITICAL - NEVER DO
 - Use Makefile targets in workflows or weaken a provider’s tests, coverage, security, build, or release gates.
@@ -29,5 +29,6 @@
 - Build the `:devel` container only in the Docker pipeline; standalone devel workflows publish rolling platform-binary artifacts.
 - Remove the exact disposable run directory at job completion; do not leave caches or generated outputs in the checkout.
 - Beta tags use the current 14-digit UTC timestamp form `YYYYMMDDHHMMSS-beta`; apply the current AI.md version and release rules to every provider.
+- Gitea/Forgejo beta jobs expose both version and validated tag outputs; release notes and publishing use `needs.version.outputs.tag`.
 
 For complete details, see AI.md PART 27.

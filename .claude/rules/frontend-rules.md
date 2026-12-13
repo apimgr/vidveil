@@ -2,7 +2,7 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 2f007abfc0bdf8212bc72fe765c66d201291b52c837c5990bbb615f002511670 on 2026-12-13. -->
+<!-- Refreshed against AI.md SHA-256 d2f26b74c9f1aa173cd1ac76a814f773c7e0114e0fbdcc82f7da403f9b on 2026-12-13. -->
 
 ## CRITICAL - NEVER DO
 - Use client-side rendering (React, Vue, Angular, etc.), client-side routing, or JavaScript for core functionality.
@@ -22,6 +22,7 @@
 ## KEY RULES
 - Server owns validation, rendering, formatting, and business logic. JavaScript is limited to browser-only enhancements.
 - Follow the page, theme, CSP, responsive breakpoint, form, and no-JS requirements in PART 16.
+- Follow responsive action-row ordering and omit the header theme-toggle form only on `/server/preferences`, where the page form provides the theme control.
 - Every `/server/*` page uses the shared page shell and registry-driven hubs; each table scrolls only inside its `.table-wrapper`, and long content must wrap or use its specified scroll-box component.
 - Include the specified 640px small+ and 1280px large-desktop+ responsive breakpoints.
 - Verify layouts at the required narrow mobile widths without using global horizontal clipping to hide overflow.

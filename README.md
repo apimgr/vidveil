@@ -374,7 +374,7 @@ Common options:
   --mode <production|development|debug>
   --config <dir> --data <dir> --cache <dir> --log <dir> --backup <dir>
   --pid <file> --address <addr> --port <port> --baseurl <path>
-  --daemon --debug --i2p --color <auto|yes|no> --lang <code>
+  --daemon --debug --color <auto|yes|no> --lang <code>
   --shell <completions|init|help>
   --service <command>
   --maintenance <command>

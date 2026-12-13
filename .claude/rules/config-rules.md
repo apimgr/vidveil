@@ -2,7 +2,7 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 2f007abfc0bdf8212bc72fe765c66d201291b52c837c5990bbb615f002511670 on 2026-12-13. -->
+<!-- Refreshed against AI.md SHA-256 d2f26b74c9f1aa173cd1ac76a814f773c7e0114e0fbdcc82f7da403f9b on 2026-12-13. -->
 
 ## CRITICAL - NEVER DO
 - Put YAML comments after a setting; place them above the setting.
@@ -14,6 +14,7 @@
 ## CRITICAL - ALWAYS DO
 - Keep operator settings in the prescribed `server.yml`, `server.d/`, and `secrets.yml` configuration sources.
 - `config.dir` locates `server.yml`, so it comes only from `--config`, `CONFIG_DIR`, or the platform default; any file value is informational and never used to locate itself.
+- `DEBUG` is a per-run flag with no config key; directory settings are restart-required because startup owns their resolution and preparation.
 - Import legacy database-backed secrets only after the database schema is ready: insert missing rows transactionally, then remove old file values so a crash can safely retry.
 - Validate configuration and every input at the authoritative boundary.
 - Apply the specified production/development/debug state priority and security behavior.

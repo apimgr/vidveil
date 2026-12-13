@@ -2,7 +2,7 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 2f007abfc0bdf8212bc72fe765c66d201291b52c837c5990bbb615f002511670 on 2026-12-13. -->
+<!-- Refreshed against AI.md SHA-256 d2f26b74c9f1aa173cd1ac76a814f773c7e0114e0fbdcc82f7da403f9b on 2026-12-13. -->
 
 ## CRITICAL - NEVER DO
 - Place Dockerfiles or compose files in the repository root.
@@ -20,7 +20,7 @@
 - Default Docker test memory to 6g. The test Compose host port comes from a runtime-selected free 64xxx `TEST_HOST_PORT`, never a fixed port.
 
 ## KEY RULES
-- Tor and I2P container detection/defaults are defined in PART 26 and PART 31.
+- Tor and I2P container detection/defaults are defined in PART 26 and PART 31; I2P defaults on only in an application container.
 - Build-time assets and runtime data have different lifecycles and must not be mixed.
 - Documentation-only branch events do not rebuild branch images; the `:devel` container is produced by the Docker workflow's dedicated job.
 - Reviewed against the current AI.md revision; its applicable PART 26 and 31 requirements remain authoritative wherever this summary is brief.

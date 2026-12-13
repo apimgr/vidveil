@@ -2,7 +2,7 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 2f007abfc0bdf8212bc72fe765c66d201291b52c837c5990bbb615f002511670 on 2026-12-13. -->
+<!-- Refreshed against AI.md SHA-256 d2f26b74c9f1aa173cd1ac76a814f773c7e0114e0fbdcc82f7da403f9b on 2026-12-13. -->
 
 ## CRITICAL - NEVER DO
 - Keep test data, output, config, and runtime state out of the checkout and bare `/tmp`.
@@ -25,7 +25,7 @@
 - Localized date/time formatting uses the request's configured server timezone, except Tor requests use UTC; code without a request receives an explicit IANA zone.
 
 ## KEY RULES
-- `tests/run_tests.sh` runs only the basic Docker tier; `tests/compose.sh` is an optional explicit Compose stack check.
+- `make test` runs Phase 1 and the basic Phase 2 tier; `tests/run_tests.sh` runs only the basic Docker tier, while `tests/compose.sh` is an optional explicit Compose stack check.
 - ReadTheDocs content and project metadata must use the paths and templates in PART 29.
 - Documentation-only branch events are filtered from branch CI; scheduled full-history security scans remain active.
 - Reviewed against the current AI.md revision; its applicable PART 28, 29, and 30 requirements remain authoritative wherever this summary is brief.

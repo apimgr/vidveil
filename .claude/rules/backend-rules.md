@@ -2,7 +2,7 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 2f007abfc0bdf8212bc72fe765c66d201291b52c837c5990bbb615f002511670 on 2026-12-13. -->
+<!-- Refreshed against AI.md SHA-256 d2f26b74c9f1aa173cd1ac76a814f773c7e0114e0fbdcc82f7da403f9b on 2026-12-13. -->
 
 ## CRITICAL - NEVER DO
 - Return raw internal errors, secrets, tokens, paths, or unsafe diagnostics to callers or logs.
@@ -17,7 +17,7 @@
 - Use bounded database pools, query timeouts, idempotent migrations, and transactions for coupled writes.
 - Enforce ownership on every private resource operation and apply the authentication/authorization rules from PART 11.
 - Protect secrets at rest, redact sensitive fields, audit security-sensitive operations, and apply required security/privacy headers.
-- Provide the required app-scoped Tor hidden service, with best-effort lifecycle and non-blocking integration; implement I2P per its explicit opt-in/container rules.
+- Provide the required app-scoped Tor hidden service, with best-effort lifecycle and non-blocking integration; enable I2P by default only in an application container and keep its SAM address empty unless configured.
 - Keep remote Loki/syslog delivery optional, asynchronous, bounded, and secret-redacted; queue overflow drops the newest event and warns locally without forwarding the warning.
 - Forward access/server/error/audit/security events by default; debug forwarding is disabled unless each Loki or syslog sink independently enables `forward_debug`, and only while debug events are being produced. Mode/debug flags alone never enable forwarding.
 - Derive the audit anchor as `{stem}.anchor` beside the configured audit filename, with `{stem}` formed by removing its extension; filename changes start a separate chain.

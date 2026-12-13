@@ -2,7 +2,7 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 2f007abfc0bdf8212bc72fe765c66d201291b52c837c5990bbb615f002511670 on 2026-12-13. -->
+<!-- Refreshed against AI.md SHA-256 d2f26b74c9f1aa173cd1ac76a814f773c7e0114e0fbdcc82f7da403f9b on 2026-12-13. -->
 
 ## CRITICAL - NEVER DO
 - Enable CGO or ship a dynamically linked application binary.
@@ -19,7 +19,9 @@
 - Keep runtime update sources, checksum verification, and replacement behavior aligned with AI.md.
 - Encode every user-controlled CLI URL component by path segment or query-value rules; do not interpolate raw input into request URLs.
 - Keep the canonical client `--output` formats to `json`, `table`, and `plain`.
+- Generate shell completion from the same command/flag definitions as help; support arbitrary argument order, scoped non-repeating flags, dynamic values, file-path flags, and all five specified shells.
 - Server release selection follows PART 22: strict SemVer for stable tags, 14-digit UTC timestamps for beta tags, publication-time comparison across formats, and no update when current-release metadata is missing unless `BUILD_EPOCH` provides the specified baseline.
+- For per-user updates, keep the full readiness/finalize/rollback flow under the installing UID and never escalate.
 - `--status` exits `0` only for healthy and `1` for degraded or unhealthy; the client warns only when server/client major versions differ.
 
 ## KEY RULES

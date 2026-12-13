@@ -21,7 +21,7 @@ Common options:
   --mode <production|development|debug>
   --config <dir> --data <dir> --cache <dir> --log <dir> --backup <dir>
   --pid <file> --address <addr> --port <port> --baseurl <path>
-  --daemon --debug --i2p --color <auto|yes|no> --lang <code>
+  --daemon --debug --color <auto|yes|no> --lang <code>
   --shell <completions|init|help>
   --service <command>
   --maintenance <command>
@@ -53,14 +53,19 @@ Use `vidveil --update check` to inspect the configured release channel and
 `vidveil --update yes` to download, verify, and install an available release.
 The server has no manual rollback command. After a verified replacement, the
 new binary must pass its startup readiness check; if it fails before readiness,
-the next elevated startup restores the previous verified binary.
+the next recovery start restores the previous verified binary. System installs
+recover through the elevated startup flow; per-user installs recover as the
+installing UID through the user's service manager or its one-shot next-start
+marker.
 
 A system-installed Unix binary is updated through the privileged staged
 startup flow. A user-installed binary can be updated only when the current
 user owns both the executable and its writable install directory; the command
 does not elevate privileges. Windows services do not install automatically.
 Run `vidveil --update yes` from an elevated prompt for a Windows system
-installation. The updater handles readiness finalization or rollback.
+installation. For Windows per-user installs, run the update unelevated from the
+installing account. The updater supervises readiness and handles finalization
+or rollback for both Windows service and per-user installations.
 
 `vidveil --status` prints the server, Tor, and I2P status when the server is
 healthy and exits with status `0`. A stopped, starting, degraded, or unhealthy

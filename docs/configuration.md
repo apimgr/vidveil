@@ -365,11 +365,10 @@ the dedicated `onion` field.
 ## I2P
 
 The I2P eepsite is enabled by default in an application container and disabled
-by default on bare-metal, VM, and system-container installs. An explicit
-`i2p.enabled` or `--i2p` setting overrides that default. `I2P_ENABLED`
-seeds `i2p.enabled` only when the server creates its configuration for
-the first time; later starts use the saved setting. The `--i2p` flag applies
-at every start and takes precedence over the saved value.
+by default on bare-metal, VM, and system-container installs. Set `i2p.enabled`
+in `server.yml` to override that default. `I2P_ENABLED` seeds `i2p.enabled`
+only when the server creates its configuration for the first time; later starts
+use the saved setting.
 The server prefers a dedicated `i2pd` process and falls back to a reachable
 SAM bridge. Its destination key is stored under the data directory and the
 backend listener is loopback-only. The `.b32.i2p` address is private by default;
@@ -383,7 +382,7 @@ i2p:
   enabled: false
   expose: false
   binary: ""
-  sam_address: "127.0.0.1:7656"
+  sam_address: ""
   virtual_port: 80
   inbound_length: 3
   outbound_length: 3

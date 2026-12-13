@@ -2,7 +2,7 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 b3aa276765bf9842e54c9ee5f5465580aa0f4db06653bce559d451e60879998c on 2026-12-13. -->
+<!-- Refreshed against AI.md SHA-256 2f007abfc0bdf8212bc72fe765c66d201291b52c837c5990bbb615f002511670 on 2026-12-13. -->
 
 ## CRITICAL - NEVER DO
 - Return raw internal errors, secrets, tokens, paths, or unsafe diagnostics to callers or logs.
@@ -27,6 +27,7 @@
 ## KEY RULES
 - Caching must use the prescribed keys, TTLs, invalidation, headers, and version-change purge behavior.
 - Database concurrency and transaction semantics are defined in PART 10; do not assume SQLite behavior.
+- Debug SQL logs every query with timing, reports write rows affected and QueryRow's result, and never count rows streamed by QueryContext.
 - Persistent non-secret owner-cookie migration deadlines belong in `server_state`; rate-limit identities are HMAC-SHA-256 values, never raw IPs or token prefixes.
 - Configuration reloads must rebuild changed remote log sinks while requests continue without waiting for remote delivery.
 - Metrics bearer tokens are required by default; `allow_unauthenticated` is allowed only behind a trusted internal firewall.

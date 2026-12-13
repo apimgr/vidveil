@@ -2,7 +2,7 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 b3aa276765bf9842e54c9ee5f5465580aa0f4db06653bce559d451e60879998c on 2026-12-13. -->
+<!-- Refreshed against AI.md SHA-256 2f007abfc0bdf8212bc72fe765c66d201291b52c837c5990bbb615f002511670 on 2026-12-13. -->
 
 ## CRITICAL - NEVER DO
 - Use Makefile targets in workflows or weaken a provider’s tests, coverage, security, build, or release gates.
@@ -16,6 +16,7 @@
 - Pin actions to full SHAs; use least-privilege permissions, secret scanning, workflow-policy checks, vulnerability scans, and image scans.
 - Keep Renovate's version annotation inline after each SHA-pinned `uses:` reference; this is the sole exception to the no-inline-comment rule.
 - Build the required platform matrix; keep release, beta, devel, and Docker tags/metadata aligned with PART 27.
+- Stable releases use only `vMAJOR.MINOR.PATCH` tags; beta tags use exactly `YYYYMMDDHHMMSS-beta`.
 - Use the stable project temp root and the same per-project Go cache paths used locally; provider-native cache services may persist only those canonical paths.
 - Keep build/release outputs under the project temp language paths. Stage artifacts in the ephemeral workspace only when the provider uploader requires workspace-relative paths.
 - Verify real CI after every push and fix failed runs with a follow-up commit.

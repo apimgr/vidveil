@@ -5,7 +5,7 @@ VidVeil is a server-rendered Go web application with a companion CLI client.
 ## Major Components
 
 - **Public Web UI**: Go templates rendered by the server
-- **Operator management**: server configuration through `server.yml`, CLI maintenance, and protected API endpoints
+- **Operator management**: server configuration through `server.yml` and CLI maintenance; protected API endpoints provide only their documented operational actions
 - **REST / GraphQL / OpenAPI**: machine-facing interfaces exposed by the same server
 - **Search Engine Services**: engine adapters, result merging, filtering, and SSE streaming
 - **CLI Client**: `vidveil-cli` for terminal and scripting workflows

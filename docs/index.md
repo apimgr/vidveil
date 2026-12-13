@@ -37,8 +37,10 @@ Default config file locations:
 
 - Linux (root): `/etc/apimgr/vidveil/server.yml`
 - Linux (user): `~/.config/apimgr/vidveil/server.yml`
+- macOS (system): `/Library/Application Support/apimgr/vidveil/server.yml`
 - macOS (user): `~/Library/Application Support/apimgr/vidveil/server.yml`
-- Windows: `%AppData%\apimgr\vidveil\server.yml`
+- Windows (system): `%ProgramData%\apimgr\vidveil\config\server.yml`
+- Windows (user): `%AppData%\apimgr\vidveil\server.yml`
 - Docker: `/config/vidveil/server.yml`
 
 See [Configuration](configuration.md) for details.

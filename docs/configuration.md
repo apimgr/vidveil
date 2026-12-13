@@ -8,8 +8,10 @@ The configuration directory is `{config_dir}`. Its platform defaults are:
 |---|---|
 | Linux (root) | `/etc/apimgr/vidveil/server.yml` |
 | Linux (user) | `~/.config/apimgr/vidveil/server.yml` |
+| macOS (system) | `/Library/Application Support/apimgr/vidveil/server.yml` |
 | macOS (user) | `~/Library/Application Support/apimgr/vidveil/server.yml` |
-| Windows | `%AppData%\apimgr\vidveil\server.yml` |
+| Windows (system) | `%ProgramData%\apimgr\vidveil\config\server.yml` |
+| Windows (user) | `%AppData%\apimgr\vidveil\server.yml` |
 | Docker | `/config/vidveil/server.yml` |
 
 Override the detected config root with `--config`. On first run, the server
@@ -44,6 +46,9 @@ The keys for which an empty value is meaningful are:
 - `server.port`: select and save an unused port in the 64xxx range on first
   run.
 - `server.token`: generate and save an operator token in `secrets.yml`.
+- `security.encryption_key`: generate and save the at-rest encryption key in
+  `secrets.yml`.
+- `ssl.key`: use the key contained in the configured `ssl.cert` file.
 - `server.baseurl`: serve from the root path.
 - `db.driver`: use SQLite.
 - `db.url`: use SQLite at `{db_dir}/server.db`.
@@ -216,7 +221,7 @@ headers. Credentials are enabled only for a specific allowed origin, never
 with `*`. CORS preflight allows the documented API methods and authentication
 headers, and defaults to a 24-hour preflight cache.
 `fqdn` resolves to the configured public domains, while `remote` allows the
-current host resolved from a trusted reverse proxy. Explicit origins are
+request origin resolved from a trusted reverse proxy. Explicit origins are
 exclusive unless either keyword is also present.
 
 Operator restores use compressed and expanded archive limits, plus entry-count
@@ -442,7 +447,7 @@ are stored in `secrets.yml` where applicable.
 | `CACHE_URL` | Cache URL and any credentials. |
 | `CACHE_TYPE`, `CACHE_HOST`, `CACHE_PORT`, `CACHE_DB`, `CACHE_USER`, `CACHE_PASSWORD` | Separate cache settings when `CACHE_URL` is unset. |
 | `I2P_ENABLED` | `i2p.enabled` |
-| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_TLS` | SMTP host, port, username, and TLS setting. An unset host leaves autodetection enabled. |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_TLS` | SMTP server name, port, username, and TLS setting. An unset `SMTP_HOST` leaves autodetection enabled. |
 | `SMTP_PASSWORD` | SMTP password in `secrets.yml`. |
 | `SMTP_FROM_NAME`, `SMTP_FROM_EMAIL` | Sender name and address. |
 
@@ -485,7 +490,7 @@ settings for that run and is not rewritten.
 | `server.port` | string | `{random}` | Yes | Listen port; empty picks a free port in the 64xxx range at first run, then keeps it |
 | `server.address` | string | `"[::]"` | Yes | Listen address; quote it, a bare `[::]` is a YAML list (default dual-stack) |
 | `server.mode` | string | `production` | No | `production`, `development` or `debug` (explicit opt-in) |
-| `server.fqdn` | string | `{hostname}` | No | Host name detected at first run, informational: `DOMAIN` fixes the public host |
+| `server.fqdn` | string | `{hostname}` | No | Hostname detected at first run, informational: `DOMAIN` fixes the public hostname |
 | `server.api_version` | string | `v1` | No | API version prefix of `/api/{api_version}/` routes |
 | `server.pid` | boolean | `true` | Yes | Create and check the PID file at start (false: none outside containers) |
 | `server.daemonize` | boolean | `false` | Yes | Detach from the terminal at start (a service manager is the normal way) |
@@ -514,7 +519,7 @@ settings for that run and is not rewritten.
 |-----|------|---------|------------------|-------------|
 | `cache.dir` | string | `{cache_dir}` | Yes | Cache directory (`--cache`, then `CACHE_DIR`, then this key) |
 | `cache.type` | string | `memory` | No | `none`, `memory`, `valkey` or `redis` (use valkey or redis for cluster mode) |
-| `cache.url` | string | `""` | No | Connection URL; when set it wins over host, port, password and db |
+| `cache.url` | string | `""` | No | Connection URL; when set it wins over `cache.host`, port, password and db |
 | `cache.host` | string | `localhost` | No | Individual connection settings (alternative to url) |
 | `cache.port` | integer | `6379` | No | Cache port |
 | `cache.username` | string | `""` | No | ACL username (Redis 6+) |
@@ -536,7 +541,7 @@ settings for that run and is not rewritten.
 | Key | Type | Default | Restart required | Description |
 |-----|------|---------|------------------|-------------|
 | `db.driver` | string | `sqlite` | Yes | `sqlite`, `libsql`, `postgres`, `mysql` (`mariadb`) or `mssql`; empty keeps the SQLite default (MongoDB is only a project-specific block, never `db.driver`) |
-| `db.url` | string | `""` | Yes | Full connection URL; empty uses SQLite at `{db_dir}/server.db`; when set it wins over host, port, name, username and password; `${DATABASE_URL}` ties it to the environment |
+| `db.url` | string | `""` | Yes | Full connection URL; empty uses SQLite at `{db_dir}/server.db`; when set it wins over separate connection parameters; `${DATABASE_URL}` ties it to the environment |
 | `db.token` | string | `""` | Yes | libSQL auth token (secret, kept in `secrets.yml`; "Secrets File") |
 | `db.cache.path` | string | `{data_dir}/db/cache.db` | Yes | Local SQLite mirror file kept beside a remote primary database |
 | `db.cache.sync_interval` | string | `30s` | Yes | How often the mirror pulls changes from the remote |
@@ -570,7 +575,7 @@ settings for that run and is not rewritten.
 | `log.debug.type` | string | `text` | No | Debug log format |
 | `log.syslog.enabled` | boolean | `false` | No | requires a valid address when enabled |
 | `log.syslog.forward_debug` | boolean | `false` | No | true also forwards the debug stream to this sink only |
-| `log.syslog.address` | string | `""` | No | Syslog target `host:port` or Unix socket path; empty = no syslog |
+| `log.syslog.address` | string | `""` | No | Syslog target `address:port` or Unix socket path; empty = no syslog |
 | `log.syslog.transport` | string | `udp` | No | `udp`, `tcp` or `tls` |
 | `log.syslog.app_name` | string | `"{project_name}"` | No | Syslog APP-NAME |
 | `log.syslog.facility` | string | `user` | No | Syslog facility |
@@ -712,6 +717,8 @@ settings for that run and is not rewritten.
 
 | Key | Type | Default | Restart required | Description |
 |-----|------|---------|------------------|-------------|
+| `security.encryption_key` | string | `""` | No | Base64-encoded 32-byte AES-256-GCM key; generated in `secrets.yml` at first run when empty (secret) |
+| `security.encryption_key_version` | integer | `1` | No | At-rest encryption key version; incremented on rotation and stored beside the key in `secrets.yml` |
 | `security.blocklists.enabled` | boolean | `true` | No | Master enable/disable for all blocklist enforcement |
 | `security.blocklists.extra_sources` | array | `[]` | No | Blocklist sources the operator adds (the built-in firehol_level1 is always on) |
 | `security.allowlist` | string | `# IPv4 - cidr: 10.0.0.0/8 descripti...` | No | IPs and CIDR ranges that bypass blocklists and country blocking |
@@ -749,7 +756,7 @@ settings for that run and is not rewritten.
 | Key | Type | Default | Restart required | Description |
 |-----|------|---------|------------------|-------------|
 | `url_detection.learning` | boolean | `true` | No when live reload is enabled | Enable smart domain learning |
-| `url_detection.min_samples` | integer | `3` | No when live reload is enabled | Trusted-proxy requests before a learned host counts |
+| `url_detection.min_samples` | integer | `3` | No when live reload is enabled | Trusted-proxy requests before a learned hostname counts |
 | `url_detection.sample_window` | string | `5m` | No when live reload is enabled | Time window for pattern analysis (duration) |
 | `url_detection.log_changes` | boolean | `true` | No when live reload is enabled | Log domain changes to application log |
 | `url_detection.live_reload` | boolean | `true` | No | Allow live reload without restart |
@@ -768,7 +775,7 @@ When `url_detection.live_reload` is `false`, changes to the other URL detection 
 
 | Key | Type | Default | Restart required | Description |
 |-----|------|---------|------------------|-------------|
-| `notify.email.smtp_host` | string | `""` | No | SMTP host; empty autodetects a local server |
+| `notify.email.smtp_host` | string | `""` | No | SMTP server name; empty autodetects a local server |
 | `notify.email.smtp_port` | integer | `587` | No | SMTP port |
 | `notify.email.smtp_username` | string | `""` | No | SMTP user |
 | `notify.email.smtp_password` | string | `""` | No | SMTP password (secret) |
@@ -867,6 +874,16 @@ When `url_detection.live_reload` is `false`, changes to the other URL detection 
 | `scheduler.backup_hourly.enabled` | boolean | `false` | No | Run the backup hourly task |
 | `scheduler.database_check.schedule` | string | `"@every 1m"` | No | Cron expression or `@every {duration}` |
 | `scheduler.disk_check.schedule` | string | `"@every 5m"` | No | Cron expression or `@every {duration}` |
+| `scheduler.security_cleanup.enabled` | boolean | `true` | No | Run the security cleanup task |
+| `scheduler.security_cleanup.schedule` | string | `"30 3 * * *"` | No | Cron expression or `@every {duration}` |
+| `scheduler.ip_block_cleanup.enabled` | boolean | `true` | No | Run the IP block cleanup task |
+| `scheduler.ip_block_cleanup.schedule` | string | `"@every 1m"` | No | Cron expression or `@every {duration}` |
+| `scheduler.health_probe.enabled` | boolean | `true` | No | Run the health probe task |
+| `scheduler.health_probe.schedule` | string | `"@every 30s"` | No | Cron expression or `@every {duration}` |
+| `scheduler.i2p_health.enabled` | boolean | `true` | No | Run the I2P health task |
+| `scheduler.i2p_health.schedule` | string | `"@every 10m"` | No | Cron expression or `@every {duration}` |
+| `scheduler.database_check.enabled` | boolean | `true` | No | Run the database check task |
+| `scheduler.disk_check.enabled` | boolean | `true` | No | Run the disk check task |
 
 #### `maintenance.*`: Maintenance
 
@@ -925,7 +942,7 @@ When `url_detection.live_reload` is `false`, changes to the other URL detection 
 | `i2p.enabled` | boolean | `false` | No | Truthy or falsy; the default is true in an application container and false elsewhere |
 | `i2p.expose` | boolean | `false` | No | Publish the `.b32.i2p` address in `/api/autodiscover` |
 | `i2p.binary` | string | `""` | No | Path of `i2pd`; empty = detect |
-| `i2p.sam_address` | string | `""` | No | External SAM bridge `host:port`, used only when no `i2pd` binary exists |
+| `i2p.sam_address` | string | `""` | No | External SAM bridge address in `hostname:port` form, used only when no `i2pd` binary exists |
 
 #### `geoip.*`: GeoIP
 

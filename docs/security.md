@@ -16,9 +16,10 @@ VidVeil is internet-facing by default and assumes hostile traffic.
   and visitor consent.
 - The server **does not** store user accounts. There is no registration,
   no profiles, and no server-side search history.
-- Operators manage configuration through `server.yml`, the CLI, and
-  operator-token-protected API endpoints. There is no admin web UI or
-  operator account login.
+- Operators configure the service through `server.yml` and the CLI. There is
+  no runtime configuration API, admin web UI, or operator account login;
+  operator-token-protected API endpoints provide only their documented
+  operational actions.
 - Tor hidden service support auto-enables when the `tor` binary is
   present on the local machine or in the container.
 
@@ -44,7 +45,7 @@ guidance. There is no separate `/api/{api_version}/status` endpoint.
 
 Metrics routes are **internal only** and require a per-service bearer token
 by default. An operator can disable token checks with
-`metrics.auth.allow_unauthenticated: true`; this is intended only for a
+`metrics.allow_unauthenticated: true`; this is intended only for a
 firewalled deployment. The root `/metrics` alias is controlled by
 `metrics.root.enabled`. Detailed performance telemetry never appears on
 the public health endpoints.
@@ -118,7 +119,7 @@ explicitly noted in the release notes.
 When operating VidVeil, follow this minimum baseline:
 
 - Run behind HTTPS (Let's Encrypt or your own CA).
-- Set `DOMAIN` to your public domain so generated links use the correct host; `server.fqdn` is informational only.
+- Set `DOMAIN` to your public domain so generated links use the correct origin; `server.fqdn` is informational only.
 - Keep the operator token in `secrets.yml` private and use it only for
   operator-protected API and maintenance actions.
 - Keep the always-on rate limits at their documented defaults or tune the

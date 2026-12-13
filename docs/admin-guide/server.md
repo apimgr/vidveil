@@ -10,7 +10,8 @@ separate `vidveil-cli` binary.
 
 The `vidveil` server binary also provides service, maintenance, scheduler,
 update, and Tor commands. Run `vidveil --help` for the complete current option
-list and `vidveil <command> help` for a command's detailed usage.
+list. Run `vidveil --service --help` or `vidveil --maintenance --help` for
+detailed command-group usage.
 
 ```text
 vidveil [options]
@@ -37,20 +38,29 @@ and task enablement are managed with the scheduler subcommands. Commands that
 change server state require the operator token or root authorization as
 specified by the command's help.
 
+`vidveil --service reload` asks the installed service manager to reread its
+service definition. It does not signal or restart the running server. Systemd
+uses `systemctl daemon-reload` (or `systemctl --user daemon-reload` for a user
+service). OpenRC, runit, s6, SysV init, and BSD `rc.d` need no reload command;
+the definition is read at the next start. On launchd, the updated plist applies
+at the next start because unloading a job would stop it. Windows reports that
+the Service Control Manager has no reload operation. The command reports an
+error when no service is installed or when run in a container.
+
 ## Server Self-Updates
 
 Use `vidveil --update check` to inspect the configured release channel and
 `vidveil --update yes` to download, verify, and install an available release.
-`vidveil --update rollback` restores the most recent verified prior binary and
-restarts it. Rollback uses the same privilege level and install-path ownership
-checks as installation.
+The server has no manual rollback command. After a verified replacement, the
+new binary must pass its startup readiness check; if it fails before readiness,
+the next elevated startup restores the previous verified binary.
 
-On Unix, a system-installed binary is updated through the privileged staged
+A system-installed Unix binary is updated through the privileged staged
 startup flow. A user-installed binary can be updated only when the current
 user owns both the executable and its writable install directory; the command
 does not elevate privileges. Windows services do not install automatically.
-Run `vidveil --update yes` or `vidveil --update rollback` from an elevated
-prompt for a Windows system installation.
+Run `vidveil --update yes` from an elevated prompt for a Windows system
+installation. The updater handles readiness finalization or rollback.
 
 `vidveil --status` prints the server, Tor, and I2P status when the server is
 healthy and exits with status `0`. A stopped, starting, degraded, or unhealthy

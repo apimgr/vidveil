@@ -98,7 +98,7 @@ permanent installation directory, then install it as a Windows service:
 
 The installer creates an automatic-start service under the
 `NT SERVICE\vidveil` virtual service account, grants it access to its
-configuration and data paths, and starts it. Use `vidveil --service help` for
+configuration and data paths, and starts it. Use `vidveil --service --help` for
 the available service commands.
 
 ## First Run

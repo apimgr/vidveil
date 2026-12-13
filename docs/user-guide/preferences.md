@@ -20,7 +20,9 @@ pages. It does not create a visitor account or server-side preference profile.
 Save the form to apply changes. **Cancel** discards unsaved edits. **Reset**
 opens a confirmation popover; confirming clears the application's
 non-credential cookies and browser-managed site storage. It preserves owner
-credentials.
+credentials. Preference cookies, including the theme and language, are saved
+only after you accept the Preferences cookie category in the Privacy section;
+without that consent, edits are not stored.
 
 ## Sync preferences between browsers
 

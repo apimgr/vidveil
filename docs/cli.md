@@ -93,7 +93,6 @@ The CLI config file supports:
 ```yaml
 update:
   auto: false
-  check_interval: per_invocation
 ```
 
 The server selects the update channel and publishes available CLI versions
@@ -106,7 +105,7 @@ build CLI binaries itself.
 | Variable | Description |
 |----------|-------------|
 | `VIDVEIL_SERVER_PRIMARY` | Preferred server URL; checked with `/api/autodiscover` before use |
-| `DOMAIN` | Server host or full URL when `VIDVEIL_SERVER_PRIMARY` is unset |
+| `DOMAIN` | Server hostname or full URL when `VIDVEIL_SERVER_PRIMARY` is unset |
 | `PORT` | Port for `DOMAIN`; ignored when `DOMAIN` is empty or a full URL |
 | `VIDVEIL_SERVER_TIMEOUT` | Request timeout in seconds |
 | `VIDVEIL_TOKEN` | API token; never saved to `cli.yml` |
@@ -368,7 +367,7 @@ output:
   quiet: false
   verbose: false
 
-logging:
+log:
   level: warn
   file: ""
   rotate: weekly,50MB
@@ -385,8 +384,21 @@ tui:
   mouse: true
   unicode: true
 
+display:
+  mode: auto
+
+defaults:
+  lang: auto
+
+update:
+  auto: false
+
 debug: false
 ```
+
+Language defaults live at `defaults.lang`; logging settings live under `log.*`.
+Update checks run once per invocation, so `update.check_interval` is not a
+supported setting.
 
 ### Configuration Priority
 
@@ -522,7 +534,15 @@ screen-reader APIs; use the CLI or TUI for screen-reader access.
 | Code | Meaning |
 |------|---------|
 | 0 | Success |
-| 1 | General error |
+| 1 | General runtime error not covered by a more specific code |
+| 2 | Usage error (bad flag, missing argument, or unknown child command) |
+| 65 | Invalid input data or validation failure |
+| 66 | Requested resource does not exist |
+| 69 | Server or required service is unavailable |
+| 74 | File or device I/O error |
+| 75 | Temporary failure; retry or restart may succeed |
+| 77 | Authentication or permission failure |
+| 78 | CLI configuration error |
 
 ## Examples
 

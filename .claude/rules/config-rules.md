@@ -2,7 +2,7 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 b3aa276765bf9842e54c9ee5f5465580aa0f4db06653bce559d451e60879998c on 2026-12-13. -->
+<!-- Refreshed against AI.md SHA-256 2f007abfc0bdf8212bc72fe765c66d201291b52c837c5990bbb615f002511670 on 2026-12-13. -->
 
 ## CRITICAL - NEVER DO
 - Put YAML comments after a setting; place them above the setting.
@@ -22,6 +22,7 @@
 
 ## KEY RULES
 - Runtime detection and configuration override precedence are defined in PARTS 5, 6, and 12; follow those sections for each setting.
+- `PID_FILE` is an every-start operational path, not a configuration key or `--config` source; display, service-manager/container, and CLI locale detection inputs also stay outside the closed override lists.
 - Debug pprof/expvar behavior is restricted to the debug mode and exposure rules in PART 6.
 - No `.env` file may be required for runtime behavior.
 - Keep the frozen `internal_name` stable; project temp paths and persistent runtime paths derive from the canonical project identity, not a random run suffix.

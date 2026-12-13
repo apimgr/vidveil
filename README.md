@@ -150,8 +150,10 @@ Configuration file location (created on first run):
 |----------|------|
 | Linux (root) | `/etc/apimgr/vidveil/server.yml` |
 | Linux (user) | `~/.config/apimgr/vidveil/server.yml` |
-| macOS | `~/Library/Application Support/apimgr/vidveil/server.yml` |
-| Windows (system / user) | `%ProgramData%\apimgr\vidveil\server.yml` / `%AppData%\apimgr\vidveil\server.yml` |
+| macOS (system) | `/Library/Application Support/apimgr/vidveil/server.yml` |
+| macOS (user) | `~/Library/Application Support/apimgr/vidveil/server.yml` |
+| Windows (system) | `%ProgramData%\apimgr\vidveil\config\server.yml` |
+| Windows (user) | `%AppData%\apimgr\vidveil\server.yml` |
 | Docker | `/config/vidveil/server.yml` |
 
 `server.yml` is the base configuration. Optional `server.d/*.yml` and
@@ -356,8 +358,9 @@ availability are returned by the engines API (`/api/v1/engines`) and bangs API
 
 ### Operator Management
 
-VidVeil has no admin web UI. Operators manage the server through its config
-files, CLI maintenance commands, and operator-token-protected API endpoints. See the
+VidVeil has no admin web UI or runtime configuration API. Operators configure
+the server through its files and CLI; operator-token-protected API endpoints
+provide only their documented operational actions. See the
 [configuration guide](docs/configuration.md), [CLI reference](docs/cli.md),
 the [translation guide](docs/translating.md), and [API reference](docs/api/rest.md).
 
@@ -382,8 +385,8 @@ Common options:
   tor <command>
 ```
 
-Run `vidveil --help` and the relevant command's `help` form for full
-subcommand details.
+Run `vidveil --help` for the option list and `vidveil <flag> --help` (for
+example, `vidveil --service --help`) for full command-group details.
 
 ---
 

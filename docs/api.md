@@ -25,6 +25,7 @@ routes are:
 | `/api/v1/homepage` | GET | Canonical homepage content shared with the `/` HTML page. |
 | `/api/v1/search` | GET | Search enabled engines; supports JSON, text, and SSE responses. |
 | `/api/v1/search/batch` | POST | Run a batch of searches. |
+| `/search.rss`, `/search.atom` | GET | Return current search results as RSS or Atom; requires `q`. |
 | `/api/v1/bangs` and `/api/v1/bangs/autocomplete` | GET | List available bang shortcuts and autocomplete them. |
 | `/api/v1/engines`, `/api/v1/engines/{name}`, `/api/v1/engines/health` | GET | Discover engines and availability. |
 | `/api/v1/stats` | GET | Public aggregate service statistics. |
@@ -32,6 +33,7 @@ routes are:
 | `/api/v1/server/swagger` | GET | OpenAPI document. |
 | `/api/v1/server/graphql` | GET, POST | Query-only GraphQL endpoint. |
 | `/api/v1/server/mcp` | POST | MCP Streamable HTTP endpoint. |
+| `/api/v1/server/reports/{name}` | POST | Rate-limited browser report intake; returns an empty response. |
 
 The REST guide documents the remaining server, owner-token, preferences,
 favorites, metrics, and discovery routes, including authentication scopes.

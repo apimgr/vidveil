@@ -2,6 +2,10 @@
 
 Common issues and their solutions.
 
+Commands below use `64893` as an example port. Replace it with `server.port`
+from your `server.yml`; on first run, VidVeil selects and saves an available
+port in the `64000`–`64999` range unless you choose one explicitly.
+
 ## Startup Issues
 
 ### Server won't start
@@ -337,6 +341,12 @@ docker run -d \
        proxy_set_header Host $host;
    }
    ```
+
+VidVeil honors forwarding headers only when the immediate proxy is trusted.
+Along with `X-Forwarded-Proto`, it accepts `X-Forwarded-Ssl`, `X-Url-Scheme`,
+and `Front-End-Https: on` as HTTPS indicators. For the external port it checks
+`X-Forwarded-Port` and then `X-Real-Port`; the request hostname and configured
+listener are the next fallbacks.
 
 ### CORS errors
 

@@ -2,7 +2,7 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 b3aa276765bf9842e54c9ee5f5465580aa0f4db06653bce559d451e60879998c on 2026-12-13. -->
+<!-- Refreshed against AI.md SHA-256 2f007abfc0bdf8212bc72fe765c66d201291b52c837c5990bbb615f002511670 on 2026-12-13. -->
 
 ## CRITICAL - NEVER DO
 - Run the long-lived server permanently with elevated privileges when the specified privilege drop is available.
@@ -21,6 +21,7 @@
 ## KEY RULES
 - Keep the service account’s home and data directories aligned with the resolved platform-specific paths.
 - Service management must degrade safely when the target manager is unavailable.
+- `--service reload` re-reads the installed definition only: systemd runs `daemon-reload` (with `--user` for a user unit); other managers report a successful no-op, while containers or missing installs fail without signaling or restarting the app.
 - Keep service lifecycle work and test runtime data in the resolved OS/project paths; do not create generated binaries or run artifacts in the checkout.
 - Handlers and health checks must receive the resolved OS-specific data path, including when operators use default paths.
 - Reviewed against the current AI.md revision; its applicable PART 23 and 24 requirements remain authoritative wherever this summary is brief.

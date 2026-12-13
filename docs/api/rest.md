@@ -335,7 +335,12 @@ content.
 
 The report intake routes accept `application/reports+json`; `csp` also accepts
 legacy `application/csp-report`, and `error` accepts `application/json`. They
-return `204 No Content` and never echo report content. The authenticated
+are represented by the canonical path `POST /api/v1/server/reports/{name}`;
+the accepted `name` values are `csp`, `nel`, `default`, `deprecation`,
+`intervention`, `crash`, and `error`. For a recognized name and supported
+media type, valid or malformed reports return an empty `204 No Content`;
+report content is never echoed. Unsupported media types return `415`, and
+rate-limited requests return an empty `429` with `Retry-After`. The authenticated
 `/server/metrics/loki` route returns the configured Loki sink's delivery status
 without log content, target URLs, tenant IDs, credentials, or raw errors.
 
@@ -372,6 +377,10 @@ binary downloads are public unless `cli.binary_download.require_auth` is enabled
 ingestion routes return `204` after recording a sanitized summary; they do not
 return submitted report bodies.
 
+The search-result feed routes are `GET /search.rss` and `GET /search.atom`.
+Both require a non-empty `q` query parameter and accept an optional positive
+`page`; they return the current search results as RSS 2.0 or Atom 1.0.
+
 The public syndication endpoints are `GET` and `HEAD /feed.xml` (Atom 1.0) and
 `GET` and `HEAD /rss.xml` (RSS 2.0). Both expose the same bounded set of recent
 searches after privacy filtering. They include query text and timestamps only;
@@ -388,7 +397,7 @@ the base `/server/metrics` Prometheus endpoint. `/metrics[/{service}]` and
 `metrics.root.enabled`. Each service requires its own bearer token by
 default. The `loki` endpoint returns only outbound sink delivery status; it
 does not expose logs, target URLs, tenant IDs, credentials, or raw errors. Only enable
-`metrics.auth.allow_unauthenticated: true` on a firewalled deployment.
+`metrics.allow_unauthenticated: true` on a firewalled deployment.
 
 ## Agent discovery
 

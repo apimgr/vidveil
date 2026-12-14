@@ -63,7 +63,7 @@ graphics loader. BSD uses the TUI/CLI build.
 |------|-------------|
 | `--shell <command>` | Shell integration: `completions`, `init`, or `--help` |
 | `--config <file\|path>` | Config file name or path. Bare names resolve inside the platform config directory and default to `.yml`. |
-| `--server <url>` | Server address (from config or environment; otherwise set it explicitly) |
+| `--server <url>` | Server address for this run; when omitted, the CLI checks configured candidates, including the embedded official site |
 | `--token <token>` | API token for authentication |
 | `--token-file <path>` | Read token from file |
 | `--output <format>` | Output format: `table`, `json`, or `plain` (default: `table`) |

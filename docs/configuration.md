@@ -36,6 +36,17 @@ For example, if `server.yml` sets `server.port: 8080`,
 sets `PORT=8082`, the effective value is `8082`. The `--port` flag takes
 precedence over all three when supplied.
 
+## Terminal output
+
+`output.color` accepts `auto` or a truthy/falsey value and defaults to
+automatic detection. `output.emoji` defaults to automatic detection and
+accepts a truthy/falsey value. `VIDVEIL_OUTPUT_COLOR` and
+`VIDVEIL_OUTPUT_EMOJI` supply the corresponding values at startup. Both
+settings apply only when stdout is a capable terminal and `NO_COLOR` is unset
+or empty. A non-empty `NO_COLOR` disables color and emoji regardless of flags,
+configuration, or environment settings. `TERM=dumb` disables configured
+color and all emoji; the CLI `--color=on` flag can restore ANSI color only.
+
 Directory startup paths use a dedicated order: the matching flag, the matching
 environment variable, the YAML `data.dir`, `cache.dir`, `log.dir`, or
 `backup.dir` value, then the platform default. `config.dir` is accepted but
@@ -104,8 +115,8 @@ endpoint metadata from OpenAPI and omits metrics and operator-only actions.
 
 ```yaml
 output:
-  color: false  # Optional; CLI --color takes precedence, then NO_COLOR and terminal detection
-  emoji: true   # Optional; overrides NO_COLOR, but TERM=dumb always disables emoji output
+  color: false  # Optional; applies only on a TTY when NO_COLOR is unset
+  emoji: true   # Optional; applies only on a capable TTY when NO_COLOR is unset
 branding:
   content:
     about: ""
@@ -305,8 +316,9 @@ client certificate. Relative TLS file paths resolve from `{config_dir}/ssl/`;
 the resolved files must remain inside `{config_dir}` and must be regular files,
 not symlinks. The client private key must have mode `0600`. Backups include
 only referenced syslog TLS files and restore them to their configured paths,
-with the private key restored as `0600`. In cluster mode, provision these
-files on each node; cluster join does not copy them.
+with the private key restored as `0600`. Configure referenced TLS files on
+the instance that uses them; backup restore places them at their configured
+paths.
 
 Metrics routes provide Prometheus and Grafana services plus the read-only Loki
 delivery status resource at `/server/metrics/loki`. Each metrics service has
@@ -530,7 +542,7 @@ settings for that run and is not rewritten.
 | Key | Type | Default | Restart required | Description |
 |-----|------|---------|------------------|-------------|
 | `cache.dir` | string | `{cache_dir}` | Yes | Cache directory (`--cache`, then `CACHE_DIR`, then this key) |
-| `cache.type` | string | `memory` | No | `none`, `memory`, `valkey` or `redis` (use valkey or redis for cluster mode) |
+| `cache.type` | string | `memory` | No | `none`, `memory`, `valkey` or `redis`; valkey and redis use an external cache service |
 | `cache.url` | string | `""` | No | Connection URL; when set it wins over `cache.host`, port, password and db |
 | `cache.host` | string | `localhost` | No | Individual connection settings (alternative to url) |
 | `cache.port` | integer | `6379` | No | Cache port |
@@ -663,7 +675,7 @@ settings for that run and is not rewritten.
 | `limit.auth_failures.global_requests` | integer | `1000` | No | failed attempts server-wide |
 | `limit.global_burst` | integer | `240` | No | per minute per IP (per token when authenticated) (absolute ceiling across all endpoint types) |
 | `limit.max_body_size` | string | `10MB` | No | Largest accepted request body |
-| `limit.max_active_requests` | integer | `128` | No | Optional override |
+| `limit.max_active_requests` | integer | CPU-scaled | No | Optional override; when omitted, `max(32, min(4096, logical CPUs × 64))` |
 | `limit.read_timeout` | string | `30s` | No | HTTP read timeout |
 | `limit.write_timeout` | string | `30s` | No | HTTP write timeout |
 | `limit.idle_timeout` | string | `120s` | No | HTTP keep-alive idle timeout |

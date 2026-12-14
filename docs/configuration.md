@@ -973,10 +973,10 @@ When `url_detection.live_reload` is `false`, changes to the other URL detection 
 |-----|------|---------|------------------|-------------|
 | `privacy.data.sold` | boolean | `false` | No | Declare that user data is sold (true selects the sale notice) |
 | `privacy.data.stored_on_server` | boolean | `true` | No | Where is user data stored? All data on this server (not third-party cloud) |
-| `privacy.data.sharing` | string | `- condition: "analytics" when: "Tra...` | No | When data MAY be shared with third parties |
-| `privacy.retention.period` | string | `"Account data is retained while you...` | No | How long user data is kept (shown on privacy page) |
+| `privacy.data.sharing` | array | `[...]` | No | Conditions under which data may be shared with third parties |
+| `privacy.retention.period` | string or language map | `""` | No | How long user data is kept; empty uses the translated built-in privacy text |
 | `privacy.retention.export_available` | boolean | `true` | No | Can users export their data? |
-| `privacy.retention.deletion_available` | boolean | `true` | No | Can users delete their account? |
+| `privacy.retention.deletion_available` | boolean | `true` | No | Can owners delete resources attached to their owner token? |
 | `privacy.consent.show_until_acknowledged` | boolean | `true` | No | Show the banner until the visitor acts |
 | `privacy.consent.message` | string | `"In accordance with the EU GDPR law...` | No | Non-essential cookies and tracking are OPT-IN |
 | `privacy.consent.message_if_sold` | string | `"In accordance with the EU GDPR law...` | No | Banner message when `privacy.data.sold` is `true` (dynamic) |
@@ -990,6 +990,13 @@ When `url_detection.live_reload` is `false`, changes to the other URL detection 
 | `privacy.cookies.preferences_enabled` | boolean | `true` | No | Offer the preferences cookie category |
 | `privacy.cookies.analytics_enabled` | boolean | `true` | No | Offer the analytics cookie category |
 | `privacy.third_party.services` | array | `[]` | No | Third-party services declared to visitors (list) |
+
+`privacy.retention.period` accepts one string for every language or a language
+map with an optional `default` value. An empty string or an unmatched map uses
+the translated built-in retention text. Empty consent labels and messages use
+their translated built-in strings. Essential cookies are fixed and are not a
+configuration key; only the optional preferences and analytics categories can
+be offered or hidden.
 
 #### `compliance.*`: Compliance
 

@@ -234,6 +234,12 @@ web:
   cors: "*"
 ```
 
+With dual ports such as `80,443`, the HTTP listener sends a `308 Permanent
+Redirect` to the HTTPS listener, preserving the request method and body. It
+uses an own request host or the resolved public hostname, never an untrusted
+`Host` value. ACME challenge requests, loopback peers, and Tor or I2P requests
+remain on HTTP; the HTTPS listener omits port `443` from redirect URLs.
+
 `web.cors` accepts `"*"` (the default), `fqdn`, `remote`, comma-separated
 HTTP(S) origins, or a mix of those values. An empty value disables CORS
 headers. Credentials are enabled only for a specific allowed origin, never

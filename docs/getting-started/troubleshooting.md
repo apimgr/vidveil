@@ -347,7 +347,10 @@ VidVeil honors forwarding headers only when the immediate proxy is trusted.
 Along with `X-Forwarded-Proto`, it accepts `X-Forwarded-Ssl`, `X-Url-Scheme`,
 and `Front-End-Https: on` as HTTPS indicators. For the external port it checks
 `X-Forwarded-Port` and then `X-Real-Port`; the request hostname and configured
-listener are the next fallbacks.
+listener are the next fallbacks. A request `Host` is used in generated URLs
+only when it belongs to a configured domain, an inferred wildcard, a learned
+trusted-proxy host, or the node's own identity while `DOMAIN` is unset. Other
+hosts fall back to the configured or detected public hostname.
 
 ### CORS errors
 
@@ -377,10 +380,14 @@ Or in config:
 
 ```yaml
 server:
-  logs:
-    level: debug
-    debug:
-      enabled: true
+  mode: debug
+log:
+  level: debug
+  debug:
+    enabled: true
+debug:
+  pprof: true
+  runtime_endpoints: true
 ```
 
 ### View logs

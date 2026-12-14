@@ -47,6 +47,13 @@ at the next start because unloading a job would stop it. Windows reports that
 the Service Control Manager has no reload operation. The command reports an
 error when no service is installed or when run in a container.
 
+On every root startup, the server also regenerates an installed, app-owned
+service definition and writes it only when its contents differ. Systemd and s6
+reload their definition metadata after a change; no startup path restarts the
+running service. A missing definition is never installed automatically.
+Operator customizations belong in the service manager's override mechanism,
+such as a systemd drop-in, and are left untouched.
+
 ## Server Self-Updates
 
 Use `vidveil --update check` to inspect the configured release channel and

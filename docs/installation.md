@@ -43,6 +43,11 @@ Both the `vidveil` server and `vidveil-cli` client are published for all support
 | FreeBSD amd64 | `vidveil-freebsd-amd64` | `vidveil-cli-freebsd-amd64` |
 | FreeBSD arm64 | `vidveil-freebsd-arm64` | `vidveil-cli-freebsd-arm64` |
 
+The optional desktop client is published separately as `vidveil-cli-gui-{os}-{arch}`
+for Linux, macOS, and Windows on amd64 and arm64. It uses the platform graphics
+loader and is not a replacement for the static `vidveil-cli` artifact. The GUI
+build appends `.exe` on Windows and is not available for FreeBSD.
+
 Download the matching artifact from the [latest release](https://github.com/apimgr/vidveil/releases/latest).
 
 ## Build From Source

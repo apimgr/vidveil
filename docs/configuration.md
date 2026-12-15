@@ -939,6 +939,7 @@ shorter `@every` intervals to prevent busy loops.
 | `scheduler.tor_health.schedule` | string | `"@every 10m"` | No | Cron expression or `@every {duration}` |
 | `scheduler.timezone` | string | `America/New_York` | No | Timezone of scheduled tasks |
 | `scheduler.catch_up_window` | string | `1h` | No | Catch-up window |
+| `scheduler.cookie_key_rotation.schedule` | string | `"20 3 * * *"` | No | Cron expression or `@every {duration}` |
 | `scheduler.update_check.schedule` | string | `"0 6 * * *"` | No | Cron expression or `@every {duration}` |
 | `scheduler.update_check.enabled` | boolean | `true` | No | Run the update check task |
 | `scheduler.public_ip_refresh.schedule` | string | `"@every 12h"` | No | Cron expression or `@every {duration}` |
@@ -1036,7 +1037,7 @@ shorter `@every` intervals to prevent busy loops.
 |-----|------|---------|------------------|-------------|
 | `privacy.data.sold` | boolean | `false` | No | Declare that user data is sold (true selects the sale notice) |
 | `privacy.data.stored_on_server` | boolean | `true` | No | Where is user data stored? All data on this server (not third-party cloud) |
-| `privacy.data.sharing` | array | `[{condition: analytics, when: "Tracking configured (tracking.type set) AND user consents", data: "Anonymized: page views, browser type, country"}, {condition: email, when: "SMTP configured for sending emails", data: "Email address, message content"}, {condition: user_initiated, when: "User explicitly shares content (social buttons, exports)", data: "Whatever user chooses to share"}]` | No | Conditions under which data may be shared with third parties |
+| `privacy.data.sharing` | array | `[{condition: analytics, when: "Tracking configured (tracking.type set) AND user consents", data: "Page views, browser type, country; the provider also receives the visitor's IP address, because the visitor's browser contacts it"}, {condition: email, when: "SMTP configured for sending emails", data: "Email address, message content"}, {condition: user_initiated, when: "User explicitly shares content (social buttons, exports)", data: "Whatever user chooses to share"}]` | No | Conditions under which data may be shared with third parties |
 | `privacy.retention.period` | string or language map | `""` | No | How long user data is kept; empty uses the translated built-in privacy text |
 | `privacy.retention.export_available` | boolean | `true` | No | Can users export their data? |
 | `privacy.retention.deletion_available` | boolean | `true` | No | Can owners delete resources attached to their owner token? |

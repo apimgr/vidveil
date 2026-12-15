@@ -2,7 +2,7 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 61faf42105e2c5096324328ef1bb879cb6e679189877d3aa589a19805dc9b5a1 on 2026-12-13. -->
+<!-- Refreshed against AI.md SHA-256 f9da59f9aabcbe112b519138a205c82401ac1a8a4fe1eb3a8a2c2fb417ef72d3 on 2026-12-15. -->
 
 ## CRITICAL - NEVER DO
 - Add code dependencies blocked by the default license scanner without the documented IDEA.md exception and compatibility review; attribution alone is not permission.
@@ -16,6 +16,8 @@
 - Maintainer name defaults to `{project_org}`; leave maintainer email unset and omit it wherever the project has no configured value.
 - Use lowercase, snake_case Go filenames and singular package directories, honoring documented exceptions.
 - Support Linux, macOS, Windows, and FreeBSD on amd64 and arm64.
+- Keep the service single-instance; one selected remote database may be libSQL, PostgreSQL, MySQL/MariaDB, or MSSQL.
+- Include the prescribed pure-Go remote SQL drivers and their license notices: pgx for PostgreSQL, go-sql-driver/mysql for MySQL/MariaDB, and go-mssqldb for MSSQL.
 - Keep LICENSE.md dependency and embedded-data provenance current.
 - Keep generated local binaries and release outputs outside the checkout under `$PROJECT_TMP_DIR/go/{bin,release}/`.
 

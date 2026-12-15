@@ -2,7 +2,7 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 61faf42105e2c5096324328ef1bb879cb6e679189877d3aa589a19805dc9b5a1 on 2026-12-13. -->
+<!-- Refreshed against AI.md SHA-256 f9da59f9aabcbe112b519138a205c82401ac1a8a4fe1eb3a8a2c2fb417ef72d3 on 2026-12-15. -->
 
 ## CRITICAL - NEVER DO
 - Use Makefile targets in workflows or weaken a provider’s tests, coverage, security, build, or release gates.
@@ -16,6 +16,7 @@
 - Run CI toolchain commands in provider job containers; only Jenkins uses `docker run` for its toolchain.
 - Pin actions to full SHAs; use least-privilege permissions, secret scanning, workflow-policy checks, vulnerability scans, and image scans.
 - Keep Renovate's version annotation inline after each SHA-pinned `uses:` reference; this is the sole exception to the no-inline-comment rule.
+- Release notes in GitHub, Gitea, and Forgejo workflows must include a Breaking changes section, listing matching commits or stating `None.`.
 - Build the required platform matrix; keep release, beta, devel, and Docker tags/metadata aligned with PART 27.
 - Stable releases use only `vMAJOR.MINOR.PATCH` tags; beta tags use exactly `YYYYMMDDHHMMSS-beta`.
 - Use the stable project temp root and the same per-project Go cache paths used locally; provider-native cache services may persist only those canonical paths.

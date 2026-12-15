@@ -290,9 +290,18 @@ default and has no suffix form.
 During automatic maintenance, the health endpoint's `maintenance` object
 provides public-safe recovery state and fix guidance. Detailed diagnostics are
 available in the server log; there is no separate `/api/v1/status` endpoint.
-Database maintenance returns `503` for server-side writes until recovery;
-cookie-only consent, opt-out, and announcement-dismissal forms remain
-available because they do not depend on server storage.
+Health output reports `features.cache.fallback` when the external counter cache
+uses in-process counters. With a remote primary database, it also reports
+`features.database.fallback` and marks `checks.database` as `degraded` only
+while the complete local mirror is authoritative.
+When the remote database is unreachable and a complete mirror exists, reads and
+writes use the local SQLite mirror. Writes are journaled locally and replayed
+in order when the remote returns; remote values win on conflicts. During the
+recovery full sync, writes return `503 MAINTENANCE` with `Retry-After: 5` and
+`details.reason=database_sync`. Without a complete mirror, database maintenance
+keeps server-side writes unavailable; cookie-only consent, opt-out, and
+announcement-dismissal forms remain available because they do not depend on
+server storage.
 Malformed operator tokens and unreadable `secrets.yml` files appear as named
 degraded reasons in health responses; credential values are never included.
 `maintenance.self_healing.max_attempts: 0` retries without a limit. A
@@ -376,7 +385,7 @@ Common options:
   --mode <production|development|debug>
   --config <dir> --data <dir> --cache <dir> --log <dir> --backup <dir>
   --pid <file> --address <addr> --port <port> --baseurl <path>
-  --daemon --debug --color <auto|yes|no> --lang <code>
+  --daemon[=BOOL] --debug[=BOOL] --color <auto|yes|no> --lang <code>
   --shell <completions|init|help>
   --service <command>
   --maintenance <command>

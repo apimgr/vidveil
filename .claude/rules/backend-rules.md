@@ -2,7 +2,7 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 61faf42105e2c5096324328ef1bb879cb6e679189877d3aa589a19805dc9b5a1 on 2026-12-13. -->
+<!-- Refreshed against AI.md SHA-256 f9da59f9aabcbe112b519138a205c82401ac1a8a4fe1eb3a8a2c2fb417ef72d3 on 2026-12-15. -->
 
 ## CRITICAL - NEVER DO
 - Return raw internal errors, secrets, tokens, paths, or unsafe diagnostics to callers or logs.
@@ -14,6 +14,7 @@
 
 ## CRITICAL - ALWAYS DO
 - Return the prescribed structured API errors; sanitize and classify errors before logging or responding.
+- Support the specified PostgreSQL, MySQL/MariaDB, and MSSQL drivers through the common store and schema-mapping layers; keep remote writes replayable and migrations idempotent.
 - Use bounded database pools, query timeouts, idempotent migrations, and transactions for coupled writes.
 - Enforce ownership on every private resource operation and apply the authentication/authorization rules from PART 11.
 - Protect secrets at rest, redact sensitive fields, audit security-sensitive operations, and apply required security/privacy headers.

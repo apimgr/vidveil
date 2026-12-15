@@ -159,37 +159,37 @@ The search form is the primary function of the homepage. Recent searches are pri
 
 ### Page routes
 
-| Path | Method | Description |
-|------|--------|-------------|
-| `/` | GET | Render the VidVeil search tool homepage and browser-local recent-searches component. |
-| `/search` | GET | Search available video sources and render server-computed results. |
-| `/age-verify` | GET | Render the age-verification page. |
-| `/age-verify` | POST | Save the age-verification choice using the cookie-backed page action. |
-| `/favorites` | GET | Render the visitor's private favorites. |
-| `/favorites` | POST | Save or remove a favorite; paired API route: `/api/{api_version}/favorites`. |
-| `/favorites/export` | GET | Export the visitor's favorites. |
-| `/favorites/import` | GET | Render the dedicated favorites import form. |
-| `/favorites/import` | POST | Import pasted or uploaded favorites; paired API route: `/api/{api_version}/favorites/import`. |
-| `/server/preferences` | GET | Render visitor-scoped preferences. |
-| `/server/preferences` | POST | Save cookie-backed visitor preferences. |
-| `/server/preferences/sync` | GET | Export visitor preferences. |
-| `/server/preferences/sync` | POST | Restore visitor preferences from submitted data. |
-| `/server/preferences/sync/import` | GET | Import preferences from the supplied URL and write preference cookies. |
-| `/server/preferences/tokens` | GET | Render the anonymous owner's token list. |
-| `/server/preferences/tokens` | POST | Create a linked owner token. |
-| `/server/preferences/token/restore` | POST | Restore an owner token in this browser. |
-| `/server/preferences/token/create` | POST | Create the anonymous owner's primary token. |
-| `/server/preferences/token/forget` | POST | Forget the saved owner token from this browser. |
-| `/server/preferences/token/reveal` | POST | Reveal the owner's primary token once. |
-| `/server/preferences/token/rotate` | POST | Rotate the owner's primary token. |
-| `/server/preferences/token/revoke` | POST | Revoke the owner's primary token. |
-| `/server/preferences/tokens/{id}/reveal` | POST | Reveal the selected linked token once. |
-| `/server/preferences/tokens/{id}/rotate` | POST | Rotate the selected linked token. |
-| `/server/preferences/tokens/{id}/update` | POST | Update the selected linked token's metadata. |
-| `/server/preferences/tokens/{id}/revoke` | POST | Revoke the selected linked token. |
-| `/server/announcements/dismiss` | POST | Dismiss a visitor-facing announcement using a cookie-backed page action. |
-| `/server/contact` | GET | Render the contact and security-report forms. |
-| `/server/contact` | POST | Review or submit a contact/security report. |
+| Path | Method | Auth requirement | Purpose and form fields | Paired API route |
+|------|--------|------------------|------------------------|------------------|
+| `/` | GET | Public | Render the search homepage and browser-local recent-searches component; no form fields. | N/A |
+| `/search` | GET | Public | Search available video sources and render server-computed results; query parameters carry the search and filters. | `/api/{api_version}/search` |
+| `/age-verify` | GET | Public | Render age verification; optional `redirect` query value selects the safe local return path. | N/A |
+| `/age-verify` | POST | Public; CSRF token | Save the age-verification choice; fields: `csrf_token`, `redirect`. | N/A |
+| `/favorites` | GET | Public; owner-token cookie scopes private data | Render the visitor's private favorites; no form fields. | `GET /api/{api_version}/favorites` |
+| `/favorites` | POST | Public; CSRF token; owner-token cookie for an existing owner | Add or remove a favorite; fields: `csrf_token`, `_method`, `id`, `url`, `title`, `description`, `thumbnail`, `preview_url`, `source`, `redirect`. | `POST /api/{api_version}/favorites` |
+| `/favorites/export` | GET | Owner-token cookie required | Export the visitor's private favorites; no form fields. | `GET /api/{api_version}/favorites` |
+| `/favorites/import` | GET | Public; owner-token cookie scopes the destination | Render the dedicated favorites import form; no form fields. | N/A |
+| `/favorites/import` | POST | CSRF token; owner-token cookie required | Import pasted or uploaded favorites; fields: `csrf_token`, `file` or `urls`. | `POST /api/{api_version}/favorites/import` |
+| `/server/preferences` | GET | Public; visitor-scoped | Render visitor-scoped preferences; no form fields. | N/A |
+| `/server/preferences` | POST | Public; CSRF token | Save or reset cookie-backed preferences; fields: `csrf_token`, `action`, `redirect`, `lang`, `theme`, `vidveil_pref_*`, `consent_form`, `consent_preferences`, `consent_analytics`, `ccpa_opt_out`, `engines_selection_set`, `engines`. | N/A |
+| `/server/preferences/sync` | GET | Public; visitor-scoped | Render export URL/code and import form; no form fields. | N/A |
+| `/server/preferences/sync` | POST | Public; CSRF token | Restore preferences from a sync code; fields: `csrf_token`, `code`, and optional preference query values. | N/A |
+| `/server/preferences/sync/import` | GET | Public; visitor-scoped | Apply a sync code or direct preference values and redirect to a clean URL; query fields: `code` or supported preference values. | N/A |
+| `/server/preferences/tokens` | GET | Public; owner-token cookie scopes token data | Render the anonymous owner's token list and controls; no form fields. | N/A |
+| `/server/preferences/tokens` | POST | CSRF token; owner-token cookie required | Create a linked owner token; fields: `csrf_token`, `name`, `scope`, `expires_preset`, `expires_date`. | N/A |
+| `/server/preferences/token/restore` | POST | Public; CSRF token | Restore an owner identity in this browser; fields: `csrf_token`, `token`. | N/A |
+| `/server/preferences/token/create` | POST | Public; CSRF token | Create the anonymous owner's primary token; field: `csrf_token`. | N/A |
+| `/server/preferences/token/forget` | POST | Public; CSRF token | Forget the saved owner token from this browser; field: `csrf_token`. | N/A |
+| `/server/preferences/token/reveal` | POST | Owner-token cookie; CSRF token | Reveal the owner's primary token once; field: `csrf_token`. | N/A |
+| `/server/preferences/token/rotate` | POST | Owner-token cookie; CSRF token | Rotate the owner's primary token; fields: `csrf_token`, `confirm=rotate`. | N/A |
+| `/server/preferences/token/revoke` | POST | Owner-token cookie; CSRF token | Revoke the owner's primary token; fields: `csrf_token`, `confirm`. | N/A |
+| `/server/preferences/tokens/{id}/reveal` | POST | Owner-token cookie; CSRF token | Reveal the selected linked token once; field: `csrf_token`. | N/A |
+| `/server/preferences/tokens/{id}/rotate` | POST | Owner-token cookie; CSRF token | Rotate the selected linked token; field: `csrf_token`. | N/A |
+| `/server/preferences/tokens/{id}/update` | POST | Owner-token cookie; CSRF token | Update selected linked-token metadata; fields: `csrf_token`, `name`, `scope`, `expires_preset`, `expires_date`. | N/A |
+| `/server/preferences/tokens/{id}/revoke` | POST | Owner-token cookie; CSRF token | Revoke the selected linked token; fields: `csrf_token`, `confirm`. | N/A |
+| `/server/announcements/dismiss` | POST | Public; CSRF token | Dismiss an announcement in the visitor cookie; fields: `csrf_token`, `id`, `return_to`. | N/A |
+| `/server/contact` | GET | Public | Render contact and security-report forms; no form fields. | N/A |
+| `/server/contact` | POST | Public; CSRF, one-time form token, rate limit, and challenge as configured | Review or submit contact/security reports; fields depend on `type` and `step`, including `name`, `email`, `message`, security-report fields, challenge fields, and review confirmation. | N/A |
 
 ### API routes
 

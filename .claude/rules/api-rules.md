@@ -2,7 +2,7 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 61faf42105e2c5096324328ef1bb879cb6e679189877d3aa589a19805dc9b5a1 on 2026-12-13. -->
+<!-- Refreshed against AI.md SHA-256 f9da59f9aabcbe112b519138a205c82401ac1a8a4fe1eb3a8a2c2fb417ef72d3 on 2026-12-15. -->
 
 ## CRITICAL - NEVER DO
 - Leave a defined API route unimplemented, undocumented, or inconsistent with its contract.
@@ -16,6 +16,7 @@
 - Keep IDEA.md’s route inventory, handler behavior, route registry, Swagger/OpenAPI, and docs synchronized.
 - Treat route registries and settings schemas as the API contract; registration, schema, handler, and generated documentation must agree.
 - Validate TLS configuration, ACME behavior, certificate lifecycle, and challenge inputs per PART 15.
+- Keep compatibility shims limited to third-party service formats; never retain this project's removed routes or add backward-compatibility aliases for them.
 - Apply the request limits, trusted-proxy, Tor semantics, and base URL rules from PART 12.
 
 ## KEY RULES

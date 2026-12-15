@@ -20,8 +20,8 @@ VidVeil is internet-facing by default and assumes hostile traffic.
   no runtime configuration API, admin web UI, or operator account login;
   operator-token-protected API endpoints provide only their documented
   operational actions.
-- Tor hidden service support auto-enables when the `tor` binary is
-  present on the local machine or in the container.
+- Tor hidden service support starts by default when the `tor` binary is
+  available; operators can disable it with `tor.enabled: false`.
 
 ## Public Status Endpoints
 
@@ -33,8 +33,8 @@ internal IPs, query strings, or stack traces.
 | `GET /server/healthz`               | Health, version, build info, uptime.          |
 | `GET /api/v1/server/healthz`        | Same data, JSON by default; `Accept: text/plain` or `.txt` returns text. |
 | `GET /.well-known/security.txt`     | Machine-readable security contact metadata.   |
-| `GET /.well-known/pgp-key.asc`       | Public reporting key, when configured.         |
-| `GET /.well-known/llms.txt`           | Generated API and agent discovery information. |
+| `GET /.well-known/pgp-key.asc`       | Public reporting key, while a security keypair exists. |
+| `GET /.well-known/llms.txt`           | Generated API and agent discovery information, or the operator override. |
 | `GET /.well-known/acme-challenge/{token}` | Let's Encrypt HTTP-01 challenge response, while HTTP-01 validation is active. |
 | `GET /server/security`               | Security contacts and reporting guidance.     |
 
@@ -52,11 +52,15 @@ the public health endpoints.
 
 ## Reporting a Vulnerability
 
-Use the **private** reporting flow:
+Use the coordinated disclosure flow in this order:
 
 - Preferred: [open a private security advisory][advisory] on GitHub.
-- Alternative: contact the project owner via the GitHub profile at
-  <https://github.com/apimgr>.
+- For an instance vulnerability, use the security-report form linked from
+  `/server/security`; its `security_id` is valid for the current and previous
+  48-hour windows. The form stores the encrypted report even when email delivery
+  is unavailable.
+- The configured security email is the final CC contact in
+  `/.well-known/security.txt`.
 
 [advisory]: https://github.com/apimgr/vidveil/security/advisories/new
 
@@ -86,7 +90,10 @@ What to include:
 
 After an accepted report, the form returns a tracking ID. When SMTP delivery
 is available, the researcher receives an acknowledgment containing that ID and
-a one-time status link; the email never includes report contents. See the
+a one-time status link; the email never includes report contents. The
+acknowledgment uses the submitter's resolved language (`lang` cookie, then
+`Accept-Language`, then the configured default). When the researcher supplies
+a valid public key, the acknowledgment is PGP-encrypted to that key. See the
 status page for updates.
 
 ## Defense-in-Depth Controls
@@ -102,10 +109,10 @@ status page for updates.
 | Country blocking | `deny_countries`, `allow_countries`, `unknown_behavior`, and `tor_behavior` via GeoIP (PART 19). |
 | Content filtering | VidVeil has no durable, public, user-addressable content records, so `geoip.content_restrictions` must remain empty; transient search results are ineligible. |
 | Blocklists       | Domain and IP blocklists, refreshed by the internal scheduler.     |
-| IP blocks        | Permanent CIDR blocks from config and persistent one-hour automatic blocks; allowlisted CIDRs take precedence. |
-| Flood detection  | A 10× per-class or global burst in a 60-second window automatically blocks the source for one hour, records an audit event, and sends an email alert when enabled. |
+| IP blocks        | Permanent CIDR blocks from config and persistent one-hour automatic blocks; allowlisted CIDRs take precedence. Config reloads log and audit added or removed permanent blocks, and added blocks can send the `security_alert` email when `notify.email.events_ip_blocked` is enabled. |
+| Flood detection  | A 10× per-class or global burst in a 60-second window automatically blocks the source for one hour, records an audit event, and always sends an `Abuse Detection` e-mail when SMTP is available. |
 | Argon2id         | Password hashing and backup archive key derivation. Backup passwords stored in `secrets.yml` use AES-256-GCM encryption at rest. |
-| Tor              | Auto-enabled hidden service when `tor` is present.                 |
+| Tor              | Hidden service starts when `tor` is present unless `tor.enabled` is false. |
 | Logging          | Structured logs; secrets and tokens are never logged plaintext.    |
 
 ## Supported Versions
@@ -142,4 +149,12 @@ and `/.well-known/acme-challenge/{token}` is present while Let's Encrypt
 HTTP-01 validation is active. The agent discovery document also has the
 `/llms.txt` alias. Other `/.well-known/*` paths return `404`; feature-gated
 entries such as WebFinger, OpenID Provider Metadata, and mobile-app association
-files are not enabled by this project.
+files are not enabled by this project. Operators may replace either required
+file's generated body by placing `security.txt` or `llms.txt` in
+`{data_dir}/web/.well-known/`; this does not disable either route. The Tor
+`security.txt` response uses its generated onion-only variant and ignores the
+operator override so a clearnet URL cannot leak through. The generated
+security file resolves its policy URL per request, orders configured language
+tags with the default first, and omits language metadata for a single language
+and for Tor or I2P requests. Tor output omits the clearnet advisory URL and
+clearnet email fallback.

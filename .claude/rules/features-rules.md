@@ -2,7 +2,7 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 61faf42105e2c5096324328ef1bb879cb6e679189877d3aa589a19805dc9b5a1 on 2026-12-13. -->
+<!-- Refreshed against AI.md SHA-256 f9da59f9aabcbe112b519138a205c82401ac1a8a4fe1eb3a8a2c2fb417ef72d3 on 2026-12-15. -->
 
 ## CRITICAL - NEVER DO
 - Replace the built-in scheduler with external cron or silently drop scheduled maintenance.
@@ -16,6 +16,7 @@
 - Make feature configuration and failure handling match the documented defaults and operator controls.
 - Bound background work, retry/backoff, data retention, and resource use as specified.
 - Preserve the last usable GeoIP data on refresh failures and report health accurately.
+- Back up and restore `app_secrets` for local and every supported remote database; never include the remote database itself in an application archive.
 - GeoIP presets ship empty and contain only operator-authored country codes; never bundle or auto-apply a regulatory list.
 - GeoIP files come from the four canonical GitHub release assets in PART 19; do not use the retired jsDelivr assets or upstream `.sha256` files. Validate MMDB type, metadata, and known-address lookup before atomic replacement; update each database and freshness marker independently.
 - Release updates use strict stable SemVer ordering, timestamp ordering for beta tags, publication-time selection across beta/stable channels (stable wins ties), and the PART 22 running-build comparison rules.

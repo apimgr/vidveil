@@ -21,7 +21,7 @@ Common options:
   --mode <production|development|debug>
   --config <dir> --data <dir> --cache <dir> --log <dir> --backup <dir>
   --pid <file> --address <addr> --port <port> --baseurl <path>
-  --daemon --debug --color <auto|yes|no> --lang <code>
+  --daemon[=BOOL] --debug[=BOOL] --color <auto|yes|no> --lang <code>
   --shell <completions|init|help>
   --service <command>
   --maintenance <command>
@@ -32,11 +32,37 @@ Common options:
   tor <command>
 ```
 
+`--daemon` and `--debug` accept the shared truthy/falsy values when an explicit
+value is supplied (for example, `--daemon=false`). An explicit `--daemon=false`
+keeps a manual start in the foreground even when `server.daemonize` is `true`.
+Invalid values are ignored with a warning so lower-priority configuration can
+apply.
+
 Service installation and management use `vidveil --service <command>`.
 Maintenance operations use `vidveil --maintenance <command>`; task schedules
 and task enablement are managed with the scheduler subcommands. Commands that
 change server state require the operator token or root authorization as
 specified by the command's help.
+
+### Email Notifications
+
+Email templates are embedded in the server binary and can be overridden with
+files under `{config_dir}/template/email/`. There is no web editor; edit the
+files and let the server reload them. Remove an override to return to its
+embedded default.
+
+Check SMTP delivery with `vidveil --maintenance email test [--to ADDRESS]`.
+Without `--to`, the test recipient is `notify.email.reply_to`. The command
+requires an available SMTP transport and sends a real test message. Preview and
+validate every template without sending mail with:
+
+```sh
+vidveil --maintenance email test --dry-run
+```
+
+The preview prints each subject and body with sample values. An unknown
+template variable blocks that override from loading and makes the dry run exit
+with status `65`; the embedded template remains active.
 
 `vidveil --service reload` asks the installed service manager to reread its
 service definition. It does not signal or restart the running server. Systemd

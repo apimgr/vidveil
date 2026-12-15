@@ -174,6 +174,18 @@ feed. Dataset check values are only `ok`, `degraded`, or `error`; their keys
 follow registration order and never expose paths or error details. Dataset
 failures degrade the service unless a check is explicitly registered as
 critical.
+For a remote database, `features.database.fallback` is present and reports
+whether the local SQLite mirror is serving; `checks.database` is `degraded`
+while the mirror is active. `features.cache.fallback` separately reports
+fallback from the configured external counter cache to in-process counters.
+Neither field is emitted as an operator diagnostic or connection detail.
+
+While a complete mirror is serving a remote outage, database writes are
+journaled locally and replayed in sequence when connectivity returns. Remote
+values are kept when replay detects a conflict. During the recovery full sync,
+writes return `503 MAINTENANCE`, `Retry-After: 5`, and
+`details.reason: "database_sync"`. Recovery is complete only after the full
+sync succeeds; the server then resumes remote writes.
 
 If a critical database or data-directory write failure occurs, the server
 enters read-only maintenance mode. Read requests and the health endpoints stay
@@ -355,6 +367,20 @@ GET  /api/v1/cli/binaries/{filename}
 `path`. The corresponding server-rendered guide uses the same localized
 content.
 
+`GET /api/v1/server/about` returns `{title, content, format}` inside the
+standard success envelope by default and requires no authentication. `content`
+is the localized source configured for the About page after placeholder
+substitution; when no operator content is configured, it is Markdown derived
+from IDEA.md. The `format` is `markdown`, `html`, or `text` and defaults to
+`markdown`. `Accept: text/plain` or the `.txt` suffix returns the source content
+as plain text. `/server/about` returns the same JSON document when requested
+with `Accept: application/json`.
+
+`GET /api/v1/server/terms` returns `{title, content, format}` in the same
+envelope. It uses localized `branding.content.terms` source after placeholder
+substitution when configured, or the built-in localized terms as Markdown.
+`Accept: text/plain` and `.txt` return the source text.
+
 The report intake routes accept `application/reports+json`; `csp` also accepts
 legacy `application/csp-report`, and `error` accepts `application/json`. They
 are represented by the canonical path `POST /api/v1/server/reports/{name}`;
@@ -366,12 +392,14 @@ rate-limited requests return an empty `429` with `Retry-After`. The authenticate
 `/server/metrics/loki` route returns the configured Loki sink's delivery status
 without log content, target URLs, tenant IDs, credentials, or raw errors.
 
-The DPO endpoint always returns `200` with `name`, `email`, and an absolute
-`privacy_url` built from the request's resolved base URL and `/server/privacy`.
-An empty DPO email falls back to `contact.general.email`; if neither is
-configured, `email` is an empty string. The HTML page is available at
-`/server/dpo` and links to the privacy page and `/server/security` for contact
-options.
+The DPO endpoint always returns `200` with `name`, `email`, and `privacy_url`
+inside the standard success envelope. The handler uses the request origin,
+then the runtime FQDN resolution order, including machine-hostname fallbacks,
+to build an absolute URL ending in `/server/privacy`. `privacy_url` is `null`
+only when neither source resolves; the handler never invents a host. An empty
+DPO email falls back to `contact.general.email`; if neither is configured,
+`email` is an empty string. The HTML page is available at `/server/dpo` and
+links to the privacy page and `/server/security` for contact options.
 
 The three public security JSON endpoints mirror the overview, disclosure policy,
 and researcher acknowledgments. The token-bearing

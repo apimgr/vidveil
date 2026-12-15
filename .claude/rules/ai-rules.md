@@ -2,7 +2,7 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 61faf42105e2c5096324328ef1bb879cb6e679189877d3aa589a19805dc9b5a1 on 2026-12-13. -->
+<!-- Refreshed against AI.md SHA-256 f9da59f9aabcbe112b519138a205c82401ac1a8a4fe1eb3a8a2c2fb417ef72d3 on 2026-12-15. -->
 
 ## CRITICAL - NEVER DO
 - Guess requirements, values, file locations, or product behavior; search AI.md and the repository, then ask only when the spec is silent or materially ambiguous.
@@ -16,6 +16,7 @@
 - Read the complete relevant AI.md PART before implementation and return to the prior section after following cross-references.
 - Resolve project values from IDEA.md and runtime commands; never invent them.
 - Make complete changes, update IDEA.md when product features change, and keep README, docs, API specs, and implementation synchronized.
+- Treat the deployment as one instance using at most one database; do not add clustering or horizontal scaling.
 - Verify behavior with the project’s required tests, linters, and real post-push CI.
 - Reuse the same canonical project Go caches in build, test, E2E, and CI; keep generated outputs and run data in their prescribed temp paths.
 - Follow the task lifecycle and final compliance checklist in AI.md PART 0.

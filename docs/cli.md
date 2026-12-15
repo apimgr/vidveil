@@ -69,7 +69,7 @@ graphics loader. BSD uses the TUI/CLI build.
 | `--output <format>` | Output format: `table`, `json`, or `plain` (default: `table`) |
 | `--color <mode>` | Color output: `auto` (default), `yes`, or `no` |
 | `--timeout <seconds>` | Request timeout (default: 30) |
-| `--debug` | Enable debug output |
+| `--debug[=BOOL]` | Enable debug output; BOOL accepts the shared truthy/falsy values |
 | `--lang <code>` | Language tag (e.g. `en`, `de-DE`) sent as the `Accept-Language` request header. Values containing anything other than letters, digits, `-`, or `_` are ignored |
 | `--update [check|yes]` | Check for or install the CLI update published by the configured server. With no subcommand, performs `yes`. |
 | `-h, --help` | Show help |
@@ -111,8 +111,8 @@ build CLI binaries itself.
 | `VIDVEIL_TOKEN` | API token; never saved to `cli.yml` |
 | `TOKEN` | API token fallback when `VIDVEIL_TOKEN` is unset; never saved to `cli.yml` |
 | `VIDVEIL_OUTPUT_FORMAT` | Output format |
-| `VIDVEIL_OUTPUT_COLOR` | Output color mode |
-| `VIDVEIL_OUTPUT_EMOJI` | Emoji output mode |
+| `VIDVEIL_OUTPUT_COLOR` | `auto` or a truthy/falsey value |
+| `VIDVEIL_OUTPUT_EMOJI` | Truthy/falsey value; unset for automatic behavior |
 | `VIDVEIL_DEBUG` | Enable debug output |
 
 These are the complete environment variable names read by the client. There are no compatibility aliases or generic `VIDVEIL_*` mapping. `DOMAIN` becomes HTTPS by default, HTTP when `PORT=80`, and is never saved. Every resolved server URL must identify VidVeil through `/api/autodiscover`.
@@ -253,12 +253,13 @@ the token for the owner whose favorites should be accessed.
 vidveil-cli favorites list
 vidveil-cli favorites add --url https://example.test/video --title "Example video" --source example
 vidveil-cli favorites remove 17
-vidveil-cli favorites clear --yes
+vidveil-cli favorites clear --yes[=BOOL]
 ```
 
 `list` supports the global table, JSON, and plain output formats.
-`clear` requires `--yes` to confirm deletion of every favorite belonging to the
-configured token.
+`clear` requires a truthy `--yes` value to confirm deletion of every favorite
+belonging to the configured token. The flag accepts the shared truthy/falsy
+values when written as `--yes=BOOL`.
 
 When the first favorite creates an anonymous owner, the server issues a primary
 owner token. The CLI saves it to `auth.token` in the selected profile, or to the
@@ -340,7 +341,10 @@ The CLI stores configuration in a platform-specific `cli.yml` file:
 | Unix-like | `~/.config/apimgr/vidveil/cli.yml` |
 | Windows | `%APPDATA%\apimgr\vidveil\cli.yml` |
 
-The file is created automatically on first run with sane defaults.
+The file is created automatically on first run with sane defaults. `tui.theme`
+accepts `dark`, `light`, or `system`; `system` reads the final semicolon-
+delimited `COLORFGBG` field and selects dark for `0`–`6`, light for `7`–`15`,
+and dark when the value is missing, malformed, or out of range.
 
 When `--config` is provided, the client resolves it like this:
 
@@ -361,9 +365,14 @@ auth:
   token_file: ""
 
 output:
-  format: table    # table, json, plain
-  color: auto      # auto, yes, no
-  pager: auto      # auto, always, never
+  # table, json, or plain
+  format: table
+  # auto, or any truthy/falsey value
+  color: auto
+  # Optional truthy/falsey value; leave unset for automatic behavior
+  # emoji: true
+  # auto, always, or never
+  pager: auto
   quiet: false
   verbose: false
 

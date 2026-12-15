@@ -46,7 +46,7 @@ not features left pending implementation from the current `AI.md`.
 | Outbound  | Let's Encrypt ACME (`acme-v02.api.letsencrypt.org`) | TLS certificate issuance and renewal when ACME is enabled.              | Falls back to existing cert; alerts admin. |
 | Outbound  | ip-location-db GeoIP releases, blocklists, and CVE feeds | GeoIP is always active; all datasets refresh through the internal scheduler. | Each database keeps its last good copy and retries independently. |
 | Outbound  | GitHub Releases for `apimgr/vidveil`            | Scheduled and manual server self-update checks and downloads. The CLI reads release metadata from its configured server. | Existing server version remains installed; failed checks/downloads report an error. |
-| Outbound  | SMTP server (configurable)                    | Security-report notifications and researcher acknowledgements.         | Email delivery reports an error; the server keeps running. |
+| Outbound  | SMTP server (configurable)                    | Operator alerts, security-report notifications, and researcher acknowledgements. | Unavailable or failed delivery is logged and not queued; the server keeps running. Accepted security reports remain stored if e-mail delivery fails. |
 | Outbound  | Operator-configured notification webhooks     | Copies of server notifications and contact/report events over Telegram, Discord, Slack, Mattermost, Pushover, Gotify, or a generic HTTPS endpoint. | Failed deliveries are retried or logged according to the response; clearnet webhooks are skipped for Tor and I2P submissions. |
 | Inbound   | Tor hidden service (when `tor` is present)    | Same routes as the public surface.                                      | Hidden service disabled; clearnet unaffected. |
 | Inbound   | I2P eepsite (when enabled)                    | Same routes as the public surface through the I2P HTTP proxy.            | Eepsite disabled; clearnet unaffected.       |
@@ -69,6 +69,8 @@ rules. Generic transports require HTTPS. The server signs deliveries with
 retries transient failures. Webhooks receive summaries only; a security report
 body is never sent to a webhook. See the [configuration reference](configuration.md)
 for the setting names and [security guide](security.md) for the reporting flow.
+When a remote database recovers, its operator e-mail reports the outage duration,
+the number of replayed local writes, and conflicts where the remote value was kept.
 
 ## Integration Surfaces VidVeil Exposes
 

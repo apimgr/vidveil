@@ -14,15 +14,22 @@ The configuration directory is `{config_dir}`. Its platform defaults are:
 | Windows (user) | `%AppData%\apimgr\vidveil\server.yml` |
 | Docker | `/config/vidveil/server.yml` |
 
-Override the detected config root with `--config`. On first run, the server
-creates `server.yml` as the base file. Optional `server.d/*.yml` and
+Override the detected config root with `--config`. If `server.yaml` exists
+without `server.yml`, startup renames it to `server.yml`. On first run, the
+server creates `server.yml` as the base file and `secrets.yml` for credentials;
+it does not create a commented template or a drop-in. Optional
+`server.d/*.yml` and
 `server.d/*.yaml` drop-ins override it in byte-wise filename order. Hidden
 files, backups (`*.bak`, `*~`, `*.orig`), other extensions, and
 subdirectories are ignored. Credentials belong in the single `secrets.yml`
 file. A symlinked drop-in is read through its target without changing it, and
 `server.d/` itself may be a symlink. Configuration files use mode `0600`;
-`server.d/` uses mode `0700`. The server watches these files and the data
-assets directory for changes.
+`server.d/` uses mode `0700`. Startup corrects modes when possible. An
+unfixable file that is already private can be read with one warning; an
+unfixable file readable or writable by group or others stops startup. On hot
+reload, a file with unsafe permissions is rejected and the last good settings
+remain active. The server watches these files and the data assets directory
+for changes.
 
 ## Precedence
 
@@ -60,6 +67,10 @@ active paths and reports that a restart is required.
 Missing, `null`, or empty values fall through to the next lower layer unless
 the key explicitly defines empty as a real value. Invalid values are ignored;
 one warning names the file, line, and key, and the next lower value applies.
+Values shadowed by an every-start environment variable or command-line flag
+are not validated in the files. An unparseable file is skipped at startup;
+after startup its last good version remains active. Invalid settings do not
+stop startup, except for an unusable `server.yml` or `secrets.yml` file.
 The keys for which an empty value is meaningful are:
 
 - `server.port`: select and save an unused port in the 64xxx range on first
@@ -102,7 +113,9 @@ each setting's behavior.
 The server writes a changed setting to the file that currently supplies it:
 the matching drop-in, `server.yml` when that file supplies it, or
 `server.yml` when only the built-in default applies. Credentials are written
-only to `secrets.yml`. Writes preserve the rest of the file, key order, and
+only to `secrets.yml`. A secret an operator places in `server.yml` or a drop-in
+is moved into `secrets.yml` at the next start, after a byte-for-byte backup of
+the source file. Writes preserve the rest of the file, key order, and
 comments, and replace it atomically. If the supplying file is read-only, the
 change is refused with an error naming that file. Settings are never moved
 between files, and the server never creates a drop-in.
@@ -233,6 +246,15 @@ server:
 web:
   cors: "*"
 ```
+
+HTTPS is active for a single port `443`, for the HTTPS port in dual-port mode,
+or for any single port when `ssl.enabled` is true. In dual-port mode the first
+port serves HTTP and the second always serves HTTPS, regardless of
+`ssl.enabled`. An HTTPS listener must load a valid certificate or configure an
+enabled Let's Encrypt issuer. HTTP-01 and TLS-ALPN-01 issue on the first TLS
+handshake; DNS-01 obtains the certificate during startup. Startup fails when
+neither a certificate nor an issuer is available, and never falls back to HTTP
+or generates a self-signed certificate.
 
 With dual ports such as `80,443`, the HTTP listener sends a `308 Permanent
 Redirect` to the HTTPS listener, preserving the request method and body. It
@@ -382,7 +404,10 @@ never include results, IP addresses, users, or sessions. Configure
 
 ## Tor
 
-Vidveil auto-enables the built-in Tor hidden service when a compatible `tor` binary is available. The server manages its own Tor data under the Vidveil data directory.
+The built-in Tor hidden service starts by default when a compatible `tor`
+binary is available. Set `tor.enabled: false` to disable it; the server then
+does not allocate a Tor backend port or write Tor configuration. The server
+manages its own Tor data under the Vidveil data directory.
 The onion address is private by default. Set `tor.expose: true` to
 publish it in autodiscovery and health/help surfaces. Autodiscovery requests
 received over Tor return an empty `urls` list and put the onion address only in
@@ -399,7 +424,9 @@ The server prefers a dedicated `i2pd` process and falls back to a reachable
 SAM bridge. Its destination key is stored under the data directory and the
 backend listener is loopback-only. The `.b32.i2p` address is private by default;
 set `i2p.expose: true` to publish it in autodiscovery and health/help
-surfaces.
+surfaces. Tunnel lengths, quantities, signature type, bootstrap timeout, and
+virtual port use the fixed values defined by the application and are not
+configurable.
 
 ```yaml
 i2p:
@@ -409,13 +436,6 @@ i2p:
   expose: false
   binary: ""
   sam_address: ""
-  virtual_port: 80
-  inbound_length: 3
-  outbound_length: 3
-  inbound_quantity: 5
-  outbound_quantity: 5
-  signature_type: 7
-  bootstrap_timeout: 300
 ```
 
 Optional analytics is disabled when `tracking.type` is empty or `none`.
@@ -471,7 +491,7 @@ are stored in `secrets.yml` where applicable.
 |---|---|
 | `APPLICATION_NAME`, `APPLICATION_TAGLINE` | `branding.title`, `branding.tagline` |
 | `DATABASE_URL` | Database URL; credentials are stored in `secrets.yml`. |
-| `DB_TYPE`, `DB_HOST`, `DB_TOKEN` | Separate database settings when `DATABASE_URL` is unset. |
+| `DB_TYPE`, `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_TOKEN` | Separate database settings when `DATABASE_URL` is unset. Passwords and libSQL tokens are stored in `secrets.yml`. |
 | `CACHE_URL` | Cache URL and any credentials. |
 | `CACHE_TYPE`, `CACHE_HOST`, `CACHE_PORT`, `CACHE_DB`, `CACHE_USER`, `CACHE_PASSWORD` | Separate cache settings when `CACHE_URL` is unset. |
 | `I2P_ENABLED` | `i2p.enabled` |
@@ -479,10 +499,26 @@ are stored in `secrets.yml` where applicable.
 | `SMTP_PASSWORD` | SMTP password in `secrets.yml`. |
 | `SMTP_FROM_NAME`, `SMTP_FROM_EMAIL` | Sender name and address. |
 
-`DATABASE_URL` takes precedence over `DB_*`; `CACHE_URL` takes precedence over
-`CACHE_*`. `DATABASE_DRIVER` is a deprecated alias for `DB_TYPE`. `DB_PORT`,
-`DB_NAME`, `DB_USER`, and `DB_PASSWORD` are unsupported and produce one warning
-when set.
+`DATABASE_URL` takes precedence over every `DB_*` variable; `CACHE_URL` takes
+precedence over every `CACHE_*` variable. When a full URL is set alongside
+separate values, those values are ignored with one warning naming the variables.
+The URL scheme selects the database driver or cache type. `DATABASE_DRIVER` is
+a deprecated alias for `DB_TYPE`; `DB_TYPE` wins if both are set and differ.
+
+Database URLs support SQLite, libSQL/Turso, PostgreSQL, MySQL/MariaDB, and
+Microsoft SQL Server. PostgreSQL also accepts its native libpq key-value
+connection string, and SQL Server accepts its native ADO.NET `Key=Value`
+connection string. Credentials in a connection string are stored in
+`secrets.yml`; displayed connection strings redact passwords. Do not use
+`jdbc:` URLs. With a remote database, a completed local SQLite mirror serves
+reads and writes during an outage; journaled writes replay when the remote
+returns. On first start, or whenever no complete mirror is available, the
+server stays in database maintenance mode until the remote database is reachable.
+
+With no database URL or database fields, the server uses SQLite at
+`{db_dir}/server.db`. A SQLite file URL or absolute file path selects SQLite.
+When using a remote host or Unix socket in separate settings, specify `DB_TYPE`
+so the server can select the intended driver.
 
 ### Command-scoped variables
 
@@ -571,10 +607,19 @@ settings for that run and is not rewritten.
 | Key | Type | Default | Restart required | Description |
 |-----|------|---------|------------------|-------------|
 | `db.driver` | string | `sqlite` | Yes | `sqlite`, `libsql`, `postgres`, `mysql` (`mariadb`) or `mssql`; empty keeps the SQLite default (MongoDB is only a project-specific block, never `db.driver`) |
-| `db.url` | string | `""` | Yes | Full connection URL; empty uses SQLite at `{db_dir}/server.db`; when set it wins over separate connection parameters; `${DATABASE_URL}` ties it to the environment |
+| `db.url` | string | `""` | Yes | Full connection URL or a supported native driver connection string; empty uses SQLite at `{db_dir}/server.db`; when set it wins over separate connection parameters; `${DATABASE_URL}` ties it to the environment |
 | `db.token` | string | `""` | Yes | libSQL auth token (secret, kept in `secrets.yml`; "Secrets File") |
+| `db.host` | string | `localhost` | Yes | Database host for remote drivers; ignored when `db.url` is set |
+| `db.port` | string | `""` | Yes | Database port; empty uses the selected driver's default |
+| `db.name` | string | `"{project_name}"` | Yes | Database name; ignored when `db.url` is set |
+| `db.username` | string | `"{project_name}"` | Yes | Database user; ignored when `db.url` is set |
+| `db.password` | string | `""` | Yes | Database password (secret, kept in `secrets.yml`); ignored when `db.url` is set |
+| `db.sslmode` | string | `""` | Yes | `disable`, `prefer`, `require`, `verify-ca` or `verify-full`; empty enables TLS only when the connection string requests it |
+| `db.ssl_ca` | string | `""` | Yes | CA certificate path inside `{config_dir}/ssl`; verifies the database server certificate |
+| `db.ssl_cert` | string | `""` | Yes | Client certificate path inside `{config_dir}/ssl` for mutual TLS |
+| `db.ssl_key` | string | `""` | Yes | Client private-key path inside `{config_dir}/ssl` for mutual TLS |
 | `db.cache.path` | string | `{data_dir}/db/cache.db` | Yes | Local SQLite mirror file kept beside a remote primary database |
-| `db.cache.sync_interval` | string | `30s` | Yes | How often the mirror pulls changes from the remote |
+| `db.cache.sync_interval` | string | `30s` | Yes | How often the mirror pulls changes and attempts journal replay and recovery from the remote |
 | `db.cache.max_age` | string | `1h` | Yes | Mirror age after which a read goes to the remote while it is reachable |
 | `db.pool.max_open` | integer | `25` | Yes | Max open connections |
 | `db.pool.max_idle` | integer | `5` | Yes | Max idle connections |
@@ -617,7 +662,6 @@ settings for that run and is not rewritten.
 | `log.audit.keep` | string | `none` | No | none, N, Nd, Nw, Nm |
 | `log.audit.group` | string | `""` | Yes | System mode: an existing group that may read the audit log; empty = none |
 | `log.audit.include_user_agent` | boolean | `true` | No | Add the User-Agent to audit entries |
-| `log.include_debug` | boolean | `false` | No | Include debug lines in remote log delivery |
 
 #### `metrics.*`: Metrics and Loki
 
@@ -642,11 +686,18 @@ settings for that run and is not rewritten.
 | `metrics.duration_buckets` | array | `[0.001, 0.005, 0.01, 0.025, 0.05, 0...` | No | Histogram buckets for request duration (seconds) |
 | `metrics.size_buckets` | array | `[100, 1000, 10000, 100000, 1000000,...` | No | Histogram buckets for request size (bytes) |
 
+#### `output.*`: Terminal output
+
+| Key | Type | Default | Restart required | Description |
+|-----|------|---------|------------------|-------------|
+| `output.color` | string or boolean | `auto` | No | `auto` or a truthy/falsey value; terminal capability and `NO_COLOR` still apply |
+| `output.emoji` | boolean | unset | No | Truthy or falsey forces emojis on or off; unset is automatic |
+
 #### `ssl.*`: TLS
 
 | Key | Type | Default | Restart required | Description |
 |-----|------|---------|------------------|-------------|
-| `ssl.enabled` | boolean | `false` | Yes | Serve HTTPS directly (false: plain HTTP behind a reverse proxy) |
+| `ssl.enabled` | boolean | `false` | Yes | Force HTTPS for a single non-443 port; port `443` and the second port in dual-port mode always serve HTTPS |
 | `ssl.letsencrypt.enabled` | boolean | `false` | No | Obtain and renew certificates from Let's Encrypt |
 | `ssl.cert` | string | `""` | Yes | Manual certificate path; when set and loadable, it overrides certificate auto-detection and is never auto-renewed |
 | `ssl.key` | string | `""` | Yes | Optional manual key path; empty means the key is in `ssl.cert`; a key without a certificate is ignored with a warning, and an unloadable pair falls back to certificate auto-detection |
@@ -656,12 +707,7 @@ settings for that run and is not rewritten.
 | `ssl.letsencrypt.staging` | boolean | `false` | No | Use staging server for testing |
 | `ssl.letsencrypt.domains` | array | `[]` | No | Certificate domains |
 | `ssl.letsencrypt.dns_provider` | string | `""` | No | DNS provider ID; used by the `dns-01` challenge only |
-| `ssl.letsencrypt.dns_credentials_{NAME}` | string | (provider) | No | One provider credential per `NAME` (for example `DNSUPDATE_TSIG_KEY`), kept in `secrets.yml` |
 | `ssl.letsencrypt.dns_credentials` | object | `{}` | No | Provider credentials as `KEY: value` pairs (secrets) |
-| `ssl.letsencrypt.dns_credentials_DNSUPDATE_NAMESERVER` | string | `"ns1.example.com:53"` | No | DNS provider credential `DNSUPDATE_NAMESERVER` (secret) |
-| `ssl.letsencrypt.dns_credentials_DNSUPDATE_TSIG_KEY` | string | `"acme"` | No | DNS provider credential `DNSUPDATE_TSIG_KEY` (secret) |
-| `ssl.letsencrypt.dns_credentials_DNSUPDATE_TSIG_ALGORITHM` | string | `"hmac-sha256."` | No | DNS provider credential `DNSUPDATE_TSIG_ALGORITHM` (secret) |
-| `ssl.letsencrypt.dns_credentials_DNSUPDATE_TSIG_SECRET` | string | `"{base64_secret}"` | No | DNS provider credential `DNSUPDATE_TSIG_SECRET` (secret) |
 
 #### `limit.*`: Limits
 
@@ -675,10 +721,10 @@ settings for that run and is not rewritten.
 | `limit.health.window` | integer | `60` | No | Window in seconds of the `health` class |
 | `limit.strict.requests` | integer | `10` | No | Token issue, reveal, rotate and revoke: requests per window |
 | `limit.strict.window` | integer | `900` | No | Window in seconds of the `strict` class |
-| `limit.auth_failures.requests` | integer | `5` | No | Failed authentications per IP before lockout |
+| `limit.auth_failures.requests` | integer | `5` | No | Failed authentications per IP before all requests from that IP, including valid tokens, are locked out |
 | `limit.auth_failures.window` | integer | `900` | No | Window in seconds of the `auth_failures` class |
-| `limit.auth_failures.prefix_requests` | integer | `20` | No | Failed comparisons against one token prefix, all IPs together |
-| `limit.auth_failures.global_requests` | integer | `1000` | No | failed attempts server-wide |
+| `limit.auth_failures.prefix_requests` | integer | `20` | No | Failed comparisons against one existing token prefix across all IPs; valid tokens are never blocked |
+| `limit.auth_failures.global_requests` | integer | `1000` | No | Failed authentications server-wide; valid tokens are never blocked |
 | `limit.global_burst` | integer | `240` | No | per minute per IP (per token when authenticated) (absolute ceiling across all endpoint types) |
 | `limit.max_body_size` | string | `10MB` | No | Largest accepted request body |
 | `limit.max_active_requests` | integer | CPU-scaled | No | Optional override; when omitted, `max(32, min(4096, logical CPUs × 64))` |
@@ -714,7 +760,7 @@ settings for that run and is not rewritten.
 | `web.headers.honor_sec_gpc` | boolean | `true` | No | Treat a `Sec-GPC: 1` request as an opt-out of sale and sharing |
 | `web.headers.honor_dnt` | boolean | `false` | No | DNT is dead in modern browsers — off by default |
 | `web.headers.sec_fetch_validation` | boolean | `true` | No | Reject cross-site state-changing requests on frontend routes only (a CSRF defense layer) |
-| `web.headers.server_timing_in_debug_only` | boolean | `true` | No | never emit Server-Timing in production |
+| `web.headers.server_timing_in_debug_only` | boolean | `true` | No | Outside production, `true` limits Server-Timing to debug mode, which reports `db`, `render`, and `total`; production never emits this header |
 | `web.headers.clear_site_data_on_consent_withdrawal` | boolean | `true` | No | Send `Clear-Site-Data` when consent is withdrawn |
 | `web.headers.clear_site_data_execution_contexts` | boolean | `false` | No | set true to also reload SPA tabs on logout |
 | `web.headers.nel_enabled` | boolean | `true` | No | Send Network Error Logging headers |
@@ -753,17 +799,7 @@ settings for that run and is not rewritten.
 | `security.blocklists.extra_sources` | array | `[]` | No | Blocklist sources the operator adds (the built-in firehol_level1 is always on) |
 | `security.allowlist` | string | `# IPv4 - cidr: 10.0.0.0/8 descripti...` | No | IPs and CIDR ranges that bypass blocklists and country blocking |
 | `security.reports.retention_days` | integer | `365` | No | Days closed security reports are kept |
-| `security.blocked_ips` | array | `[]` | No | IPs and CIDR ranges blocked at start (list) |
-
-#### `import.*`: Archive import
-
-| Key | Type | Default | Restart required | Description |
-|-----|------|---------|------------------|-------------|
-| `import.max_archive_size` | string | `1G` | No | Largest archive accepted by a user-facing import (only when IDEA.md declares one) |
-| `import.max_expanded_size` | string | `4G` | No | Largest total expanded size of an import |
-| `import.max_files` | integer | `10000` | No | Most files in an import archive |
-| `import.max_file_size` | string | `512M` | No | Largest single extracted file |
-| `import.max_ratio` | integer | `100` | No | Largest expanded-to-compressed ratio (100 = 100:1) |
+| `security.blocked_ips` | array | `[]` | No | Permanent IP and CIDR blocks, applied at startup and config reload (list); new blocks are audited and can send the `security_alert` email when `notify.email.events_ip_blocked` is enabled |
 
 #### `restore.*`: Restore
 
@@ -824,18 +860,23 @@ When `url_detection.live_reload` is `false`, changes to the other URL detection 
 | `notify.webui.warning_duration` | integer | `5` | No | Warning toast seconds (0 = manual) |
 | `notify.email.events_startup` | boolean | `false` | No | E-mail on startup |
 | `notify.email.events_shutdown` | boolean | `false` | No | E-mail on shutdown |
-| `notify.email.events_backup_complete` | boolean | `false` | No | E-mail on backup complete |
+| `notify.email.events_backup_complete` | boolean | `false` | No | Optional e-mail after a successful backup; includes the archive filename and size |
 | `notify.email.events_backup_failed` | boolean | `true` | No | E-mail on backup failed |
-| `notify.email.events_ssl_expiring` | boolean | `true` | No | E-mail on ssl expiring |
+| `notify.email.events_ssl_expiring` | boolean | `true` | No | E-mail at 7, 3, and 1 days before expiry; 30- and 14-day milestones are log-only |
 | `notify.email.events_ssl_renewed` | boolean | `false` | No | E-mail on ssl renewed |
 | `notify.email.events_ssl_renewal_failed` | boolean | `true` | No | E-mail on ssl renewal failed |
-| `notify.email.events_security_alert` | boolean | `true` | No | E-mail on security alert |
+| `notify.email.events_security_alert` | boolean | `true` | No | E-mail on security alerts; automatic abuse-detection alerts always send independently of this switch |
 | `notify.email.events_scheduler_error` | boolean | `true` | No | E-mail on scheduler error |
 | `notify.email.events_update_available` | boolean | `false` | No | E-mail on update available |
 | `notify.email.events_update_installed` | boolean | `true` | No | E-mail on update installed |
 | `notify.email.events_update_failed` | boolean | `true` | No | E-mail on update failed |
 | `notify.email.events_update_staged` | boolean | `true` | No | E-mail on update staged |
-| `notify.email.events_ip_blocked` | boolean | `false` | No | E-mail on an IP block (through the `security_alert` template) |
+| `notify.email.events_ip_blocked` | boolean | `false` | No | E-mail on configured or manual IP blocks through `security_alert`; automatic abuse-detection alerts always send |
+
+Operator e-mails go to `contact.admin.email`. They are sent only while the SMTP
+transport is available. A delivery failure is logged and is not queued for a
+later retry. Accepted security reports remain stored if their notification
+e-mail cannot be delivered.
 
 #### `contact.*`: Contacts
 
@@ -924,7 +965,7 @@ When `url_detection.live_reload` is `false`, changes to the other URL detection 
 | `maintenance.cleanup.disk_threshold` | integer | `90` | No | Start cleanup above this used-disk percent |
 | `maintenance.cleanup.log_retention_days` | integer | `7` | No | Days of logs kept by cleanup |
 | `maintenance.notify.on_enter` | boolean | `true` | No | Notify when maintenance mode starts |
-| `maintenance.notify.on_exit` | boolean | `true` | No | Notify when maintenance mode ends |
+| `maintenance.notify.on_exit` | boolean | `true` | No | Send `maintenance_recovered` when maintenance ends, with its cause, recovery time, and current healthy/degraded status; the exit is audited even when disabled |
 
 #### `backup.*`: Backup
 
@@ -1060,11 +1101,8 @@ be offered or hidden.
 | `branding.description` | string | `""` | No | Longer description for SEO/about |
 | `branding.favicon` | string | `""` | No | https URL, data |
 | `branding.logo` | string | `""` | No | https URL, data |
-| `branding.content.about_format` | string | `md` | No | md (default), html or txt |
-| `branding.content.about_body_default` | string | `Run by the Example team.` | No | One string for every language, or a map from language code to string with an optional `default` key |
-| `branding.content.about_body_fr` | string | `Géré par l'équipe Example.` | No | About page text, French |
-| `branding.content.footer_format` | string | `html` | No | `html` or `markdown` |
-| `branding.content.footer_body` | string | `'<p>Powered by <strong>Example</str...` | No | Footer content |
+| `branding.content.{name}.format` | string | `md` | No | `md`, `html` or `txt`; `header` and `footer` accept `html` only; `{name}` is `header`, `about`, `privacy`, `terms` or `footer` |
+| `branding.content.{name}.body` | string or map | empty | No | One string for every language or a map from language code to string with an optional `default`; empty means built-in content only |
 
 #### `seo.*`: SEO
 

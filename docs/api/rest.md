@@ -91,6 +91,24 @@ values under `data.display` (`search_time`, `result_count`,
 result, and pagination fields retain their machine-readable values. Ordinary
 API clients can omit this option.
 
+Optional search parameters:
+
+| Parameter | Meaning |
+|---|---|
+| `engines` | Comma-separated or repeated engine names; overrides the browser's saved engine selection. |
+| `show_ai` | `0` or `1` to exclude or include AI-generated results; otherwise the saved preference applies. |
+| `preview_first` | `0` or `1` to disable or enable preview-first ordering; otherwise the saved preference applies. |
+| `sort` | `duration-desc`, `duration-asc`, `views`, `quality`, or empty for relevance. |
+| `quality` | Quality preset: `4k`, `1080`, or `720`. |
+| `min_quality` | Minimum video height in pixels; a positive integer, defaulting to the saved preference (360). |
+| `duration` | `short` (under 10 minutes), `medium` (10–30 minutes), or `long` (30 minutes or more). |
+| `min_duration` | Minimum duration in seconds; a positive integer, defaulting to the saved preference (600). |
+| `session` | Opaque search-session identifier used to keep paginated requests in the same session. |
+| `nocache` | Set to `1` to bypass the result cache. |
+| `display_offset` | Prior result count used for localized browser SSE presentation; direct clients can omit it. |
+
+Invalid sort, quality, duration, and numeric filter values are ignored and normal defaults or saved preferences apply. Unknown names in `engines` return HTTP 400.
+
 ### SSE Search
 
 The same endpoint switches to Server-Sent Events when `Accept: text/event-stream` is sent:
@@ -348,14 +366,9 @@ GET  /api/v1/server/security/thanks
 GET  /api/v1/server/contact
 POST /api/v1/server/contact
 GET  /api/v1/server/auth/check
-POST /api/v1/server/reports/default
-POST /api/v1/server/reports/nel
-POST /api/v1/server/reports/csp
-POST /api/v1/server/reports/deprecation
-POST /api/v1/server/reports/intervention
-POST /api/v1/server/reports/crash
-POST /api/v1/server/reports/error
-GET  /api/v1/server/metrics/loki
+POST /api/v1/server/reports/{name}
+GET  /api/v1/server/metrics/{service}
+GET  /api/v1/server/metrics
 GET  /api/v1/version
 GET  /api/autodiscover
 GET  /api/v1/cli/binaries/{filename}
@@ -381,7 +394,7 @@ envelope. It uses localized `branding.content.terms` source after placeholder
 substitution when configured, or the built-in localized terms as Markdown.
 `Accept: text/plain` and `.txt` return the source text.
 
-The report intake routes accept `application/reports+json`; `csp` also accepts
+The report intake route accepts `application/reports+json`; `csp` also accepts
 legacy `application/csp-report`, and `error` accepts `application/json`. They
 are represented by the canonical path `POST /api/v1/server/reports/{name}`;
 the accepted `name` values are `csp`, `nel`, `default`, `deprecation`,
@@ -389,8 +402,10 @@ the accepted `name` values are `csp`, `nel`, `default`, `deprecation`,
 media type, valid or malformed reports return an empty `204 No Content`;
 report content is never echoed. Unsupported media types return `415`, and
 rate-limited requests return an empty `429` with `Retry-After`. The authenticated
-`/server/metrics/loki` route returns the configured Loki sink's delivery status
-without log content, target URLs, tenant IDs, credentials, or raw errors.
+`/api/v1/server/metrics/{service}` (also available as `/server/metrics/{service}`)
+returns the selected service output. The `loki` route returns the configured
+Loki sink's delivery status without log content, target URLs, tenant IDs,
+credentials, or raw errors.
 
 The DPO endpoint always returns `200` with `name`, `email`, and `privacy_url`
 inside the standard success envelope. The handler uses the request origin,

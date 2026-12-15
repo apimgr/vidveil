@@ -46,7 +46,7 @@ not features left pending implementation from the current `AI.md`.
 | Outbound  | Let's Encrypt ACME (`acme-v02.api.letsencrypt.org`) | TLS certificate issuance and renewal when ACME is enabled.              | Falls back to existing cert; alerts admin. |
 | Outbound  | ip-location-db GeoIP releases, blocklists, and CVE feeds | GeoIP is always active; all datasets refresh through the internal scheduler. | Each database keeps its last good copy and retries independently. |
 | Outbound  | GitHub Releases for `apimgr/vidveil`            | Scheduled and manual server self-update checks and downloads. The CLI reads release metadata from its configured server. | Existing server version remains installed; failed checks/downloads report an error. |
-| Outbound  | SMTP server (configurable)                    | Operator alerts, security-report notifications, and researcher acknowledgements. | Unavailable or failed delivery is logged and not queued; the server keeps running. Accepted security reports remain stored if e-mail delivery fails. |
+| Outbound  | SMTP server (configurable)                    | Operator alerts, security-report notifications, and researcher acknowledgements. | Server startup reports unavailable SMTP; failed server deliveries are logged. CLI status notices skip when no transport is available and return send failures to the caller. Messages are not queued. The server keeps running, and accepted security reports remain stored if e-mail delivery fails. |
 | Outbound  | Operator-configured notification webhooks     | Copies of server notifications and contact/report events over Telegram, Discord, Slack, Mattermost, Pushover, Gotify, or a generic HTTPS endpoint. | Failed deliveries are retried or logged according to the response; clearnet webhooks are skipped for Tor and I2P submissions. |
 | Inbound   | Tor hidden service (when `tor` is present)    | Same routes as the public surface.                                      | Hidden service disabled; clearnet unaffected. |
 | Inbound   | I2P eepsite (when enabled)                    | Same routes as the public surface through the I2P HTTP proxy.            | Eepsite disabled; clearnet unaffected.       |
@@ -65,10 +65,24 @@ Outbound notification webhooks are optional. Configure transport URLs under
 `server.yml` or a drop-in; configure their signing secrets in `secrets.yml`.
 Role-specific destinations fall back through the documented contact routing
 rules. Generic transports require HTTPS. The server signs deliveries with
-`X-Webhook-Signature`, includes a delivery timestamp and idempotency ID, and
-retries transient failures. Webhooks receive summaries only; a security report
-body is never sent to a webhook. See the [configuration reference](configuration.md)
+`X-Webhook-Signature`, includes a fresh per-attempt timestamp and a stable UUID
+v7 idempotency ID, and retries network failures, HTTP 408, 429, and 5xx
+responses after 1 minute, 5 minutes, 15 minutes, 1 hour, 6 hours, and 24 hours
+before dropping the delivery. A longer `Retry-After` value delays the next
+attempt. Redirects and other 3xx/4xx responses are permanent failures; they are
+logged immediately as `notify.webhook_failed`, at most once per role and
+transport per minute. Webhooks receive summaries only; a security report body
+is never sent to a webhook. See the [configuration reference](configuration.md)
 for the setting names and [security guide](security.md) for the reporting flow.
+
+Generic webhook payloads use an immutable RFC 3339 UTC event timestamp with
+whole-second precision. The `X-Webhook-Timestamp` header is Unix seconds for
+the individual attempt, while `X-Webhook-ID` stays constant across retries.
+Pushover receives form-encoded `user`, `token`, `title`, `message`, and
+`priority` values; its priority is `0` for informational or warning events and
+`1` for critical events. Gotify priority is `2`, `5`, or `8` for those severity
+levels respectively. Outbound webhook User-Agent values contain only
+`{project_name}/{version}` and never disclose the application URL.
 When a remote database recovers, its operator e-mail reports the outage duration,
 the number of replayed local writes, and conflicts where the remote value was kept.
 

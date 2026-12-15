@@ -574,7 +574,7 @@ settings for that run and is not rewritten.
 | Key | Type | Default | Restart required | Description |
 |-----|------|---------|------------------|-------------|
 | `data.dir` | string | `{data_dir}` | Yes | Data directory (`--data`, then `DATA_DIR`, then this key) |
-| `data.cve.source` | string | `"https://services.nvd.nist.gov/rest...` | No | NVD (NIST National Vulnerability Database) |
+| `data.cve.source` | string | `"https://services.nvd.nist.gov/rest/json/cves/2.0"` | No | NVD (NIST National Vulnerability Database) |
 | `data.cve.api_key` | string | `""` | No | Optional NVD API key (secret) |
 | `data.trivy.enabled` | boolean | `false` | No | Aqua Trivy vulnerability database (optional, for container scanning) |
 | `data.trivy.source` | string | `"ghcr.io/aquasecurity/trivy-db:2"` | No | Trivy database source (OCI layer, schema version 2) |
@@ -611,8 +611,8 @@ settings for that run and is not rewritten.
 | `db.token` | string | `""` | Yes | libSQL auth token (secret, kept in `secrets.yml`; "Secrets File") |
 | `db.host` | string | `localhost` | Yes | Database host for remote drivers; ignored when `db.url` is set |
 | `db.port` | string | `""` | Yes | Database port; empty uses the selected driver's default |
-| `db.name` | string | `"{project_name}"` | Yes | Database name; ignored when `db.url` is set |
-| `db.username` | string | `"{project_name}"` | Yes | Database user; ignored when `db.url` is set |
+| `db.name` | string | `{project_name}` | Yes | Database name; ignored when `db.url` is set |
+| `db.username` | string | `{project_name}` | Yes | Database user; ignored when `db.url` is set |
 | `db.password` | string | `""` | Yes | Database password (secret, kept in `secrets.yml`); ignored when `db.url` is set |
 | `db.sslmode` | string | `""` | Yes | `disable`, `prefer`, `require`, `verify-ca` or `verify-full`; empty enables TLS only when the connection string requests it |
 | `db.ssl_ca` | string | `""` | Yes | CA certificate path inside `{config_dir}/ssl`; verifies the database server certificate |
@@ -683,8 +683,8 @@ settings for that run and is not rewritten.
 | `metrics.grafana.token` | string | `""` | No | Bearer token for Grafana scrapes (secret) |
 | `metrics.include_system` | boolean | `true` | No | Include system metrics (CPU, memory, disk) |
 | `metrics.include_runtime` | boolean | `true` | No | Include runtime metrics |
-| `metrics.duration_buckets` | array | `[0.001, 0.005, 0.01, 0.025, 0.05, 0...` | No | Histogram buckets for request duration (seconds) |
-| `metrics.size_buckets` | array | `[100, 1000, 10000, 100000, 1000000,...` | No | Histogram buckets for request size (bytes) |
+| `metrics.duration_buckets` | array | `[0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10]` | No | Histogram buckets for request duration (seconds) |
+| `metrics.size_buckets` | array | `[100, 1000, 10000, 100000, 1000000, 10000000]` | No | Histogram buckets for request size (bytes) |
 
 #### `output.*`: Terminal output
 
@@ -738,7 +738,7 @@ settings for that run and is not rewritten.
 |-----|------|---------|------------------|-------------|
 | `compression.enabled` | boolean | `true` | No | Compress responses (gzip, brotli) when the client accepts it |
 | `compression.level` | integer | `5` | No | Compression level 1-9 |
-| `compression.types` | string | `- text/html - text/css - text/javas...` | No | MIME types to compress |
+| `compression.types` | array | `[text/html, text/css, text/javascript, application/json, application/xml]` | No | MIME types to compress |
 
 #### `web.*`: Web
 
@@ -773,7 +773,7 @@ settings for that run and is not rewritten.
 | `web.csp.reports_sample_rate` | number | `1.0` | No | Share of CSP violation reports that are stored, `0.0` to `1.0` |
 | `web.robots.allow` | string | `- / - /api` | No | `robots.txt` Allow lines |
 | `web.robots.deny` | string | `- /server/{admin_path}` | No | `robots.txt` Disallow lines |
-| `web.security.report_url` | string | `"https://github.com/{project_org}/{...` | No | Primary contact — GitHub private vulnerability reporting |
+| `web.security.report_url` | string | `"https://github.com/{project_org}/{project_name}/security/advisories/new"` | No | Primary contact — GitHub private vulnerability reporting |
 | `web.security.keyservers` | string | `- keys.openpgp.org` | No | PGP keyservers the security key is published to |
 | `web.security.expires` | string | `"{1year}"` | No | Auto-calculated 1 year from generation |
 | `web.llms.include_endpoints` | boolean | `true` | No | Auto-generate endpoint list from routes |
@@ -797,7 +797,7 @@ settings for that run and is not rewritten.
 | `security.encryption_key_version` | integer | `1` | No | At-rest encryption key version; incremented on rotation and stored beside the key in `secrets.yml` |
 | `security.blocklists.enabled` | boolean | `true` | No | Master enable/disable for all blocklist enforcement |
 | `security.blocklists.extra_sources` | array | `[]` | No | Blocklist sources the operator adds (the built-in firehol_level1 is always on) |
-| `security.allowlist` | string | `# IPv4 - cidr: 10.0.0.0/8 descripti...` | No | IPs and CIDR ranges that bypass blocklists and country blocking |
+| `security.allowlist` | array | `[]` | No | IPs and CIDR ranges that bypass blocklists and country blocking; example entries are illustrative, not defaults |
 | `security.reports.retention_days` | integer | `365` | No | Days closed security reports are kept |
 | `security.blocked_ips` | array | `[]` | No | Permanent IP and CIDR blocks, applied at startup and config reload (list); new blocks are audited and can send the `security_alert` email when `notify.email.events_ip_blocked` is enabled |
 
@@ -906,6 +906,10 @@ e-mail cannot be delivered.
 | `contact.general.webhooks_generic` | string | `""` | No | Generic webhook URL for general contact messages |
 
 #### `scheduler.*`: Scheduler
+
+Schedules accept five-field cron expressions, `@hourly`, `@daily`, `@weekly`,
+`@monthly`, or `@every` durations of at least 10 seconds. The scheduler rejects
+shorter `@every` intervals to prevent busy loops.
 
 | Key | Type | Default | Restart required | Description |
 |-----|------|---------|------------------|-------------|
@@ -1032,13 +1036,13 @@ e-mail cannot be delivered.
 |-----|------|---------|------------------|-------------|
 | `privacy.data.sold` | boolean | `false` | No | Declare that user data is sold (true selects the sale notice) |
 | `privacy.data.stored_on_server` | boolean | `true` | No | Where is user data stored? All data on this server (not third-party cloud) |
-| `privacy.data.sharing` | array | `[...]` | No | Conditions under which data may be shared with third parties |
+| `privacy.data.sharing` | array | `[{condition: analytics, when: "Tracking configured (tracking.type set) AND user consents", data: "Anonymized: page views, browser type, country"}, {condition: email, when: "SMTP configured for sending emails", data: "Email address, message content"}, {condition: user_initiated, when: "User explicitly shares content (social buttons, exports)", data: "Whatever user chooses to share"}]` | No | Conditions under which data may be shared with third parties |
 | `privacy.retention.period` | string or language map | `""` | No | How long user data is kept; empty uses the translated built-in privacy text |
 | `privacy.retention.export_available` | boolean | `true` | No | Can users export their data? |
 | `privacy.retention.deletion_available` | boolean | `true` | No | Can owners delete resources attached to their owner token? |
 | `privacy.consent.show_until_acknowledged` | boolean | `true` | No | Show the banner until the visitor acts |
-| `privacy.consent.message` | string | `"In accordance with the EU GDPR law...` | No | Non-essential cookies and tracking are OPT-IN |
-| `privacy.consent.message_if_sold` | string | `"In accordance with the EU GDPR law...` | No | Banner message when `privacy.data.sold` is `true` (dynamic) |
+| `privacy.consent.message` | string | `"In accordance with the EU GDPR law this message is being displayed. We use cookies for essential site functionality and, with your consent, for preferences and analytics. Your data is stored on our servers and is never sold."` | No | Non-essential cookies and tracking are OPT-IN |
+| `privacy.consent.message_if_sold` | string | `"In accordance with the EU GDPR law this message is being displayed. We use cookies for essential site functionality and, with your consent, for preferences and analytics. Your data may be shared with or sold to third parties as described in our Privacy Policy."` | No | Banner message when `privacy.data.sold` is `true` (dynamic) |
 | `privacy.consent.policy_text` | string | `"Privacy Policy"` | No | Privacy policy link |
 | `privacy.consent.policy_url` | string | `"/server/privacy"` | No | Privacy policy URL |
 | `privacy.consent.policy_version` | string | `"1"` | No | Policy version recorded with every consent event |
@@ -1087,7 +1091,7 @@ be offered or hidden.
 |-----|------|---------|------------------|-------------|
 | `third_party.maps.enabled` | boolean | `false` | No | The project's source sets the default |
 | `third_party.maps.provider` | string | `openstreetmap` | No | openstreetmap or custom |
-| `third_party.maps.tile_url` | string | `"https://tile.openstreetmap.org/{z}...` | No | Map tile URL template |
+| `third_party.maps.tile_url` | string | `"https://tile.openstreetmap.org/{z}/{x}/{y}.png"` | No | Map tile URL template |
 | `third_party.maps.attribution` | string | `"© OpenStreetMap contributors"` | No | Map attribution text |
 | `third_party.maps.proxy` | boolean | `false` | No | `true`: the server fetches the tiles and no browser contacts the provider (required for Tor and I2P visitors) |
 | `third_party.maps.geocoder_url` | string | `"https://nominatim.openstreetmap.org"` | No | Geocoder URL |
@@ -1102,7 +1106,7 @@ be offered or hidden.
 | `branding.favicon` | string | `""` | No | https URL, data |
 | `branding.logo` | string | `""` | No | https URL, data |
 | `branding.content.{name}.format` | string | `md` | No | `md`, `html` or `txt`; `header` and `footer` accept `html` only; `{name}` is `header`, `about`, `privacy`, `terms` or `footer` |
-| `branding.content.{name}.body` | string or map | empty | No | One string for every language or a map from language code to string with an optional `default`; empty means built-in content only |
+| `branding.content.{name}.body` | string or map | `(empty)` | No | One string for every language or a map from language code to string with an optional `default`; empty means built-in content only |
 
 #### `seo.*`: SEO
 
@@ -1142,7 +1146,7 @@ be offered or hidden.
 | `page.contact.captcha` | string | `simple` | No | Captcha type: `simple`, `recaptcha` or `hcaptcha` |
 | `page.contact.captcha_site_key` | string | `""` | No | Provider keys, required only for recaptcha and hcaptcha (ignored for simple) |
 | `page.contact.captcha_secret_key` | string | `""` | No | Captcha secret (secret) |
-| `page.contact.success_message` | string | `"Thank you for your message. We'll ...` | No | Success message after form submission |
+| `page.contact.success_message` | string | `"Thank you for your message. We'll respond soon."` | No | Success message after form submission |
 | `page.help.content` | string | `""` | No | Help page content (markdown supported) Project-specific - must be defined per application |
 | `page.help.mcp` | string | `""` | No | MCP help section (#project), appended after the base MCP help sections |
 

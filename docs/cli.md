@@ -94,6 +94,14 @@ update:
   auto: false
 ```
 
+`server.retry` controls additional attempts for transient network failures,
+timeouts, and HTTP 429, 502, 503, or 504 responses on idempotent requests.
+`server.retry_delay` sets the exponential backoff base; waits include jitter,
+cap at 30 seconds, and honor a server `Retry-After` header. Non-idempotent
+`POST` requests are never retried. Autodiscovery supplies public server
+metadata and CLI release information; the client keeps its connection
+settings in this file.
+
 The server selects the update channel and publishes available CLI versions
 through `/api/autodiscover`. The server distributes operator-provisioned
 release files from `/api/v1/cli/binaries/{filename}`; it does not download or
@@ -390,6 +398,12 @@ tui:
   theme: dark
   mouse: true
   unicode: true
+
+Mouse input is enabled when `tui.mouse` is true and the CLI is running in an
+interactive non-dumb terminal. The mouse wheel moves through menus and lists;
+clicking a menu item opens that command. Unicode symbols require `tui.unicode`
+to be enabled and a terminal with a verified UTF-8 output capability; other
+terminals use ASCII. `NO_COLOR` affects colors only.
 
 display:
   mode: auto

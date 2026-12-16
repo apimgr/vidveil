@@ -642,22 +642,14 @@ settings for that run and is not rewritten.
 | `log.custom` | string | `""` | No | Fallback format for the access log only when `log.access.type` is `custom`; `log.access.custom` takes precedence. If both are empty, access logs use Apache layout and warn once. Other log kinds ignore a `custom` type, warn once per kind, and retain their configured default format |
 | `log.rotate` | string | `weekly,50MB` | No | Rotation policy for every log: `{daily\|weekly\|monthly}[,{size}]` |
 | `log.keep` | string | `none` | No | Rotated files kept; `none` keeps what the rotation policy leaves |
-| `log.compress` | boolean | `false` | No | Gzip rotated files for every log kind; an explicitly configured kind-level value takes precedence |
-| `log.debug.compress` | boolean | `false` | No | Override the global compression setting for the debug log |
-| `log.access.compress` | boolean | `false` | No | Override the global compression setting for the access log |
-| `log.server.compress` | boolean | `false` | No | Override the global compression setting for the server log |
-| `log.error.compress` | boolean | `false` | No | Override the global compression setting for the error log |
-| `log.audit.compress` | boolean | `false` | No | Override the global compression setting for the audit log |
-| `log.security.compress` | boolean | `false` | No | Override the global compression setting for the security log |
-| `log.auth.compress` | boolean | `false` | No | Override the global compression setting for the auth log |
-| `log.app.compress` | boolean | `false` | No | Override the global compression setting for the application log |
+| `log.compress` | boolean | `false` | No | Gzip rotated files for every log kind; `log.audit.compress` is the only per-kind override |
+| `log.audit.compress` | string | `""` | No | `true` or `false` overrides global compression for the audit log; empty inherits `log.compress` |
 | `log.access.rotate` | string | `monthly` | No | Rotation policy of the access log, overriding `log.rotate` |
 | `log.server.type` | string | `text` | No | Server log format |
 | `log.error.type` | string | `text` | No | Error log format |
 | `log.audit.enabled` | boolean | `true` | No | Write the audit log |
 | `log.audit.type` | string | `json` | No | Audit log format |
 | `log.audit.rotate` | string | `daily` | No | Rotation policy of the audit log |
-| `log.audit.compress` | boolean | `false` | No | Compress rotated logs (only useful if keep > 0) |
 | `log.security.type` | string | `fail2ban` | No | Security log format |
 | `log.debug.enabled` | boolean | `false` | No | Debug log has an enabled flag since it's for troubleshooting only |
 | `log.debug.type` | string | `text` | No | Debug log format |

@@ -2,7 +2,7 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 e5546f0eb49386c9cf99e140a59e05d6153064dd643e8c1e9b4dba26d186514d on 2026-12-16. -->
+<!-- Refreshed against AI.md SHA-256 d77173d251b9cd6ff875c55d953da688b433056bbe5aa4b13aba0157900618d8 on 2026-12-16. -->
 
 ## CRITICAL - NEVER DO
 - Guess requirements, values, file locations, or product behavior; search AI.md and the repository, then ask only when the spec is silent or materially ambiguous.

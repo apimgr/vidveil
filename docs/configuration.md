@@ -642,6 +642,15 @@ settings for that run and is not rewritten.
 | `log.custom` | string | `""` | No | Fallback format for the access log only when `log.access.type` is `custom`; `log.access.custom` takes precedence. If both are empty, access logs use Apache layout and warn once. Other log kinds ignore a `custom` type, warn once per kind, and retain their configured default format |
 | `log.rotate` | string | `weekly,50MB` | No | Rotation policy for every log: `{daily\|weekly\|monthly}[,{size}]` |
 | `log.keep` | string | `none` | No | Rotated files kept; `none` keeps what the rotation policy leaves |
+| `log.compress` | boolean | `false` | No | Gzip rotated files for every log kind; an explicitly configured kind-level value takes precedence |
+| `log.debug.compress` | boolean | `false` | No | Override the global compression setting for the debug log |
+| `log.access.compress` | boolean | `false` | No | Override the global compression setting for the access log |
+| `log.server.compress` | boolean | `false` | No | Override the global compression setting for the server log |
+| `log.error.compress` | boolean | `false` | No | Override the global compression setting for the error log |
+| `log.audit.compress` | boolean | `false` | No | Override the global compression setting for the audit log |
+| `log.security.compress` | boolean | `false` | No | Override the global compression setting for the security log |
+| `log.auth.compress` | boolean | `false` | No | Override the global compression setting for the auth log |
+| `log.app.compress` | boolean | `false` | No | Override the global compression setting for the application log |
 | `log.access.rotate` | string | `monthly` | No | Rotation policy of the access log, overriding `log.rotate` |
 | `log.server.type` | string | `text` | No | Server log format |
 | `log.error.type` | string | `text` | No | Error log format |
@@ -982,7 +991,7 @@ shorter `@every` intervals to prevent busy loops.
 |-----|------|---------|------------------|-------------|
 | `backup.dir` | string | `{backup_dir}` | Yes | Backup directory (`--backup`, then `BACKUP_DIR`, then this key) |
 | `backup.encryption.password` | string | `""` | No | Backup password (secret, kept in `secrets.yml`); when set, backups are encrypted with it |
-| `backup.encryption.enabled` | boolean | `true` | No | `true` exactly when a backup password is set (derived, read-only) |
+| `backup.encryption.enabled` | boolean | `false` | No | Derived and read-only; `true` exactly when a backup password is set |
 | `backup.retention.max_backups` | integer | `1` | No | Most backups kept (1-365) |
 | `backup.retention.keep_weekly` | integer | `0` | No | Weekly backups kept (0-52) |
 | `backup.retention.keep_monthly` | integer | `0` | No | Monthly backups kept (0-12) |

@@ -2,7 +2,7 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 f84edb7f03d4d61994d46104abc3e36213bdffca610d1b3c35fd2fef418e0ec3 on 2026-12-16. -->
+<!-- Refreshed against AI.md SHA-256 e5546f0eb49386c9cf99e140a59e05d6153064dd643e8c1e9b4dba26d186514d on 2026-12-16. -->
 
 ## CRITICAL - NEVER DO
 - Enable CGO or ship a dynamically linked application binary.

@@ -78,6 +78,10 @@ chmod +x vidveil-linux-amd64
 ./vidveil-linux-amd64
 ```
 
+For automatic server and CLI installation on Linux, macOS, or FreeBSD, use
+[`scripts/install.sh`](scripts/install.sh); see the
+[installation guide](docs/installation.md#installer-script).
+
 ### systemd
 
 Install the downloaded Linux binary as a system service:
@@ -109,8 +113,8 @@ sudo mv vidveil-cli-linux-amd64 /usr/local/bin/vidveil-cli
 ### Configure
 
 ```bash
-# Connect to server (creates the default cli.yml)
-vidveil-cli --server https://YOUR_SERVER --token YOUR_API_TOKEN
+# Prompt for the server address and token; save them in the CLI's protected files
+vidveil-cli login
 ```
 
 ### Usage

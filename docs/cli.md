@@ -66,10 +66,9 @@ graphics loader. BSD uses the TUI/CLI build.
 | `--server <url>` | Server address for this run; when omitted, the CLI checks configured candidates, including the embedded official site |
 | `--token <token>` | API token for authentication |
 | `--token-file <path>` | Read token from file |
-| `--output <format>` | Output format: `table`, `json`, or `plain` (default: `table`) |
-| `--color <mode>` | Color output: `auto` (default), `yes`, or `no` |
-| `--timeout <seconds>` | Request timeout (default: 30) |
-| `--debug[=BOOL]` | Enable debug output; BOOL accepts the shared truthy/falsy values |
+| `--format <format>` | Output format: `table`, `json`, or `plain` (default: `table`) |
+| `--color <mode>` | Color output: `auto` (default), `on`, or `off`; shared truthy/falsy values are also accepted |
+| `--debug` | Enable debug output |
 | `--lang <code>` | Language tag (e.g. `en`, `de-DE`) sent as the `Accept-Language` request header. Values containing anything other than letters, digits, `-`, or `_` are ignored |
 | `--update [check|yes]` | Check for or install the CLI update published by the configured server. With no subcommand, performs `yes`. |
 | `-h, --help` | Show help |
@@ -149,7 +148,7 @@ vidveil-cli search --limit 20 "test query"
 vidveil-cli search --engines pornhub,xvideos "query"
 
 # Output as JSON
-vidveil-cli --output json "query"
+vidveil-cli --format json "query"
 
 # Using bang shortcuts in query
 vidveil-cli search "!ph amateur"        # PornHub only
@@ -182,7 +181,7 @@ vidveil-cli engines
 vidveil-cli engines --enabled
 
 # Full details as JSON
-vidveil-cli engines --all --output json
+vidveil-cli engines --all --format json
 ```
 
 ### bangs
@@ -224,7 +223,6 @@ vidveil-cli probe [flags]
 | `--all` | Probe all available engines |
 | `--engines <list>` | Comma-separated list of engines to probe |
 | `--query <text>` | Test query to use (default: `test`) |
-| `--verbose` | Show capabilities and field statistics |
 
 **Examples:**
 
@@ -242,7 +240,7 @@ Check the configured server's public health endpoint.
 vidveil-cli health
 ```
 
-The command prints a short status line, or JSON when `--output json` is set.
+The command prints a short status line, or JSON when `--format json` is set.
 
 ### favorites
 
@@ -405,7 +403,15 @@ update:
 debug: false
 ```
 
+When enabled, the client caches successful JSON `GET` responses in its private
+user cache directory. Entries are isolated by server, request headers, and a
+hash of the active token; token values are never written as cache keys. Expired
+entries are discarded and the oldest entries are removed to stay under
+`max_size`. Errors, non-JSON responses, non-GET requests, and responses marked
+`no-cache` or `no-store` are not cached. Set `enabled: false` to disable caching.
+
 Language defaults live at `defaults.lang`; logging settings live under `log.*`.
+The request timeout is configured with `server.timeout` in `cli.yml`; the client has no timeout flag.
 Update checks run once per invocation, so `update.check_interval` is not a
 supported setting.
 
@@ -415,7 +421,7 @@ Settings are resolved with command-line flags taking precedence over saved value
 
 In practice:
 
-1. `--server`, `--token`, `--token-file`, `--output`, `--timeout`, `--color`, and `--debug`
+1. `--server`, `--token`, `--token-file`, `--format`, `--color`, `--debug`, and `--lang`
 2. Environment variables listed above, with `VIDVEIL_SERVER_PRIMARY` and `VIDVEIL_TOKEN` taking precedence over `DOMAIN` and `TOKEN`
 3. Default `cli.yml` config file
 4. Default token file
@@ -509,6 +515,12 @@ When launched without arguments in an interactive terminal, the CLI opens a
 full-screen TUI menu. It lists the CLI commands in help order and provides a
 view for each command:
 
+The layout adapts to terminal size. Small terminals keep a single-column view
+with abbreviated labels; wide terminals show search results in columns with a
+details pane for the selected result. Ultrawide terminals use a multi-pane
+layout, while massive terminals tile results and display the full result set
+without a vertical scroll limit. Resizing updates the layout immediately.
+
 - `search`: query, page, result limit, and engine filters; result navigation and browser opening
 - `engines`: all/enabled/disabled filters and refresh
 - `bangs`: live filter input for shortcuts
@@ -569,10 +581,10 @@ vidveil-cli "!ph amateur"
 vidveil-cli engines --enabled
 
 # Get JSON for scripting
-vidveil-cli --output json "query" | jq '.results[].url'
+vidveil-cli --format json "query" | jq '.results[].url'
 
 # Pipe to other tools
-vidveil-cli --output plain "query" | head -20
+vidveil-cli --format plain "query" | head -20
 ```
 
 ### Scripting
@@ -581,7 +593,7 @@ vidveil-cli --output plain "query" | head -20
 #!/bin/bash
 # Search and download thumbnails
 
-results=$(vidveil-cli --output json "query")
+results=$(vidveil-cli --format json "query")
 echo "$results" | jq -r '.results[].thumbnail' | while read url; do
     curl -q -LSsfO "$url"
 done

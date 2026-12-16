@@ -28,6 +28,24 @@ chmod +x vidveil-linux-amd64
 ./vidveil-linux-amd64
 ```
 
+#### Installer Script
+
+From a local repository checkout on Linux, macOS, or FreeBSD (amd64 or arm64),
+the installer detects the current OS and architecture, downloads the latest
+server and CLI releases, verifies both against the release `checksums.txt`,
+and installs them in `/usr/local/bin`:
+
+```bash
+git clone https://github.com/apimgr/vidveil.git
+cd vidveil
+bash scripts/install.sh
+```
+
+The script accepts no options. It requires `curl`, `tar`, and `sha256sum` or
+`shasum`; it uses `sudo` when `/usr/local/bin` is not writable. Temporary
+downloads use `$TMPDIR` or `~/.local/tmp`. Use the artifact download steps above
+for Windows or when installing to a custom directory.
+
 #### Release Artifacts
 
 Both the `vidveil` server and `vidveil-cli` client are published for all supported platforms:

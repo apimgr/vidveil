@@ -39,6 +39,7 @@ locale file and registry entry are included in the build.
 | favorites | The user's saved favorites; do not call them pastes or posts. |
 | owner | The anonymous owner of private favorites, not an account holder. |
 | linked token | A separately revocable token for an API or MCP client. |
+| performer | A person identified in a video result; use the same locale term in autocomplete labels and result metadata. |
 | rotate / revoke | Keep the meanings distinct: replace a token / invalidate a token. |
 | MCP, API, Tor, JSON | Keep protocol and technology names unchanged. |
 

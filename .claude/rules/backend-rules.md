@@ -2,7 +2,7 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 cd82885a1c8441c8223a4aef3bbef0c4114d069fe3c58a4290ad4676457aba7d on 2026-12-15. -->
+<!-- Refreshed against AI.md SHA-256 1e0f7a899a5010978d5bf1e7ac804594333a92edcfe8aa3b064da88e317b41f0 on 2026-12-15. -->
 
 ## CRITICAL - NEVER DO
 - Return raw internal errors, secrets, tokens, paths, or unsafe diagnostics to callers or logs.
@@ -24,6 +24,7 @@
 - Derive the audit anchor as `{stem}.anchor` beside the configured audit filename, with `{stem}` formed by removing its extension; filename changes start a separate chain.
 - Loki labels remain low-cardinality, and remote syslog follows RFC 5424 over UDP, octet-counted TCP, or verified TLS 1.2+.
 - Keep remote Loki credentials in `secrets.yml`; resolve syslog TLS files under `{config_dir}/ssl/`, protect client keys as `0600`, and preserve referenced files at their configured paths in backups/restores.
+- Validate or generate a UUID v4 request ID before logging, propagate it in `X-Request-ID` and request context, and include it in every access-log format. Middleware order is request ID, request logging, then URL normalization.
 
 ## KEY RULES
 - Caching must use the prescribed keys, TTLs, invalidation, headers, and version-change purge behavior.

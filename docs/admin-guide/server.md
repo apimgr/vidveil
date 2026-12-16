@@ -125,7 +125,9 @@ The standard server pages are server-rendered at `/server/about`,
 `/server/terms`, `/server/security`, `/server/security/policy`,
 `/server/security/thanks`, `/server/security/report/{tracking_id}`,
 `/server/contact`, `/server/preferences`, `/server/preferences/tokens`,
-`/server/preferences/sync`, and `/server/healthz`.
+`/server/preferences/sync`, `/server/preferences/sync/import`, and
+`/server/healthz`. The sync import route applies a code or supported direct
+preference values from its query string, then redirects to a clean URL.
 Interactive API references are at
 `/server/docs/swagger` and `/server/docs/graphql`. Their API routes and
 configuration are documented in the [REST API guide](../api/rest.md),

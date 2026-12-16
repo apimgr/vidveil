@@ -325,10 +325,9 @@ docker run -d \
    addresses or CIDRs to `additional`:
    ```yaml
    # server.yml
-   server:
-     trusted_proxies:
-       additional:
-         - "203.0.113.10"
+   proxy:
+     trusted:
+       - "203.0.113.10"
    ```
 
 2. **Forward headers:**
@@ -360,10 +359,8 @@ hosts fall back to the configured or detected public hostname.
 
 ```yaml
 # server.yml
-server:
-  cors:
-    allowed_origins:
-      - "https://your-frontend.com"
+web:
+  cors: "https://your-frontend.com"
 ```
 
 ---

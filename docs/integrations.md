@@ -93,8 +93,11 @@ These are the well-defined entry points clients can integrate against.
 ### REST API
 
 - Versioned under `/api/v1/...`. See [`api/rest.md`](api/rest.md).
-- Content negotiation: HTML for browsers, JSON for `Accept: application/json`,
-  text for non-interactive HTTP tools.
+- API routes return JSON by default; explicit `Accept: text/plain` or a
+  supported `.txt` route returns text. Non-interactive HTTP tools receive text
+  when they omit an explicit format request. Frontend routes render HTML for
+  browsers and formatted text for non-interactive clients; `Accept:
+  application/json` returns the paired page data where that route supports it.
 - Standard error envelope: `{ ok, error, message, details }`.
 
 ### GraphQL

@@ -265,11 +265,14 @@ remain on HTTP; the HTTPS listener omits port `443` from redirect URLs.
 `web.cors` accepts `"*"` (the default), `fqdn`, `remote`, comma-separated
 HTTP(S) origins, or a mix of those values. An empty value disables CORS
 headers. Credentials are enabled only for a specific allowed origin, never
-with `*`. CORS preflight allows the documented API methods and authentication
-headers, and defaults to a 24-hour preflight cache.
+with `*`. CORS preflight advertises the methods registered for the matched
+route plus `OPTIONS`, allows the configured authentication headers, and
+defaults to a 24-hour preflight cache. A preflight for an unmatched path returns
+`404` without CORS headers.
 `fqdn` resolves to the configured public domains, while `remote` allows the
-request origin resolved from a trusted reverse proxy. Explicit origins are
-exclusive unless either keyword is also present.
+request origin resolved from a trusted reverse proxy. Every list is additive:
+explicit origins are included along with the `DOMAIN` entries and origins
+learned from trusted reverse proxies.
 
 Operator restores use compressed and expanded archive limits, plus entry-count
 and path-length limits. Restore has no compression-ratio or per-file limit;
@@ -633,9 +636,10 @@ settings for that run and is not rewritten.
 | `log.dir` | string | `{log_dir}` | Yes | Log directory (`--log`, then `LOG_DIR`, then this key) |
 | `log.level` | string | `""` | No | `debug`, `info`, `warn` or `error`; empty follows the mode |
 | `log.access.type` | string | `apache` | No | Access log layout: `apache`, `nginx`, `json` or `custom` |
+| `log.access.custom` | string | `""` | No | Access log format used only when `log.access.type` is `custom`; overrides `log.custom` |
 | `log.access.file` | string | `access.log` | No | Access log file name inside `log.dir` |
 | `log.error.file` | string | `error.log` | No | Error log file name inside `log.dir` |
-| `log.custom` | string | `""` | No | Fallback format for kinds set to `custom`; a kind-specific custom format takes precedence. If both are empty, access logs use Apache layout, other log kinds use text, and the server warns once per kind without rejecting the configuration |
+| `log.custom` | string | `""` | No | Fallback format for the access log only when `log.access.type` is `custom`; `log.access.custom` takes precedence. If both are empty, access logs use Apache layout and warn once. Other log kinds ignore a `custom` type, warn once per kind, and retain their configured default format |
 | `log.rotate` | string | `weekly,50MB` | No | Rotation policy for every log: `{daily\|weekly\|monthly}[,{size}]` |
 | `log.keep` | string | `none` | No | Rotated files kept; `none` keeps what the rotation policy leaves |
 | `log.access.rotate` | string | `monthly` | No | Rotation policy of the access log, overriding `log.rotate` |

@@ -1105,7 +1105,7 @@ be offered or hidden.
 
 | Key | Type | Default | Restart required | Description |
 |-----|------|---------|------------------|-------------|
-| `branding.title` | string | `"{app_name}"` | No | Display name from IDEA.md `app_name`; this project's configured value is `vidveil` |
+| `branding.title` | string | `{app_name}` | No | Display name from IDEA.md `app_name`; this project's configured value is `vidveil` |
 | `branding.tagline` | string | `""` | No | Short slogan: one string, or a map of language tag to string |
 | `branding.description` | string | `""` | No | Longer description for SEO/about |
 | `branding.favicon` | string | `""` | No | https URL, data |

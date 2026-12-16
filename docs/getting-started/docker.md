@@ -20,14 +20,14 @@ docker compose up -d
 
 ## Runtime Volumes
 
-Vidveil uses two runtime volume roots in compose-based deployments:
+VidVeil uses two runtime volume roots in compose-based deployments:
 
 | Local Path | Container Path | Purpose |
 |---|---|---|
 | `./volumes/config` | `/config` | Configuration root |
 | `./volumes/data` | `/data` | Data and logs root |
 
-The Vidveil config file inside the container is `/config/vidveil/server.yml`.
+The VidVeil config file inside the container is `/config/vidveil/server.yml`.
 
 ## Development and Test Compose Files
 

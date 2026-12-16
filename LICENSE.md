@@ -311,6 +311,8 @@ This software includes the following third-party libraries:
 
 BSD-3-Clause: neither the names of the copyright holders nor the names of their contributors may be used to endorse or promote products derived from this software without specific prior written permission.
 
+MPL-2.0: the library's own source stays available at its repository (https://mozilla.org/MPL/2.0/); a file of the library that is modified keeps the MPL-2.0 and its source is published.
+
 ## Third-Party Notices
 
 The following dependency NOTICE files are reproduced in full:

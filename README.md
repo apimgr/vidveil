@@ -1,4 +1,4 @@
-# Vidveil
+# VidVeil
 
 [![CI](https://github.com/apimgr/vidveil/actions/workflows/ci.yml/badge.svg)](https://github.com/apimgr/vidveil/actions/workflows/ci.yml)
 [![GitHub release](https://img.shields.io/github/v/release/apimgr/vidveil)](https://github.com/apimgr/vidveil/releases)
@@ -138,7 +138,8 @@ The optional GUI-enabled desktop client opens a native GUI when a local display
 is available; the default static client uses the TUI.
 On first launch, the GUI provides a native server setup and connection check.
 The current GUI does not expose its widget tree through operating-system
-screen-reader APIs. Use the CLI or TUI for screen-reader access.
+screen-reader APIs. Use the CLI commands for screen-reader access; the full-screen
+TUI is not a screen-reader interface.
 
 ---
 

@@ -1,6 +1,6 @@
 # API Reference
 
-Vidveil exposes a versioned REST API plus a GraphQL endpoint. API routes return
+VidVeil exposes a versioned REST API plus a GraphQL endpoint. API routes return
 JSON by default. Routes that support plain text document `Accept:
 text/plain`; only the listed endpoints expose a `.txt` path. Search also
 supports Server-Sent Events when requested with `Accept: text/event-stream`.
@@ -26,7 +26,7 @@ routes are:
 | `/api/v1/homepage` | GET | Canonical homepage content shared with the `/` HTML page. |
 | `/api/v1/search` | GET | Search enabled engines; supports JSON, text, and SSE responses. |
 | `/api/v1/search/batch` | POST | Run a batch of searches. |
-| `/search.rss`, `/search.atom` | GET | Return current search results as RSS or Atom; requires `q`. |
+| `/api/v1/search.rss`, `/api/v1/search.atom` | GET | Return current search results as RSS or Atom; requires `q`. |
 | `/api/v1/bangs` and `/api/v1/bangs/autocomplete` | GET | List available bang shortcuts and autocomplete them. |
 | `/api/v1/engines`, `/api/v1/engines/{name}`, `/api/v1/engines/health` | GET | Discover engines and availability. |
 | `/api/v1/stats` | GET | Public aggregate service statistics. |
@@ -38,7 +38,7 @@ routes are:
 | `/api/v1/server/preferences` | GET, POST | Read and update visitor preferences. |
 | `/api/v1/server/preferences/sync` | GET | Export preferences for transfer. |
 | `/api/v1/server/preferences/sync/import` | GET | Import preferences from a sync code. |
-| `/api/v1/server/preferences/tokens` and `/api/v1/server/preferences/tokens/{id}...` | GET, POST, PATCH, DELETE | Manage owner tokens; owner-token authorization applies where documented. |
+| `/api/v1/server/preferences/tokens` and `/api/v1/server/preferences/tokens/{token_id}...` | GET, POST, PATCH, DELETE | Manage owner tokens; owner-token authorization applies where documented. |
 | `/api/v1/favorites` and `/api/v1/favorites/{id}` | GET, POST, DELETE | Read and manage owner-scoped favorites. |
 | `/api/v1/proxy/thumbnails`, `/api/v1/proxy/videos` | GET | Validated image and video proxy responses. |
 | `/feed.xml`, `/rss.xml` | GET, HEAD | Public Atom and RSS feeds of privacy-filtered recent searches. |

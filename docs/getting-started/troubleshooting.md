@@ -166,7 +166,7 @@ troubleshooting, see the [configuration guide](../configuration.md) and
 
 2. **Renew certificate:**
    - Review the SSL settings in `server.yml` and the service logs.
-   - Certificates managed under `{config_dir}/ssl/letsencrypt/{fqdn}/` renew automatically when they enter the renewal window. Certificates under `/etc/letsencrypt/` and `{config_dir}/ssl/local/{fqdn}/` are managed outside Vidveil and must be renewed by their owner.
+   - Certificates managed under `{config_dir}/ssl/letsencrypt/{fqdn}/` renew automatically when they enter the renewal window. Certificates under `/etc/letsencrypt/` and `{config_dir}/ssl/local/{fqdn}/` are managed outside VidVeil and must be renewed by their owner.
 
 3. **Check DNS:**
    ```bash

@@ -34,7 +34,7 @@ internal IPs, query strings, or stack traces.
 | `GET /api/v1/server/healthz`        | Same data, JSON by default; `Accept: text/plain` or `.txt` returns text. |
 | `GET /.well-known/security.txt`     | Machine-readable security contact metadata.   |
 | `GET /.well-known/pgp-key.asc`       | Public reporting key, while a security keypair exists. |
-| `GET /.well-known/llms.txt`           | Generated API and agent discovery information, or the operator override. |
+| `GET /.well-known/llms.txt`           | Generated API and agent discovery information, or the clearnet operator override. |
 | `GET /.well-known/acme-challenge/{token}` | Let's Encrypt HTTP-01 challenge response, while HTTP-01 validation is active. |
 | `GET /server/security`               | Security contacts and reporting guidance.     |
 
@@ -151,10 +151,10 @@ HTTP-01 validation is active. The agent discovery document also has the
 entries such as WebFinger, OpenID Provider Metadata, and mobile-app association
 files are not enabled by this project. Operators may replace either required
 file's generated body by placing `security.txt` or `llms.txt` in
-`{data_dir}/web/.well-known/`; this does not disable either route. The Tor
-`security.txt` response uses its generated onion-only variant and ignores the
-operator override so a clearnet URL cannot leak through. The generated
-security file resolves its policy URL per request, orders configured language
-tags with the default first, and omits language metadata for a single language
-and for Tor or I2P requests. Tor output omits the clearnet advisory URL and
-clearnet email fallback.
+`{data_dir}/web/.well-known/`; this does not disable either route. Both
+overrides apply to clearnet requests only. Over Tor, both files use their
+generated onion-safe bodies and ignore the operator override so a clearnet URL
+cannot leak through. The generated security file resolves its policy URL per
+request, orders configured language tags with the default first, and omits
+language metadata for a single language and for Tor or I2P requests. Tor output
+omits the clearnet advisory URL and clearnet email fallback.

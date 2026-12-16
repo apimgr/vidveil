@@ -183,37 +183,74 @@ The search form is the primary function of the homepage. Recent searches are pri
 | `/server/preferences/token/reveal` | POST | Owner-token cookie; CSRF token | Reveal the owner's primary token once; field: `csrf_token`. | N/A |
 | `/server/preferences/token/rotate` | POST | Owner-token cookie; CSRF token | Rotate the owner's primary token; fields: `csrf_token`, `confirm=rotate`. | N/A |
 | `/server/preferences/token/revoke` | POST | Owner-token cookie; CSRF token | Revoke the owner's primary token; fields: `csrf_token`, `confirm`. | N/A |
-| `/server/preferences/tokens/{id}/reveal` | POST | Owner-token cookie; CSRF token | Reveal the selected linked token once; field: `csrf_token`. | N/A |
-| `/server/preferences/tokens/{id}/rotate` | POST | Owner-token cookie; CSRF token | Rotate the selected linked token; field: `csrf_token`. | N/A |
-| `/server/preferences/tokens/{id}/update` | POST | Owner-token cookie; CSRF token | Update selected linked-token metadata; fields: `csrf_token`, `name`, `scope`, `expires_preset`, `expires_date`. | N/A |
-| `/server/preferences/tokens/{id}/revoke` | POST | Owner-token cookie; CSRF token | Revoke the selected linked token; fields: `csrf_token`, `confirm`. | N/A |
+| `/server/preferences/tokens/{token_id}/reveal` | POST | Owner-token cookie; CSRF token | Reveal the selected linked token once; field: `csrf_token`. | N/A |
+| `/server/preferences/tokens/{token_id}/rotate` | POST | Owner-token cookie; CSRF token | Rotate the selected linked token; field: `csrf_token`. | N/A |
+| `/server/preferences/tokens/{token_id}/update` | POST | Owner-token cookie; CSRF token | Update selected linked-token metadata; fields: `csrf_token`, `name`, `scope`, `expires_preset`, `expires_date`. | N/A |
+| `/server/preferences/tokens/{token_id}/revoke` | POST | Owner-token cookie; CSRF token | Revoke the selected linked token; fields: `csrf_token`, `confirm`. | N/A |
 | `/server/announcements/dismiss` | POST | Public; CSRF token | Dismiss an announcement in the visitor cookie; fields: `csrf_token`, `id`, `return_to`. | N/A |
 | `/server/contact` | GET | Public | Render contact and security-report forms; no form fields. | N/A |
 | `/server/contact` | POST | Public; CSRF, one-time form token, rate limit, and challenge as configured | Review or submit contact/security reports; fields depend on `type` and `step`, including `name`, `email`, `message`, security-report fields, challenge fields, and review confirmation. | N/A |
 
 ### API routes
 
-- `GET /search.rss`: No authentication; returns the current search as an RSS feed.
-- `GET /search.atom`: No authentication; returns the current search as an Atom feed.
-- `GET /api/{api_version}/homepage`: No authentication; returns the localized homepage title, description, and sections rendered by `/`, including stable IDs on every section and item.
-- `GET /api/{api_version}/search`: No authentication; searches the available video engines using the query, source, filter, sort, and pagination parameters; returns matching results, pagination data, and source status.
-- `POST /api/{api_version}/search/batch`: No authentication; accepts a batch of search requests and returns the corresponding search results and statuses.
-- `GET /api/{api_version}/bangs`: No authentication; returns available bang shortcuts.
-- `GET /api/{api_version}/bangs/autocomplete`: No authentication; accepts a partial bang query and returns matching shortcuts.
-- `GET /api/{api_version}/engines`: No authentication; returns registered engines and their search/media capability information.
-- `GET /api/{api_version}/engines/health`: No authentication; returns engine availability and health information.
-- `GET /api/{api_version}/engines/{name}`: No authentication; returns information and capabilities for the named engine.
-- `GET /api/{api_version}/stats`: No authentication; returns public aggregate service/search statistics.
-- `GET /api/{api_version}/version`: No authentication; returns the running service version information.
-- `GET /api/{api_version}/proxy/thumbnails`: No authentication; accepts a validated upstream thumbnail URL and returns the proxied image bytes.
-- `GET /api/{api_version}/proxy/videos`: No authentication; accepts a validated supported preview URL and returns proxied media when available.
-- `GET /api/{api_version}/cli/binaries/{filename}`: Public by default, or requires an operator token when the operator restricts downloads; returns the available verified CLI release binary.
-- `GET /api/{api_version}/favorites`: Bearer owner token required; returns the authenticated owner's private favorites.
-- `POST /api/{api_version}/favorites`: Bearer owner token when an owner already exists; accepts a favorite and returns the saved favorite, issuing a primary owner token once when creating a new anonymous owner.
-- `DELETE /api/{api_version}/favorites/{id}`: Bearer owner token required; removes the identified favorite belonging to that owner.
-- `DELETE /api/{api_version}/favorites`: Bearer owner token required; clears the authenticated owner's favorites.
-- `POST /api/{api_version}/favorites/import`: Bearer owner token required; accepts an exported favorites array or object, or `text/plain` / `text/html` containing URLs and links from supported video sources. Invalid, unsupported, or unavailable URL entries are skipped.
-- `POST /api/{api_version}/server/reports/{name}`: No authentication; accepts `csp`, `nel`, or `default` browser report payloads with per-IP rate limiting and returns 204.
+| Path | Method | Purpose | Auth | GraphQL field |
+|------|--------|---------|------|---------------|
+| `/api/{api_version}/search.rss` | GET | Return current search results as RSS 2.0; requires `q`. | None | `searchRSSFeed` |
+| `/api/{api_version}/search.atom` | GET | Return current search results as Atom 1.0; requires `q`. | None | `searchAtomFeed` |
+| `/api/{api_version}/homepage` | GET | Return localized homepage content with stable section and item IDs. | None | `homepageData` |
+| `/api/{api_version}/search` | GET | Search available video engines with filters and pagination. | None | `searchVideos` |
+| `/api/{api_version}/search/batch` | POST | Search a bounded batch of requests. | None | `batchSearch` |
+| `/api/{api_version}/bangs` | GET | Return available bang shortcuts. | None | `bangs` |
+| `/api/{api_version}/bangs/autocomplete` | GET | Find bang shortcuts matching a query. | None | `autocompleteBangs` |
+| `/api/{api_version}/engines` | GET | Return registered engines and capabilities. | None | `engines` |
+| `/api/{api_version}/engines/health` | GET | Return engine availability and health. | None | `engineHealth` |
+| `/api/{api_version}/engines/{name}` | GET | Return details and capabilities for an engine. | None | `engineDetails` |
+| `/api/{api_version}/stats` | GET | Return public aggregate service statistics. | None | `serverStats` |
+| `/api/{api_version}/version` | GET | Return running service version information. | None | `serverVersion` |
+| `/api/{api_version}/server/healthz` | GET | Return service health. | None | `health` |
+| `/api/{api_version}/server/about` | GET | Return localized About content. | None | `serverAbout` |
+| `/api/{api_version}/server/privacy` | GET | Return the privacy policy and data practices. | None | `serverPrivacy` |
+| `/api/{api_version}/server/dpo` | GET | Return data protection officer information. | None | `serverDPO` |
+| `/api/{api_version}/server/auth/check` | GET | Check the supplied server token. | Bearer token | - (Authenticated) |
+| `/api/{api_version}/server/contact` | GET | Return the stateful contact form descriptor. | None | - (Stateful) |
+| `/api/{api_version}/server/contact` | POST | Submit a contact message or security report. | None | - (write method) |
+| `/api/{api_version}/server/help` | GET | Return server help content and page links. | None | `serverHelp` |
+| `/api/{api_version}/server/help/mcp` | GET | Return MCP integration help. | None | `serverHelpMCP` |
+| `/api/{api_version}/server/terms` | GET | Return localized terms. | None | `serverTerms` |
+| `/api/{api_version}/server/security` | GET | Return security contact information. | None | `serverSecurity` |
+| `/api/{api_version}/server/security/policy` | GET | Return the security disclosure policy. | None | `serverSecurityPolicy` |
+| `/api/{api_version}/server/security/thanks` | GET | Return credited security researchers. | None | `serverSecurityThanks` |
+| `/api/{api_version}/server/reports/{name}` | POST | Accept a browser security report. | None | - (write method) |
+| `/api/{api_version}/proxy/thumbnails` | GET | Fetch a validated remote thumbnail. | None | - (Binary) |
+| `/api/{api_version}/proxy/videos` | GET | Fetch a validated remote video stream. | None | - (Binary) |
+| `/api/{api_version}/cli/binaries/{filename}` | GET | Download a verified CLI release binary. | Optional operator token | - (Binary) |
+| `/api/{api_version}/favorites` | GET | List private favorites. | Owner token | - (Authenticated) |
+| `/api/{api_version}/favorites` | POST | Save a favorite. | Owner token when configured | - (write method) |
+| `/api/{api_version}/favorites/{id}` | DELETE | Remove a private favorite. | Owner token | - (write method) |
+| `/api/{api_version}/favorites` | DELETE | Clear private favorites. | Owner token | - (write method) |
+| `/api/{api_version}/favorites/import` | POST | Import favorites from supported data and URLs. | Owner token | - (write method) |
+| `/api/{api_version}/server/preferences` | GET | Read this visitor's preferences. | Visitor cookies | - (Personalized) |
+| `/api/{api_version}/server/preferences` | POST | Update this visitor's preferences. | Visitor cookies | - (write method) |
+| `/api/{api_version}/server/preferences/sync` | GET | Export this visitor's preferences. | Visitor cookies | - (Personalized) |
+| `/api/{api_version}/server/preferences/sync/import` | GET | Apply preference cookies from a sync link. | Visitor cookies | - (Cookie write) |
+| `/api/{api_version}/server/preferences/tokens` | GET | List owner tokens. | Owner token | - (Authenticated) |
+| `/api/{api_version}/server/preferences/tokens` | POST | Create a linked owner token. | Owner token | - (write method) |
+| `/api/{api_version}/server/preferences/tokens/primary` | POST | Issue a primary owner token. | None | - (write method) |
+| `/api/{api_version}/server/preferences/tokens/primary/reveal` | POST | Reveal the primary owner token once. | Owner token | - (write method) |
+| `/api/{api_version}/server/preferences/tokens/primary/rotate` | POST | Rotate the primary owner token. | Owner token | - (write method) |
+| `/api/{api_version}/server/preferences/tokens/primary` | DELETE | Revoke the primary owner token. | Owner token | - (write method) |
+| `/api/{api_version}/server/preferences/tokens/{token_id}/reveal` | POST | Reveal a linked owner token once. | Owner token | - (write method) |
+| `/api/{api_version}/server/preferences/tokens/{token_id}/rotate` | POST | Rotate a linked owner token. | Owner token | - (write method) |
+| `/api/{api_version}/server/preferences/tokens/{token_id}` | PATCH | Update linked token metadata. | Owner token | - (write method) |
+| `/api/{api_version}/server/preferences/tokens/{token_id}` | DELETE | Revoke a linked owner token. | Owner token | - (write method) |
+| `/api/{api_version}/server/swagger` | GET | Return the OpenAPI specification. | None | - (Document) |
+| `/api/{api_version}/server/graphql` | POST | Execute a GraphQL document. | None | - (Transport) |
+| `/api/{api_version}/server/graphql` | GET | Execute a query-only GraphQL document. | None | - (Transport) |
+| `/api/{api_version}/server/metrics` | GET | Return internal server metrics. | Service token | - (Internal) |
+| `/api/{api_version}/server/metrics/{service}` | GET | Return internal service metrics. | Service token | - (Internal) |
+| `/api/{api_version}` | GET | Discover the active API version and endpoints. | None | `apiRoot` |
+| `/api/autodiscover` | GET | Discover API version and endpoints. | None | `autodiscover` |
+| `/api/{api_version}/server/mcp` | POST | Handle the MCP compatibility protocol. | Bearer token | - (Compatibility) |
 
 ### UI components
 
@@ -232,7 +269,7 @@ The shared component catalog and primitives follow AI.md PART 16. These rows ide
 | Error, health, and maintenance pages | `.error-page`, `.error-title`, `.error-message`, `.error-code`, `.error-actions`, `.warning-banner`, `.warning-icon`, `.health-meta`, `.health-status`, `.health-footer`, `.checks-grid`, `.check-item`, `.check-name`, `.check-status`, `.status-card`, `.status-bar`, `.status-icon`, `.status-degraded`, `.status-disabled`, `.status-healthy`, `.status-unhealthy`, `.maintenance-page`, `.maintenance-title`, `.maintenance-message`, `.offline-banner`, `.update-banner` | `.badge-ok`, `.badge-info`, `.badge-warning`, `.badge-neutral` | `.error`, `.success`, `.loading`, `.initial-loading`, `.initial-loading-message` |
 | Age gate and setup | `.age-gate`, `.age-gate-box`, `.age-gate-description`, `.age-buttons`, `.setup-container`, `.setup-header`, `.setup-card`, `.centered-page-body` | none | `.active`, `.selected`, `.show`, `.hidden` |
 | Notifications and profile | `.notification`, `.notification-list`, `.notification-dropdown`, `.notification-item`, `.notification-content`, `.notification-dot`, `.notification-icon`, `.notification-message`, `.notification-time`, `.notification-title`, `.bell-button`, `.bell-icon`, `.mark-all-read`, `.profile-button`, `.profile-dropdown`, `.owner-token-value`, `.api-token`, `.username`, `.org`, `.logout`, `.admin-footer` | `-info`, `-success`, `-warning`, `-error` | `.unread`, `.active`, `.show`, `.hidden` |
-| Dialog and code display | `.modal-backdrop`, `.modal-content`, `.modal-dialog`, `.modal-header`, `.modal-title`, `.modal-body`, `.modal-footer`, `.modal-close`, `.code-header`, `.code-content`, `.code-input`, `.code-lang`, `.code-block-multi`, `.copy-helper-input`, `.copy-failed`, `.long-string` | none | `.modal-open`, `.copied`, `.copy-failed` |
+| Dialog and code display | `.modal-backdrop`, `.modal-content`, `.modal-dialog`, `.modal-header`, `.modal-title`, `.modal-body`, `.modal-footer`, `.modal-close`, `.modal-fallback-backdrop`, `.modal-fallback-close`, `.modal-native-close`, `.code-header`, `.code-content`, `.code-input`, `.code-lang`, `.code-block-multi`, `.copy-helper-input`, `.copy-failed`, `.long-string` | none | `.modal-open`, `.copied`, `.copy-failed` |
 | Layout, footer, and page states | `.site-brand-logo`, `.site-footer-branding`, `.site-footer-build`, `.site-footer-link`, `.site-footer-nav`, `.site-footer-separator`, `.site-footer-version`, `.footer`, `.content`, `.card`, `.card-body`, `.card-footer`, `.card-header`, `.card-link`, `.card-menu`, `.card-menu-item`, `.card-subtitle`, `.card-title`, `.pagination`, `.pagination-container`, `.pagination-link`, `.header-action`, `.header-link`, `.nav-collapsed`, `.nav-panel-close`, `.nav-panel-link`, `.css`, `.tmpl`, `.md`, `.w3`, `.NextTheme` | none | `.active`, `.collapsed`, `.hidden`, `.loading`, `.selected`, `.show`, `.success`, `.error`, `.unread`, `.visible`, `.copied`, `.copy-failed` |
 | Remaining feature styles | `.alert-error`, `.alert-info`, `.alert-success`, `.alert-warning`, `.badge-danger`, `.badge-primary`, `.badge-success`, `.btn-file`, `.btn-full`, `.btn-loading`, `.btn-no`, `.btn-spinner`, `.btn-yes`, `.data-table-row`, `.dropdown-arrow`, `.dropdown-divider`, `.dropdown-footer`, `.dropdown-header`, `.icon-auto`, `.icon-dark`, `.icon-light`, `.notification-error`, `.notification-info`, `.notification-success`, `.notification-slide-out`, `.spinner--lg`, `.status-degraded`, `.status-disabled`, `.status-healthy`, `.status-unhealthy`, `.theme-toggle`, `.source-option--special`, `.search-btn--compact`, `.search-form--compact`, `.search-form--inline`, `.search-form--large`, `.search-input--compact`, `.search-wrapper--compact`, `.grid-comfortable`, `.grid-compact`, `.thumbs-large`, `.thumbs-small`, `.autocomplete-icon--performer`, `.form-group--buttons`, `.legal`, `.maintenance`, `.search-history`, `.search-page`, `.sr-only`, `.table`, `.toast-error`, `.toast-info`, `.toast-success`, `.toast-warning`, `.video-card-fav-btn--active`, `.footer` | none | `.active`, `.selected`, `.collapsed`, `.copied`, `.favorited`, `.loading`, `.show`, `.hidden`, `.unread`, `.visible`, `.success`, `.error` |
 

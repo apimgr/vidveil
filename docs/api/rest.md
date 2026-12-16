@@ -307,10 +307,10 @@ ignore owner cookies.
 | `POST` | `/api/v1/server/preferences/tokens/primary/reveal` | Reveal the primary token once. |
 | `POST` | `/api/v1/server/preferences/tokens/primary/rotate` | Rotate the primary token in place. |
 | `DELETE` | `/api/v1/server/preferences/tokens/primary` | Revoke the primary token and delete its owner, linked tokens, and resources. |
-| `POST` | `/api/v1/server/preferences/tokens/{id}/reveal` | Reveal a linked token once. |
-| `POST` | `/api/v1/server/preferences/tokens/{id}/rotate` | Rotate a linked token in place. |
-| `PATCH` | `/api/v1/server/preferences/tokens/{id}` | Rename a linked token or change its expiry. |
-| `DELETE` | `/api/v1/server/preferences/tokens/{id}` | Revoke a linked token. |
+| `POST` | `/api/v1/server/preferences/tokens/{token_id}/reveal` | Reveal a linked token once. |
+| `POST` | `/api/v1/server/preferences/tokens/{token_id}/rotate` | Rotate a linked token in place. |
+| `PATCH` | `/api/v1/server/preferences/tokens/{token_id}` | Rename a linked token or change its expiry. |
+| `DELETE` | `/api/v1/server/preferences/tokens/{token_id}` | Revoke a linked token. |
 
 ## Favorites
 
@@ -442,7 +442,8 @@ binary downloads are public unless `cli.binary_download.require_auth` is enabled
 ingestion routes return `204` after recording a sanitized summary; they do not
 return submitted report bodies.
 
-The search-result feed routes are `GET /search.rss` and `GET /search.atom`.
+The search-result feed routes are `GET /api/v1/search.rss` and
+`GET /api/v1/search.atom`.
 Both require a non-empty `q` query parameter and accept an optional positive
 `page`; they return the current search results as RSS 2.0 or Atom 1.0.
 

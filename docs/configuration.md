@@ -237,7 +237,7 @@ page:
 
 ## Minimal Example
 
-If `server.port` is omitted, Vidveil selects a random unused port in the `64xxx` range on first run and saves it to `server.yml`.
+If `server.port` is omitted, VidVeil selects a random unused port in the `64xxx` range on first run and saves it to `server.yml`.
 
 ```yaml
 server:
@@ -402,15 +402,15 @@ never include results, IP addresses, users, or sessions. Configure
 - Docker config root: `/config/`
 - Docker data root: `/data/`
 - Docker logs: `/data/log/vidveil/server.log`
-- Vidveil config file in Docker: `/config/vidveil/server.yml`
-- Vidveil data root in Docker: `/data/vidveil/`
+- VidVeil config file in Docker: `/config/vidveil/server.yml`
+- VidVeil data root in Docker: `/data/vidveil/`
 
 ## Tor
 
 The built-in Tor hidden service starts by default when a compatible `tor`
 binary is available. Set `tor.enabled: false` to disable it; the server then
 does not allocate a Tor backend port or write Tor configuration. The server
-manages its own Tor data under the Vidveil data directory.
+manages its own Tor data under the VidVeil data directory.
 The onion address is private by default. Set `tor.expose: true` to
 publish it in autodiscovery and health/help surfaces. Autodiscovery requests
 received over Tor return an empty `urls` list and put the onion address only in
@@ -558,7 +558,7 @@ settings for that run and is not rewritten.
 |-----|------|---------|------------------|-------------|
 | `server.port` | string | `{random}` | Yes | Listen port; empty picks a free port in the 64xxx range at first run, then keeps it |
 | `server.address` | string | `"[::]"` | Yes | Listen address; quote it, a bare `[::]` is a YAML list (default dual-stack) |
-| `server.mode` | string | `production` | No | `production`, `development` or `debug` (explicit opt-in) |
+| `server.mode` | string | `production` | Yes | `production`, `development` or `debug` (explicit opt-in); fixed at startup, and `--maintenance mode` applies on the next start |
 | `server.fqdn` | string | `{hostname}` | No | Hostname detected at first run, informational: `DOMAIN` fixes the public hostname |
 | `server.api_version` | string | `v1` | No | API version prefix of `/api/{api_version}/` routes |
 | `server.pid` | boolean | `true` | Yes | Create and check the PID file at start (false: none outside containers) |

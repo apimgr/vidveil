@@ -2,6 +2,14 @@
 
 Started: 2026-12-02
 
+## Verification Update: 2026-12-16 (current continuation)
+
+- [x] Current AI.md SHA-256 is `02df4503ecd6ec5e97e28eab5eba57a7bb4d255e8986532110cc28f7ff5ddcd2`; it remains read-only. Refreshed all 13 `.claude/rules/` fingerprints, documented the current custom access-log fallback and post-footer navigation placement, and corrected the API authentication guide's owner-token storage statement. The current HTML contact form already omits `required` on hidden inputs and its contract test enforces that rule.
+- [x] Implemented access custom-format substitution for every PART 11 variable, per-kind/global format precedence, Apache fallback and one warning when both formats are empty. Added request timing, request host, TLS version, query, GeoIP country and ASN details; GeoIP lookup now runs only when a custom access format requests `{country}` or `{asn}`. Focused wrapped server/logging tests pass. Full wrapped `golangci-lint run ./...` also passes with zero issues.
+- [x] GitHub, Gitea and Forgejo workflow files pass actionlint when its unsupported runner-label warning and provider-specific expression-context warning are ignored. The first all-provider actionlint attempt was not a valid provider check because actionlint does not recognize Forgejo expressions; provider YAML/`act --list` checks were previously successful.
+- [ ] Latest wrapped `make test DOCKER_TIMEOUT=7200` passed spec generation, vet, Staticcheck, govulncheck, ShellCheck/shfmt, all Go package tests (67.3% coverage), and log redaction, but the Docker integration phase reported unavailable Tor/I2P health and HTTP `000`, then exited 124 while the shared host was at 99–100% disk with multiple unrelated repository builds. Retry the full gate when host contention clears; do not treat previous full-gate passes as resolving this latest failure.
+- [ ] Remaining: finish the exhaustive source/spec/docs/CI comparison already tracked below, rerun full tests and build gates after current changes, verify provider CI after commit, prepare accurate COMMIT_MESS, commit/push, and confirm no checkout temp artifacts.
+
 ## Verification Update: 2026-12-15 (current tree)
 
 - [x] Latest integrated verification after cache duration and route-contract regressions: wrapped `make test DOCKER_TIMEOUT=7200` passed at 67.2% coverage, with all packages, zero reachable vulnerabilities, 153/153 content-negotiation checks, 79/79 Docker integration checks, shell completion behavior, log-redaction, and strict MkDocs. The current direct full `golangci-lint run ./...` passed with zero issues before the final cache-options extraction; rerun the lint gate after that extraction.

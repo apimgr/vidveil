@@ -2,7 +2,7 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 1e0f7a899a5010978d5bf1e7ac804594333a92edcfe8aa3b064da88e317b41f0 on 2026-12-15. -->
+<!-- Refreshed against AI.md SHA-256 02df4503ecd6ec5e97e28eab5eba57a7bb4d255e8986532110cc28f7ff5ddcd2 on 2026-12-15. -->
 
 ## CRITICAL - NEVER DO
 - Put YAML comments after a setting; place them above the setting.
@@ -31,5 +31,6 @@
 - Keep the frozen `internal_name` stable; project temp paths and persistent runtime paths derive from the canonical project identity, not a random run suffix.
 - Persistent runtime state such as owner-cookie migration deadlines belongs in the `server_state` database table, not configuration.
 - `limit.max_active_requests` defaults to `max(32, min(4096, logical CPUs × 64))`; omitted is normal, while present malformed or out-of-range overrides warn once and use that default. Reject excess executing handlers immediately with `503` and `Retry-After: 1`; apply changes by live reload.
+- For `log.*.type: custom`, use the kind-specific `{kind}.custom` first, then `log.custom`. If both are empty, access uses Apache layout and other kinds use text; warn once naming the kind and keep startup successful.
 
 For complete details, see AI.md PART 5, 6, 12.

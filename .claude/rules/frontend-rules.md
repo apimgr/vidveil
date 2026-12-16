@@ -2,7 +2,7 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 1e0f7a899a5010978d5bf1e7ac804594333a92edcfe8aa3b064da88e317b41f0 on 2026-12-15. -->
+<!-- Refreshed against AI.md SHA-256 02df4503ecd6ec5e97e28eab5eba57a7bb4d255e8986532110cc28f7ff5ddcd2 on 2026-12-15. -->
 
 ## CRITICAL - NEVER DO
 - Use client-side rendering (React, Vue, Angular, etc.), client-side routing, or JavaScript for core functionality.
@@ -29,6 +29,7 @@
 - Verify layouts at the required narrow mobile widths without using global horizontal clipping to hide overflow.
 - The navigation checkbox carries the accessible name; do not add `aria-label` to its hamburger, close, or scrim labels.
 - Persist the theme cookie only after consent to the Preferences category; without consent, leave it unset and show the required consent notice.
+- Place `.nav-panel` and `.nav-overlay` after the footer as siblings of `<main>`; they must never sit between `<main>` and the footer.
 - Cache only eligible public navigation responses under `/__offline/{variant}{path}{query}`; the server supplies the preference-only variant in a header and page meta tag, and the worker never uses `ignoreVary`.
 
 For complete details, see AI.md PART 16.

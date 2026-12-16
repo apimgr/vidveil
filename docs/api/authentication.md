@@ -19,9 +19,10 @@ a token issues a primary token and returns it once in `data.owner_token`;
 save it securely. Later favorite API requests must send that token or a linked
 token as a Bearer credential. API routes ignore the browser owner cookie. Web
 forms use the HttpOnly, Secure, SameSite=Strict cookie named
-`vidveil_owner_token_ab5213f6`; the optional localStorage copy only enhances
-JavaScript clients. The configured `server.token` has operator access to every
-owner's favorites and must not be used by MCP clients.
+`vidveil_owner_token_ab5213f6`; raw owner tokens are never copied into
+JavaScript-readable storage. Browser favorite actions use the same-origin web
+route authorized by that cookie. The configured `server.token` has operator
+access to every owner's favorites and must not be used by MCP clients.
 
 ### Token Authentication
 

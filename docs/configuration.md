@@ -635,7 +635,7 @@ settings for that run and is not rewritten.
 | `log.access.type` | string | `apache` | No | Access log layout: `apache`, `nginx`, `json` or `custom` |
 | `log.access.file` | string | `access.log` | No | Access log file name inside `log.dir` |
 | `log.error.file` | string | `error.log` | No | Error log file name inside `log.dir` |
-| `log.custom` | string | `""` | No | Format string used when a kind's `type` is `custom` |
+| `log.custom` | string | `""` | No | Fallback format for kinds set to `custom`; a kind-specific custom format takes precedence. If both are empty, access logs use Apache layout, other log kinds use text, and the server warns once per kind without rejecting the configuration |
 | `log.rotate` | string | `weekly,50MB` | No | Rotation policy for every log: `{daily\|weekly\|monthly}[,{size}]` |
 | `log.keep` | string | `none` | No | Rotated files kept; `none` keeps what the rotation policy leaves |
 | `log.access.rotate` | string | `monthly` | No | Rotation policy of the access log, overriding `log.rotate` |

@@ -1105,7 +1105,7 @@ be offered or hidden.
 
 | Key | Type | Default | Restart required | Description |
 |-----|------|---------|------------------|-------------|
-| `branding.title` | string | `"{project_name}"` | No | Display name (e.g., "Jokes API") |
+| `branding.title` | string | `the IDEA.md Project Name` | No | Display name; this project defaults to `VidVeil` |
 | `branding.tagline` | string | `""` | No | Short slogan: one string, or a map of language tag to string |
 | `branding.description` | string | `""` | No | Longer description for SEO/about |
 | `branding.favicon` | string | `""` | No | https URL, data |

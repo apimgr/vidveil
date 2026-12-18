@@ -2,7 +2,7 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 d711e162ecc441fb20a7dd96bb6e1e13c68dcfcf8e32e2edbc33f543e6aac6f8 on 2026-12-18. -->
+<!-- Refreshed against AI.md SHA-256 cf4657568bfeabb0d8221eccba0f00107322960a24eb6c6d1e40e1edad4f9aa3 on 2026-12-18. -->
 
 ## CRITICAL - NEVER DO
 - Put YAML comments after a setting; place them above the setting.

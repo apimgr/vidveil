@@ -6,6 +6,10 @@ Enter your search query in the search box and press Enter.
 
 For the public deployment, start at `/`.
 
+Recent searches are kept in this browser's local storage and appear on the
+homepage when JavaScript is enabled. They are unavailable when JavaScript is
+disabled; search and server-rendered results continue to work without it.
+
 ## Filtering Results
 
 ### By Engine
@@ -14,7 +18,7 @@ Select specific engines from the dropdown, use the `engines` parameter, or add b
 
 ### By Duration
 
-Use duration filters: any, under 10 minutes, 10–30 minutes, or over 30 minutes.
+Use duration filters: any, under 10 minutes, 10 minutes to under 30 minutes, or 30 minutes and longer.
 
 ### By Quality
 

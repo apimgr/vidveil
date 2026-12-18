@@ -38,10 +38,12 @@ URL to apply the shared settings.
 
 ## Search history and favorites
 
-Search history is browser-local. The history controls on the preferences page
-export, import, or clear that local list; they do not export favorites.
-Favorites are private owner resources stored by the server and managed on the
-Favorites page. Use the favorites export/import controls for favorites.
+Recent searches are stored in this browser's local storage and appear on the
+homepage when JavaScript is enabled. Remove an entry or clear the list there.
+Preferences controls set the history limit and automatic cleanup interval;
+they do not export or import search history. Favorites are private owner
+resources stored by the server and managed on the Favorites page. Use the
+favorites export/import controls for favorites.
 
 ## Owner tokens
 

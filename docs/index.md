@@ -2,7 +2,7 @@
 
 **Privacy-respecting adult video meta search engine**
 
-VidVeil aggregates results from adult video sites without user accounts or server-side per-visitor search history. The search-history list is stored in the visitor's browser. Privacy-filtered query text and timestamps may also appear in public recent-search feeds. Configured access logs may include request paths, IP addresses, and other request metadata; custom formats can include query strings. Optional analytics require operator configuration and visitor consent.
+VidVeil aggregates results from adult video sites without user accounts or server-side per-visitor search history. Recent searches are stored in the visitor's browser and require JavaScript; they are unavailable when JavaScript is disabled. Privacy-filtered query text and timestamps may also appear in public recent-search feeds. Configured access logs may include request paths, IP addresses, and other request metadata; custom formats can include query strings. Optional analytics require operator configuration and visitor consent.
 
 ## Quick Start
 
@@ -67,7 +67,7 @@ See [Configuration](configuration.md) for details.
 
 - Search across 27 registered video engines, with results streamed as sources respond.
 - Use engine bang shortcuts, autocomplete, related searches, filters, and sorting.
-- Keep search history and visitor preferences in the browser; there are no named user accounts.
+- Keep search history and visitor preferences in the browser; search history requires JavaScript, and there are no named user accounts.
 - Install VidVeil as a PWA and read eligible public information pages offline; private pages and form submissions remain online-only.
 - Save private favorites under an anonymous owner token and use linked tokens for API clients.
 - Use REST, GraphQL, OpenAPI, and MCP interfaces, plus the companion `vidveil-cli`.

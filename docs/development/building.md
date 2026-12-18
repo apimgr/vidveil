@@ -16,7 +16,7 @@ VidVeil uses containerized Go builds. Do **not** run `go build` directly on the 
 # Debug server and CLI binaries for all 8 OS/architecture pairs
 make build
 
-# Run lint, vulnerability, unit, coverage, and binary checks
+# Run lint, vulnerability, unit, coverage, log-redaction, and binary checks
 make test
 
 # Create local production artifacts and checksums (does not tag or publish)
@@ -40,8 +40,11 @@ make help
 ```
 
 `run_tests.sh` is the Docker-only basic tier and never selects Incus.
-`docker.sh` validates the compiled binary in Alpine and checks Tor and I2P
-health in its application container. Run `incus.sh` explicitly for the full
+`docker.sh` validates the server and CLI binaries in Alpine, checks content
+negotiation, executes the generated completion scripts in
+Bash, Zsh, Fish, PowerShell, and `pwsh`, checks that the installer rejects
+unsupported release platforms, and checks Tor and I2P health in its application
+container. Run `incus.sh` explicitly for the full
 systemd and OpenRC service integration suite. When outbound network access is
 unavailable, overlay bootstrap checks report `SKIP: no outbound network`; set
 `REQUIRE_OVERLAY=1` to require both overlays to become healthy. The shipped

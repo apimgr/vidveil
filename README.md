@@ -419,7 +419,7 @@ example, `vidveil --service --help`) for full command-group details.
 
 ```bash
 make build          # Debug server and CLI binaries for all 8 OS/architecture pairs
-make test           # Run lint, vulnerability, unit, coverage, and binary checks
+make test           # Run lint, vulnerability, unit, coverage, log-redaction, and binary checks
 make release        # Create local production artifacts and checksums; no tag or publish
 make docker         # Build and check the local-platform image locally
 make clean          # Remove binaries and release artifacts
@@ -439,11 +439,13 @@ the matching `go/release/` directory under the same project temp root.
 ./tests/e2e.sh          # On-demand browser suite
 ```
 
-`tests/docker.sh` runs the compiled binaries in Alpine and checks Tor and I2P
-health in the application container. It reports `SKIP: no outbound network`
-when overlay bootstrap cannot be verified; set `REQUIRE_OVERLAY=1` to require
-both overlays to become healthy. The shipped image is checked after `make docker`
-and in CI.
+`tests/docker.sh` builds and runs the server and CLI, checks content negotiation,
+executes their generated completion scripts in Bash, Zsh, Fish, PowerShell, and
+`pwsh`, verifies the installer rejects unsupported release platforms, and
+checks Tor and I2P health in the application container. It reports `SKIP: no
+outbound network` when overlay bootstrap cannot be verified; set
+`REQUIRE_OVERLAY=1` to require both overlays to become healthy. The shipped
+image is checked after `make docker` and in CI.
 
 Set `E2E_TEST_FILTER=TestName` before `tests/e2e.sh` to run one matching
 browser test.

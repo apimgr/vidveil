@@ -2,7 +2,7 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 d77173d251b9cd6ff875c55d953da688b433056bbe5aa4b13aba0157900618d8 on 2026-12-16. -->
+<!-- Refreshed against AI.md SHA-256 7a17607da3bc0b2e2e5b9978f12aef74061126193f96b2fd7b1cbf9e5b5834fe on 2026-12-16. -->
 
 ## CRITICAL - NEVER DO
 - Enable CGO or ship a dynamically linked application binary.
@@ -23,6 +23,8 @@
 - Keep the canonical client `--output` formats to `json`, `table`, and `plain`.
 - Generate shell completion from the same command/flag definitions as help; support arbitrary argument order, scoped non-repeating flags, dynamic values, file-path flags, and all five specified shells.
 - Server release selection follows PART 22: strict SemVer for stable tags, 14-digit UTC timestamps for beta tags, publication-time comparison across formats, and no update when current-release metadata is missing unless `BUILD_EPOCH` provides the specified baseline.
+- Parse NVD timestamps without a zone suffix as UTC; accept `Z` and offsets too. Skip and count malformed records with one warning per run that includes the count and first CVE ID; fail only when a non-empty page has no valid record.
+- Keep the server startup banner responsive on TTY output; for non-TTY stdout, emit its Plain form, and never write a startup banner to logs.
 - For per-user updates, keep the full readiness/finalize/rollback flow under the installing UID and never escalate.
 - `--status` exits `0` only for healthy and `1` for degraded or unhealthy; the client warns only when server/client major versions differ.
 

@@ -2,7 +2,7 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 d77173d251b9cd6ff875c55d953da688b433056bbe5aa4b13aba0157900618d8 on 2026-12-16. -->
+<!-- Refreshed against AI.md SHA-256 7a17607da3bc0b2e2e5b9978f12aef74061126193f96b2fd7b1cbf9e5b5834fe on 2026-12-16. -->
 
 ## CRITICAL - NEVER DO
 - Replace the built-in scheduler with external cron or silently drop scheduled maintenance.
@@ -23,6 +23,8 @@
 - Reject updater downloads above 64 MiB transferred or 256 MiB decompressed while streaming; `force` bypasses only the hourly throttle.
 - A rolling `devel` release is newer only when its publication time exceeds the running build timestamp by more than one hour.
 - Test restore/update failure paths and preserve recoverable state on errors.
+- Scheduled task failures send one email when the task starts failing, then at most one every 24 hours per task; success resets the limit, retries do not send email, and every run remains recorded. The in-memory limit may send once again after restart or on another cluster node.
+- `healthcheck_self` performs one loopback GET to the actually bound listener with a fixed 10-second timeout, no proxy, and TLS certificate verification disabled for the local HTTPS probe. `200` and maintenance-mode `503` succeed; it reads cached probes only.
 
 ## KEY RULES
 - Backup archive encryption and backup-password storage are separate contracts; read PART 21 before changing either.

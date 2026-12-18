@@ -2,7 +2,7 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 d77173d251b9cd6ff875c55d953da688b433056bbe5aa4b13aba0157900618d8 on 2026-12-16. -->
+<!-- Refreshed against AI.md SHA-256 7a17607da3bc0b2e2e5b9978f12aef74061126193f96b2fd7b1cbf9e5b5834fe on 2026-12-16. -->
 
 ## CRITICAL - NEVER DO
 - Run the long-lived server permanently with elevated privileges when the specified privilege drop is available.
@@ -17,6 +17,7 @@
 - Provide and maintain service templates for each required init/service manager in PART 24.
 - Set service paths, environment, working directory, permissions, restart behavior, and signal handling exactly as specified.
 - Keep service install/uninstall/help output accurate and safe to run repeatedly.
+- For runit, install under `/etc/sv/{internal_name}`, find the active `runsvdir` scan directory from its process arguments (fallback `/var/service`, `/etc/service`, `/service`), enable by symlink, and wait up to 10 seconds for `supervise/ok`. `sv` lifecycle commands target that scan-directory link; both scripts are mode `0755`.
 
 ## KEY RULES
 - Keep the service account’s home and data directories aligned with the resolved platform-specific paths.

@@ -128,8 +128,10 @@ endpoint metadata from OpenAPI and omits metrics and operator-only actions.
 
 ```yaml
 output:
-  color: false  # Optional; applies only on a TTY when NO_COLOR is unset
-  emoji: true   # Optional; applies only on a capable TTY when NO_COLOR is unset
+  # Optional; applies only on a TTY when NO_COLOR is unset.
+  color: false
+  # Optional; applies only on a capable TTY when NO_COLOR is unset.
+  emoji: true
 branding:
   content:
     about: ""
@@ -192,9 +194,8 @@ retained. The default value `0` disables purging.
 
 Security data sources are configured in `server.d/security.yml`. NVD is
 refreshed by the built-in scheduler; its API key is an optional secret and
-belongs in `secrets.yml`. CPE filtering stays disabled until a verified
-dependency-to-CPE mapping exists. Trivy database updates are optional and
-disabled by default.
+belongs in `secrets.yml`. The server downloads the full NVD feed. Trivy
+database updates are optional and disabled by default.
 
 GeoIP is always active and updates its databases through the built-in
 scheduler. `geoip.presets` stores empty-by-default, operator-authored
@@ -210,7 +211,6 @@ data:
   security_dir: "{data_dir}/security"
   cve:
     source: https://services.nvd.nist.gov/rest/json/cves/2.0
-    filter_by_cpe: false
   trivy:
     enabled: false
     source: ghcr.io/aquasecurity/trivy-db:2
@@ -543,6 +543,11 @@ file where they occur; before rewriting a file, the server saves a byte-for-
 byte `.bak` copy beside it. A read-only file remains active with its legacy
 settings for that run and is not rewritten.
 
+The earlier `scheduler.log_rotation.compress` switch is migrated to
+`log.compress` only when neither `log.compress` nor `log.audit.compress` is
+set. An existing canonical value wins, and the audit override is never
+converted into a global setting.
+
 ## Reference
 
 **This is the one place that defines a configuration key.** Every key of `server.yml` is listed once below with its default and meaning; every other part of this spec points here and never redefines a default, so a value is read in one place only. A key not in these tables is unknown (ignored with the one warning of "Unset, empty and invalid values"). A default here and a default in a YAML example elsewhere must be equal; when they differ, this table wins and the example is wrong.
@@ -595,7 +600,7 @@ settings for that run and is not rewritten.
 | `cache.password` | string | `""` | No | Cache password (secret) |
 | `cache.db` | integer | `0` | No | Cache database number |
 | `cache.tls` | boolean | `false` | No | TLS settings (for secure connections) |
-| `cache.tls_skip_verify` | boolean | `true` | No | true = accept any certificate (self-signed) |
+| `cache.tls_skip_verify` | boolean | `true` | No | true = accept any certificate (self-signed); setting `cache.tls_ca` verifies the certificate even when this key is true |
 | `cache.tls_ca` | string | `""` | No | Private CA and client certificate |
 | `cache.tls_cert` | string | `""` | No | Client certificate for TLS |
 | `cache.tls_key` | string | `""` | No | Client key for TLS |
@@ -617,7 +622,7 @@ settings for that run and is not rewritten.
 | `db.name` | string | `{project_name}` | Yes | Database name; ignored when `db.url` is set |
 | `db.username` | string | `{project_name}` | Yes | Database user; ignored when `db.url` is set |
 | `db.password` | string | `""` | Yes | Database password (secret, kept in `secrets.yml`); ignored when `db.url` is set |
-| `db.sslmode` | string | `""` | Yes | `disable`, `prefer`, `require`, `verify-ca` or `verify-full`; empty enables TLS only when the connection string requests it |
+| `db.sslmode` | string | `""` | Yes | `disable`, `prefer`, `require`, `verify-ca` or `verify-full`; PostgreSQL also reads `allow` as `prefer`; empty enables TLS only when the connection string requests it |
 | `db.ssl_ca` | string | `""` | Yes | CA certificate path inside `{config_dir}/ssl`; verifies the database server certificate |
 | `db.ssl_cert` | string | `""` | Yes | Client certificate path inside `{config_dir}/ssl` for mutual TLS |
 | `db.ssl_key` | string | `""` | Yes | Client private-key path inside `{config_dir}/ssl` for mutual TLS |

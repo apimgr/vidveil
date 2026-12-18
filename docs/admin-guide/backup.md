@@ -19,10 +19,11 @@ vidveil --maintenance backup test /path/to/backup.tar.gz
 
 Backups include the server configuration, every `app_secrets` row in
 `app_secrets.json`, and the local SQLite database when SQLite is configured.
-With a remote libSQL database, the remote database is backed up by its
-provider; VidVeil archives only `app_secrets.json` from it. Custom templates,
-themes, SSL certificates, and data are included according to the configured
-backup options. Archives contain a manifest and checksums. Encryption uses
+With a remote libSQL/Turso, PostgreSQL, MySQL/MariaDB, or MSSQL database, the
+remote database is backed up by its provider; VidVeil archives only
+`app_secrets.json` from it. Custom templates, themes, SSL certificates, and
+data are included according to the configured backup options. Archives contain
+a manifest and checksums. Encryption uses
 AES-256-GCM with an Argon2id-derived key. The configured backup password is
 stored in `secrets.yml` encrypted at rest with the server encryption key, never
 in `server.yml`, a manifest, or an archive. If that key is lost and the
@@ -50,12 +51,12 @@ also tests retained daily and hourly incrementals with their bases. It does not
 use the manifest's `snapshot_at` value to select an archive. Incrementals with
 different passwords may require testing individually.
 
-When restoring with a remote libSQL database configured, an archive that
-contains `server.db` seeds the remote database only when it is empty. A remote
-database that already contains application rows is left untouched. Archived
-application secrets are applied only when the remote `app_secrets` table has
-no rows; live secrets and PGP key material remain authoritative for a populated
-remote database.
+When restoring with any remote database driver configured (libSQL/Turso,
+PostgreSQL, MySQL/MariaDB, or MSSQL), an archive that contains `server.db`
+seeds the remote database only when it is empty. A remote database that already
+contains application rows is left untouched. Archived application secrets are
+applied only when the remote `app_secrets` table has no rows; live secrets and
+PGP key material remain authoritative for a populated remote database.
 
 Retention is configured in `server.yml` under `backup.retention`. The
 defaults keep one daily full backup and disable weekly, monthly, and yearly

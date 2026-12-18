@@ -44,6 +44,25 @@ and task enablement are managed with the scheduler subcommands. Commands that
 change server state require the operator token or root authorization as
 specified by the command's help.
 
+### Legacy security report adoption
+
+An installation with the pre-PART-11 SQLite `security_reports` schema must be
+adopted once before starting the new server. Take and verify a database backup
+using the [backup procedure](backup.md), stop the old server, then run this
+command as root or with the operator token:
+
+```sh
+vidveil --maintenance security adopt-legacy
+```
+
+The command reads the existing installation secret and configured encryption
+key, encrypts legacy report and contact data into the canonical schema, and
+swaps the table in one transaction. Keep the old server stopped until the
+command succeeds; then start the new server. It is a no-op when the canonical
+schema is already present. The command does not run schema migrations and does
+not generate or replace missing secrets. This one-time adoption is for local
+SQLite databases; other configured database drivers return an error.
+
 ### Email Notifications
 
 Email templates are embedded in the server binary and can be overridden with

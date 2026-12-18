@@ -549,6 +549,9 @@ Health, favorites, and direct API requests are available in standard command mod
 |-----|--------|
 | `Enter` | Execute search |
 | `↑/↓` | Navigate results |
+| `k` / `j` | Move up or down; in a multi-column view, move by row |
+| `h` / `l` | Move left or right across columns |
+| `g` / `G` | Select the first or last item |
 | `Enter` (on result) | Open in browser |
 | `o` | Open selected result in browser |
 | `/` | Start a new search |

@@ -19,12 +19,30 @@ Actions (`.gitea/workflows/`), Forgejo Actions (`.forgejo/workflows/`), and
 Jenkins (`Jenkinsfile`). Only the provider configured for a repository or mirror runs
 its workflow. CI commands are explicit and do not call Makefile targets.
 
+### GitLab scheduled pipelines
+
+GitLab schedules are configured in Project → Build → Pipeline schedules. The
+daily **Devel Build** schedule targets `main` at 03:00 UTC and sets
+`SCHEDULE_TARGET=devel-binaries`; the daily **Devel Image Build**
+schedule targets `main` at 04:00 UTC and sets `SCHEDULE_TARGET=devel-image`.
+These values keep the rolling binary release separate from the scheduled
+container image build.
+
 ## Code Style
 
 - Follow Go conventions
 - Comments above code, not inline
 - Run `gofmt` before committing
 - Keep docs aligned with implemented behavior and current paths/URLs
+
+## Dependency Licenses
+
+Use `scripts/generate-licenses.sh` to review a temporary CSV report for shipped
+Go dependencies under `src/`; it does not modify `LICENSE.md`. Review dependency
+versions, SPDX identifiers, and copyright notices, then update `LICENSE.md`
+manually. Run `scripts/verify-licenses.sh` in the maintained Go toolchain to
+check for incompatible copyleft licenses and generate temporary license notices.
+Both scripts remove their saved reports when they exit.
 
 ## Pull Requests
 

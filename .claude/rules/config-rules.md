@@ -2,7 +2,7 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 d77173d251b9cd6ff875c55d953da688b433056bbe5aa4b13aba0157900618d8 on 2026-12-16. -->
+<!-- Refreshed against AI.md SHA-256 7a17607da3bc0b2e2e5b9978f12aef74061126193f96b2fd7b1cbf9e5b5834fe on 2026-12-16. -->
 
 ## CRITICAL - NEVER DO
 - Put YAML comments after a setting; place them above the setting.
@@ -32,5 +32,6 @@
 - Persistent runtime state such as owner-cookie migration deadlines belongs in the `server_state` database table, not configuration.
 - `limit.max_active_requests` defaults to `max(32, min(4096, logical CPUs × 64))`; omitted is normal, while present malformed or out-of-range overrides warn once and use that default. Reject excess executing handlers immediately with `503` and `Retry-After: 1`; apply changes by live reload.
 - `custom` is supported only by `log.access.type`; `log.access.custom` overrides `log.custom`. If both access formats are empty, use Apache layout and warn once. Other log kinds ignore `type: custom`, warn once per kind, and retain their configured default format.
+- `custom`, `rotate`, and `keep` apply to every log kind unless that kind overrides them. `log.compress` applies to every kind; only `log.audit.compress` overrides it, and empty per-kind values inherit it. Compression is useful only when retention `keep` is not `none`. Only `access`, `error`, and `audit` accept a `file` setting, which is a bare filename under `{log_dir}`.
 
 For complete details, see AI.md PART 5, 6, 12.

@@ -2,7 +2,7 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 d77173d251b9cd6ff875c55d953da688b433056bbe5aa4b13aba0157900618d8 on 2026-12-16. -->
+<!-- Refreshed against AI.md SHA-256 7a17607da3bc0b2e2e5b9978f12aef74061126193f96b2fd7b1cbf9e5b5834fe on 2026-12-16. -->
 
 ## CRITICAL - NEVER DO
 - Use Makefile targets in workflows or weaken a provider’s tests, coverage, security, build, or release gates.
@@ -18,7 +18,7 @@
 - Keep Renovate's version annotation inline after each SHA-pinned `uses:` reference; this is the sole exception to the no-inline-comment rule.
 - Release notes in GitHub, Gitea, and Forgejo workflows must include a Breaking changes section, listing matching commits or stating `None.`.
 - Build the required platform matrix; keep release, beta, devel, and Docker tags/metadata aligned with PART 27.
-- Stable releases use only `vMAJOR.MINOR.PATCH` tags; beta tags use exactly `YYYYMMDDHHMMSS-beta`.
+- Stable releases use `MAJOR.MINOR.PATCH` tags with an optional leading `v` or `V`; beta tags use `YYYYMMDDHHMMSS-beta` or `MAJOR.MINOR.PATCH-beta`, also with an optional leading `v` or `V`.
 - Use the stable project temp root and the same per-project Go cache paths used locally; provider-native cache services may persist only those canonical paths.
 - Keep build/release outputs under the project temp language paths. Stage artifacts in the ephemeral workspace only when the provider uploader requires workspace-relative paths.
 - Verify real CI after every push and fix failed runs with a follow-up commit.
@@ -29,7 +29,7 @@
 - Filter markdown-only/documentation-only branch events while retaining weekly full-history security scans and scheduled/tag-triggered work.
 - Build the `:devel` container only in the Docker pipeline; standalone devel workflows publish rolling platform-binary artifacts.
 - Remove the exact disposable run directory at job completion; do not leave caches or generated outputs in the checkout.
-- Beta tags use the current 14-digit UTC timestamp form `YYYYMMDDHHMMSS-beta`; apply the current AI.md version and release rules to every provider.
+- Beta tags use the current UTC timestamp form `YYYYMMDDHHMMSS-beta` or semantic-version form `MAJOR.MINOR.PATCH-beta`; apply the current AI.md version and release rules to every provider.
 - Gitea/Forgejo beta jobs expose both version and validated tag outputs; release notes and publishing use `needs.version.outputs.tag`.
 
 For complete details, see AI.md PART 27.

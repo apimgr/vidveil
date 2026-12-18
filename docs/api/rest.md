@@ -101,7 +101,7 @@ Optional search parameters:
 | `sort` | `duration-desc`, `duration-asc`, `views`, `quality`, or empty for relevance. |
 | `quality` | Quality preset: `4k`, `1080`, or `720`. |
 | `min_quality` | Minimum video height in pixels; a positive integer, defaulting to the saved preference (360). |
-| `duration` | `short` (under 10 minutes), `medium` (10–30 minutes), or `long` (30 minutes or more). |
+| `duration` | `short` (under 10 minutes), `medium` (10 minutes to under 30 minutes), or `long` (30 minutes or more). |
 | `min_duration` | Minimum duration in seconds; a positive integer, defaulting to the saved preference (600). |
 | `session` | Opaque search-session identifier used to keep paginated requests in the same session. |
 | `nocache` | Set to `1` to bypass the result cache. |

@@ -205,6 +205,10 @@ must remain empty because VidVeil has no durable, public,
 user-addressable content records; transient search results are not eligible.
 Country restrictions remain empty by default, and unavailable GeoIP data
 applies no restrictions.
+`geoip.unknown_behavior` controls requests whose successful lookup has no
+country, independently of the country allowlist. `geoip.tor_behavior` applies
+only when the request Host matches the active Tor hidden-service address; it
+does not classify clearnet traffic from a Tor exit node.
 
 ```yaml
 data:
@@ -1036,8 +1040,8 @@ shorter `@every` intervals to prevent busy loops.
 |-----|------|---------|------------------|-------------|
 | `geoip.deny_countries` | array | `[]` | No | Block these ISO country codes |
 | `geoip.allow_countries` | array | `[]` | No | Allow only these ISO country codes (wins over deny) |
-| `geoip.unknown_behavior` | string | `allow` | No | Keep these unrestricted even when an allowlist is set unless overridden |
-| `geoip.tor_behavior` | string | `allow` | No | `allow` or `block` Tor exit nodes |
+| `geoip.unknown_behavior` | string | `allow` | No | `allow` or `block` requests whose successful lookup finds no country; independent of the country allowlist |
+| `geoip.tor_behavior` | string | `allow` | No | `allow` or `block` Tor requests, classified only when Host matches the active hidden-service address; never inferred from an exit-node IP |
 | `geoip.content_restrictions` | object | `{}` | No | Map of ISO country code to restricted content IDs |
 | `geoip.presets` | object | `{}` | No | Named country lists reused in allow and deny |
 

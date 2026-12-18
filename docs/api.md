@@ -47,6 +47,10 @@ routes are:
 | `/api/v1/server/mcp` | POST | MCP Streamable HTTP endpoint. |
 | `/api/v1/server/reports/{name}` | POST | Rate-limited browser report intake; returns an empty response. |
 
+Every endpoint listed with `GET` also supports `HEAD` with the same status and
+representation headers and an empty body. The table does not repeat `HEAD` for
+each `GET` route.
+
 The REST guide documents the remaining server, owner-token, preferences,
 favorites, metrics, and discovery routes, including authentication scopes.
 

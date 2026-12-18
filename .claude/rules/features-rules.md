@@ -2,7 +2,7 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 698da7eca567c7a240d6941f33dd58382467fc64422444b54be0a42a9cc665ef on 2026-12-18. -->
+<!-- Refreshed against AI.md SHA-256 d711e162ecc441fb20a7dd96bb6e1e13c68dcfcf8e32e2edbc33f543e6aac6f8 on 2026-12-18. -->
 
 ## CRITICAL - NEVER DO
 - Replace the built-in scheduler with external cron or silently drop scheduled maintenance.
@@ -17,6 +17,7 @@
 - Make feature configuration and failure handling match the documented defaults and operator controls.
 - Bound background work, retry/backoff, data retention, and resource use as specified.
 - Preserve the last usable GeoIP data on refresh failures and report health accurately.
+- `geoip.unknown_behavior` and `geoip.tor_behavior` accept `allow` or `block`; classify Tor only by the configured hidden-service Host, never an exit-node IP.
 - Back up and restore `app_secrets` for local and every supported remote database; never include the remote database itself in an application archive.
 - GeoIP presets ship empty and contain only operator-authored country codes; never bundle or auto-apply a regulatory list.
 - GeoIP files come from the four canonical GitHub release assets in PART 19; do not use the retired jsDelivr assets or upstream `.sha256` files. Validate MMDB type, metadata, and known-address lookup before atomic replacement; update each database and freshness marker independently.

@@ -2,7 +2,7 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 698da7eca567c7a240d6941f33dd58382467fc64422444b54be0a42a9cc665ef on 2026-12-18. -->
+<!-- Refreshed against AI.md SHA-256 d711e162ecc441fb20a7dd96bb6e1e13c68dcfcf8e32e2edbc33f543e6aac6f8 on 2026-12-18. -->
 
 ## CRITICAL - NEVER DO
 - Add code dependencies blocked by the default license scanner without the documented IDEA.md exception and compatibility review; attribution alone is not permission.

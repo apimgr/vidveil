@@ -2,7 +2,7 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 7a17607da3bc0b2e2e5b9978f12aef74061126193f96b2fd7b1cbf9e5b5834fe on 2026-12-16. -->
+<!-- Refreshed against AI.md SHA-256 698da7eca567c7a240d6941f33dd58382467fc64422444b54be0a42a9cc665ef on 2026-12-18. -->
 
 ## CRITICAL - NEVER DO
 - Put YAML comments after a setting; place them above the setting.
@@ -18,6 +18,7 @@
 - Import legacy database-backed secrets only after the database schema is ready: insert missing rows transactionally, then remove old file values so a crash can safely retry.
 - Support exactly one configured database driver: SQLite, libSQL, PostgreSQL, MySQL/MariaDB, or MSSQL; keep remote credentials in `secrets.yml` and normalize aliases before opening the driver.
 - Treat `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, and `DB_TOKEN` as first-run-only environment inputs where the selected driver uses them.
+- Treat SMTP environment variables as first-run-only inputs: they seed the full `notify.email.smtp_host`, `notify.email.smtp_port`, `notify.email.smtp_username`, `notify.email.smtp_password`, and `notify.email.smtp_tls` keys, while sender values use `notify.email.from_name` and `notify.email.from_email`; keep the password in `secrets.yml`.
 - Validate configuration and every input at the authoritative boundary.
 - Apply the specified production/development/debug state priority and security behavior.
 - Apply base URL prefixes consistently to routes and URL generation.

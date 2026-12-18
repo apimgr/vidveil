@@ -301,7 +301,9 @@ docker compose logs vidveil
 **Solution:**
 
 ```bash
-# Use volumes for persistence
+# Keep persistent volume directories outside the source checkout.
+mkdir -p "$HOME/vidveil-deployment"
+cd "$HOME/vidveil-deployment"
 docker run -d \
   --name vidveil \
   -p 172.17.0.1:64580:80 \
@@ -413,18 +415,24 @@ protected `server.token` in `secrets.yml` without printing it or putting it in
 shell history.
 
 ```bash
+# Store diagnostic artifacts in the project-scoped temporary directory.
+PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/apimgr/vidveil"
+mkdir -p "$PROJECT_TMP_DIR/runs"
+PROFILE_DIR=$(mktemp -d "$PROJECT_TMP_DIR/runs/vidveil-XXXXXX")
+
 # CPU profile
-curl -q -LSsf -H "Authorization: Bearer ${SERVER_TOKEN}" http://127.0.0.1:64893/debug/pprof/profile > cpu.prof
+curl -q -LSsf -H "Authorization: Bearer ${SERVER_TOKEN}" -o "$PROFILE_DIR/cpu.prof" http://127.0.0.1:64893/debug/pprof/profile
 
 # Memory profile
-curl -q -LSsf -H "Authorization: Bearer ${SERVER_TOKEN}" http://127.0.0.1:64893/debug/pprof/heap > heap.prof
+curl -q -LSsf -H "Authorization: Bearer ${SERVER_TOKEN}" -o "$PROFILE_DIR/heap.prof" http://127.0.0.1:64893/debug/pprof/heap
 
 # Goroutines
 curl -q -LSsf -H "Authorization: Bearer ${SERVER_TOKEN}" 'http://127.0.0.1:64893/debug/pprof/goroutine?debug=2'
 ```
 
-Run Go tools in the Docker toolchain container. To inspect a saved CPU profile
-from the current directory:
+Run Go tools in the Docker toolchain container. To inspect a saved CPU profile,
+mount the exact profile directory read-only and remove that run directory when
+the investigation is complete:
 
 ```bash
 PROJECT_TMP_DIR="${TMPDIR:-${HOME}/.local/tmp}/apimgr/vidveil"
@@ -434,9 +442,8 @@ mkdir -p "$GO_CACHE" "$GO_BUILD"
 timeout -k 30 3600 docker run --rm --no-healthcheck \
   --name "vidveil-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" \
   --memory=4g --cpus=2 --cpu-shares=256 \
-  -v "$PWD:/app:ro" \
-  -v "$PROJECT_TMP_DIR:$PROJECT_TMP_DIR" \
-  -w /app -e GOMODCACHE="$GO_CACHE" \
+  -v "$PROFILE_DIR:$PROFILE_DIR:ro" \
+  -w "$PROFILE_DIR" -e GOMODCACHE="$GO_CACHE" \
   -e GOCACHE="$GO_BUILD" casjaysdev/go:latest go tool pprof -top cpu.prof
 ```
 

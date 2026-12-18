@@ -9,6 +9,8 @@ VidVeil aggregates results from adult video sites without user accounts or serve
 ### Docker
 
 ```bash
+mkdir -p "$HOME/vidveil-deployment"
+cd "$HOME/vidveil-deployment"
 docker run -d \
   --name vidveil \
   -p 172.17.0.1:64580:80 \

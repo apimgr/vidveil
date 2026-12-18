@@ -2,7 +2,7 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 7a17607da3bc0b2e2e5b9978f12aef74061126193f96b2fd7b1cbf9e5b5834fe on 2026-12-16. -->
+<!-- Refreshed against AI.md SHA-256 698da7eca567c7a240d6941f33dd58382467fc64422444b54be0a42a9cc665ef on 2026-12-18. -->
 
 ## CRITICAL - NEVER DO
 - Replace the built-in scheduler with external cron or silently drop scheduled maintenance.
@@ -13,6 +13,7 @@
 
 ## CRITICAL - ALWAYS DO
 - Implement the email/notification, scheduler, GeoIP, metrics, backup/restore, and update behavior defined in each PART.
+- Write SMTP configuration keys in full (`notify.email.smtp_host`, `notify.email.smtp_port`, `notify.email.smtp_username`, `notify.email.smtp_password`, `notify.email.smtp_tls`); nested `smtp.*` names are Email settings API JSON fields only.
 - Make feature configuration and failure handling match the documented defaults and operator controls.
 - Bound background work, retry/backoff, data retention, and resource use as specified.
 - Preserve the last usable GeoIP data on refresh failures and report health accurately.

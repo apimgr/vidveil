@@ -498,8 +498,8 @@ are stored in `secrets.yml` where applicable.
 | `CACHE_URL` | Cache URL and any credentials. |
 | `CACHE_TYPE`, `CACHE_HOST`, `CACHE_PORT`, `CACHE_DB`, `CACHE_USER`, `CACHE_PASSWORD` | Separate cache settings when `CACHE_URL` is unset. |
 | `I2P_ENABLED` | `i2p.enabled` |
-| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_TLS` | SMTP server name, port, username, and TLS setting. An unset `SMTP_HOST` leaves autodetection enabled. |
-| `SMTP_PASSWORD` | SMTP password in `secrets.yml`. |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_TLS` | `notify.email.smtp_host`, `notify.email.smtp_port`, `notify.email.smtp_username`, and `notify.email.smtp_tls`. An unset `SMTP_HOST` leaves autodetection enabled. |
+| `SMTP_PASSWORD` | `notify.email.smtp_password` in `secrets.yml`. |
 | `SMTP_FROM_NAME`, `SMTP_FROM_EMAIL` | Sender name and address. |
 
 `DATABASE_URL` takes precedence over every `DB_*` variable; `CACHE_URL` takes

@@ -5,6 +5,8 @@
 ### Docker Compose
 
 ```bash
+mkdir -p "$HOME/vidveil-deployment"
+cd "$HOME/vidveil-deployment"
 curl -q -LSsfO https://raw.githubusercontent.com/apimgr/vidveil/main/docker/docker-compose.yml
 docker compose up -d
 ```
@@ -12,6 +14,8 @@ docker compose up -d
 ### Docker Run
 
 ```bash
+mkdir -p "$HOME/vidveil-deployment"
+cd "$HOME/vidveil-deployment"
 docker run -d \
   --name vidveil \
   -p 172.17.0.1:64580:80 \
@@ -90,6 +94,11 @@ The service-install examples below are operator actions on the target machine,
 not commands for AI to run during development.
 
 ### Linux (systemd)
+
+On Linux, `--service --install` detects the available service manager in this
+order: systemd, OpenRC, runit, s6, then supported SysVinit. The command creates
+the matching definition and enables the service; the example below shows the
+systemd case.
 
 ```bash
 sudo cp vidveil-linux-amd64 /usr/local/bin/vidveil

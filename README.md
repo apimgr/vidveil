@@ -50,6 +50,8 @@ https://x.scour.li
 ### Docker (Recommended)
 
 ```bash
+mkdir -p "$HOME/vidveil-deployment"
+cd "$HOME/vidveil-deployment"
 docker run -d \
   --name vidveil \
   -p 172.17.0.1:64580:80 \
@@ -61,6 +63,8 @@ docker run -d \
 ### Docker Compose
 
 ```bash
+mkdir -p "$HOME/vidveil-deployment"
+cd "$HOME/vidveil-deployment"
 curl -q -LSsfO https://raw.githubusercontent.com/apimgr/vidveil/main/docker/docker-compose.yml
 docker compose up -d
 ```

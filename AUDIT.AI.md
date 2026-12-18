@@ -2,6 +2,12 @@
 
 Started: 2026-12-02
 
+## Verification Update: 2026-12-18
+
+- [x] CI temporary-output cleanup inventory: reviewed `TMPDIR`, `PROJECT_TMP_DIR`, `RUN_DIR`, `go/release`, and cache-path uses across GitHub, GitLab, Gitea, Forgejo, and Jenkins. Found GitLab `after_script` deleting the complete workspace-local `.ci-tmp` root, including caches; it now removes only the current pipeline/job run directory and generated release outputs. Added exact `go/release` cleanup after outputs are staged in all five providers; the `go/mod` and `go/build` cache paths remain outside cleanup. The inventory contains 30 shell-form run-directory removals in provider workflow files, plus Jenkins' equivalent, and 33 exact provider `go/release` removals, plus Jenkins' equivalent. The remaining `RUN_DIR` removals in Dockerfiles, Makefile targets, installer/test scripts, and the installer are scoped to their saved unique run paths; Makefile `go/bin`/`go/release` cleanup remains the explicit `clean` target. Re-search found no cleanup command targeting `TMPDIR` or the whole `PROJECT_TMP_DIR` root.
+- [x] GitHub Actions workflow files pass `act --validate -W .github/workflows` and `act --list -W .github/workflows`; all 18 tracked workflow, GitLab, MkDocs and ReadTheDocs YAML files parse with `yq`; `git diff --check` passes. AI.md and IDEA.md remain unchanged.
+- [ ] Full source/spec comparison, manual documentation/page review, native GUI resize interaction, and post-push provider CI remain open in `TODO.AI.md`.
+
 ## Verification Update: 2026-12-17
 
 - [x] Refreshed the production Go AST function-length scan after the latest readability work. It finds 62 functions over 50 lines (longest 60); `prepareReportSubmission` now delegates input validation to `validateReportSubmission` and falls below the AI.md PART 1 guideline. The remaining inventory is tracked as unfinished readability review in `TODO.AI.md`; the scan itself used the project Go container and made no checkout artifacts.

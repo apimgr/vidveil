@@ -36,7 +36,7 @@ chmod +x vidveil-linux-amd64
 
 From a local repository checkout on Linux, macOS, or FreeBSD (amd64 or arm64),
 the installer detects the current OS and architecture, downloads the latest
-server and CLI releases, verifies both against the release `checksums.txt`,
+server and CLI releases, verifies both against the release `sha256.txt`,
 and installs them in `/usr/local/bin`:
 
 ```bash

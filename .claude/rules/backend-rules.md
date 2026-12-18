@@ -2,7 +2,7 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 cf4657568bfeabb0d8221eccba0f00107322960a24eb6c6d1e40e1edad4f9aa3 on 2026-12-18. -->
+<!-- Refreshed against AI.md SHA-256 0dd517c06af2adc70f281e1222f5897d22de618a5b8ec77b7c4dbd2b14763741 on 2026-12-18. -->
 
 ## CRITICAL - NEVER DO
 - Return raw internal errors, secrets, tokens, paths, or unsafe diagnostics to callers or logs.
@@ -18,6 +18,7 @@
 - Use bounded database pools, query timeouts, idempotent migrations, and transactions for coupled writes.
 - Enforce ownership on every private resource operation and apply the authentication/authorization rules from PART 11.
 - Protect secrets at rest, redact sensitive fields, audit security-sensitive operations, and apply required security/privacy headers.
+- Keep security-report `credit_name` plaintext because the disclosed thanks page publishes it; enforce the same 100 trimmed Unicode-character limit for real names and handles across forms, API validation, and storage.
 - Provide the required app-scoped Tor hidden service, with best-effort lifecycle and non-blocking integration; enable I2P by default only in an application container and keep its SAM address empty unless configured.
 - Keep remote Loki/syslog delivery optional, asynchronous, bounded, and secret-redacted; queue overflow drops the newest event and warns locally without forwarding the warning.
 - Forward access/server/error/audit/security events by default; debug forwarding is disabled unless each Loki or syslog sink independently enables `forward_debug`, and only while debug events are being produced. Mode/debug flags alone never enable forwarding.

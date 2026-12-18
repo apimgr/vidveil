@@ -11,6 +11,8 @@
    - `./tests/run_tests.sh` for containerized integration tests
 5. Submit a pull request
 
+Translation updates follow the [translator guide](../translating.md).
+
 ## CI/CD providers
 
 The repository includes workflows for all five providers required by AI.md:

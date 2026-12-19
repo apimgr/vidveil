@@ -881,14 +881,7 @@ func (c *readCache) fullSyncTables(ctx context.Context, remote *sql.DB, driver D
 	if err != nil {
 		return fmt.Errorf("open SQLite connection for full mirror sync: %w", err)
 	}
-	defer func() {
-		if _, err := conn.ExecContext(context.Background(), `PRAGMA foreign_keys=ON`); err != nil {
-			resultErr = errors.Join(resultErr, fmt.Errorf("restore SQLite mirror foreign keys: %w", err))
-		}
-		if err := conn.Close(); err != nil {
-			resultErr = errors.Join(resultErr, fmt.Errorf("close SQLite full-sync connection: %w", err))
-		}
-	}()
+	defer closeFullSyncConnection(conn, &resultErr)
 	if _, err := conn.ExecContext(ctx, `PRAGMA foreign_keys=OFF`); err != nil {
 		return fmt.Errorf("disable SQLite mirror foreign keys for full sync: %w", err)
 	}
@@ -927,6 +920,15 @@ func (c *readCache) fullSyncTables(ctx context.Context, remote *sql.DB, driver D
 		return fmt.Errorf("read full-sync foreign-key check: %w", err)
 	}
 	return nil
+}
+
+func closeFullSyncConnection(conn *sql.Conn, resultErr *error) {
+	if _, err := conn.ExecContext(context.Background(), `PRAGMA foreign_keys=ON`); err != nil {
+		*resultErr = errors.Join(*resultErr, fmt.Errorf("restore SQLite mirror foreign keys: %w", err))
+	}
+	if err := conn.Close(); err != nil {
+		*resultErr = errors.Join(*resultErr, fmt.Errorf("close SQLite full-sync connection: %w", err))
+	}
 }
 
 func (c *readCache) syncAfterWrite(ctx context.Context, remote *sql.DB, driver Driver) error {
@@ -1089,6 +1091,10 @@ func (c *readCache) readRemoteTableRows(ctx context.Context, remote *sql.DB, dri
 	if err != nil {
 		return nil, nil, err
 	}
+	return c.readRemoteRows(rows, table)
+}
+
+func (c *readCache) readRemoteRows(rows *sql.Rows, table string) ([]string, [][]any, error) {
 	remoteColumns, err := rows.Columns()
 	if err != nil {
 		_ = rows.Close()

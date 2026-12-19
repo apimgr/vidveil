@@ -772,12 +772,15 @@ func (s *TorService) GetStatus() TorServiceStatus {
 func (s *TorService) GetUptime() string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	return s.uptimeLocked(time.Now())
+}
 
+func (s *TorService) uptimeLocked(now time.Time) string {
 	if s.status != TorServiceStatusConnected {
 		return "0s"
 	}
 
-	uptime := time.Since(s.startTime)
+	uptime := now.Sub(s.startTime)
 	hours := int(uptime.Hours())
 	minutes := int(uptime.Minutes()) % 60
 	seconds := int(uptime.Seconds()) % 60
@@ -1379,7 +1382,10 @@ func (s *TorService) ImportKeys(secretKey []byte) error {
 func (s *TorService) GetInfo() map[string]interface{} {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	return s.infoLocked(time.Now())
+}
 
+func (s *TorService) infoLocked(now time.Time) map[string]interface{} {
 	// A generated onion key is retained for later use, but without the Tor
 	// binary the hidden-service feature is disabled per AI.md PART 31.
 	enabled := s.status != TorServiceStatusDisabled && s.status != TorServiceStatusNoTorBinary
@@ -1392,7 +1398,7 @@ func (s *TorService) GetInfo() map[string]interface{} {
 	if enabled {
 		info["onion_address"] = s.onionAddress
 		if s.status == TorServiceStatusConnected {
-			info["uptime"] = s.GetUptime()
+			info["uptime"] = s.uptimeLocked(now)
 			info["process_running"] = true
 		}
 	}

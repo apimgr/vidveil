@@ -266,51 +266,53 @@ func ParseRating(ratingText string) (string, float64) {
 	if ratingText == "" {
 		return "", 0
 	}
-
-	// Handle percentage ratings (93% → 93.0)
-	if strings.HasSuffix(ratingText, "%") {
-		percentStr := strings.TrimSuffix(ratingText, "%")
-		if val, err := strconv.ParseFloat(percentStr, 64); err == nil {
-			return ratingText, val
-		}
+	if value, ok := parsePercentRating(ratingText); ok {
+		return ratingText, value
 	}
-
-	// Handle ratings like "4.5/5" or "4/5"
-	if strings.Contains(ratingText, "/") {
-		parts := strings.Split(ratingText, "/")
-		if len(parts) == 2 {
-			if val, err := strconv.ParseFloat(strings.TrimSpace(parts[0]), 64); err == nil {
-				if max, err := strconv.ParseFloat(strings.TrimSpace(parts[1]), 64); err == nil && max > 0 {
-					// Convert to 100 scale
-					rating := (val / max) * 100
-					return ratingText, rating
-				}
-			}
-		}
+	if value, ok := parseRatioRating(ratingText); ok {
+		return ratingText, value
 	}
+	return parseScaledRating(ratingText)
+}
 
-	// Handle "4.5 stars" or just "4.5"
+func parsePercentRating(ratingText string) (float64, bool) {
+	if !strings.HasSuffix(ratingText, "%") {
+		return 0, false
+	}
+	value, err := strconv.ParseFloat(strings.TrimSuffix(ratingText, "%"), 64)
+	return value, err == nil
+}
+
+func parseRatioRating(ratingText string) (float64, bool) {
+	parts := strings.Split(ratingText, "/")
+	if len(parts) != 2 {
+		return 0, false
+	}
+	value, valueErr := strconv.ParseFloat(strings.TrimSpace(parts[0]), 64)
+	maximum, maximumErr := strconv.ParseFloat(strings.TrimSpace(parts[1]), 64)
+	if valueErr != nil || maximumErr != nil || !(maximum > 0) {
+		return 0, false
+	}
+	return (value / maximum) * 100, true
+}
+
+func parseScaledRating(ratingText string) (string, float64) {
 	ratingText = strings.ToLower(ratingText)
 	ratingText = strings.ReplaceAll(ratingText, "stars", "")
 	ratingText = strings.ReplaceAll(ratingText, "star", "")
 	ratingText = strings.TrimSpace(ratingText)
 
-	if val, err := strconv.ParseFloat(ratingText, 64); err == nil {
-		// If value is ≤ 5, assume 5-star scale
-		if val <= 5 {
-			rating := (val / 5) * 100
-			return strings.TrimSpace(ratingText), rating
-		}
-		// If value is ≤ 10, assume 10-point scale
-		if val <= 10 {
-			rating := val * 10
-			return strings.TrimSpace(ratingText), rating
-		}
-		// Otherwise assume already on 100 scale
-		return strings.TrimSpace(ratingText), val
+	value, err := strconv.ParseFloat(ratingText, 64)
+	if err != nil {
+		return ratingText, 0
 	}
-
-	return ratingText, 0
+	if value <= 5 {
+		return ratingText, (value / 5) * 100
+	}
+	if value <= 10 {
+		return ratingText, value * 10
+	}
+	return ratingText, value
 }
 
 // ExtractTags extracts unique tags from a goquery selection using multiple CSS selectors

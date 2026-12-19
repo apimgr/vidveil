@@ -602,38 +602,41 @@ func ConfigureSystemMetrics(enabled bool, dataPath string) {
 		systemMetricsRegistered = true
 	}
 	initSystemMetricsOnce.Do(func() {
-		refresh := func() {
-			if usage, err := gocpu.Percent(0, false); err == nil && len(usage) > 0 {
-				SystemCPUUsagePercent.Set(usage[0])
-			} else if err != nil {
-				log.Printf("metrics: unable to read system CPU usage: %v", err)
-			}
-			if memory, err := gomem.VirtualMemory(); err == nil {
-				SystemMemoryUsagePercent.Set(memory.UsedPercent)
-				SystemMemoryUsedBytes.Set(float64(memory.Used))
-				SystemMemoryTotalBytes.Set(float64(memory.Total))
-			} else {
-				log.Printf("metrics: unable to read system memory usage: %v", err)
-			}
-			if dataPath != "" {
-				if disk, err := godisk.Usage(dataPath); err == nil {
-					SystemDiskUsagePercent.WithLabelValues(dataPath).Set(disk.UsedPercent)
-					SystemDiskUsedBytes.WithLabelValues(dataPath).Set(float64(disk.Used))
-					SystemDiskTotalBytes.WithLabelValues(dataPath).Set(float64(disk.Total))
-				} else {
-					log.Printf("metrics: unable to read data filesystem usage: %v", err)
-				}
-			}
-		}
-		refresh()
+		refreshSystemMetrics(dataPath)
 		go func() {
 			ticker := time.NewTicker(15 * time.Second)
 			defer ticker.Stop()
 			for range ticker.C {
-				refresh()
+				refreshSystemMetrics(dataPath)
 			}
 		}()
 	})
+}
+
+func refreshSystemMetrics(dataPath string) {
+	if usage, err := gocpu.Percent(0, false); err == nil && len(usage) > 0 {
+		SystemCPUUsagePercent.Set(usage[0])
+	} else if err != nil {
+		log.Printf("metrics: unable to read system CPU usage: %v", err)
+	}
+	if memory, err := gomem.VirtualMemory(); err == nil {
+		SystemMemoryUsagePercent.Set(memory.UsedPercent)
+		SystemMemoryUsedBytes.Set(float64(memory.Used))
+		SystemMemoryTotalBytes.Set(float64(memory.Total))
+	} else {
+		log.Printf("metrics: unable to read system memory usage: %v", err)
+	}
+	if dataPath == "" {
+		return
+	}
+	disk, err := godisk.Usage(dataPath)
+	if err != nil {
+		log.Printf("metrics: unable to read data filesystem usage: %v", err)
+		return
+	}
+	SystemDiskUsagePercent.WithLabelValues(dataPath).Set(disk.UsedPercent)
+	SystemDiskUsedBytes.WithLabelValues(dataPath).Set(float64(disk.Used))
+	SystemDiskTotalBytes.WithLabelValues(dataPath).Set(float64(disk.Total))
 }
 
 // boolGauge maps a boolean state onto the 1/0 gauge encoding AI.md PART 20

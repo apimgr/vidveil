@@ -272,46 +272,9 @@ func normalizeJournalComparison(value any) any {
 }
 
 func applyJournalEntry(ctx context.Context, tx *sql.Tx, databaseDriver Driver, table string, entry mirrorJournalEntry, columns, keyColumns []string, keyValues []any, rowData map[string]any) error {
-	var query string
-	var args []any
-	switch entry.op {
-	case "insert":
-		values, err := journalValues(columns, rowData)
-		if err != nil {
-			return err
-		}
-		query = `INSERT INTO ` + quoteIdentifier(table) + ` (` + quoteIdentifiers(columns) + `) VALUES (` + placeholders(len(columns)) + `)`
-		args = values
-	case "update":
-		if rowData == nil {
-			return errors.New("update journal row is null")
-		}
-		keySet := make(map[string]bool, len(keyColumns))
-		for _, column := range keyColumns {
-			keySet[strings.ToLower(column)] = true
-		}
-		assignments := make([]string, 0, len(columns)-len(keyColumns))
-		for _, column := range columns {
-			if keySet[strings.ToLower(column)] {
-				continue
-			}
-			value, exists := rowData[column]
-			if !exists {
-				return fmt.Errorf("journal row is missing column %q", column)
-			}
-			assignments = append(assignments, quoteIdentifier(column)+" = ?")
-			args = append(args, value)
-		}
-		if len(assignments) == 0 {
-			return nil
-		}
-		query = `UPDATE ` + quoteIdentifier(table) + ` SET ` + strings.Join(assignments, ", ") + ` WHERE ` + keyPredicate(keyColumns)
-		args = append(args, keyValues...)
-	case "delete":
-		query = `DELETE FROM ` + quoteIdentifier(table) + ` WHERE ` + keyPredicate(keyColumns)
-		args = keyValues
-	default:
-		return fmt.Errorf("unsupported journal operation %q", entry.op)
+	query, args, err := journalEntryStatement(table, entry, columns, keyColumns, keyValues, rowData)
+	if err != nil || query == "" {
+		return err
 	}
 	result, err := tx.ExecContext(ctx, translateDatabaseQuery(query, databaseDriver), args...)
 	if err != nil {
@@ -325,6 +288,54 @@ func applyJournalEntry(ctx context.Context, tx *sql.Tx, databaseDriver Driver, t
 		return fmt.Errorf("journal operation affected %d rows, want 1", affected)
 	}
 	return nil
+}
+
+func journalEntryStatement(table string, entry mirrorJournalEntry, columns, keyColumns []string, keyValues []any, rowData map[string]any) (string, []any, error) {
+	switch entry.op {
+	case "insert":
+		values, err := journalValues(columns, rowData)
+		if err != nil {
+			return "", nil, err
+		}
+		query := `INSERT INTO ` + quoteIdentifier(table) + ` (` + quoteIdentifiers(columns) + `) VALUES (` + placeholders(len(columns)) + `)`
+		return query, values, nil
+	case "update":
+		return journalUpdateStatement(table, columns, keyColumns, keyValues, rowData)
+	case "delete":
+		query := `DELETE FROM ` + quoteIdentifier(table) + ` WHERE ` + keyPredicate(keyColumns)
+		return query, keyValues, nil
+	default:
+		return "", nil, fmt.Errorf("unsupported journal operation %q", entry.op)
+	}
+}
+
+func journalUpdateStatement(table string, columns, keyColumns []string, keyValues []any, rowData map[string]any) (string, []any, error) {
+	if rowData == nil {
+		return "", nil, errors.New("update journal row is null")
+	}
+	keySet := make(map[string]bool, len(keyColumns))
+	for _, column := range keyColumns {
+		keySet[strings.ToLower(column)] = true
+	}
+	assignments := make([]string, 0, len(columns)-len(keyColumns))
+	args := make([]any, 0, len(columns)-len(keyColumns)+len(keyValues))
+	for _, column := range columns {
+		if keySet[strings.ToLower(column)] {
+			continue
+		}
+		value, exists := rowData[column]
+		if !exists {
+			return "", nil, fmt.Errorf("journal row is missing column %q", column)
+		}
+		assignments = append(assignments, quoteIdentifier(column)+" = ?")
+		args = append(args, value)
+	}
+	if len(assignments) == 0 {
+		return "", nil, nil
+	}
+	query := `UPDATE ` + quoteIdentifier(table) + ` SET ` + strings.Join(assignments, ", ") + ` WHERE ` + keyPredicate(keyColumns)
+	args = append(args, keyValues...)
+	return query, args, nil
 }
 
 func (c *readCache) auditJournalConflict(entry mirrorJournalEntry, columns []string, rowData, remoteRow map[string]any) {

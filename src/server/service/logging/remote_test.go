@@ -244,6 +244,102 @@ func TestRemoteSyslogUDPTransportWritesRFC5424Datagram(t *testing.T) {
 	}
 }
 
+func TestRemoteSyslogUnixDatagramTransportWritesRFC5424Message(t *testing.T) {
+	socket := filepath.Join(t.TempDir(), "syslog.sock")
+	listener, err := net.ListenPacket("unixgram", socket)
+	if err != nil {
+		t.Skipf("Unix datagram sockets unavailable: %v", err)
+	}
+	defer func() { _ = listener.Close() }()
+	transport, err := newRemoteSyslogTransport(config.RemoteSyslogConfig{
+		Address: socket, Transport: "udp", AppName: "vidveil", Facility: "user",
+	}, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		buffer := make([]byte, 2048)
+		_ = listener.SetReadDeadline(time.Now().Add(time.Second))
+		n, _, readErr := listener.ReadFrom(buffer)
+		if readErr == nil && !strings.HasPrefix(string(buffer[:n]), "<14>1 ") {
+			readErr = fmt.Errorf("datagram %q does not start with RFC 5424 PRI/version", buffer[:n])
+		}
+		done <- readErr
+	}()
+	if err := transport.send([]remoteLogEvent{{timestamp: time.Now(), level: "info", category: "server", message: "ready"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRemoteSyslogUnixStreamTransportUsesOctetCounting(t *testing.T) {
+	socket := filepath.Join(t.TempDir(), "syslog.sock")
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Skipf("Unix stream sockets unavailable: %v", err)
+	}
+	defer func() { _ = listener.Close() }()
+	transport, err := newRemoteSyslogTransport(config.RemoteSyslogConfig{
+		Address: socket, Transport: "tcp", AppName: "vidveil", Facility: "user",
+	}, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := make(chan error, 1)
+	go func() {
+		connection, acceptErr := listener.Accept()
+		if acceptErr != nil {
+			result <- acceptErr
+			return
+		}
+		defer func() { _ = connection.Close() }()
+		reader := bufio.NewReader(connection)
+		lengthText, readErr := reader.ReadString(' ')
+		if readErr != nil {
+			result <- readErr
+			return
+		}
+		length, parseErr := strconv.Atoi(strings.TrimSuffix(lengthText, " "))
+		if parseErr != nil {
+			result <- parseErr
+			return
+		}
+		frame := make([]byte, length)
+		_, readErr = io.ReadFull(reader, frame)
+		if readErr == nil && !strings.HasPrefix(string(frame), "<14>1 ") {
+			readErr = fmt.Errorf("frame %q does not start with RFC 5424 PRI/version", frame)
+		}
+		result <- readErr
+	}()
+	if err := transport.send([]remoteLogEvent{{timestamp: time.Now(), level: "info", category: "server", message: "ready"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-result; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRemoteSyslogRejectsTLSUnixSocket(t *testing.T) {
+	_, err := newRemoteSyslogTransport(config.RemoteSyslogConfig{
+		Address: filepath.Join(t.TempDir(), "syslog.sock"), Transport: "tls", AppName: "vidveil", Facility: "user",
+	}, t.TempDir())
+	if err == nil {
+		t.Fatal("newRemoteSyslogTransport() accepted TLS over a Unix socket")
+	}
+}
+
+func TestRemoteSyslogRejectsInvalidUnixSocketPath(t *testing.T) {
+	_, err := newRemoteSyslogTransport(config.RemoteSyslogConfig{
+		Address: "/run/syslog\nsock", Transport: "udp", AppName: "vidveil", Facility: "user",
+	}, t.TempDir())
+	if err == nil {
+		t.Fatal("newRemoteSyslogTransport() accepted a Unix socket path with a line break")
+	}
+}
+
 func TestRemoteSyslogDefaultsTCPPortAndValidatesAppName(t *testing.T) {
 	tests := []struct {
 		name    string

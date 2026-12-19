@@ -779,6 +779,14 @@ func (m *Manager) Reveal(ctx context.Context, primary Principal, id string) (str
 	if err := m.verifyPrimaryStore(ctx, primary); err != nil {
 		return "", err
 	}
+	encrypted, err := m.encryptedTokenForReveal(ctx, primary, id)
+	if err != nil {
+		return "", err
+	}
+	return m.decryptTokenForReveal(ctx, id, encrypted)
+}
+
+func (m *Manager) encryptedTokenForReveal(ctx context.Context, primary Principal, id string) (string, error) {
 	var encrypted string
 	query := `SELECT token_enc FROM api_tokens WHERE ` + m.idColumn + ` = ? AND owner_id = ? AND revoked_at IS NULL`
 	if err := m.queryRow(ctx, query, []any{id, primary.OwnerID}, &encrypted); err != nil {
@@ -787,6 +795,10 @@ func (m *Manager) Reveal(ctx context.Context, primary Principal, id string) (str
 		}
 		return "", fmt.Errorf("read token for reveal: %w", err)
 	}
+	return encrypted, nil
+}
+
+func (m *Manager) decryptTokenForReveal(ctx context.Context, id, encrypted string) (string, error) {
 	currentKey := m.currentEncryptionKey()
 	token, err := DecryptToken(currentKey, encrypted)
 	if err != nil {

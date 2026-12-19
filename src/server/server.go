@@ -2020,49 +2020,34 @@ func requestLogMiddlewareWithDetails(next http.Handler, logger *logging.AppLogge
 		if ww.Status() >= http.StatusOK && ww.Status() < http.StatusMultipleChoices && successfulHealthPath(r.URL.Path) {
 			return
 		}
-
-		scheme := "http"
-		if r.TLS != nil {
-			scheme = "https"
-		}
-		reqID := middleware.GetReqID(r.Context())
-		// Per AI.md PART 31 never log the Tor daemon's loopback address as a
-		// client identifier — substitute the exported circuit ID (or the
-		// "tor" sentinel when unavailable) for Tor requests
-		clientIP := urlvar.ClientLogLabel(r)
-		requestHost := urlvar.RequestHost(r)
-		requestURI := outsan.RedactURL(r.URL.RequestURI())
-		latency := time.Since(start)
-		details := accessLogDetails(r, requestHost, requestURI, latency)
-		if detailsProvider != nil {
-			details = detailsProvider(r, latency)
-		}
-		if logger != nil {
-			logger.AccessWithDetails(
-				r.Method,
-				requestURI,
-				r.Proto,
-				clientIP,
-				r.Referer(),
-				r.UserAgent(),
-				ww.Status(),
-				ww.BytesWritten(),
-				reqID,
-				details,
-			)
-		}
-		source := ""
-		if mcpserver.IsInternalDispatch(r.Context()) {
-			source = " source=mcp"
-		}
-		log.Printf("[%s/%s] %q from %s - %d %dB in %s%s",
-			requestHost, reqID,
-			fmt.Sprintf("%s %s://%s%s %s", r.Method, scheme, requestHost, requestURI, r.Proto),
-			clientIP,
-			ww.Status(), ww.BytesWritten(),
-			latency, source,
-		)
+		writeRequestLogEntry(r, logger, detailsProvider, time.Since(start), ww.Status(), ww.BytesWritten())
 	})
+}
+
+func writeRequestLogEntry(r *http.Request, logger *logging.AppLogger, detailsProvider func(*http.Request, time.Duration) logging.AccessLogDetails, latency time.Duration, status, size int) {
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	reqID := middleware.GetReqID(r.Context())
+	// Per AI.md PART 31, never log the Tor daemon's loopback address as a
+	// client identifier; substitute the exported circuit ID or "tor" sentinel.
+	clientIP := urlvar.ClientLogLabel(r)
+	requestHost := urlvar.RequestHost(r)
+	requestURI := outsan.RedactURL(r.URL.RequestURI())
+	details := accessLogDetails(r, requestHost, requestURI, latency)
+	if detailsProvider != nil {
+		details = detailsProvider(r, latency)
+	}
+	if logger != nil {
+		logger.AccessWithDetails(r.Method, requestURI, r.Proto, clientIP, r.Referer(), r.UserAgent(), status, size, reqID, details)
+	}
+	source := ""
+	if mcpserver.IsInternalDispatch(r.Context()) {
+		source = " source=mcp"
+	}
+	log.Printf("[%s/%s] %q from %s - %d %dB in %s%s", requestHost, reqID,
+		fmt.Sprintf("%s %s://%s%s %s", r.Method, scheme, requestHost, requestURI, r.Proto), clientIP, status, size, latency, source)
 }
 
 func (s *Server) accessLogDetails(r *http.Request, latency time.Duration) logging.AccessLogDetails {

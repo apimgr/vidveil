@@ -131,52 +131,56 @@ func trackingCSPOrigins(cfg config.TrackingConfig) (scripts, connections []strin
 	if !trackingConfigured(cfg) {
 		return nil, nil
 	}
-	add := func(origin string) {
-		if origin == "" {
-			return
+	add := func(origins ...string) {
+		for _, origin := range origins {
+			scripts, connections = appendTrackingOrigin(scripts, connections, origin)
 		}
-		for _, existing := range scripts {
-			if existing == origin {
-				return
-			}
-		}
-		scripts = append(scripts, origin)
-		connections = append(connections, origin)
-	}
-	providerOrigin := func(raw string) string {
-		parsed, err := url.Parse(raw)
-		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
-			return ""
-		}
-		return parsed.Scheme + "://" + parsed.Host
 	}
 	switch strings.ToLower(cfg.Type) {
 	case "google":
-		add("https://www.googletagmanager.com")
-		add("https://www.google-analytics.com")
+		add("https://www.googletagmanager.com", "https://www.google-analytics.com")
 	case "matomo", "piwik", "owa", "umami":
-		add(providerOrigin(cfg.URL))
+		add(trackingProviderOrigin(cfg.URL))
 	case "fathom":
 		if cfg.URL != "" {
-			add(providerOrigin(cfg.URL))
+			add(trackingProviderOrigin(cfg.URL))
 		} else {
-			add("https://cdn.usefathom.com")
-			add("https://api.usefathom.com")
+			add("https://cdn.usefathom.com", "https://api.usefathom.com")
 		}
 	case "plausible":
 		if cfg.URL != "" {
-			add(providerOrigin(cfg.URL))
+			add(trackingProviderOrigin(cfg.URL))
 		} else {
 			add("https://plausible.io")
 		}
 	case "simple":
-		add("https://scripts.simpleanalyticscdn.com")
-		add("https://queue.simpleanalyticscdn.com")
+		add("https://scripts.simpleanalyticscdn.com", "https://queue.simpleanalyticscdn.com")
 	case "cloudflare":
-		add("https://static.cloudflareinsights.com")
-		add("https://cloudflareinsights.com")
+		add("https://static.cloudflareinsights.com", "https://cloudflareinsights.com")
 	}
 	return scripts, connections
+}
+
+func appendTrackingOrigin(scripts, connections []string, origin string) ([]string, []string) {
+	if origin == "" {
+		return scripts, connections
+	}
+	for _, existing := range scripts {
+		if existing == origin {
+			return scripts, connections
+		}
+	}
+	scripts = append(scripts, origin)
+	connections = append(connections, origin)
+	return scripts, connections
+}
+
+func trackingProviderOrigin(raw string) string {
+	parsed, err := url.Parse(raw)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		return ""
+	}
+	return parsed.Scheme + "://" + parsed.Host
 }
 
 func TrackingCSPOrigins(cfg config.TrackingConfig, r *http.Request) (scripts, connections []string) {

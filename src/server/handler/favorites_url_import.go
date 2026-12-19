@@ -44,18 +44,6 @@ func parseFavoriteImportURLs(reader io.Reader) ([]string, error) {
 
 	seen := make(map[string]struct{})
 	urls := make([]string, 0)
-	add := func(raw string) {
-		raw = strings.TrimSpace(strings.TrimRight(raw, `.,;:!?)]}"'`))
-		parsed, parseErr := url.Parse(raw)
-		if parseErr != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Hostname() == "" || parsed.User != nil {
-			return
-		}
-		if _, exists := seen[raw]; exists {
-			return
-		}
-		seen[raw] = struct{}{}
-		urls = append(urls, raw)
-	}
 
 	if strings.Contains(strings.ToLower(string(content)), "<") {
 		doc, parseErr := html.Parse(strings.NewReader(string(content)))
@@ -67,7 +55,7 @@ func parseFavoriteImportURLs(reader io.Reader) ([]string, error) {
 			if node.Type == html.ElementNode && node.Data == "a" {
 				for _, attr := range node.Attr {
 					if attr.Key == "href" {
-						add(attr.Val)
+						rememberFavoriteImportURL(attr.Val, seen, &urls)
 					}
 				}
 			}
@@ -78,12 +66,25 @@ func parseFavoriteImportURLs(reader io.Reader) ([]string, error) {
 		visit(doc)
 	}
 	for _, match := range importURLPattern.FindAll(content, maxFavoriteImportURLs+1) {
-		add(string(match))
+		rememberFavoriteImportURL(string(match), seen, &urls)
 	}
 	if len(urls) > maxFavoriteImportURLs {
 		return nil, fmt.Errorf("favorites import exceeds %d URLs", maxFavoriteImportURLs)
 	}
 	return urls, nil
+}
+
+func rememberFavoriteImportURL(raw string, seen map[string]struct{}, urls *[]string) {
+	raw = strings.TrimSpace(strings.TrimRight(raw, `.,;:!?)]}"'`))
+	parsed, err := url.Parse(raw)
+	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Hostname() == "" || parsed.User != nil {
+		return
+	}
+	if _, exists := seen[raw]; exists {
+		return
+	}
+	seen[raw] = struct{}{}
+	*urls = append(*urls, raw)
 }
 
 func (h *SearchHandler) importFavoriteURLs(ctx context.Context, urls []string) []importFavoriteEntry {
@@ -280,53 +281,66 @@ func extractFavoriteMetadata(body []byte) (title, description, thumbnail, previe
 	if err != nil {
 		return "", "", "", ""
 	}
-	var visit func(*html.Node)
-	visit = func(node *html.Node) {
-		if node.Type == html.ElementNode {
-			if node.Data == "video" || (node.Data == "source" && node.Parent != nil && node.Parent.Data == "video") {
-				if value, exists := favoriteHTMLAttribute(node, "src"); exists && preview == "" {
-					preview = value
-				}
-			}
-			if node.Data == "title" && title == "" && node.FirstChild != nil {
-				title = strings.TrimSpace(node.FirstChild.Data)
-			}
-			if node.Data == "meta" {
-				var key, value string
-				for _, attr := range node.Attr {
-					switch strings.ToLower(attr.Key) {
-					case "property", "name":
-						key = strings.ToLower(attr.Val)
-					case "content":
-						value = strings.TrimSpace(attr.Val)
-					}
-				}
-				switch key {
-				case "og:title", "twitter:title":
-					if value != "" {
-						title = value
-					}
-				case "og:description", "description", "twitter:description":
-					if description == "" {
-						description = value
-					}
-				case "og:image", "twitter:image":
-					if thumbnail == "" {
-						thumbnail = value
-					}
-				case "og:video", "og:video:url", "og:video:secure_url", "twitter:player:stream":
-					if preview == "" {
-						preview = value
-					}
-				}
-			}
+	metadata := favoritePageMetadata{}
+	collectFavoritePageMetadata(doc, &metadata)
+	return metadata.title, metadata.description, metadata.thumbnail, metadata.preview
+}
+
+type favoritePageMetadata struct {
+	title, description, thumbnail, preview string
+}
+
+func collectFavoritePageMetadata(node *html.Node, metadata *favoritePageMetadata) {
+	if node.Type == html.ElementNode {
+		collectFavoriteElementMetadata(node, metadata)
+	}
+	for child := node.FirstChild; child != nil; child = child.NextSibling {
+		collectFavoritePageMetadata(child, metadata)
+	}
+}
+
+func collectFavoriteElementMetadata(node *html.Node, metadata *favoritePageMetadata) {
+	if (node.Data == "video" || (node.Data == "source" && node.Parent != nil && node.Parent.Data == "video")) && metadata.preview == "" {
+		metadata.preview, _ = favoriteHTMLAttribute(node, "src")
+	}
+	if node.Data == "title" && metadata.title == "" && node.FirstChild != nil {
+		metadata.title = strings.TrimSpace(node.FirstChild.Data)
+	}
+	if node.Data != "meta" {
+		return
+	}
+	key, value := favoriteMetaKeyAndValue(node)
+	switch key {
+	case "og:title", "twitter:title":
+		if value != "" {
+			metadata.title = value
 		}
-		for child := node.FirstChild; child != nil; child = child.NextSibling {
-			visit(child)
+	case "og:description", "description", "twitter:description":
+		if metadata.description == "" {
+			metadata.description = value
+		}
+	case "og:image", "twitter:image":
+		if metadata.thumbnail == "" {
+			metadata.thumbnail = value
+		}
+	case "og:video", "og:video:url", "og:video:secure_url", "twitter:player:stream":
+		if metadata.preview == "" {
+			metadata.preview = value
 		}
 	}
-	visit(doc)
-	return title, description, thumbnail, preview
+}
+
+func favoriteMetaKeyAndValue(node *html.Node) (string, string) {
+	var key, value string
+	for _, attr := range node.Attr {
+		switch strings.ToLower(attr.Key) {
+		case "property", "name":
+			key = strings.ToLower(attr.Val)
+		case "content":
+			value = strings.TrimSpace(attr.Val)
+		}
+	}
+	return key, value
 }
 
 func favoriteHTMLAttribute(node *html.Node, key string) (string, bool) {

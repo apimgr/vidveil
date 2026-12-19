@@ -67,13 +67,7 @@ func (s *Server) ownerTokenPrincipal(w http.ResponseWriter, r *http.Request, act
 		handler.SendLocalizedError(w, r, "SERVER_ERROR", "error.server")
 		return apitoken.Principal{}, false
 	}
-	var principal apitoken.Principal
-	var err error
-	if httputil.IsHeadRequest(r) {
-		principal, err = s.tokenManager.ValidateReadOnly(r.Context(), token)
-	} else {
-		principal, err = s.tokenManager.Authenticate(r.Context(), token)
-	}
+	principal, err := s.authenticateOwnerToken(r, token)
 	if err != nil {
 		svcmetrics.RecordAuthAttempt(r, "owner_token", "failure")
 		if sensitive && !s.allowStrictTokenAction(w, strictIdentity) {
@@ -93,6 +87,13 @@ func (s *Server) ownerTokenPrincipal(w http.ResponseWriter, r *http.Request, act
 		return apitoken.Principal{}, false
 	}
 	return principal, true
+}
+
+func (s *Server) authenticateOwnerToken(r *http.Request, token string) (apitoken.Principal, error) {
+	if httputil.IsHeadRequest(r) {
+		return s.tokenManager.ValidateReadOnly(r.Context(), token)
+	}
+	return s.tokenManager.Authenticate(r.Context(), token)
 }
 
 func (s *Server) allowStrictTokenAction(w http.ResponseWriter, identity string) bool {

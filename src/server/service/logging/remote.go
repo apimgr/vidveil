@@ -660,28 +660,18 @@ func newRemoteSyslogTransport(cfg config.RemoteSyslogConfig, configDir string) (
 	if strings.TrimSpace(cfg.Address) == "" {
 		return nil, errors.New("address is required when enabled")
 	}
-	if _, _, err := net.SplitHostPort(cfg.Address); err != nil {
-		port := ""
-		switch cfg.Transport {
-		case "udp":
-			port = "514"
-		case "tls":
-			port = "6514"
-		case "tcp":
-			port = "514"
+	if strings.HasPrefix(cfg.Address, "/") {
+		if err := validateUnixSyslogConfig(cfg); err != nil {
+			return nil, err
 		}
-		if port == "" {
-			return nil, errors.New("address must include a valid host and port")
-		}
-		if net.ParseIP(strings.Trim(cfg.Address, "[]")) != nil {
-			cfg.Address = net.JoinHostPort(strings.Trim(cfg.Address, "[]"), port)
-		} else if !strings.Contains(cfg.Address, ":") {
-			cfg.Address = net.JoinHostPort(cfg.Address, port)
-		} else {
-			return nil, fmt.Errorf("address must include a valid host and port: %w", err)
-		}
+		return &remoteSyslogTransport{cfg: cfg, address: cfg.Address}, nil
 	}
-	host, port, err := net.SplitHostPort(cfg.Address)
+	address, err := normalizeSyslogNetworkAddress(cfg.Address, cfg.Transport)
+	if err != nil {
+		return nil, err
+	}
+	cfg.Address = address
+	host, port, err := net.SplitHostPort(address)
 	if err != nil || host == "" {
 		return nil, errors.New("address must contain a valid host and port")
 	}
@@ -694,11 +684,8 @@ func newRemoteSyslogTransport(cfg config.RemoteSyslogConfig, configDir string) (
 	default:
 		return nil, errors.New("transport must be udp, tcp, or tls")
 	}
-	if !validRFC5424AppName(cfg.AppName) {
-		return nil, errors.New("app_name must be 1 to 48 printable RFC 5424 characters")
-	}
-	if _, ok := syslogFacilities[cfg.Facility]; !ok {
-		return nil, errors.New("facility must be a recognized syslog facility")
+	if err := validateRemoteSyslogMessageConfig(cfg); err != nil {
+		return nil, err
 	}
 	transport := &remoteSyslogTransport{cfg: cfg, address: cfg.Address}
 	if cfg.Transport == "tls" {
@@ -709,6 +696,48 @@ func newRemoteSyslogTransport(cfg config.RemoteSyslogConfig, configDir string) (
 		transport.tlsConfig = tlsConfig
 	}
 	return transport, nil
+}
+
+func normalizeSyslogNetworkAddress(address, transport string) (string, error) {
+	if _, _, err := net.SplitHostPort(address); err == nil {
+		return address, nil
+	}
+	port := map[string]string{"udp": "514", "tcp": "514", "tls": "6514"}[transport]
+	if port == "" {
+		return "", errors.New("address must include a valid host and port")
+	}
+	trimmed := strings.Trim(address, "[]")
+	if net.ParseIP(trimmed) != nil {
+		return net.JoinHostPort(trimmed, port), nil
+	}
+	if !strings.Contains(address, ":") {
+		return net.JoinHostPort(address, port), nil
+	}
+	_, _, err := net.SplitHostPort(address)
+	return "", fmt.Errorf("address must include a valid host and port: %w", err)
+}
+
+func validateUnixSyslogConfig(cfg config.RemoteSyslogConfig) error {
+	if cfg.Transport == "tls" {
+		return errors.New("tls transport does not support Unix socket paths")
+	}
+	if cfg.Transport != "udp" && cfg.Transport != "tcp" {
+		return errors.New("transport must be udp, tcp, or tls")
+	}
+	if strings.ContainsAny(cfg.Address, "\r\n") || strings.ContainsRune(cfg.Address, 0) {
+		return errors.New("unix socket path contains an invalid character")
+	}
+	return validateRemoteSyslogMessageConfig(cfg)
+}
+
+func validateRemoteSyslogMessageConfig(cfg config.RemoteSyslogConfig) error {
+	if !validRFC5424AppName(cfg.AppName) {
+		return errors.New("app_name must be 1 to 48 printable RFC 5424 characters")
+	}
+	if _, ok := syslogFacilities[cfg.Facility]; !ok {
+		return errors.New("facility must be a recognized syslog facility")
+	}
+	return nil
 }
 
 func validRFC5424AppName(value string) bool {
@@ -737,45 +766,61 @@ func buildRemoteSyslogTLS(cfg config.RemoteSyslogTLS, configDir, address string)
 	}
 	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12, ServerName: parsedHost, InsecureSkipVerify: !verifyPeer} // #nosec G402 -- explicit operator opt-out is supported by AI.md.
 	if cfg.CAFile != "" {
-		path, err := resolveSyslogTLSFile(sslDir, cfg.CAFile, false)
+		pool, err := loadSyslogRootCAs(sslDir, cfg.CAFile)
 		if err != nil {
 			return nil, err
-		}
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return nil, fmt.Errorf("read custom CA: %w", err)
-		}
-		pool, err := x509.SystemCertPool()
-		if err != nil || pool == nil {
-			pool = x509.NewCertPool()
-		}
-		if !pool.AppendCertsFromPEM(data) {
-			return nil, errors.New("custom CA file contains no valid certificates")
 		}
 		tlsCfg.RootCAs = pool
 	}
 	if cfg.ClientCertFile != "" || cfg.ClientKeyFile != "" {
-		if cfg.ClientCertFile == "" || cfg.ClientKeyFile == "" {
-			return nil, errors.New("client_cert_file and client_key_file must be configured together")
-		}
-		certPath, err := resolveSyslogTLSFile(sslDir, cfg.ClientCertFile, false)
+		certificate, err := loadSyslogClientCertificate(sslDir, cfg.ClientCertFile, cfg.ClientKeyFile)
 		if err != nil {
 			return nil, err
-		}
-		keyPath, err := resolveSyslogTLSFile(sslDir, cfg.ClientKeyFile, true)
-		if err != nil {
-			return nil, err
-		}
-		if err := os.Chmod(keyPath, 0600); err != nil {
-			return nil, fmt.Errorf("secure client private key: %w", err)
-		}
-		certificate, err := tls.LoadX509KeyPair(certPath, keyPath)
-		if err != nil {
-			return nil, fmt.Errorf("load client certificate and key: %w", err)
 		}
 		tlsCfg.Certificates = []tls.Certificate{certificate}
 	}
 	return tlsCfg, nil
+}
+
+func loadSyslogRootCAs(sslDir, caFile string) (*x509.CertPool, error) {
+	path, err := resolveSyslogTLSFile(sslDir, caFile, false)
+	if err != nil {
+		return nil, err
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read custom CA: %w", err)
+	}
+	pool, err := x509.SystemCertPool()
+	if err != nil || pool == nil {
+		pool = x509.NewCertPool()
+	}
+	if !pool.AppendCertsFromPEM(data) {
+		return nil, errors.New("custom CA file contains no valid certificates")
+	}
+	return pool, nil
+}
+
+func loadSyslogClientCertificate(sslDir, certFile, keyFile string) (tls.Certificate, error) {
+	if certFile == "" || keyFile == "" {
+		return tls.Certificate{}, errors.New("client_cert_file and client_key_file must be configured together")
+	}
+	certPath, err := resolveSyslogTLSFile(sslDir, certFile, false)
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	keyPath, err := resolveSyslogTLSFile(sslDir, keyFile, true)
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	if err := os.Chmod(keyPath, 0600); err != nil {
+		return tls.Certificate{}, fmt.Errorf("secure client private key: %w", err)
+	}
+	certificate, err := tls.LoadX509KeyPair(certPath, keyPath)
+	if err != nil {
+		return tls.Certificate{}, fmt.Errorf("load client certificate and key: %w", err)
+	}
+	return certificate, nil
 }
 
 func resolveSyslogTLSFile(sslDir, configured string, private bool) (string, error) {
@@ -835,7 +880,11 @@ func (s *remoteSyslogTransport) send(events []remoteLogEvent) (retErr error) {
 		dialer := &net.Dialer{Timeout: 5 * time.Second}
 		connection, err = tls.DialWithDialer(dialer, "tcp", s.address, s.tlsConfig)
 	} else {
-		connection, err = net.DialTimeout(s.cfg.Transport, s.address, 5*time.Second)
+		network := s.cfg.Transport
+		if strings.HasPrefix(s.address, "/") {
+			network = map[string]string{"udp": "unixgram", "tcp": "unix"}[s.cfg.Transport]
+		}
+		connection, err = net.DialTimeout(network, s.address, 5*time.Second)
 	}
 	if err != nil {
 		return fmt.Errorf("connect remote syslog: %w", err)

@@ -1024,42 +1024,10 @@ func parseCronSchedule(schedule string) (cronSchedule, error) {
 // parseCronField expands one cron field (supports *, */n, n, n-m, n,m,...)
 func parseCronField(field string, min, max int) ([]int, error) {
 	set := make(map[int]struct{})
-
 	for _, part := range strings.Split(field, ",") {
-		step := 1
-		// Handle step syntax: */n or range/n
-		if idx := strings.Index(part, "/"); idx >= 0 {
-			s, err := strconv.Atoi(part[idx+1:])
-			if err != nil || s < 1 {
-				return nil, fmt.Errorf("invalid step in %q", part)
-			}
-			step = s
-			part = part[:idx]
-		}
-
-		var lo, hi int
-		if part == "*" {
-			lo, hi = min, max
-		} else if idx := strings.Index(part, "-"); idx >= 0 {
-			var err error
-			lo, err = strconv.Atoi(part[:idx])
-			if err != nil {
-				return nil, fmt.Errorf("invalid range start in %q", part)
-			}
-			hi, err = strconv.Atoi(part[idx+1:])
-			if err != nil {
-				return nil, fmt.Errorf("invalid range end in %q", part)
-			}
-		} else {
-			v, err := strconv.Atoi(part)
-			if err != nil {
-				return nil, fmt.Errorf("invalid value %q", part)
-			}
-			lo, hi = v, v
-		}
-
-		if lo < min || hi > max || lo > hi {
-			return nil, fmt.Errorf("value out of range [%d-%d] in %q", min, max, part)
+		lo, hi, step, err := parseCronPart(part, min, max)
+		if err != nil {
+			return nil, err
 		}
 		for v := lo; v <= hi; v += step {
 			set[v] = struct{}{}
@@ -1072,6 +1040,48 @@ func parseCronField(field string, min, max int) ([]int, error) {
 	}
 	sort.Ints(result)
 	return result, nil
+}
+
+func parseCronPart(part string, min, max int) (int, int, int, error) {
+	step := 1
+	if idx := strings.Index(part, "/"); idx >= 0 {
+		parsedStep, err := strconv.Atoi(part[idx+1:])
+		if err != nil || parsedStep < 1 {
+			return 0, 0, 0, fmt.Errorf("invalid step in %q", part)
+		}
+		step = parsedStep
+		part = part[:idx]
+	}
+	lo, hi, err := parseCronRange(part, min, max)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	if lo < min || hi > max || lo > hi {
+		return 0, 0, 0, fmt.Errorf("value out of range [%d-%d] in %q", min, max, part)
+	}
+	return lo, hi, step, nil
+}
+
+func parseCronRange(part string, min, max int) (int, int, error) {
+	if part == "*" {
+		return min, max, nil
+	}
+	if idx := strings.Index(part, "-"); idx >= 0 {
+		lo, err := strconv.Atoi(part[:idx])
+		if err != nil {
+			return 0, 0, fmt.Errorf("invalid range start in %q", part)
+		}
+		hi, err := strconv.Atoi(part[idx+1:])
+		if err != nil {
+			return 0, 0, fmt.Errorf("invalid range end in %q", part)
+		}
+		return lo, hi, nil
+	}
+	value, err := strconv.Atoi(part)
+	if err != nil {
+		return 0, 0, fmt.Errorf("invalid value %q", part)
+	}
+	return value, value, nil
 }
 
 // parseInterval converts schedule string to duration per AI.md PART 18.

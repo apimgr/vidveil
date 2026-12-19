@@ -2755,10 +2755,7 @@ func LoadAppConfig(configDir, dataDir string, runtimeOverrides ...RuntimeConfig)
 	}
 
 	legacySecrets := migrateLegacyConfigLayout(configPath)
-	configConflict := legacySecrets[configConflictMigrationMarker] == "true"
-	delete(legacySecrets, configConflictMigrationMarker)
-	configMigrationDegraded := legacySecrets[configMigrationDegradedMarker] == "true"
-	delete(legacySecrets, configMigrationDegradedMarker)
+	configConflict, configMigrationDegraded := takeConfigMigrationMarkers(legacySecrets)
 
 	secretsPath := filepath.Join(paths.Config, "secrets.yml")
 	secretsUnreadable := secretsFileUnreadable(secretsPath)
@@ -2800,6 +2797,14 @@ func LoadAppConfig(configDir, dataDir string, runtimeOverrides ...RuntimeConfig)
 	}
 	warnChangedConnectionEnvironment(cfg)
 	return cfg, configPath, nil
+}
+
+func takeConfigMigrationMarkers(legacySecrets map[string]string) (bool, bool) {
+	configConflict := legacySecrets[configConflictMigrationMarker] == "true"
+	delete(legacySecrets, configConflictMigrationMarker)
+	configMigrationDegraded := legacySecrets[configMigrationDegradedMarker] == "true"
+	delete(legacySecrets, configMigrationDegradedMarker)
+	return configConflict, configMigrationDegraded
 }
 
 func prepareAppConfigFile(configDir, dataDir string) (*AppPaths, string, os.FileMode, error) {
@@ -3651,6 +3656,13 @@ func enforceConfigPermissions(configPath string) error {
 	if _, err := secureConfigFileMode(configPath, baseInfo, false); err != nil {
 		return err
 	}
+	if err := enforceSecretsConfigPermissions(configDir); err != nil {
+		return err
+	}
+	return enforceConfigDropinPermissions(configDir)
+}
+
+func enforceSecretsConfigPermissions(configDir string) error {
 	secretsPath := filepath.Join(configDir, "secrets.yml")
 	if info, err := os.Lstat(secretsPath); err == nil {
 		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
@@ -3662,6 +3674,10 @@ func enforceConfigPermissions(configPath string) error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("inspect secrets.yml: %w", err)
 	}
+	return nil
+}
+
+func enforceConfigDropinPermissions(configDir string) error {
 	dropDir, err := configDropinDir(configDir)
 	if err != nil {
 		return fmt.Errorf("resolve configuration drop-ins: %w", err)
@@ -5133,6 +5149,9 @@ func validateRemoteSyslogConfig(syslog *RemoteSyslogConfig, defaults RemoteSyslo
 }
 
 func invalidRemoteSyslogConfig(syslog *RemoteSyslogConfig) bool {
+	if strings.HasPrefix(syslog.Address, "/") {
+		return strings.ContainsAny(syslog.Address, "\r\n") || strings.ContainsRune(syslog.Address, 0) || syslog.Transport == "tls" || (syslog.Transport != "udp" && syslog.Transport != "tcp") || !validRemoteSyslogAppName(syslog.AppName) || !allowedRemoteSyslogFacilities[syslog.Facility]
+	}
 	host, port, addressErr := net.SplitHostPort(syslog.Address)
 	invalid := strings.TrimSpace(syslog.Address) == "" || strings.ContainsAny(syslog.Address, "\r\n") || (addressErr != nil && strings.Contains(syslog.Address, ":") && net.ParseIP(strings.Trim(syslog.Address, "[]")) == nil)
 	if addressErr == nil {

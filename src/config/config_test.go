@@ -260,6 +260,27 @@ func TestRemoteSyslogAllowsDefaultTCPPortAndRejectsInvalidAppName(t *testing.T) 
 	}
 }
 
+func TestRemoteSyslogUnixSocketValidation(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		transport string
+		wantOn    bool
+	}{
+		{name: "udp socket", transport: "udp", wantOn: true},
+		{name: "tcp socket", transport: "tcp", wantOn: true},
+		{name: "tls socket", transport: "tls"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			cfg := DefaultAppConfig()
+			cfg.Server.Logs.Remote.Syslog = RemoteSyslogConfig{Enabled: true, Address: filepath.Join(t.TempDir(), "syslog.sock"), Transport: test.transport, AppName: "vidveil", Facility: "user"}
+			validateConfig(cfg)
+			if got := cfg.Server.Logs.Remote.Syslog.Enabled; got != test.wantOn {
+				t.Fatalf("syslog enabled = %t, want %t", got, test.wantOn)
+			}
+		})
+	}
+}
+
 func TestSecurityDataDirResolvesConfiguredRoot(t *testing.T) {
 	dataDir := t.TempDir()
 	cfg := DefaultAppConfig()

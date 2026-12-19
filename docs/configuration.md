@@ -342,11 +342,15 @@ Choose `none`, `bearer`, or `basic` authentication. The bearer token, username,
 and password are secrets stored only in `secrets.yml`, not in the URL. HTTPS is
 recommended; HTTP is suitable only on a trusted network.
 
-For remote syslog, configure `log.syslog.address` and choose
-`udp`, `tcp`, or `tls`. Messages use RFC 5424. UDP defaults to port 514; TLS
-defaults to 6514. Plain TCP defaults to port 514 when no port is supplied. Plain UDP and TCP
-provide neither confidentiality nor peer authentication. TLS verifies the peer
-by default, requires TLS 1.2 or newer, and may use a custom CA and mutual TLS
+For remote syslog, configure `log.syslog.address` and choose `udp`, `tcp`, or
+`tls`. Addresses may be a host, `host:port`, a bracketed IPv6 address with an
+optional port, or an absolute Unix socket path. A missing network port defaults
+to 514 for UDP/TCP or 6514 for TLS. UDP sends one RFC 5426 datagram per
+message. TCP uses RFC 6587 octet-counting framing; TLS uses RFC 5425 over TCP.
+Unix socket paths use datagrams for UDP and octet-counted streams for TCP; TLS
+cannot use a Unix socket. Messages use RFC 5424. Plain UDP and TCP provide
+neither confidentiality nor peer authentication. TLS verifies the peer by
+default, requires TLS 1.2 or newer, and may use a custom CA and mutual TLS
 client certificate. Relative TLS file paths resolve from `{config_dir}/ssl/`;
 the resolved files must remain inside `{config_dir}` and must be regular files,
 not symlinks. The client private key must have mode `0600`. Backups include
@@ -664,7 +668,7 @@ converted into a global setting.
 | `log.debug.type` | string | `text` | No | Debug log format |
 | `log.syslog.enabled` | boolean | `false` | No | requires a valid address when enabled |
 | `log.syslog.forward_debug` | boolean | `false` | No | true also forwards the debug stream to this sink only |
-| `log.syslog.address` | string | `""` | No | Syslog target `address:port` or Unix socket path; empty = no syslog |
+| `log.syslog.address` | string | `""` | No | Syslog target: host, `host:port`, bracketed IPv6 address, or absolute Unix socket path; an omitted network port uses the transport default; empty = no syslog |
 | `log.syslog.transport` | string | `udp` | No | `udp`, `tcp` or `tls` |
 | `log.syslog.app_name` | string | `"{project_name}"` | No | Syslog APP-NAME |
 | `log.syslog.facility` | string | `user` | No | Syslog facility |

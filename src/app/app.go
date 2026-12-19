@@ -4833,35 +4833,29 @@ func handleMaintenanceRestore(arg, configDir, dataDir string, maint *maintenance
 	paths := config.GetAppPaths(configDir, dataDir)
 	binaryName := filepath.Base(os.Args[0])
 	if err := authorizeRestore(configDir, dataDir); err != nil {
-		fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" %v\n", err)
-		requestExit(1)
+		reportMaintenanceRestoreError("%v", err)
 	}
 	if err := restorePreflight(paths.PIDFile, binaryName); err != nil {
-		fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" %v\n", err)
-		requestExit(1)
+		reportMaintenanceRestoreError("%v", err)
 	}
 	if !confirmMaintenanceRestore(arg) {
 		return
 	}
 	archive, err := resolveMaintenanceRestoreArchive(arg, maint)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Restore operation failed: %v\n", err)
-		requestExit(1)
+		reportMaintenanceRestoreError("Restore operation failed: %v", err)
 	}
 	archivePassword, newBackupPassword, err := maintenanceRestorePasswords(archive, os.Getenv, promptPassword, term.IsTerminal(int(os.Stdin.Fd())))
 	if err != nil {
-		fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Restore operation failed: %v\n", err)
-		requestExit(1)
+		reportMaintenanceRestoreError("Restore operation failed: %v", err)
 	}
 	appConfig, _, err := config.LoadAppConfig(configDir, dataDir)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Failed to load configuration: %v\n", err)
-		requestExit(1)
+		reportMaintenanceRestoreError("Failed to load configuration: %v", err)
 	}
 	configureMaintenanceDatabaseCache(maint, appConfig, dataDir)
 	if err := maint.ConfigureRestore(appConfig.Server.Restore); err != nil {
-		fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Invalid restore limits: %v\n", err)
-		requestExit(1)
+		reportMaintenanceRestoreError("Invalid restore limits: %v", err)
 	}
 	restoreLogger, loggerErr := logging.NewAppLogger(appConfig)
 	if loggerErr != nil {
@@ -4875,12 +4869,16 @@ func handleMaintenanceRestore(arg, configDir, dataDir string, maint *maintenance
 		defer func() { _ = restoreDBManager.Close() }()
 	}
 	if err := executeMaintenanceRestore(archive, archivePassword, newBackupPassword, maint, restoreDBManager, configDir, dataDir); err != nil {
-		fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Restore operation failed: %v\n", err)
-		requestExit(1)
+		reportMaintenanceRestoreError("Restore operation failed: %v", err)
 	}
 	controller := svcmgr.NewServiceManager(binaryName, "", paths.Config, paths.Data)
 	command, detected := controller.SuggestedStartCommand()
 	fmt.Println(restoreCompletionMessage(command, detected))
+}
+
+func reportMaintenanceRestoreError(format string, err error) {
+	fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+format+"\n", err)
+	requestExit(1)
 }
 
 func confirmMaintenanceRestore(arg string) bool {

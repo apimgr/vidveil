@@ -10,8 +10,10 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/apimgr/vidveil/src/config"
 )
@@ -277,6 +279,49 @@ func TestGetInfo_DisabledStatusReturnsMap(t *testing.T) {
 	info := s.GetInfo()
 	if info == nil {
 		t.Fatal("GetInfo returned nil")
+	}
+}
+
+func TestGetInfoSnapshotDoesNotReacquireTorLock(t *testing.T) {
+	s := newTestService(t)
+	s.status = TorServiceStatusConnected
+	s.startTime = time.Now().Add(-time.Minute)
+	s.mu.RLock()
+
+	writerReady := make(chan struct{})
+	writerLocked := make(chan struct{})
+	go func() {
+		close(writerReady)
+		s.mu.Lock()
+		close(writerLocked)
+		s.mu.Unlock()
+	}()
+	<-writerReady
+	deadline := time.Now().Add(time.Second)
+	for s.mu.TryRLock() {
+		s.mu.RUnlock()
+		if time.Now().After(deadline) {
+			t.Fatal("Tor writer did not queue behind the held read lock")
+		}
+		runtime.Gosched()
+	}
+
+	infoDone := make(chan map[string]interface{}, 1)
+	go func() {
+		infoDone <- s.infoLocked(time.Now())
+	}()
+	select {
+	case info := <-infoDone:
+		s.mu.RUnlock()
+		<-writerLocked
+		if info["uptime"] == nil {
+			t.Fatal("connected Tor info is missing uptime")
+		}
+	case <-time.After(time.Second):
+		s.mu.RUnlock()
+		<-writerLocked
+		<-infoDone
+		t.Fatal("Tor info snapshot blocked on a nested read lock while a writer was queued")
 	}
 }
 

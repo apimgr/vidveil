@@ -250,43 +250,47 @@ func removeUnknownConfigKeys(node *yaml.Node, typ reflect.Type, file, path strin
 	}
 	switch node.Kind {
 	case yaml.MappingNode:
-		if typ.Kind() == reflect.Map {
-			for index := 1; index < len(node.Content); index += 2 {
-				removeUnknownConfigKeys(node.Content[index], typ.Elem(), file, path+"."+node.Content[index-1].Value)
-			}
-			return
-		}
-		if typ.Kind() != reflect.Struct {
-			return
-		}
-		for index := 0; index+1 < len(node.Content); {
-			keyNode, valueNode := node.Content[index], node.Content[index+1]
-			if typ == reflect.TypeOf(WebConfig{}) && keyNode.Value == "cors" && valueNode.Kind == yaml.ScalarNode {
-				index += 2
-				continue
-			}
-			fieldType, known := canonicalRuntimeFieldType(typ, keyNode.Value, path)
-			if !known && path == "limit" {
-				fieldType, known = yamlFieldType(reflect.TypeOf(RateLimitConfig{}), keyNode.Value)
-			}
-			fieldPath := keyNode.Value
-			if path != "" {
-				fieldPath = path + "." + keyNode.Value
-			}
-			if !known {
-				warnUnknownConfigKey(file, fieldPath, keyNode.Line)
-				node.Content = append(node.Content[:index], node.Content[index+2:]...)
-				continue
-			}
-			removeUnknownConfigKeys(valueNode, fieldType, file, fieldPath)
-			index += 2
-		}
+		removeUnknownConfigMappingKeys(node, typ, file, path)
 	case yaml.SequenceNode:
 		if typ.Kind() == reflect.Slice || typ.Kind() == reflect.Array {
 			for index, child := range node.Content {
 				removeUnknownConfigKeys(child, typ.Elem(), file, fmt.Sprintf("%s[%d]", path, index))
 			}
 		}
+	}
+}
+
+func removeUnknownConfigMappingKeys(node *yaml.Node, typ reflect.Type, file, path string) {
+	if typ.Kind() == reflect.Map {
+		for index := 1; index < len(node.Content); index += 2 {
+			removeUnknownConfigKeys(node.Content[index], typ.Elem(), file, path+"."+node.Content[index-1].Value)
+		}
+		return
+	}
+	if typ.Kind() != reflect.Struct {
+		return
+	}
+	for index := 0; index+1 < len(node.Content); {
+		keyNode, valueNode := node.Content[index], node.Content[index+1]
+		if typ == reflect.TypeOf(WebConfig{}) && keyNode.Value == "cors" && valueNode.Kind == yaml.ScalarNode {
+			index += 2
+			continue
+		}
+		fieldType, known := canonicalRuntimeFieldType(typ, keyNode.Value, path)
+		if !known && path == "limit" {
+			fieldType, known = yamlFieldType(reflect.TypeOf(RateLimitConfig{}), keyNode.Value)
+		}
+		fieldPath := keyNode.Value
+		if path != "" {
+			fieldPath = path + "." + keyNode.Value
+		}
+		if !known {
+			warnUnknownConfigKey(file, fieldPath, keyNode.Line)
+			node.Content = append(node.Content[:index], node.Content[index+2:]...)
+			continue
+		}
+		removeUnknownConfigKeys(valueNode, fieldType, file, fieldPath)
+		index += 2
 	}
 }
 

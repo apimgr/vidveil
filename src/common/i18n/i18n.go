@@ -705,44 +705,13 @@ func (t *Translator) MiddlewareWithSecure(isSecure func(*http.Request) bool) fun
 func (t *Translator) MiddlewareWithSecureAndConsent(isSecure func(*http.Request) bool, canPersist func(*http.Request) bool) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			locale := ""
-
-			// 1. ?lang= query parameter — highest priority; persistence needs consent.
-			if q := strings.TrimSpace(httputil.QueryTextValue(r, "lang")); q != "" {
-				if matched, ok := t.matchLocale(q); ok {
-					locale = matched
-					if canPersist != nil && canPersist(r) {
-						http.SetCookie(w, &http.Cookie{
-							Name:  "lang",
-							Value: locale,
-							Path:  "/",
-							// 1 year retention
-							MaxAge:   365 * 24 * 60 * 60,
-							HttpOnly: true,
-							SameSite: http.SameSiteLaxMode,
-							Secure:   isSecure != nil && isSecure(r),
-						})
-					}
-				} else {
-					locale = DefaultLocale
-				}
-			}
-
-			// 2. lang cookie
+			locale := t.localeFromQuery(w, r, isSecure, canPersist)
 			if locale == "" {
-				if c, err := r.Cookie("lang"); err == nil {
-					if matched, ok := t.matchLocale(c.Value); ok {
-						locale = matched
-					}
-				}
+				locale = t.localeFromCookie(r)
 			}
-
-			// 3. Accept-Language header
 			if locale == "" {
 				locale = t.GetLocale(r)
 			}
-
-			// 4. Default
 			if locale == "" {
 				locale = t.FallbackLocale()
 			}
@@ -752,6 +721,45 @@ func (t *Translator) MiddlewareWithSecureAndConsent(isSecure func(*http.Request)
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
+}
+
+func (t *Translator) localeFromQuery(w http.ResponseWriter, r *http.Request, isSecure, canPersist func(*http.Request) bool) string {
+	query := strings.TrimSpace(httputil.QueryTextValue(r, "lang"))
+	if query == "" {
+		return ""
+	}
+	locale, ok := t.matchLocale(query)
+	if !ok {
+		return DefaultLocale
+	}
+	if canPersist != nil && canPersist(r) {
+		t.setLanguagePreferenceCookie(w, r, locale, isSecure)
+	}
+	return locale
+}
+
+func (t *Translator) localeFromCookie(r *http.Request) string {
+	cookie, err := r.Cookie("lang")
+	if err != nil {
+		return ""
+	}
+	locale, ok := t.matchLocale(cookie.Value)
+	if !ok {
+		return ""
+	}
+	return locale
+}
+
+func (t *Translator) setLanguagePreferenceCookie(w http.ResponseWriter, r *http.Request, locale string, isSecure func(*http.Request) bool) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     "lang",
+		Value:    locale,
+		Path:     "/",
+		MaxAge:   365 * 24 * 60 * 60,
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		Secure:   isSecure != nil && isSecure(r),
+	})
 }
 
 func hasPreferencesConsent(r *http.Request) bool {

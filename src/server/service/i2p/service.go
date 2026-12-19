@@ -1018,6 +1018,13 @@ func (s *Service) CheckHealth(ctx context.Context) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.checkHealthStateLocked(); err != nil {
+		return err
+	}
+	return s.probeSAMHealth(ctx)
+}
+
+func (s *Service) checkHealthStateLocked() error {
 	if s.listener == nil || s.address == "" {
 		return errors.New("I2P eepsite is not running")
 	}
@@ -1043,6 +1050,10 @@ func (s *Service) CheckHealth(ctx context.Context) error {
 		s.state = "error"
 		return errors.New("I2P provider is unavailable")
 	}
+	return nil
+}
+
+func (s *Service) probeSAMHealth(ctx context.Context) error {
 	deadline := time.Now().Add(5 * time.Second)
 	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
 		deadline = d

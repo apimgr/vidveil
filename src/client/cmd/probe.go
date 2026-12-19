@@ -259,24 +259,10 @@ func OutputProbeResultsAsTable(results []EngineProbeResult) error {
 
 	available := 0
 	for _, r := range results {
-		status := translateCLIMessage("probe.status.ok")
-		if !r.Available {
-			status = translateCLIMessage("probe.status.fail")
-		} else {
+		status, preview, download := probeResultTableLabels(r)
+		if r.Available {
 			available++
 		}
-
-		preview := "-"
-		download := "-"
-		if r.Capabilities != nil {
-			if hp, ok := r.Capabilities["has_preview"].(bool); ok && hp {
-				preview = translateCLIMessage("probe.yes")
-			}
-			if hd, ok := r.Capabilities["has_download"].(bool); ok && hd {
-				download = translateCLIMessage("probe.yes")
-			}
-		}
-
 		if _, err := fmt.Fprintf(tableWriter, "%s\t%d\t%s\t%d\t%dms\t%s\t%s\n",
 			r.DisplayName, r.Tier, status, r.ResultCount, r.ResponseTimeMS, preview, download); err != nil {
 			return fmt.Errorf("%s: %w", translateCLIMessage("error.operation_failed"), err)
@@ -292,6 +278,24 @@ func OutputProbeResultsAsTable(results []EngineProbeResult) error {
 		outputVerboseProbeDetails(results)
 	}
 	return nil
+}
+
+func probeResultTableLabels(result EngineProbeResult) (status, preview, download string) {
+	status = translateCLIMessage("probe.status.ok")
+	if !result.Available {
+		status = translateCLIMessage("probe.status.fail")
+	}
+	preview, download = "-", "-"
+	if result.Capabilities == nil {
+		return status, preview, download
+	}
+	if hasPreview, ok := result.Capabilities["has_preview"].(bool); ok && hasPreview {
+		preview = translateCLIMessage("probe.yes")
+	}
+	if hasDownload, ok := result.Capabilities["has_download"].(bool); ok && hasDownload {
+		download = translateCLIMessage("probe.yes")
+	}
+	return status, preview, download
 }
 
 func outputVerboseProbeDetails(results []EngineProbeResult) {

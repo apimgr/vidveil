@@ -370,6 +370,13 @@ type databaseValidation struct {
 	address      string
 }
 
+type healthDatabase struct {
+	key    string
+	name   string
+	path   string
+	marker string
+}
+
 func databaseValidationForPath(path string) (databaseValidation, error) {
 	name := strings.TrimSuffix(filepath.Base(path), ".next")
 	switch name {
@@ -808,55 +815,61 @@ func (s *GeoIPService) RegisterHealthChecks(registry *health.Registry) {
 	if registry == nil || s.appConfig == nil {
 		return
 	}
-	for _, database := range []struct {
-		key    string
-		name   string
-		path   string
-		marker string
-	}{
+	for _, database := range geoIPHealthDatabases() {
+		if err := s.registerDatabaseHealthCheck(registry, database); err != nil {
+			log.Printf("geoip: register health check %s: %v", database.key, err)
+		}
+	}
+}
+
+func geoIPHealthDatabases() []healthDatabase {
+	return []healthDatabase{
 		{key: "geoip_asn", name: "asn", path: "origin-asn.mmdb", marker: "asn"},
 		{key: "geoip_country", name: "country", path: "user-country.mmdb", marker: "country"},
 		{key: "geoip_city_ipv4", name: "city_ipv4", path: "dbip-city-ipv4.mmdb", marker: "city_ipv4"},
 		{key: "geoip_city_ipv6", name: "city_ipv6", path: "dbip-city-ipv6.mmdb", marker: "city_ipv6"},
-	} {
-		name := database.name
-		markerName := database.marker
-		path := filepath.Join(s.dataDir, database.path)
-		if err := registry.Register(database.key, false, func() string {
-			s.mu.RLock()
-			loaded := false
-			switch name {
-			case "asn":
-				loaded = s.asnDB != nil
-			case "country":
-				loaded = s.countryDB != nil
-			case "city":
-				loaded = s.cityDB != nil && s.cityDBv6 != nil
-			case "city_ipv4":
-				loaded = s.cityDB != nil
-			case "city_ipv6":
-				loaded = s.cityDBv6 != nil
-			}
-			updateFailed := s.updateFailed[markerName]
-			sourceGone := s.sourceGone[name]
-			s.mu.RUnlock()
-			if sourceGone {
-				return health.StatusDegraded
-			}
-			if !loaded {
-				return health.StatusDegraded
-			}
-			if _, err := os.Stat(path); err != nil {
-				return health.StatusDegraded
-			}
-			updated, timestampErr := lastUpdated(s.dataDir, markerName)
-			if updateFailed || timestampErr != nil || time.Since(updated) > 21*24*time.Hour {
-				return health.StatusDegraded
-			}
-			return health.StatusOK
-		}); err != nil {
-			log.Printf("geoip: register health check %s: %v", database.key, err)
-		}
+	}
+}
+
+func (s *GeoIPService) registerDatabaseHealthCheck(registry *health.Registry, database healthDatabase) error {
+	return registry.Register(database.key, false, func() string {
+		return s.databaseHealthStatus(database)
+	})
+}
+
+func (s *GeoIPService) databaseHealthStatus(database healthDatabase) string {
+	s.mu.RLock()
+	loaded := geoIPDatabaseLoaded(database.name, s.asnDB != nil, s.countryDB != nil, s.cityDB != nil, s.cityDBv6 != nil)
+	updateFailed := s.updateFailed[database.marker]
+	sourceGone := s.sourceGone[database.name]
+	s.mu.RUnlock()
+	if sourceGone || !loaded {
+		return health.StatusDegraded
+	}
+	if _, err := os.Stat(filepath.Join(s.dataDir, database.path)); err != nil {
+		return health.StatusDegraded
+	}
+	updated, timestampErr := lastUpdated(s.dataDir, database.marker)
+	if updateFailed || timestampErr != nil || time.Since(updated) > 21*24*time.Hour {
+		return health.StatusDegraded
+	}
+	return health.StatusOK
+}
+
+func geoIPDatabaseLoaded(name string, asnLoaded, countryLoaded, cityIPv4Loaded, cityIPv6Loaded bool) bool {
+	switch name {
+	case "asn":
+		return asnLoaded
+	case "country":
+		return countryLoaded
+	case "city":
+		return cityIPv4Loaded && cityIPv6Loaded
+	case "city_ipv4":
+		return cityIPv4Loaded
+	case "city_ipv6":
+		return cityIPv6Loaded
+	default:
+		return false
 	}
 }
 

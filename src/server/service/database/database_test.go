@@ -13,6 +13,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,6 +22,9 @@ import (
 	"github.com/apimgr/vidveil/src/common/servertiming"
 	"github.com/apimgr/vidveil/src/config"
 	"github.com/apimgr/vidveil/src/server/service/logging"
+	mysql "github.com/go-sql-driver/mysql"
+	"github.com/jackc/pgx/v5/pgconn"
+	mssql "github.com/microsoft/go-mssqldb"
 )
 
 // newSQLiteDB opens an in-memory SQLite AppDatabase for testing.
@@ -644,6 +649,69 @@ func TestAppDatabase_Write(t *testing.T) {
 	}
 }
 
+func TestWithSerializableRetryUsesSerializableIsolation(t *testing.T) {
+	var got driver.TxOptions
+	sqlDB := sql.OpenDB(txOptionsConnector{got: &got})
+	t.Cleanup(func() {
+		if err := sqlDB.Close(); err != nil {
+			t.Errorf("close fake database: %v", err)
+		}
+	})
+	appDB := &AppDatabase{db: sqlDB, readDB: sqlDB, driver: DriverPostgres}
+	if err := appDB.WithSerializableRetry(context.Background(), func(*sql.Tx) error { return nil }); err != nil {
+		t.Fatalf("WithSerializableRetry(): %v", err)
+	}
+	if got.Isolation != driver.IsolationLevel(sql.LevelSerializable) {
+		t.Fatalf("transaction isolation = %d, want serializable (%d)", got.Isolation, sql.LevelSerializable)
+	}
+}
+
+func TestWithSerializableRetryWorksWithSQLite(t *testing.T) {
+	db := newSQLiteDB(t)
+	if err := db.WithSerializableRetry(context.Background(), func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(context.Background(), `CREATE TABLE serializable_retry_check (value INTEGER NOT NULL)`)
+		return err
+	}); err != nil {
+		t.Fatalf("WithSerializableRetry() with SQLite: %v", err)
+	}
+}
+
+type txOptionsConnector struct{ got *driver.TxOptions }
+
+func (c txOptionsConnector) Connect(context.Context) (driver.Conn, error) {
+	return txOptionsConn(c), nil
+}
+
+func (txOptionsConnector) Driver() driver.Driver { return txOptionsDriver{} }
+
+type txOptionsDriver struct{}
+
+func (txOptionsDriver) Open(string) (driver.Conn, error) {
+	return nil, errors.New("direct open is unsupported")
+}
+
+type txOptionsConn struct{ got *driver.TxOptions }
+
+func (txOptionsConn) Prepare(string) (driver.Stmt, error) {
+	return nil, errors.New("prepare is unsupported")
+}
+
+func (txOptionsConn) Close() error { return nil }
+
+func (txOptionsConn) Begin() (driver.Tx, error) {
+	return nil, errors.New("BeginTx is required")
+}
+
+func (c txOptionsConn) BeginTx(_ context.Context, options driver.TxOptions) (driver.Tx, error) {
+	*c.got = options
+	return txOptionsTx{}, nil
+}
+
+type txOptionsTx struct{}
+
+func (txOptionsTx) Commit() error   { return nil }
+func (txOptionsTx) Rollback() error { return nil }
+
 // TestAppDatabase_TableExists_Missing verifies TableExists returns false for absent table.
 func TestAppDatabase_TableExists_Missing(t *testing.T) {
 	db := newSQLiteDB(t)
@@ -752,6 +820,41 @@ func TestWriteCallbackFailureRollsBackConnection(t *testing.T) {
 	}
 }
 
+func TestWriteCommitFailureRollsBackConnection(t *testing.T) {
+	db := newSQLiteDB(t)
+	if err := db.Write(context.Background(), func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(context.Background(), `CREATE TABLE write_commit_failure_check (value TEXT)`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	err := db.Write(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(context.Background(), `INSERT INTO write_commit_failure_check VALUES ('rolled back')`); err != nil {
+			return err
+		}
+		cancel()
+		return nil
+	})
+	if err == nil {
+		t.Fatal("Write after context cancellation committed successfully, want commit failure")
+	}
+	if err := db.Write(context.Background(), func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(context.Background(), `INSERT INTO write_commit_failure_check VALUES ('committed')`)
+		return err
+	}); err != nil {
+		t.Fatalf("write after failed commit: %v", err)
+	}
+	var count int
+	if err := db.db.QueryRow(`SELECT COUNT(*) FROM write_commit_failure_check`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("committed rows = %d, want 1 after failed commit and successful retry", count)
+	}
+}
+
 func TestSQLiteFileURLAndAbsolutePathOpenSameDatabase(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "server.db")
 	fileURL := "file://" + filepath.ToSlash(path)
@@ -794,6 +897,110 @@ func TestSQLiteFileURLAndAbsolutePathOpenSameDatabase(t *testing.T) {
 	}
 	if value != "same file" {
 		t.Fatalf("database value = %q, want same file", value)
+	}
+}
+
+func TestSQLiteBusyWaitLogsCaller(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "busy.db")
+	db, err := NewAppDatabase(DatabaseConfig{Driver: DriverSQLite, Path: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if err := db.Write(context.Background(), func(tx *sql.Tx) error {
+		_, err := tx.Exec(`CREATE TABLE busy_log_test (value INTEGER)`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	locker, err := sql.Open("sqlite", sqliteDSN(DatabaseConfig{Path: path}, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := locker.Close(); err != nil {
+			t.Errorf("close lock handle: %v", err)
+		}
+	})
+	lockTx, err := locker.BeginTx(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lockTx.Exec(`INSERT INTO busy_log_test VALUES (1)`); err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	previousLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&output, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	t.Cleanup(func() { slog.SetDefault(previousLogger) })
+	writeDone := make(chan error, 1)
+	go func() {
+		writeDone <- db.Write(context.Background(), func(tx *sql.Tx) error {
+			_, err := tx.Exec(`INSERT INTO busy_log_test VALUES (2)`)
+			return err
+		})
+	}()
+	time.Sleep(1100 * time.Millisecond)
+	if err := lockTx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-writeDone; err != nil {
+		t.Fatalf("write after lock release: %v", err)
+	}
+	logLine := output.String()
+	if !strings.Contains(logLine, "db.busy") || !strings.Contains(logLine, "wait_ms=") || !strings.Contains(logLine, "TestSQLiteBusyWaitLogsCaller") {
+		t.Fatalf("busy wait log missing event, wait, or caller: %q", logLine)
+	}
+}
+
+func TestSQLiteConcurrentReadersAndWriters(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "concurrent.db")
+	db, err := NewAppDatabase(DatabaseConfig{Driver: DriverSQLite, Path: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if err := db.Write(context.Background(), func(tx *sql.Tx) error {
+		_, err := tx.Exec(`CREATE TABLE concurrency_test (value INTEGER NOT NULL)`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var failures atomic.Int64
+	var group sync.WaitGroup
+	for range 20 {
+		group.Add(1)
+		go func() {
+			defer group.Done()
+			for ctx.Err() == nil {
+				if err := db.Write(ctx, func(tx *sql.Tx) error {
+					_, err := tx.ExecContext(ctx, `INSERT INTO concurrency_test VALUES (1)`)
+					return err
+				}); err != nil && ctx.Err() == nil {
+					failures.Add(1)
+					return
+				}
+			}
+		}()
+	}
+	for range 20 {
+		group.Add(1)
+		go func() {
+			defer group.Done()
+			for ctx.Err() == nil {
+				var count int
+				if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM concurrency_test`).Scan(&count); err != nil && ctx.Err() == nil {
+					failures.Add(1)
+					return
+				}
+			}
+		}()
+	}
+	group.Wait()
+	if count := failures.Load(); count != 0 {
+		t.Fatalf("concurrent SQLite readers/writers had %d database errors", count)
 	}
 }
 
@@ -1016,6 +1223,24 @@ func TestIsSerializationError_SQLiteBusy(t *testing.T) {
 	err := &testError{"SQLITE_BUSY: resource temporarily unavailable"}
 	if !isSerializationError(err) {
 		t.Error("isSerializationError(SQLITE_BUSY) = false, want true")
+	}
+}
+
+func TestIsSerializationError_RemoteDriverCodes(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+	}{
+		{name: "PostgreSQL serialization failure", err: &pgconn.PgError{Code: "40001", Message: "serialization failure"}},
+		{name: "MySQL deadlock", err: &mysql.MySQLError{Number: 1213, Message: "deadlock"}},
+		{name: "MSSQL deadlock", err: &mssql.Error{Number: 1205, Message: "deadlock victim"}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if !isSerializationError(test.err) {
+				t.Fatalf("isSerializationError(%v) = false, want true", test.err)
+			}
+		})
 	}
 }
 

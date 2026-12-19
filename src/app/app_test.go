@@ -33,6 +33,108 @@ import (
 	_ "modernc.org/sqlite"
 )
 
+func TestMaintenanceRestorePasswords(t *testing.T) {
+	passwords := map[string]string{
+		"VIDVEIL_BACKUP_PASSWORD":     "archive-secret",
+		"VIDVEIL_BACKUP_PASSWORD_NEW": "future-secret",
+	}
+	getenv := func(name string) string { return passwords[name] }
+	prompt := func(string) string { t.Fatal("unexpected interactive prompt"); return "" }
+	archive, future, err := maintenanceRestorePasswords("backup.tar.gz.enc", getenv, prompt, false)
+	if err != nil || archive != "archive-secret" || future != "future-secret" {
+		t.Fatalf("maintenanceRestorePasswords() = (%q, %q, %v)", archive, future, err)
+	}
+	delete(passwords, "VIDVEIL_BACKUP_PASSWORD_NEW")
+	archive, future, err = maintenanceRestorePasswords("backup.tar.gz.enc", getenv, prompt, false)
+	if err == nil || archive != "" || future != "" {
+		t.Fatalf("empty future password result = (%q, %q, %v), want an error before restore", archive, future, err)
+	}
+	archive, future, err = maintenanceRestorePasswords("backup.tar.gz", getenv, prompt, false)
+	if err != nil || archive != "" || future != "" {
+		t.Fatalf("unencrypted restore passwords = (%q, %q, %v), want empty values", archive, future, err)
+	}
+}
+
+func TestExecuteEncryptedMaintenanceRestoreStoresFuturePasswordWithRestoredKey(t *testing.T) {
+	archiveConfigDir, archiveDataDir := t.TempDir(), t.TempDir()
+	archiveConfig := config.DefaultAppConfig()
+	archiveConfig.Server.Security.EncryptionKey = strings.Repeat("01", 32)
+	archiveConfig.Server.Security.EncryptionKeyVersion = 1
+	archiveConfigPath := filepath.Join(archiveConfigDir, "server.yml")
+	if err := config.SaveAppConfig(archiveConfig, archiveConfigPath); err != nil {
+		t.Fatalf("save archive config: %v", err)
+	}
+	archiveBackupDir := filepath.Join(archiveDataDir, "backups")
+	if err := os.MkdirAll(archiveBackupDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("BACKUP_DIR", archiveBackupDir)
+	archiveManager := maintenance.NewMaintenanceManager(archiveConfigDir, archiveDataDir, "test")
+	archiveManager.SetDiskThreshold(100)
+	archiveDatabase, err := database.NewSchemaManager(filepath.Join(archiveDataDir, "db", "server.db"))
+	if err != nil {
+		t.Fatalf("create archive database: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := archiveDatabase.Close(); err != nil {
+			t.Errorf("close archive database: %v", err)
+		}
+	})
+	if err := archiveDatabase.EnsureSchema(); err != nil {
+		t.Fatalf("initialize archive database: %v", err)
+	}
+	if _, err := archiveDatabase.GetAppDatabase().ExecContext(context.Background(), `INSERT INTO app_secrets(name, value, updated_at) VALUES('installation_secret', 'dGVzdCBpbnN0YWxsYXRpb24gc2VjcmV0IHdpdGggZW5vdWdoIGVudHJvcHk=', CURRENT_TIMESTAMP)`); err != nil {
+		t.Fatalf("seed archive installation secret: %v", err)
+	}
+	archiveManager.SetDatabase(archiveDatabase.GetAppDatabase())
+	archivePath := filepath.Join(archiveBackupDir, "vidveil_backup_2026-12-19.tar.gz.enc")
+	if err := archiveManager.BackupWithOptions(maintenance.BackupOptions{Filename: archivePath, Password: "archive-password"}); err != nil {
+		t.Fatalf("create encrypted archive: %v", err)
+	}
+
+	restoreConfigDir, restoreDataDir := t.TempDir(), t.TempDir()
+	restoreConfig := config.DefaultAppConfig()
+	restoreConfig.Server.Security.EncryptionKey = strings.Repeat("02", 32)
+	restoreConfig.Server.Security.EncryptionKeyVersion = 1
+	if err := config.SaveAppConfig(restoreConfig, filepath.Join(restoreConfigDir, "server.yml")); err != nil {
+		t.Fatalf("save pre-restore config: %v", err)
+	}
+	restoreBackupDir := filepath.Join(restoreDataDir, "backups")
+	if err := os.MkdirAll(restoreBackupDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("BACKUP_DIR", restoreBackupDir)
+	restoreManager := maintenance.NewMaintenanceManager(restoreConfigDir, restoreDataDir, "test")
+	if err := executeMaintenanceRestore(archivePath, "archive-password", "future-password", restoreManager, nil, restoreConfigDir, restoreDataDir); err != nil {
+		t.Fatalf("execute encrypted restore: %v", err)
+	}
+
+	secrets, err := os.ReadFile(filepath.Join(restoreConfigDir, "secrets.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(secrets), "future-password") || !strings.Contains(string(secrets), "password: enc:v1:") {
+		t.Fatalf("restored backup password is not encrypted under backup.encryption.password: %q", secrets)
+	}
+	serverConfig, err := os.ReadFile(filepath.Join(restoreConfigDir, "server.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(serverConfig), "password: enc:v1:") || strings.Contains(string(serverConfig), "future-password") {
+		t.Fatalf("restored backup password leaked into server.yml: %q", serverConfig)
+	}
+	loaded, _, err := config.LoadAppConfig(restoreConfigDir, restoreDataDir)
+	if err != nil {
+		t.Fatalf("reload restored config: %v", err)
+	}
+	if loaded.Server.Security.EncryptionKey != archiveConfig.Server.Security.EncryptionKey {
+		t.Fatal("restored config did not retain the archive's encryption key")
+	}
+	if loaded.Server.Backup.EncryptionPassword != "future-password" {
+		t.Fatalf("restored scheduled-backup password = %q, want future password", loaded.Server.Backup.EncryptionPassword)
+	}
+}
+
 func TestInitializeSSLServiceFailsStartupWithoutHTTPSCertificate(t *testing.T) {
 	cfg := config.DefaultAppConfig()
 	cfg.Server.Port = "443"

@@ -840,7 +840,8 @@ func TestBackupPasswordIsStoredInSecretsFile(t *testing.T) {
 	configDir := t.TempDir()
 	dataDir := t.TempDir()
 	cfg := DefaultAppConfig()
-	cfg.Server.Backup.EncryptionPassword = "private-backup-password"
+	cfg.Server.Backup.Encryption.Enabled = true
+	cfg.Server.Backup.Encryption.Password = "private-backup-password"
 	configPath := filepath.Join(configDir, "server.yml")
 	if err := SaveAppConfig(cfg, configPath); err != nil {
 		t.Fatal(err)
@@ -853,7 +854,7 @@ func TestBackupPasswordIsStoredInSecretsFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(serverData), "private-backup-password") || strings.Contains(string(secretsData), "private-backup-password") || !strings.Contains(string(secretsData), "enc:v1:") {
+	if strings.Contains(string(serverData), "private-backup-password") || strings.Contains(string(secretsData), "private-backup-password") || !strings.Contains(string(secretsData), "enc:v1:") || !strings.Contains(string(secretsData), "encryption:") || !strings.Contains(string(secretsData), "password:") {
 		t.Fatalf("backup password was not encrypted in secrets.yml; server=%q secrets=%q", serverData, secretsData)
 	}
 	secretInfo, err := os.Stat(filepath.Join(configDir, "secrets.yml"))

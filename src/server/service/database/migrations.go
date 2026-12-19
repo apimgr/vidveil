@@ -1126,7 +1126,7 @@ func (sm *SchemaManager) migrateSchedulerSchema(ctx context.Context) error {
 	if err := sm.normalizeSchedulerStatuses(ctx); err != nil {
 		return err
 	}
-	return sm.copyLegacySchedulerTables(ctx)
+	return nil
 }
 
 func (sm *SchemaManager) renameSchedulerSchemaColumns(ctx context.Context) error {
@@ -1252,94 +1252,6 @@ func (sm *SchemaManager) tableColumns(ctx context.Context, table string) (map[st
 	return columns, nil
 }
 
-func (sm *SchemaManager) copyLegacySchedulerTables(ctx context.Context) error {
-	legacyTasks, err := sm.tableExists(ctx, "scheduled_tasks")
-	if err != nil {
-		return fmt.Errorf("check legacy scheduler task table: %w", err)
-	}
-	legacyHistory, err := sm.tableExists(ctx, "task_history")
-	if err != nil {
-		return fmt.Errorf("check legacy scheduler history table: %w", err)
-	}
-	if !legacyTasks && !legacyHistory {
-		return nil
-	}
-	var taskColumns, historyColumns map[string]bool
-	if legacyTasks {
-		taskColumns, err = sm.tableColumns(ctx, "scheduled_tasks")
-		if err != nil {
-			return err
-		}
-	}
-	if legacyHistory {
-		historyColumns, err = sm.tableColumns(ctx, "task_history")
-		if err != nil {
-			return err
-		}
-	}
-	return sm.appDB.Write(ctx, func(tx *sql.Tx) error {
-		if legacyTasks {
-			if err := sm.copyLegacySchedulerTasks(ctx, tx, taskColumns); err != nil {
-				return err
-			}
-		}
-		if legacyHistory {
-			if err := sm.copyLegacySchedulerHistory(ctx, tx, historyColumns); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-}
-
-func (sm *SchemaManager) copyLegacySchedulerTasks(ctx context.Context, tx *sql.Tx, columns map[string]bool) error {
-	lastRun := legacyUnixColumn(columns, "last_run")
-	nextRun := legacyUnixColumn(columns, "next_run")
-	lastStatus := legacyColumn(columns, "last_result", "NULL")
-	lastError := legacyColumn(columns, "last_error", "NULL")
-	runCount := legacyColumn(columns, "run_count", "0")
-	failCount := legacyColumn(columns, "fail_count", "0")
-	_, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO scheduler_tasks
-		(id, name, enabled, schedule, last_run, last_status, last_error, next_run, run_count, fail_count)
-		SELECT id, name, COALESCE(enabled, 1), schedule, `+lastRun+`,
-		CASE lower(COALESCE(`+lastStatus+`, '')) WHEN 'failure' THEN 'failed' ELSE `+lastStatus+` END,
-		`+lastError+`, `+nextRun+`, COALESCE(`+runCount+`, 0), COALESCE(`+failCount+`, 0)
-		FROM scheduled_tasks`)
-	if err != nil {
-		return fmt.Errorf("copy legacy scheduler tasks: %w", err)
-	}
-	return nil
-}
-
-func (sm *SchemaManager) copyLegacySchedulerHistory(ctx context.Context, tx *sql.Tx, columns map[string]bool) error {
-	if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO scheduler_tasks(id, name, enabled, schedule)
-		SELECT DISTINCT h.task_id, h.task_id, 0, '' FROM task_history h
-		WHERE NOT EXISTS (SELECT 1 FROM scheduler_tasks t WHERE t.id = h.task_id)`); err != nil {
-		return fmt.Errorf("preserve scheduler history task references: %w", err)
-	}
-	startedAt := legacyUnixColumn(columns, "start_time")
-	finishedAt := legacyUnixColumn(columns, "end_time")
-	status := legacyColumn(columns, "result", "'failed'")
-	errorText := legacyColumn(columns, "error", "NULL")
-	duration := legacyColumn(columns, "duration_ms", "NULL")
-	_, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO scheduler_history
-		(id, task_id, started_at, finished_at, status, error, duration_ms)
-		SELECT id, task_id, `+startedAt+`, `+finishedAt+`,
-		CASE lower(COALESCE(`+status+`, 'failed')) WHEN 'failure' THEN 'failed' ELSE `+status+` END,
-		`+errorText+`, `+duration+` FROM task_history`)
-	if err != nil {
-		return fmt.Errorf("copy legacy scheduler history: %w", err)
-	}
-	return nil
-}
-
-func legacyColumn(columns map[string]bool, name, fallback string) string {
-	if columns[name] {
-		return `"` + name + `"`
-	}
-	return fallback
-}
-
 func ownerTokenTableDDL(table string) string {
 	return `CREATE TABLE IF NOT EXISTS ` + table + ` (
 		id TEXT PRIMARY KEY,
@@ -1358,11 +1270,6 @@ func ownerTokenTableDDL(table string) string {
 		revoked_at INTEGER,
 		revoked_reason TEXT
 	)`
-}
-
-func legacyUnixColumn(columns map[string]bool, name string) string {
-	column := legacyColumn(columns, name, "NULL")
-	return `CASE WHEN ` + column + ` IS NULL THEN NULL WHEN typeof(` + column + `) IN ('integer','real') THEN CAST(` + column + ` AS INTEGER) ELSE CAST(strftime('%s', ` + column + `) AS INTEGER) END`
 }
 
 // tableExists checks if a table exists.
@@ -1432,12 +1339,25 @@ func isIndexExistsError(err error) bool {
 
 // isSerializationError checks whether an error is a database serialization / lock conflict.
 // Per AI.md PART 10: Used with WithSerializableRetry to retry on transient lock failures.
-// Covers SQLite/libsql ("SQLITE_BUSY", "database is locked").
+// Covers lock and serialization error codes from every supported driver.
 func isSerializationError(err error) bool {
 	if err == nil {
 		return false
 	}
+	var postgresError *pgconn.PgError
+	if errors.As(err, &postgresError) && postgresError.Code == "40001" {
+		return true
+	}
+	var mysqlError *mysql.MySQLError
+	if errors.As(err, &mysqlError) && mysqlError.Number == 1213 {
+		return true
+	}
+	var sqlServerError *mssql.Error
+	if errors.As(err, &sqlServerError) && sqlServerError.Number == 1205 {
+		return true
+	}
 	msg := err.Error()
 	return strings.Contains(msg, "SQLITE_BUSY") ||
+		strings.Contains(msg, "SQLITE_LOCKED") ||
 		strings.Contains(msg, "database is locked")
 }

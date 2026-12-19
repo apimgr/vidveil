@@ -16,9 +16,12 @@ func TestMatchesBranch(t *testing.T) {
 		want   bool
 	}{
 		{"stable release matches stable branch", "v1.2.3", false, "stable", true},
+		{"uppercase V stable release matches stable branch", "V1.2.3", false, "stable", true},
+		{"unprefixed stable release matches stable branch", "1.2.3", false, "stable", true},
 		{"stable release matches beta branch", "v1.2.3", false, "beta", true},
 		{"stable release matches devel branch", "v1.2.3", false, "devel", true},
 		{"beta prerelease matches beta branch", "20261130123000-beta", true, "beta", true},
+		{"uppercase V semver beta matches beta branch", "V1.2.3-beta", true, "beta", true},
 		{"beta prerelease matches devel branch", "20261130123000-beta", true, "devel", true},
 		{"beta prerelease excluded from stable branch", "20261130123000-beta", true, "stable", false},
 		{"malformed beta timestamp excluded", "202611301230-beta", true, "beta", false},
@@ -38,6 +41,17 @@ func TestMatchesBranch(t *testing.T) {
 					tc.tag, tc.prerel, tc.branch, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestSelectLatestStableReleaseNormalizesUppercaseV(t *testing.T) {
+	releases := []GitHubRelease{
+		{TagName: "v1.2.4"},
+		{TagName: "V1.2.5"},
+	}
+	got := selectLatestStableRelease(releases)
+	if got == nil || got.TagName != "V1.2.5" {
+		t.Fatalf("selectLatestStableRelease() = %#v, want V1.2.5", got)
 	}
 }
 

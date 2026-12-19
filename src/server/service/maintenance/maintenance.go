@@ -2775,7 +2775,7 @@ func (m *MaintenanceManager) CheckUpdateContextWithDefer(parent context.Context,
 
 func (m *MaintenanceManager) checkUpdate(ctx context.Context, deferDays int) (*UpdateInfo, error) {
 	branch := m.GetUpdateBranch()
-	currentVersion := strings.TrimPrefix(m.version, "v")
+	currentVersion := normalizeReleaseTag(m.version)
 	releases, err := m.fetchAllReleasesContext(ctx)
 	if err != nil {
 		return nil, err
@@ -2795,7 +2795,7 @@ func (m *MaintenanceManager) checkUpdate(ctx context.Context, deferDays int) (*U
 	if release == nil {
 		return &UpdateInfo{CurrentVersion: currentVersion, LatestVersion: currentVersion}, nil
 	}
-	latestVersion := strings.TrimPrefix(release.TagName, "v")
+	latestVersion := normalizeReleaseTag(release.TagName)
 
 	info := &UpdateInfo{
 		CurrentVersion:  currentVersion,
@@ -2845,14 +2845,12 @@ func (m *MaintenanceManager) fetchLatestReleaseContext(ctx context.Context) (*Gi
 // channel also accepts every release from all more-stable channels. Stable
 // matches every channel; beta = {stable, beta}; devel = {stable, beta, devel}.
 func matchesBranch(r GitHubRelease, branch string) bool {
+	tag := normalizeReleaseTag(r.TagName)
 	if !r.Prerelease {
-		if !strings.HasPrefix(r.TagName, "v") {
-			return false
-		}
-		version := "v" + strings.TrimPrefix(r.TagName, "v")
+		version := "v" + tag
 		return semver.IsValid(version) && semver.Prerelease(version) == ""
 	}
-	isBeta := isBetaVersion(strings.TrimPrefix(r.TagName, "v"))
+	isBeta := isBetaVersion(tag)
 	isDevel := r.TagName == "devel"
 	switch branch {
 	case "beta":
@@ -2862,6 +2860,14 @@ func matchesBranch(r GitHubRelease, branch string) bool {
 	default:
 		return false
 	}
+}
+
+func normalizeReleaseTag(tag string) string {
+	tag = strings.TrimSpace(tag)
+	if len(tag) > 0 && (tag[0] == 'v' || tag[0] == 'V') {
+		return tag[1:]
+	}
+	return tag
 }
 
 // fetchLatestBetaRelease returns the highest stable or beta candidate by the
@@ -2915,11 +2921,11 @@ func selectLatestBetaRelease(releases []GitHubRelease) *GitHubRelease {
 		release := &releases[i]
 		switch {
 		case matchesBranch(*release, "stable"):
-			if stable == nil || compareVersions(strings.TrimPrefix(release.TagName, "v"), strings.TrimPrefix(stable.TagName, "v")) > 0 {
+			if stable == nil || compareVersions(normalizeReleaseTag(release.TagName), normalizeReleaseTag(stable.TagName)) > 0 {
 				stable = release
 			}
-		case isBetaVersion(strings.TrimPrefix(release.TagName, "v")) && release.Prerelease:
-			if beta == nil || compareVersions(strings.TrimPrefix(release.TagName, "v"), strings.TrimPrefix(beta.TagName, "v")) > 0 {
+		case isBetaVersion(normalizeReleaseTag(release.TagName)) && release.Prerelease:
+			if beta == nil || compareVersions(normalizeReleaseTag(release.TagName), normalizeReleaseTag(beta.TagName)) > 0 {
 				beta = release
 			}
 		}
@@ -2952,7 +2958,7 @@ func selectLatestStableRelease(releases []GitHubRelease) *GitHubRelease {
 		if !matchesBranch(*release, "stable") {
 			continue
 		}
-		if latest == nil || compareVersions(strings.TrimPrefix(release.TagName, "v"), strings.TrimPrefix(latest.TagName, "v")) > 0 {
+		if latest == nil || compareVersions(normalizeReleaseTag(release.TagName), normalizeReleaseTag(latest.TagName)) > 0 {
 			latest = release
 		}
 	}
@@ -2963,16 +2969,16 @@ func releaseTiePriority(release GitHubRelease) int {
 	if matchesBranch(release, "stable") {
 		return 2
 	}
-	if isBetaVersion(strings.TrimPrefix(release.TagName, "v")) {
+	if isBetaVersion(normalizeReleaseTag(release.TagName)) {
 		return 1
 	}
 	return 0
 }
 
 func findReleaseByTag(releases []GitHubRelease, tag string) (*GitHubRelease, bool) {
-	tag = strings.TrimPrefix(tag, "v")
+	tag = normalizeReleaseTag(tag)
 	for i := range releases {
-		if strings.TrimPrefix(releases[i].TagName, "v") == tag {
+		if normalizeReleaseTag(releases[i].TagName) == tag {
 			return &releases[i], true
 		}
 	}
@@ -3147,12 +3153,12 @@ func (m *MaintenanceManager) StageUpdateContext(parent context.Context, version,
 	if err := persistStagedUpdate(m.paths.Data, version, data); err != nil {
 		return err
 	}
-	m.audit("update.staged", "success", map[string]interface{}{"version": strings.TrimSpace(strings.TrimPrefix(version, "v"))})
+	m.audit("update.staged", "success", map[string]interface{}{"version": normalizeReleaseTag(version)})
 	return nil
 }
 
 func validateStageUpdateRequest(version, downloadURL string) error {
-	version = strings.TrimSpace(strings.TrimPrefix(version, "v"))
+	version = normalizeReleaseTag(version)
 	if !validStagedUpdateVersion(version) || downloadURL == "" || !strings.HasPrefix(downloadURL, "https://") {
 		return fmt.Errorf("invalid staged update release metadata")
 	}
@@ -3214,7 +3220,7 @@ func persistStagedUpdate(dataDir, version string, data []byte) error {
 	if err := writeUpdateFileAtomic(filepath.Join(updateDir, "vidveil.new.sha256"), []byte(hex.EncodeToString(digest[:])+"\n"), 0600); err != nil {
 		return err
 	}
-	metadata, err := json.Marshal(stagedUpdateMetadata{Version: strings.TrimSpace(strings.TrimPrefix(version, "v"))})
+	metadata, err := json.Marshal(stagedUpdateMetadata{Version: normalizeReleaseTag(version)})
 	if err != nil {
 		return fmt.Errorf("encode staged update metadata: %w", err)
 	}
@@ -3233,7 +3239,7 @@ func validStagedUpdateVersion(version string) bool {
 		return false
 	}
 	if version != "devel" && !isBetaVersion(version) {
-		stableVersion := "v" + strings.TrimPrefix(version, "v")
+		stableVersion := "v" + normalizeReleaseTag(version)
 		if !semver.IsValid(stableVersion) || semver.Prerelease(stableVersion) != "" {
 			return false
 		}
@@ -3358,7 +3364,7 @@ func (m *MaintenanceManager) resolveStagedRelease(ctx context.Context, version s
 	}
 	var release *GitHubRelease
 	for i := range releases {
-		if strings.TrimPrefix(releases[i].TagName, "v") == version {
+		if normalizeReleaseTag(releases[i].TagName) == normalizeReleaseTag(version) {
 			release = &releases[i]
 			break
 		}
@@ -3366,7 +3372,7 @@ func (m *MaintenanceManager) resolveStagedRelease(ctx context.Context, version s
 	if release == nil {
 		return "", fmt.Errorf("staged release %q is no longer available", version)
 	}
-	currentVersion := strings.TrimPrefix(m.version, "v")
+	currentVersion := normalizeReleaseTag(m.version)
 	currentRelease, hasCurrentRelease := findReleaseByTag(releases, currentVersion)
 	var currentPublishedAt time.Time
 	if hasCurrentRelease {
@@ -4790,11 +4796,11 @@ func compareVersions(a, b string) int {
 }
 
 func isBetaVersion(version string) bool {
-	if len(version) != len("20060102150405-beta") || !strings.HasSuffix(version, "-beta") {
-		return false
+	if len(version) == len("20060102150405-beta") && strings.HasSuffix(version, "-beta") {
+		_, err := time.Parse("20060102150405-beta", version)
+		return err == nil
 	}
-	_, err := time.Parse("20060102150405-beta", version)
-	return err == nil
+	return semver.IsValid("v"+version) && semver.Prerelease("v"+version) == "-beta"
 }
 
 func isNewerRelease(latest, current string, publishedAt, currentPublishedAt time.Time, hasCurrentRelease bool, buildEpoch int64) bool {

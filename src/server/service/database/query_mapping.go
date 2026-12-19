@@ -53,8 +53,7 @@ func databaseObjectNames() map[string]struct{} {
 			}
 		}
 		for _, name := range []string{
-			"rate_limit_counters", "idx_rate_limit_counters_window", "idx_rate_limit_counters_global",
-			"scheduled_tasks", "task_history", "idx_favorites_owner_id", "idx_api_tokens_primary",
+			"idx_favorites_owner_id", "idx_api_tokens_primary",
 			"idx_api_tokens_hash", "idx_api_tokens_prefix", "idx_api_tokens_owner", "idx_api_tokens_active",
 			"idx_api_tokens_public_id",
 		} {

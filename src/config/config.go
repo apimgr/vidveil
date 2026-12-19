@@ -2958,6 +2958,9 @@ func prepareLoadedConfigSecrets(configPath, secretsPath string, dropins []string
 	if cfg.Server.Backup.EncryptionPassword == "********" {
 		cfg.Server.Backup.EncryptionPassword = ""
 	}
+	if cfg.Server.Backup.Encryption.Password == "********" {
+		cfg.Server.Backup.Encryption.Password = ""
+	}
 	if len(cfg.LegacyAppSecrets) == 0 {
 		cfg.LegacyAppSecrets = readLegacySecretsFromBackup(configPath)
 	}
@@ -2990,10 +2993,12 @@ func decryptLoadedConfigCredentials(cfg *AppConfig, secretsUnreadable bool) erro
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "WARN: backup.password_unreadable: scheduled backups are disabled until the configured encryption key is restored")
 		cfg.Server.Backup.EncryptionPassword = ""
+		cfg.Server.Backup.Encryption.Password = ""
 		cfg.Server.Backup.PasswordUnreadable = true
 		return nil
 	}
 	cfg.Server.Backup.EncryptionPassword = backupPassword
+	cfg.Server.Backup.Encryption.Password = backupPassword
 	return nil
 }
 
@@ -3001,7 +3006,11 @@ func decryptBackupPassword(cfg *AppConfig, secretsUnreadable bool) (string, erro
 	if secretsUnreadable {
 		return "", nil
 	}
-	return decryptDNSCredential(cfg.Server.Backup.EncryptionPassword, cfg.Server.Security.EncryptionKey)
+	password := cfg.Server.Backup.Encryption.Password
+	if password == "" {
+		password = cfg.Server.Backup.EncryptionPassword
+	}
+	return decryptDNSCredential(password, cfg.Server.Security.EncryptionKey)
 }
 
 func validateLoadedConfig(cfg *AppConfig, configPath string, dropins, overrides []string, runtime RuntimeConfig, dataDir string) error {
@@ -3238,6 +3247,7 @@ func clearUnavailableConfigSecrets(cfg *AppConfig) {
 	cfg.Server.Logs.Remote.Loki.Auth.Password = ""
 	cfg.Server.SSL.LetsEncrypt.DNSCredentials = nil
 	cfg.Server.Backup.EncryptionPassword = ""
+	cfg.Server.Backup.Encryption.Password = ""
 	cfg.Server.Backup.PasswordUnreadable = true
 	cfg.Data.CVE.APIKey = ""
 }
@@ -6088,7 +6098,11 @@ func atomicConfigCreate(path string, data []byte) error {
 
 func SaveAppConfig(cfg *AppConfig, path string) (saveErr error) {
 	configToSave := *cfg
-	if (len(configToSave.Server.SSL.LetsEncrypt.DNSCredentials) > 0 || configToSave.Server.Backup.EncryptionPassword != "") && configToSave.Server.Security.EncryptionKey == "" {
+	backupPassword := configToSave.Server.Backup.Encryption.Password
+	if backupPassword == "" {
+		backupPassword = configToSave.Server.Backup.EncryptionPassword
+	}
+	if (len(configToSave.Server.SSL.LetsEncrypt.DNSCredentials) > 0 || backupPassword != "") && configToSave.Server.Security.EncryptionKey == "" {
 		configToSave.Server.Security.EncryptionKey = generateToken(32)
 		configToSave.Server.Security.EncryptionKeyVersion = 1
 		cfg.Server.Security.EncryptionKey = configToSave.Server.Security.EncryptionKey
@@ -6110,6 +6124,13 @@ func SaveAppConfig(cfg *AppConfig, path string) (saveErr error) {
 			return fmt.Errorf("encrypt backup password: %w", encryptErr)
 		}
 		configToSave.Server.Backup.EncryptionPassword = encrypted
+	}
+	if configToSave.Server.Backup.Encryption.Password != "" {
+		encrypted, encryptErr := encryptDNSCredential(configToSave.Server.Backup.Encryption.Password, cfg.Server.Security.EncryptionKey)
+		if encryptErr != nil {
+			return fmt.Errorf("encrypt backup password: %w", encryptErr)
+		}
+		configToSave.Server.Backup.Encryption.Password = encrypted
 	}
 	configToSave.Server.Logs = sparseLogsConfig(configToSave.Server.Logs)
 	return saveConfigChanges(&plainConfig, &configToSave, path)

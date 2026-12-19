@@ -4843,6 +4843,16 @@ func handleMaintenanceRestore(arg, configDir, dataDir string, maint *maintenance
 	if !confirmMaintenanceRestore(arg) {
 		return
 	}
+	archive, err := resolveMaintenanceRestoreArchive(arg, maint)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Restore operation failed: %v\n", err)
+		requestExit(1)
+	}
+	archivePassword, newBackupPassword, err := maintenanceRestorePasswords(archive, os.Getenv, promptPassword, term.IsTerminal(int(os.Stdin.Fd())))
+	if err != nil {
+		fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Restore operation failed: %v\n", err)
+		requestExit(1)
+	}
 	appConfig, _, err := config.LoadAppConfig(configDir, dataDir)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Failed to load configuration: %v\n", err)
@@ -4864,7 +4874,7 @@ func handleMaintenanceRestore(arg, configDir, dataDir string, maint *maintenance
 	if restoreDBManager != nil {
 		defer func() { _ = restoreDBManager.Close() }()
 	}
-	if err := executeMaintenanceRestore(arg, maint, restoreDBManager); err != nil {
+	if err := executeMaintenanceRestore(archive, archivePassword, newBackupPassword, maint, restoreDBManager, configDir, dataDir); err != nil {
 		fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Restore operation failed: %v\n", err)
 		requestExit(1)
 	}
@@ -4905,15 +4915,69 @@ func configureRemoteRestoreDatabase(appConfig *config.AppConfig, configDir, data
 	return manager
 }
 
-func executeMaintenanceRestore(arg string, maint *maintenance.MaintenanceManager, restoreDBManager *database.SchemaManager) error {
-	err := maint.RestoreWithPassword(arg, "")
-	if err != nil && strings.Contains(err.Error(), "password required") {
-		err = maint.RestoreWithPassword(arg, promptPassword("Enter backup password: "))
+func resolveMaintenanceRestoreArchive(arg string, maint *maintenance.MaintenanceManager) (string, error) {
+	if arg != "" {
+		return arg, nil
 	}
-	if err == nil && restoreDBManager != nil {
+	files, err := maint.DefaultBackupTestFiles()
+	if err != nil {
+		return "", err
+	}
+	if len(files) == 0 {
+		return "", errors.New("no default backup archive found")
+	}
+	return files[0], nil
+}
+
+func maintenanceRestorePasswords(archive string, getenv func(string) string, prompt func(string) string, interactive bool) (string, string, error) {
+	archivePassword, newPassword := "", ""
+	if strings.HasSuffix(archive, ".enc") {
+		prefix := strings.ToUpper(pathpkg.ProjectName) + "_BACKUP_PASSWORD"
+		archivePassword = getenv(prefix)
+		newPassword = getenv(prefix + "_NEW")
+		if archivePassword == "" {
+			if !interactive {
+				return "", "", fmt.Errorf("encrypted backup requires %s in non-interactive mode", prefix)
+			}
+			archivePassword = prompt("Enter backup password: ")
+		}
+		if newPassword == "" {
+			if !interactive {
+				return "", "", fmt.Errorf("encrypted restore requires %s_NEW in non-interactive mode", prefix)
+			}
+			newPassword = prompt("Enter new scheduled-backup password: ")
+			confirmation := prompt("Confirm new scheduled-backup password: ")
+			if newPassword != confirmation {
+				return "", "", errors.New("new scheduled-backup passwords do not match")
+			}
+		}
+		if strings.TrimSpace(newPassword) == "" {
+			return "", "", errors.New("new scheduled-backup password must not be empty")
+		}
+	}
+	return archivePassword, newPassword, nil
+}
+
+func executeMaintenanceRestore(archive, archivePassword, newBackupPassword string, maint *maintenance.MaintenanceManager, restoreDBManager *database.SchemaManager, configDir, dataDir string) error {
+	if err := maint.RestoreWithPassword(archive, archivePassword); err != nil {
+		return err
+	}
+	if strings.HasSuffix(archive, ".enc") {
+		appConfig, configPath, err := config.LoadAppConfig(configDir, dataDir)
+		if err != nil {
+			return fmt.Errorf("load restored configuration: %w", err)
+		}
+		appConfig.Server.Backup.Encryption.Enabled = true
+		appConfig.Server.Backup.Encryption.Password = newBackupPassword
+		appConfig.Server.Backup.EncryptionPassword = newBackupPassword
+		if err := config.SaveAppConfig(appConfig, configPath); err != nil {
+			return fmt.Errorf("save new scheduled-backup password: %w", err)
+		}
+	}
+	if restoreDBManager != nil {
 		clearRemoteRestoreCache(restoreDBManager)
 	}
-	return err
+	return nil
 }
 
 func clearRemoteRestoreCache(manager *database.SchemaManager) {

@@ -261,7 +261,7 @@ func TestReadCacheSyncsStandardTablesOutsideRateLimitCounters(t *testing.T) {
 			t.Errorf("standard table %q was not synchronized into the mirror", table)
 		}
 	}
-	for _, table := range []string{"rate_limits", "rate_limit_counters"} {
+	for _, table := range []string{"rate_limits"} {
 		if cache.isUsable(ctx, table) {
 			t.Errorf("rate-limit counter table %q must remain outside the mirror", table)
 		}

@@ -15,6 +15,7 @@ import (
 
 	"github.com/apimgr/vidveil/src/config"
 	"github.com/apimgr/vidveil/src/server/service/email"
+	"github.com/apimgr/vidveil/src/server/service/scheduler"
 )
 
 type smtpCapture struct {
@@ -237,4 +238,43 @@ func TestDatabaseRecoveryEmailUsesSpecifiedReplayVariable(t *testing.T) {
 	if strings.Contains(body, "{replayed}") || strings.Contains(body, "{replayed_writes}") {
 		t.Errorf("database recovery message contains an unresolved replay placeholder: %q", body)
 	}
+}
+
+func TestScheduledFailureEmailThrottleAndSuccessReset(t *testing.T) {
+	server := &Server{}
+	start := time.Date(2026, time.December, 19, 12, 0, 0, 0, time.UTC)
+	if !server.allowScheduledFailureEmail("token_cleanup", start) {
+		t.Fatal("first failure email was suppressed")
+	}
+	server.recordScheduledFailureEmail("token_cleanup", start)
+	if server.allowScheduledFailureEmail("token_cleanup", start.Add(24*time.Hour-time.Second)) {
+		t.Fatal("failure email was allowed before 24 hours elapsed")
+	}
+	if !server.allowScheduledFailureEmail("token_cleanup", start.Add(24*time.Hour)) {
+		t.Fatal("failure email was suppressed after 24 hours")
+	}
+	server.recordScheduledFailureEmail("token_cleanup", start.Add(24*time.Hour))
+	server.handleScheduledTaskCompletion(scheduler.ScheduledTask{ID: "token_cleanup"}, scheduler.TaskHistory{Result: "success"})
+	if !server.allowScheduledFailureEmail("token_cleanup", start.Add(24*time.Hour+time.Second)) {
+		t.Fatal("successful run did not reset the scheduled failure email limit")
+	}
+}
+
+func TestScheduledFailureEmailIsThrottledUntilTaskSucceeds(t *testing.T) {
+	port, captures := startSMTPCapture(t)
+	server := newSMTPNotificationServer(t, port)
+	task := scheduler.ScheduledTask{ID: "token_cleanup", Name: "Token Cleanup", NextRun: time.Now().Add(time.Hour)}
+	failure := scheduler.TaskHistory{Result: "failed", Error: "storage unavailable"}
+	server.handleScheduledTaskCompletion(task, failure)
+	if body := smtpPlainBody(t, nextSMTPMessage(t, captures)); !strings.Contains(body, "storage unavailable") {
+		t.Fatalf("first failure email omitted the failure reason: %q", body)
+	}
+	server.handleScheduledTaskCompletion(task, failure)
+	requireNoSMTPMessage(t, captures)
+	server.handleScheduledTaskCompletion(task, scheduler.TaskHistory{Result: "success"})
+	server.handleScheduledTaskCompletion(task, failure)
+	if body := smtpPlainBody(t, nextSMTPMessage(t, captures)); !strings.Contains(body, "storage unavailable") {
+		t.Fatalf("failure email after recovery omitted the failure reason: %q", body)
+	}
+	requireNoSMTPMessage(t, captures)
 }

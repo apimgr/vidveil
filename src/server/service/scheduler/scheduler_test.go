@@ -70,6 +70,24 @@ func TestNewSchedulerWithDB_NilDB(t *testing.T) {
 	}
 }
 
+func TestCompletionNotifierReceivesSuccessAndFailure(t *testing.T) {
+	s := NewScheduler()
+	results := make([]string, 0, 2)
+	s.SetCompletionNotifier(func(_ ScheduledTask, history TaskHistory) {
+		results = append(results, history.Result)
+	})
+	for _, result := range []string{"failed", "success"} {
+		task := ScheduledTask{ID: "scheduled-task"}
+		s.persistTaskCompletion(taskRunCompletion{
+			task:    task,
+			history: TaskHistory{TaskID: task.ID, Result: result},
+		}, "")
+	}
+	if len(results) != 2 || results[0] != "failed" || results[1] != "success" {
+		t.Fatalf("completion results = %v, want [failed success]", results)
+	}
+}
+
 // --- SetDB ---
 
 // TestSetDB_NilThenNonNil verifies SetDB does not panic and updates the field.

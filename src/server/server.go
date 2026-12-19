@@ -139,6 +139,8 @@ type Server struct {
 	brandingRefreshWG            sync.WaitGroup
 	databaseMonitor              alertcheck.DatabaseMonitor
 	diskMonitor                  alertcheck.DiskMonitor
+	scheduledFailureEmailMu      sync.Mutex
+	scheduledFailureEmailAt      map[string]time.Time
 	serversMu                    sync.Mutex
 	servers                      []*http.Server
 	// stored for Onion-Location middleware
@@ -2418,7 +2420,7 @@ func (s *Server) configureServerHandler(secretsMgr *secret.Manager) *handler.Ser
 	}
 	server.SetNotifyDispatcher(s.notifyDispatcher)
 	if s.scheduler != nil {
-		s.scheduler.SetFailureNotifier(s.notifyScheduledTaskFailure)
+		s.scheduler.SetCompletionNotifier(s.handleScheduledTaskCompletion)
 	}
 	s.serverHandler = server
 	return server
@@ -2755,6 +2757,17 @@ func requestStatsMiddleware(metrics *handler.ServerMetrics) func(http.Handler) h
 	}
 }
 
+func (s *Server) handleScheduledTaskCompletion(task scheduler.ScheduledTask, history scheduler.TaskHistory) {
+	if history.Result == "success" {
+		s.resetScheduledFailureEmail(task.ID)
+		return
+	}
+	if history.Result != "failed" {
+		return
+	}
+	s.notifyScheduledTaskFailure(task, history)
+}
+
 func (s *Server) notifyScheduledTaskFailure(task scheduler.ScheduledTask, history scheduler.TaskHistory) {
 	templateName := "scheduler_error"
 	event := "admin.scheduler_error"
@@ -2787,15 +2800,47 @@ func (s *Server) notifyScheduledTaskFailure(task scheduler.ScheduledTask, histor
 			Event: event, Subject: subject, Body: body, Severity: notify.SeverityCritical,
 		})
 	}
-	if s.emailService != nil && s.emailService.TransportAvailable() && s.appConfig.Server.Contact.Admin.Email != "" {
-		if err := s.emailService.Send(templateName, s.appConfig.Server.Contact.Admin.Email, vars); err != nil && s.logger != nil {
-			s.logger.Warn("scheduled task notification email failed", map[string]interface{}{
-				"task_id": task.ID,
-				"event":   event,
-				"error":   err.Error(),
-			})
+	if s.emailService != nil && s.emailService.TransportAvailable() && s.appConfig.Server.Contact.Admin.Email != "" && s.allowScheduledFailureEmail(task.ID, time.Now()) {
+		if err := s.emailService.Send(templateName, s.appConfig.Server.Contact.Admin.Email, vars); err != nil {
+			if s.logger != nil {
+				s.logger.Warn("scheduled task notification email failed", map[string]interface{}{
+					"task_id": task.ID,
+					"event":   event,
+					"error":   err.Error(),
+				})
+			}
+		} else {
+			s.recordScheduledFailureEmail(task.ID, time.Now())
 		}
 	}
+}
+
+func (s *Server) allowScheduledFailureEmail(taskID string, now time.Time) bool {
+	s.scheduledFailureEmailMu.Lock()
+	defer s.scheduledFailureEmailMu.Unlock()
+	if s.scheduledFailureEmailAt == nil {
+		s.scheduledFailureEmailAt = make(map[string]time.Time)
+	}
+	last, exists := s.scheduledFailureEmailAt[taskID]
+	if exists && now.Sub(last) < 24*time.Hour {
+		return false
+	}
+	return true
+}
+
+func (s *Server) recordScheduledFailureEmail(taskID string, sentAt time.Time) {
+	s.scheduledFailureEmailMu.Lock()
+	if s.scheduledFailureEmailAt == nil {
+		s.scheduledFailureEmailAt = make(map[string]time.Time)
+	}
+	s.scheduledFailureEmailAt[taskID] = sentAt
+	s.scheduledFailureEmailMu.Unlock()
+}
+
+func (s *Server) resetScheduledFailureEmail(taskID string) {
+	s.scheduledFailureEmailMu.Lock()
+	delete(s.scheduledFailureEmailAt, taskID)
+	s.scheduledFailureEmailMu.Unlock()
 }
 
 func (s *Server) sslCertificateInfo() (*ssl.CertInfo, error) {

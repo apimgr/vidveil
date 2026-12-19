@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -847,8 +848,10 @@ func openSQLite(cfg DatabaseConfig) (*sql.DB, error) {
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
 	db.SetConnMaxLifetime(0)
+	ctx, cancel := context.WithTimeout(context.Background(), TimeoutSimpleSelect)
+	defer cancel()
 	var mode string
-	if err := db.QueryRow(`PRAGMA journal_mode`).Scan(&mode); err != nil {
+	if err := db.QueryRowContext(ctx, `PRAGMA journal_mode`).Scan(&mode); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("read SQLite journal mode for %q: %w", cfg.Path, err)
 	}
@@ -1396,18 +1399,18 @@ func (d *AppDatabase) startCacheSync() {
 }
 
 // Write runs one bounded transaction on the writer handle and retries only
-// transient SQLite lock errors while the context deadline remains active.
+// transient lock or serialization errors while the context deadline remains active.
 func (d *AppDatabase) Write(ctx context.Context, fn func(*sql.Tx) error) error {
-	return d.write(ctx, fn, false)
+	return d.write(ctx, fn, false, nil)
 }
 
 // WriteRestoreSeedBatch renews the remote restore lease and writes one bounded
 // archive batch while ordinary remote writes are paused.
 func (d *AppDatabase) WriteRestoreSeedBatch(ctx context.Context, fn func(*sql.Tx) error) error {
-	return d.write(ctx, fn, true)
+	return d.write(ctx, fn, true, nil)
 }
 
-func (d *AppDatabase) write(ctx context.Context, fn func(*sql.Tx) error, restoreSeedBatch bool) error {
+func (d *AppDatabase) write(ctx context.Context, fn func(*sql.Tx) error, restoreSeedBatch bool, options *sql.TxOptions) error {
 	started := time.Now()
 	defer func() { servertiming.AddDB(ctx, time.Since(started)) }()
 	writeCtx, cancel := withDefaultTimeout(ctx, transactionTimeoutForDriver(d.driver, restoreSeedBatch))
@@ -1420,7 +1423,7 @@ func (d *AppDatabase) write(ctx context.Context, fn func(*sql.Tx) error, restore
 		return err
 	}
 	defer releaseCacheGate()
-	return d.writeRemoteWithRetry(writeCtx, fn, restoreSeedBatch, releaseCacheGate)
+	return d.writeRemoteWithRetry(writeCtx, fn, restoreSeedBatch, releaseCacheGate, options)
 }
 
 func (d *AppDatabase) prepareWrite(ctx context.Context, fn func(*sql.Tx) error, restoreSeedBatch bool) (bool, error) {
@@ -1457,10 +1460,10 @@ func (d *AppDatabase) acquireWriteSyncGate() (func(), error) {
 	return func() { releaseOnce.Do(d.cache.syncGate.RUnlock) }, nil
 }
 
-func (d *AppDatabase) writeRemoteWithRetry(ctx context.Context, fn func(*sql.Tx) error, restoreSeedBatch bool, releaseCacheGate func()) error {
+func (d *AppDatabase) writeRemoteWithRetry(ctx context.Context, fn func(*sql.Tx) error, restoreSeedBatch bool, releaseCacheGate func(), options *sql.TxOptions) error {
 	var lastErr error
 	for attempt := range 5 {
-		err := d.writeRemoteTransaction(ctx, fn, restoreSeedBatch)
+		err := d.writeRemoteTransaction(ctx, fn, restoreSeedBatch, options)
 		if err == nil {
 			releaseCacheGate()
 			if d.cache != nil && d.cache.writesEnabled.Load() && !restoreSeedBatch {
@@ -1493,11 +1496,15 @@ func (d *AppDatabase) writeRemoteWithRetry(ctx context.Context, fn func(*sql.Tx)
 	return lastErr
 }
 
-func (d *AppDatabase) writeRemoteTransaction(ctx context.Context, fn func(*sql.Tx) error, restoreSeedBatch bool) error {
+func (d *AppDatabase) writeRemoteTransaction(ctx context.Context, fn func(*sql.Tx) error, restoreSeedBatch bool, options *sql.TxOptions) error {
 	attemptStart := time.Now()
-	tx, err := d.db.BeginTx(ctx, nil)
+	tx, err := d.db.BeginTx(ctx, options)
+	wait := time.Since(attemptStart)
 	if d.driver == DriverSQLite {
-		metric.DBWriteWaitSeconds.Observe(time.Since(attemptStart).Seconds())
+		metric.DBWriteWaitSeconds.Observe(wait.Seconds())
+		if wait > time.Second {
+			slog.Warn("db.busy", "wait_ms", wait.Milliseconds(), "caller", databaseWriteCaller())
+		}
 	}
 	if err != nil {
 		return err
@@ -1510,6 +1517,27 @@ func (d *AppDatabase) writeRemoteTransaction(ctx context.Context, fn func(*sql.T
 		return err
 	}
 	return tx.Commit()
+}
+
+func databaseWriteCaller() string {
+	pcs := make([]uintptr, 16)
+	n := runtime.Callers(2, pcs)
+	frames := runtime.CallersFrames(pcs[:n])
+	for {
+		frame, more := frames.Next()
+		packageFrame := strings.Contains(frame.Function, "/src/server/service/database.")
+		testFrame := strings.Contains(frame.Function, ".Test")
+		if frame.Function != "" &&
+			(!packageFrame || testFrame) &&
+			!strings.HasPrefix(frame.Function, "runtime.") &&
+			!strings.HasPrefix(frame.Function, "testing.") {
+			return frame.Function
+		}
+		if !more {
+			break
+		}
+	}
+	return "unknown"
 }
 
 func (d *AppDatabase) applyRemoteRestoreSeedGuard(ctx context.Context, tx *sql.Tx, restoreSeedBatch bool) error {
@@ -1591,7 +1619,7 @@ func (d *AppDatabase) VacuumInto(ctx context.Context, destination string) error 
 // (SQLITE_BUSY / "database is locked" via isSerializationError). Used for
 // correctness-critical multi-statement writes that need strict consistency.
 func (d *AppDatabase) WithSerializableRetry(ctx context.Context, fn func(*sql.Tx) error) error {
-	return d.Write(ctx, fn)
+	return d.write(ctx, fn, false, &sql.TxOptions{Isolation: sql.LevelSerializable})
 }
 
 // HandleQueryError translates database errors to appropriate error codes

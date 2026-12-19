@@ -125,11 +125,6 @@ func (c *readCache) lifecycleEvent(event string, details map[string]interface{})
 	}
 }
 
-var uncachedTables = map[string]bool{
-	"scheduled_tasks": true,
-	"task_history":    true,
-}
-
 func openReadCache(cfg ReadCacheConfig) (*readCache, error) {
 	cachePath, err := prepareReadCachePath(cfg.Path)
 	if err != nil {
@@ -395,7 +390,7 @@ func prepareReadCacheFile(path string) error {
 
 func cacheableTable(name string) bool {
 	name = strings.ToLower(strings.TrimSpace(name))
-	if name == "" || uncachedTables[name] || strings.HasPrefix(name, "rate_limit") {
+	if name == "" || strings.HasPrefix(name, "rate_limit") {
 		return false
 	}
 	_, ok := databaseObjectNames()[name]

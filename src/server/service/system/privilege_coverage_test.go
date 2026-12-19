@@ -53,7 +53,7 @@ func TestHandleEscalationAlreadyElevated(t *testing.T) {
 	}
 }
 
-func TestRequestEscalationNoninteractiveExecutesWithoutTerminalInput(t *testing.T) {
+func TestRequestEscalationNoninteractiveDoesNotExecute(t *testing.T) {
 	args := []string{"vidveil", "--service", "--install"}
 	called := false
 	err := requestEscalation("install service", "en", false, args, func(got []string) error {
@@ -63,11 +63,11 @@ func TestRequestEscalationNoninteractiveExecutesWithoutTerminalInput(t *testing.
 		}
 		return nil
 	})
-	if err != nil {
-		t.Fatalf("requestEscalation() error = %v", err)
+	if err == nil {
+		t.Fatal("requestEscalation() error = nil, want unavailable error")
 	}
-	if !called {
-		t.Fatal("requestEscalation() did not continue through the available noninteractive method")
+	if called {
+		t.Fatal("requestEscalation() executed an elevation attempt non-interactively")
 	}
 }
 

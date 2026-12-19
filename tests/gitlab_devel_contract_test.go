@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: MIT
+package tests
+
+import (
+	"os"
+	"strings"
+	"testing"
+
+	"gopkg.in/yaml.v3"
+)
+
+func TestGitLabDevelBuildAndReleaseCoverAllSupportedArtifacts(t *testing.T) {
+	data, err := os.ReadFile("../.gitlab-ci.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pipeline map[string]any
+	if err := yaml.Unmarshal(data, &pipeline); err != nil {
+		t.Fatalf("parse GitLab pipeline: %v", err)
+	}
+	variables := workflowMap(t, pipeline["variables"])
+	projectName, ok := variables["PROJECT_NAME"].(string)
+	if !ok || projectName == "" {
+		t.Fatal("PROJECT_NAME is missing from GitLab pipeline variables")
+	}
+	build := workflowMap(t, pipeline["build:devel"])
+	script := strings.Join(workflowStrings(t, build["script"]), "\n")
+	afterScript := strings.Join(workflowStrings(t, build["after_script"]), "\n")
+	if !strings.Contains(afterScript, `"$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-"*`) {
+		t.Fatal("devel build does not stage all generated project artifacts")
+	}
+	if !workflowContains(t, workflowMap(t, build["artifacts"])["paths"], "ci-artifacts/${PROJECT_NAME}-*") {
+		t.Fatal("devel build artifact paths do not include all project binaries")
+	}
+
+	expected := gitLabDevelArtifactNames(projectName)
+	for _, artifact := range expected {
+		if !strings.Contains(script, "${PROJECT_NAME}-"+strings.TrimPrefix(artifact, projectName+"-")) {
+			t.Errorf("devel build command is missing %s", artifact)
+		}
+	}
+
+	release := workflowMap(t, pipeline["release:devel"])
+	links := workflowMap(t, workflowMap(t, release["release"])["assets"])["links"]
+	for _, artifact := range expected {
+		assetName := "${PROJECT_NAME}" + strings.TrimPrefix(artifact, projectName)
+		if !workflowLinkExists(t, links, assetName) {
+			t.Errorf("devel release is missing an asset link for %s", artifact)
+		}
+	}
+}
+
+func gitLabDevelArtifactNames(projectName string) []string {
+	platforms := []string{
+		"linux-amd64", "linux-arm64", "darwin-amd64", "darwin-arm64",
+		"windows-amd64.exe", "windows-arm64.exe", "freebsd-amd64", "freebsd-arm64",
+	}
+	artifacts := make([]string, 0, len(platforms)*2+6)
+	for _, platform := range platforms {
+		artifacts = append(artifacts, projectName+"-"+platform)
+	}
+	for _, platform := range platforms {
+		artifacts = append(artifacts, projectName+"-cli-"+platform)
+	}
+	for _, platform := range platforms[:6] {
+		artifacts = append(artifacts, projectName+"-cli-gui-"+platform)
+	}
+	return artifacts
+}
+
+func workflowMap(t *testing.T, value any) map[string]any {
+	t.Helper()
+	result, ok := value.(map[string]any)
+	if !ok {
+		t.Fatalf("workflow value has type %T, want mapping", value)
+	}
+	return result
+}
+
+func workflowStrings(t *testing.T, value any) []string {
+	t.Helper()
+	items, ok := value.([]any)
+	if !ok {
+		t.Fatalf("workflow value has type %T, want sequence", value)
+	}
+	result := make([]string, 0, len(items))
+	for _, item := range items {
+		text, ok := item.(string)
+		if !ok {
+			t.Fatalf("workflow sequence item has type %T, want string", item)
+		}
+		result = append(result, text)
+	}
+	return result
+}
+
+func workflowContains(t *testing.T, value any, expected string) bool {
+	t.Helper()
+	for _, item := range workflowStrings(t, value) {
+		if item == expected {
+			return true
+		}
+	}
+	return false
+}
+
+func workflowLinkExists(t *testing.T, value any, expected string) bool {
+	t.Helper()
+	links, ok := value.([]any)
+	if !ok {
+		t.Fatalf("release links have type %T, want sequence", value)
+	}
+	for _, item := range links {
+		if workflowMap(t, item)["name"] == expected {
+			return true
+		}
+	}
+	return false
+}

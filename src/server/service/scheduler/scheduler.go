@@ -43,9 +43,9 @@ func resolveSchedulerLocation() *time.Location {
 // TaskFunc is a function that executes a scheduled task
 type TaskFunc func(ctx context.Context) error
 
-// TaskFailureNotifier receives completed failures so the application can send
-// configured operator notifications without coupling the scheduler to a channel.
-type TaskFailureNotifier func(task ScheduledTask, history TaskHistory)
+// TaskCompletionNotifier reports completed runs so the application can manage
+// failure notification cadence without coupling the scheduler to a channel.
+type TaskCompletionNotifier func(task ScheduledTask, history TaskHistory)
 
 // ScheduledTask represents a scheduled task
 type ScheduledTask struct {
@@ -113,9 +113,9 @@ type Scheduler struct {
 	maxHist    int
 	heartbeat  time.Time
 	// Optional database for persistence per AI.md PART 18
-	db              *database.AppDatabase
-	logger          *logging.AppLogger
-	failureNotifier TaskFailureNotifier
+	db                 *database.AppDatabase
+	logger             *logging.AppLogger
+	completionNotifier TaskCompletionNotifier
 	// Catch-up window per AI.md PART 18: run missed tasks if within this duration
 	catchUpWindow time.Duration
 	// loc is the timezone used to evaluate cron schedules per AI.md PART 18
@@ -131,11 +131,11 @@ func (s *Scheduler) SetLogger(logger *logging.AppLogger) {
 	s.mu.Unlock()
 }
 
-// SetFailureNotifier wires the application's configured operator notification
-// delivery for failed task runs.
-func (s *Scheduler) SetFailureNotifier(notifier TaskFailureNotifier) {
+// SetCompletionNotifier wires the application's operator notification policy
+// for completed task runs.
+func (s *Scheduler) SetCompletionNotifier(notifier TaskCompletionNotifier) {
 	s.mu.Lock()
-	s.failureNotifier = notifier
+	s.completionNotifier = notifier
 	s.mu.Unlock()
 }
 
@@ -1541,13 +1541,11 @@ func (s *Scheduler) persistTaskCompletion(completion taskRunCompletion, owner st
 		s.logSchedulerError("failed to persist scheduled task history", map[string]interface{}{"task_id": completion.task.ID, "error": err.Error()})
 	}
 	s.logTaskAudit(&completion.task, completion.history)
-	if completion.history.Result == "failed" {
-		s.mu.RLock()
-		notifyFailure := s.failureNotifier
-		s.mu.RUnlock()
-		if notifyFailure != nil {
-			notifyFailure(completion.task, completion.history)
-		}
+	s.mu.RLock()
+	notifyCompletion := s.completionNotifier
+	s.mu.RUnlock()
+	if notifyCompletion != nil {
+		notifyCompletion(completion.task, completion.history)
 	}
 }
 

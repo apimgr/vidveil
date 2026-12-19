@@ -363,7 +363,7 @@ func HandleEscalation(action string, locales ...string) error {
 
 func requestEscalation(action, locale string, interactive bool, args []string, execute func([]string) error) error {
 	if !interactive {
-		return execute(args)
+		return errors.New(strings.ReplaceAll(i18n.Translate(locale, "cli.privilege.unavailable"), "{action}", action))
 	}
 	// User CAN escalate - ask and re-exec with elevated privileges
 	fmt.Print(strings.ReplaceAll(i18n.Translate(locale, "cli.privilege.prompt_unix"), "{action}", action))

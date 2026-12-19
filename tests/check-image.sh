@@ -32,10 +32,14 @@ CHECK_HEALTH_PORT="$(docker port "$CHECK_HEALTH_CONTAINER" 80/tcp | sed 's/.*://
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-CHECK_OUTBOUND=true
-if ! curl -q -LSsff --connect-timeout 3 --max-time 5 https://check.torproject.org/ -o /dev/null 2>/dev/null; then
-  CHECK_OUTBOUND=false
-fi
+CHECK_OUTBOUND=false
+for CHECK_URL in https://check.torproject.org/ https://example.com/; do
+  if docker exec "$CHECK_HEALTH_CONTAINER" curl -q -LSsf --connect-timeout 3 --max-time 5 "$CHECK_URL" -o /dev/null 2>/dev/null; then
+    CHECK_OUTBOUND=true
+    break
+  fi
+done
+
 CHECK_LAST_STATUS=""
 CHECK_ATTEMPT=0
 while [ "$CHECK_ATTEMPT" -lt 180 ]; do
@@ -47,7 +51,7 @@ while [ "$CHECK_ATTEMPT" -lt 180 ]; do
     echo "Image Tor health check passed: $CHECK_IMAGE_REF"
     exit 0
   fi
-  if [ "$CHECK_OUTBOUND" = false ] && [ "${REQUIRE_OVERLAY:-0}" != 1 ] && { [ "$CHECK_LAST_STATUS" = starting ] || [ "$CHECK_LAST_STATUS" = unavailable ]; }; then
+  if [ "${REQUIRE_OVERLAY:-0}" != 1 ] && [ "$CHECK_OUTBOUND" = false ] && { [ "$CHECK_LAST_STATUS" = starting ] || [ "$CHECK_LAST_STATUS" = unavailable ]; }; then
     echo "SKIP: no outbound network; Tor status is $CHECK_LAST_STATUS" >&2
     exit 0
   fi

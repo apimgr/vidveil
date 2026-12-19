@@ -2,6 +2,19 @@
 
 Started: 2026-12-02
 
+## Verification Update: 2026-12-18 (current alignment continuation)
+
+- [x] Fixed PART 10 cache-fallback semantics: a cache miss no longer hides a row returned by the authoritative remote database. The focused regression failed before the fix and passed afterward.
+- [x] Fixed PART 11/12/31 Tor identity handling across audit/security/access logs, rate-limit identities, CLI update auditing, owner-token auditing, and request-flood handling. Circuit labels now use only the low 32 bits of the IPv6 PROXY source, and clearnet IP allowlists/blocklists are skipped for Tor requests. Privacy audit events retain the full clearnet client address.
+- [x] Enforced the PART 16/31 CAPTCHA rule: Tor/I2P requests accept only the built-in simple challenge; external and mixed CAPTCHA proofs are rejected without calling clearnet providers. Added regression coverage for external/mixed proof rejection and Tor flood handling.
+- [x] Corrected the PART 26 image contract: outbound connectivity is probed from inside the image container, and `starting`/`unavailable` is skipped only when both independent probes fail and `REQUIRE_OVERLAY` is not set. A connected runner must reach healthy Tor within 180 seconds. The local image check reached healthy Tor.
+- [x] Corrected GitLab schedule targets and stage ordering against PART 27; updated the contribution guide. GitLab YAML parses successfully.
+- [x] `bash "$HOME/.codex/hooks/test-lint-run.sh" test -- make test DOCKER_TIMEOUT=7200 DOCKER_MEM=8g DOCKER_CPUS=8` passed at 68.2% coverage, including govulncheck (no reachable vulnerabilities), all Go packages, 153/153 content-negotiation cases, and 80/80 completion checks. The test container readiness window was raised from 60 to 180 seconds after repeated startup timeouts during the Alpine/Tor/I2P setup.
+- [x] `bash "$HOME/.codex/hooks/test-lint-run.sh" lint -- docker run ... golangci-lint run ./...` passed with zero issues; ShellCheck passed for `tests/docker.sh`.
+- [x] `make build` and `make release` passed for all eight required platforms; SHA-256 and SHA-512 manifests verified every release asset. Strict MkDocs and GitHub workflow validation passed. The latest full test gate passed at 68.2% coverage, including 153/153 content-negotiation cases and 80/80 completion checks. Full `golangci-lint` reported zero issues, and ShellCheck passed for both image-check scripts.
+- [x] The review skill's read-only diff review found two issues; both were fixed and re-reviewed with no remaining findings.
+- [ ] Exhaustive PART-by-PART source/config/client/docs/server-page audit and the native GUI resize interaction remain open in `TODO.AI.md`; post-push GitHub CI is also pending. Passing local gates do not certify full AI.md completion.
+
 ## Verification Update: 2026-12-18 (current continuation)
 
 - [x] PART 1 readability review: the current production AST scan finds 44 of 6,386 functions over 50 lines, with a maximum of 56. All 44 were reviewed in source; they each implement one cohesive operation, and no meaningful extraction boundary was found. The ~50-line target remains approximate; no mechanical splits were made.

@@ -170,7 +170,7 @@ func (s *SubmitOnceStore) requestKey(r *http.Request, body []byte) string {
 		}
 	}
 	if identity == "" {
-		identity = "ip:" + urlvar.ResolveClientIP(r)
+		identity = "ip:" + urlvar.ClientLogLabel(r)
 	}
 	identityHash := sha256.Sum256([]byte(identity))
 	bodyHash := sha256.Sum256(body)

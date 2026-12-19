@@ -17,6 +17,7 @@ import (
 	"github.com/apimgr/vidveil/src/common/httputil"
 	"github.com/apimgr/vidveil/src/config"
 	paths "github.com/apimgr/vidveil/src/paths"
+	"github.com/apimgr/vidveil/src/server/service/urlvar"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -259,7 +260,7 @@ func (h *SearchHandler) CLIBinaryDownload(w http.ResponseWriter, r *http.Request
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename=%q`, filename))
 	w.Header().Set("Content-Length", fmt.Sprint(info.Size()))
 	if h.ownerAudit != nil && !httputil.IsHeadRequest(r) {
-		clientIP := getClientIP(r)
+		clientIP := urlvar.ClientLogLabel(r)
 		h.ownerAudit.Audit("cli.update_started", "cli", "client", clientIP, "success", map[string]interface{}{
 			"os_arch": platform, "version": snapshot.Metadata.Version, "client_ip": clientIP,
 		})

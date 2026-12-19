@@ -243,22 +243,27 @@ docker:
 		timeout -k 30 $(DOCKER_TIMEOUT) docker run --rm --no-healthcheck --name "$(PROJECT_NAME)-$$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" --memory=$(DOCKER_MEM) --cpus=$(DOCKER_CPUS) --cpu-shares=$(DOCKER_CPU_SHARES) --entrypoint sh "$$image" -c 'for c in bash curl tor i2pd tini; do command -v "$$c" || exit 1; done'; \
 		timeout -k 30 $(DOCKER_TIMEOUT) docker run -d --no-healthcheck --name "$$container" --label "vidveil.image-check=$$suffix" --memory=$(DOCKER_MEM) --cpus=$(DOCKER_CPUS) --cpu-shares=$(DOCKER_CPU_SHARES) "$$image" >/dev/null; \
 		created=true; \
+		outbound=false; \
+		for url in https://check.torproject.org/ https://example.com/; do \
+			if timeout -k 5 10 docker exec "$$container" curl -q -LSsf --connect-timeout 3 --max-time 5 "$$url" -o /dev/null >/dev/null 2>&1; then outbound=true; break; fi; \
+		done; \
 		wait_seconds=180; \
-		outbound=true; \
-		if ! timeout -k 5 10 docker exec "$$container" curl -q -LSsf --connect-timeout 3 --max-time 5 https://check.torproject.org/ -o /dev/null >/dev/null 2>&1; then outbound=false; fi; \
 		tor_status=""; \
 		while [ "$$wait_seconds" -gt 0 ]; do \
 			health_json=$$(timeout -k 5 15 docker exec "$$container" curl -q -LSsf --max-time 10 -H 'Accept: application/json' http://localhost/api/v1/server/healthz 2>/dev/null || true); \
 		tor_status=$$(printf '%s\n' "$$health_json" | awk '/"tor"[[:space:]]*:[[:space:]]*[{]/ { inside=1 } inside && /"status"[[:space:]]*:/ { sub(/^.*"status"[[:space:]]*:[[:space:]]*"/, ""); sub(/".*$$/, ""); print; exit } inside && /[}]/ { inside=0 }'); \
 			if [ "$$tor_status" = healthy ]; then break; fi; \
 			if [ "$$tor_status" = error ]; then echo "ERROR: shipped image reports Tor status error" >&2; exit 1; fi; \
-			if [ "$$outbound" = false ] && { [ "$$tor_status" = starting ] || [ "$$tor_status" = unavailable ]; }; then \
-				if [ "$${REQUIRE_OVERLAY:-0}" = 1 ]; then echo "ERROR: Tor cannot bootstrap because outbound network access is unavailable" >&2; exit 1; fi; \
-				echo "SKIP: no outbound network; shipped image Tor status is $$tor_status" >&2; break; \
-			fi; \
 			sleep 5; wait_seconds=$$((wait_seconds - 5)); \
 		done; \
-		if [ "$$tor_status" != healthy ] && [ "$$outbound" = true ]; then echo "ERROR: shipped image Tor status did not become healthy before bootstrap timeout (status: $${tor_status:-missing})" >&2; exit 1; fi
+		if [ "$$tor_status" != healthy ]; then \
+			if [ "$${REQUIRE_OVERLAY:-0}" = 1 ]; then echo "ERROR: Tor did not bootstrap before the required image check timeout (status: $${tor_status:-missing})" >&2; exit 1; fi; \
+			if [ "$$outbound" = false ] && { [ "$$tor_status" = starting ] || [ "$$tor_status" = unavailable ]; }; then \
+				echo "SKIP: no outbound network; shipped image Tor status is $$tor_status" >&2; \
+			else \
+				echo "ERROR: shipped image Tor status did not become healthy before bootstrap timeout (status: $${tor_status:-missing})" >&2; exit 1; \
+			fi; \
+		fi
 	@echo "Docker build complete: $(REGISTRY):$(VERSION)"
 
 # =============================================================================

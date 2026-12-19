@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/apimgr/vidveil/src/common/httputil"
+	"github.com/apimgr/vidveil/src/server/service/urlvar"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -72,7 +73,7 @@ func (h *ServerHandler) ingestReport(w http.ResponseWriter, r *http.Request, nam
 			"content_type": mediaType,
 			"report_count": reportCount(mediaType, body),
 		}
-		h.logger.Security(event, getClientIP(r), fields)
+		h.logger.Security(event, urlvar.ClientLogLabel(r), fields)
 	}
 
 	// Keep the browser happy and echo nothing back.

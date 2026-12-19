@@ -411,8 +411,8 @@ func (r cacheFallbackRow) scanFirst(dest ...any) (bool, error) {
 	err := r.remote.QueryRowContext(r.ctx, r.query, r.args...).Scan(dest...)
 	if err == nil || errors.Is(err, sql.ErrNoRows) {
 		r.owner.remoteUp.Store(true)
-		if errors.Is(cacheErr, sql.ErrNoRows) {
-			return true, cacheErr
+		if cacheErr != nil && !errors.Is(cacheErr, sql.ErrNoRows) {
+			dbstore.MarkCacheUnavailable(r.ctx)
 		}
 		return false, err
 	}

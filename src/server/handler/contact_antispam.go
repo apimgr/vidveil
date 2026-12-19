@@ -539,11 +539,8 @@ func shortContactDigest(value string) string {
 }
 
 func (h *ServerHandler) contactBlock(r *http.Request, reason string) bool {
-	ip := urlvar.ResolveClientIP(r)
+	ip := urlvar.ClientLogLabel(r)
 	isOverlay := urlvar.GlobalResolver().IsOverlayRequest(r)
-	if urlvar.IsTorRequest(r) {
-		ip = urlvar.TorClientLabel(r)
-	}
 	if h.logger != nil {
 		h.logger.Security("contact.spam_blocked", ip, map[string]interface{}{"reason": reason})
 	}

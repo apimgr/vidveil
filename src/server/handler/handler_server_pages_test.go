@@ -800,6 +800,42 @@ func TestSimpleCaptchaIsSingleUse(t *testing.T) {
 	}
 }
 
+func TestOverlayCaptchaUsesOnlySimpleProvider(t *testing.T) {
+	cfg := config.DefaultAppConfig()
+	cfg.Server.Tor.OnionAddress = "vidveil-example.onion"
+	cfg.Server.Pages.Contact.Captcha = "recaptcha"
+	cfg.Server.Pages.Contact.CaptchaSecretKey = "configured-secret"
+	urlvar.GlobalResolver().SetAppConfig(cfg)
+	t.Cleanup(func() { urlvar.GlobalResolver().SetAppConfig(nil) })
+	h := NewServerHandler(cfg)
+	form := url.Values{"g-recaptcha-response": {"provider-proof"}}
+	request := httptest.NewRequest(http.MethodPost, "http://vidveil-example.onion/server/contact", strings.NewReader(form.Encode()))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if h.verifyCaptcha(request) {
+		t.Fatal("overlay request accepted an external CAPTCHA proof")
+	}
+	form = url.Values{
+		"g-recaptcha-response": {"provider-proof"},
+		"captcha_id":           {"unused"},
+		"captcha_answer":       {"20"},
+	}
+	request = httptest.NewRequest(http.MethodPost, "http://vidveil-example.onion/server/contact", strings.NewReader(form.Encode()))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if h.verifyCaptcha(request) {
+		t.Fatal("overlay request accepted mixed CAPTCHA proofs")
+	}
+
+	form, err := url.ParseQuery(simpleCaptchaFormValues(t, h, httptest.NewRequest(http.MethodGet, "/server/contact", nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request = httptest.NewRequest(http.MethodPost, "http://vidveil-example.onion/server/contact", strings.NewReader(form.Encode()))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if !h.verifyCaptcha(request) {
+		t.Fatal("overlay request rejected a valid simple CAPTCHA proof")
+	}
+}
+
 func TestSimpleCaptchaHeadDoesNotPersistChallenge(t *testing.T) {
 	h := newServerHandler(t)
 	request := httptest.NewRequest(http.MethodHead, "/server/contact", nil)

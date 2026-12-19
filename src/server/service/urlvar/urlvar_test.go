@@ -1315,6 +1315,45 @@ func TestIsTorRequest_MatchesConfiguredOnionCaseInsensitively(t *testing.T) {
 	}
 }
 
+func TestTorClientLabelUsesOnlyLow32BitsOfIPv6Source(t *testing.T) {
+	for _, remoteAddr := range []string{
+		"[2001:db8:abcd:1234:5678:9abc:1234:abcd]:8080",
+		"[fd00:1:2:3:4:5:1234:abcd]:8080",
+	} {
+		req := httptest.NewRequest(http.MethodGet, "http://example.onion/", nil)
+		req.RemoteAddr = remoteAddr
+		if got := TorClientLabel(req); got != "tor:1234abcd" {
+			t.Errorf("TorClientLabel(%q) = %q, want tor:1234abcd", remoteAddr, got)
+		}
+	}
+}
+
+func TestTorClientLabelUsesSentinelWithoutIPv6CircuitAddress(t *testing.T) {
+	for _, remoteAddr := range []string{"127.0.0.1:8080", "not-an-address"} {
+		req := httptest.NewRequest(http.MethodGet, "http://example.onion/", nil)
+		req.RemoteAddr = remoteAddr
+		if got := TorClientLabel(req); got != "tor" {
+			t.Errorf("TorClientLabel(%q) = %q, want tor", remoteAddr, got)
+		}
+	}
+}
+
+func TestClientLogLabelMarksTorWithoutExposingDaemonAddress(t *testing.T) {
+	resolver := NewURLResolver(DefaultURLVarsConfig())
+	cfg := &config.AppConfig{}
+	cfg.Server.Tor.OnionAddress = "configured-hidden-service.onion"
+	resolver.SetAppConfig(cfg)
+	req := httptest.NewRequest(http.MethodGet, "http://configured-hidden-service.onion/", nil)
+	req.RemoteAddr = "127.0.0.1:4321"
+	if got := resolver.ClientLogLabel(req); got != "tor" {
+		t.Fatalf("ClientLogLabel(Tor request) = %q, want tor", got)
+	}
+	req.RemoteAddr = "[2001:db8:1:2:3:4:5:6]:4321"
+	if got := resolver.ClientLogLabel(req); got != "tor:00050006" {
+		t.Fatalf("ClientLogLabel(Tor circuit) = %q, want tor:00050006", got)
+	}
+}
+
 func TestSecureCookieRequestFollowsHTTPSAndOverlayRules(t *testing.T) {
 	r := NewURLResolver(DefaultURLVarsConfig())
 	cfg := config.DefaultAppConfig()

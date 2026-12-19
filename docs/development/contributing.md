@@ -25,8 +25,8 @@ its workflow. CI commands are explicit and do not call Makefile targets.
 
 GitLab schedules are configured in Project → Build → Pipeline schedules. The
 daily **Devel Build** schedule targets `main` at 03:00 UTC and sets
-`SCHEDULE_TARGET=devel-binaries`; the daily **Devel Image Build**
-schedule targets `main` at 04:00 UTC and sets `SCHEDULE_TARGET=devel-image`.
+`SCHEDULE_TARGET=binary`; the daily **Devel Image Build** schedule targets
+`main` at 04:00 UTC and sets `SCHEDULE_TARGET=image`.
 These values keep the rolling binary release separate from the scheduled
 container image build.
 

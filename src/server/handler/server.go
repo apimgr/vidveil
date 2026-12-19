@@ -671,7 +671,7 @@ func (h *ServerHandler) auditConsentUpdate(r *http.Request, consent consentChoic
 	if h.appConfig != nil && h.appConfig.Server.Privacy.Consent.PolicyVersion != "" {
 		policyVersion = h.appConfig.Server.Privacy.Consent.PolicyVersion
 	}
-	h.logger.Audit("compliance.consent_updated", actorID, actorType, urlvar.ResolveClientIP(r), "success", map[string]interface{}{
+	h.logger.Audit("compliance.consent_updated", actorID, actorType, urlvar.ClientLogLabel(r), "success", map[string]interface{}{
 		"consent_type":   consent.choice,
 		"new_value":      map[string]bool{"preferences": consent.preferences, "analytics": consent.analytics},
 		"policy_version": policyVersion,
@@ -915,10 +915,7 @@ func (h *ServerHandler) logSecurityEvent(event string, r *http.Request, details 
 	}
 	// Per AI.md PART 31, Tor requests key security-log entries on the exported
 	// circuit ID (or the "tor" sentinel) instead of the Tor daemon's loopback address.
-	clientIP := urlvar.ResolveClientIP(r)
-	if urlvar.IsTorRequest(r) {
-		clientIP = urlvar.TorClientLabel(r)
-	}
+	clientIP := urlvar.ClientLogLabel(r)
 	h.logger.Security(event, clientIP, details)
 }
 

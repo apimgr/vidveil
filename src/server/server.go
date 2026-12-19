@@ -286,13 +286,13 @@ func (s *Server) configureServerRateLimiters() {
 		counterDB = s.migrationMgr.GetAppDatabase()
 	}
 	s.windowLimiter = ratelimit.NewWindowLimiter(counterDB, s.appConfig.Server.RateLimit, s.appConfig.Server.Cache, func(r *http.Request) (string, string) {
-		clientIP := urlvar.ResolveClientIP(r)
+		clientIP := urlvar.ClientLogLabel(r)
 		identity := clientIP
 		if isI2PBackendRequest(r) {
 			identity = "i2p:global"
 			clientIP = identity
 		} else if urlvar.IsTorRequest(r) {
-			identity = "tor:" + urlvar.TorClientLabel(r)
+			identity = urlvar.TorClientLabel(r)
 			clientIP = identity
 		}
 		if token, ok := bearerToken(strings.TrimSpace(r.Header.Get("Authorization"))); ok {
@@ -2027,10 +2027,7 @@ func requestLogMiddlewareWithDetails(next http.Handler, logger *logging.AppLogge
 		// Per AI.md PART 31 never log the Tor daemon's loopback address as a
 		// client identifier — substitute the exported circuit ID (or the
 		// "tor" sentinel when unavailable) for Tor requests
-		clientIP := urlvar.ResolveClientIP(r)
-		if urlvar.IsTorRequest(r) {
-			clientIP = urlvar.TorClientLabel(r)
-		}
+		clientIP := urlvar.ClientLogLabel(r)
 		requestHost := urlvar.RequestHost(r)
 		requestURI := outsan.RedactURL(r.URL.RequestURI())
 		latency := time.Since(start)
@@ -2862,7 +2859,7 @@ func (s *Server) auditRejectedCLIToken(r *http.Request) {
 		digest := sha256.Sum256([]byte(token))
 		tokenPrefixHash = fmt.Sprintf("%x", digest[:4])
 	}
-	s.logger.Audit("cli.token_rejected", tokenPrefixHash, "cli", urlvar.ResolveClientIP(r), "failure", map[string]interface{}{
+	s.logger.Audit("cli.token_rejected", tokenPrefixHash, "cli", urlvar.ClientLogLabel(r), "failure", map[string]interface{}{
 		"token_prefix_sha256": tokenPrefixHash,
 	})
 }
@@ -3350,7 +3347,7 @@ func isAllowlisted(r *http.Request) bool {
 func (s *Server) allowlistMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		entries := s.appConfig.Server.Security.Allowlist
-		if len(entries) > 0 && !isI2PBackendRequest(r) {
+		if len(entries) > 0 && !isI2PBackendRequest(r) && !urlvar.IsTorRequest(r) {
 			ip := extractClientIP(r)
 			parsed := net.ParseIP(ip)
 			if parsed != nil {
@@ -3402,8 +3399,9 @@ func (s *Server) blocklistMiddleware(next http.Handler) http.Handler {
 			return
 		}
 		checker := s.ipBlocklist
-		ip := extractClientIP(r)
-		if !isI2PBackendRequest(r) && s.ipBlocks != nil && s.ipBlocks.IsBlocked(ip) {
+		torRequest := urlvar.IsTorRequest(r)
+		ip := urlvar.ClientLogLabel(r)
+		if !isI2PBackendRequest(r) && !torRequest && s.ipBlocks != nil && s.ipBlocks.IsBlocked(ip) {
 			handler.SendNegotiatedLocalizedError(w, r, handler.CodeForbidden, "error.ip_blocked")
 			return
 		}
@@ -3411,7 +3409,7 @@ func (s *Server) blocklistMiddleware(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		blocked := ip != "" && checker.IsBlocked(ip)
+		blocked := ip != "" && !torRequest && checker.IsBlocked(ip)
 		if requestChecker, ok := checker.(RequestDomainBlocklistChecker); ok && !blocked {
 			blocked = requestChecker.IsRequestBlocked(r)
 		}
@@ -3571,14 +3569,15 @@ func (s *Server) handleRequestFlood(r *http.Request) bool {
 	const requestFloodWindow = time.Minute
 	const requestFloodBlockDuration = time.Hour
 
-	ip := extractClientIP(r)
+	torRequest := urlvar.IsTorRequest(r)
+	ip := urlvar.ClientLogLabel(r)
 	if isI2PBackendRequest(r) {
 		ip = "i2p:global"
 	}
 	blocked := false
 	if isI2PBackendRequest(r) {
 		blocked = true
-	} else if s.ipBlocks != nil {
+	} else if !torRequest && s.ipBlocks != nil {
 		if err := s.ipBlocks.AddTemporary(r.Context(), ip, "request flood", requestFloodBlockDuration, 1); err != nil {
 			if s.logger != nil {
 				s.logger.Warn("automatic IP block failed", map[string]interface{}{"error": err.Error()})
@@ -3592,6 +3591,8 @@ func (s *Server) handleRequestFlood(r *http.Request) bool {
 		subjectType := "ip"
 		if isI2PBackendRequest(r) {
 			subjectType = "i2p"
+		} else if torRequest {
+			subjectType = "tor"
 		}
 		s.logger.Audit("abuse.request_flood", "", subjectType, ip, "success", details)
 	}

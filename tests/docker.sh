@@ -503,10 +503,11 @@ timeout -k 30 "${DOCKER_TIMEOUT}" docker run -d --no-healthcheck \
 sleep 3
 
 # Wait for server to be ready. The Alpine container installs test tools before
-# starting the server, so allow up to 60 seconds for package mirrors.
+# starting the server, and the first Tor/I2P initialization can take longer.
 # Per AI.md PART 13: /server/healthz is canonical; /healthz is opt-in
 __info "Waiting for server to be ready..."
-DOCKER_RETRIES=60
+DOCKER_SERVER_STARTUP_WAIT="${VIDVEIL_SERVER_STARTUP_WAIT:-180}"
+DOCKER_RETRIES="${DOCKER_SERVER_STARTUP_WAIT}"
 DOCKER_SERVER_READY=false
 while [ "$DOCKER_RETRIES" -gt 0 ]; do
   DOCKER_HEALTH_STATUS=$(
@@ -522,7 +523,7 @@ while [ "$DOCKER_RETRIES" -gt 0 ]; do
   sleep 1
 done
 if [ "$DOCKER_SERVER_READY" != "true" ]; then
-  echo -e "${DOCKER_RED}x Server did not become ready within 60 seconds${DOCKER_NC}" >&2
+  echo -e "${DOCKER_RED}x Server did not become ready within ${DOCKER_SERVER_STARTUP_WAIT} seconds${DOCKER_NC}" >&2
   timeout -k 5 "${VIDVEIL_EXEC_TIMEOUT:-60}" docker inspect \
     --format 'Container state: {{.State.Status}} (exit {{.State.ExitCode}})' \
     "${DOCKER_TEST_CONTAINER}" >&2 2>/dev/null || true

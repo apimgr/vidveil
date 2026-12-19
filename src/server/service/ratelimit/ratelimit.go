@@ -335,10 +335,7 @@ func (l *RateLimiter) Middleware(next http.Handler) http.Handler {
 		// Per AI.md PART 31, Tor requests key on the exported circuit ID (or
 		// the "tor" sentinel when unavailable) instead of the Tor daemon's
 		// loopback address.
-		ip := urlvar.ResolveClientIP(r)
-		if urlvar.IsTorRequest(r) {
-			ip = urlvar.TorClientLabel(r)
-		}
+		ip := urlvar.ClientLogLabel(r)
 
 		// Per AI.md PART 12: Call Allow() FIRST, then set headers with accurate remaining count
 		// This ensures X-RateLimit-Remaining reflects the count AFTER this request

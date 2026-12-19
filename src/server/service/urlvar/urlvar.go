@@ -8,6 +8,8 @@ package urlvar
 
 import (
 	"context"
+	"encoding/binary"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -1404,32 +1406,43 @@ func IsTorRequestForAddress(req *http.Request, onionAddress string) bool {
 	return matchesOnionAddress(GlobalResolver().RequestHost(req), onionAddress)
 }
 
-// torCircuitIDNet is the fc00::/8 range Tor's HiddenServiceExportCircuitID
-// haproxy setting uses to encode the 64-bit rendezvous circuit ID in the
-// PROXY-protocol v1 source address (AI.md PART 31 "Circuit-ID Export &
-// PROXY-Protocol Backend Listener").
-var torCircuitIDNet = &net.IPNet{IP: net.ParseIP("fc00::"), Mask: net.CIDRMask(8, 128)}
-
 // TorClientLabel returns the opaque per-session client label for a Tor
 // hidden-service request: "tor:{circuit_id}" when the dedicated PROXY-
-// protocol backend listener resolved a circuit ID from req.RemoteAddr (an
-// fc00::/8 address), or the literal sentinel "tor" when circuit-ID export
-// is unavailable. Callers substitute this for the client IP in access logs,
-// audit trails, and rate-limit keys — never 127.0.0.1, never deanonymizing.
+// protocol backend listener resolved a circuit ID from the low 32 bits of the
+// PROXY source address, or the literal sentinel "tor" when export is absent.
+// The address prefix is deliberately ignored per AI.md PART 31.
 func TorClientLabel(req *http.Request) string {
+	if req == nil {
+		return "tor"
+	}
 	host, _, err := net.SplitHostPort(req.RemoteAddr)
 	if err != nil {
 		host = req.RemoteAddr
 	}
 	ip := net.ParseIP(host)
-	if ip != nil && torCircuitIDNet.Contains(ip) {
-		circuitID := strings.TrimLeft(strings.ReplaceAll(ip.String(), ":", ""), "0")
-		if circuitID == "" {
-			circuitID = "0"
+	if ip != nil && ip.To4() == nil {
+		if ipv6 := ip.To16(); ipv6 != nil {
+			return "tor:" + fmt.Sprintf("%08x", binary.BigEndian.Uint32(ipv6[12:16]))
 		}
-		return "tor:" + circuitID
 	}
 	return "tor"
+}
+
+// ClientLogLabel returns the IP address for ordinary requests and the
+// Tor-marked circuit label or sentinel for hidden-service requests.
+func (r *URLResolver) ClientLogLabel(req *http.Request) string {
+	if r == nil || req == nil {
+		return ""
+	}
+	if r.isTorRequest(req) {
+		return TorClientLabel(req)
+	}
+	return r.resolveClientIP(req)
+}
+
+// ClientLogLabel uses the global resolver for request-aware log identities.
+func ClientLogLabel(req *http.Request) string {
+	return GlobalResolver().ClientLogLabel(req)
 }
 
 // Middleware returns HTTP middleware that sets X-Resolved-* headers for templates

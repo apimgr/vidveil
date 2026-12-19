@@ -236,13 +236,7 @@ func csrfPathMatches(pattern, urlPath string) bool {
 // and logs the failure to the security log per AI.md PART 11.
 func csrfDeny(w http.ResponseWriter, r *http.Request, reason, endpoint string, logger *logging.AppLogger) {
 	if logger != nil {
-		clientIP := urlvar.ResolveClientIP(r)
-		// Per AI.md PART 31, Tor requests key security-log entries on the
-		// exported circuit ID (or the "tor" sentinel) instead of the Tor
-		// daemon's loopback address.
-		if urlvar.IsTorRequest(r) {
-			clientIP = urlvar.TorClientLabel(r)
-		}
+		clientIP := urlvar.ClientLogLabel(r)
 		logger.Security("security.csrf_failure", clientIP, map[string]interface{}{
 			"endpoint": endpoint,
 			"method":   r.Method,

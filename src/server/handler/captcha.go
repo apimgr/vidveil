@@ -119,6 +119,17 @@ func (h *ServerHandler) storeSimpleCaptcha(r *http.Request, id string, answer [3
 }
 
 func (h *ServerHandler) verifyCaptcha(r *http.Request) bool {
+	if urlvar.GlobalResolver().IsOverlayRequest(r) {
+		if httputil.FormTextValue(r, "captcha_response") != "" ||
+			httputil.FormTextValue(r, "g-recaptcha-response") != "" ||
+			httputil.FormTextValue(r, "h-captcha-response") != "" {
+			return false
+		}
+		if httputil.FormTextValue(r, "captcha_id") == "" || httputil.FormTextValue(r, "captcha_answer") == "" {
+			return false
+		}
+		return h.verifySimpleCaptcha(r)
+	}
 	if providerToken := strings.TrimSpace(httputil.FormTextValue(r, "captcha_response")); providerToken != "" {
 		switch h.captchaType(r) {
 		case "recaptcha":

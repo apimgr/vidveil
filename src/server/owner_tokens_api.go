@@ -47,7 +47,7 @@ func (s *Server) ownerTokenPrincipal(w http.ResponseWriter, r *http.Request, act
 	if len(actionSensitive) > 0 {
 		sensitive = sensitive || actionSensitive[0]
 	}
-	strictIdentity := "ip:" + urlvar.ResolveClientIP(r)
+	strictIdentity := requestClientRateLimitIdentity(r)
 	header := r.Header.Get("Authorization")
 	token, bearer := bearerToken(strings.TrimSpace(header))
 	if !bearer {
@@ -120,6 +120,14 @@ func writeStrictRateLimitResponse(w http.ResponseWriter, retryAfter int) {
 
 const ownerTokenCookieName = apitoken.OwnerCookieName
 
+func requestClientRateLimitIdentity(r *http.Request) string {
+	clientLabel := urlvar.ClientLogLabel(r)
+	if urlvar.IsTorRequest(r) {
+		return clientLabel
+	}
+	return "ip:" + clientLabel
+}
+
 func (s *Server) ownerTokenCookieMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !httputil.IsHeadRequest(r) && s.tokenManager != nil && !strings.HasPrefix(r.URL.Path, "/api/") {
@@ -147,7 +155,7 @@ func (s *Server) ownerTokenWebPrincipal(w http.ResponseWriter, r *http.Request, 
 	cookie, err := r.Cookie(apitoken.OwnerCookieName)
 	if err != nil || s.tokenManager == nil {
 		svcmetrics.RecordAuthAttempt(r, "owner_token", "failure")
-		if sensitive && !s.allowStrictTokenAction(w, "ip:"+urlvar.ResolveClientIP(r)) {
+		if sensitive && !s.allowStrictTokenAction(w, requestClientRateLimitIdentity(r)) {
 			return apitoken.Principal{}, false
 		}
 		http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.forbidden"), http.StatusForbidden)
@@ -156,7 +164,7 @@ func (s *Server) ownerTokenWebPrincipal(w http.ResponseWriter, r *http.Request, 
 	principal, err := s.tokenManager.Authenticate(r.Context(), cookie.Value)
 	if err != nil || principal.Kind != "primary" {
 		svcmetrics.RecordAuthAttempt(r, "owner_token", "failure")
-		if sensitive && !s.allowStrictTokenAction(w, "ip:"+urlvar.ResolveClientIP(r)) {
+		if sensitive && !s.allowStrictTokenAction(w, requestClientRateLimitIdentity(r)) {
 			return apitoken.Principal{}, false
 		}
 		http.SetCookie(w, &http.Cookie{Name: apitoken.OwnerCookieName, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: !urlvar.IsI2PRequest(r), SameSite: http.SameSiteStrictMode})
@@ -353,7 +361,7 @@ func (s *Server) ownerTokenWebRevokePrimary(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if s.logger != nil {
-		s.logger.Audit("token.revoked", principal.OwnerID, "owner", urlvar.ResolveClientIP(r), "success", map[string]interface{}{
+		s.logger.Audit("token.revoked", principal.OwnerID, "owner", urlvar.ClientLogLabel(r), "success", map[string]interface{}{
 			"owner_id": principal.OwnerID, "token_prefix": counts.Prefix, "scope": "owner",
 			"tokens": counts.Tokens, "resources": counts.Resources, "source": "web",
 		})
@@ -493,7 +501,7 @@ func (s *Server) ownerTokenRestore(w http.ResponseWriter, r *http.Request) {
 		handler.SendLocalizedError(w, r, "SERVER_ERROR", "error.server")
 		return
 	}
-	if !s.allowStrictTokenAction(w, "ip:"+urlvar.ResolveClientIP(r)) {
+	if !s.allowStrictTokenAction(w, requestClientRateLimitIdentity(r)) {
 		return
 	}
 	targetToken, currentToken, ok := s.ownerTokenRestoreForm(w, r)
@@ -566,7 +574,7 @@ func (s *Server) finishOwnerTokenRestore(w http.ResponseWriter, r *http.Request,
 	location := urlvar.BuildPageURL(r, "/server/preferences/tokens") + "#primary"
 	if result.Merged {
 		if s.logger != nil {
-			s.logger.Audit("token.merged", result.Primary.OwnerID, "owner", urlvar.ResolveClientIP(r), "success", map[string]interface{}{
+			s.logger.Audit("token.merged", result.Primary.OwnerID, "owner", urlvar.ClientLogLabel(r), "success", map[string]interface{}{
 				"source_owner_id":     result.PreviousOwnerID,
 				"target_owner_id":     result.Primary.OwnerID,
 				"source_token_prefix": result.PreviousPrefix,
@@ -584,7 +592,7 @@ func (s *Server) finishOwnerTokenRestore(w http.ResponseWriter, r *http.Request,
 // ownerTokenWebIssuePrimary creates the visitor's first anonymous identity.
 func (s *Server) ownerTokenWebIssuePrimary(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	if !s.allowStrictTokenAction(w, "ip:"+urlvar.ResolveClientIP(r)) {
+	if !s.allowStrictTokenAction(w, requestClientRateLimitIdentity(r)) {
 		return
 	}
 	if s.tokenManager == nil {
@@ -613,7 +621,7 @@ func (s *Server) ownerTokenWebIssuePrimary(w http.ResponseWriter, r *http.Reques
 	}
 	s.setOwnerTokenCookie(w, r, issued.Token)
 	if s.logger != nil {
-		s.logger.Audit("token.created", issued.OwnerID, "owner", urlvar.ResolveClientIP(r), "success", map[string]interface{}{
+		s.logger.Audit("token.created", issued.OwnerID, "owner", urlvar.ClientLogLabel(r), "success", map[string]interface{}{
 			"owner_id": issued.OwnerID, "token_prefix": issued.Prefix, "source": "issue",
 		})
 	}
@@ -698,7 +706,7 @@ func (s *Server) linkedTokenJSON(ctx context.Context, primary apitoken.Principal
 // caller does not already hold a valid operator or owner credential.
 func (s *Server) ownerTokensAPIIssuePrimary(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	if !s.allowStrictTokenAction(w, "ip:"+urlvar.ResolveClientIP(r)) {
+	if !s.allowStrictTokenAction(w, requestClientRateLimitIdentity(r)) {
 		return
 	}
 
@@ -730,7 +738,7 @@ func (s *Server) ownerTokensAPIIssuePrimary(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if s.logger != nil {
-		s.logger.Audit("token.created", issued.OwnerID, "owner", urlvar.ResolveClientIP(r), "success", map[string]interface{}{
+		s.logger.Audit("token.created", issued.OwnerID, "owner", urlvar.ClientLogLabel(r), "success", map[string]interface{}{
 			"owner_id": issued.OwnerID, "token_prefix": issued.Prefix, "source": "issue",
 		})
 	}
@@ -861,7 +869,7 @@ func (s *Server) ownerTokensAPIRevokePrimary(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	if s.logger != nil {
-		s.logger.Audit("token.revoked", principal.OwnerID, "owner", urlvar.ResolveClientIP(r), "success", map[string]interface{}{
+		s.logger.Audit("token.revoked", principal.OwnerID, "owner", urlvar.ClientLogLabel(r), "success", map[string]interface{}{
 			"owner_id": principal.OwnerID, "token_prefix": counts.Prefix, "scope": "owner",
 			"tokens": counts.Tokens, "resources": counts.Resources, "source": "api",
 		})
@@ -1054,7 +1062,7 @@ func (s *Server) auditOwnerToken(event, ownerID, prefix string, r *http.Request)
 	if s.logger == nil {
 		return
 	}
-	s.logger.Audit(event, ownerID, "owner", urlvar.ResolveClientIP(r), "success", map[string]interface{}{"owner_id": ownerID, "token_prefix": prefix})
+	s.logger.Audit(event, ownerID, "owner", urlvar.ClientLogLabel(r), "success", map[string]interface{}{"owner_id": ownerID, "token_prefix": prefix})
 }
 
 func parseOwnerTokenExpiry(value string) (*int64, error) {

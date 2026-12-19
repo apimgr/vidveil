@@ -210,7 +210,7 @@ func (h *SearchHandler) issuePrimaryOwner(w http.ResponseWriter, r *http.Request
 		return "", ""
 	}
 	if h.ownerAudit != nil {
-		h.ownerAudit.Audit("token.created", issued.OwnerID, "owner", urlvar.ResolveClientIP(r), "success", map[string]interface{}{"owner_id": issued.OwnerID, "token_prefix": issued.Prefix})
+		h.ownerAudit.Audit("token.created", issued.OwnerID, "owner", urlvar.ClientLogLabel(r), "success", map[string]interface{}{"owner_id": issued.OwnerID, "token_prefix": issued.Prefix})
 	}
 	if !apiOnly {
 		h.setOwnerCookie(w, r, issued.Token)

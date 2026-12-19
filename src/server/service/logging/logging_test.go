@@ -130,6 +130,8 @@ func TestMaskIP(t *testing.T) {
 		{"192.168.1.100", "192.168.xxx.xxx"},
 		{"10.0.0.1", "10.0.xxx.xxx"},
 		{"", ""},
+		{"tor", "tor"},
+		{"tor:1234abcd", "tor:1234abcd"},
 		// IPv6 with >= 4 colon-separated parts
 		{"2001:db8::1:2:3:4", "2001:db8:xxxx:xxxx:..."},
 		{"fe80:0:0:0:1:2:3:4", "fe80:0:xxxx:xxxx:..."},

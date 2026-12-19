@@ -1,8 +1,8 @@
 stages:
   - lint
+  - security
   - build
   - test
-  - security
   - package
   - release
   - docker
@@ -17,8 +17,8 @@ variables:
   GOARCH: "amd64"
   BUILD_IMAGE: "casjaysdev/go:latest"
 
-# Configure the GitLab "Devel Build" schedule with SCHEDULE_TARGET=devel-binaries
-# and the "Devel Image Build" schedule with SCHEDULE_TARGET=devel-image.
+# Configure the GitLab "Devel Build" schedule with SCHEDULE_TARGET=binary
+# and the "Devel Image Build" schedule with SCHEDULE_TARGET=image.
 
 .go-cache: &go-cache
   cache:
@@ -523,7 +523,7 @@ build:devel:
       dotenv: ci-artifacts/release.env
     expire_in: 7 days
   rules:
-    - if: '$CI_PIPELINE_SOURCE == "schedule" && $CI_COMMIT_BRANCH == "main" && $SCHEDULE_TARGET == "devel-binaries"'
+    - if: '$CI_PIPELINE_SOURCE == "schedule" && $CI_COMMIT_BRANCH == "main" && $SCHEDULE_TARGET == "binary"'
     - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "main"'
 
 sbom:release:
@@ -611,7 +611,7 @@ sbom:devel:
       - ci-artifacts/${PROJECT_NAME}-${RELEASE_VERSION}-sbom.cdx.json
     expire_in: 7 days
   rules:
-    - if: '$CI_PIPELINE_SOURCE == "schedule" && $CI_COMMIT_BRANCH == "main" && $SCHEDULE_TARGET == "devel-binaries"'
+    - if: '$CI_PIPELINE_SOURCE == "schedule" && $CI_COMMIT_BRANCH == "main" && $SCHEDULE_TARGET == "binary"'
     - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "main"'
 
 release:
@@ -814,7 +814,7 @@ release:devel:
         - name: "sha512.txt"
           url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/sha512.txt"
   rules:
-    - if: '$CI_PIPELINE_SOURCE == "schedule" && $CI_COMMIT_BRANCH == "main" && $SCHEDULE_TARGET == "devel-binaries"'
+    - if: '$CI_PIPELINE_SOURCE == "schedule" && $CI_COMMIT_BRANCH == "main" && $SCHEDULE_TARGET == "binary"'
     - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "main"'
 
 docker:build:
@@ -979,5 +979,5 @@ docker:devel:
         -t ${CI_REGISTRY_IMAGE}:devel .
     - ./tests/check-image.sh "${CI_REGISTRY_IMAGE}:devel"
   rules:
-    - if: '$CI_PIPELINE_SOURCE == "schedule" && $CI_COMMIT_BRANCH == "main" && $SCHEDULE_TARGET == "devel-image"'
+    - if: '$CI_PIPELINE_SOURCE == "schedule" && $CI_COMMIT_BRANCH == "main" && $SCHEDULE_TARGET == "image"'
     - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "main"'

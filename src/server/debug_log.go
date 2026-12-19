@@ -40,10 +40,7 @@ func (s *Server) debugLogDetails(r *http.Request, status int, duration time.Dura
 
 	// Per AI.md PART 31, Tor requests log the exported circuit ID (or the
 	// "tor" sentinel) instead of the Tor daemon's loopback address.
-	remoteAddr := urlvar.ResolveClientIP(r)
-	if urlvar.IsTorRequest(r) {
-		remoteAddr = urlvar.TorClientLabel(r)
-	}
+	remoteAddr := urlvar.ClientLogLabel(r)
 	query := ""
 	if r.URL.RawQuery != "" {
 		query = outsan.RedactURL("?" + r.URL.RawQuery)

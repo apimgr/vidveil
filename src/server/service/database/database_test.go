@@ -327,6 +327,42 @@ func TestNewAppDatabase_RemoteUnavailableServesExistingMirror(t *testing.T) {
 	}
 }
 
+func TestCachedReadReturnsRemoteRowAfterMirrorMiss(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	remoteManager, err := NewSchemaManager(filepath.Join(t.TempDir(), "mirror-miss-remote.db"))
+	if err != nil {
+		t.Fatal("open remote fixture:", err)
+	}
+	defer func() { _ = remoteManager.Close() }()
+	if err := remoteManager.EnsureSchema(); err != nil {
+		t.Fatal("initialize remote fixture:", err)
+	}
+	remote := remoteManager.GetAppDatabase()
+	cache, err := openReadCache(ReadCacheConfig{Path: privateReadCachePath(t), MaxAge: time.Hour})
+	if err != nil {
+		t.Fatal("open local mirror:", err)
+	}
+	defer func() { _ = cache.app.Close() }()
+	if err := cache.Sync(ctx, remote.readDB, DriverSQLite); err != nil {
+		t.Fatal("synchronize local mirror:", err)
+	}
+	if err := remote.Write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO health_stats(name,value,updated_at) VALUES('created_after_sync',42,1)`)
+		return err
+	}); err != nil {
+		t.Fatal("insert remote-only row:", err)
+	}
+	reader := cachedReadPool{remote: remote.readDB, cache: cache}
+	var value int
+	if err := reader.QueryRowContext(ctx, `SELECT value FROM health_stats WHERE name=?`, "created_after_sync").Scan(&value); err != nil {
+		t.Fatalf("read remote-only row after a fresh mirror miss: %v", err)
+	}
+	if value != 42 {
+		t.Fatalf("remote-only value = %d, want 42", value)
+	}
+}
+
 func TestRemoteWriteConnectionFailureFallsBackToJournal(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

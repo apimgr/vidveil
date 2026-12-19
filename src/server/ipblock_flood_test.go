@@ -176,3 +176,17 @@ func TestRequestFloodAutoBlockAndAuditEvent(t *testing.T) {
 		t.Fatalf("audit event missing masked source IP: %s", data)
 	}
 }
+
+func TestRequestFloodDoesNotAddTorCircuitToIPBlocklist(t *testing.T) {
+	s, svc := floodTestServer(t, func(cfg *config.AppConfig) {
+		cfg.Server.Tor.OnionAddress = "vidveil-example.onion"
+	})
+	r := floodRequest("198.51.100.77", http.MethodGet, "/api/v1/search")
+	r.Host = "vidveil-example.onion"
+	if s.handleRequestFlood(r) {
+		t.Fatal("Tor flood request reported a clearnet IP block")
+	}
+	if svc.IsBlocked("198.51.100.77") {
+		t.Fatal("Tor circuit source was added to the clearnet IP blocklist")
+	}
+}

@@ -472,6 +472,17 @@ func MaskIP(ip string) string {
 	if ip == "" {
 		return ""
 	}
+	if ip == "tor" {
+		return ip
+	}
+	if strings.HasPrefix(ip, "tor:") {
+		circuitID := strings.TrimPrefix(ip, "tor:")
+		if len(circuitID) == 8 {
+			if _, err := strconv.ParseUint(circuitID, 16, 32); err == nil {
+				return ip
+			}
+		}
+	}
 	// Handle IPv4
 	if parts := strings.Split(ip, "."); len(parts) == 4 {
 		return parts[0] + "." + parts[1] + ".xxx.xxx"
@@ -1801,13 +1812,7 @@ func (m *AccessLogMiddleware) Handler(next http.Handler) http.Handler {
 			return
 		}
 
-		// Per AI.md PART 31 the Tor daemon's loopback address is never logged
-		// as a client identifier — use the exported circuit ID (or the "tor"
-		// sentinel when circuit-ID export is unavailable) instead
-		clientIP := urlvar.ResolveClientIP(r)
-		if urlvar.IsTorRequest(r) {
-			clientIP = urlvar.TorClientLabel(r)
-		}
+		clientIP := urlvar.ClientLogLabel(r)
 
 		m.logger.Access(
 			r.Method,

@@ -4,10 +4,14 @@ package server
 import (
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/apimgr/vidveil/src/config"
 	"github.com/apimgr/vidveil/src/server/handler"
+	"github.com/apimgr/vidveil/src/server/service/logging"
 )
 
 // runPrivacySignals runs the middleware against a request carrying the given
@@ -58,14 +62,26 @@ func TestPrivacySignals_DNTHonoredWhenOptedIn(t *testing.T) {
 	}
 }
 
-func TestAnonymizeAuditIPMasksOnlyTheSpecifiedAddressSuffix(t *testing.T) {
-	for input, want := range map[string]string{
-		"192.0.2.123":                            "192.0.2.0",
-		"2001:db8:abcd:1234:5678:9abc:def0:1234": "2001:db8:abcd::",
-		"invalid":                                "",
-	} {
-		if got := anonymizeAuditIP(input); got != want {
-			t.Errorf("anonymizeAuditIP(%q) = %q, want %q", input, got, want)
-		}
+func TestPrivacySignalsAuditKeepsTheFullClientAddress(t *testing.T) {
+	cfg := config.DefaultAppConfig()
+	cfg.Server.Logs.Dir = t.TempDir()
+	cfg.Server.Logs.Audit.Filename = filepath.Join(cfg.Server.Logs.Dir, "audit.log")
+	logger, err := logging.NewAppLogger(cfg)
+	if err != nil {
+		t.Fatal("create audit logger:", err)
+	}
+	s := newTestServerWithConfig(cfg)
+	s.logger = logger
+	request := httptest.NewRequest(http.MethodGet, "http://example.test/", nil)
+	request.RemoteAddr = "192.0.2.123:8080"
+	request.Header.Set("Sec-GPC", "1")
+	s.privacySignalsMiddleware(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})).ServeHTTP(httptest.NewRecorder(), request)
+	logger.Close()
+	contents, err := os.ReadFile(cfg.Server.Logs.Audit.Filename)
+	if err != nil {
+		t.Fatal("read audit log:", err)
+	}
+	if !strings.Contains(string(contents), "192.0.2.123") {
+		t.Fatalf("audit entry does not retain the full client address: %s", contents)
 	}
 }

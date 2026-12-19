@@ -77,6 +77,28 @@ func ReadWindowsRollbackNotice(dataDir string) (*WindowsRollbackNotice, error) {
 	return nil, nil
 }
 
+// WriteStartupRollbackNotice leaves a service-readable notice before startup
+// re-executes after restoring an unhealthy update candidate.
+func WriteStartupRollbackNotice(dataDir string, notice WindowsRollbackNotice, ownerUID uint32) error {
+	if !validStagedUpdateVersion(notice.AttemptedVersion) || !validStagedUpdateVersion(notice.PreviousVersion) || !validWindowsRollbackNotice(&notice) {
+		return fmt.Errorf("startup rollback notice is invalid")
+	}
+	data, err := json.Marshal(notice)
+	if err != nil {
+		return fmt.Errorf("encode startup rollback notice: %w", err)
+	}
+	path := windowsRollbackNoticePath(dataDir, notice.AttemptedVersion)
+	if err := writeUpdateFileAtomic(path, data, 0600); err != nil {
+		return fmt.Errorf("write startup rollback notice: %w", err)
+	}
+	if runtime.GOOS != "windows" && os.Geteuid() == 0 && ownerUID != 0 {
+		if err := os.Chown(path, int(ownerUID), -1); err != nil {
+			return fmt.Errorf("set startup rollback notice owner: %w", err)
+		}
+	}
+	return nil
+}
+
 func validWindowsRollbackNotice(notice *WindowsRollbackNotice) bool {
 	if notice == nil {
 		return false
@@ -425,6 +447,27 @@ func (m *MaintenanceManager) RecoverPendingUpdate(attempt string) (*PendingUpdat
 		return &PendingUpdateResult{PreviousVersion: recovery.pending.PreviousVersion, AttemptedVersion: recovery.pending.AttemptedVersion, Installed: true}, nil
 	}
 	return m.rollbackPendingUpdate(recovery)
+}
+
+// RecoverPendingUpdateForStartup also leaves a notice for the service process
+// when recovery restores the prior binary and startup must re-execute it.
+func (m *MaintenanceManager) RecoverPendingUpdateForStartup(attempt string) (*PendingUpdateResult, error) {
+	result, err := m.RecoverPendingUpdate(attempt)
+	if err != nil || result == nil || !result.RolledBack {
+		return result, err
+	}
+	ownerUID, err := stagedUpdateOwnerUID(updateProcessIsElevated())
+	if err != nil {
+		return result, err
+	}
+	notice := WindowsRollbackNotice{
+		PreviousVersion: result.PreviousVersion, AttemptedVersion: result.AttemptedVersion,
+		FailureStage: result.FailureStage, Reason: result.Reason,
+	}
+	if err := WriteStartupRollbackNotice(m.paths.Data, notice, ownerUID); err != nil {
+		return result, err
+	}
+	return result, nil
 }
 
 type pendingUpdateRecovery struct {

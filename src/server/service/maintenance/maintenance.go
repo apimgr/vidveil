@@ -3261,7 +3261,14 @@ func validStagedUpdateVersion(version string) bool {
 // verification and records the failed version without exposing file contents.
 func (m *MaintenanceManager) FailStagedUpdate(cause error) error {
 	updateDir := filepath.Join(m.paths.Data, "update")
-	metadata, readErr := os.ReadFile(filepath.Join(updateDir, "version.json"))
+	ownerUID, ownerErr := stagedUpdateOwnerUID(updateProcessIsElevated())
+	var readErr error
+	var metadata []byte
+	if ownerErr != nil {
+		readErr = ownerErr
+	} else {
+		metadata, readErr = readStagedUpdateMetadataBytes(filepath.Join(updateDir, "version.json"), ownerUID)
+	}
 	var staged stagedUpdateMetadata
 	if readErr == nil {
 		if err := json.Unmarshal(metadata, &staged); err != nil {
@@ -3346,7 +3353,7 @@ func stagedUpdateOwnerUID(elevated bool) (uint32, error) {
 }
 
 func readStagedUpdateMetadata(metadataPath string, expectedUID uint32) (stagedUpdateMetadata, error) {
-	metadataData, err := validateStagedMetadataOwnedBy(metadataPath, expectedUID)
+	metadataData, err := readStagedUpdateMetadataBytes(metadataPath, expectedUID)
 	if err != nil {
 		return stagedUpdateMetadata{}, fmt.Errorf("read staged update metadata: %w", err)
 	}
@@ -3355,6 +3362,10 @@ func readStagedUpdateMetadata(metadataPath string, expectedUID uint32) (stagedUp
 		return stagedUpdateMetadata{}, fmt.Errorf("staged update metadata is invalid")
 	}
 	return metadata, nil
+}
+
+func readStagedUpdateMetadataBytes(metadataPath string, expectedUID uint32) ([]byte, error) {
+	return validateStagedMetadataOwnedBy(metadataPath, expectedUID)
 }
 
 func (m *MaintenanceManager) resolveStagedRelease(ctx context.Context, version string) (string, error) {

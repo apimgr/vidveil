@@ -1128,6 +1128,30 @@ func TestGetAppPathsUsesEnvOverrides(t *testing.T) {
 	}
 }
 
+func TestPeekServerStartupSettingsReadsOnlyEarlyDirectoryAndUpdateKeys(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "server.yml")
+	want := ServerStartupPeek{
+		DataDir: "/var/lib/vidveil-custom", CacheDir: "/var/cache/vidveil-custom",
+		LogDir: "/var/log/vidveil-custom", BackupDir: "/mnt/vidveil-backups",
+		UpdateBranch: "beta", Port: "8080",
+	}
+	data := []byte("data:\n  dir: " + want.DataDir + "\ncache:\n  dir: " + want.CacheDir + "\nlog:\n  dir: " + want.LogDir + "\nbackup:\n  dir: " + want.BackupDir + "\nupdate:\n  branch: " + want.UpdateBranch + "\nserver:\n  port: \"8080\"\n")
+	if err := os.WriteFile(configPath, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	got := PeekServerStartupSettings(configPath)
+	for _, item := range []struct{ name, got, want string }{
+		{"data.dir", got.DataDir, want.DataDir}, {"cache.dir", got.CacheDir, want.CacheDir},
+		{"log.dir", got.LogDir, want.LogDir}, {"backup.dir", got.BackupDir, want.BackupDir},
+		{"update.branch", got.UpdateBranch, want.UpdateBranch}, {"server.port", got.Port, want.Port},
+	} {
+		if item.got != item.want {
+			t.Errorf("early peek %s = %q, want %q", item.name, item.got, item.want)
+		}
+	}
+}
+
 func TestGetDatabaseDirUsesEnvOverride(t *testing.T) {
 	t.Setenv("DATABASE_DIR", "/tmp/env-sqlite")
 

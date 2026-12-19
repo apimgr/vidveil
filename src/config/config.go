@@ -3296,6 +3296,11 @@ func PeekServerListenConfig(configPath string) (address, port string) {
 type ServerStartupPeek struct {
 	Address       string
 	Port          string
+	DataDir       string
+	CacheDir      string
+	LogDir        string
+	BackupDir     string
+	UpdateBranch  string
 	Daemonize     bool
 	PIDFile       bool
 	PIDFileSet    bool
@@ -3316,6 +3321,15 @@ func PeekServerStartupSettings(configPath string, systemMode ...bool) ServerStar
 		return settings
 	}
 	root := document.Content[0]
+	settings.DataDir = startupConfigDirectory(root, "data")
+	settings.CacheDir = startupConfigDirectory(root, "cache")
+	settings.LogDir = startupConfigDirectory(root, "log")
+	settings.BackupDir = startupConfigDirectory(root, "backup")
+	if updateNode := startupConfigValue(root, "update"); updateNode != nil && updateNode.Kind == yaml.MappingNode {
+		if value := startupConfigValue(updateNode, "branch"); value != nil && value.Kind == yaml.ScalarNode {
+			settings.UpdateBranch = value.Value
+		}
+	}
 	serverNode := startupConfigValue(root, "server")
 	if serverNode == nil || serverNode.Kind != yaml.MappingNode {
 		return settings
@@ -3353,6 +3367,18 @@ func PeekServerStartupSettings(configPath string, systemMode ...bool) ServerStar
 		}
 	}
 	return settings
+}
+
+func startupConfigDirectory(root *yaml.Node, key string) string {
+	section := startupConfigValue(root, key)
+	if section == nil || section.Kind != yaml.MappingNode {
+		return ""
+	}
+	value := startupConfigValue(section, "dir")
+	if value == nil || value.Kind != yaml.ScalarNode {
+		return ""
+	}
+	return value.Value
 }
 
 func startupConfigValue(node *yaml.Node, key string) *yaml.Node {

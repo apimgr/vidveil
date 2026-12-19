@@ -44,7 +44,22 @@ func readStagedUpdateOwnedBy(path string, expectedUID uint32) ([]byte, error) {
 }
 
 func validateStagedMetadataOwnedBy(path string, uid uint32) ([]byte, error) {
-	return readStagedUpdateOwnedBy(path, uid)
+	file, err := openWindowsRegularFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("open staged metadata without following reparse points: %w", err)
+	}
+	defer file.Close()
+	if err := requireWindowsHandleOwner(file, uid); err != nil {
+		return nil, fmt.Errorf("validate staged metadata owner: %w", err)
+	}
+	data, err := io.ReadAll(io.LimitReader(file, 1<<20+1))
+	if err != nil {
+		return nil, fmt.Errorf("read staged metadata: %w", err)
+	}
+	if len(data) == 0 || len(data) > 1<<20 {
+		return nil, fmt.Errorf("staged metadata is empty or exceeds 1 MiB")
+	}
+	return data, nil
 }
 
 func requireProtectedInstallDirectory(path string) error {

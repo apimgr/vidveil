@@ -1034,10 +1034,15 @@ func propagateStartupEnvironment(options startupRuntimeOptions) {
 	setStartupPathEnvironment("LANG", options.language)
 }
 
-func prepareStartupPaths(configDir, dataDir, logDir string, testMode bool) (*config.AppPaths, string, error) {
-	paths := config.GetAppPaths(configDir, dataDir)
-	if logDir != "" {
-		paths.Log = logDir
+func prepareStartupPaths(configDir, dataDir, logDir string, testMode bool, resolved ...*config.AppPaths) (*config.AppPaths, string, error) {
+	var paths *config.AppPaths
+	if len(resolved) > 0 && resolved[0] != nil {
+		paths = resolved[0]
+	} else {
+		paths = config.GetAppPaths(configDir, dataDir)
+		if logDir != "" {
+			paths.Log = logDir
+		}
 	}
 	appName := system.ServiceUserName()
 	dirsToOwn := startupDirectoriesToOwn(paths, true)
@@ -1955,11 +1960,21 @@ func wireStartupServer(appServer *server.Server, logger *logging.AppLogger, torS
 	updateManager.SetUpdateFailureNotifier(appServer.NotifyUpdateFailure)
 }
 
-func recoverStartupUpdate(ctx context.Context, paths *config.AppPaths, updateManager *maintenance.MaintenanceManager, appServer *server.Server, logger *logging.AppLogger, attempt string) error {
-	if runtime.GOOS == "windows" && system.IsWindowsService() {
-		if err := notifyWindowsRollback(paths.Data, appServer); err != nil {
+func recoverStartupUpdate(ctx context.Context, paths *config.AppPaths, updateManager *maintenance.MaintenanceManager, appServer *server.Server, logger *logging.AppLogger, attempt string, updatePhase startupUpdatePhase) error {
+	if err := notifyWindowsRollback(paths.Data, appServer); err != nil {
+		return err
+	}
+	if updatePhase.recovery != nil && updatePhase.recovery.Installed {
+		result := updatePhase.recovery
+		appServer.NotifyUpdateInstalled(result.PreviousVersion, result.AttemptedVersion)
+	}
+	if updatePhase.applyError != nil {
+		if err := reportStartupUpdateFailure(updateManager, appServer, logger, updatePhase.applyError); err != nil {
 			return err
 		}
+	}
+	if updatePhase.applyAttempted {
+		return nil
 	}
 	if !startupMayRecoverUpdate() {
 		return nil
@@ -1988,14 +2003,14 @@ func recoverStartupUpdate(ctx context.Context, paths *config.AppPaths, updateMan
 func notifyWindowsRollback(dataDir string, appServer *server.Server) error {
 	notice, err := maintenance.ReadWindowsRollbackNotice(dataDir)
 	if err != nil {
-		return fmt.Errorf("read Windows update rollback notification: %w", err)
+		return fmt.Errorf("read startup update rollback notification: %w", err)
 	}
 	if notice == nil {
 		return nil
 	}
 	appServer.NotifyUpdateFailure(notice.PreviousVersion, notice.AttemptedVersion, notice.FailureStage, notice.Reason)
 	if err := maintenance.RemoveWindowsRollbackNotice(dataDir, notice.AttemptedVersion); err != nil {
-		return fmt.Errorf("remove Windows update rollback notification: %w", err)
+		return fmt.Errorf("remove startup update rollback notification: %w", err)
 	}
 	return nil
 }
@@ -3013,13 +3028,13 @@ func registerStartupScheduler(appConfig *config.AppConfig, paths *config.AppPath
 	return sched, nil
 }
 
-func createAndWireStartupServer(ctx context.Context, appConfig *config.AppConfig, configDir, dataDir string, engineMgr *engine.EngineManager, migrationMgr *database.SchemaManager, sched *scheduler.Scheduler, logger *logging.AppLogger, databaseReady bool, sub []string, configPath string, torSvc *tor.TorService, i2pSvc *i2p.Service, healthRegistry *health.Registry, geoipSvc *geoip.GeoIPService, blocklistSvc *blocklist.BlocklistService, ipBlockSvc *ipblock.Service, sslSvc *ssl.SSLManager, updateManager *maintenance.MaintenanceManager, paths *config.AppPaths, updateAttempt string) (*server.Server, error) {
+func createAndWireStartupServer(ctx context.Context, appConfig *config.AppConfig, configDir, dataDir string, engineMgr *engine.EngineManager, migrationMgr *database.SchemaManager, sched *scheduler.Scheduler, logger *logging.AppLogger, databaseReady bool, sub []string, configPath string, torSvc *tor.TorService, i2pSvc *i2p.Service, healthRegistry *health.Registry, geoipSvc *geoip.GeoIPService, blocklistSvc *blocklist.BlocklistService, ipBlockSvc *ipblock.Service, sslSvc *ssl.SSLManager, updateManager *maintenance.MaintenanceManager, paths *config.AppPaths, updateAttempt string, updatePhase startupUpdatePhase) (*server.Server, error) {
 	appServer := createStartupServer(appConfig, configDir, dataDir, engineMgr, migrationMgr, sched, logger, databaseReady)
 	if len(sub) >= 2 && sub[0] == "--maintenance" && sub[1] == "scheduler" {
 		requestExit(handleSchedulerCommand(sched, sub[2:], appConfig, configPath, logger))
 	}
 	wireStartupServer(appServer, logger, torSvc, i2pSvc, healthRegistry, geoipSvc, blocklistSvc, ipBlockSvc, sslSvc, updateManager)
-	if err := recoverStartupUpdate(ctx, paths, updateManager, appServer, logger, updateAttempt); err != nil {
+	if err := recoverStartupUpdate(ctx, paths, updateManager, appServer, logger, updateAttempt, updatePhase); err != nil {
 		return nil, err
 	}
 	appServer.SetSSLManager(sslSvc)
@@ -3064,29 +3079,37 @@ type startupPreparation struct {
 	preboundListener map[string]net.Listener
 }
 
-func prepareStartupEnvironment(serverConfig *config.AppConfig, resolved resolvedStartupConfiguration) (startupPreparation, error) {
+type startupUpdatePhase struct {
+	paths          *config.AppPaths
+	manager        *maintenance.MaintenanceManager
+	attempt        string
+	readiness      *maintenance.UpdateReadinessWatchdog
+	stopReadiness  func()
+	recovery       *maintenance.PendingUpdateResult
+	applyError     error
+	applyAttempted bool
+}
+
+func prepareStartupEnvironment(serverConfig *config.AppConfig, resolved resolvedStartupConfiguration, updatePhase startupUpdatePhase) (startupPreparation, error) {
 	options := resolved.options
 	testMode := options.runtimeConfig.TestMode
-	paths, appName, err := prepareStartupPaths(options.configDir, options.dataDir, options.logDir, testMode)
-	if err != nil {
-		return startupPreparation{}, err
-	}
-	updateAttempt := maintenance.PendingUpdateAttemptFromEnvironment()
-	updateManager, updateAttempt, updateReadiness, stopReadiness, err := startUpdateReadiness(paths, updateAttempt)
+	paths, appName, err := prepareStartupPaths(options.configDir, options.dataDir, options.logDir, testMode, updatePhase.paths)
 	if err != nil {
 		return startupPreparation{}, err
 	}
 	_, auditFileMode, err := prepareStartupAudit(paths, serverConfig, resolved.peek, startedElevated)
 	if err != nil {
-		stopReadiness()
+		if updatePhase.stopReadiness != nil {
+			updatePhase.stopReadiness()
+		}
 		return startupPreparation{}, err
 	}
 	daemonizeStartup(testMode, options.daemon, options.runtimeConfig.DaemonSet, resolved.peek)
 	prebound := prebindStartupListeners(resolved.port, resolved.address, serverConfig.Server.SSL.Enabled, options.runtimeConfig.Listener)
 	dropStartupPrivileges(testMode, appName, paths)
-	return startupPreparation{paths: paths, appName: appName, updateManager: updateManager, updateAttempt: updateAttempt,
-		updateReadiness: updateReadiness,
-		stopReadiness:   stopReadiness, auditFileMode: auditFileMode, preboundListener: prebound}, nil
+	return startupPreparation{paths: paths, appName: appName, updateManager: updatePhase.manager, updateAttempt: updatePhase.attempt,
+		updateReadiness: updatePhase.readiness,
+		stopReadiness:   updatePhase.stopReadiness, auditFileMode: auditFileMode, preboundListener: prebound}, nil
 }
 
 type loadedStartupServer struct {
@@ -3128,6 +3151,7 @@ type startupExecution struct {
 	options            startupRuntimeOptions
 	serverConfig       *config.AppConfig
 	preparation        startupPreparation
+	updatePhase        startupUpdatePhase
 	logger             *logging.AppLogger
 	appConfig          *config.AppConfig
 	configPath         string
@@ -3158,6 +3182,9 @@ type startupExecution struct {
 }
 
 func (s *startupExecution) execute(ctx context.Context) error {
+	if err := s.prepareUpdateStep(ctx); err != nil {
+		return err
+	}
 	if err := s.prepareEnvironment(); err != nil {
 		return err
 	}
@@ -3170,15 +3197,141 @@ func (s *startupExecution) execute(ctx context.Context) error {
 	return s.serve(ctx)
 }
 
+func (s *startupExecution) prepareUpdateStep(ctx context.Context) error {
+	options := s.resolved.options
+	paths := resolveStartupAppPaths(options, s.resolved.peek)
+	options.configDir, options.dataDir = paths.Config, paths.Data
+	options.cacheDir, options.logDir, options.backupDir = paths.Cache, paths.Log, paths.Backup
+	options.runtimeConfig.ConfigDir, options.runtimeConfig.DataDir = paths.Config, paths.Data
+	options.runtimeConfig.CacheDir, options.runtimeConfig.LogDir, options.runtimeConfig.BackupDir = paths.Cache, paths.Log, paths.Backup
+	s.resolved.options = options
+	phase := startupUpdatePhase{}
+	phase.paths = paths
+	completed := false
+	defer func() {
+		if !completed && phase.stopReadiness != nil {
+			phase.stopReadiness()
+		}
+	}()
+	phase.manager = maintenance.NewMaintenanceManager(paths.Config, paths.Data, version.GetVersion())
+	phase.manager.SetBuildEpoch(buildEpoch())
+	phase.attempt = maintenance.PendingUpdateAttemptFromEnvironment()
+	var err error
+	phase.manager, phase.attempt, phase.readiness, phase.stopReadiness, err = startUpdateReadiness(paths, phase.attempt)
+	if err != nil {
+		return err
+	}
+	if !options.runtimeConfig.TestMode {
+		candidateAttempt := phase.readiness != nil
+		windowsService := runtime.GOOS == "windows" && system.IsWindowsService()
+		phase.applyAttempted = candidateAttempt
+		if !candidateAttempt && !windowsService && startupMayRecoverUpdate() {
+			phase.recovery, err = phase.manager.RecoverPendingUpdateForStartup(phase.attempt)
+			if err != nil {
+				return fmt.Errorf("recover pending update at startup step 7b: %w", err)
+			}
+			if phase.recovery != nil && phase.recovery.RolledBack {
+				if err := phase.manager.RestartAfterUpdate(); err != nil {
+					return fmt.Errorf("restart restored update at startup step 7b: %w", err)
+				}
+				return errors.New("restored update process returned without re-executing")
+			}
+			phase.applyAttempted = true
+			staged, err := startupStagedUpdatePresent(paths.Data)
+			if err != nil {
+				return fmt.Errorf("inspect staged update at startup step 7b: %w", err)
+			}
+			if staged {
+				if err := phase.manager.ApplyStagedUpdateContext(ctx); err != nil {
+					pending, pendingErr := startupPendingUpdatePresent()
+					if pendingErr != nil || pending {
+						return errors.Join(fmt.Errorf("apply staged update at startup step 7b: %w", err), pendingErr)
+					}
+					phase.applyError = err
+				} else {
+					pending, err := startupPendingUpdatePresent()
+					if err != nil {
+						return fmt.Errorf("inspect applied update at startup step 7b: %w", err)
+					}
+					if pending && (!startedElevated || runtime.GOOS == "windows") {
+						if err := phase.manager.RestartAfterUpdate(); err != nil {
+							return fmt.Errorf("restart applied update at startup step 7b: %w", err)
+						}
+						if runtime.GOOS == "windows" {
+							requestExit(0)
+						}
+						return errors.New("updated process returned without re-executing")
+					}
+					requestExit(0)
+				}
+			}
+		}
+	} else {
+		phase.applyAttempted = true
+	}
+	s.updatePhase = phase
+	if phase.stopReadiness != nil {
+		s.cleanups = append(s.cleanups, phase.stopReadiness)
+	}
+	completed = true
+	return nil
+}
+
+func resolveStartupAppPaths(options startupRuntimeOptions, peek config.ServerStartupPeek) *config.AppPaths {
+	safeDirectory := func(value string) string {
+		if value == "" {
+			return ""
+		}
+		safe, err := pathpkg.SafeDirPath(value)
+		if err != nil {
+			return ""
+		}
+		return safe
+	}
+	paths := pathpkg.GetAppPathsWithOverrides(
+		options.configDir, options.dataDir, options.cacheDir, options.logDir, options.backupDir,
+		safeDirectory(peek.DataDir), safeDirectory(peek.CacheDir), safeDirectory(peek.LogDir), safeDirectory(peek.BackupDir), "",
+	)
+	if options.pidFile != "" {
+		paths.PIDFile = options.pidFile
+	}
+	return paths
+}
+
+func startupPendingUpdatePresent() (bool, error) {
+	executable, err := os.Executable()
+	if err != nil {
+		return false, fmt.Errorf("resolve current executable: %w", err)
+	}
+	if startedElevated {
+		executable, err = filepath.EvalSymlinks(executable)
+		if err != nil {
+			return false, fmt.Errorf("resolve current executable symlink: %w", err)
+		}
+	}
+	return maintenance.PendingUpdateArtifactPresent(executable)
+}
+
+func startupStagedUpdatePresent(dataDir string) (bool, error) {
+	path := filepath.Join(dataDir, "update", "version.json")
+	_, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 func (s *startupExecution) prepareEnvironment() error {
 	s.serverConfig = loadedServerConfig
 	s.options = s.resolved.options
-	prep, err := prepareStartupEnvironment(s.serverConfig, s.resolved)
+	prep, err := prepareStartupEnvironment(s.serverConfig, s.resolved, s.updatePhase)
 	if err != nil {
 		return err
 	}
 	s.preparation = prep
-	s.cleanups = append(s.cleanups, prep.stopReadiness)
 	s.paths, s.appName = prep.paths, prep.appName
 	s.updateManager, s.updateAttempt, s.updateReadiness = prep.updateManager, prep.updateAttempt, prep.updateReadiness
 	s.auditFileMode, s.preboundListeners = prep.auditFileMode, prep.preboundListener
@@ -3238,7 +3391,7 @@ func (s *startupExecution) buildServer(ctx context.Context) error {
 	s.appServer, err = createAndWireStartupServer(ctx, s.appConfig, s.options.configDir, s.options.dataDir,
 		s.services.engineMgr, s.migrationMgr, s.sched, s.logger, s.databaseReady, s.options.sub, s.configPath,
 		s.services.torSvc, s.services.i2pSvc, s.services.healthRegistry, s.services.geoipSvc, s.services.blocklistSvc,
-		s.services.ipBlockSvc, s.services.sslSvc, s.updateManager, s.paths, s.updateAttempt)
+		s.services.ipBlockSvc, s.services.sslSvc, s.updateManager, s.paths, s.updateAttempt, s.updatePhase)
 	if err != nil {
 		return err
 	}

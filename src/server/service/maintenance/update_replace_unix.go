@@ -13,7 +13,7 @@ import (
 )
 
 func readStagedUpdateOwnedBy(path string, expectedUID uint32) ([]byte, error) {
-	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, fmt.Errorf("open staged update without following links: %w", err)
 	}
@@ -77,7 +77,28 @@ func requireUserOwnedInstallPath(path string) (uint32, error) {
 }
 
 func validateStagedMetadataOwnedBy(path string, uid uint32) ([]byte, error) {
-	return readStagedUpdateOwnedBy(path, uid)
+	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, fmt.Errorf("open staged metadata without following links: %w", err)
+	}
+	file := os.NewFile(uintptr(fd), path)
+	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("inspect staged metadata: %w", err)
+	}
+	ownerUID, ownerErr := updateFileOwnerUID(path, info)
+	if ownerErr != nil || ownerUID != uid || !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("staged metadata must be a regular file owned by the expected account")
+	}
+	data, err := io.ReadAll(io.LimitReader(file, 1<<20+1))
+	if err != nil {
+		return nil, fmt.Errorf("read staged metadata: %w", err)
+	}
+	if len(data) == 0 || len(data) > 1<<20 {
+		return nil, fmt.Errorf("staged metadata is empty or exceeds 1 MiB")
+	}
+	return data, nil
 }
 
 func protectedUpdateCandidate(directory string, data []byte) (string, error) {

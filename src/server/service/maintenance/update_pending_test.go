@@ -4,6 +4,7 @@ package maintenance
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -166,6 +167,30 @@ func TestWindowsRollbackNoticeIsReadAndRemovedOnce(t *testing.T) {
 	notice, err = ReadWindowsRollbackNotice(dataDir)
 	if err != nil || notice != nil {
 		t.Fatalf("second rollback notice = %#v, %v; want no notice", notice, err)
+	}
+}
+
+func TestStartupRollbackNoticeCanBeWrittenForTheServiceOwner(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("startup notice ownership is platform-specific on Windows")
+	}
+	dataDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dataDir, "update"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	notice := WindowsRollbackNotice{
+		PreviousVersion: "1.2.2", AttemptedVersion: "1.2.3",
+		FailureStage: "readiness", Reason: "candidate did not reach readiness before the deadline",
+	}
+	if err := WriteStartupRollbackNotice(dataDir, notice, uint32(os.Geteuid())); err != nil {
+		t.Fatalf("write startup rollback notice: %v", err)
+	}
+	got, err := ReadWindowsRollbackNotice(dataDir)
+	if err != nil {
+		t.Fatalf("read startup rollback notice: %v", err)
+	}
+	if got == nil || *got != notice {
+		t.Fatalf("startup rollback notice = %#v, want %#v", got, notice)
 	}
 }
 

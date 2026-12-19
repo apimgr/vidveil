@@ -688,6 +688,39 @@ func TestStartupDirectoriesToOwn(t *testing.T) {
 	}
 }
 
+func TestStartupStagedUpdatePresenceLeavesValidationToUpdater(t *testing.T) {
+	dataDir := t.TempDir()
+	present, err := startupStagedUpdatePresent(dataDir)
+	if err != nil || present {
+		t.Fatalf("missing staged metadata = %t, %v; want false, nil", present, err)
+	}
+	updateDir := filepath.Join(dataDir, "update")
+	if err := os.MkdirAll(updateDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	metadataPath := filepath.Join(updateDir, "version.json")
+	if err := os.WriteFile(metadataPath, []byte(`{"version":"1.2.3"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	present, err = startupStagedUpdatePresent(dataDir)
+	if err != nil || !present {
+		t.Fatalf("regular staged metadata = %t, %v; want true, nil", present, err)
+	}
+	if err := os.Remove(metadataPath); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(updateDir, "target.json")
+	if err := os.WriteFile(target, []byte(`{"version":"1.2.3"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, metadataPath); err != nil {
+		t.Skipf("symbolic links unavailable: %v", err)
+	}
+	if present, err := startupStagedUpdatePresent(dataDir); err != nil || !present {
+		t.Fatalf("linked staged metadata presence = %t, %v; want true, nil for update validation", present, err)
+	}
+}
+
 func TestRunServesAndShutsDownWithContext(t *testing.T) {
 	root := t.TempDir()
 	configDir := filepath.Join(root, "config")
@@ -2484,6 +2517,23 @@ func TestPeekServerStartupSettingsReadsPIDAndAuditFields(t *testing.T) {
 	}
 	if settings.AuditGroup != "audit-readers" || settings.AuditFilename != "compliance.log" {
 		t.Fatalf("audit peek = (%q, %q), want (audit-readers, compliance.log)", settings.AuditGroup, settings.AuditFilename)
+	}
+}
+
+func TestResolveStartupAppPathsUsesEarlyDirectoryPeekAndExplicitPrecedence(t *testing.T) {
+	for _, name := range []string{"CONFIG_DIR", "DATA_DIR", "CACHE_DIR", "LOG_DIR", "BACKUP_DIR", "PID_FILE"} {
+		t.Setenv(name, "")
+	}
+	options := startupRuntimeOptions{
+		configDir: t.TempDir(), dataDir: filepath.Join(t.TempDir(), "cli-data"),
+	}
+	peek := config.ServerStartupPeek{
+		DataDir: filepath.Join(t.TempDir(), "yaml-data"), CacheDir: filepath.Join(t.TempDir(), "yaml-cache"),
+		LogDir: filepath.Join(t.TempDir(), "yaml-log"), BackupDir: filepath.Join(t.TempDir(), "yaml-backup"),
+	}
+	paths := resolveStartupAppPaths(options, peek)
+	if paths.Config != options.configDir || paths.Data != options.dataDir || paths.Cache != peek.CacheDir || paths.Log != peek.LogDir || paths.Backup != peek.BackupDir {
+		t.Fatalf("startup paths = %+v, want explicit config/data and early-peek cache/log/backup paths", paths)
 	}
 }
 

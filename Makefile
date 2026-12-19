@@ -133,7 +133,7 @@ build: clean
 	RUN_DIR=$$(mktemp -d "$(PROJECT_TMP_DIR)/runs/$(INTERNAL_NAME)-XXXXXX"); \
 	trap 'rm -r -- "$$RUN_DIR"' EXIT; \
 	echo "Building debug binaries, version $(VERSION)..."; \
-	$(GO_DOCKER_RUN) -e BUILD_LDFLAGS="$(DEBUG_LDFLAGS)" -e CLI_LDFLAGS="$(DEBUG_CLI_LDFLAGS)" -e BUILD_GCFLAGS="$(DEBUG_GCFLAGS)" casjaysdev/go:latest sh -c 'set -eu; go mod download; go run ./src/specgen --check --output-dir "$$RUN_DIR/generated-api"; \
+	$(GO_DOCKER_RUN) -e BUILD_LDFLAGS="$(DEBUG_LDFLAGS)" -e CLI_LDFLAGS="$(DEBUG_CLI_LDFLAGS)" -e BUILD_GCFLAGS="$(DEBUG_GCFLAGS)" casjaysdev/go:latest sh -c 'set -eu; go mod tidy; go mod download; go run ./src/specgen --check --output-dir "$$RUN_DIR/generated-api"; \
 		GOOS=$$(go env GOOS) GOARCH=$$(go env GOARCH) go build -buildvcs=false -gcflags "$$BUILD_GCFLAGS" -ldflags "$$BUILD_LDFLAGS" -o $(BINDIR_IN_CONTAINER)/$(PROJECT_NAME) ./src; \
 		if [ -d src/client ]; then GOOS=$$(go env GOOS) GOARCH=$$(go env GOARCH) go build -buildvcs=false -gcflags "$$BUILD_GCFLAGS" -ldflags "$$CLI_LDFLAGS" -o $(BINDIR_IN_CONTAINER)/$(PROJECT_NAME)-cli ./src/client; fi; \
 		for platform in $$(echo "$(PLATFORMS)" | tr "," " "); do OS=$${platform%/*}; ARCH=$${platform#*/}; EXT=""; \
@@ -154,7 +154,7 @@ release:
 	RUN_DIR=$$(mktemp -d "$(PROJECT_TMP_DIR)/runs/$(INTERNAL_NAME)-XXXXXX"); \
 	trap 'rm -r -- "$$RUN_DIR"' EXIT; \
 	echo "Building production binaries, version $(VERSION)..."; \
-	$(GO_DOCKER_RUN) -e BUILD_LDFLAGS="$(LDFLAGS)" -e CLI_LDFLAGS="$(CLI_LDFLAGS)" casjaysdev/go:latest sh -c 'set -eu; go mod download; go run ./src/specgen --check --output-dir "$$RUN_DIR/generated-api"; \
+	$(GO_DOCKER_RUN) -e BUILD_LDFLAGS="$(LDFLAGS)" -e CLI_LDFLAGS="$(CLI_LDFLAGS)" casjaysdev/go:latest sh -c 'set -eu; go mod tidy; go mod download; go run ./src/specgen --check --output-dir "$$RUN_DIR/generated-api"; \
 		for platform in $$(echo "$(PLATFORMS)" | tr "," " "); do OS=$${platform%/*}; ARCH=$${platform#*/}; EXT=""; \
 			if [ "$$OS" = windows ]; then EXT=.exe; fi; \
 			GOOS=$$OS GOARCH=$$ARCH go build -buildvcs=false -trimpath -ldflags "$$BUILD_LDFLAGS" -o $(RELDIR_IN_CONTAINER)/$(PROJECT_NAME)-$$OS-$$ARCH$$EXT ./src; \

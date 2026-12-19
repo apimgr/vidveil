@@ -12,8 +12,8 @@ import (
 	"strings"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
 	paths "github.com/apimgr/vidveil/src/client/paths"
-	tea "github.com/charmbracelet/bubbletea"
 )
 
 func newVidveilAutodiscoverTestServer(t *testing.T) *httptest.Server {
@@ -128,6 +128,30 @@ func TestSetupWizardInputHandlesUnicodeRunes(t *testing.T) {
 	withRune, _ := updated.(SetupWizardModel).handleInput("例")
 	if got := withRune.(SetupWizardModel).serverURL; !strings.HasSuffix(got, "例") {
 		t.Fatalf("server URL after Unicode input = %q, want it to end in the entered rune", got)
+	}
+}
+
+func TestSetupWizardAcceptsMultipleTextCharacters(t *testing.T) {
+	model := CreateSetupWizardModel()
+	model.serverURL = ""
+	updatedModel, _ := model.Update(tea.KeyPressMsg{Text: "https://例え.test"})
+	if got := updatedModel.(SetupWizardModel).serverURL; got != "https://例え.test" {
+		t.Fatalf("server URL = %q, want all supplied text appended", got)
+	}
+}
+
+func TestSetupWizardAcceptsBubbleTeaPasteMessages(t *testing.T) {
+	model := CreateSetupWizardModel()
+	model.serverURL = ""
+	updatedModel, _ := model.Update(tea.PasteMsg{Content: "https://paste\x1b[2J.example"})
+	if got := updatedModel.(SetupWizardModel).serverURL; got != "https://paste[2J.example" {
+		t.Fatalf("server URL = %q, want pasted content", got)
+	}
+}
+
+func TestSetupWizardUsesBubbleTeaAlternateScreen(t *testing.T) {
+	if !CreateSetupWizardModel().View().AltScreen {
+		t.Fatal("setup wizard did not request the alternate screen")
 	}
 }
 
@@ -259,7 +283,7 @@ func TestHandleInput_OtherState_Noop(t *testing.T) {
 
 func TestUpdate_EscKey_SetsQuitting(t *testing.T) {
 	m := CreateSetupWizardModel()
-	newM, _ := m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	newM, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
 	wm := newM.(SetupWizardModel)
 	if !wm.isQuitting {
 		t.Error("Update esc: isQuitting should be true")
@@ -268,7 +292,7 @@ func TestUpdate_EscKey_SetsQuitting(t *testing.T) {
 
 func TestUpdate_CtrlC_SetsQuitting(t *testing.T) {
 	m := CreateSetupWizardModel()
-	newM, _ := m.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
+	newM, _ := m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
 	wm := newM.(SetupWizardModel)
 	if !wm.isQuitting {
 		t.Error("Update ctrl+c: isQuitting should be true")
@@ -278,7 +302,7 @@ func TestUpdate_CtrlC_SetsQuitting(t *testing.T) {
 func TestUpdate_EnterKey_CallsHandleEnterKey(t *testing.T) {
 	m := CreateSetupWizardModel()
 	m.state = SetupStateToken
-	newM, _ := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	newM, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	wm := newM.(SetupWizardModel)
 	if wm.state != SetupStateTestConnection {
 		t.Errorf("Update enter: state = %v, want SetupStateTestConnection", wm.state)
@@ -289,7 +313,7 @@ func TestUpdate_TabKey_SaveConfigState_TogglesOptionFocus(t *testing.T) {
 	m := CreateSetupWizardModel()
 	m.state = SetupStateSaveConfig
 	m.setupOptionFocus = 0
-	newM, _ := m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	newM, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
 	wm := newM.(SetupWizardModel)
 	if wm.setupOptionFocus != 1 {
 		t.Errorf("Update tab (save config state): setupOptionFocus = %d, want 1", wm.setupOptionFocus)
@@ -299,7 +323,7 @@ func TestUpdate_TabKey_SaveConfigState_TogglesOptionFocus(t *testing.T) {
 func TestUpdate_TabKey_ServerURLState_Noop(t *testing.T) {
 	m := CreateSetupWizardModel()
 	m.state = SetupStateServerURL
-	newM, _ := m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	newM, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
 	wm := newM.(SetupWizardModel)
 	if wm.setupOptionFocus != 0 {
 		t.Errorf("Update tab (server URL state): setupOptionFocus = %d, want 0", wm.setupOptionFocus)
@@ -310,7 +334,7 @@ func TestUpdate_SpaceKey_SaveConfigState_Toggles(t *testing.T) {
 	m := CreateSetupWizardModel()
 	m.state = SetupStateSaveConfig
 	m.saveToConfig = false
-	newM, _ := m.Update(tea.KeyMsg{Type: tea.KeySpace, Runes: []rune{' '}})
+	newM, _ := m.Update(tea.KeyPressMsg{Code: tea.KeySpace, Text: " "})
 	wm := newM.(SetupWizardModel)
 	if !wm.saveToConfig {
 		t.Error("Update space (save config state): saveToConfig should be toggled to true")
@@ -321,7 +345,7 @@ func TestUpdate_BackspaceKey_CallsHandleBackspace(t *testing.T) {
 	m := CreateSetupWizardModel()
 	m.state = SetupStateServerURL
 	m.serverURL = "abc"
-	newM, _ := m.Update(tea.KeyMsg{Type: tea.KeyBackspace})
+	newM, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyBackspace})
 	wm := newM.(SetupWizardModel)
 	if wm.serverURL != "ab" {
 		t.Errorf("Update backspace: serverURL = %q, want 'ab'", wm.serverURL)
@@ -332,7 +356,7 @@ func TestUpdate_SingleChar_AppendedToInput(t *testing.T) {
 	m := CreateSetupWizardModel()
 	m.state = SetupStateServerURL
 	m.serverURL = "h"
-	newM, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'i'}})
+	newM, _ := m.Update(tea.KeyPressMsg{Code: 'i', Text: "i"})
 	wm := newM.(SetupWizardModel)
 	if wm.serverURL != "hi" {
 		t.Errorf("Update single char: serverURL = %q, want 'hi'", wm.serverURL)
@@ -387,7 +411,7 @@ func TestView_AllStates_NoPanic(t *testing.T) {
 	for _, state := range states {
 		m := CreateSetupWizardModel()
 		m.state = state
-		view := m.View()
+		view := m.View().Content
 		if view == "" {
 			t.Errorf("View(%v): returned empty string", state)
 		}

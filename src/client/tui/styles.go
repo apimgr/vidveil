@@ -3,8 +3,8 @@
 package tui
 
 import (
+	"charm.land/lipgloss/v2"
 	"github.com/apimgr/vidveil/src/common/theme"
-	"github.com/charmbracelet/lipgloss"
 )
 
 // TUIStyles holds the TUI styles derived from the theme palette

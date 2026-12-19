@@ -11,7 +11,12 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
+	"charm.land/bubbles/v2/key"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/apimgr/vidveil/src/client/api"
 	"github.com/apimgr/vidveil/src/client/browser"
 	clienttui "github.com/apimgr/vidveil/src/client/tui"
@@ -19,8 +24,6 @@ import (
 	"github.com/apimgr/vidveil/src/common/i18n"
 	"github.com/apimgr/vidveil/src/common/terminal"
 	"github.com/apimgr/vidveil/src/common/theme"
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
 )
 
 // TUI display constants
@@ -43,6 +46,11 @@ const (
 )
 
 var tuiCommandOrder = []string{TUICommandSearch, TUICommandEngines, TUICommandBangs, TUICommandProbe, TUICommandHealth, TUICommandFavorites, TUICommandAPI, TUICommandLogin, TUICommandUpdate, TUICommandSetup}
+
+var (
+	tuiCtrlCKeyBinding = key.NewBinding(key.WithKeys("ctrl+c"))
+	tuiQuitKeyBinding  = key.NewBinding(key.WithKeys("q"))
+)
 
 func tuiTranslate(locale, key string) string {
 	return i18n.Translate(locale, "tui."+key)
@@ -248,12 +256,16 @@ func (m TUIModel) Init() tea.Cmd {
 // Update implements tea.Model
 func (m TUIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
-	case tea.KeyMsg:
+	case tea.KeyPressMsg:
 		return m.updateTUIKey(msg)
+	case tea.PasteMsg:
+		return m.updateTUIText(msg.Content)
 	case tea.WindowSizeMsg:
 		return m.updateTUIWindowSize(msg)
-	case tea.MouseMsg:
-		return m.updateTUIMouse(msg)
+	case tea.MouseWheelMsg:
+		return m.updateTUIMouseWheel(msg.Mouse())
+	case tea.MouseClickMsg:
+		return m.updateTUIMouseClick(msg.Mouse())
 	case TUISearchDoneMsg:
 		m.isLoading, m.searchResults, m.lastError, m.selectedIndex = false, msg.results, msg.err, 0
 	case TUIViewDoneMsg:
@@ -268,6 +280,36 @@ func (m TUIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func (m TUIModel) updateTUIText(content string) (tea.Model, tea.Cmd) {
+	switch m.activeView {
+	case TUICommandSearch:
+		m = m.updateSearchCharacter(filterTUIInput(content, false))
+	case TUICommandProbe:
+		m.appendProbeCharacter(filterTUIInput(content, false))
+	case TUICommandLogin:
+		m.appendLoginCharacter(filterTUIInput(content, false))
+	case TUICommandAPI:
+		m.appendAPICharacter(filterTUIInput(content, m.apiField == 2))
+	case TUICommandFavorites:
+		if m.utilityMode == "add" || m.utilityMode == "remove" {
+			m.utilityValues[m.utilityField] += filterTUIInput(content, false)
+		}
+	}
+	return m, nil
+}
+
+func filterTUIInput(value string, allowLineBreaks bool) string {
+	return strings.Map(func(character rune) rune {
+		if allowLineBreaks && (character == '\n' || character == '\r' || character == '\t') {
+			return character
+		}
+		if unicode.IsControl(character) {
+			return -1
+		}
+		return character
+	}, value)
+}
+
 func (m TUIModel) updateTUIWindowSize(msg tea.WindowSizeMsg) (tea.Model, tea.Cmd) {
 	m.terminalWidth, m.terminalHeight = msg.Width, msg.Height
 	m.sizeMode = terminal.GetSizeMode(msg.Width, msg.Height)
@@ -277,11 +319,11 @@ func (m TUIModel) updateTUIWindowSize(msg tea.WindowSizeMsg) (tea.Model, tea.Cmd
 	return m, nil
 }
 
-func (m TUIModel) updateTUIKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (m TUIModel) updateTUIKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if model, cmd, handled := m.updateTUIHelpKey(msg.String()); handled {
 		return model, cmd
 	}
-	if model, cmd, handled := m.updateTUIQuitKey(msg.String()); handled {
+	if model, cmd, handled := m.updateTUIQuitKey(msg); handled {
 		return model, cmd
 	}
 	if m.activeView == "menu" {
@@ -316,14 +358,14 @@ func (m TUIModel) updateTUIHelpKey(key string) (tea.Model, tea.Cmd, bool) {
 	return m, nil, false
 }
 
-func (m TUIModel) updateTUIQuitKey(key string) (tea.Model, tea.Cmd, bool) {
+func (m TUIModel) updateTUIQuitKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd, bool) {
 	if m.activeView == "menu" {
 		return m, nil, false
 	}
 	if m.activeView == TUICommandProbe || m.activeView == TUICommandLogin || m.activeView == TUICommandAPI {
 		return m, nil, false
 	}
-	quit := key == "ctrl+c" || (key == "q" && m.activeView != TUICommandSearch)
+	quit := key.Matches(msg, tuiCtrlCKeyBinding) || (key.Matches(msg, tuiQuitKeyBinding) && m.activeView != TUICommandSearch)
 	if !quit {
 		return m, nil, false
 	}
@@ -397,7 +439,7 @@ func (m TUIModel) updateTUIEscapeKey(key string) (tea.Model, tea.Cmd, bool) {
 	return m, nil, true
 }
 
-func (m TUIModel) updateSearchKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (m TUIModel) updateSearchKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
 	switch key {
 	case "ctrl+c", "q":
@@ -420,7 +462,7 @@ func (m TUIModel) updateSearchKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "o":
 		return m.openSelectedSearchResult(false), nil
 	default:
-		return m.updateSearchCharacter(msg.String()), nil
+		return m.updateSearchCharacter(msg.Text), nil
 	}
 }
 
@@ -538,22 +580,23 @@ func removeLastSearchCharacter(value string) string {
 	if len(value) == 0 {
 		return value
 	}
-	return value[:len(value)-1]
+	_, size := utf8.DecodeLastRuneInString(value)
+	return value[:len(value)-size]
 }
 
 func (m TUIModel) updateSearchCharacter(character string) TUIModel {
-	if len(character) != 1 {
+	if character == "" {
 		return m
 	}
 	switch m.searchField {
 	case 0:
 		m.searchQuery += character
 	case 1:
-		if isSearchDigit(character) {
+		if isSearchDigits(character) {
 			m.searchPage += character
 		}
 	case 2:
-		if isSearchDigit(character) {
+		if isSearchDigits(character) {
 			m.searchLimit += character
 		}
 	case 3:
@@ -562,23 +605,37 @@ func (m TUIModel) updateSearchCharacter(character string) TUIModel {
 	return m
 }
 
-func isSearchDigit(value string) bool {
-	return value >= "0" && value <= "9"
+func isSearchDigits(value string) bool {
+	if value == "" {
+		return false
+	}
+	for _, character := range value {
+		if character < '0' || character > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // View implements tea.Model
 // Per AI.md PART 32: Responsive Layout based on SizeMode
-func (m TUIModel) View() string {
+func (m TUIModel) View() tea.View {
+	var content string
 	if m.isQuitting {
-		return ""
+		content = ""
+	} else if m.activeView == "menu" {
+		content = m.viewMenu()
+	} else if m.activeView == TUICommandSearch {
+		content = m.viewSearch()
+	} else {
+		content = m.viewCommand()
 	}
-	if m.activeView == "menu" {
-		return m.viewMenu()
+	view := tea.NewView(content)
+	view.AltScreen = true
+	if tuiMouseSupported() {
+		view.MouseMode = tea.MouseModeCellMotion
 	}
-	if m.activeView == TUICommandSearch {
-		return m.viewSearch()
-	}
-	return m.viewCommand()
+	return view
 }
 
 func (m TUIModel) viewMenu() string {
@@ -1115,7 +1172,7 @@ func ensureTUISearchSelectionVisible(model *TUIModel) {
 	}
 }
 
-func (m TUIModel) updateCommandViewKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (m TUIModel) updateCommandViewKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch m.activeView {
 	case TUICommandEngines, TUICommandBangs:
 		return m.updateListViewKey(msg)
@@ -1136,7 +1193,7 @@ func (m TUIModel) updateCommandViewKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 }
 
-func (m TUIModel) updateListViewKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (m TUIModel) updateListViewKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
 	if key == "q" || key == "ctrl+c" {
 		m.isQuitting = true
@@ -1205,19 +1262,17 @@ func (m *TUIModel) updateEngineFilterKey(key string) {
 func (m *TUIModel) updateBangFilterKey(key string) {
 	switch key {
 	case "backspace":
-		if len(m.bangFilter) > 0 {
-			m.bangFilter = m.bangFilter[:len(m.bangFilter)-1]
-		}
+		m.bangFilter = removeLastSearchCharacter(m.bangFilter)
 	case "enter":
 		m.bangFilter = ""
 	default:
-		if len(key) == 1 {
+		if key != "" {
 			m.bangFilter += key
 		}
 	}
 }
 
-func (m TUIModel) updateProbeViewKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (m TUIModel) updateProbeViewKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
 	switch key {
 	case "tab":
@@ -1230,7 +1285,7 @@ func (m TUIModel) updateProbeViewKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "backspace":
 		m.eraseProbeField()
 	default:
-		m.appendProbeCharacter(key)
+		m.appendProbeCharacter(msg.Text)
 	}
 	return m, nil
 }
@@ -1244,7 +1299,7 @@ func (m *TUIModel) eraseProbeField() {
 }
 
 func (m *TUIModel) appendProbeCharacter(key string) {
-	if len(key) != 1 {
+	if key == "" {
 		return
 	}
 	if m.loginField == 0 {
@@ -1254,7 +1309,7 @@ func (m *TUIModel) appendProbeCharacter(key string) {
 	}
 }
 
-func (m TUIModel) updateLoginViewKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (m TUIModel) updateLoginViewKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
 	switch key {
 	case "tab":
@@ -1264,7 +1319,7 @@ func (m TUIModel) updateLoginViewKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "backspace":
 		m.eraseLoginField()
 	default:
-		m.appendLoginCharacter(key)
+		m.appendLoginCharacter(msg.Text)
 	}
 	return m, nil
 }
@@ -1297,7 +1352,7 @@ func (m *TUIModel) eraseLoginField() {
 }
 
 func (m *TUIModel) appendLoginCharacter(key string) {
-	if len(key) != 1 {
+	if key == "" {
 		return
 	}
 	if m.loginField == 0 {
@@ -1307,7 +1362,7 @@ func (m *TUIModel) appendLoginCharacter(key string) {
 	}
 }
 
-func (m TUIModel) updateAPIViewKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (m TUIModel) updateAPIViewKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
 	switch key {
 	case "tab":
@@ -1324,7 +1379,7 @@ func (m TUIModel) updateAPIViewKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "enter":
 		m.normalizeAPIFocusedField()
 	default:
-		m.appendAPICharacter(key)
+		m.appendAPICharacter(msg.Text)
 	}
 	return m, nil
 }
@@ -1354,7 +1409,7 @@ func (m *TUIModel) normalizeAPIFocusedField() {
 }
 
 func (m *TUIModel) appendAPICharacter(key string) {
-	if len(key) != 1 {
+	if key == "" {
 		return
 	}
 	switch m.apiField {
@@ -1371,7 +1426,7 @@ func (m *TUIModel) appendAPICharacter(key string) {
 	}
 }
 
-func (m TUIModel) updateHealthViewKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (m TUIModel) updateHealthViewKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if msg.String() != "r" {
 		return m, nil
 	}
@@ -1379,7 +1434,7 @@ func (m TUIModel) updateHealthViewKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, loadTUIView(m.activeView, m.language)
 }
 
-func (m TUIModel) updateUpdateViewKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (m TUIModel) updateUpdateViewKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "c":
 		m.viewLoading = true
@@ -1394,19 +1449,20 @@ func (m TUIModel) updateUpdateViewKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m TUIModel) updateFavoritesViewKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (m TUIModel) updateFavoritesViewKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
 	if m.statusMessage == tuiTranslate(m.language, "favorites_clear_confirm") && key != "y" {
 		m.statusMessage = ""
 		return m, nil
 	}
 	if m.utilityMode == "add" || m.utilityMode == "remove" {
-		return m.updateFavoriteFormKey(key)
+		return m.updateFavoriteFormKey(msg)
 	}
 	return m.updateFavoriteListKey(key)
 }
 
-func (m TUIModel) updateFavoriteFormKey(key string) (tea.Model, tea.Cmd) {
+func (m TUIModel) updateFavoriteFormKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	key := msg.String()
 	switch key {
 	case "tab":
 		fieldCount := 1
@@ -1424,12 +1480,10 @@ func (m TUIModel) updateFavoriteFormKey(key string) (tea.Model, tea.Cmd) {
 		}
 		return m.removeTUIFavorite()
 	case "backspace":
-		if len(m.utilityValues[m.utilityField]) > 0 {
-			m.utilityValues[m.utilityField] = m.utilityValues[m.utilityField][:len(m.utilityValues[m.utilityField])-1]
-		}
+		m.utilityValues[m.utilityField] = removeLastSearchCharacter(m.utilityValues[m.utilityField])
 	default:
-		if len(key) == 1 {
-			m.utilityValues[m.utilityField] += key
+		if msg.Text != "" {
+			m.utilityValues[m.utilityField] += msg.Text
 		}
 	}
 	return m, nil
@@ -1738,11 +1792,7 @@ func executeTUISearchWithOptions(searchQuery string, page, limit int, engines []
 // Per AI.md PART 1: Function names MUST reveal intent - "runTUI" is ambiguous
 func runInteractiveTUI() error {
 	for {
-		options := []tea.ProgramOption{tea.WithAltScreen()}
-		if tuiMouseSupported() {
-			options = append(options, tea.WithMouseCellMotion())
-		}
-		tuiProgram := tea.NewProgram(createInitialTUIModel(), options...)
+		tuiProgram := tea.NewProgram(createInitialTUIModel())
 		finalModel, err := tuiProgram.Run()
 		if err != nil {
 			return err
@@ -1787,20 +1837,9 @@ func tuiSymbol(ascii, unicode string) string {
 	return ascii
 }
 
-func (m TUIModel) updateTUIMouse(event tea.MouseMsg) (tea.Model, tea.Cmd) {
-	if isTUIMouseVerticalWheel(event) {
-		return m.updateTUIMouseWheel(event)
-	}
-	return m.updateTUIMouseClick(event)
-}
-
-func isTUIMouseVerticalWheel(event tea.MouseMsg) bool {
-	return event.Button == tea.MouseButtonWheelUp || event.Button == tea.MouseButtonWheelDown
-}
-
-func (m TUIModel) updateTUIMouseWheel(event tea.MouseMsg) (tea.Model, tea.Cmd) {
+func (m TUIModel) updateTUIMouseWheel(event tea.Mouse) (tea.Model, tea.Cmd) {
 	direction := 1
-	if event.Button == tea.MouseButtonWheelUp {
+	if event.Button == tea.MouseWheelUp {
 		direction = -1
 	}
 	switch m.activeView {
@@ -1860,8 +1899,8 @@ func (m *TUIModel) scrollTUIView(direction int) {
 	}
 }
 
-func (m TUIModel) updateTUIMouseClick(event tea.MouseMsg) (tea.Model, tea.Cmd) {
-	if event.Button != tea.MouseButtonLeft || event.Action != tea.MouseActionPress || m.activeView != "menu" {
+func (m TUIModel) updateTUIMouseClick(event tea.Mouse) (tea.Model, tea.Cmd) {
+	if event.Button != tea.MouseLeft || m.activeView != "menu" {
 		return m, nil
 	}
 	layout := m.layoutConfig

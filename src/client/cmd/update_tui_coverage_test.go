@@ -192,7 +192,7 @@ func TestSetupWizardModel_Init_NoPanic(t *testing.T) {
 
 func TestSetupWizardModel_View_NoPanic(t *testing.T) {
 	model := CreateSetupWizardModel()
-	v := model.View()
+	v := model.View().Content
 	if v == "" {
 		t.Error("SetupWizardModel.View: returned empty string")
 	}

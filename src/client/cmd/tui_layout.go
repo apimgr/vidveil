@@ -5,9 +5,9 @@ package cmd
 import (
 	"strings"
 
+	"charm.land/lipgloss/v2"
 	clienttui "github.com/apimgr/vidveil/src/client/tui"
 	"github.com/apimgr/vidveil/src/common/terminal"
-	"github.com/charmbracelet/lipgloss"
 )
 
 const tuiMinimumColumnWidth = 30

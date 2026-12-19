@@ -6,8 +6,8 @@ import (
 	"os"
 	"strings"
 
+	"charm.land/lipgloss/v2"
 	"github.com/apimgr/vidveil/src/common/terminal"
-	"github.com/charmbracelet/lipgloss"
 	"golang.org/x/term"
 )
 

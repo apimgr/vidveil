@@ -11,12 +11,13 @@ import (
 	"time"
 	"unicode/utf8"
 
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/apimgr/vidveil/src/client/api"
 	paths "github.com/apimgr/vidveil/src/client/paths"
 	"github.com/apimgr/vidveil/src/common/i18n"
+	"github.com/apimgr/vidveil/src/common/theme"
 	"github.com/apimgr/vidveil/src/config"
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
 	"golang.org/x/term"
 )
 
@@ -81,8 +82,10 @@ func (m SetupWizardModel) Init() tea.Cmd {
 // Update implements tea.Model
 func (m SetupWizardModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
-	case tea.KeyMsg:
+	case tea.KeyPressMsg:
 		return m.updateSetupWizardKey(msg)
+	case tea.PasteMsg:
+		return m.handleInput(msg.Content)
 	case SetupConnectionTestMsg:
 		return m.updateSetupConnectionResult(msg)
 	}
@@ -90,7 +93,7 @@ func (m SetupWizardModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m SetupWizardModel) updateSetupWizardKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (m SetupWizardModel) updateSetupWizardKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "ctrl+c", "esc":
 		m.isQuitting = true
@@ -104,7 +107,7 @@ func (m SetupWizardModel) updateSetupWizardKey(msg tea.KeyMsg) (tea.Model, tea.C
 		return m, nil
 	case "backspace":
 		return m.handleBackspace()
-	case " ":
+	case "space":
 		return m.toggleSetupOptionOrAddSpace()
 	default:
 		return m.appendSetupWizardKeyInput(msg)
@@ -123,12 +126,9 @@ func (m SetupWizardModel) toggleSetupOptionOrAddSpace() (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m SetupWizardModel) appendSetupWizardKeyInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	if len(msg.Runes) > 0 {
-		return m.handleInput(string(msg.Runes))
-	}
-	if input := msg.String(); len(input) == 1 {
-		return m.handleInput(input)
+func (m SetupWizardModel) appendSetupWizardKeyInput(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	if msg.Text != "" {
+		return m.handleInput(msg.Text)
 	}
 	return m, nil
 }
@@ -197,6 +197,7 @@ func (m SetupWizardModel) handleBackspace() (tea.Model, tea.Cmd) {
 
 // handleInput handles text input
 func (m SetupWizardModel) handleInput(char string) (tea.Model, tea.Cmd) {
+	char = filterTUIInput(char, false)
 	switch m.state {
 	case SetupStateServerURL:
 		m.serverURL += char
@@ -207,9 +208,9 @@ func (m SetupWizardModel) handleInput(char string) (tea.Model, tea.Cmd) {
 }
 
 // View implements tea.Model
-func (m SetupWizardModel) View() string {
+func (m SetupWizardModel) View() tea.View {
 	if m.isQuitting {
-		return i18n.Translate(resolveCLILanguage(), "cli.setup.cancelled") + "\n"
+		return tea.NewView(i18n.Translate(resolveCLILanguage(), "cli.setup.cancelled") + "\n")
 	}
 	styles := newSetupWizardStyles()
 	var viewBuilder strings.Builder
@@ -217,7 +218,9 @@ func (m SetupWizardModel) View() string {
 	m.renderSetupWizardState(&viewBuilder, styles)
 	m.renderSetupWizardMessages(&viewBuilder, styles)
 	renderSetupWizardHelp(&viewBuilder, styles.help)
-	return viewBuilder.String()
+	view := tea.NewView(viewBuilder.String())
+	view.AltScreen = true
+	return view
 }
 
 type setupWizardStyles struct {
@@ -230,13 +233,19 @@ type setupWizardStyles struct {
 }
 
 func newSetupWizardStyles() setupWizardStyles {
+	themeMode := TUIDefaultTheme
+	if cliConfig != nil && cliConfig.TUI.Theme != "" {
+		themeMode = cliConfig.TUI.Theme
+	}
+	themeMode = theme.ResolveTerminalTheme(themeMode)
+	palette := theme.GetTerminalPalette(themeMode)
 	return setupWizardStyles{
-		title:   lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#00BFFF")),
-		input:   lipgloss.NewStyle().Foreground(lipgloss.Color("#FFFFFF")),
-		label:   lipgloss.NewStyle().Foreground(lipgloss.Color("#888888")),
-		err:     lipgloss.NewStyle().Foreground(lipgloss.Color("#FF5555")),
-		success: lipgloss.NewStyle().Foreground(lipgloss.Color("#55FF55")),
-		help:    lipgloss.NewStyle().Foreground(lipgloss.Color("#666666")),
+		title:   lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(palette.Primary)),
+		input:   lipgloss.NewStyle().Foreground(lipgloss.Color(palette.Foreground)),
+		label:   lipgloss.NewStyle().Foreground(lipgloss.Color(palette.Muted)),
+		err:     lipgloss.NewStyle().Foreground(lipgloss.Color(palette.Error)),
+		success: lipgloss.NewStyle().Foreground(lipgloss.Color(palette.Success)),
+		help:    lipgloss.NewStyle().Foreground(lipgloss.Color(palette.Muted)),
 	}
 }
 

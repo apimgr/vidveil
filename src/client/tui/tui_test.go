@@ -5,9 +5,9 @@ package tui
 import (
 	"testing"
 
+	"charm.land/lipgloss/v2"
 	"github.com/apimgr/vidveil/src/common/terminal"
 	"github.com/apimgr/vidveil/src/common/theme"
-	"github.com/charmbracelet/lipgloss"
 )
 
 func TestGetLayoutConfigUsesTerminalSizeModes(t *testing.T) {

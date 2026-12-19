@@ -40,6 +40,9 @@ This software includes the following third-party libraries:
 
 | Library | Version | License | Copyright |
 |---------|---------|---------|-----------|
+| charm.land/bubbles/v2 | v2.2.2 | MIT | Copyright (c) 2020-2026 Charmbracelet, Inc. |
+| charm.land/bubbletea/v2 | v2.4.1 | MIT | Copyright (c) 2020-2026 Charmbracelet, Inc. |
+| charm.land/lipgloss/v2 | v2.1.1 | MIT | Copyright (c) 2021-2026 Charmbracelet, Inc. |
 | cloud.google.com/go | v0.112.2 | Apache-2.0 | Not stated in license/NOTICE file |
 | cloud.google.com/go/auth | v0.20.0 | Apache-2.0 | Not stated in license/NOTICE file |
 | cloud.google.com/go/auth/oauth2adapt | v0.2.8 | Apache-2.0 | Not stated in license/NOTICE file |
@@ -96,26 +99,30 @@ This software includes the following third-party libraries:
 | github.com/baidubce/bce-sdk-go | v0.9.265 | Apache-2.0 | Not stated in license/NOTICE file |
 | github.com/benbjohnson/clock | v1.3.5 | MIT | Copyright (c) 2014 Ben Johnson |
 | github.com/beorn7/perks | v1.0.1 | MIT | Copyright (C) 2013 Blake Mizerany |
+| github.com/bits-and-blooms/bitset | v1.24.6 | BSD-3-Clause | Copyright (c) 2014 the bitset authors. All rights reserved. |
 | github.com/bodgit/tsig | v1.2.2 | BSD-3-Clause | Copyright (c) 2018, Matt Dainty |
 | github.com/boombuler/barcode | v1.0.1 | MIT | Copyright (c) 2014 Florian Sundermann |
 | github.com/cenkalti/backoff/v4 | v4.3.0 | MIT | Copyright (c) 2014 Cenk Altı |
 | github.com/cenkalti/backoff/v5 | v5.0.3 | MIT | Copyright (c) 2014 Cenk Altı |
 | github.com/cespare/xxhash | v1.1.0 | MIT | Copyright (c) 2016 Caleb Spare |
 | github.com/cespare/xxhash/v2 | v2.3.0 | MIT | Copyright (c) 2016 Caleb Spare |
-| github.com/charmbracelet/bubbletea | v1.2.4 | MIT | Copyright (c) 2020-2023 Charmbracelet, Inc |
-| github.com/charmbracelet/lipgloss | v1.0.0 | MIT | Copyright (c) 2021-2023 Charmbracelet, Inc |
-| github.com/charmbracelet/x/ansi | v0.4.5 | MIT | Copyright (c) 2023 Charmbracelet, Inc. |
-| github.com/charmbracelet/x/term | v0.2.1 | MIT | Copyright (c) 2023 Charmbracelet, Inc. |
+| github.com/charmbracelet/colorprofile | v0.4.3 | MIT | Copyright (c) 2020-2024 Charmbracelet, Inc. |
+| github.com/charmbracelet/ultraviolet | v0.0.0-20261204153200-39a299002c94 | MIT | Copyright (c) 2025 Charmbracelet, Inc |
+| github.com/charmbracelet/x/ansi | v0.12.0 | MIT | Copyright (c) 2023 Charmbracelet, Inc. |
+| github.com/charmbracelet/x/term | v0.2.2 | MIT | Copyright (c) 2023 Charmbracelet, Inc. |
+| github.com/charmbracelet/x/termios | v0.1.1 | MIT | Copyright (c) 2023 Charmbracelet, Inc. |
+| github.com/charmbracelet/x/windows | v0.2.2 | MIT | Copyright (c) 2023 Charmbracelet, Inc. |
 | github.com/clbanning/mxj | v1.8.4 | MIT | Copyright (c) 2012-2021 Charles Banning <clbanning@gmail.com>. All rights reserved. |
 | github.com/clbanning/mxj/v2 | v2.7.0 | MIT | Copyright (c) 2012-2021 Charles Banning <clbanning@gmail.com>. All rights reserved. |
-| github.com/clipperhouse/uax29/v2 | v2.2.0 | MIT | Copyright (c) 2020 Matt Sherman |
+| github.com/clipperhouse/displaywidth | v0.11.0 | MIT | Copyright (c) 2025 Matt Sherman |
+| github.com/clipperhouse/uax29/v2 | v2.7.0 | MIT | Copyright (c) 2020 Matt Sherman |
 | github.com/cloudflare/circl | v1.6.3 | BSD-3-Clause | Copyright (c) 2019 Cloudflare. All rights reserved.; * Redistributions of source code must retain the above copyright; A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT |
 | github.com/coder/websocket | v1.8.12 | ISC | Copyright (c) 2023 Anmol Sethi <hi@nhooyr.io> |
 | github.com/cretz/bine | v0.2.0 | MIT | Copyright (c) 2018 Chad Retz |
 | github.com/dgryski/go-rendezvous | v0.0.0-20200823014737-9f7001d12a5f | MIT | Copyright (c) 2017-2020 Damian Gryski <damian@gryski.com> |
 | github.com/dimchansky/utfbom | v1.1.1 | Apache-2.0 | Not stated in license/NOTICE file |
 | github.com/dnsimple/dnsimple-go/v4 | v4.0.0 | MIT | Copyright (c) 2014-2024 DNSimple Corporation |
-| github.com/dustin/go-humanize | v1.0.1 | MIT | Copyright (c) 2005-2008 Dustin Sallings <dustin@spy.net> |
+| github.com/dustin/go-humanize | v1.1.0 | MIT | Copyright (c) 2005-2008 Dustin Sallings <dustin@spy.net> |
 | github.com/exoscale/egoscale/v3 | v3.1.34 | Apache-2.0 | Not stated in license/NOTICE file |
 | github.com/fatih/structs | v1.1.0 | MIT | Copyright (c) 2014 Fatih Arslan |
 | github.com/felixge/httpsnoop | v1.0.4 | MIT | Copyright (c) 2016 Felix Geisendörfer (felix@debuggable.com) |
@@ -182,10 +189,10 @@ This software includes the following third-party libraries:
 | github.com/linode/linodego | v1.68.0 | MIT | Copyright (c) 2017 Christopher "Chief" Najewicz |
 | github.com/liquidweb/liquidweb-cli | v0.7.0 | Apache-2.0 | Not stated in license/NOTICE file |
 | github.com/liquidweb/liquidweb-go | v1.6.4 | Apache-2.0 | Not stated in license/NOTICE file |
-| github.com/lucasb-eyer/go-colorful | v1.2.0 | MIT | Copyright (c) 2013 Lucas Beyer |
+| github.com/lucasb-eyer/go-colorful | v1.4.1 | MIT | Copyright (c) 2013 Lucas Beyer |
 | github.com/magiconair/properties | v1.8.7 | BSD-2-Clause | Copyright (c) 2013-2020, Frank Schroeder |
 | github.com/mattn/go-isatty | v0.0.21 | MIT | Copyright (c) Yasuhiro MATSUMOTO <mattn.jp@gmail.com> |
-| github.com/mattn/go-runewidth | v0.0.24 | MIT | Copyright (c) 2016 Yasuhiro Matsumoto |
+| github.com/mattn/go-runewidth | v0.0.31 | MIT | Copyright (c) 2016 Yasuhiro Matsumoto |
 | github.com/microcosm-cc/bluemonday | v1.0.27 | BSD-3-Clause | Copyright (c) 2014, David Kitchen <david@buro9.com> |
 | github.com/miekg/dns | v1.1.72 | BSD-3-Clause | Copyright (c) 2009, The Go Authors. Extensions copyright (c) 2011, Miek Gieben. |
 | github.com/mimuret/golang-iij-dpf | v0.9.1 | MIT | Copyright (c) 2021 Manabu Sonoda |
@@ -194,7 +201,6 @@ This software includes the following third-party libraries:
 | github.com/modelcontextprotocol/go-sdk | v1.8.0 | Apache-2.0 | Not stated in license/NOTICE file |
 | github.com/modern-go/concurrent | v0.0.0-20180306012644-bacd9c7ef1dd | Apache-2.0 | Not stated in license/NOTICE file |
 | github.com/modern-go/reflect2 | v1.0.3-0.20250322232337-35a7c28c31ee | Apache-2.0 | Not stated in license/NOTICE file |
-| github.com/muesli/ansi | v0.0.0-20230316100256-276c6243b2f6 | MIT | Copyright (c) 2021 Christian Muehlhaeuser |
 | github.com/muesli/cancelreader | v0.2.2 | MIT | Copyright (c) 2022 Erik Geiser and Christian Muehlhaeuser |
 | github.com/muesli/termenv | v0.15.2 | MIT | Copyright (c) 2019 Christian Muehlhaeuser |
 | github.com/munnerz/goautoneg | v0.0.0-20191010083416-a7dc8b61c822 | BSD-3-Clause | Copyright (c) 2011, Open Knowledge Foundation Ltd.; Redistributions of source code must retain the above copyright; Redistributions in binary form must reproduce the above copyright |
@@ -233,7 +239,7 @@ This software includes the following third-party libraries:
 | github.com/refraction-networking/utls | v1.8.2 | BSD-3-Clause | Copyright (c) 2009 The Go Authors. All rights reserved.; * Redistributions of source code must retain the above copyright; A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT |
 | github.com/regfish/regfish-dnsapi-go | v0.1.1 | MIT | Copyright (c) 2024 regfish GmbH |
 | github.com/remyoudompheng/bigfft | v0.0.0-20230129092748-24d4a6f8daec | BSD-3-Clause | Copyright (c) 2012 The Go Authors. All rights reserved.; * Redistributions of source code must retain the above copyright; A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT |
-| github.com/rivo/uniseg | v0.4.7 | MIT | Copyright (c) 2019 Oliver Kuederle |
+| github.com/rivo/uniseg | v0.4.8-0.20261110175422-3a370411ca06 | MIT | Copyright (c) 2019 Oliver Kuederle |
 | github.com/rs/cors | v1.11.1 | MIT | Copyright (c) 2014 Olivier Poitrey <rs@dailymotion.com> |
 | github.com/sacloud/api-client-go | v0.3.5 | Apache-2.0 | Not stated in license/NOTICE file |
 | github.com/sacloud/go-http | v0.1.9 | Apache-2.0 | Not stated in license/NOTICE file |
@@ -269,6 +275,7 @@ This software includes the following third-party libraries:
 | github.com/vinyldns/go-vinyldns | v0.9.17 | Apache-2.0 | Not stated in license/NOTICE file |
 | github.com/volcengine/volc-sdk-golang | v1.0.242 | Apache-2.0 | Not stated in license/NOTICE file |
 | github.com/vultr/govultr/v3 | v3.31.0 | MIT | Copyright (c) 2019 Vultr |
+| github.com/xo/terminfo | v1.0.0 | MIT | Copyright (c) 2016 Anmol Sethi |
 | github.com/yandex-cloud/go-genproto | v0.73.0 | MIT | Copyright (c) 2018 YANDEX LLC |
 | github.com/yandex-cloud/go-sdk/services/dns | v0.0.54 | MIT | Copyright (c) 2018 YANDEX LLC |
 | github.com/yandex-cloud/go-sdk/v2 | v2.92.0 | MIT | Copyright (c) 2018 YANDEX LLC |

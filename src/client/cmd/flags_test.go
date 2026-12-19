@@ -12,8 +12,8 @@ import (
 	"strings"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
 	paths "github.com/apimgr/vidveil/src/client/paths"
-	tea "github.com/charmbracelet/bubbletea"
 	"gopkg.in/yaml.v3"
 )
 
@@ -1853,7 +1853,7 @@ func TestTUIQuestionMarkTogglesShortcutsHelp(t *testing.T) {
 	model := createInitialTUIModel()
 	model.activeView = TUICommandSearch
 
-	updatedModel, command := model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'?'}})
+	updatedModel, command := model.Update(tea.KeyPressMsg{Code: '?', Text: "?"})
 	if command != nil {
 		t.Fatal("expected no command when toggling shortcuts help")
 	}
@@ -1866,7 +1866,7 @@ func TestTUIQuestionMarkTogglesShortcutsHelp(t *testing.T) {
 		t.Fatal("expected shortcuts help to be shown after pressing ?")
 	}
 
-	updatedModel, command = tuiModel.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	updatedModel, command = tuiModel.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
 	if command != nil {
 		t.Fatal("expected no command when closing shortcuts help")
 	}
@@ -1885,7 +1885,7 @@ func TestTUIViewShowsShortcutsHelp(t *testing.T) {
 	model.activeView = TUICommandSearch
 	model.showShortcutsHelp = true
 
-	viewOutput := model.View()
+	viewOutput := model.View().Content
 	if !strings.Contains(viewOutput, tuiTranslate(model.language, "shortcuts")) {
 		t.Fatalf("view missing shortcuts heading:\n%s", viewOutput)
 	}

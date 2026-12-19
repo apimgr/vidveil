@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/apimgr/vidveil/src/common/i18n"
 	"github.com/apimgr/vidveil/src/paths"
 	"gopkg.in/yaml.v3"
 )
@@ -158,15 +159,18 @@ func TestDefaultNotificationsConfig(t *testing.T) {
 
 func TestI18NConfigDefaultsAndInvalidLocaleFallback(t *testing.T) {
 	cfg := DefaultAppConfig()
-	expected := []string{"en", "es", "fr", "de", "it", "ar"}
+	expected := make([]string, 0, len(i18n.SupportedLanguageRegistry))
+	for _, locale := range i18n.SupportedLanguageRegistry {
+		expected = append(expected, locale.Code)
+	}
 	if cfg.Server.I18N.DefaultLanguage != "en" || !slices.Equal(cfg.Server.I18N.AvailableLanguages, expected) {
-		t.Fatalf("i18n defaults = %#v", cfg.Server.I18N)
+		t.Fatalf("i18n defaults = %#v, want English and the complete locale registry %#v", cfg.Server.I18N, expected)
 	}
 
 	cfg.Server.I18N = I18NConfig{DefaultLanguage: "en", AvailableLanguages: []string{"en", "es", "fr", "de", "it", "ar"}}
 	validateConfig(cfg)
 	if len(cfg.Server.I18N.AvailableLanguages) != 6 {
-		t.Fatalf("valid six-language override was not preserved: %#v", cfg.Server.I18N.AvailableLanguages)
+		t.Fatalf("valid required-minimum locale override was not preserved: %#v", cfg.Server.I18N.AvailableLanguages)
 	}
 	cfg.Server.I18N = I18NConfig{DefaultLanguage: "en", AvailableLanguages: []string{"en", "es", "fr", "de", "it"}}
 	validateConfig(cfg)

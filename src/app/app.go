@@ -1622,6 +1622,7 @@ func startLiveConfigWatcher(configPath string, state *configReloadState) *config
 
 func applyConfigReload(state *configReloadState, newConfig *config.AppConfig) {
 	defer state.appServer.RefreshHealthSnapshot()
+	applyReloadedLocaleConfig(newConfig)
 	blockedIPChanges := configuredIPBlockChanges(state.lastBlockedIPs, newConfig.Server.Security.BlockedIPs, newConfig.Server.Security.Allowlist)
 	state.lastBlockedIPs = effectiveConfiguredIPBlocks(newConfig.Server.Security.BlockedIPs, newConfig.Server.Security.Allowlist)
 	state.appServer.RefreshActiveRequestLimit()
@@ -1665,6 +1666,13 @@ func applyConfigReload(state *configReloadState, newConfig *config.AppConfig) {
 			state.logger.Warn("branding image refresh after config reload failed", nil)
 		}
 	}()
+}
+
+func applyReloadedLocaleConfig(appConfig *config.AppConfig) {
+	if appConfig == nil {
+		return
+	}
+	i18n.GlobalTranslator().SetLocaleConfig(appConfig.Server.I18N.AvailableLanguages, appConfig.Server.I18N.DefaultLanguage)
 }
 
 type configuredIPBlockChange struct {

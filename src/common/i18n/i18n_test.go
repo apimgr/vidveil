@@ -521,13 +521,23 @@ func TestGetLocaleAllPaths(t *testing.T) {
 		}
 	})
 
-	t.Run("query_param_unknown_locale_skipped", func(t *testing.T) {
+	t.Run("query_param_unknown_locale_uses_english", func(t *testing.T) {
 		req := httptest.NewRequest("GET", "/?lang=xx", nil)
 		req.AddCookie(&http.Cookie{Name: "lang", Value: "de"})
 		req.Header.Set("Accept-Language", "en")
 		got := tr.GetLocale(req)
-		if got != "de" {
-			t.Errorf("GetLocale() unknown ?lang=xx should fall to the valid cookie, got %q", got)
+		if got != DefaultLocale {
+			t.Errorf("GetLocale() unknown ?lang=xx = %q, want English %q", got, DefaultLocale)
+		}
+	})
+
+	t.Run("unsupported_accept_language_uses_configured_fallback", func(t *testing.T) {
+		configured := newTranslator()
+		configured.SetLocaleConfig([]string{"en", "de"}, "de")
+		req := httptest.NewRequest("GET", "/", nil)
+		req.Header.Set("Accept-Language", "xx")
+		if got := configured.GetLocale(req); got != "de" {
+			t.Errorf("GetLocale() with unsupported Accept-Language = %q, want configured fallback de", got)
 		}
 	})
 
@@ -563,8 +573,8 @@ func TestGetLocaleAllPaths(t *testing.T) {
 	t.Run("no_signals_returns_fallback", func(t *testing.T) {
 		req := httptest.NewRequest("GET", "/", nil)
 		got := tr.GetLocale(req)
-		if got != tr.fallback {
-			t.Errorf("GetLocale() no signals = %q, want %q", got, tr.fallback)
+		if got != tr.FallbackLocale() {
+			t.Errorf("GetLocale() no signals = %q, want %q", got, tr.FallbackLocale())
 		}
 	})
 }
@@ -715,16 +725,24 @@ func TestMiddlewareAllPaths(t *testing.T) {
 		t.Error("Middleware did not persist lang after preference consent")
 	})
 
-	t.Run("unknown_query_param_ignored", func(t *testing.T) {
+	t.Run("unknown_query_param_uses_english_without_persisting", func(t *testing.T) {
+		configured := newTranslator()
+		configured.SetLocaleConfig([]string{"en", "fr", "ar"}, "fr")
+		configuredWrapped := configured.Middleware(noop)
 		req := httptest.NewRequest("GET", "/?lang=xx", nil)
 		req.AddCookie(&http.Cookie{Name: "lang", Value: "ar"})
 		req.Header.Set("Accept-Language", "fr")
 		rr := httptest.NewRecorder()
-		wrapped.ServeHTTP(rr, req)
+		configuredWrapped.ServeHTTP(rr, req)
 
 		locale := rr.Header().Get("X-Got-Locale")
-		if locale != "en" {
-			t.Errorf("Middleware: unsupported ?lang=xx locale = %q, want en", locale)
+		if locale != DefaultLocale {
+			t.Errorf("Middleware: unsupported ?lang=xx locale = %q, want English %q", locale, DefaultLocale)
+		}
+		for _, cookie := range rr.Result().Cookies() {
+			if cookie.Name == "lang" {
+				t.Errorf("Middleware persisted unsupported ?lang=xx as cookie %q", cookie.Value)
+			}
 		}
 	})
 

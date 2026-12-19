@@ -462,6 +462,7 @@ func (t *Translator) GetLocale(r *http.Request) string {
 		if matched, ok := t.matchLocale(locale); ok {
 			return matched
 		}
+		return DefaultLocale
 	}
 
 	// Check cookie (name: "lang" per AI.md PART 30)
@@ -482,6 +483,13 @@ func (t *Translator) GetLocale(r *http.Request) string {
 		}
 	}
 
+	return t.FallbackLocale()
+}
+
+// FallbackLocale returns the configured fallback locale.
+func (t *Translator) FallbackLocale() string {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
 	return t.fallback
 }
 
@@ -589,6 +597,55 @@ func (t *Translator) SetAvailableLocales(locales []string) {
 	t.mu.Unlock()
 }
 
+// SetLocaleConfig atomically updates enabled locales and their fallback.
+func (t *Translator) SetLocaleConfig(locales []string, fallback string) {
+	allowed := make(map[string]struct{}, len(locales))
+	for _, locale := range locales {
+		locale = strings.ToLower(strings.TrimSpace(strings.ReplaceAll(locale, "_", "-")))
+		if _, ok := LocaleInfoFor(locale); ok {
+			allowed[locale] = struct{}{}
+		}
+	}
+	ordered := make([]string, 0, len(allowed))
+	for _, info := range SupportedLanguageRegistry {
+		if _, ok := allowed[info.Code]; ok {
+			ordered = append(ordered, info.Code)
+		}
+	}
+	fallback = strings.ToLower(strings.TrimSpace(strings.ReplaceAll(fallback, "_", "-")))
+	t.mu.Lock()
+	t.enabled = ordered
+	if _, ok := allowed[fallback]; ok {
+		t.fallback = fallback
+	} else if _, ok := allowed[DefaultLocale]; ok {
+		t.fallback = DefaultLocale
+	} else if len(ordered) > 0 {
+		t.fallback = ordered[0]
+	}
+	t.mu.Unlock()
+}
+
+// SetFallbackLocale selects the configured locale used when a request has no
+// supported language preference.
+func (t *Translator) SetFallbackLocale(locale string) {
+	locale = strings.ToLower(strings.TrimSpace(strings.ReplaceAll(locale, "_", "-")))
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if _, ok := t.translations[locale]; !ok {
+		return
+	}
+	if t.enabled != nil {
+		for _, enabled := range t.enabled {
+			if enabled == locale {
+				t.fallback = locale
+				return
+			}
+		}
+		return
+	}
+	t.fallback = locale
+}
+
 // AddTranslation adds or updates a translation
 func (t *Translator) AddTranslation(locale, key, value string) {
 	t.mu.Lock()
@@ -687,7 +744,7 @@ func (t *Translator) MiddlewareWithSecureAndConsent(isSecure func(*http.Request)
 
 			// 4. Default
 			if locale == "" {
-				locale = t.fallback
+				locale = t.FallbackLocale()
 			}
 
 			// Store resolved locale in request context per AI.md PART 30.

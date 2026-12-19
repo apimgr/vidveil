@@ -2,7 +2,7 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 0dd517c06af2adc70f281e1222f5897d22de618a5b8ec77b7c4dbd2b14763741 on 2026-12-18. -->
+<!-- Refreshed against AI.md SHA-256 f522f624bc1228ec682b800dc01696a6a797619e2287e64f10d2aead20255b6e on 2026-12-19. -->
 
 ## CRITICAL - NEVER DO
 - Guess requirements, values, file locations, or product behavior; search AI.md and the repository, then ask only when the spec is silent or materially ambiguous.
@@ -19,6 +19,7 @@
 - Treat the deployment as one instance using at most one database; do not add clustering or horizontal scaling.
 - Verify behavior with the project’s required tests, linters, and real post-push CI.
 - Reuse the same canonical project Go caches in build, test, E2E, and CI; keep generated outputs and run data in their prescribed temp paths.
+- Before changing a topic, inventory its names, synonyms, filenames, values, and rule words across source, tests, docs, configuration, templates, examples, CI, Makefiles, instructions, IDEA, TODO, and specs; read every hit, update each statement of the rule, then search again and account for remaining matches.
 - Follow the task lifecycle and final compliance checklist in AI.md PART 0.
 
 ## KEY RULES
@@ -27,7 +28,7 @@
 - Do one coherent task at a time; check requirements every 3–5 changes and do not report completion while required checks remain pending.
 - Treat spec contradictions as template issues; do not silently “improve” the spec.
 - Re-read the live AI.md after it changes during a task; rule summaries never override it.
-- If AI.md is newer than `.claude/rules/`, refresh all rule summaries from the current PARTs before relying on them.
+- If AI.md changes or is newer than `.claude/rules/`, refresh all rule summaries against the current PARTs before relying on them.
 - Clean only the saved run directory; prune stale runs only after checking for active processes or containers.
 
 For complete details, see AI.md PART 0, 1.

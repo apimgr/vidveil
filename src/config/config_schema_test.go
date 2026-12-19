@@ -1322,6 +1322,9 @@ func TestEveryAIConfigKeyAndDefaultIsDocumented(t *testing.T) {
 	}
 	documentedDefaults := configurationDocumentationDefaults(content)
 	for key, want := range aiConfigurationDefaults(string(spec), declaresArchiveImport(string(idea))) {
+		if key == "i18n.available_languages" {
+			want = "[" + strings.Join(defaultAvailableLanguages(), ", ") + "]"
+		}
 		documentedKey := key
 		if strings.HasPrefix(key, "branding.content.") {
 			parts := strings.SplitN(key, ".", 4)

@@ -1169,8 +1169,8 @@ be offered or hidden.
 
 | Key | Type | Default | Restart required | Description |
 |-----|------|---------|------------------|-------------|
-| `i18n.default_language` | string | `en` | No | Language used when the visitor has no preference |
-| `i18n.available_languages` | array | `[en, es, fr, de, it, ar]` | No | Languages offered in the language picker |
+| `i18n.default_language` | string | `en` | No | Language used when no supported visitor preference is available, including an unsupported `Accept-Language` header |
+| `i18n.available_languages` | array | `[ar, de, en, es, fr, it, ja, zh]` | No | Languages offered in the language picker; defaults to every embedded locale |
 
 #### `debug.*`: Debug
 

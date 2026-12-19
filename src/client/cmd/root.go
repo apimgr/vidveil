@@ -1764,28 +1764,59 @@ func initAPIClient() {
 
 func resolveCLILanguage() string {
 	if language := strings.TrimSpace(cliLanguageFlag); language != "" {
-		return language
+		if matched, ok := supportedCLILanguage(language); ok {
+			return matched
+		}
+		return configuredCLILanguageFallback()
 	}
 	if cliConfig != nil && cliConfig.Defaults.Lang != "" && cliConfig.Defaults.Lang != "auto" {
-		return cliConfig.Defaults.Lang
+		if matched, ok := supportedCLILanguage(cliConfig.Defaults.Lang); ok {
+			return matched
+		}
 	}
+	if matched, ok := environmentCLILanguage(); ok {
+		return matched
+	}
+	return i18n.DefaultLocale
+}
+
+func configuredCLILanguageFallback() string {
+	if cliConfig != nil {
+		if cliConfig.Defaults.Lang != "auto" {
+			if matched, ok := supportedCLILanguage(cliConfig.Defaults.Lang); ok {
+				return matched
+			}
+		}
+	}
+	if matched, ok := environmentCLILanguage(); ok {
+		return matched
+	}
+	return i18n.DefaultLocale
+}
+
+func environmentCLILanguage() (string, bool) {
 	for _, variable := range []string{"LC_ALL", "LANG"} {
 		value := strings.TrimSpace(os.Getenv(variable))
 		if value == "" {
 			continue
 		}
-		value = strings.SplitN(value, ".", 2)[0]
-		value = strings.ReplaceAll(value, "_", "-")
-		if i18n.GlobalTranslator().HasLocale(value) {
-			return value
-		}
-		if prefix, _, found := strings.Cut(value, "-"); found {
-			if i18n.GlobalTranslator().HasLocale(prefix) {
-				return prefix
-			}
+		if matched, ok := supportedCLILanguage(value); ok {
+			return matched, true
 		}
 	}
-	return i18n.DefaultLocale
+	return "", false
+}
+
+func supportedCLILanguage(value string) (string, bool) {
+	value = strings.TrimSpace(strings.SplitN(value, ".", 2)[0])
+	value = strings.ReplaceAll(value, "_", "-")
+	if i18n.GlobalTranslator().HasLocale(value) {
+		return value, true
+	}
+	if prefix, _, found := strings.Cut(value, "-"); found && i18n.GlobalTranslator().HasLocale(prefix) {
+		return prefix, true
+	}
+	return "", false
 }
 
 func translateCLIMessage(key string, values ...interface{}) string {

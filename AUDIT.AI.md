@@ -2,6 +2,15 @@
 
 Started: 2026-12-02
 
+## Verification Update: 2026-12-19 (current continuation)
+
+- [x] After the locale fallback/config reload, SSL certificate priority, and Tor duplicate-start changes, the wrapped full `make test DOCKER_TIMEOUT=7200 DOCKER_MEM=8g DOCKER_CPUS=8` passed at 68.2% coverage. Govulncheck found no reachable vulnerabilities; all Go packages, 153/153 content-negotiation checks, 80/80 completion checks, and Docker integration including healthy Tor passed.
+- [x] The wrapped browser E2E suite passed in 187.336s, including SSR/no-JavaScript flows, security headers, and the dark/light accessibility matrix across public and server pages at 320, 768, and 1280 pixels.
+- [x] The strict MkDocs build passed with the current `docs/requirements.txt` and `mkdocs.yml`.
+- [x] `make build` and `make release` passed for all eight platforms. SHA-256 and SHA-512 manifests each verified all 18 release assets. `make docker DOCKER_TIMEOUT=7200 DOCKER_MEM=8g DOCKER_CPUS=8` passed the local image/runtime contract and Tor health check for `ghcr.io/apimgr/vidveil:88109c6`.
+- [x] The current code review confirmed the translator fallback reads are synchronized. It also surfaced an AI.md-only conflict: the detailed middleware example skips unsupported language cookies, while the separate `LangFromRequest` example returns English. Current web middleware follows its detailed implementation example; the conflict is recorded in `/root/Projects/github/apimgr/TODO.API.md` without changing AI.md.
+- [ ] The exhaustive source/config/client/docs/server-page audit, native GUI resize interaction, commit/push, and post-push provider CI remain open in `TODO.AI.md`. The earlier GitHub Docker Build failure still needs a successful current-head rerun; local image success does not replace that check.
+
 ## Verification Update: 2026-12-18 (current alignment continuation)
 
 - [x] Fixed PART 10 cache-fallback semantics: a cache miss no longer hides a row returned by the authoritative remote database. The focused regression failed before the fix and passed afterward.

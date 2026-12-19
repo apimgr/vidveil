@@ -238,6 +238,24 @@ func TestStartDisabledDoesNotCreateTorFilesOrListener(t *testing.T) {
 	}
 }
 
+func TestStartConnectedTorDoesNotLaunchAnotherProcess(t *testing.T) {
+	s := newTestService(t)
+	setAvailableTorConfig(t, s, true)
+	process := &torProcess{done: make(chan struct{})}
+	s.torProcess = process
+	s.status = TorServiceStatusConnected
+
+	if err := s.Start(context.Background(), 8080); err != nil {
+		t.Fatalf("Start() error = %v, want nil for an already-running Tor process", err)
+	}
+	if s.torProcess != process {
+		t.Fatal("Start() replaced the existing Tor process")
+	}
+	if _, err := os.Stat(s.dataDir); !os.IsNotExist(err) {
+		t.Fatalf("Start() touched Tor data directory: stat error = %v", err)
+	}
+}
+
 func setAvailableTorConfig(t *testing.T, s *TorService, enabled bool) {
 	t.Helper()
 	binary := filepath.Join(t.TempDir(), "tor")

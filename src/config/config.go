@@ -2230,7 +2230,11 @@ func validateContactCaptcha(cfg *ServerContactPagesConfig, defaults ServerContac
 
 // DefaultAppConfig returns an AppConfig with sensible defaults per AI.md
 func defaultAvailableLanguages() []string {
-	return []string{"en", "es", "fr", "de", "it", "ar"}
+	languages := make([]string, 0, len(i18n.SupportedLanguageRegistry))
+	for _, locale := range i18n.SupportedLanguageRegistry {
+		languages = append(languages, locale.Code)
+	}
+	return languages
 }
 
 func DefaultAppConfig() *AppConfig {

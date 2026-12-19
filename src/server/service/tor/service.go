@@ -220,6 +220,13 @@ func (s *TorService) Start(ctx context.Context, serverPort int) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.serverPort = serverPort
+	if s.status == TorServiceStatusConnected && s.torProcess != nil {
+		select {
+		case <-s.torProcess.done:
+		default:
+			return nil
+		}
+	}
 	if s.torConfig != nil && !s.torConfig.Enabled {
 		s.status = TorServiceStatusDisabled
 		if s.logger != nil {

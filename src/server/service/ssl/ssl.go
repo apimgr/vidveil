@@ -196,7 +196,7 @@ func (m *SSLManager) Initialize() error {
 		return nil
 	}
 	fqdn := m.appConfig.Server.Host
-	if m.loadSystemCertificate(fqdn) || m.loadLocalCertificate(fqdn) {
+	if m.loadSystemCertificate(fqdn) || m.loadManagedCertificate(fqdn) || m.loadLocalCertificate(fqdn) {
 		return nil
 	}
 	if m.appConfig.Server.SSL.LetsEncrypt.Enabled && fqdn != "" && !strings.EqualFold(m.appConfig.Server.SSL.LetsEncrypt.Challenge, "dns-01") {
@@ -205,7 +205,7 @@ func (m *SSLManager) Initialize() error {
 			return m.RequestCertificate(domains[0])
 		}
 	}
-	if m.loadManagedCertificate(fqdn) || m.loadLegacyCertificate() {
+	if m.loadLegacyCertificate() {
 		return nil
 	}
 	if m.appConfig.Server.SSL.LetsEncrypt.Enabled && fqdn != "" {

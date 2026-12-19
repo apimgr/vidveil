@@ -383,6 +383,35 @@ func TestInitialize_LoadsAppManagedLetsEncryptCert(t *testing.T) {
 	}
 }
 
+func TestInitializePrefersAppManagedCertificateOverLocalCertificate(t *testing.T) {
+	const fqdn = "priority.example.test"
+	if certExists("/etc/letsencrypt/live/domain", "fullchain.pem", "privkey.pem") || certExists(filepath.Join("/etc/letsencrypt/live", fqdn), "fullchain.pem", "privkey.pem") {
+		t.Skip("higher-priority system certificate takes precedence")
+	}
+	manager := newFQDNManager(t, fqdn)
+	managedDir := filepath.Join(manager.configDir, "ssl", "letsencrypt", fqdn)
+	localDir := filepath.Join(manager.configDir, "ssl", "local", fqdn)
+	writeCertPair(t, managedDir, "fullchain.pem", "privkey.pem", fqdn)
+	writeCertPair(t, localDir, "cert.pem", "key.pem", fqdn)
+	managed, err := tls.LoadX509KeyPair(filepath.Join(managedDir, "fullchain.pem"), filepath.Join(managedDir, "privkey.pem"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := manager.Initialize(); err != nil {
+		t.Fatalf("Initialize(): %v", err)
+	}
+	manager.mu.RLock()
+	loaded := manager.certificate
+	manager.mu.RUnlock()
+	if loaded == nil || !bytes.Equal(loaded.Certificate[0], managed.Certificate[0]) {
+		t.Fatal("user-managed local certificate took precedence over the app-managed certificate")
+	}
+	if manager.userCert {
+		t.Fatal("app-managed certificate was marked as user-managed")
+	}
+}
+
 func TestInitialize_LoadsUserManagedLocalCert(t *testing.T) {
 	// Priority 4: {config_dir}/ssl/local/{fqdn}/ cert.pem + key.pem sets userCert=true.
 	if certExists("/etc/letsencrypt/live/domain", "fullchain.pem", "privkey.pem") {

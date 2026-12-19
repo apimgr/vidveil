@@ -1195,6 +1195,8 @@ func TestLoadCLIConfigFromFileReadsOutputVerboseFromConfig(t *testing.T) {
 func TestLoadCLIConfigFromFileReadsLogAndCacheFromConfig(t *testing.T) {
 	homeDir := t.TempDir()
 	t.Setenv("HOME", homeDir)
+	t.Setenv("LC_ALL", "")
+	t.Setenv("LANG", "")
 	t.Setenv("APPDATA", filepath.Join(homeDir, "AppData", "Roaming"))
 	t.Setenv("LOCALAPPDATA", filepath.Join(homeDir, "AppData", "Local"))
 	t.Setenv("VIDVEIL_SERVER_PRIMARY", "")
@@ -1242,6 +1244,13 @@ func TestLoadCLIConfigFromFileReadsLogAndCacheFromConfig(t *testing.T) {
 	if cliConfig.Defaults.Lang != "es" || resolveCLILanguage() != "es" {
 		t.Fatalf("configured defaults.lang = %q, resolved language = %q, want es", cliConfig.Defaults.Lang, resolveCLILanguage())
 	}
+	previousLanguageFlag := cliLanguageFlag
+	cliLanguageFlag = "xx"
+	if got := resolveCLILanguage(); got != "es" {
+		cliLanguageFlag = previousLanguageFlag
+		t.Fatalf("unsupported --lang resolved to %q, want configured default es", got)
+	}
+	cliLanguageFlag = previousLanguageFlag
 	if cliConfig.Cache.Enabled {
 		t.Fatal("expected cache.enabled config to disable cache")
 	}

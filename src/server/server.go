@@ -248,7 +248,7 @@ func NewServer(appConfig *config.AppConfig, configDir, dataDir string, engineMgr
 
 func newServerState(appConfig *config.AppConfig, configDir, dataDir string, engineMgr *engine.EngineManager, migrationMgr MigrationManager, sched *scheduler.Scheduler, logger *logging.AppLogger) *Server {
 	if len(appConfig.Server.I18N.AvailableLanguages) > 0 {
-		i18n.GlobalTranslator().SetAvailableLocales(appConfig.Server.I18N.AvailableLanguages)
+		i18n.GlobalTranslator().SetLocaleConfig(appConfig.Server.I18N.AvailableLanguages, appConfig.Server.I18N.DefaultLanguage)
 	}
 	// Set templates filesystem for handlers
 	handler.SetTemplatesFS(embeddedFS)

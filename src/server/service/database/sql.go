@@ -495,19 +495,17 @@ func mssqlURLDSN(cfg DatabaseConfig) string {
 func mssqlURLQueryDSN(parsed *url.URL, cfg DatabaseConfig) string {
 	query := parsed.Query()
 	if query.Get("encrypt") == "" {
-		mode := cfg.SSLMode
-		if mode == "" {
-			mode = "disable"
-		}
+		mode := mssqlConfiguredTLSMode(cfg)
 		query.Set("encrypt", mssqlEncryptMode(mode))
 		switch mode {
 		case "require":
 			query.Set("TrustServerCertificate", "true")
-		case "verify-full":
+		case "verify-ca", "verify-full":
 			query.Set("TrustServerCertificate", "false")
 		}
 	} else if query.Get("TrustServerCertificate") == "" && strings.EqualFold(query.Get("encrypt"), "true") {
-		query.Set("TrustServerCertificate", "true")
+		mode := mssqlConfiguredTLSMode(cfg)
+		query.Set("TrustServerCertificate", strconv.FormatBool(mode != "verify-full" && mode != "verify-ca"))
 	}
 	if cfg.SSLCA != "" && query.Get("certificate") == "" {
 		query.Set("certificate", cfg.SSLCA)
@@ -517,13 +515,10 @@ func mssqlURLQueryDSN(parsed *url.URL, cfg DatabaseConfig) string {
 }
 
 func mssqlNativeDSN(connection string, cfg DatabaseConfig) string {
+	mode := mssqlConfiguredTLSMode(cfg)
 	if strings.Contains(strings.ToLower(connection), "encrypt=") {
 		connection = appendMSSQLCertificate(connection, cfg.SSLCA)
-		return appendMSSQLTrustServerCertificate(connection, cfg.SSLMode)
-	}
-	mode := cfg.SSLMode
-	if mode == "" {
-		mode = "disable"
+		return appendMSSQLTrustServerCertificate(connection, mode)
 	}
 	connection += ";Encrypt=" + mssqlEncryptMode(mode)
 	connection = appendMSSQLCertificate(connection, cfg.SSLCA)
@@ -537,10 +532,7 @@ func mssqlFieldsDSN(cfg DatabaseConfig) string {
 	}
 	query := connection.Query()
 	query.Set("database", defaultDatabaseName(cfg.Name))
-	mode := cfg.SSLMode
-	if mode == "" {
-		mode = "disable"
-	}
+	mode := mssqlConfiguredTLSMode(cfg)
 	query.Set("encrypt", mssqlEncryptMode(mode))
 	switch mode {
 	case "require":
@@ -553,6 +545,19 @@ func mssqlFieldsDSN(cfg DatabaseConfig) string {
 	}
 	connection.RawQuery = query.Encode()
 	return connection.String()
+}
+
+func mssqlConfiguredTLSMode(cfg DatabaseConfig) string {
+	if mode := strings.ToLower(strings.TrimSpace(cfg.SSLMode)); mode != "" {
+		return mode
+	}
+	if cfg.SSLCA != "" {
+		return "verify-full"
+	}
+	if cfg.SSLCert != "" || cfg.SSLKey != "" {
+		return "require"
+	}
+	return "disable"
 }
 
 func appendMSSQLCertificate(connection, certificate string) string {

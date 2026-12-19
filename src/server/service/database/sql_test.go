@@ -307,6 +307,55 @@ func TestMSSQLNativeConnectionUsesConfiguredCACertificate(t *testing.T) {
 	}
 }
 
+func TestMSSQLConfiguredCAEnablesVerifiedTLSWithoutExplicitMode(t *testing.T) {
+	certificatePath, _ := writeTestClientCertificate(t)
+	tests := []struct {
+		name string
+		cfg  DatabaseConfig
+	}{
+		{name: "fields", cfg: DatabaseConfig{Host: "db.invalid", SSLCA: certificatePath}},
+		{name: "URL", cfg: DatabaseConfig{URL: "sqlserver://db.invalid/media", SSLCA: certificatePath}},
+		{name: "native", cfg: DatabaseConfig{URL: "Server=db.invalid;Database=media", SSLCA: certificatePath}},
+		{name: "native TLS request", cfg: DatabaseConfig{URL: "Server=db.invalid;Database=media;Encrypt=True", SSLCA: certificatePath}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			_, dsn, err := sqlConnection(DriverMSSQL, test.cfg)
+			if err != nil {
+				t.Fatalf("sqlConnection(): %v", err)
+			}
+			if !strings.Contains(strings.ToLower(dsn), "encrypt=true") || !strings.Contains(strings.ToLower(dsn), "trustservercertificate=false") {
+				t.Fatalf("SQL Server CA did not select verified TLS: %q", dsn)
+			}
+			connectionConfig, err := parseMSSQLConnectionConfig(dsn, test.cfg)
+			if err != nil {
+				t.Fatalf("parseMSSQLConnectionConfig(): %v", err)
+			}
+			if connectionConfig.TLSConfig == nil || connectionConfig.TLSConfig.InsecureSkipVerify || connectionConfig.TLSConfig.RootCAs == nil {
+				t.Fatalf("SQL Server TLS config = %#v, want verified TLS with configured CA roots", connectionConfig.TLSConfig)
+			}
+		})
+	}
+}
+
+func TestMSSQLConfiguredClientCertificateEnablesTLSWithoutExplicitMode(t *testing.T) {
+	certificatePath, keyPath := writeTestClientCertificate(t)
+	_, dsn, err := sqlConnection(DriverMSSQL, DatabaseConfig{SSLCert: certificatePath, SSLKey: keyPath})
+	if err != nil {
+		t.Fatalf("sqlConnection(): %v", err)
+	}
+	if !strings.Contains(strings.ToLower(dsn), "encrypt=true") || !strings.Contains(strings.ToLower(dsn), "trustservercertificate=true") {
+		t.Fatalf("SQL Server client certificate did not select required TLS: %q", dsn)
+	}
+	connectionConfig, err := parseMSSQLConnectionConfig(dsn, DatabaseConfig{SSLCert: certificatePath, SSLKey: keyPath})
+	if err != nil {
+		t.Fatalf("parseMSSQLConnectionConfig(): %v", err)
+	}
+	if connectionConfig.TLSConfig == nil || !connectionConfig.TLSConfig.InsecureSkipVerify || len(connectionConfig.TLSConfig.Certificates) != 1 {
+		t.Fatalf("SQL Server TLS config = %#v, want required TLS with an unverified server and one client certificate", connectionConfig.TLSConfig)
+	}
+}
+
 func TestSQLConnectionRejectsClientCertificatesWhenTLSIsDisabled(t *testing.T) {
 	for _, test := range []struct {
 		driver Driver

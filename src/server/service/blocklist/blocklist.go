@@ -307,32 +307,9 @@ func (s *BlocklistService) sources() []config.BlocklistSource {
 
 // downloadAndParse downloads and parses a blocklist source
 func (s *BlocklistService) downloadAndParse(ctx context.Context, source config.BlocklistSource) error {
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.DisableCompression = true
-	client := &http.Client{Timeout: 30 * time.Second, Transport: transport}
-
-	req, err := http.NewRequestWithContext(ctx, "GET", source.URL, nil)
+	data, err := downloadBlocklistData(ctx, source.URL)
 	if err != nil {
-		return fmt.Errorf("failed to create request: %w", err)
-	}
-	req.Header.Set("Accept-Encoding", "gzip")
-
-	resp, err := client.Do(req)
-	if err != nil {
-		return fmt.Errorf("failed to download: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode != http.StatusOK {
-		return &sourcehealth.HTTPStatusError{StatusCode: resp.StatusCode}
-	}
-
-	data, err := readBlocklistResponse(resp, maxBlocklistTransferred, maxBlocklistExpanded)
-	if err != nil {
-		return fmt.Errorf("read blocklist response: %w", err)
-	}
-	if len(data) == 0 {
-		return fmt.Errorf("blocklist response is empty")
+		return err
 	}
 	parsed := newParsedBlocklist()
 	valid, skipped, err := parsed.parse(data, source, s.trustedProxyPrefixes())
@@ -342,8 +319,42 @@ func (s *BlocklistService) downloadAndParse(ctx context.Context, source config.B
 	if valid == 0 {
 		return fmt.Errorf("blocklist contains no valid %s entries (skipped %d)", source.Type, skipped)
 	}
+	return s.installDownloadedBlocklist(source, parsed, data, time.Now().UTC())
+}
+
+func downloadBlocklistData(ctx context.Context, sourceURL string) ([]byte, error) {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.DisableCompression = true
+	client := &http.Client{Timeout: 30 * time.Second, Transport: transport}
+
+	req, err := http.NewRequestWithContext(ctx, "GET", sourceURL, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create request: %w", err)
+	}
+	req.Header.Set("Accept-Encoding", "gzip")
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("failed to download: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, &sourcehealth.HTTPStatusError{StatusCode: resp.StatusCode}
+	}
+
+	data, err := readBlocklistResponse(resp, maxBlocklistTransferred, maxBlocklistExpanded)
+	if err != nil {
+		return nil, fmt.Errorf("read blocklist response: %w", err)
+	}
+	if len(data) == 0 {
+		return nil, fmt.Errorf("blocklist response is empty")
+	}
+	return data, nil
+}
+
+func (s *BlocklistService) installDownloadedBlocklist(source config.BlocklistSource, parsed *parsedBlocklist, data []byte, updated time.Time) error {
 	filename := filepath.Join(s.dataDir, source.ID+".txt")
-	updated := time.Now().UTC()
 	markerPath := filepath.Join(s.dataDir, source.ID+".last_updated")
 	if err := installBlocklistFiles(filename, markerPath, data, []byte(updated.Format(time.RFC3339)), atomicBlocklistWrite); err != nil {
 		return err

@@ -95,10 +95,39 @@ func (s *Service) Start(ctx context.Context) error {
 	if !s.cfg.Enabled {
 		return nil
 	}
+	runCtx, cancel, shouldStart := s.beginStart(ctx)
+	if !shouldStart {
+		return nil
+	}
+	provider, binary, err := s.resolveProvider()
+	if err != nil {
+		s.setState("no_provider")
+		return s.failStart(cancel, err)
+	}
+	s.mu.Lock()
+	s.provider = provider
+	s.mu.Unlock()
+	if err := s.ensureDirs(); err != nil {
+		return s.failStart(cancel, err)
+	}
+	listener, port, err := newBackendListener()
+	if err != nil {
+		return s.failStart(cancel, err)
+	}
+	if err := s.startProviderResolved(runCtx, provider, binary, port); err != nil {
+		_ = listener.Close()
+		s.setState("error")
+		return s.failStart(cancel, err)
+	}
+	s.completeStart(listener)
+	return nil
+}
+
+func (s *Service) beginStart(ctx context.Context) (context.Context, context.CancelFunc, bool) {
 	s.mu.Lock()
 	if s.listener != nil || s.starting {
 		s.mu.Unlock()
-		return nil
+		return nil, nil, false
 	}
 	s.starting = true
 	s.state = "starting"
@@ -106,44 +135,28 @@ func (s *Service) Start(ctx context.Context) error {
 	s.runCancel = cancel
 	s.parentCtx = ctx
 	s.mu.Unlock()
-	failed := func(err error) error {
-		cancel()
-		s.mu.Lock()
-		if s.state != "no_provider" {
-			s.state = "error"
-		}
-		s.runCancel = nil
-		s.parentCtx = nil
-		s.starting = false
-		s.mu.Unlock()
-		return err
-	}
-	provider, binary, err := s.resolveProvider()
-	if err != nil {
-		s.setState("no_provider")
-		return failed(err)
-	}
+	return runCtx, cancel, true
+}
+
+func (s *Service) failStart(cancel context.CancelFunc, err error) error {
+	cancel()
 	s.mu.Lock()
-	s.provider = provider
+	if s.state != "no_provider" {
+		s.state = "error"
+	}
+	s.runCancel = nil
+	s.parentCtx = nil
+	s.starting = false
 	s.mu.Unlock()
-	if err := s.ensureDirs(); err != nil {
-		return failed(err)
-	}
-	listener, port, err := newBackendListener()
-	if err != nil {
-		return failed(err)
-	}
-	if err := s.startProviderResolved(runCtx, provider, binary, port); err != nil {
-		_ = listener.Close()
-		s.setState("error")
-		return failed(err)
-	}
+	return err
+}
+
+func (s *Service) completeStart(listener net.Listener) {
 	s.mu.Lock()
 	s.listener = listener
 	s.starting = false
 	s.state = "running"
 	s.mu.Unlock()
-	return nil
 }
 
 func (s *Service) startProvider(ctx context.Context, port int) error {

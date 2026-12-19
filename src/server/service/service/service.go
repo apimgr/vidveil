@@ -431,9 +431,22 @@ func (m *SystemServiceManager) hasRunit() bool {
 
 func (m *SystemServiceManager) installSystemd() error {
 	unitPath := m.path("/etc/systemd/system", m.name+".service")
+	if err := os.WriteFile(unitPath, []byte(m.systemdUnitContent()), 0644); err != nil {
+		return fmt.Errorf("failed to write unit file: %w", err)
+	}
+	if err := m.run("systemctl", "daemon-reload"); err != nil {
+		return fmt.Errorf("failed to reload systemd: %w", err)
+	}
+	if err := m.run("systemctl", "enable", m.name); err != nil {
+		return fmt.Errorf("failed to enable service: %w", err)
+	}
+	fmt.Printf("%s Installed systemd service: %s\n", terminal.StatusIcon(true), unitPath)
+	return nil
+}
 
-	// Per AI.md PART 24: systemd unit file with security hardening
-	content := fmt.Sprintf(`[Unit]
+// systemdUnitContent builds the hardened systemd unit required by AI.md PART 24.
+func (m *SystemServiceManager) systemdUnitContent() string {
+	return fmt.Sprintf(`[Unit]
 Description=%s
 Documentation=https://apimgr.github.io/%s
 After=network-online.target
@@ -465,21 +478,6 @@ WantedBy=multi-user.target
 `, m.description, m.name, m.execPath,
 		m.name, m.name, m.name, m.name, m.name, m.name,
 		m.name, m.name, m.name, m.name, m.name, m.name)
-
-	if err := os.WriteFile(unitPath, []byte(content), 0644); err != nil {
-		return fmt.Errorf("failed to write unit file: %w", err)
-	}
-
-	if err := m.run("systemctl", "daemon-reload"); err != nil {
-		return fmt.Errorf("failed to reload systemd: %w", err)
-	}
-
-	if err := m.run("systemctl", "enable", m.name); err != nil {
-		return fmt.Errorf("failed to enable service: %w", err)
-	}
-
-	fmt.Printf("%s Installed systemd service: %s\n", terminal.StatusIcon(true), unitPath)
-	return nil
 }
 
 func (m *SystemServiceManager) uninstallSystemd() error {

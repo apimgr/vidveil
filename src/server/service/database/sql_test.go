@@ -454,3 +454,12 @@ func TestRemoteMigrationTranslation(t *testing.T) {
 		})
 	}
 }
+
+func TestTranslateSQLPlaceholdersPreservesSQLAfterBlockComment(t *testing.T) {
+	query := `SELECT /* ignore ? */ ?`
+	got := translateSQLPlaceholders(query, DriverPostgres)
+	want := `SELECT /* ignore ? */ $1`
+	if got != want {
+		t.Fatalf("translated SQL = %q, want %q", got, want)
+	}
+}

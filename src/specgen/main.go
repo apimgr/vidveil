@@ -14,6 +14,11 @@ import (
 	"github.com/apimgr/vidveil/src/swagger"
 )
 
+type generatedSpec struct {
+	relativePath string
+	content      string
+}
+
 func main() {
 	flags := flag.NewFlagSet("specgen", flag.ExitOnError)
 	outputDir := flags.String("output-dir", "", "directory for generated candidates")
@@ -32,20 +37,18 @@ func main() {
 	}
 	sourceDir := filepath.Dir(sourceFile)
 	snapshotDir := filepath.Join(sourceDir, "..")
-	specs := []struct {
-		relativePath string
-		content      string
-	}{
+	specs := []generatedSpec{
 		{relativePath: filepath.Join("graphql", "schema.graphql"), content: graphql.SchemaSource()},
 	}
 	if !*graphqlOnly {
-		specs = append(specs, struct {
-			relativePath string
-			content      string
-		}{relativePath: filepath.Join("swagger", "openapi.json"), content: swagger.GenerateSourceSpec()})
+		specs = append(specs, generatedSpec{relativePath: filepath.Join("swagger", "openapi.json"), content: swagger.GenerateSourceSpec()})
 	}
+	writeGeneratedSpecs(*outputDir, snapshotDir, specs, *check)
+}
+
+func writeGeneratedSpecs(outputDir, snapshotDir string, specs []generatedSpec, check bool) {
 	for _, spec := range specs {
-		candidatePath := filepath.Join(*outputDir, spec.relativePath)
+		candidatePath := filepath.Join(outputDir, spec.relativePath)
 		if err := os.MkdirAll(filepath.Dir(candidatePath), 0o755); err != nil {
 			panic(err)
 		}
@@ -53,7 +56,7 @@ func main() {
 		if err := os.WriteFile(candidatePath, candidate, 0o644); err != nil {
 			panic(err)
 		}
-		if *check {
+		if check {
 			snapshot, err := os.ReadFile(filepath.Join(snapshotDir, spec.relativePath))
 			if err != nil {
 				panic(err)

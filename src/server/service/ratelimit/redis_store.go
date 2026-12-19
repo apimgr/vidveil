@@ -159,56 +159,71 @@ func NewRedisWindowStore(cfg config.CacheConfig, keySecret []byte) (*RedisWindow
 }
 
 func redisWindowConnectionOptions(cfg config.CacheConfig) (*redis.Options, error) {
-	var opts *redis.Options
 	if cfg.URL != "" {
-		url := cfg.URL
-		if strings.HasPrefix(strings.ToLower(url), "unix://") {
-			parsed, err := urlpkg.Parse(url)
-			if err != nil || parsed.Path == "" || !filepath.IsAbs(parsed.Path) {
-				return nil, fmt.Errorf("rate-limit cache unix socket URL must contain an absolute socket path")
-			}
-			opts = &redis.Options{Network: "unix", Addr: parsed.Path}
-		} else if strings.HasPrefix(url, "valkeys://") {
-			url = "rediss://" + strings.TrimPrefix(url, "valkeys://")
-		} else if strings.HasPrefix(url, "valkey://") {
-			url = "redis://" + strings.TrimPrefix(url, "valkey://")
+		options, err := redisURLConnectionOptions(cfg.URL)
+		if err != nil {
+			return nil, err
 		}
-		if opts == nil {
-			parsed, err := redis.ParseURL(url)
-			if err != nil {
-				return nil, fmt.Errorf("parse rate-limit cache URL: %w", err)
-			}
-			opts = parsed
-		}
-	} else {
-		host := cfg.Host
-		if strings.HasPrefix(strings.ToLower(host), "unix://") {
-			parsed, err := urlpkg.Parse(host)
-			if err != nil || parsed.Path == "" || !filepath.IsAbs(parsed.Path) || parsed.RawQuery != "" {
-				return nil, fmt.Errorf("rate-limit cache unix socket host must contain an absolute socket path without a query")
-			}
-			opts = &redis.Options{Network: "unix", Addr: parsed.Path, Username: cfg.Username, Password: cfg.Password, DB: cfg.DB}
-		} else {
-			if host == "" {
-				host = "localhost"
-			}
-			port := cfg.Port
-			if port == 0 {
-				port = 6379
-			}
-			opts = &redis.Options{Addr: fmt.Sprintf("%s:%d", host, port), Username: cfg.Username, Password: cfg.Password, DB: cfg.DB}
-		}
+		return applyRedisWindowPoolOptions(options, cfg), nil
 	}
+	options, err := redisHostConnectionOptions(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return applyRedisWindowPoolOptions(options, cfg), nil
+}
+
+func redisURLConnectionOptions(raw string) (*redis.Options, error) {
+	url := raw
+	if strings.HasPrefix(strings.ToLower(url), "unix://") {
+		parsed, err := urlpkg.Parse(url)
+		if err != nil || parsed.Path == "" || !filepath.IsAbs(parsed.Path) {
+			return nil, fmt.Errorf("rate-limit cache unix socket URL must contain an absolute socket path")
+		}
+		return &redis.Options{Network: "unix", Addr: parsed.Path}, nil
+	}
+	if strings.HasPrefix(url, "valkeys://") {
+		url = "rediss://" + strings.TrimPrefix(url, "valkeys://")
+	} else if strings.HasPrefix(url, "valkey://") {
+		url = "redis://" + strings.TrimPrefix(url, "valkey://")
+	}
+	options, err := redis.ParseURL(url)
+	if err != nil {
+		return nil, fmt.Errorf("parse rate-limit cache URL: %w", err)
+	}
+	return options, nil
+}
+
+func redisHostConnectionOptions(cfg config.CacheConfig) (*redis.Options, error) {
+	host := cfg.Host
+	if strings.HasPrefix(strings.ToLower(host), "unix://") {
+		parsed, err := urlpkg.Parse(host)
+		if err != nil || parsed.Path == "" || !filepath.IsAbs(parsed.Path) || parsed.RawQuery != "" {
+			return nil, fmt.Errorf("rate-limit cache unix socket host must contain an absolute socket path without a query")
+		}
+		return &redis.Options{Network: "unix", Addr: parsed.Path, Username: cfg.Username, Password: cfg.Password, DB: cfg.DB}, nil
+	}
+	if host == "" {
+		host = "localhost"
+	}
+	port := cfg.Port
+	if port == 0 {
+		port = 6379
+	}
+	return &redis.Options{Addr: fmt.Sprintf("%s:%d", host, port), Username: cfg.Username, Password: cfg.Password, DB: cfg.DB}, nil
+}
+
+func applyRedisWindowPoolOptions(options *redis.Options, cfg config.CacheConfig) *redis.Options {
 	if cfg.PoolSize > 0 {
-		opts.PoolSize = cfg.PoolSize
+		options.PoolSize = cfg.PoolSize
 	}
 	if cfg.MinIdle > 0 {
-		opts.MinIdleConns = cfg.MinIdle
+		options.MinIdleConns = cfg.MinIdle
 	}
-	if cfg.TLS && opts.TLSConfig == nil {
-		opts.TLSConfig = &tls.Config{InsecureSkipVerify: cfg.TLSSkipVerify}
+	if cfg.TLS && options.TLSConfig == nil {
+		options.TLSConfig = &tls.Config{InsecureSkipVerify: cfg.TLSSkipVerify}
 	}
-	return opts, nil
+	return options
 }
 
 func (s *RedisWindowStore) Check(ctx context.Context, identity, class string, now time.Time, classLimit int, classWindow time.Duration, globalLimit int, globalWindow time.Duration) (WindowDecision, error) {

@@ -734,6 +734,13 @@ func applyBinaryResponse(operation map[string]interface{}, definition apiroute.D
 }
 
 func applyRouteModels(operation map[string]interface{}, definition apiroute.Definition) {
+	applyRouteRequestModel(operation, definition)
+	if definition.Response != nil {
+		applyRouteResponseModel(operation, definition)
+	}
+}
+
+func applyRouteRequestModel(operation map[string]interface{}, definition apiroute.Definition) {
 	if definition.Request != nil && definition.Method != http.MethodGet && definition.Method != http.MethodHead {
 		if _, exists := operation["requestBody"]; !exists {
 			if schema, ok := requestBodySchema(definition); ok {
@@ -744,9 +751,9 @@ func applyRouteModels(operation map[string]interface{}, definition apiroute.Defi
 			}
 		}
 	}
-	if definition.Response == nil {
-		return
-	}
+}
+
+func applyRouteResponseModel(operation map[string]interface{}, definition apiroute.Definition) {
 	successStatus := definition.SuccessStatus
 	if successStatus == 0 {
 		successStatus = http.StatusOK

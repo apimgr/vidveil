@@ -640,6 +640,21 @@ func (sm *SchemaManager) ensureOwnerTokenColumns(ctx context.Context) error {
 		return fmt.Errorf("api_tokens is missing its existing id column")
 	}
 	legacyID := !isTextDatabaseType(idType)
+	if err := sm.addMissingOwnerTokenColumns(ctx, columns, legacyID); err != nil {
+		return err
+	}
+	if legacyID {
+		if err := sm.populateLegacyTokenColumns(ctx, columns); err != nil {
+			return err
+		}
+	}
+	if err := sm.ensureMySQLActivePrimaryOwnerColumn(ctx, columns); err != nil {
+		return err
+	}
+	return sm.normalizePrimaryTokenScopes(ctx)
+}
+
+func (sm *SchemaManager) addMissingOwnerTokenColumns(ctx context.Context, columns map[string]bool, legacyID bool) error {
 	definitions := map[string]string{
 		"owner_id":       `TEXT REFERENCES owners(id)`,
 		"kind":           `TEXT NOT NULL DEFAULT 'linked'`,
@@ -668,17 +683,21 @@ func (sm *SchemaManager) ensureOwnerTokenColumns(ctx context.Context) error {
 		}
 		columns[name] = true
 	}
-	if legacyID {
-		if err := sm.populateLegacyTokenColumns(ctx, columns); err != nil {
-			return err
-		}
+	return nil
+}
+
+func (sm *SchemaManager) ensureMySQLActivePrimaryOwnerColumn(ctx context.Context, columns map[string]bool) error {
+	if sm.driver != DriverMySQL || columns["active_primary_owner"] {
+		return nil
 	}
-	if sm.driver == DriverMySQL && !columns["active_primary_owner"] {
-		if err := sm.writeExec(ctx, `ALTER TABLE api_tokens ADD COLUMN active_primary_owner VARCHAR(255) GENERATED ALWAYS AS (CASE WHEN kind = 'primary' AND revoked_at IS NULL THEN owner_id ELSE NULL END) STORED`); err != nil {
-			return fmt.Errorf("add API-token active primary owner column: %w", err)
-		}
-		columns["active_primary_owner"] = true
+	if err := sm.writeExec(ctx, `ALTER TABLE api_tokens ADD COLUMN active_primary_owner VARCHAR(255) GENERATED ALWAYS AS (CASE WHEN kind = 'primary' AND revoked_at IS NULL THEN owner_id ELSE NULL END) STORED`); err != nil {
+		return fmt.Errorf("add API-token active primary owner column: %w", err)
 	}
+	columns["active_primary_owner"] = true
+	return nil
+}
+
+func (sm *SchemaManager) normalizePrimaryTokenScopes(ctx context.Context) error {
 	if err := sm.writeExec(ctx, `UPDATE api_tokens SET scope = 'global' WHERE kind = 'primary' AND scope <> 'global'`); err != nil {
 		return fmt.Errorf("set primary API-token scope: %w", err)
 	}
@@ -714,49 +733,19 @@ func (sm *SchemaManager) ensureOwnerTokenIndexes(ctx context.Context) error {
 	return nil
 }
 
+type legacyTokenIdentity struct {
+	id, ownerID, publicID, last4 string
+}
+
 func (sm *SchemaManager) populateLegacyTokenColumns(ctx context.Context, columns map[string]bool) error {
-	last4Expr := `''`
-	if columns["token_suffix"] {
-		last4Expr = `COALESCE(token_suffix, '')`
-	}
-	query := `SELECT CAST(id AS TEXT), COALESCE(owner_id, ''), COALESCE(public_id, ''), ` + last4Expr + ` FROM api_tokens ORDER BY id`
-	rows, err := sm.db.QueryContext(ctx, query)
+	identities, err := sm.loadLegacyTokenIdentities(ctx, columns)
 	if err != nil {
-		return fmt.Errorf("read legacy API-token identifiers: %w", err)
-	}
-	type legacyIdentity struct{ id, ownerID, publicID, last4 string }
-	var identities []legacyIdentity
-	for rows.Next() {
-		var item legacyIdentity
-		if err := rows.Scan(&item.id, &item.ownerID, &item.publicID, &item.last4); err != nil {
-			_ = rows.Close()
-			return fmt.Errorf("scan legacy API-token identifiers: %w", err)
-		}
-		identities = append(identities, item)
-	}
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
-		return fmt.Errorf("read legacy API-token identifiers: %w", err)
-	}
-	if err := rows.Close(); err != nil {
-		return fmt.Errorf("close legacy API-token identifiers: %w", err)
+		return err
 	}
 	for _, item := range identities {
-		publicID := item.publicID
-		if publicID == "" {
-			id, err := uuid.NewV7()
-			if err != nil {
-				return fmt.Errorf("generate public id for legacy API token %q: %w", item.id, err)
-			}
-			publicID = id.String()
-		}
-		ownerID := item.ownerID
-		if ownerID == "" {
-			id, err := uuid.NewV7()
-			if err != nil {
-				return fmt.Errorf("generate owner for legacy API token %q: %w", item.id, err)
-			}
-			ownerID = id.String()
+		publicID, ownerID, err := legacyTokenIdentityIDs(item)
+		if err != nil {
+			return err
 		}
 		if err := sm.writeExec(ctx, `INSERT OR IGNORE INTO owners(id) VALUES (?)`, ownerID); err != nil {
 			return fmt.Errorf("preserve owner for legacy API token %q: %w", item.id, err)
@@ -766,6 +755,54 @@ func (sm *SchemaManager) populateLegacyTokenColumns(ctx context.Context, columns
 		}
 	}
 	return nil
+}
+
+func (sm *SchemaManager) loadLegacyTokenIdentities(ctx context.Context, columns map[string]bool) ([]legacyTokenIdentity, error) {
+	last4Expr := `''`
+	if columns["token_suffix"] {
+		last4Expr = `COALESCE(token_suffix, '')`
+	}
+	query := `SELECT CAST(id AS TEXT), COALESCE(owner_id, ''), COALESCE(public_id, ''), ` + last4Expr + ` FROM api_tokens ORDER BY id`
+	rows, err := sm.db.QueryContext(ctx, query)
+	if err != nil {
+		return nil, fmt.Errorf("read legacy API-token identifiers: %w", err)
+	}
+	var identities []legacyTokenIdentity
+	for rows.Next() {
+		var item legacyTokenIdentity
+		if err := rows.Scan(&item.id, &item.ownerID, &item.publicID, &item.last4); err != nil {
+			_ = rows.Close()
+			return nil, fmt.Errorf("scan legacy API-token identifiers: %w", err)
+		}
+		identities = append(identities, item)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, fmt.Errorf("read legacy API-token identifiers: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, fmt.Errorf("close legacy API-token identifiers: %w", err)
+	}
+	return identities, nil
+}
+
+func legacyTokenIdentityIDs(item legacyTokenIdentity) (string, string, error) {
+	publicID, ownerID := item.publicID, item.ownerID
+	if publicID == "" {
+		id, err := uuid.NewV7()
+		if err != nil {
+			return "", "", fmt.Errorf("generate public id for legacy API token %q: %w", item.id, err)
+		}
+		publicID = id.String()
+	}
+	if ownerID == "" {
+		id, err := uuid.NewV7()
+		if err != nil {
+			return "", "", fmt.Errorf("generate owner for legacy API token %q: %w", item.id, err)
+		}
+		ownerID = id.String()
+	}
+	return publicID, ownerID, nil
 }
 
 func apiTokenColumns(ctx context.Context, db *sql.DB) (map[string]bool, string, error) {

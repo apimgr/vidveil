@@ -2777,6 +2777,13 @@ func LoadAppConfig(configDir, dataDir string, runtimeOverrides ...RuntimeConfig)
 	if err != nil {
 		return nil, "", err
 	}
+	if err := finalizeLoadedAppConfig(cfg, configPath, secretsPath, paths, dropins, overrides, runtime, secretsUnreadable, legacySecrets, configConflict, configMigrationDegraded); err != nil {
+		return nil, "", err
+	}
+	return cfg, configPath, nil
+}
+
+func finalizeLoadedAppConfig(cfg *AppConfig, configPath, secretsPath string, paths *AppPaths, dropins, overrides []string, runtime RuntimeConfig, secretsUnreadable bool, legacySecrets map[string]string, configConflict, configMigrationDegraded bool) error {
 	runtime.ConfigDir, runtime.DataDir = paths.Config, paths.Data
 	runtime.CacheDir, runtime.LogDir, runtime.BackupDir = paths.Cache, paths.Log, paths.Backup
 	cfg.Runtime = runtime
@@ -2787,16 +2794,16 @@ func LoadAppConfig(configDir, dataDir string, runtimeOverrides ...RuntimeConfig)
 	cfg.ConfigConflict = configConflict
 	cfg.ConfigMigrationDegraded = configMigrationDegraded
 	if err := prepareLoadedConfigSecrets(configPath, secretsPath, dropins, paths.Config, cfg, secretsUnreadable); err != nil {
-		return nil, "", err
+		return err
 	}
 	if err := decryptLoadedConfigCredentials(cfg, secretsUnreadable); err != nil {
-		return nil, "", err
+		return err
 	}
 	if err := validateLoadedConfig(cfg, configPath, dropins, overrides, runtime, paths.Data); err != nil {
-		return nil, "", err
+		return err
 	}
 	warnChangedConnectionEnvironment(cfg)
-	return cfg, configPath, nil
+	return nil
 }
 
 func takeConfigMigrationMarkers(legacySecrets map[string]string) (bool, bool) {

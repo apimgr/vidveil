@@ -63,30 +63,15 @@ func PublishToKeyserversWithState(ctx context.Context, pubArmored []byte, finger
 				continue
 			}
 		}
-		if err := submitToKeyserver(ctx, ks, pubArmored); err != nil {
+		state, err := attemptKeyserver(ctx, ks, pubArmored, state)
+		if err != nil {
 			if errors.Is(ctx.Err(), context.Canceled) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
 				return states, published, fmt.Errorf("keyserver submission cancelled: %w", ctx.Err())
-			}
-			state.Attempts++
-			state.LastError = err.Error()
-			if !isRetryableKeyserverError(err) {
-				state.Permanent = true
-				state.NextAttempt = nil
-			} else if state.Attempts < keyserverMaxAttempts {
-				next := time.Now().UTC().Add(keyserverRetryDelay(state.Attempts))
-				state.NextAttempt = &next
-			} else {
-				state.NextAttempt = nil
 			}
 			states = putKeyserverState(states, index, state)
 			errs = append(errs, fmt.Sprintf("%s: %v", ks, err))
 			continue
 		}
-		state.Attempts++
-		state.PublishedAt = time.Now().UTC()
-		state.LastError = ""
-		state.Permanent = false
-		state.NextAttempt = nil
 		states = putKeyserverState(states, index, state)
 		published = append(published, state)
 	}
@@ -94,6 +79,29 @@ func PublishToKeyserversWithState(ctx context.Context, pubArmored []byte, finger
 		return states, published, fmt.Errorf("keyserver publish failures: %s", strings.Join(errs, "; "))
 	}
 	return states, published, nil
+}
+
+func attemptKeyserver(ctx context.Context, keyserver string, pubArmored []byte, state KeyserverState) (KeyserverState, error) {
+	if err := submitToKeyserver(ctx, keyserver, pubArmored); err != nil {
+		state.Attempts++
+		state.LastError = err.Error()
+		if !isRetryableKeyserverError(err) {
+			state.Permanent = true
+			state.NextAttempt = nil
+		} else if state.Attempts < keyserverMaxAttempts {
+			next := time.Now().UTC().Add(keyserverRetryDelay(state.Attempts))
+			state.NextAttempt = &next
+		} else {
+			state.NextAttempt = nil
+		}
+		return state, err
+	}
+	state.Attempts++
+	state.PublishedAt = time.Now().UTC()
+	state.LastError = ""
+	state.Permanent = false
+	state.NextAttempt = nil
+	return state, nil
 }
 
 func findKeyserverState(states []KeyserverState, fingerprint, keyserver string) int {

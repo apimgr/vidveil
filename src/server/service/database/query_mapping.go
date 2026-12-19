@@ -590,36 +590,11 @@ func translateSQLPlaceholders(query string, databaseDriver Driver) string {
 	translated.Grow(len(query) + 8)
 	argument := 0
 	for index := 0; index < len(query); {
-		if index+1 < len(query) && query[index:index+2] == "--" {
-			end := strings.IndexByte(query[index:], '\n')
-			if end < 0 {
-				translated.WriteString(query[index:])
-				break
-			}
-			end += index
-			translated.WriteString(query[index:end])
-			index = end
+		if next, copied := copySQLCommentOrQuotedValue(query, index, &translated); copied {
+			index = next
 			continue
 		}
-		if index+1 < len(query) && query[index:index+2] == "/*" {
-			end := strings.Index(query[index+2:], "*/")
-			if end < 0 {
-				translated.WriteString(query[index:])
-				break
-			}
-			end += index + 4
-			translated.WriteString(query[index:end])
-			index = end
-			continue
-		}
-		character := query[index]
-		if character == '\'' || character == '"' || character == '`' {
-			end := quotedSQLStringEnd(query, index, character)
-			translated.WriteString(query[index:end])
-			index = end
-			continue
-		}
-		if character == '?' {
+		if query[index] == '?' {
 			argument++
 			if databaseDriver == DriverPostgres {
 				fmt.Fprintf(&translated, "$%d", argument)
@@ -629,8 +604,39 @@ func translateSQLPlaceholders(query string, databaseDriver Driver) string {
 			index++
 			continue
 		}
-		translated.WriteByte(character)
+		translated.WriteByte(query[index])
 		index++
 	}
 	return translated.String()
+}
+
+func copySQLCommentOrQuotedValue(query string, index int, translated *strings.Builder) (int, bool) {
+	if index+1 < len(query) && query[index:index+2] == "--" {
+		end := strings.IndexByte(query[index:], '\n')
+		return copySQLComment(query, index, end, translated)
+	}
+	if index+1 < len(query) && query[index:index+2] == "/*" {
+		end := strings.Index(query[index+2:], "*/")
+		if end >= 0 {
+			end += 4
+		}
+		return copySQLComment(query, index, end, translated)
+	}
+	character := query[index]
+	if character != '\'' && character != '"' && character != '`' {
+		return index, false
+	}
+	end := quotedSQLStringEnd(query, index, character)
+	translated.WriteString(query[index:end])
+	return end, true
+}
+
+func copySQLComment(query string, index, relativeEnd int, translated *strings.Builder) (int, bool) {
+	if relativeEnd < 0 {
+		translated.WriteString(query[index:])
+		return len(query), true
+	}
+	end := index + relativeEnd
+	translated.WriteString(query[index:end])
+	return end, true
 }

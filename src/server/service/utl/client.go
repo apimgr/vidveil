@@ -110,22 +110,7 @@ func NewRoundTripper(timeout time.Duration) http.RoundTripper {
 // CreateHTTPClientWithFingerprint creates an HTTP client with browser TLS fingerprint
 func CreateHTTPClientWithFingerprint(timeout time.Duration, fingerprint string) *http.Client {
 	jar, _ := cookiejar.New(nil)
-
-	var helloID utls.ClientHelloID
-	switch fingerprint {
-	case "chrome":
-		helloID = utls.HelloChrome_120
-	case "firefox":
-		helloID = utls.HelloFirefox_120
-	case "edge":
-		helloID = utls.HelloEdge_106
-	case "safari":
-		helloID = utls.HelloSafari_16_0
-	case "random":
-		helloID = utls.HelloRandomized
-	default:
-		helloID = utls.HelloChrome_120
-	}
+	helloID := fingerprintClientHello(fingerprint)
 
 	transport := &http.Transport{
 		DialTLSContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -143,21 +128,38 @@ func CreateHTTPClientWithFingerprint(timeout time.Duration, fingerprint string) 
 	}
 
 	return &http.Client{
-		Timeout:   timeout,
-		Transport: transport,
-		Jar:       jar,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 10 {
-				return fmt.Errorf("too many redirects")
-			}
-			for key, val := range via[0].Header {
-				if _, ok := req.Header[key]; !ok {
-					req.Header[key] = val
-				}
-			}
-			return nil
-		},
+		Timeout:       timeout,
+		Transport:     transport,
+		Jar:           jar,
+		CheckRedirect: preserveRedirectHeaders,
 	}
+}
+
+func fingerprintClientHello(fingerprint string) utls.ClientHelloID {
+	switch fingerprint {
+	case "firefox":
+		return utls.HelloFirefox_120
+	case "edge":
+		return utls.HelloEdge_106
+	case "safari":
+		return utls.HelloSafari_16_0
+	case "random":
+		return utls.HelloRandomized
+	default:
+		return utls.HelloChrome_120
+	}
+}
+
+func preserveRedirectHeaders(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return fmt.Errorf("too many redirects")
+	}
+	for key, val := range via[0].Header {
+		if _, ok := req.Header[key]; !ok {
+			req.Header[key] = val
+		}
+	}
+	return nil
 }
 
 // dialTLSWithFingerprint creates a TLS connection with specified fingerprint

@@ -64,6 +64,19 @@ type WindowLimiter struct {
 }
 
 func NewWindowLimiter(db *database.AppDatabase, rate config.RateLimitConfig, cacheConfig config.CacheConfig, identity RequestIdentityResolver) *WindowLimiter {
+	rules := normalizedWindowRules(rate)
+	keySecret, keyErr := limiterInstallationSecret(db)
+	l := &WindowLimiter{rules: rules, appDB: db, db: NewDatabaseWindowStore(db, keySecret), memory: NewMemoryWindowStore(keySecret), cacheConfig: cacheConfig, identity: identity, keyErr: keyErr, reportMinuteLimit: 60, reportBurstLimit: 10, persist: db != nil, flushStop: make(chan struct{}), flushDone: make(chan struct{})}
+	l.maxWindow = longestWindow(rules)
+	if keyErr != nil {
+		l.beginFallback(time.Now().UTC())
+	}
+	l.configureExternalCache(cacheConfig, keySecret)
+	l.startFlushLoop()
+	return l
+}
+
+func normalizedWindowRules(rate config.RateLimitConfig) WindowRules {
 	rules := WindowRules{Read: rate.Read, Write: rate.Write, Health: rate.Health, Strict: rate.Strict, AuthFailures: rate.AuthFailures, GlobalBurst: rate.GlobalBurst}
 	if rules.Read.Requests <= 0 {
 		rules.Read = config.RateLimitClassConfig{Requests: 120, Window: 60}
@@ -89,18 +102,17 @@ func NewWindowLimiter(db *database.AppDatabase, rate config.RateLimitConfig, cac
 	if rules.GlobalBurst <= 0 {
 		rules.GlobalBurst = 240
 	}
-	var keySecret []byte
-	var keyErr error
+	return rules
+}
+
+func limiterInstallationSecret(db *database.AppDatabase) ([]byte, error) {
 	if db == nil {
-		keyErr = context.Canceled
-	} else {
-		keySecret, keyErr = secret.NewManager(db).GetInstallationSecret(context.Background())
+		return nil, context.Canceled
 	}
-	l := &WindowLimiter{rules: rules, appDB: db, db: NewDatabaseWindowStore(db, keySecret), memory: NewMemoryWindowStore(keySecret), cacheConfig: cacheConfig, identity: identity, keyErr: keyErr, reportMinuteLimit: 60, reportBurstLimit: 10, persist: db != nil, flushStop: make(chan struct{}), flushDone: make(chan struct{})}
-	l.maxWindow = longestWindow(rules)
-	if keyErr != nil {
-		l.beginFallback(time.Now().UTC())
-	}
+	return secret.NewManager(db).GetInstallationSecret(context.Background())
+}
+
+func (l *WindowLimiter) configureExternalCache(cacheConfig config.CacheConfig, keySecret []byte) {
 	if cacheConfig.Type == "redis" || cacheConfig.Type == "valkey" {
 		if external, err := NewRedisWindowStore(cacheConfig, keySecret); err == nil {
 			l.external = external
@@ -108,12 +120,14 @@ func NewWindowLimiter(db *database.AppDatabase, rate config.RateLimitConfig, cac
 			l.beginFallback(time.Now().UTC())
 		}
 	}
+}
+
+func (l *WindowLimiter) startFlushLoop() {
 	if l.persist {
 		go l.flushLoop()
 	} else {
 		close(l.flushDone)
 	}
-	return l
 }
 
 // SetReportLimits applies the configured public browser-report ceilings.

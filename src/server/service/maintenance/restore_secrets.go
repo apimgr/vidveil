@@ -377,40 +377,14 @@ func copyRestoreTable(source, target *database.AppDatabase, sourceTable, targetT
 	}
 	insert := "INSERT OR IGNORE INTO " + targetTable + " (" + strings.Join(quotedColumns, ",") + ") VALUES (" + strings.Join(placeholders, ",") + ")"
 	for offset := 0; ; offset += restoreDatabaseBatchSize {
-		batch := make([][]interface{}, 0, restoreDatabaseBatchSize)
-		err := source.Read(context.Background(), func(ctx context.Context, reader dbstore.Reader) error {
-			rows, err := reader.QueryContext(ctx, "SELECT "+strings.Join(quotedColumns, ",")+" FROM "+sourceTable+" ORDER BY rowid LIMIT ? OFFSET ?", restoreDatabaseBatchSize, offset)
-			if err != nil {
-				return err
-			}
-			defer func() { _ = rows.Close() }()
-			for rows.Next() {
-				values := make([]interface{}, len(columns))
-				pointers := make([]interface{}, len(columns))
-				for i := range values {
-					pointers[i] = &values[i]
-				}
-				if err := rows.Scan(pointers...); err != nil {
-					return err
-				}
-				batch = append(batch, values)
-			}
-			return rows.Err()
-		})
+		batch, err := readRestoreTableBatch(source, sourceTable, quotedColumns, columns, offset)
 		if err != nil {
 			return err
 		}
 		if len(batch) == 0 {
 			return nil
 		}
-		if err := target.WriteRestoreSeedBatch(context.Background(), func(tx *sql.Tx) error {
-			for _, values := range batch {
-				if _, err := tx.Exec(insert, values...); err != nil {
-					return err
-				}
-			}
-			return nil
-		}); err != nil {
+		if err := writeRestoreTableBatch(target, insert, batch); err != nil {
 			return err
 		}
 		if len(batch) < restoreDatabaseBatchSize {
@@ -418,6 +392,42 @@ func copyRestoreTable(source, target *database.AppDatabase, sourceTable, targetT
 		}
 		time.Sleep(time.Millisecond)
 	}
+}
+
+func readRestoreTableBatch(source *database.AppDatabase, sourceTable string, quotedColumns []string, columns []string, offset int) ([][]interface{}, error) {
+	batch := make([][]interface{}, 0, restoreDatabaseBatchSize)
+	err := source.Read(context.Background(), func(ctx context.Context, reader dbstore.Reader) error {
+		query := "SELECT " + strings.Join(quotedColumns, ",") + " FROM " + sourceTable + " ORDER BY rowid LIMIT ? OFFSET ?"
+		rows, err := reader.QueryContext(ctx, query, restoreDatabaseBatchSize, offset)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			values := make([]interface{}, len(columns))
+			pointers := make([]interface{}, len(columns))
+			for i := range values {
+				pointers[i] = &values[i]
+			}
+			if err := rows.Scan(pointers...); err != nil {
+				return err
+			}
+			batch = append(batch, values)
+		}
+		return rows.Err()
+	})
+	return batch, err
+}
+
+func writeRestoreTableBatch(target *database.AppDatabase, insert string, batch [][]interface{}) error {
+	return target.WriteRestoreSeedBatch(context.Background(), func(tx *sql.Tx) error {
+		for _, values := range batch {
+			if _, err := tx.Exec(insert, values...); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 func restoreEntryBytes(file restoreFileEntry) ([]byte, error) {

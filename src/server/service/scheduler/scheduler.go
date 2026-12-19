@@ -424,7 +424,11 @@ func (s *Scheduler) loadTaskStateFromDB(taskID string) (*ScheduledTask, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to load task state: %w", err)
 	}
+	applyLoadedTaskState(&task, lastRun, nextRun, lastResult, lastError, lockedBy, lockedAt)
+	return &task, nil
+}
 
+func applyLoadedTaskState(task *ScheduledTask, lastRun, nextRun sql.NullInt64, lastResult, lastError, lockedBy sql.NullString, lockedAt sql.NullInt64) {
 	if lastRun.Valid {
 		task.LastRun = time.Unix(lastRun.Int64, 0)
 	}
@@ -443,7 +447,6 @@ func (s *Scheduler) loadTaskStateFromDB(taskID string) (*ScheduledTask, error) {
 	if lockedAt.Valid {
 		task.lockedAt = time.Unix(lockedAt.Int64, 0)
 	}
-	return &task, nil
 }
 
 // RecoverInterruptedTasks marks abandoned runs interrupted while preserving

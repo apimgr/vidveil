@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // AI.md PART 28: Coverage tests using a mock SearchEngine implementation.
-// The mock engine lets us drive the full Search/DebugSearch/SearchStream
+// The mock engine lets us drive the full Search/SearchStream
 // code paths in manager.go without making any network calls.
 package engine
 
@@ -240,29 +240,6 @@ func TestSearch_WithMockEngine_UnavailableEngine_NoResults(t *testing.T) {
 	resp := m.Search(context.Background(), "test", 1, nil, "")
 	if resp == nil {
 		t.Fatal("Search(unavailable engine): nil response")
-	}
-}
-
-// ── DebugSearch with mock engine ──────────────────────────────────────────────
-
-func TestDebugSearch_WithMockEngine_HasStats(t *testing.T) {
-	results := []model.VideoResult{
-		validResult("debug test video", "https://example.com/v1"),
-	}
-	m := newMgrWithMock("mock-dbg", results, nil, true)
-
-	info := m.DebugSearch(context.Background(), "debug test", 1)
-	if info == nil {
-		t.Fatal("DebugSearch: nil result")
-	}
-}
-
-func TestDebugSearch_WithMockEngineError_IncludesError(t *testing.T) {
-	m := newMgrWithMock("mock-dbg-err", nil, errors.New("debug failure"), true)
-
-	info := m.DebugSearch(context.Background(), "test", 1)
-	if info == nil {
-		t.Fatal("DebugSearch(error): nil result")
 	}
 }
 

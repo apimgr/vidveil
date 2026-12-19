@@ -24,8 +24,13 @@ import (
 )
 
 func TestOpenAPIRoutesMatchRegisteredAPIRoutes(t *testing.T) {
+	debugWasEnabled := mode.IsDebugEnabled()
+	mode.SetDebug(true)
+	t.Cleanup(func() { mode.SetDebug(debugWasEnabled) })
 	srv := newTestServerWithOptions(t, func(cfg *config.AppConfig) {
 		cfg.Server.Metrics.Enabled = true
+		cfg.Debug.Pprof = true
+		cfg.Debug.RuntimeEndpoints = true
 	})
 	registered := make(map[string]struct{})
 	if err := chi.Walk(srv.router, func(method, route string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
@@ -79,6 +84,14 @@ func TestOpenAPIRoutesMatchRegisteredAPIRoutes(t *testing.T) {
 	}
 	templateRoutes := parseAIMethodRoutes(string(aiDoc))
 	pageInventory := parseAIBasePagePaths(string(aiDoc))
+	for route := range registered {
+		path := strings.SplitN(route, " ", 2)[1]
+		if strings.HasPrefix(path, "/debug/") {
+			if _, declared := templateRoutes.Routes[route]; !declared {
+				t.Errorf("registered INTERNAL debug route is missing from AI.md: %s", route)
+			}
+		}
+	}
 	for _, parseError := range templateRoutes.Errors {
 		t.Errorf("AI.md route inventory: %s", parseError)
 	}

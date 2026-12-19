@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // AI.md PART 28: Coverage tests for engine manager methods that have no tests yet.
-// Tests Search, DebugSearch, SearchStreamWithOperators on an empty EngineManager
+// Tests Search and SearchStreamWithOperators on an empty EngineManager
 // (no engines initialised) so no network calls are made.
 // Also covers debugLogEngineResponse, debugLogEngineParseResult, ListEnginesWithHealth,
 // SpellCorrect, EnabledCount, GetFeatures, and createHTTPClient via GetClient.
@@ -118,38 +118,6 @@ func TestEngineManager_Search_ResultsNeverExceedLimit(t *testing.T) {
 	expectedPages := (resp.Pagination.Total + limit - 1) / limit
 	if resp.Pagination.Pages != expectedPages {
 		t.Fatalf("Pagination.Pages = %d, expected %d for Total=%d Limit=%d", resp.Pagination.Pages, expectedPages, resp.Pagination.Total, limit)
-	}
-}
-
-// ── EngineManager.DebugSearch ─────────────────────────────────────────────────
-
-func TestEngineManager_DebugSearch_EmptyManager_ReturnsResult(t *testing.T) {
-	m := newEmptyMgr()
-	result := m.DebugSearch(context.Background(), "test", 1)
-	if result == nil {
-		t.Fatal("DebugSearch: nil result")
-	}
-}
-
-func TestEngineManager_DebugSearch_ZeroTotalEngines(t *testing.T) {
-	m := newEmptyMgr()
-	result := m.DebugSearch(context.Background(), "test", 1)
-	if result == nil {
-		t.Fatal("DebugSearch: nil result")
-	}
-	if result.TotalEngines != 0 {
-		t.Errorf("DebugSearch empty: TotalEngines = %d, want 0", result.TotalEngines)
-	}
-}
-
-func TestEngineManager_DebugSearch_HasSearchTime(t *testing.T) {
-	m := newEmptyMgr()
-	result := m.DebugSearch(context.Background(), "test", 1)
-	if result == nil {
-		t.Fatal("DebugSearch: nil result")
-	}
-	if result.SearchTimeMS < 0 {
-		t.Errorf("DebugSearch: SearchTimeMS = %d, want >= 0", result.SearchTimeMS)
 	}
 }
 

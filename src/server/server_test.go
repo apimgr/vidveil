@@ -440,7 +440,7 @@ func TestRequireOperatorTokenPadsSuccessfulResponse(t *testing.T) {
 	handler := s.requireOperatorToken(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
-	req := httptest.NewRequest(http.MethodGet, "/debug/engines", nil)
+	req := httptest.NewRequest(http.MethodGet, "/debug/config", nil)
 	req.Header.Set("Authorization", "Bearer adm_00000000000000000000000000000000")
 	handler.ServeHTTP(response, req)
 	if elapsed := response.committedAt.Sub(start); elapsed < authpad.Floor {

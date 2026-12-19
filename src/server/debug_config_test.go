@@ -115,7 +115,7 @@ func TestDebugRoutesHonorPprofAndRuntimeEndpointSettings(t *testing.T) {
 	server := &Server{appConfig: appConfig, router: router}
 	server.registerDebugRoutes(router)
 
-	for _, path := range []string{"/debug/pprof/", "/debug/vars"} {
+	for _, path := range []string{"/debug/pprof", "/debug/vars"} {
 		recorder := httptest.NewRecorder()
 		router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, path, nil))
 		if recorder.Code != http.StatusNotFound {
@@ -125,12 +125,30 @@ func TestDebugRoutesHonorPprofAndRuntimeEndpointSettings(t *testing.T) {
 
 	appConfig.Debug.Pprof = true
 	appConfig.Debug.RuntimeEndpoints = true
-	for _, path := range []string{"/debug/pprof/", "/debug/vars"} {
+	for _, path := range []string{"/debug/pprof", "/debug/vars"} {
 		recorder := httptest.NewRecorder()
 		router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, path, nil))
 		if recorder.Code != http.StatusUnauthorized {
 			t.Errorf("enabled unauthenticated endpoint %s returned %d, want 401", path, recorder.Code)
 		}
+	}
+}
+
+func TestDebugPprofIndexTrailingSlashRedirectsToCanonicalPath(t *testing.T) {
+	previousDebug := mode.IsDebugEnabled()
+	mode.SetDebug(true)
+	t.Cleanup(func() { mode.SetDebug(previousDebug) })
+
+	server := newTestServer(t)
+	request := httptest.NewRequest(http.MethodGet, "/debug/pprof/", nil)
+	recorder := httptest.NewRecorder()
+	server.router.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusMovedPermanently {
+		t.Fatalf("GET /debug/pprof/ returned %d, want 301", recorder.Code)
+	}
+	if location := recorder.Header().Get("Location"); location != "/debug/pprof" {
+		t.Fatalf("GET /debug/pprof/ redirected to %q, want /debug/pprof", location)
 	}
 }
 

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 // AI.md PART 28: Coverage tests for server debug handlers and setter methods.
 // Tests handleDebugConfig, handleDebugRoutes, handleDebugCache, handleDebugMemory,
-// handleDebugGoroutines, handleDebugDB, handleDebugScheduler, handleDebugEngines,
-// handleDebugEngine, registerDebugRoutes (early-return path), debugLog,
+// handleDebugGoroutines, handleDebugDB, handleDebugScheduler,
+// registerDebugRoutes (early-return path), debugLog,
 // debugLogDB, debugLogCache, SetTorService, SetGeoIPService, SetBlocklistService.
 package server
 
@@ -21,7 +21,6 @@ import (
 	"github.com/apimgr/vidveil/src/mode"
 	"github.com/apimgr/vidveil/src/server/handler"
 	"github.com/apimgr/vidveil/src/server/service/database"
-	"github.com/apimgr/vidveil/src/server/service/engine"
 	"github.com/apimgr/vidveil/src/server/service/scheduler"
 )
 
@@ -357,44 +356,6 @@ func TestHandleDebugScheduler_EmptyScheduler_ReturnsJSON(t *testing.T) {
 	}
 	if rec.Body.Len() == 0 {
 		t.Error("handleDebugScheduler: empty body")
-	}
-}
-
-// ── handleDebugEngines ────────────────────────────────────────────────────────
-
-// Empty engine manager (no InitializeEngines call) → DebugSearch returns immediately.
-func TestHandleDebugEngines_EmptyManager_ReturnsJSON(t *testing.T) {
-	mgr := engine.NewEngineManager(config.DefaultAppConfig())
-	s := &Server{
-		appConfig: config.DefaultAppConfig(),
-		engineMgr: mgr,
-	}
-	req := httptest.NewRequest(http.MethodGet, "/debug/engines?q=test", nil)
-	rec := httptest.NewRecorder()
-	s.handleDebugEngines(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Errorf("handleDebugEngines: status = %d, want 200", rec.Code)
-	}
-}
-
-// ── handleDebugEngine ─────────────────────────────────────────────────────────
-
-// Non-existent engine name → 404 JSON response.
-// chi.URLParam returns "" when no route context is present → GetEngine("") not found.
-func TestHandleDebugEngine_NotFound_Returns404(t *testing.T) {
-	mgr := engine.NewEngineManager(config.DefaultAppConfig())
-	s := &Server{
-		appConfig: config.DefaultAppConfig(),
-		engineMgr: mgr,
-	}
-	// No chi route context → chi.URLParam(r, "name") returns "" → not found.
-	req := httptest.NewRequest(http.MethodGet, "/debug/engine/nonexistent?q=test", nil)
-	rec := httptest.NewRecorder()
-	s.handleDebugEngine(rec, req)
-
-	if rec.Code != http.StatusNotFound {
-		t.Errorf("handleDebugEngine not found: status = %d, want 404", rec.Code)
 	}
 }
 

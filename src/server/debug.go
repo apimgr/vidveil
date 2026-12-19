@@ -36,23 +36,24 @@ func (s *Server) registerDebugRoutes(r chi.Router) {
 		r.Group(func(r chi.Router) {
 			r.Use(s.debugPprofMiddleware)
 			r.Use(s.requireOperatorToken)
-			r.HandleFunc("/pprof/", pprof.Index)
-			r.HandleFunc("/pprof/cmdline", s.handleDebugCmdline)
-			r.HandleFunc("/pprof/profile", pprof.Profile)
-			r.HandleFunc("/pprof/symbol", pprof.Symbol)
-			r.HandleFunc("/pprof/trace", pprof.Trace)
-			r.Handle("/pprof/heap", pprof.Handler("heap"))
-			r.Handle("/pprof/goroutine", pprof.Handler("goroutine"))
-			r.Handle("/pprof/allocs", pprof.Handler("allocs"))
-			r.Handle("/pprof/block", pprof.Handler("block"))
-			r.Handle("/pprof/mutex", pprof.Handler("mutex"))
-			r.Handle("/pprof/threadcreate", pprof.Handler("threadcreate"))
+			r.Get("/pprof", pprof.Index)
+			r.Get("/pprof/cmdline", s.handleDebugCmdline)
+			r.Get("/pprof/profile", pprof.Profile)
+			r.Get("/pprof/symbol", pprof.Symbol)
+			r.Post("/pprof/symbol", pprof.Symbol)
+			r.Get("/pprof/trace", pprof.Trace)
+			r.Get("/pprof/heap", pprof.Handler("heap").ServeHTTP)
+			r.Get("/pprof/goroutine", pprof.Handler("goroutine").ServeHTTP)
+			r.Get("/pprof/allocs", pprof.Handler("allocs").ServeHTTP)
+			r.Get("/pprof/block", pprof.Handler("block").ServeHTTP)
+			r.Get("/pprof/mutex", pprof.Handler("mutex").ServeHTTP)
+			r.Get("/pprof/threadcreate", pprof.Handler("threadcreate").ServeHTTP)
 		})
 
 		r.Group(func(r chi.Router) {
 			r.Use(s.debugRuntimeMiddleware)
 			r.Use(s.requireOperatorToken)
-			r.HandleFunc("/vars", s.handleDebugVars)
+			r.Get("/vars", s.handleDebugVars)
 		})
 
 		// Custom debug endpoints
@@ -67,8 +68,6 @@ func (s *Server) registerDebugRoutes(r chi.Router) {
 			r.Get("/goroutines", s.handleDebugGoroutines)
 			r.Get("/error500", s.handleDebugError500)
 			r.Get("/components", s.handleDebugComponents)
-			r.Get("/engines", s.handleDebugEngines)
-			r.Get("/engine/{name}", s.handleDebugEngine)
 		})
 	})
 }
@@ -335,53 +334,4 @@ func (s *Server) handleDebugGoroutines(w http.ResponseWriter, r *http.Request) {
 	}
 
 	handler.WriteJSON(w, http.StatusOK, data)
-}
-
-// handleDebugEngines tests all engines with a query and shows detailed filtering stats
-// Usage: /debug/engines?q=teen+lesbians (default query: "test")
-func (s *Server) handleDebugEngines(w http.ResponseWriter, r *http.Request) {
-	query := httputil.QueryTextValue(r, "q")
-	if query == "" {
-		query = "test"
-	}
-
-	// Run debug search
-	result := s.engineMgr.DebugSearch(r.Context(), query, 1)
-
-	handler.WriteJSON(w, http.StatusOK, result)
-}
-
-// handleDebugEngine tests a single engine and returns raw results
-// Usage: /debug/engine/xvideos?q=test
-func (s *Server) handleDebugEngine(w http.ResponseWriter, r *http.Request) {
-	engineName := httputil.PathTextValue(chi.URLParam(r, "name"))
-	query := httputil.QueryTextValue(r, "q")
-	if query == "" {
-		query = "test"
-	}
-
-	eng, ok := s.engineMgr.GetEngine(engineName)
-	if !ok {
-		handler.WriteJSON(w, http.StatusNotFound, map[string]interface{}{
-			"error": "engine not found",
-			"name":  engineName,
-		})
-		return
-	}
-
-	results, err := eng.Search(r.Context(), query, 1)
-	if err != nil {
-		handler.WriteJSON(w, http.StatusInternalServerError, map[string]interface{}{
-			"error":  err.Error(),
-			"engine": engineName,
-		})
-		return
-	}
-
-	handler.WriteJSON(w, http.StatusOK, map[string]interface{}{
-		"engine":  engineName,
-		"query":   query,
-		"count":   len(results),
-		"results": results,
-	})
 }

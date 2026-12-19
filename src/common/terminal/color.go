@@ -65,10 +65,10 @@ func SetEmojiMode(mode ColorMode) {
 // ParseColorFlag parses the --color flag value
 // Per AI.md PART 8: canonical values are auto, on, off (aliases accepted)
 func ParseColorFlag(value string) ColorMode {
-	switch strings.ToLower(value) {
-	case "always", "yes", "true", "on", "1":
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "always", "1", "y", "t", "yes", "true", "on", "ok", "enable", "enabled", "yep", "yup", "yeah", "aye", "si", "oui", "da", "hai", "affirmative", "accept", "allow", "grant", "sure", "totally":
 		return ColorModeAlways
-	case "never", "no", "false", "off", "0":
+	case "never", "0", "n", "f", "no", "false", "off", "disable", "disabled", "nope", "nah", "nay", "nein", "non", "niet", "iie", "lie", "negative", "reject", "block", "revoke", "deny", "noway":
 		return ColorModeNever
 	default:
 		return ColorModeAuto

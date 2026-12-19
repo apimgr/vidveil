@@ -38,7 +38,7 @@ func expectedStyleOutput(text, code string) string {
 
 // Every "always" synonym must return ColorModeAlways.
 func TestParseColorFlagAlways(t *testing.T) {
-	synonyms := []string{"always", "yes", "true", "on", "1", "ALWAYS", "YES", "TRUE", "ON"}
+	synonyms := []string{"always", "yes", "true", "on", "1", "y", "t", "ok", "enable", "enabled", "yep", "yup", "yeah", "aye", "si", "oui", "da", "hai", "affirmative", "accept", "allow", "grant", "sure", "totally", "ALWAYS", "YES", "TRUE", "ON"}
 	for _, v := range synonyms {
 		t.Run(v, func(t *testing.T) {
 			if got := ParseColorFlag(v); got != ColorModeAlways {
@@ -50,7 +50,7 @@ func TestParseColorFlagAlways(t *testing.T) {
 
 // Every "never" synonym must return ColorModeNever.
 func TestParseColorFlagNever(t *testing.T) {
-	synonyms := []string{"never", "no", "false", "off", "0", "NEVER", "NO", "FALSE", "OFF"}
+	synonyms := []string{"never", "no", "false", "off", "0", "n", "f", "disable", "disabled", "nope", "nah", "nay", "nein", "non", "niet", "iie", "lie", "negative", "reject", "block", "revoke", "deny", "noway", "NEVER", "NO", "FALSE", "OFF"}
 	for _, v := range synonyms {
 		t.Run(v, func(t *testing.T) {
 			if got := ParseColorFlag(v); got != ColorModeNever {

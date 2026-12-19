@@ -9,7 +9,9 @@ Started: 2026-12-02
 - [x] The strict MkDocs build passed with the current `docs/requirements.txt` and `mkdocs.yml`.
 - [x] `make build` and `make release` passed for all eight platforms. SHA-256 and SHA-512 manifests each verified all 18 release assets. `make docker DOCKER_TIMEOUT=7200 DOCKER_MEM=8g DOCKER_CPUS=8` passed the local image/runtime contract and Tor health check for `ghcr.io/apimgr/vidveil:88109c6`.
 - [x] The current code review confirmed the translator fallback reads are synchronized. It also surfaced an AI.md-only conflict: the detailed middleware example skips unsupported language cookies, while the separate `LangFromRequest` example returns English. Current web middleware follows its detailed implementation example; the conflict is recorded in `/root/Projects/github/apimgr/TODO.API.md` without changing AI.md.
-- [ ] The exhaustive source/config/client/docs/server-page audit, native GUI resize interaction, commit/push, and post-push provider CI remain open in `TODO.AI.md`. The earlier GitHub Docker Build failure still needs a successful current-head rerun; local image success does not replace that check.
+- [x] Pushed the current alignment batch to `main` as `9289a8c4119b`; the Docs workflow passed for that commit.
+- [x] For `9289a8c4119b`, GitHub Docs, CI (test, lint, build, workflow-policy, secret, vulnerability, and image scans), Devel Build, and Docker Build passed. Docker Build completed both devel and standard image contracts successfully.
+- [ ] The exhaustive source/config/client/docs/server-page audit and native GUI resize interaction remain open in `TODO.AI.md`; all provider CI checks for the current application commit have passed.
 
 ## Verification Update: 2026-12-18 (current alignment continuation)
 

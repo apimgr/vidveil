@@ -205,56 +205,9 @@ func (m *Manager) RotateIfDueWithGrace(ctx context.Context, key SecretKey, maxAg
 	now := time.Now().UTC()
 	rotated := false
 	err := m.db.Write(ctx, func(tx *sql.Tx) error {
-		if store, ok := m.db.(interface{ RemoteDegraded() bool }); ok && store.RemoteDegraded() {
-			return errSecretRotationDeferred
-		}
-		legacyKey, err := dbstore.ApplicationSecretsUseLegacyKey(ctx, tx)
-		if err != nil {
-			return fmt.Errorf("inspect application-secret columns: %w", err)
-		}
-		var currentValue, updatedAt string
-		if err := tx.QueryRowContext(ctx, `SELECT value, updated_at FROM app_secrets WHERE name = ?`, string(key)).Scan(&currentValue, &updatedAt); err != nil {
-			return fmt.Errorf("get secret %s rotation state: %w", key, err)
-		}
-		lastChanged, err := parseSecretTimestamp(updatedAt)
-		if err != nil {
-			return fmt.Errorf("parse secret %s rotation time: %w", key, err)
-		}
-		if now.Sub(lastChanged) < maxAge {
-			return nil
-		}
-		var previousCount int
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM app_secrets WHERE name IN (?, ?)`, string(key)+"_previous", string(key)+"_previous_until").Scan(&previousCount); err != nil {
-			return fmt.Errorf("check previous secret %s: %w", key, err)
-		}
-		if previousCount > 0 {
-			return nil
-		}
-		newValue, err := generateSecretBytes()
-		if err != nil {
-			return fmt.Errorf("generate new secret %s: %w", key, err)
-		}
-		if err := upsertSecretRow(ctx, tx, legacyKey, string(key)+"_previous", currentValue, now); err != nil {
-			return fmt.Errorf("store previous secret %s: %w", key, err)
-		}
-		if err := upsertSecretRow(ctx, tx, legacyKey, string(key)+"_previous_until", now.Add(grace).Format(time.RFC3339Nano), now); err != nil {
-			return fmt.Errorf("store previous secret %s expiry: %w", key, err)
-		}
-		if err := upsertSecretRow(ctx, tx, legacyKey, string(key)+"_rotation_audit_pending", "pending", now); err != nil {
-			return fmt.Errorf("store pending rotation audit for secret %s: %w", key, err)
-		}
-		result, err := tx.ExecContext(ctx, `UPDATE app_secrets SET value = ?, updated_at = ? WHERE name = ?`, base64.StdEncoding.EncodeToString(newValue), now.Format(time.RFC3339Nano), string(key))
-		if err != nil {
-			return fmt.Errorf("update secret %s: %w", key, err)
-		}
-		if count, err := result.RowsAffected(); err != nil || count != 1 {
-			if err != nil {
-				return fmt.Errorf("verify secret %s update: %w", key, err)
-			}
-			return fmt.Errorf("secret %s update affected %d rows", key, count)
-		}
-		rotated = true
-		return nil
+		var err error
+		rotated, err = m.rotateAgedSecretInTransaction(ctx, tx, key, maxAge, grace, now)
+		return err
 	})
 	if errors.Is(err, errSecretRotationDeferred) {
 		return false, nil
@@ -263,6 +216,58 @@ func (m *Manager) RotateIfDueWithGrace(ctx context.Context, key SecretKey, maxAg
 		return false, fmt.Errorf("rotate secret %s when due: %w", key, err)
 	}
 	return rotated, nil
+}
+
+func (m *Manager) rotateAgedSecretInTransaction(ctx context.Context, tx *sql.Tx, key SecretKey, maxAge, grace time.Duration, now time.Time) (bool, error) {
+	if store, ok := m.db.(interface{ RemoteDegraded() bool }); ok && store.RemoteDegraded() {
+		return false, errSecretRotationDeferred
+	}
+	legacyKey, err := dbstore.ApplicationSecretsUseLegacyKey(ctx, tx)
+	if err != nil {
+		return false, fmt.Errorf("inspect application-secret columns: %w", err)
+	}
+	var currentValue, updatedAt string
+	if err := tx.QueryRowContext(ctx, `SELECT value, updated_at FROM app_secrets WHERE name = ?`, string(key)).Scan(&currentValue, &updatedAt); err != nil {
+		return false, fmt.Errorf("get secret %s rotation state: %w", key, err)
+	}
+	lastChanged, err := parseSecretTimestamp(updatedAt)
+	if err != nil {
+		return false, fmt.Errorf("parse secret %s rotation time: %w", key, err)
+	}
+	if now.Sub(lastChanged) < maxAge {
+		return false, nil
+	}
+	var previousCount int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM app_secrets WHERE name IN (?, ?)`, string(key)+"_previous", string(key)+"_previous_until").Scan(&previousCount); err != nil {
+		return false, fmt.Errorf("check previous secret %s: %w", key, err)
+	}
+	if previousCount > 0 {
+		return false, nil
+	}
+	newValue, err := generateSecretBytes()
+	if err != nil {
+		return false, fmt.Errorf("generate new secret %s: %w", key, err)
+	}
+	if err := upsertSecretRow(ctx, tx, legacyKey, string(key)+"_previous", currentValue, now); err != nil {
+		return false, fmt.Errorf("store previous secret %s: %w", key, err)
+	}
+	if err := upsertSecretRow(ctx, tx, legacyKey, string(key)+"_previous_until", now.Add(grace).Format(time.RFC3339Nano), now); err != nil {
+		return false, fmt.Errorf("store previous secret %s expiry: %w", key, err)
+	}
+	if err := upsertSecretRow(ctx, tx, legacyKey, string(key)+"_rotation_audit_pending", "pending", now); err != nil {
+		return false, fmt.Errorf("store pending rotation audit for secret %s: %w", key, err)
+	}
+	result, err := tx.ExecContext(ctx, `UPDATE app_secrets SET value = ?, updated_at = ? WHERE name = ?`, base64.StdEncoding.EncodeToString(newValue), now.Format(time.RFC3339Nano), string(key))
+	if err != nil {
+		return false, fmt.Errorf("update secret %s: %w", key, err)
+	}
+	if count, err := result.RowsAffected(); err != nil || count != 1 {
+		if err != nil {
+			return false, fmt.Errorf("verify secret %s update: %w", key, err)
+		}
+		return false, fmt.Errorf("secret %s update affected %d rows", key, count)
+	}
+	return true, nil
 }
 
 // RotationAuditPending reports whether a completed key rotation still needs

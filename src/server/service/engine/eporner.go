@@ -81,48 +81,41 @@ func (e *EpornerEngine) Search(ctx context.Context, query string, page int) ([]m
 	}
 
 	var results []model.VideoResult
-	for _, v := range apiResp.Videos {
-		// Get thumbnail URL
-		thumb := ""
-		if v.DefaultThumb != nil {
-			if src, ok := v.DefaultThumb["src"].(string); ok {
-				thumb = src
-			}
-		}
-
-		// Format view count
-		views := formatViewCount(v.Views)
-
-		// API "rate" is a rating string (e.g. "4.50") — normalize via the shared parser helper
-		_, rating := parser.ParseRating(v.Rate)
-
-		// API "keywords" is a comma-separated list — map into Tags, not Description
-		var tags []string
-		for _, kw := range strings.Split(v.Keywords, ",") {
-			if kw = strings.TrimSpace(kw); kw != "" {
-				tags = append(tags, kw)
-			}
-		}
-
-		results = append(results, model.VideoResult{
-			ID:              GenerateResultID(v.URL, e.Name()),
-			URL:             v.URL,
-			Title:           v.Title,
-			Thumbnail:       thumb,
-			Duration:        v.LengthMin,
-			DurationSeconds: v.LengthSec,
-			Views:           views,
-			ViewsCount:      int64(v.Views),
-			Rating:          rating,
-			Tags:            tags,
-			Source:          e.Name(),
-			SourceDisplay:   e.DisplayName(),
-			// API "added" is the upload date (format "2006-01-02 15:04:05") -
-			// capabilities declare HasUploadDate:true, so surface it.
-			Published: parsePublishedDate(v.Added),
-		})
+	for _, video := range apiResp.Videos {
+		results = append(results, epornerResult(e, video))
 	}
 	return results, nil
+}
+
+func epornerResult(engine *EpornerEngine, video epornerVideo) model.VideoResult {
+	thumbnail := ""
+	if video.DefaultThumb != nil {
+		if src, ok := video.DefaultThumb["src"].(string); ok {
+			thumbnail = src
+		}
+	}
+	return model.VideoResult{
+		ID: GenerateResultID(video.URL, engine.Name()), URL: video.URL, Title: video.Title,
+		Thumbnail: thumbnail, Duration: video.LengthMin, DurationSeconds: video.LengthSec,
+		Views: formatViewCount(video.Views), ViewsCount: int64(video.Views),
+		Rating: epornerRating(video.Rate), Tags: epornerTags(video.Keywords),
+		Source: engine.Name(), SourceDisplay: engine.DisplayName(), Published: parsePublishedDate(video.Added),
+	}
+}
+
+func epornerRating(value string) float64 {
+	_, rating := parser.ParseRating(value)
+	return rating
+}
+
+func epornerTags(keywords string) []string {
+	var tags []string
+	for _, keyword := range strings.Split(keywords, ",") {
+		if keyword = strings.TrimSpace(keyword); keyword != "" {
+			tags = append(tags, keyword)
+		}
+	}
+	return tags
 }
 
 // SupportsFeature returns whether the engine supports a feature

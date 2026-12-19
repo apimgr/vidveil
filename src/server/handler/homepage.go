@@ -45,90 +45,131 @@ func validateHomepageContent(data apiroute.HomepageData, locale string) (apirout
 	if data.Stats == nil {
 		data.Stats = []apiroute.HomepageStat{}
 	}
-	if data.Badge != nil {
-		switch data.Badge.Status {
-		case "ok", "info", "warning", "neutral":
-		default:
-			return apiroute.HomepageData{}, fmt.Errorf("homepage badge has an invalid status")
-		}
-		data.Badge.Label = i18n.Translate(locale, "homepage.badge.label")
+	if data.Sections == nil {
+		data.Sections = []apiroute.HomepageSection{}
 	}
-	seenStats := make(map[string]struct{}, len(data.Stats))
-	for index := range data.Stats {
-		stat := &data.Stats[index]
+	if err := validateHomepageBadge(data.Badge, locale); err != nil {
+		return apiroute.HomepageData{}, err
+	}
+	if err := validateHomepageStats(data.Stats, locale); err != nil {
+		return apiroute.HomepageData{}, err
+	}
+	if err := validateHomepageActions(data.Actions, locale); err != nil {
+		return apiroute.HomepageData{}, err
+	}
+	if err := validateHomepageSections(data.Sections, locale); err != nil {
+		return apiroute.HomepageData{}, err
+	}
+	return data, nil
+}
+
+func validateHomepageBadge(badge *apiroute.HomepageBadge, locale string) error {
+	if badge == nil {
+		return nil
+	}
+	switch badge.Status {
+	case "ok", "info", "warning", "neutral":
+	default:
+		return fmt.Errorf("homepage badge has an invalid status")
+	}
+	badge.Label = i18n.Translate(locale, "homepage.badge.label")
+	return nil
+}
+
+func validateHomepageStats(stats []apiroute.HomepageStat, locale string) error {
+	seenStats := make(map[string]struct{}, len(stats))
+	for index := range stats {
+		stat := &stats[index]
 		if !homepageSectionIDPattern.MatchString(stat.ID) {
-			return apiroute.HomepageData{}, fmt.Errorf("homepage stat %d has an invalid id", index)
+			return fmt.Errorf("homepage stat %d has an invalid id", index)
 		}
 		if _, exists := seenStats[stat.ID]; exists {
-			return apiroute.HomepageData{}, fmt.Errorf("homepage stat id %q is duplicated", stat.ID)
+			return fmt.Errorf("homepage stat id %q is duplicated", stat.ID)
 		}
 		seenStats[stat.ID] = struct{}{}
 		stat.Label = i18n.Translate(locale, "homepage.stats."+stat.ID+".label")
 		stat.Value = i18n.Translate(locale, "homepage.stats."+stat.ID+".value")
 	}
-	seenActions := make(map[string]struct{}, len(data.Actions))
-	for index := range data.Actions {
-		action := &data.Actions[index]
+	return nil
+}
+
+func validateHomepageActions(actions []apiroute.HomepageAction, locale string) error {
+	seenActions := make(map[string]struct{}, len(actions))
+	for index := range actions {
+		action := &actions[index]
 		if !homepageSectionIDPattern.MatchString(action.ID) {
-			return apiroute.HomepageData{}, fmt.Errorf("action %d has an invalid id", index)
+			return fmt.Errorf("action %d has an invalid id", index)
 		}
 		if _, exists := seenActions[action.ID]; exists {
-			return apiroute.HomepageData{}, fmt.Errorf("action id %q is duplicated", action.ID)
+			return fmt.Errorf("action id %q is duplicated", action.ID)
 		}
 		seenActions[action.ID] = struct{}{}
 		if !validHomepageURL(action.URL) {
-			return apiroute.HomepageData{}, fmt.Errorf("action %q has an invalid url", action.ID)
+			return fmt.Errorf("action %q has an invalid url", action.ID)
 		}
 		if index > 0 && action.Primary {
-			return apiroute.HomepageData{}, fmt.Errorf("only the first action may be primary")
+			return fmt.Errorf("only the first action may be primary")
 		}
 		action.Label = i18n.Translate(locale, "homepage.actions."+action.ID+".label")
 	}
-	if data.Sections == nil {
-		data.Sections = []apiroute.HomepageSection{}
-	}
-	seen := make(map[string]struct{}, len(data.Sections))
-	for sectionIndex := range data.Sections {
-		section := &data.Sections[sectionIndex]
+	return nil
+}
+
+func validateHomepageSections(sections []apiroute.HomepageSection, locale string) error {
+	seen := make(map[string]struct{}, len(sections))
+	for sectionIndex := range sections {
+		section := &sections[sectionIndex]
 		if !homepageSectionIDPattern.MatchString(section.ID) {
-			return apiroute.HomepageData{}, fmt.Errorf("section %d has an invalid id", sectionIndex)
+			return fmt.Errorf("section %d has an invalid id", sectionIndex)
 		}
 		if _, exists := seen[section.ID]; exists {
-			return apiroute.HomepageData{}, fmt.Errorf("section id %q is duplicated", section.ID)
+			return fmt.Errorf("section id %q is duplicated", section.ID)
 		}
 		seen[section.ID] = struct{}{}
-		if section.Component != "" {
-			if section.Component != "Recent searches" {
-				return apiroute.HomepageData{}, fmt.Errorf("homepage section %q names an undeclared component", section.ID)
-			}
-			if len(section.Items) != 0 || section.Title != "" || section.Description != "" {
-				return apiroute.HomepageData{}, fmt.Errorf("homepage component section %q must not contain title, description, or items", section.ID)
-			}
-			continue
-		}
-		if section.Items == nil {
-			section.Items = []apiroute.HomepageItem{}
-		}
-		section.Title = i18n.Translate(locale, "homepage.sections."+section.ID+".title")
-		section.Description = i18n.Translate(locale, "homepage.sections."+section.ID+".description")
-		seenItems := make(map[string]struct{}, len(section.Items))
-		for itemIndex, item := range section.Items {
-			if !homepageSectionIDPattern.MatchString(item.ID) {
-				return apiroute.HomepageData{}, fmt.Errorf("section %q item %d has an invalid id", section.ID, itemIndex)
-			}
-			if _, exists := seenItems[item.ID]; exists {
-				return apiroute.HomepageData{}, fmt.Errorf("section %q item id %q is duplicated", section.ID, item.ID)
-			}
-			seenItems[item.ID] = struct{}{}
-			if item.URL != nil && !validHomepageURL(*item.URL) {
-				return apiroute.HomepageData{}, fmt.Errorf("section %q item %d has an invalid url", section.ID, itemIndex)
-			}
-			itemKey := "homepage.sections." + section.ID + ".items." + item.ID + "."
-			section.Items[itemIndex].Label = i18n.Translate(locale, itemKey+"label")
-			section.Items[itemIndex].Description = i18n.Translate(locale, itemKey+"description")
+		if err := validateHomepageSection(section, locale); err != nil {
+			return err
 		}
 	}
-	return data, nil
+	return nil
+}
+
+func validateHomepageSection(section *apiroute.HomepageSection, locale string) error {
+	if section.Component != "" {
+		if section.Component != "Recent searches" {
+			return fmt.Errorf("homepage section %q names an undeclared component", section.ID)
+		}
+		if len(section.Items) != 0 || section.Title != "" || section.Description != "" {
+			return fmt.Errorf("homepage component section %q must not contain title, description, or items", section.ID)
+		}
+		return nil
+	}
+	if section.Items == nil {
+		section.Items = []apiroute.HomepageItem{}
+	}
+	section.Title = i18n.Translate(locale, "homepage.sections."+section.ID+".title")
+	section.Description = i18n.Translate(locale, "homepage.sections."+section.ID+".description")
+	return validateHomepageItems(section, locale)
+}
+
+func validateHomepageItems(section *apiroute.HomepageSection, locale string) error {
+	seenItems := make(map[string]struct{}, len(section.Items))
+	for itemIndex := range section.Items {
+		item := &section.Items[itemIndex]
+		if !homepageSectionIDPattern.MatchString(item.ID) {
+			return fmt.Errorf("section %q item %d has an invalid id", section.ID, itemIndex)
+		}
+		if _, exists := seenItems[item.ID]; exists {
+			return fmt.Errorf("section %q item id %q is duplicated", section.ID, item.ID)
+		}
+		seenItems[item.ID] = struct{}{}
+		if item.URL != nil && !validHomepageURL(*item.URL) {
+			return fmt.Errorf("section %q item %d has an invalid url", section.ID, itemIndex)
+		}
+		itemKey := "homepage.sections." + section.ID + ".items." + item.ID + "."
+		item.Label = i18n.Translate(locale, itemKey+"label")
+		item.Description = i18n.Translate(locale, itemKey+"description")
+	}
+	return nil
 }
 
 func validHomepageURL(raw string) bool {

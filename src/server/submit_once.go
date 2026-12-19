@@ -57,76 +57,108 @@ func NewSubmitOnceStore(sessionCookieName string) *SubmitOnceStore {
 
 func (s *SubmitOnceStore) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || strings.HasPrefix(r.URL.Path, "/api/") {
-			next.ServeHTTP(w, r)
-			return
-		}
-		mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-		if err != nil || mediaType != "application/x-www-form-urlencoded" && mediaType != "multipart/form-data" {
-			next.ServeHTTP(w, r)
-			return
-		}
-		select {
-		case s.slots <- struct{}{}:
-			defer func() { <-s.slots }()
-		default:
-			w.Header().Set("Retry-After", "1")
-			http.Error(w, "Too many form submissions", http.StatusServiceUnavailable)
-			return
-		}
-		body, err := io.ReadAll(r.Body)
-		if err != nil {
-			var maxBytesError *http.MaxBytesError
-			if errors.As(err, &maxBytesError) {
-				http.Error(w, "Request body too large", http.StatusRequestEntityTooLarge)
-			} else {
-				http.Error(w, "Invalid form submission", http.StatusBadRequest)
-			}
-			return
-		}
-		r.Body = io.NopCloser(bytes.NewReader(body))
-
-		key := s.requestKey(r, body)
-		entry, first := s.acquire(key)
-		if !first {
-			select {
-			case <-entry.done:
-				writeSubmitOnceResponse(w, entry.outcome)
-			case <-r.Context().Done():
-			}
-			return
-		}
-
-		capture := newSubmitOnceResponseWriter(submitOnceMaxResponseBytes)
-		finished := false
-		finish := func() {
-			if finished {
-				return
-			}
-			finished = true
-			if capture.status == 0 {
-				capture.status = http.StatusOK
-			}
-			if capture.overflow {
-				entry.outcome = submitOnceOutcome{
-					status: http.StatusInternalServerError,
-					header: http.Header{"Content-Type": {"text/plain; charset=utf-8"}},
-					body:   []byte(submitOnceOversizeResponseText + "\n"),
-				}
-			} else {
-				entry.outcome = submitOnceOutcome{
-					status: capture.status,
-					header: capture.header.Clone(),
-					body:   append([]byte(nil), capture.body.Bytes()...),
-				}
-			}
-			s.complete(key, entry)
-		}
-		defer finish()
-		next.ServeHTTP(capture, r)
-		finish()
-		writeSubmitOnceResponse(w, entry.outcome)
+		s.serveOnceForm(w, r, next)
 	})
+}
+
+func (s *SubmitOnceStore) serveOnceForm(w http.ResponseWriter, r *http.Request, next http.Handler) {
+	if !isSubmitOnceForm(r) {
+		next.ServeHTTP(w, r)
+		return
+	}
+	release, ok := s.acquireSubmissionSlot(w)
+	if !ok {
+		return
+	}
+	defer release()
+	body, ok := readSubmitOnceBody(w, r)
+	if !ok {
+		return
+	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	key := s.requestKey(r, body)
+	entry, first := s.acquire(key)
+	if !first {
+		waitForSubmitOnceResponse(w, r, entry)
+		return
+	}
+	s.executeSubmitOnce(w, r, next, key, entry)
+}
+
+func isSubmitOnceForm(r *http.Request) bool {
+	if r.Method != http.MethodPost || strings.HasPrefix(r.URL.Path, "/api/") {
+		return false
+	}
+	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	return err == nil && (mediaType == "application/x-www-form-urlencoded" || mediaType == "multipart/form-data")
+}
+
+func (s *SubmitOnceStore) acquireSubmissionSlot(w http.ResponseWriter) (func(), bool) {
+	select {
+	case s.slots <- struct{}{}:
+		return func() { <-s.slots }, true
+	default:
+		w.Header().Set("Retry-After", "1")
+		http.Error(w, "Too many form submissions", http.StatusServiceUnavailable)
+		return nil, false
+	}
+}
+
+func readSubmitOnceBody(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
+	body, err := io.ReadAll(r.Body)
+	if err == nil {
+		return body, true
+	}
+	var maxBytesError *http.MaxBytesError
+	if errors.As(err, &maxBytesError) {
+		http.Error(w, "Request body too large", http.StatusRequestEntityTooLarge)
+	} else {
+		http.Error(w, "Invalid form submission", http.StatusBadRequest)
+	}
+	return nil, false
+}
+
+func waitForSubmitOnceResponse(w http.ResponseWriter, r *http.Request, entry *submitOnceEntry) {
+	select {
+	case <-entry.done:
+		writeSubmitOnceResponse(w, entry.outcome)
+	case <-r.Context().Done():
+	}
+}
+
+func (s *SubmitOnceStore) executeSubmitOnce(w http.ResponseWriter, r *http.Request, next http.Handler, key string, entry *submitOnceEntry) {
+	capture := newSubmitOnceResponseWriter(submitOnceMaxResponseBytes)
+	finished := false
+	finish := func() {
+		if finished {
+			return
+		}
+		finished = true
+		entry.outcome = capturedSubmitOnceOutcome(capture)
+		s.complete(key, entry)
+	}
+	defer finish()
+	next.ServeHTTP(capture, r)
+	finish()
+	writeSubmitOnceResponse(w, entry.outcome)
+}
+
+func capturedSubmitOnceOutcome(capture *submitOnceResponseWriter) submitOnceOutcome {
+	if capture.status == 0 {
+		capture.status = http.StatusOK
+	}
+	if capture.overflow {
+		return submitOnceOutcome{
+			status: http.StatusInternalServerError,
+			header: http.Header{"Content-Type": {"text/plain; charset=utf-8"}},
+			body:   []byte(submitOnceOversizeResponseText + "\n"),
+		}
+	}
+	return submitOnceOutcome{
+		status: capture.status,
+		header: capture.header.Clone(),
+		body:   append([]byte(nil), capture.body.Bytes()...),
+	}
 }
 
 func (s *SubmitOnceStore) requestKey(r *http.Request, body []byte) string {

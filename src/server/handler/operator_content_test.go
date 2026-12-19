@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/apimgr/vidveil/src/common/markdown"
 	"github.com/apimgr/vidveil/src/config"
 )
 
@@ -42,11 +43,34 @@ func TestOperatorFooterConfiguredRequiresNonblankBody(t *testing.T) {
 	}
 }
 
-func TestShiftOperatorHeadings(t *testing.T) {
-	got := shiftOperatorHeadings(`<h1 id="main">Main</h1><h2>Section</h2><h5>Small</h5>`)
-	for _, want := range []string{`<h3 id="main">Main</h3>`, `<h4>Section</h4>`, `<h6>Small</h6>`} {
+func TestRelevelOperatorHTMLHeadings(t *testing.T) {
+	got := markdown.RelevelHTMLHeadings(`<h2 id="main">Main</h2>`)
+	if !strings.Contains(got, `<h3 id="main">Main</h3>`) {
+		t.Fatalf("shallowest HTML heading did not become h3: %q", got)
+	}
+	got = markdown.RelevelHTMLHeadings(`<h1>Main</h1><h4>Skipped</h4><h6>Capped</h6>`)
+	for _, want := range []string{`<h3>Main</h3>`, `<h4>Skipped</h4>`, `<h5>Capped</h5>`} {
 		if !strings.Contains(got, want) {
-			t.Errorf("shifted markup %q does not contain %q", got, want)
+			t.Errorf("releveled markup %q does not contain %q", got, want)
 		}
+	}
+}
+
+func TestOperatorHTMLRelevelsAndSanitizesConfiguredFragment(t *testing.T) {
+	cfg := config.DefaultAppConfig()
+	cfg.Server.Branding.Content.About = config.BrandingPageContent{
+		Format: "html",
+		Body:   config.LocalizedContentBody{Text: `<h2>Main</h2><h5>Detail</h5><script>alert(1)</script>`},
+	}
+	request := httptest.NewRequest("GET", "/server/about", nil)
+	request = request.WithContext(contextWithOperatorConfig(request, cfg))
+	got := string(operatorHTML(request, "about"))
+	for _, want := range []string{"<h3>Main</h3>", "<h4>Detail</h4>"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("operator fragment %q does not contain %q", got, want)
+		}
+	}
+	if strings.Contains(got, "<script") {
+		t.Fatalf("operator fragment retained a script: %q", got)
 	}
 }

@@ -51,94 +51,66 @@ func (e *YouPornEngine) Search(ctx context.Context, query string, page int) ([]m
 	}
 
 	var results []model.VideoResult
-
-	// YouPorn uses .video-box for video containers
-	doc.Find(".video-box").Each(func(i int, s *goquery.Selection) {
-		// Get the video link
-		link := s.Find("a.video-box-image, a.tm_video_link").First()
-		href, exists := link.Attr("href")
-		if !exists || href == "" {
-			return
+	doc.Find(".video-box").Each(func(_ int, card *goquery.Selection) {
+		if result, ok := parseYouPornCard(card, e); ok {
+			results = append(results, result)
 		}
-
-		// Build full URL
-		videoURL := resolveSourceURL(e.baseURL, href)
-
-		// Get title
-		title := parser.CleanText(s.Find(".video-title-text").First().Text())
-		if title == "" {
-			title, _ = link.Attr("title")
-		}
-		if title == "" {
-			return
-		}
-
-		// Get thumbnail
-		img := s.Find("img.thumb-image").First()
-		thumbnail := parser.ExtractAttr(img, "data-src", "data-thumb", "src")
-		thumbnail = resolveSourceURL(e.baseURL, thumbnail)
-
-		// Get preview URL - YouPorn uses data-mediabook on the img element
-		previewURL := resolveSourceURL(e.baseURL, parser.ExtractAttr(img, "data-mediabook"))
-
-		// Try to extract download URL from data attributes (if available in search results)
-		downloadURL := parser.ExtractAttr(img, "data-video-url", "data-download", "data-mp4")
-		if downloadURL == "" {
-			downloadURL = parser.ExtractAttr(s, "data-video-url", "data-download")
-		}
-		downloadURL = resolveSourceURL(e.baseURL, downloadURL)
-		// Use video page URL as download URL (works with yt-dlp)
-		if downloadURL == "" {
-			downloadURL = videoURL
-		}
-
-		// Get duration and parse to seconds
-		durationText := parser.CleanText(s.Find(".video-duration").First().Text())
-		duration, durationSeconds := parser.ParseDuration(durationText)
-
-		// Rating and views are separate .info-views spans, with rating first.
-		var viewsText string
-		var ratingText string
-		s.Find(".info-views, .video-views").Each(func(_ int, info *goquery.Selection) {
-			text := parser.CleanText(info.Text())
-			lower := strings.ToLower(text)
-			if strings.HasPrefix(lower, "views:") {
-				viewsText = strings.TrimSpace(text[len("views:"):])
-				return
-			}
-			if strings.HasPrefix(lower, "rating:") {
-				ratingText = strings.TrimSpace(text[len("rating:"):])
-				return
-			}
-			if viewsText == "" && (strings.Contains(lower, "views") || info.Is(".video-views")) {
-				viewsText = text
-			}
-		})
-		views, viewsCount := parser.ParseViews(viewsText)
-		_, rating := parser.ParseRating(ratingText)
-		quality := parser.ExtractQuality(s)
-		performer := parser.ExtractAttr(s, "data-uploader-name")
-
-		results = append(results, model.VideoResult{
-			ID:              GenerateResultID(videoURL, e.Name()),
-			URL:             videoURL,
-			Title:           title,
-			Thumbnail:       thumbnail,
-			PreviewURL:      previewURL,
-			DownloadURL:     downloadURL,
-			Duration:        duration,
-			DurationSeconds: durationSeconds,
-			Views:           views,
-			ViewsCount:      viewsCount,
-			Rating:          rating,
-			Quality:         quality,
-			Performer:       performer,
-			Source:          e.Name(),
-			SourceDisplay:   e.DisplayName(),
-		})
 	})
 
 	return results, nil
+}
+
+func parseYouPornCard(card *goquery.Selection, engine *YouPornEngine) (model.VideoResult, bool) {
+	link := card.Find("a.video-box-image, a.tm_video_link").First()
+	videoURL := resolveSourceURL(engine.baseURL, parser.ExtractAttr(link, "href"))
+	if videoURL == "" {
+		return model.VideoResult{}, false
+	}
+	title := parser.CleanText(card.Find(".video-title-text").First().Text())
+	if title == "" {
+		title = parser.ExtractAttr(link, "title")
+	}
+	if title == "" {
+		return model.VideoResult{}, false
+	}
+	img := card.Find("img.thumb-image").First()
+	views, viewsCount, rating := youPornMetrics(card)
+	duration, durationSeconds := parser.ParseDuration(parser.CleanText(card.Find(".video-duration").First().Text()))
+	downloadURL := parser.ExtractAttr(img, "data-video-url", "data-download", "data-mp4")
+	if downloadURL == "" {
+		downloadURL = parser.ExtractAttr(card, "data-video-url", "data-download")
+	}
+	if downloadURL == "" {
+		downloadURL = videoURL
+	}
+	return model.VideoResult{
+		ID: GenerateResultID(videoURL, engine.Name()), URL: videoURL, Title: title,
+		Thumbnail:   resolveSourceURL(engine.baseURL, parser.ExtractAttr(img, "data-src", "data-thumb", "src")),
+		PreviewURL:  resolveSourceURL(engine.baseURL, parser.ExtractAttr(img, "data-mediabook")),
+		DownloadURL: resolveSourceURL(engine.baseURL, downloadURL), Duration: duration,
+		DurationSeconds: durationSeconds, Views: views, ViewsCount: viewsCount, Rating: rating,
+		Quality: parser.ExtractQuality(card), Performer: parser.ExtractAttr(card, "data-uploader-name"),
+		Source: engine.Name(), SourceDisplay: engine.DisplayName(),
+	}, true
+}
+
+func youPornMetrics(card *goquery.Selection) (string, int64, float64) {
+	var viewsText, ratingText string
+	card.Find(".info-views, .video-views").Each(func(_ int, info *goquery.Selection) {
+		text := parser.CleanText(info.Text())
+		lower := strings.ToLower(text)
+		switch {
+		case strings.HasPrefix(lower, "views:"):
+			viewsText = strings.TrimSpace(text[len("views:"):])
+		case strings.HasPrefix(lower, "rating:"):
+			ratingText = strings.TrimSpace(text[len("rating:"):])
+		case viewsText == "" && (strings.Contains(lower, "views") || info.Is(".video-views")):
+			viewsText = text
+		}
+	})
+	views, count := parser.ParseViews(viewsText)
+	_, rating := parser.ParseRating(ratingText)
+	return views, count, rating
 }
 
 // SupportsFeature returns whether the engine supports a feature

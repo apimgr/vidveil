@@ -139,6 +139,7 @@ func TestHandlerFiltersAndRejectsToolsOutsideTokenScope(t *testing.T) {
 func TestHandlerOriginValidation(t *testing.T) {
 	cfg := config.DefaultAppConfig()
 	cfg.Server.Port = "18080"
+	cfg.Server.TrustedProxies.Additional = []string{"127.0.0.1/32"}
 	handler := OriginMiddleware(cfg, Handler(cfg, http.NotFoundHandler(), nil, validTestBearer))
 	rebinding := httptest.NewRequest(http.MethodPost, "http://attacker.example:18080/mcp", strings.NewReader(`{}`))
 	rebinding.Header.Set("Origin", "http://attacker.example:18080")
@@ -166,21 +167,42 @@ func TestHandlerOriginValidation(t *testing.T) {
 	}
 }
 
-func TestAllowedOriginTrustsConfiguredReverseProxyOrigin(t *testing.T) {
+func TestAllowedOriginTrustsLearnedReverseProxyOrigin(t *testing.T) {
+	t.Setenv("DOMAIN", "")
 	cfg := config.DefaultAppConfig()
-	cfg.Server.Port = "18080"
+	cfg.Server.Port = "80,443"
 	urlvar.GlobalResolver().SetAppConfig(cfg)
 	t.Cleanup(func() { urlvar.GlobalResolver().SetAppConfig(nil) })
 	request := httptest.NewRequest(http.MethodPost, "http://internal:18080/mcp", nil)
 	request.RemoteAddr = "127.0.0.1:12345"
-	request.Header.Set("X-Forwarded-Host", "public.example:443")
+	request.Header.Set("X-Forwarded-Host", "public.example.com:443")
 	request.Header.Set("X-Forwarded-Proto", "https")
-	origin, err := url.Parse("https://public.example")
+	request.Header.Set("X-Forwarded-Port", "443")
+	origin, err := url.Parse("https://public.example.com")
 	if err != nil {
 		t.Fatal(err)
 	}
+	for range 3 {
+		urlvar.GlobalResolver().GetURLVars(request)
+	}
 	if !allowedOrigin(cfg, request, origin.String()) {
-		t.Fatal("trusted reverse-proxy own origin was rejected")
+		t.Fatalf("learned reverse-proxy own origin was rejected: origins=%q trusted=%t", urlvar.GetLearnedOrigins(), urlvar.GlobalResolver().IsTrustedProxy(request))
+	}
+}
+
+func TestAllowedOriginTrustsConfiguredWildcardDomain(t *testing.T) {
+	t.Setenv("DOMAIN", "vidveil.example.com, www.vidveil.example.com")
+	cfg := config.DefaultAppConfig()
+	cfg.Server.Port = "80,443"
+	urlvar.GlobalResolver().SetAppConfig(cfg)
+	t.Cleanup(func() { urlvar.GlobalResolver().SetAppConfig(nil) })
+	request := httptest.NewRequest(http.MethodPost, "https://vidveil.example.com/mcp", nil)
+	origin := "https://api.vidveil.example.com"
+	if !allowedOrigin(cfg, request, origin) {
+		t.Fatalf("configured wildcard own origin was rejected: %s", origin)
+	}
+	if allowedOrigin(cfg, request, "https://api.other.example.net") {
+		t.Fatal("origin outside configured wildcard was trusted")
 	}
 }
 

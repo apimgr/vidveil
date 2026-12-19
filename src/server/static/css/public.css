@@ -11,30 +11,30 @@
   }
 
   .favorites-import-file {
-    min-height: 44px;
+    min-height: var(--tap-target);
     padding-block: var(--space-2);
   }
 
   .favorites-import-file::file-selector-button {
-    min-height: 36px;
+    min-height: var(--tap-target);
     margin-inline-end: var(--space-3);
     padding-inline: var(--space-3);
-    color: var(--text-primary);
-    background: var(--bg-tertiary);
-    border: 1px solid var(--border);
+    color: var(--color-text);
+    background: var(--color-bg-hover);
+    border: var(--border-width) solid var(--color-border-strong);
     border-radius: var(--radius-base);
     cursor: pointer;
   }
 
   .favorites-import-file::file-selector-button:hover {
-    background: var(--bg-hover);
+    background: var(--color-bg-active);
   }
 
   .favorites-token-reveal .api-token {
     display: block;
     padding: var(--space-3);
-    background: var(--bg-secondary);
-    border: 1px solid var(--border);
+    background: var(--color-bg-secondary);
+    border: var(--border-width) solid var(--color-border-strong);
     border-radius: var(--radius-base);
   }
 
@@ -43,15 +43,14 @@
     position: fixed;
     inset-block: 0;
     inset-inline: 0;
-    width: min(28rem, calc(100vw - var(--space-8)));
-    max-height: calc(100vh - var(--space-8));
+    width: min(28rem, calc(100% - var(--space-8)));
     max-height: calc(100dvh - var(--space-8));
     margin: auto;
     padding: var(--space-6);
     overflow: auto;
-    color: var(--text-primary);
-    background: var(--bg-card);
-    border: 1px solid var(--border);
+    color: var(--color-text);
+    background: var(--color-bg-card);
+    border: 1px solid var(--color-border);
     border-radius: var(--radius-xl);
     box-shadow: var(--shadow-xl);
   }
@@ -70,7 +69,7 @@
   }
 
   .favorites-clear-popover .cluster .btn {
-    min-height: 44px;
+    min-height: var(--tap-target);
   }
 
   .favorites-preview-controls {
@@ -78,7 +77,15 @@
     width: 100%;
     max-width: 100%;
     aspect-ratio: 16 / 9;
-    background: var(--bg-secondary);
+    background: var(--color-bg-secondary);
     border-radius: var(--radius-base);
+  }
+}
+
+@layer pages {
+  @media (display-mode: standalone) {
+    .install-card {
+      display: none;
+    }
   }
 }

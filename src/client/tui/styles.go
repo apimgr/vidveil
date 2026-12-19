@@ -20,9 +20,7 @@ type TUIStyles struct {
 }
 
 // StylesFromTerminalPalette creates TUI styles from the ANSI-mapped
-// TerminalPalette — see AI.md PART 16 "CLI/TUI Color Mapping". This is the
-// REQUIRED baseline for CLI/TUI output; TUIStylesFromPalette (literal hex)
-// is an opt-in enhancement only, never the default.
+// TerminalPalette — see AI.md PART 16 "CLI/TUI Color Mapping".
 func StylesFromTerminalPalette(p theme.TerminalPalette) TUIStyles {
 	return TUIStyles{
 		Base: lipgloss.NewStyle().
@@ -38,43 +36,12 @@ func StylesFromTerminalPalette(p theme.TerminalPalette) TUIStyles {
 	}
 }
 
-// TUIStylesFromPalette creates TUI styles from the literal hex ColorPalette.
-// Opt-in enhancement only for terminals that report true-color support
-// (theme.SupportsTrueColor) — never used as the CLI/TUI baseline.
-func TUIStylesFromPalette(p theme.ColorPalette) TUIStyles {
-	return TUIStyles{
-		Base: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(p.Foreground)).
-			Background(lipgloss.Color(p.Background)),
-		Title: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(p.Primary)).Bold(true),
-		Selected: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(p.Background)).
-			Background(lipgloss.Color(p.Primary)),
-		Error:   lipgloss.NewStyle().Foreground(lipgloss.Color(p.Error)),
-		Success: lipgloss.NewStyle().Foreground(lipgloss.Color(p.Success)),
-		Warning: lipgloss.NewStyle().Foreground(lipgloss.Color(p.Warning)),
-		Muted:   lipgloss.NewStyle().Foreground(lipgloss.Color(p.Muted)),
-		Border:  lipgloss.NewStyle().BorderForeground(lipgloss.Color(p.Border)),
-	}
-}
-
-// DefaultTUIStyles returns the default dark theme styles — ANSI baseline
-// unless the terminal reports true-color support, in which case the
-// literal hex palette is used as an opt-in enhancement.
+// DefaultTUIStyles returns the default dark theme styles using the ANSI palette.
 func DefaultTUIStyles() TUIStyles {
-	if theme.SupportsTrueColor() {
-		return TUIStylesFromPalette(theme.ThemePaletteDark)
-	}
 	return StylesFromTerminalPalette(theme.TerminalPaletteDark)
 }
 
-// LightTUIStyles returns light theme styles — ANSI baseline unless the
-// terminal reports true-color support, in which case the literal hex
-// palette is used as an opt-in enhancement.
+// LightTUIStyles returns light theme styles using the ANSI palette.
 func LightTUIStyles() TUIStyles {
-	if theme.SupportsTrueColor() {
-		return TUIStylesFromPalette(theme.ThemePaletteLight)
-	}
 	return StylesFromTerminalPalette(theme.TerminalPaletteLight)
 }

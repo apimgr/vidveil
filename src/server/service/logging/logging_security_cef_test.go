@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestAppLoggerSecurityCEFFormat verifies the "cef" format is rendered as a
@@ -30,6 +31,24 @@ func TestAppLoggerSecurityCEFFormat(t *testing.T) {
 	// rather than the raw address.
 	if !strings.Contains(out, "src=") {
 		t.Errorf("Security() cef output missing src extension: %s", out)
+	}
+}
+
+func TestAppLoggerSecuritySyslogFormatIsRFC5424(t *testing.T) {
+	var buf bytes.Buffer
+	logger := newInMemoryLogger(LevelDebug, &buf)
+	logger.appConfig.Server.Logs.Security.Format = "syslog"
+	logger.Security("brute_force", "10.0.0.1", map[string]interface{}{"attempts": 5})
+
+	fields := strings.SplitN(strings.TrimSuffix(buf.String(), "\n"), " ", 7)
+	if len(fields) != 7 || !strings.HasPrefix(fields[0], "<") || !strings.HasSuffix(fields[0], ">1") {
+		t.Fatalf("security syslog = %q, want RFC 5424 PRI/version header", buf.String())
+	}
+	if _, err := time.Parse(time.RFC3339Nano, fields[1]); err != nil {
+		t.Errorf("security syslog timestamp %q is not RFC 3339: %v", fields[1], err)
+	}
+	if fields[5] != "SECURITY" || !strings.HasPrefix(fields[6], "[vidveil category=\"security\" level=\"warn\"]") {
+		t.Errorf("security syslog fields = %#v, want RFC 5424 message ID and structured data", fields)
 	}
 }
 

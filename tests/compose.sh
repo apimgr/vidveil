@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-##@Version           :  202612021902-git
+##@Version           :  202612140239-git
 # @@Author           :  apimgr
 # @@Copyright        :  Copyright: (c) 2026 apimgr
-# @@License : WTFPL
+# @@License : MIT
 # @@ReadME           :  tests/compose.sh
 # @@Created          :  Wednesday, December 02, 2026 19:02 EST
 # @@File             :  compose.sh
@@ -20,7 +20,7 @@
 # shellcheck disable=SC1001,SC1003,SC2001,SC2003,SC2016,SC2031,SC2034,SC2090,SC2115,SC2120,SC2155,SC2199,SC2229,SC2317,SC2329
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 APPNAME="${0##*/}"
-VERSION="202612021902-git"
+VERSION="202612140239-git"
 RUN_USER="${USER}"
 SET_UID="${UID}"
 SCRIPT_SRC_DIR="$(cd "${BASH_SOURCE%/*}" && pwd)"
@@ -100,7 +100,10 @@ PY
 )"
 export TEST_HOST_PORT="${COMPOSE_TEST_HOST_PORT}"
 
-COMPOSE_TMP_ROOT="${TMPDIR:-${HOME}/.local/tmp}"
+COMPOSE_TMP_ROOT="$(realpath -m "${TMPDIR:-${HOME}/.local/tmp}")"
+if [[ "${COMPOSE_TMP_ROOT}/" == "${COMPOSE_PROJECT_ROOT}/"* ]]; then
+  COMPOSE_TMP_ROOT="${HOME}/.local/tmp"
+fi
 COMPOSE_PROJECT_TMP_DIR="${COMPOSE_TMP_ROOT}/${COMPOSE_PROJECT_ORG}/${COMPOSE_INTERNAL_NAME}"
 mkdir -p "${COMPOSE_PROJECT_TMP_DIR}/runs"
 COMPOSE_TEMP_DIR="$(mktemp -d "${COMPOSE_PROJECT_TMP_DIR}/runs/${COMPOSE_INTERNAL_NAME}-XXXXXX")"

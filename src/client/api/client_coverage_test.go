@@ -118,7 +118,8 @@ func TestCountSearchResultFields(t *testing.T) {
 func TestGetVersion_ReturnsVersion(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/v1/version", func(w http.ResponseWriter, r *http.Request) {
-		resp := VersionResponse{Ok: true, Version: "1.2.3", Commit: "abc", Built: "2026-01-01"}
+		resp := VersionResponse{Ok: true}
+		resp.Data.Version, resp.Data.Commit, resp.Data.Built = "1.2.3", "abc", "2026-01-01"
 		w.Header().Set("Content-Type", "application/json")
 		if err := json.NewEncoder(w).Encode(resp); err != nil {
 			t.Errorf("encode version response: %v", err)
@@ -132,6 +133,16 @@ func TestGetVersion_ReturnsVersion(t *testing.T) {
 	}
 	if ver.Version != "1.2.3" {
 		t.Errorf("GetVersion: version = %q, want 1.2.3", ver.Version)
+	}
+}
+
+func TestVersionResponseUnmarshalsLegacyFlatFields(t *testing.T) {
+	var response VersionResponse
+	if err := json.Unmarshal([]byte(`{"ok":true,"version":"1.2.3","commit":"abc","build_date":"2026-01-01"}`), &response); err != nil {
+		t.Fatalf("decode legacy version response: %v", err)
+	}
+	if response.Version != "1.2.3" || response.Commit != "abc" || response.Built != "2026-01-01" {
+		t.Fatalf("legacy version response = %+v", response)
 	}
 }
 
@@ -153,9 +164,8 @@ func TestGetVersion_ServerError(t *testing.T) {
 func TestAutodiscover_ReturnsConfig(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/autodiscover", func(w http.ResponseWriter, r *http.Request) {
-		resp := AutodiscoverResponse{Primary: "http://node1:8080", APIVersion: "v1", Timeout: 30}
 		w.Header().Set("Content-Type", "application/json")
-		if err := json.NewEncoder(w).Encode(resp); err != nil {
+		if err := json.NewEncoder(w).Encode(map[string]interface{}{"ok": true, "data": map[string]interface{}{"name": "vidveil", "version": "1.0.0", "api": map[string]string{"current_version": "v1"}}}); err != nil {
 			t.Errorf("encode autodiscover response: %v", err)
 		}
 	})
@@ -165,8 +175,8 @@ func TestAutodiscover_ReturnsConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Autodiscover: %v", err)
 	}
-	if ad.APIVersion != "v1" {
-		t.Errorf("Autodiscover: APIVersion = %q, want v1", ad.APIVersion)
+	if ad.API.CurrentVersion != "v1" {
+		t.Errorf("Autodiscover API version = %q, want v1", ad.API.CurrentVersion)
 	}
 }
 

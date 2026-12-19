@@ -97,15 +97,7 @@ func newXHamsterEngine(appConfig *config.AppConfig) *XHamsterEngine {
 
 // Search performs a search on xHamster by extracting JSON from the page
 func (e *XHamsterEngine) Search(ctx context.Context, query string, page int) ([]model.VideoResult, error) {
-	// xHamster uses /search/{query} for page 1, /search/{query}/{page} for others
-	var searchURL string
-	if page <= 1 {
-		searchURL = fmt.Sprintf("%s/search/%s", e.baseURL, strings.ReplaceAll(query, " ", "+"))
-	} else {
-		searchURL = fmt.Sprintf("%s/search/%s/%d", e.baseURL, strings.ReplaceAll(query, " ", "+"), page)
-	}
-
-	resp, err := e.MakeRequest(ctx, searchURL)
+	resp, err := e.MakeRequest(ctx, xHamsterSearchURL(e.baseURL, query, page))
 	if err != nil {
 		return nil, fmt.Errorf("request failed: %w", err)
 	}
@@ -116,61 +108,57 @@ func (e *XHamsterEngine) Search(ctx context.Context, query string, page int) ([]
 		return nil, fmt.Errorf("failed to read body: %w", err)
 	}
 
-	// Extract window.initials JSON from the page
-	// Find the start of the JSON
+	initials, err := parseXHamsterInitials(body)
+	if err != nil {
+		return nil, err
+	}
+	return xHamsterResults(e, initials.SearchResult.VideoThumbProps), nil
+}
+
+func xHamsterSearchURL(baseURL, query string, page int) string {
+	path := fmt.Sprintf("%s/search/%s", baseURL, strings.ReplaceAll(query, " ", "+"))
+	if page > 1 {
+		path += fmt.Sprintf("/%d", page)
+	}
+	return path
+}
+
+func parseXHamsterInitials(body []byte) (xhamsterInitials, error) {
 	marker := []byte("window.initials=")
-	idx := strings.Index(string(body), string(marker))
-	if idx == -1 {
-		return nil, fmt.Errorf("failed to find initials marker")
+	index := strings.Index(string(body), string(marker))
+	if index < 0 {
+		return xhamsterInitials{}, fmt.Errorf("failed to find initials marker")
 	}
-
-	// Extract JSON by finding matching braces
-	jsonStart := idx + len(marker)
-	jsonBytes := extractJSON(body[jsonStart:])
-	if jsonBytes == nil {
-		return nil, fmt.Errorf("failed to extract JSON")
+	data := extractJSON(body[index+len(marker):])
+	if data == nil {
+		return xhamsterInitials{}, fmt.Errorf("failed to extract JSON")
 	}
-
 	var initials xhamsterInitials
-	if err := json.Unmarshal(jsonBytes, &initials); err != nil {
-		return nil, fmt.Errorf("failed to parse initials: %w", err)
+	if err := json.Unmarshal(data, &initials); err != nil {
+		return xhamsterInitials{}, fmt.Errorf("failed to parse initials: %w", err)
 	}
+	return initials, nil
+}
 
+func xHamsterResults(engine *XHamsterEngine, videos []xhamsterVideo) []model.VideoResult {
 	var results []model.VideoResult
-	for _, v := range initials.SearchResult.VideoThumbProps {
-		if v.Title == "" || v.PageURL == "" {
+	for _, video := range videos {
+		if video.Title == "" || video.PageURL == "" {
 			continue
 		}
-
-		// Format duration
-		duration := formatDuration(v.Duration)
-
-		// Format views
-		views := formatViewCount(v.Views)
-
 		result := model.VideoResult{
-			ID:              GenerateResultID(v.PageURL, e.Name()),
-			URL:             v.PageURL,
-			Title:           v.Title,
-			Thumbnail:       v.ThumbURL,
-			Duration:        duration,
-			DurationSeconds: v.Duration,
-			Views:           views,
-			ViewsCount:      int64(v.Views),
-			Source:          e.Name(),
-			SourceDisplay:   e.DisplayName(),
+			ID: GenerateResultID(video.PageURL, engine.Name()), URL: video.PageURL,
+			Title: video.Title, Thumbnail: video.ThumbURL,
+			Duration: formatDuration(video.Duration), DurationSeconds: video.Duration,
+			Views: formatViewCount(video.Views), ViewsCount: int64(video.Views),
+			Source: engine.Name(), SourceDisplay: engine.DisplayName(),
 		}
-
-		// Populate Published from the "created" unix timestamp - the
-		// engine declares HasUploadDate: true so this field MUST be set.
-		if v.Created > 0 {
-			result.Published = time.Unix(v.Created, 0).UTC()
+		if video.Created > 0 {
+			result.Published = time.Unix(video.Created, 0).UTC()
 		}
-
 		results = append(results, result)
 	}
-
-	return results, nil
+	return results
 }
 
 // SupportsFeature returns whether the engine supports a feature

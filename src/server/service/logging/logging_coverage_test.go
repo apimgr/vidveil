@@ -151,6 +151,68 @@ func TestAppLoggerAccessNginxFormat(t *testing.T) {
 	}
 }
 
+func TestAppLoggerAccessIncludesRequestIDInEveryFormat(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		format string
+		custom string
+		want   string
+	}{
+		{name: "apache", format: "apache", want: `"req-123"`},
+		{name: "nginx", format: "nginx", want: `"req-123"`},
+		{name: "json", format: "json", want: `"request_id":"req-123"`},
+		{name: "custom placeholder", format: "custom", custom: "{method} {request_id}", want: "GET req-123"},
+		{name: "custom fallback", format: "custom", custom: "{method} {path}", want: "GET /ping request_id=req-123"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			logger := newInMemoryLogger(LevelDebug, &buf)
+			logger.appConfig.Server.Logs.Access.Format = test.format
+			logger.appConfig.Server.Logs.Access.Custom = test.custom
+			logger.Access("GET", "/ping", "HTTP/1.1", "127.0.0.1", "", "test", 200, 12, "req-123")
+			if !strings.Contains(buf.String(), test.want) {
+				t.Fatalf("access log %q does not contain request ID output %q", buf.String(), test.want)
+			}
+		})
+	}
+}
+
+func TestAppLoggerAccessCustomFormatUsesAllDetails(t *testing.T) {
+	var buf bytes.Buffer
+	logger := newInMemoryLogger(LevelDebug, &buf)
+	logger.appConfig.Server.Logs.Access.Format = "custom"
+	logger.appConfig.Server.Logs.Access.Custom = "{time}|{date}|{datetime}|{remote_ip}|{method}|{path}|{query}|{status}|{bytes}|{latency}|{latency_ms}|{user_agent}|{referer}|{request_id}|{fqdn}|{protocol}|{tls_version}|{country}|{asn}"
+	details := AccessLogDetails{
+		Time: "12:13:14", Date: "2026-12-15", Datetime: "2026-12-15T12:13:14Z",
+		Query: "q=value", Latency: "2ms", LatencyMS: "2", FQDN: "example.test",
+		TLSVersion: "TLS 1.3", Country: "US", ASN: "64512",
+	}
+	logger.AccessWithDetails("GET", "/search", "HTTP/2", "192.0.2.1", "https://ref.test", "agent", 200, 42, "req-123", details)
+	want := "12:13:14|2026-12-15|2026-12-15T12:13:14Z|192.0.2.1|GET|/search|q=value|200|42|2ms|2|agent|https://ref.test|req-123|example.test|HTTP/2|TLS 1.3|US|64512"
+	if got := strings.TrimSpace(buf.String()); got != want {
+		t.Fatalf("custom access log = %q, want %q", got, want)
+	}
+}
+
+func TestAppLoggerAccessCustomFormatFallsBackWhenEmpty(t *testing.T) {
+	var buf bytes.Buffer
+	logger := newInMemoryLogger(LevelDebug, &buf)
+	logger.appConfig.Server.Logs.Access.Format = "custom"
+	logger.appConfig.Server.Logs.Access.Custom = " \t"
+	logger.appConfig.Server.Logs.Defaults.Custom = ""
+	logger.Access("GET", "/ping", "HTTP/1.1", "192.0.2.1", "", "agent", 200, 12, "req-123")
+	if got := buf.String(); !strings.Contains(got, `"GET /ping HTTP/1.1" 200 12`) {
+		t.Fatalf("empty custom format did not use apache fallback: %q", got)
+	}
+	if count := strings.Count(strings.ToLower(buf.String()), "custom log format is empty"); count != 1 {
+		t.Fatalf("empty custom format warning count = %d, want 1; output %q", count, buf.String())
+	}
+	logger.Access("GET", "/again", "HTTP/1.1", "192.0.2.1", "", "agent", 200, 12, "req-124")
+	if count := strings.Count(strings.ToLower(buf.String()), "custom log format is empty"); count != 1 {
+		t.Fatalf("empty custom format warning repeated: %q", buf.String())
+	}
+}
+
 func TestAppLoggerAuthWritesToOutput(t *testing.T) {
 	var buf bytes.Buffer
 	l := newInMemoryLogger(LevelDebug, &buf)

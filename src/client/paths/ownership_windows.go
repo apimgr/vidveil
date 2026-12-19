@@ -4,6 +4,6 @@
 package paths
 
 // EnsurePathOwnership is a no-op on Windows because user-directory ACLs are inherited.
-func EnsurePathOwnership(path string) error {
+func EnsurePathOwnership(path string, _ ...string) error {
 	return nil
 }

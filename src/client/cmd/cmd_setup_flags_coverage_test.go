@@ -107,7 +107,9 @@ func TestSetupConfirmationIsYes_UsesLocalizedAffirmatives(t *testing.T) {
 		{locale: "ja", answer: "はい", want: true},
 		{locale: "zh", answer: "是", want: true},
 		{locale: "ar", answer: "نعم", want: true},
+		{locale: "en", answer: "affirmative", want: true},
 		{locale: "en", answer: "no", want: false},
+		{locale: "en", answer: "non", want: false},
 	} {
 		if got := setupConfirmationIsYes(test.answer, test.locale); got != test.want {
 			t.Errorf("setupConfirmationIsYes(%q, %q) = %t, want %t", test.answer, test.locale, got, test.want)
@@ -461,13 +463,15 @@ func TestParseCLIGlobalFlags_ServerFlag_Inline(t *testing.T) {
 	}
 }
 
-func TestParseCLIGlobalFlags_ServerFlag_NoValue_Skipped(t *testing.T) {
+func TestParseCLIGlobalFlags_ServerFlag_NoValueIsUsageError(t *testing.T) {
 	orig := serverAddressFlag
-	t.Cleanup(func() { serverAddressFlag = orig })
+	originalError := cliFlagParseError
+	t.Cleanup(func() { serverAddressFlag = orig; cliFlagParseError = originalError })
 
-	// --server with no following value just skips
-	remaining := ParseCLIGlobalFlags([]string{"--server"})
-	_ = remaining
+	ParseCLIGlobalFlags([]string{"--server"})
+	if ExitCodeForError(cliFlagParseError) != ExitUsage {
+		t.Fatalf("--server without a value exit code = %d, want %d", ExitCodeForError(cliFlagParseError), ExitUsage)
+	}
 }
 
 func TestParseCLIGlobalFlags_TokenFlag_SetsToken(t *testing.T) {
@@ -494,9 +498,9 @@ func TestParseCLIGlobalFlags_OutputFlag(t *testing.T) {
 	orig := outputFormatFlag
 	t.Cleanup(func() { outputFormatFlag = orig })
 
-	ParseCLIGlobalFlags([]string{"--output", "json"})
+	ParseCLIGlobalFlags([]string{"--format", "json"})
 	if outputFormatFlag != "json" {
-		t.Errorf("--output: outputFormatFlag = %q, want 'json'", outputFormatFlag)
+		t.Errorf("--format: outputFormatFlag = %q, want 'json'", outputFormatFlag)
 	}
 }
 
@@ -519,27 +523,6 @@ func TestParseCLIGlobalFlags_LangFlagSetsLanguageFlag(t *testing.T) {
 	}
 }
 
-func TestParseCLIGlobalFlags_TimeoutFlag(t *testing.T) {
-	orig := requestTimeoutSeconds
-	t.Cleanup(func() { requestTimeoutSeconds = orig })
-
-	ParseCLIGlobalFlags([]string{"--timeout", "60"})
-	if requestTimeoutSeconds != 60 {
-		t.Errorf("--timeout: requestTimeoutSeconds = %d, want 60", requestTimeoutSeconds)
-	}
-}
-
-func TestParseCLIGlobalFlags_InvalidTimeoutIsUsageError(t *testing.T) {
-	origErr := cliFlagParseError
-	t.Cleanup(func() { cliFlagParseError = origErr })
-	for _, value := range []string{"abc", "0", "-1"} {
-		ParseCLIGlobalFlags([]string{"--timeout", value})
-		if ExitCodeForError(cliFlagParseError) != ExitUsage {
-			t.Errorf("--timeout %q exit code = %d, want %d", value, ExitCodeForError(cliFlagParseError), ExitUsage)
-		}
-	}
-}
-
 func TestParseCLIGlobalFlags_DebugFlag(t *testing.T) {
 	orig := debugModeEnabled
 	t.Cleanup(func() { debugModeEnabled = orig })
@@ -550,63 +533,65 @@ func TestParseCLIGlobalFlags_DebugFlag(t *testing.T) {
 	}
 }
 
-func TestParseCLIGlobalFlags_HelpAfterCommand_GoesToRemaining(t *testing.T) {
+func TestParseCLIGlobalFlags_HelpAfterCommandPrintsHelpBeforeConfig(t *testing.T) {
+	originalComplete := cliEarlyActionComplete
+	t.Cleanup(func() { cliEarlyActionComplete = originalComplete })
 	remaining := ParseCLIGlobalFlags([]string{"search", "--help"})
-	found := false
-	for _, r := range remaining {
-		if r == "--help" {
-			found = true
-		}
+	if !cliEarlyActionComplete {
+		t.Fatal("--help after a command did not complete before configuration setup")
 	}
-	if !found {
-		t.Errorf("--help after command: expected in remaining, got %v", remaining)
+	if len(remaining) != 0 {
+		t.Fatalf("--help after command remaining arguments = %v, want none", remaining)
 	}
 }
 
-func TestParseCLIGlobalFlags_VersionAfterCommand_GoesToRemaining(t *testing.T) {
+func TestParseCLIGlobalFlags_VersionAfterCommandRequestsVersion(t *testing.T) {
 	remaining := ParseCLIGlobalFlags([]string{"search", "--version"})
-	found := false
-	for _, r := range remaining {
-		if r == "--version" || r == "-v" {
-			found = true
-		}
+	if !versionFlagRequested {
+		t.Fatal("--version after a command did not request version output")
 	}
-	if !found {
-		t.Errorf("--version after command: expected in remaining, got %v", remaining)
+	if len(remaining) != 0 {
+		t.Fatalf("--version after command remaining arguments = %v, want none", remaining)
 	}
 }
 
-func TestParseCLIGlobalFlags_UnknownFlag_GoesToRemaining(t *testing.T) {
+func TestParseCLIGlobalFlags_UnknownFlagIsUsageError(t *testing.T) {
+	originalError := cliFlagParseError
+	t.Cleanup(func() { cliFlagParseError = originalError })
 	remaining := ParseCLIGlobalFlags([]string{"--unknown-flag"})
-	if len(remaining) != 1 || remaining[0] != "--unknown-flag" {
-		t.Errorf("unknown flag: remaining = %v, want [--unknown-flag]", remaining)
+	if ExitCodeForError(cliFlagParseError) != ExitUsage {
+		t.Fatalf("unknown flag exit code = %d, want %d", ExitCodeForError(cliFlagParseError), ExitUsage)
+	}
+	if len(remaining) != 0 {
+		t.Fatalf("unknown flag remaining arguments = %v, want none", remaining)
 	}
 }
 
-func TestParseCLIGlobalFlags_CommandSetsCommandSeen(t *testing.T) {
-	// After "search" (non-flag arg), commandSeen=true, so -h goes to remaining
+func TestParseCLIGlobalFlags_ShortHelpAfterCommandPrintsHelp(t *testing.T) {
+	originalComplete := cliEarlyActionComplete
+	t.Cleanup(func() { cliEarlyActionComplete = originalComplete })
 	remaining := ParseCLIGlobalFlags([]string{"search", "-h"})
-	found := false
-	for _, r := range remaining {
-		if r == "-h" {
-			found = true
-		}
-	}
-	if !found {
-		t.Errorf("-h after command: expected in remaining, got %v", remaining)
+	if !cliEarlyActionComplete || len(remaining) != 0 {
+		t.Fatalf("-h after command: early=%t, remaining=%v; want early help and no arguments", cliEarlyActionComplete, remaining)
 	}
 }
 
-func TestParseCLIGlobalFlags_TokenNoValue_Skips(t *testing.T) {
-	orig := apiTokenFlag
-	t.Cleanup(func() { apiTokenFlag = orig })
+func TestParseCLIGlobalFlags_TokenNoValueIsUsageError(t *testing.T) {
+	originalError := cliFlagParseError
+	t.Cleanup(func() { cliFlagParseError = originalError })
 	ParseCLIGlobalFlags([]string{"--token"})
+	if ExitCodeForError(cliFlagParseError) != ExitUsage {
+		t.Fatalf("--token without a value exit code = %d, want %d", ExitCodeForError(cliFlagParseError), ExitUsage)
+	}
 }
 
-func TestParseCLIGlobalFlags_OutputNoValue_Skips(t *testing.T) {
-	orig := outputFormatFlag
-	t.Cleanup(func() { outputFormatFlag = orig })
-	ParseCLIGlobalFlags([]string{"--output"})
+func TestParseCLIGlobalFlags_FormatNoValueIsUsageError(t *testing.T) {
+	originalError := cliFlagParseError
+	t.Cleanup(func() { cliFlagParseError = originalError })
+	ParseCLIGlobalFlags([]string{"--format"})
+	if ExitCodeForError(cliFlagParseError) != ExitUsage {
+		t.Fatalf("--format without a value exit code = %d, want %d", ExitCodeForError(cliFlagParseError), ExitUsage)
+	}
 }
 
 func TestParseCLIGlobalFlags_ColorNoValueIsUsageError(t *testing.T) {
@@ -624,14 +609,5 @@ func TestParseCLIGlobalFlags_LangNoValueIsUsageError(t *testing.T) {
 	ParseCLIGlobalFlags([]string{"--lang"})
 	if ExitCodeForError(cliFlagParseError) != ExitUsage {
 		t.Fatalf("--lang without a value exit code = %d, want %d", ExitCodeForError(cliFlagParseError), ExitUsage)
-	}
-}
-
-func TestParseCLIGlobalFlags_TimeoutNoValueIsUsageError(t *testing.T) {
-	origErr := cliFlagParseError
-	t.Cleanup(func() { cliFlagParseError = origErr })
-	ParseCLIGlobalFlags([]string{"--timeout"})
-	if ExitCodeForError(cliFlagParseError) != ExitUsage {
-		t.Fatalf("--timeout without a value exit code = %d, want %d", ExitCodeForError(cliFlagParseError), ExitUsage)
 	}
 }

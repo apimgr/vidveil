@@ -3,8 +3,9 @@ name: Release
 on:
   push:
     tags:
-      - 'v*'
-      - '[0-9]*.[0-9]*.[0-9]*'
+      - '[vV][0-9]*'
+      - '[0-9]*'
+      - '!*-beta'
   workflow_dispatch: {}
 
 concurrency:
@@ -51,6 +52,21 @@ jobs:
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Verify immutable release tag
+        run: |
+          tag="${GITEA_REF_NAME}"
+          if ! [[ "$tag" =~ ^[vV]?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::Stable release tags must be MAJOR.MINOR.PATCH with an optional leading v or V and no leading zeroes."
+            exit 1
+          fi
+          tag_commit=$(git rev-parse "refs/tags/$tag^{commit}")
+          if [ "$tag_commit" != "$(git rev-parse HEAD)" ]; then
+            echo "::error::Release tag '$tag' does not point at the checked-out commit."
+            exit 1
+          fi
 
       - name: Initialize project temp and shared Go caches
         run: |
@@ -78,8 +94,10 @@ jobs:
           go run ./src/specgen --check --output-dir "$RUN_DIR/generated-api"
 
       - name: Set build info
+        env:
+          SECRET_OFFICIAL_SITE: ${{ secrets.OFFICIAL_SITE }}
         run: |
-          echo "VERSION=${GITEA_REF_NAME#v}" >> "$GITEA_ENV"
+          echo "VERSION=${GITEA_REF_NAME#[vV]}" >> "$GITEA_ENV"
           echo "COMMIT_ID=$(git rev-parse --short=7 HEAD)" >> "$GITEA_ENV"
           BUILD_EPOCH=$(date -u +%s)
           echo "BUILD_EPOCH=${BUILD_EPOCH}" >> "$GITEA_ENV"
@@ -87,11 +105,17 @@ jobs:
           echo "BUILD_DATE=$BUILD_DATE" >> "$GITEA_ENV"
           # OFFICIAL_SITE (optional): site.txt wins; otherwise use repository secrets or leave empty
           # Never guess or assume - must be explicitly defined by user
-          if [ -f site.txt ]; then
-            echo "OFFICIAL_SITE=$(cat site.txt)" >> "$GITEA_ENV"
-          else
-            echo "OFFICIAL_SITE=${{ secrets.OFFICIAL_SITE }}" >> "$GITEA_ENV"
+          if [ -f site.txt ]; then SITE="$(head -n 1 site.txt)"; else SITE="${SECRET_OFFICIAL_SITE}"; fi
+          # One line, empty or an http(s) URL without quotes, spaces or shell characters.
+          # Treat the value as data for -ldflags and the environment file, never shell source.
+          case "$SITE" in
+            ""|http://*|https://*) ;;
+            *) echo "::error::OFFICIAL_SITE must be an http(s) URL"; exit 1 ;;
+          esac
+          if printf '%s' "$SITE" | grep -q '[^A-Za-z0-9._~:/?#@!&()*+,;=%-]'; then
+            echo "::error::OFFICIAL_SITE has characters outside a URL"; exit 1
           fi
+          printf 'OFFICIAL_SITE=%s\n' "$SITE" >> "$GITEA_ENV"
 
       - name: Build server
         env:
@@ -99,7 +123,7 @@ jobs:
           GOARCH: ${{ matrix.goarch }}
           CGO_ENABLED: 0
         run: |
-          LDFLAGS="-s -w -X 'main.Version=${{ env.VERSION }}' -X 'main.CommitID=${{ env.COMMIT_ID }}' -X 'main.BuildEpoch=${{ env.BUILD_EPOCH }}' -X 'main.OfficialSite=${{ env.OFFICIAL_SITE }}'"
+          LDFLAGS="-s -w -X 'main.Version=${{ env.VERSION }}' -X 'main.CommitID=${{ env.COMMIT_ID }}' -X 'main.BuildEpoch=${{ env.BUILD_EPOCH }}' -X 'main.OfficialSite=$OFFICIAL_SITE'"
           go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "${{ env.PROJECT_TMP_DIR }}/go/release/${{ env.PROJECT_NAME }}-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}" ./src
 
       # CLI build - only if src/client/ directory exists
@@ -110,7 +134,7 @@ jobs:
           GOARCH: ${{ matrix.goarch }}
           CGO_ENABLED: 0
         run: |
-          LDFLAGS="-s -w -X 'main.Version=${{ env.VERSION }}' -X 'main.CommitID=${{ env.COMMIT_ID }}' -X 'main.BuildEpoch=${{ env.BUILD_EPOCH }}' -X 'main.OfficialSite=${{ env.OFFICIAL_SITE }}'"
+          LDFLAGS="-s -w -X 'main.Version=${{ env.VERSION }}' -X 'main.CommitID=${{ env.COMMIT_ID }}' -X 'main.BuildEpoch=${{ env.BUILD_EPOCH }}' -X 'main.OfficialSite=$OFFICIAL_SITE'"
           go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "${{ env.PROJECT_TMP_DIR }}/go/release/${{ env.PROJECT_NAME }}-cli-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}" ./src/client
 
       - name: Build GUI client
@@ -120,7 +144,7 @@ jobs:
           GOARCH: ${{ matrix.goarch }}
           CGO_ENABLED: 0
         run: |
-          LDFLAGS="-s -w -X 'main.Version=${{ env.VERSION }}' -X 'main.CommitID=${{ env.COMMIT_ID }}' -X 'main.BuildEpoch=${{ env.BUILD_EPOCH }}' -X 'main.OfficialSite=${{ env.OFFICIAL_SITE }}'"
+          LDFLAGS="-s -w -X 'main.Version=${{ env.VERSION }}' -X 'main.CommitID=${{ env.COMMIT_ID }}' -X 'main.BuildEpoch=${{ env.BUILD_EPOCH }}' -X 'main.OfficialSite=$OFFICIAL_SITE'"
           go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o "${{ env.PROJECT_TMP_DIR }}/go/release/${{ env.PROJECT_NAME }}-cli-gui-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}" ./src/client
 
       - name: Upload server artifact
@@ -148,11 +172,17 @@ jobs:
           if [ -n "$RUN_DIR" ] && [ -d "$RUN_DIR" ]; then
             rm -r -- "$RUN_DIR"
           fi
+          if [ -n "$PROJECT_TMP_DIR" ] && [ -d "$PROJECT_TMP_DIR/go/release" ]; then
+            rm -r -- "$PROJECT_TMP_DIR/go/release"
+          fi
 
 
   release:
     needs: build
     runs-on: ubuntu-26.04
+    container:
+      image: casjaysdev/go:latest
+      options: "--user 0:0"
     permissions:
       contents: write
 
@@ -187,16 +217,9 @@ jobs:
       - name: Set version
         run: |
           TAG="${GITEA_REF_NAME}"
-          # VERSION for version.txt (strip v if present)
-          echo "VERSION=${TAG#v}" >> "$GITEA_ENV"
-          # RELEASE_TAG: add v prefix only if semver without v
-          if [[ "$TAG" == v* ]]; then
-            echo "RELEASE_TAG=$TAG" >> "$GITEA_ENV"
-          elif [[ "$TAG" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]]; then
-            echo "RELEASE_TAG=v$TAG" >> "$GITEA_ENV"
-          else
-            echo "RELEASE_TAG=$TAG" >> "$GITEA_ENV"
-          fi
+          # Stable release tags accept MAJOR.MINOR.PATCH with or without a leading v or V.
+          echo "VERSION=${TAG#[vV]}" >> "$GITEA_ENV"
+          echo "RELEASE_TAG=$TAG" >> "$GITEA_ENV"
 
       - name: Create version.txt
         run: echo "${{ env.VERSION }}" > "$PROJECT_TMP_DIR/go/release/version.txt"
@@ -211,10 +234,7 @@ jobs:
       - name: Generate SBOM (CycloneDX)
         run: |
           SBOM_FILE="${PROJECT_NAME}-${VERSION}-sbom.cdx.json"
-          docker run --rm -v "$PWD":/app -v "$PROJECT_TMP_DIR:$PROJECT_TMP_DIR" -w /app \
-            -e GOMODCACHE="$PROJECT_TMP_DIR/go/mod" -e GOCACHE="$PROJECT_TMP_DIR/go/build" \
-            -e GOFLAGS=-buildvcs=false casjaysdev/go:latest \
-            cyclonedx-gomod mod -json -output "$PROJECT_TMP_DIR/go/release/$SBOM_FILE"
+          cyclonedx-gomod mod -json -output "$PROJECT_TMP_DIR/go/release/$SBOM_FILE"
 
       - name: Generate checksums
         run: |
@@ -222,8 +242,21 @@ jobs:
           find . -maxdepth 1 -type f ! -name 'sha256.txt' ! -name 'sha512.txt' -printf '%f\0' | LC_ALL=C sort -z | xargs -0 sha256sum > sha256.txt
           find . -maxdepth 1 -type f ! -name 'sha256.txt' ! -name 'sha512.txt' -printf '%f\0' | LC_ALL=C sort -z | xargs -0 sha512sum > sha512.txt
 
+      - name: Generate release notes
+        run: |
+          git fetch --quiet --tags --unshallow 2>/dev/null || git fetch --quiet --tags
+          PREV="$(git describe --tags --abbrev=0 --match 'v[0-9]*' "${{ env.RELEASE_TAG }}^" 2>/dev/null || true)"
+          RANGE="${PREV:+$PREV..}${{ env.RELEASE_TAG }}"
+          {
+            echo "## Changes"
+            git log --no-merges --format='- %s (%h)' "$RANGE"
+            BREAKING="$(git log --no-merges --format='- %s (%h)' --grep='BREAKING CHANGE' "$RANGE")"
+            if [ -n "$BREAKING" ]; then echo; echo "## Breaking changes"; echo "$BREAKING"; fi
+          } > release-notes.md
+
       - name: Create Release
         uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64  # v3.0.3
         with:
           tag_name: ${{ env.RELEASE_TAG }}
           files: ${{ env.PROJECT_TMP_DIR }}/go/release/*
+          body_path: release-notes.md

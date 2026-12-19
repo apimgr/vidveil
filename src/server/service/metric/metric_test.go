@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/go-chi/chi/v5"
 	"github.com/apimgr/vidveil/src/common/authpad"
 	"github.com/apimgr/vidveil/src/config"
+	"github.com/go-chi/chi/v5"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 )
 
@@ -354,6 +354,19 @@ func TestInstrumentMiddlewarePassesThrough(t *testing.T) {
 	}
 	if rr.Code != http.StatusOK {
 		t.Errorf("expected status 200, got %d", rr.Code)
+	}
+}
+
+func TestNormalizeHTTPMethodBoundsMethodLabels(t *testing.T) {
+	for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodDelete, http.MethodPatch, http.MethodOptions, http.MethodHead} {
+		if got := normalizeHTTPMethod(method); got != method {
+			t.Errorf("normalizeHTTPMethod(%q) = %q, want unchanged method", method, got)
+		}
+	}
+	for _, method := range []string{"BREW", "X-UNBOUNDED-CLIENT-METHOD", ""} {
+		if got := normalizeHTTPMethod(method); got != "OTHER" {
+			t.Errorf("normalizeHTTPMethod(%q) = %q, want OTHER", method, got)
+		}
 	}
 }
 
@@ -780,7 +793,7 @@ func TestGrafanaDashboardIncludesEveryExportedMetricFamily(t *testing.T) {
 		"vidveil_auth_attempts_total", "vidveil_owner_tokens_active",
 		"vidveil_cache_hits_total", "vidveil_cache_misses_total", "vidveil_cache_evictions_total", "vidveil_cache_size", "vidveil_cache_bytes",
 		"vidveil_scheduler_tasks_total", "vidveil_scheduler_task_duration_seconds", "vidveil_scheduler_tasks_running", "vidveil_scheduler_last_run_timestamp",
-		"vidveil_ratelimit_requests_total", "vidveil_ratelimit_blocked_total", "vidveil_contact_blocked_total",
+		"vidveil_ratelimit_requests_total", "vidveil_ratelimit_blocked_total", "vidveil_contact_blocked_total", "vidveil_remote_log_dropped_events_total",
 		"vidveil_system_cpu_usage_percent", "vidveil_system_memory_usage_percent", "vidveil_system_memory_used_bytes", "vidveil_system_memory_total_bytes", "vidveil_system_disk_usage_percent", "vidveil_system_disk_used_bytes", "vidveil_system_disk_total_bytes",
 		"vidveil_go_goroutines", "vidveil_go_mem_alloc_bytes", "vidveil_go_mem_sys_bytes", "vidveil_go_gc_runs_total", "vidveil_go_gc_pause_total_seconds",
 		"vidveil_tor_enabled", "vidveil_tor_running", "vidveil_tor_circuit_established", "vidveil_tor_requests_total",

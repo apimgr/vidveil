@@ -62,8 +62,26 @@ func handleMaintenanceToken(arg, configDir, dataDir string) error {
 func listAPITokens(db *database.AppDatabase) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	return db.Read(ctx, func(readCtx context.Context, readDB dbstore.Reader) error {
-		rows, err := readDB.QueryContext(readCtx, `
+	var tokens []apiTokenSummary
+	if err := db.Read(ctx, func(readCtx context.Context, readDB dbstore.Reader) error {
+		var err error
+		tokens, err = queryAPITokenSummaries(readCtx, readDB)
+		return err
+	}); err != nil {
+		return err
+	}
+	return printAPITokenSummaries(tokens)
+}
+
+type apiTokenSummary struct {
+	prefix, kind, ownerID, name string
+	createdAt                   int64
+	expiresAt, lastUsedAt       sql.NullInt64
+	revokedAt                   sql.NullInt64
+}
+
+func queryAPITokenSummaries(ctx context.Context, readDB dbstore.Reader) ([]apiTokenSummary, error) {
+	rows, err := readDB.QueryContext(ctx, `
 		SELECT token_prefix,
 		       kind,
 	       COALESCE(owner_id, ''),
@@ -74,49 +92,51 @@ func listAPITokens(db *database.AppDatabase) error {
 		       revoked_at
 		FROM api_tokens
 		ORDER BY created_at DESC`)
-		if err != nil {
-			return fmt.Errorf("query tokens: %w", err)
-		}
-		defer func() { _ = rows.Close() }()
+	if err != nil {
+		return nil, fmt.Errorf("query tokens: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
 
-		w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-		defer func() { _ = w.Flush() }()
-		_, _ = fmt.Fprintln(w, "PREFIX\tKIND\tOWNER\tNAME\tCREATED\tEXPIRES\tLAST USED\tSTATUS")
+	var tokens []apiTokenSummary
+	for rows.Next() {
+		var token apiTokenSummary
+		if err := rows.Scan(&token.prefix, &token.kind, &token.ownerID, &token.name, &token.createdAt,
+			&token.expiresAt, &token.lastUsedAt, &token.revokedAt); err != nil {
+			return nil, fmt.Errorf("scan token: %w", err)
+		}
+		tokens = append(tokens, token)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read tokens: %w", err)
+	}
+	return tokens, nil
+}
 
-		count := 0
-		for rows.Next() {
-			var prefix, kind, ownerID, name string
-			var createdAt int64
-			var expiresAt, lastUsedAt, revokedAt sql.NullInt64
-			if err := rows.Scan(&prefix, &kind, &ownerID, &name, &createdAt,
-				&expiresAt, &lastUsedAt, &revokedAt); err != nil {
-				return fmt.Errorf("scan token: %w", err)
-			}
-			status := "active"
-			if revokedAt.Valid {
-				status = "revoked"
-			} else if expiresAt.Valid && expiresAt.Int64 <= time.Now().Unix() {
-				status = "expired"
-			}
-			_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-				prefix,
-				kind,
-				ownerID,
-				name,
-				formatUnixTime(createdAt),
-				formatOptionalUnixTime(expiresAt),
-				formatOptionalUnixTime(lastUsedAt),
-				status)
-			count++
-		}
-		if err := rows.Err(); err != nil {
-			return fmt.Errorf("read tokens: %w", err)
-		}
-		if count == 0 {
-			fmt.Println("No API tokens.")
-		}
+func printAPITokenSummaries(tokens []apiTokenSummary) error {
+	if len(tokens) == 0 {
+		fmt.Println("No API tokens.")
 		return nil
-	})
+	}
+	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	defer func() { _ = w.Flush() }()
+	_, _ = fmt.Fprintln(w, "PREFIX\tKIND\tOWNER\tNAME\tCREATED\tEXPIRES\tLAST USED\tSTATUS")
+	for _, token := range tokens {
+		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+			token.prefix, token.kind, token.ownerID, token.name,
+			formatUnixTime(token.createdAt), formatOptionalUnixTime(token.expiresAt),
+			formatOptionalUnixTime(token.lastUsedAt), apiTokenStatus(token))
+	}
+	return nil
+}
+
+func apiTokenStatus(token apiTokenSummary) string {
+	if token.revokedAt.Valid {
+		return "revoked"
+	}
+	if token.expiresAt.Valid && token.expiresAt.Int64 <= time.Now().Unix() {
+		return "expired"
+	}
+	return "active"
 }
 
 // revokeAPIToken revokes one linked token or an entire owner via its primary.
@@ -128,27 +148,9 @@ func revokeAPIToken(db *database.AppDatabase, prefix string) error {
 	// Resolve the prefix to a single token first so an ambiguous or unknown
 	// prefix fails loudly instead of revoking more than the operator asked for.
 	err := db.Read(readCtx, func(ctx context.Context, readDB dbstore.Reader) error {
-		rows, err := readDB.QueryContext(ctx, `
-		SELECT id, COALESCE(owner_id, ''), kind FROM api_tokens
-		WHERE token_prefix = ? AND revoked_at IS NULL
-		ORDER BY created_at DESC`, prefix)
-		if err != nil {
-			return fmt.Errorf("lookup token: %w", err)
-		}
-		defer func() { _ = rows.Close() }()
-		if rows.Next() {
-			if err := rows.Scan(&id, &ownerID, &kind); err != nil {
-				return fmt.Errorf("scan token: %w", err)
-			}
-		} else if err := rows.Err(); err != nil {
-			return fmt.Errorf("read token: %w", err)
-		} else {
-			return fmt.Errorf("no active token with prefix %q", prefix)
-		}
-		if rows.Next() {
-			return fmt.Errorf("multiple active tokens share prefix %q; refusing to revoke an arbitrary token", prefix)
-		}
-		return rows.Err()
+		var err error
+		id, ownerID, kind, err = lookupActiveAPIToken(ctx, readDB, prefix)
+		return err
 	})
 	if err != nil {
 		return err
@@ -157,7 +159,38 @@ func revokeAPIToken(db *database.AppDatabase, prefix string) error {
 	if !promptYesNo(fmt.Sprintf("Revoke token %s? [y/N]: ", prefix)) {
 		return fmt.Errorf("revocation cancelled")
 	}
+	return revokeResolvedAPIToken(db, prefix, id, ownerID, kind)
+}
 
+func lookupActiveAPIToken(ctx context.Context, readDB dbstore.Reader, prefix string) (string, string, string, error) {
+	rows, err := readDB.QueryContext(ctx, `
+		SELECT id, COALESCE(owner_id, ''), kind FROM api_tokens
+		WHERE token_prefix = ? AND revoked_at IS NULL
+		ORDER BY created_at DESC`, prefix)
+	if err != nil {
+		return "", "", "", fmt.Errorf("lookup token: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var id, ownerID, kind string
+	if rows.Next() {
+		if err := rows.Scan(&id, &ownerID, &kind); err != nil {
+			return "", "", "", fmt.Errorf("scan token: %w", err)
+		}
+	} else if err := rows.Err(); err != nil {
+		return "", "", "", fmt.Errorf("read token: %w", err)
+	} else {
+		return "", "", "", fmt.Errorf("no active token with prefix %q", prefix)
+	}
+	if rows.Next() {
+		return "", "", "", fmt.Errorf("multiple active tokens share prefix %q; refusing to revoke an arbitrary token", prefix)
+	}
+	if err := rows.Err(); err != nil {
+		return "", "", "", err
+	}
+	return id, ownerID, kind, nil
+}
+
+func revokeResolvedAPIToken(db *database.AppDatabase, prefix, id, ownerID, kind string) error {
 	writeCtx, cancelWrite := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancelWrite()
 	query := `UPDATE api_tokens SET revoked_at = ?, revoked_reason = ? WHERE id = ? AND revoked_at IS NULL`
@@ -167,7 +200,7 @@ func revokeAPIToken(db *database.AppDatabase, prefix string) error {
 		args = []any{time.Now().Unix(), "operator_action", ownerID}
 	}
 	var affected int64
-	err = db.Write(writeCtx, func(tx *sql.Tx) error {
+	err := db.Write(writeCtx, func(tx *sql.Tx) error {
 		result, err := tx.ExecContext(writeCtx, query, args...)
 		if err != nil {
 			return fmt.Errorf("revoke token: %w", err)

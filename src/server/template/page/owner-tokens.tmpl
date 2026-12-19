@@ -84,7 +84,7 @@
                                     <button type="submit" class="btn btn-secondary">{{ t "owner_tokens.save" }}</button>
                                 </form>
                             </details>
-                            <details class=" ">
+                            <details>
                                 <summary class="btn btn-danger">{{ t "owner_tokens.revoke" }}</summary>
                                 <form method="post" action="{{.RevokeURL}}">{{if $.CSRFToken}}<input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">{{end}}<button type="submit" class="btn btn-danger">{{ t "owner_tokens.confirm_revoke" }}</button>
                                 </form>
@@ -140,7 +140,7 @@
                         <p>{{ t "owner_tokens.restore_saved_warning" }}</p>
                         <form method="post" action="{{$.PathPrefix}}/server/preferences/token/restore">{{if .CSRFToken}}<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">{{end}}
                             <label for="owner-token-restore">{{ t "owner_tokens.primary_token" }}</label>
-                            <input class="form-input" id="owner-token-restore" name="token" type="password" autocomplete="off" placeholder="{{ t "owner_tokens.paste_hint" }}" required>
+                            <input class="form-input" id="owner-token-restore" name="token" type="password" autocomplete="off" required>
                             <button type="submit" class="btn btn-primary">{{ t "owner_tokens.restore_identity" }}</button>
                         </form>
                     </details>
@@ -177,7 +177,7 @@
             <h2 class="section-card-title" id="restore-token-heading">{{ t "owner_tokens.restore_identity" }}</h2>
             <form method="post" action="{{.PathPrefix}}/server/preferences/token/restore" >{{if .CSRFToken}}<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">{{end}}
                 <label for="owner-token-restore">{{ t "owner_tokens.primary_token" }}</label>
-                <input id="owner-token-restore" name="token" type="password" autocomplete="off" placeholder="{{ t "owner_tokens.paste_hint" }}" required>
+                <input id="owner-token-restore" name="token" type="password" autocomplete="off" required>
                 <button type="submit" class="btn btn-primary">{{ t "owner_tokens.restore_identity" }}</button>
             </form>
         </section>

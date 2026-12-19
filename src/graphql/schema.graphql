@@ -1,49 +1,53 @@
 """Read-only root operations for VidVeil APIs."""
 type Query {
   """Reads the corresponding VidVeil service data."""
-  search(query: String!, page: Int, engines: String): SearchResult!
+  searchVideos(q: String!, page: Int, engines: String, showAi: String, previewFirst: String, sort: String, quality: String, minQuality: Int, duration: String, minDuration: Int, session: String, nocache: String, display: String, displayOffset: Int): SearchResult!
   """Reads the corresponding VidVeil service data."""
-  searchBatch(queries: [BatchQueryInput!]!): JSONResult!
+  searchRSSFeed(q: String!, page: Int, engines: String): String!
+  """Reads the corresponding VidVeil service data."""
+  searchAtomFeed(q: String!, page: Int, engines: String): String!
+  """Reads the corresponding VidVeil service data."""
+  batchSearch(queries: [BatchQueryInput!]!): [BatchSearchItem!]!
   """Reads the corresponding VidVeil service data."""
   bangs: [Bang!]!
   """Reads the corresponding VidVeil service data."""
-  autocomplete(prefix: String!): [Bang!]!
+  autocompleteBangs(q: String!): Autocomplete!
   """Reads the corresponding VidVeil service data."""
   engines: [Engine!]!
   """Reads the corresponding VidVeil service data."""
   health: Health!
   """Reads the corresponding VidVeil service data."""
-  engineHealth: JSONResult!
+  engineHealth: [EngineHealth!]!
   """Reads the corresponding VidVeil service data."""
-  engineDetails(name: String!): JSONResult!
+  engineDetails(name: String!): Engine!
   """Reads the corresponding VidVeil service data."""
-  stats: JSONResult!
+  serverStats: ServerStats!
   """Reads the corresponding VidVeil service data."""
-  version: JSONResult!
+  serverVersion: ServerVersion!
   """Reads the corresponding VidVeil service data."""
-  healthz: JSONResult!
+  homepageData: Homepage!
   """Reads the corresponding VidVeil service data."""
-  serverAbout: JSONResult!
+  apiRoot: Autodiscover!
   """Reads the corresponding VidVeil service data."""
-  serverPrivacy: JSONResult!
+  autodiscover: Autodiscover!
   """Reads the corresponding VidVeil service data."""
-  serverDpo: JSONResult!
+  serverAbout: ServerAbout!
   """Reads the corresponding VidVeil service data."""
-  serverContact: JSONResult!
+  serverPrivacy: ServerPrivacy!
   """Reads the corresponding VidVeil service data."""
-  serverHelp: JSONResult!
+  serverHelp: ServerHelp!
   """Reads the corresponding VidVeil service data."""
-  serverHelpMcp: JSONResult!
+  serverHelpMCP: ServerHelpMCP!
   """Reads the corresponding VidVeil service data."""
-  serverTerms: JSONResult!
+  serverTerms: ServerTerms!
   """Reads the corresponding VidVeil service data."""
-  serverSecurity: JSONResult!
+  serverSecurity: ServerSecurity!
   """Reads the corresponding VidVeil service data."""
-  serverSecurityPolicy: JSONResult!
+  serverSecurityPolicy: ServerSecurityPolicy!
   """Reads the corresponding VidVeil service data."""
-  serverSecurityThanks: JSONResult!
+  serverSecurityThanks: ServerSecurityThanks!
   """Reads the corresponding VidVeil service data."""
-  openAPI: JSONResult!
+  serverDPO: ServerDPO!
 }
 
 """Structured data returned by a VidVeil API operation."""
@@ -51,15 +55,31 @@ type SearchResult {
   """A value returned in the API result."""
   query: String!
   """A value returned in the API result."""
+  searchQuery: String
+  """A value returned in the API result."""
   results: [VideoResult!]!
   """A value returned in the API result."""
   enginesUsed: [String!]!
   """A value returned in the API result."""
   enginesFailed: [String!]!
   """A value returned in the API result."""
-  searchTimeMs: Int!
+  searchTimeMs: Int64!
   """A value returned in the API result."""
-  pagination: Pagination!
+  hasBang: Boolean
+  """A value returned in the API result."""
+  bangEngines: [String!]
+  """A value returned in the API result."""
+  cached: Boolean
+  """A value returned in the API result."""
+  engineStats: [SearchEngineStatEntry!]!
+  """A value returned in the API result."""
+  relatedSearches: [String!]
+  """A value returned in the API result."""
+  spellSuggestion: String
+  """A value returned in the API result."""
+  invalidBang: String
+  """A value returned in the API result."""
+  display: SearchDisplay
 }
 
 """Structured data returned by a VidVeil API operation."""
@@ -73,19 +93,63 @@ type VideoResult {
   """A value returned in the API result."""
   thumbnail: String!
   """A value returned in the API result."""
-  duration: Int!
+  previewUrl: String
   """A value returned in the API result."""
-  durationStr: String!
+  downloadUrl: String
   """A value returned in the API result."""
-  views: Int!
+  duration: String!
   """A value returned in the API result."""
-  viewsStr: String!
+  durationSeconds: Int!
+  """A value returned in the API result."""
+  views: String!
+  """A value returned in the API result."""
+  viewsCount: Int64!
+  """A value returned in the API result."""
+  rating: Float
+  """A value returned in the API result."""
+  quality: String
   """A value returned in the API result."""
   source: String!
   """A value returned in the API result."""
   sourceDisplay: String!
   """A value returned in the API result."""
-  description: String!
+  published: String
+  """A value returned in the API result."""
+  description: String
+  """A value returned in the API result."""
+  tags: [String!]
+  """A value returned in the API result."""
+  performer: String
+}
+
+"""Structured data returned by a VidVeil API operation."""
+type SearchEngineStatEntry {
+  """A value returned in the API result."""
+  key: String!
+  """A value returned in the API result."""
+  value: SearchEngineStat!
+}
+
+"""Structured data returned by a VidVeil API operation."""
+type SearchEngineStat {
+  """A value returned in the API result."""
+  responseTimeMs: Int64!
+  """A value returned in the API result."""
+  resultCount: Int!
+  """A value returned in the API result."""
+  error: String
+}
+
+"""Structured data returned by a VidVeil API operation."""
+type SearchDisplay {
+  """A value returned in the API result."""
+  searchTime: String!
+  """A value returned in the API result."""
+  resultCount: Int!
+  """A value returned in the API result."""
+  resultCountText: String!
+  """A value returned in the API result."""
+  resultCountFormats: [String!]!
 }
 
 """Structured data returned by a VidVeil API operation."""
@@ -114,32 +178,482 @@ type Engine {
   tier: Int!
   """A value returned in the API result."""
   features: [String!]!
+  """A value returned in the API result."""
+  capabilities: EngineCapabilities
+  """A value returned in the API result."""
+  privacy: EnginePrivacy!
 }
 
 """Structured data returned by a VidVeil API operation."""
-type Pagination {
+type EngineCapabilities {
   """A value returned in the API result."""
-  page: Int!
+  hasPreview: Boolean!
   """A value returned in the API result."""
-  limit: Int!
+  hasDownload: Boolean!
   """A value returned in the API result."""
-  total: Int!
+  hasDuration: Boolean!
   """A value returned in the API result."""
-  pages: Int!
+  hasViews: Boolean!
+}
+
+"""Structured data returned by a VidVeil API operation."""
+type EnginePrivacy {
+  """A value returned in the API result."""
+  requiresJS: Boolean!
+  """A value returned in the API result."""
+  setsCookies: Boolean!
+  """A value returned in the API result."""
+  hasTracking: Boolean!
+}
+
+"""Structured data returned by a VidVeil API operation."""
+type EngineHealth {
+  """A value returned in the API result."""
+  name: String!
+  """A value returned in the API result."""
+  displayName: String!
+  """A value returned in the API result."""
+  enabled: Boolean!
+  """A value returned in the API result."""
+  available: Boolean!
+  """A value returned in the API result."""
+  features: [String!]!
+  """A value returned in the API result."""
+  tier: Int!
+  """A value returned in the API result."""
+  capabilities: EngineCapabilities
+  """A value returned in the API result."""
+  privacy: EnginePrivacy!
+  """A value returned in the API result."""
+  health: EngineHealthData!
+}
+
+"""Structured data returned by a VidVeil API operation."""
+type EngineHealthData {
+  """A value returned in the API result."""
+  circuitState: String!
+  """A value returned in the API result."""
+  circuitFailures: Int!
+  """A value returned in the API result."""
+  lastFailureAt: String!
+  """A value returned in the API result."""
+  totalSuccesses: UInt64!
+  """A value returned in the API result."""
+  totalFailures: UInt64!
+  """A value returned in the API result."""
+  lastSuccessAt: String!
+  """A value returned in the API result."""
+  avgLatencyMs: Int!
+  """A value returned in the API result."""
+  uptimePct: Float!
+  """A value returned in the API result."""
+  rateLimitedUntil: String!
+  """A value returned in the API result."""
+  isRateLimited: Boolean!
 }
 
 """Structured data returned by a VidVeil API operation."""
 type Health {
   """A value returned in the API result."""
+  project: HealthProject!
+  """A value returned in the API result."""
   status: String!
   """A value returned in the API result."""
-  enginesEnabled: Int!
+  pendingRestart: Boolean
+  """A value returned in the API result."""
+  restartReason: [String!]
+  """A value returned in the API result."""
+  degradedReasons: [String!]
+  """A value returned in the API result."""
+  maintenance: HealthMaintenance
+  """A value returned in the API result."""
+  version: String!
+  """A value returned in the API result."""
+  goVersion: String!
+  """A value returned in the API result."""
+  build: HealthBuild!
+  """A value returned in the API result."""
+  uptime: String!
+  """A value returned in the API result."""
+  mode: String!
+  """A value returned in the API result."""
+  dbType: String!
+  """A value returned in the API result."""
+  dbLocality: String!
+  """A value returned in the API result."""
+  timestamp: String!
+  """A value returned in the API result."""
+  features: HealthFeatures!
+  """A value returned in the API result."""
+  checks: [HealthCheckEntry!]!
+  """A value returned in the API result."""
+  stats: [HealthStatEntry!]!
 }
 
 """Structured data returned by a VidVeil API operation."""
-type JSONResult {
-  """The JSON response from the corresponding REST read operation."""
-  json: String!
+type HealthProject {
+  """A value returned in the API result."""
+  name: String!
+  """A value returned in the API result."""
+  tagline: String!
+  """A value returned in the API result."""
+  description: String!
+}
+
+"""Structured data returned by a VidVeil API operation."""
+type HealthBuild {
+  """A value returned in the API result."""
+  commit: String!
+  """A value returned in the API result."""
+  date: String!
+}
+
+"""Structured data returned by a VidVeil API operation."""
+type HealthFeatures {
+  """A value returned in the API result."""
+  tor: HealthOverlay!
+  """A value returned in the API result."""
+  i2p: HealthI2P!
+  """A value returned in the API result."""
+  geoip: String!
+  """A value returned in the API result."""
+  cache: HealthFallback!
+  """A value returned in the API result."""
+  database: HealthFallback
+}
+
+"""Structured data returned by a VidVeil API operation."""
+type HealthOverlay {
+  """A value returned in the API result."""
+  enabled: Boolean!
+  """A value returned in the API result."""
+  running: Boolean!
+  """A value returned in the API result."""
+  state: String!
+  """A value returned in the API result."""
+  status: String!
+  """A value returned in the API result."""
+  hostname: String!
+}
+
+"""Structured data returned by a VidVeil API operation."""
+type HealthI2P {
+  """A value returned in the API result."""
+  enabled: Boolean!
+  """A value returned in the API result."""
+  running: Boolean!
+  """A value returned in the API result."""
+  state: String!
+  """A value returned in the API result."""
+  status: String!
+  """A value returned in the API result."""
+  hostname: String!
+  """A value returned in the API result."""
+  provider: String!
+}
+
+"""Structured data returned by a VidVeil API operation."""
+type HealthFallback {
+  """A value returned in the API result."""
+  fallback: Boolean!
+}
+
+"""Structured data returned by a VidVeil API operation."""
+type HealthCheckEntry {
+  """A value returned in the API result."""
+  name: String!
+  """A value returned in the API result."""
+  status: String!
+  """A value returned in the API result."""
+  message: String!
+}
+
+"""Structured data returned by a VidVeil API operation."""
+type HealthStatEntry {
+  """A value returned in the API result."""
+  name: String!
+  """A value returned in the API result."""
+  value: UInt64!
+}
+
+"""Structured data returned by a VidVeil API operation."""
+type HealthMaintenance {
+  """A value returned in the API result."""
+  reason: String!
+  """A value returned in the API result."""
+  message: String!
+  """A value returned in the API result."""
+  since: String!
+  """A value returned in the API result."""
+  selfHealing: HealthSelfHealing!
+}
+
+"""Structured data returned by a VidVeil API operation."""
+type HealthSelfHealing {
+  """A value returned in the API result."""
+  enabled: Boolean!
+  """A value returned in the API result."""
+  exhausted: Boolean!
+  """A value returned in the API result."""
+  attempts: UInt64!
+  """A value returned in the API result."""
+  lastAttempt: String
+  """A value returned in the API result."""
+  nextAttempt: String
+}
+
+"""Structured data returned by a VidVeil API operation."""
+scalar UInt64
+
+"""Structured data returned by a VidVeil API operation."""
+scalar Int64
+
+"""Structured data returned by a VidVeil API operation."""
+type ServerStats {
+  """A value returned in the API result."""
+  enginesEnabled: Int!
+  """A value returned in the API result."""
+  enginesTotal: Int!
+}
+
+"""Structured data returned by a VidVeil API operation."""
+type ServerVersion {
+  """A value returned in the API result."""
+  version: String!
+  """A value returned in the API result."""
+  commit: String!
+  """A value returned in the API result."""
+  buildDate: String!
+  """A value returned in the API result."""
+  officialSite: String!
+}
+
+"""Structured data returned by a VidVeil API operation."""
+type Homepage {
+  """A value returned in the API result."""
+  title: String!
+  """A value returned in the API result."""
+  description: String!
+  """A value returned in the API result."""
+  badge: HomepageBadge
+  """A value returned in the API result."""
+  leadComponent: String!
+  """A value returned in the API result."""
+  actions: [HomepageAction!]!
+  """A value returned in the API result."""
+  stats: [HomepageStat!]!
+  """A value returned in the API result."""
+  sections: [HomepageSection!]!
+}
+
+"""Structured data returned by a VidVeil API operation."""
+type HomepageBadge {
+  """A value returned in the API result."""
+  label: String!
+  """A value returned in the API result."""
+  status: String!
+}
+
+"""Structured data returned by a VidVeil API operation."""
+type HomepageAction {
+  """A value returned in the API result."""
+  id: String!
+  """A value returned in the API result."""
+  label: String!
+  """A value returned in the API result."""
+  url: String!
+  """A value returned in the API result."""
+  primary: Boolean!
+}
+
+"""Structured data returned by a VidVeil API operation."""
+type HomepageStat {
+  """A value returned in the API result."""
+  id: String!
+  """A value returned in the API result."""
+  label: String!
+  """A value returned in the API result."""
+  value: String!
+}
+
+"""Structured data returned by a VidVeil API operation."""
+type HomepageSection {
+  """A value returned in the API result."""
+  id: String!
+  """A value returned in the API result."""
+  title: String!
+  """A value returned in the API result."""
+  description: String!
+  """A value returned in the API result."""
+  items: [HomepageItem!]!
+  """A value returned in the API result."""
+  component: String
+}
+
+"""Structured data returned by a VidVeil API operation."""
+type HomepageItem {
+  """A value returned in the API result."""
+  id: String!
+  """A value returned in the API result."""
+  label: String!
+  """A value returned in the API result."""
+  url: String
+  """A value returned in the API result."""
+  description: String!
+}
+
+"""Structured data returned by a VidVeil API operation."""
+type ServerAbout {
+  """A value returned in the API result."""
+  title: String!
+  """A value returned in the API result."""
+  content: String!
+  """A value returned in the API result."""
+  format: String!
+}
+
+"""Structured data returned by a VidVeil API operation."""
+type ServerTerms {
+  """A value returned in the API result."""
+  title: String!
+  """A value returned in the API result."""
+  content: String!
+  """A value returned in the API result."""
+  format: String!
+}
+
+"""Structured data returned by a VidVeil API operation."""
+type ServerDPO {
+  """A value returned in the API result."""
+  name: String!
+  """A value returned in the API result."""
+  email: String!
+  """A value returned in the API result."""
+  privacyUrl: String
+}
+
+"""Structured data returned by a VidVeil API operation."""
+type ServerSecurityPolicy {
+  """A value returned in the API result."""
+  policy: String!
+}
+
+"""Structured data returned by a VidVeil API operation."""
+type ServerPrivacy {
+  """A value returned in the API result."""
+  policyVersion: String!
+  """A value returned in the API result."""
+  lastUpdated: String!
+  """A value returned in the API result."""
+  summary: PrivacySummary!
+  """A value returned in the API result."""
+  dataCollection: PrivacyCollection!
+  """A value returned in the API result."""
+  clientSideStorage: [String!]!
+  """A value returned in the API result."""
+  serverSideStorage: [String!]!
+  """A value returned in the API result."""
+  cookiesUsed: [String!]!
+  """A value returned in the API result."""
+  thumbnailProxy: Boolean!
+  """A value returned in the API result."""
+  torSupported: Boolean!
+  """A value returned in the API result."""
+  thirdPartySent: String!
+}
+
+"""Structured data returned by a VidVeil API operation."""
+type PrivacySummary {
+  """A value returned in the API result."""
+  dataStoredOnServer: Boolean!
+  """A value returned in the API result."""
+  dataSold: Boolean!
+  """A value returned in the API result."""
+  userControl: Boolean!
+}
+
+"""Structured data returned by a VidVeil API operation."""
+type PrivacyCollection {
+  """A value returned in the API result."""
+  userAccounts: Boolean!
+  """A value returned in the API result."""
+  browserFingerprint: Boolean!
+  """A value returned in the API result."""
+  userProfiles: Boolean!
+  """A value returned in the API result."""
+  thirdPartySharing: Boolean!
+  """A value returned in the API result."""
+  dataSold: Boolean!
+}
+
+"""Structured data returned by a VidVeil API operation."""
+type ServerHelp {
+  """A value returned in the API result."""
+  title: String!
+  """A value returned in the API result."""
+  content: String!
+  """A value returned in the API result."""
+  format: String!
+  """A value returned in the API result."""
+  pages: [HelpPage!]!
+}
+
+"""Structured data returned by a VidVeil API operation."""
+type HelpPage {
+  """A value returned in the API result."""
+  title: String!
+  """A value returned in the API result."""
+  path: String!
+}
+
+"""Structured data returned by a VidVeil API operation."""
+type ServerSecurity {
+  """A value returned in the API result."""
+  contacts: [SecurityContact!]!
+  """A value returned in the API result."""
+  expires: String!
+  """A value returned in the API result."""
+  pgp: SecurityPGP!
+  """A value returned in the API result."""
+  policyUrl: String!
+  """A value returned in the API result."""
+  thanksUrl: String!
+  """A value returned in the API result."""
+  reportUrl: String
+}
+
+"""Structured data returned by a VidVeil API operation."""
+type SecurityContact {
+  """A value returned in the API result."""
+  type: String!
+  """A value returned in the API result."""
+  value: String!
+}
+
+"""Structured data returned by a VidVeil API operation."""
+type SecurityPGP {
+  """A value returned in the API result."""
+  available: Boolean!
+  """A value returned in the API result."""
+  url: String
+  """A value returned in the API result."""
+  fingerprint: String
+}
+
+"""Structured data returned by a VidVeil API operation."""
+type ServerSecurityThanks {
+  """A value returned in the API result."""
+  entries: [SecurityThanksEntry!]!
+}
+
+"""Structured data returned by a VidVeil API operation."""
+type SecurityThanksEntry {
+  """A value returned in the API result."""
+  credit: String!
+  """A value returned in the API result."""
+  date: String!
+  """A value returned in the API result."""
+  severity: String!
 }
 
 """Structured data returned by a VidVeil API operation."""
@@ -150,5 +664,127 @@ input BatchQueryInput {
   page: Int
   """A value returned in the API result."""
   engines: String
+}
+
+"""Structured data returned by a VidVeil API operation."""
+type Autocomplete {
+  """A value returned in the API result."""
+  suggestions: [AutocompleteSuggestion!]!
+  """A value returned in the API result."""
+  type: String!
+  """A value returned in the API result."""
+  replace: String
+}
+
+"""Structured data returned by a VidVeil API operation."""
+type AutocompleteSuggestion {
+  """A value returned in the API result."""
+  term: String!
+  """A value returned in the API result."""
+  type: String!
+  """A value returned in the API result."""
+  bang: String
+  """A value returned in the API result."""
+  engineName: String
+  """A value returned in the API result."""
+  displayName: String
+  """A value returned in the API result."""
+  shortCode: String
+}
+
+"""Structured data returned by a VidVeil API operation."""
+type Autodiscover {
+  """A value returned in the API result."""
+  name: String!
+  """A value returned in the API result."""
+  version: String!
+  """A value returned in the API result."""
+  api: [StringEntry!]!
+  """A value returned in the API result."""
+  urls: [String!]!
+  """A value returned in the API result."""
+  onion: String
+  """A value returned in the API result."""
+  i2p: String
+  """A value returned in the API result."""
+  cliMinVersion: String!
+  """A value returned in the API result."""
+  cliVersions: [CLIVersionEntry!]!
+}
+
+"""Structured data returned by a VidVeil API operation."""
+type StringEntry {
+  """A value returned in the API result."""
+  key: String!
+  """A value returned in the API result."""
+  value: String!
+}
+
+"""Structured data returned by a VidVeil API operation."""
+type CLIVersionEntry {
+  """A value returned in the API result."""
+  key: String!
+  """A value returned in the API result."""
+  value: CLIVersion!
+}
+
+"""Structured data returned by a VidVeil API operation."""
+type CLIVersion {
+  """A value returned in the API result."""
+  version: String!
+  """A value returned in the API result."""
+  sha256: String!
+}
+
+"""Structured data returned by a VidVeil API operation."""
+type ServerHelpMCP {
+  """A value returned in the API result."""
+  enabled: Boolean!
+  """A value returned in the API result."""
+  url: String!
+  """A value returned in the API result."""
+  aliases: [String!]!
+  """A value returned in the API result."""
+  auth: MCPAuth!
+  """A value returned in the API result."""
+  tools: [MCPTool!]!
+  """A value returned in the API result."""
+  project: String!
+}
+
+"""Structured data returned by a VidVeil API operation."""
+type MCPAuth {
+  """A value returned in the API result."""
+  scheme: String!
+}
+
+"""Structured data returned by a VidVeil API operation."""
+type MCPTool {
+  """A value returned in the API result."""
+  name: String!
+  """A value returned in the API result."""
+  description: String!
+}
+
+"""Structured data returned by a VidVeil API operation."""
+type BatchSearchItem {
+  """A value returned in the API result."""
+  ok: Boolean!
+  """A value returned in the API result."""
+  data: SearchResult!
+  """A value returned in the API result."""
+  pagination: [IntegerEntry!]!
+  """A value returned in the API result."""
+  error: String
+  """A value returned in the API result."""
+  message: String
+}
+
+"""Structured data returned by a VidVeil API operation."""
+type IntegerEntry {
+  """A value returned in the API result."""
+  key: String!
+  """A value returned in the API result."""
+  value: Int!
 }
 

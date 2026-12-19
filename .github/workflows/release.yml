@@ -3,8 +3,10 @@ name: Release
 on:
   push:
     tags:
-      - 'v*'
-      - '[0-9]*.[0-9]*.[0-9]*'
+      - '[vV][0-9]*'
+      - '[0-9]*'
+      - '!*-beta'
+  workflow_dispatch: {}
 
 concurrency:
   group: release-${{ github.ref }}
@@ -59,6 +61,10 @@ jobs:
             exit 1
           fi
           tag="${ref#refs/tags/}"
+          if ! [[ "$tag" =~ ^[vV]?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::Stable release tags must be MAJOR.MINOR.PATCH with an optional leading v or V and no leading zeroes."
+            exit 1
+          fi
           if printf '%s' "$tag" | grep -qP '[[:space:][:cntrl:]]'; then
             echo "::error::Release tag contains whitespace or control characters."
             exit 1
@@ -94,19 +100,27 @@ jobs:
           go run ./src/specgen --check --output-dir "$RUN_DIR/generated-api"
 
       - name: Set build info
+        env:
+          SECRET_OFFICIAL_SITE: ${{ secrets.OFFICIAL_SITE }}
         run: |
-          echo "VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+          echo "VERSION=${GITHUB_REF_NAME#[vV]}" >> "$GITHUB_ENV"
           echo "COMMIT_ID=$(git rev-parse --short=7 HEAD)" >> "$GITHUB_ENV"
           BUILD_EPOCH=$(date -u +%s)
           echo "BUILD_EPOCH=${BUILD_EPOCH}" >> "$GITHUB_ENV"
           echo "BUILD_DATE=$(date -u -d "@${BUILD_EPOCH}" +"%Y-%m-%dT%H:%M:%SZ")" >> "$GITHUB_ENV"
           # OFFICIAL_SITE (optional): site.txt wins; otherwise use repository secrets or leave empty
           # Never guess or assume - must be explicitly defined by user
-          if [ -f site.txt ]; then
-            echo "OFFICIAL_SITE=$(cat site.txt)" >> "$GITHUB_ENV"
-          else
-            echo "OFFICIAL_SITE=${{ secrets.OFFICIAL_SITE }}" >> "$GITHUB_ENV"
+          if [ -f site.txt ]; then SITE="$(head -n 1 site.txt)"; else SITE="${SECRET_OFFICIAL_SITE}"; fi
+          # One line, empty or an http(s) URL without quotes, spaces or shell characters.
+          # Treat the value as data for -ldflags and the environment file, never shell source.
+          case "$SITE" in
+            ""|http://*|https://*) ;;
+            *) echo "::error::OFFICIAL_SITE must be an http(s) URL"; exit 1 ;;
+          esac
+          if printf '%s' "$SITE" | grep -q '[^A-Za-z0-9._~:/?#@!&()*+,;=%-]'; then
+            echo "::error::OFFICIAL_SITE has characters outside a URL"; exit 1
           fi
+          printf 'OFFICIAL_SITE=%s\n' "$SITE" >> "$GITHUB_ENV"
 
       - name: Build server
         env:
@@ -114,7 +128,7 @@ jobs:
           GOARCH: ${{ matrix.goarch }}
           CGO_ENABLED: 0
         run: |
-          LDFLAGS="-s -w -X 'main.Version=${{ env.VERSION }}' -X 'main.CommitID=${{ env.COMMIT_ID }}' -X 'main.BuildEpoch=${{ env.BUILD_EPOCH }}' -X 'main.OfficialSite=${{ env.OFFICIAL_SITE }}'"
+          LDFLAGS="-s -w -X 'main.Version=${{ env.VERSION }}' -X 'main.CommitID=${{ env.COMMIT_ID }}' -X 'main.BuildEpoch=${{ env.BUILD_EPOCH }}' -X 'main.OfficialSite=$OFFICIAL_SITE'"
           go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$PROJECT_TMP_DIR/go/release/${{ env.PROJECT_NAME }}-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}" ./src
 
       # CLI build - only if src/client/ directory exists
@@ -125,7 +139,7 @@ jobs:
           GOARCH: ${{ matrix.goarch }}
           CGO_ENABLED: 0
         run: |
-          LDFLAGS="-s -w -X 'main.Version=${{ env.VERSION }}' -X 'main.CommitID=${{ env.COMMIT_ID }}' -X 'main.BuildEpoch=${{ env.BUILD_EPOCH }}' -X 'main.OfficialSite=${{ env.OFFICIAL_SITE }}'"
+          LDFLAGS="-s -w -X 'main.Version=${{ env.VERSION }}' -X 'main.CommitID=${{ env.COMMIT_ID }}' -X 'main.BuildEpoch=${{ env.BUILD_EPOCH }}' -X 'main.OfficialSite=$OFFICIAL_SITE'"
           go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$PROJECT_TMP_DIR/go/release/${{ env.PROJECT_NAME }}-cli-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}" ./src/client
 
       # Optional GUI artifact is separate and dynamically linked; BSD is unsupported.
@@ -136,7 +150,7 @@ jobs:
           GOARCH: ${{ matrix.goarch }}
           CGO_ENABLED: 0
         run: |
-          LDFLAGS="-s -w -X 'main.Version=${{ env.VERSION }}' -X 'main.CommitID=${{ env.COMMIT_ID }}' -X 'main.BuildEpoch=${{ env.BUILD_EPOCH }}' -X 'main.OfficialSite=${{ env.OFFICIAL_SITE }}'"
+          LDFLAGS="-s -w -X 'main.Version=${{ env.VERSION }}' -X 'main.CommitID=${{ env.COMMIT_ID }}' -X 'main.BuildEpoch=${{ env.BUILD_EPOCH }}' -X 'main.OfficialSite=$OFFICIAL_SITE'"
           go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o "$PROJECT_TMP_DIR/go/release/${{ env.PROJECT_NAME }}-cli-gui-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}" ./src/client
 
       - name: Stage server artifact for the provider uploader
@@ -181,9 +195,15 @@ jobs:
           if [ -n "$RUN_DIR" ] && [ -d "$RUN_DIR" ]; then
             rm -r -- "$RUN_DIR"
           fi
+          if [ -n "$PROJECT_TMP_DIR" ] && [ -d "$PROJECT_TMP_DIR/go/release" ]; then
+            rm -r -- "$PROJECT_TMP_DIR/go/release"
+          fi
   release:
     needs: build
     runs-on: ubuntu-26.04
+    container:
+      image: casjaysdev/go:latest
+      options: "--user 0:0"
     permissions:
       contents: write
       # GitHub artifact attestations (SBOM, provenance)
@@ -227,16 +247,9 @@ jobs:
       - name: Set version
         run: |
           TAG="${GITHUB_REF_NAME}"
-          # VERSION for version.txt (strip v if present)
-          echo "VERSION=${TAG#v}" >> "$GITHUB_ENV"
-          # RELEASE_TAG: add v prefix only if semver without v
-          if [[ "$TAG" == v* ]]; then
-            echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
-          elif [[ "$TAG" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]]; then
-            echo "RELEASE_TAG=v$TAG" >> "$GITHUB_ENV"
-          else
-            echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
-          fi
+          # Stable release tags accept MAJOR.MINOR.PATCH with or without a leading v or V.
+          echo "VERSION=${TAG#[vV]}" >> "$GITHUB_ENV"
+          echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
 
       - name: Create version.txt
         run: echo "${{ env.VERSION }}" > "$PROJECT_TMP_DIR/go/release/version.txt"
@@ -248,7 +261,7 @@ jobs:
       # SBOM tooling lives in the build image — never install it on the runner
       - name: Generate SBOM (CycloneDX)
         run: |
-          docker run --rm -v "$PWD":/app -v "$PROJECT_TMP_DIR:$PROJECT_TMP_DIR" -w /app -e GOMODCACHE="$PROJECT_TMP_DIR/go/mod" -e GOCACHE="$PROJECT_TMP_DIR/go/build" -e GOFLAGS=-buildvcs=false casjaysdev/go:latest cyclonedx-gomod mod -json -output "$PROJECT_TMP_DIR/go/release/${{ env.PROJECT_NAME }}-${{ env.VERSION }}-sbom.cdx.json"
+          cyclonedx-gomod mod -json -output "$PROJECT_TMP_DIR/go/release/${{ env.PROJECT_NAME }}-${{ env.VERSION }}-sbom.cdx.json"
 
       - name: Generate checksums
         run: |
@@ -266,11 +279,20 @@ jobs:
         with:
           subject-path: ci-artifacts/${{ env.PROJECT_NAME }}-*
 
+      - name: Generate breaking-changes callout
+        run: |
+          git fetch --quiet --tags --unshallow 2>/dev/null || git fetch --quiet --tags
+          PREV="$(git tag --merged "${{ env.RELEASE_TAG }}^" --sort=-version:refname | awk '/^[vV]?(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)$/ { print; exit }')"
+          RANGE="${PREV:+$PREV..}${{ env.RELEASE_TAG }}"
+          BREAKING="$(git log --no-merges --format='- %s (%h)' --grep='BREAKING CHANGE' "$RANGE")"
+          { echo "## Breaking changes"; echo "${BREAKING:-None.}"; echo; } > release-notes.md
+
       - name: Create Release
         uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64  # v3.0.3
         with:
           tag_name: ${{ env.RELEASE_TAG }}
           files: ci-artifacts/*
+          body_path: release-notes.md
           generate_release_notes: true
           make_latest: true
       - name: Remove this job run directory
@@ -278,4 +300,7 @@ jobs:
         run: |
           if [ -n "$RUN_DIR" ] && [ -d "$RUN_DIR" ]; then
             rm -r -- "$RUN_DIR"
+          fi
+          if [ -n "$PROJECT_TMP_DIR" ] && [ -d "$PROJECT_TMP_DIR/go/release" ]; then
+            rm -r -- "$PROJECT_TMP_DIR/go/release"
           fi

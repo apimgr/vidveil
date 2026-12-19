@@ -19,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/apimgr/vidveil/src/common/dbstore"
 )
@@ -91,7 +92,6 @@ type ContactDetails struct {
 // ThanksEntry is the public, contact-free hall-of-fame row.
 type ThanksEntry struct {
 	Credit      string `json:"credit"`
-	Handle      string `json:"handle,omitempty"`
 	Severity    string `json:"severity"`
 	DisclosedOn string `json:"date"`
 }
@@ -162,14 +162,38 @@ func readReportRow(ctx context.Context, db Store, query string, args []any, dest
 func CreateReport(ctx context.Context, db Store, configDir, encryptionKeyHex string, in Input) (*Submission, error) {
 	rotationMu.RLock()
 	defer rotationMu.RUnlock()
-	if in.IDWindow == 0 {
-		return nil, fmt.Errorf("missing validated security-id window")
+	prepared, err := prepareReportSubmission(configDir, encryptionKeyHex, in)
+	if err != nil {
+		return nil, err
 	}
-	if !validSeverity(in.Severity) {
-		return nil, fmt.Errorf("invalid report severity")
+	if err := insertSecurityReport(ctx, db, encryptionKeyHex, in, prepared); err != nil {
+		return nil, err
 	}
-	if strings.TrimSpace(in.Component) == "" || len(in.Component) > 255 || len(in.Body) == 0 {
-		return nil, fmt.Errorf("invalid report component or body")
+	return &Submission{
+		TrackingID:    prepared.trackingID,
+		ReportToken:   prepared.reportToken,
+		EncryptedBody: append([]byte(nil), prepared.encryptedBody...),
+		BodyAlgorithm: prepared.bodyAlgorithm,
+	}, nil
+}
+
+type preparedReportSubmission struct {
+	trackingID         string
+	reportToken        string
+	tokenHash          string
+	severity           string
+	component          string
+	contactEnc         []byte
+	researcherLanguage string
+	creditPreference   string
+	creditName         any
+	encryptedBody      []byte
+	bodyAlgorithm      EncryptionMethod
+}
+
+func prepareReportSubmission(configDir, encryptionKeyHex string, in Input) (*preparedReportSubmission, error) {
+	if err := validateReportSubmission(in); err != nil {
+		return nil, err
 	}
 	creditPref, creditName, err := normalizeCredit(in.CreditPreference, in.CreditName)
 	if err != nil {
@@ -199,25 +223,53 @@ func CreateReport(ctx context.Context, db Store, configDir, encryptionKeyHex str
 	if err != nil {
 		return nil, fmt.Errorf("encrypt report body: %w", err)
 	}
+	return &preparedReportSubmission{
+		trackingID:         trackingID,
+		reportToken:        reportToken,
+		tokenHash:          tokenHash,
+		severity:           strings.ToLower(in.Severity),
+		component:          strings.TrimSpace(in.Component),
+		contactEnc:         contactEnc,
+		researcherLanguage: researcherLanguage,
+		creditPreference:   creditPref,
+		creditName:         creditName,
+		encryptedBody:      encryptedBody,
+		bodyAlgorithm:      method,
+	}, nil
+}
 
-	err = db.Write(ctx, func(tx *sql.Tx) error {
+func validateReportSubmission(in Input) error {
+	if in.IDWindow == 0 {
+		return fmt.Errorf("missing validated security-id window")
+	}
+	if !validSeverity(in.Severity) {
+		return fmt.Errorf("invalid report severity")
+	}
+	if strings.TrimSpace(in.Component) == "" || len(in.Component) > 255 || len(in.Body) == 0 {
+		return fmt.Errorf("invalid report component or body")
+	}
+	return nil
+}
+
+func insertSecurityReport(ctx context.Context, db Store, encryptionKeyHex string, in Input, prepared *preparedReportSubmission) error {
+	err := db.Write(ctx, func(tx *sql.Tx) error {
 		// Hold the key marker lock while encrypting so a key rotation cannot miss this row.
-		if _, err := tx.ExecContext(ctx, `UPDATE security_reports SET updated_at = updated_at WHERE tracking_id = ?`, trackingID); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE security_reports SET updated_at = updated_at WHERE tracking_id = ?`, prepared.trackingID); err != nil {
 			return fmt.Errorf("lock security report submission: %w", err)
 		}
 		if err := ValidateCurrentEncryptionKey(ctx, tx, encryptionKeyHex); err != nil {
 			return fmt.Errorf("reject security report with stale encryption key: %w", err)
 		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO security_reports (tracking_id, id_window, severity, component, status, body_enc, body_alg, contact_enc, researcher_language, credit_pref, credit_name, cve_requested, token_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, trackingID, in.IDWindow, strings.ToLower(in.Severity), strings.TrimSpace(in.Component), StatusReceived, encryptedBody, string(method), contactEnc, researcherLanguage, creditPref, creditName, boolToInt(in.CVERequested), tokenHash)
+		_, err := tx.ExecContext(ctx, `INSERT INTO security_reports (tracking_id, id_window, severity, component, status, body_enc, body_alg, contact_enc, researcher_language, credit_pref, credit_name, cve_requested, token_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, prepared.trackingID, in.IDWindow, prepared.severity, prepared.component, StatusReceived, prepared.encryptedBody, string(prepared.bodyAlgorithm), prepared.contactEnc, prepared.researcherLanguage, prepared.creditPreference, prepared.creditName, boolToInt(in.CVERequested), prepared.tokenHash)
 		if err != nil {
 			return fmt.Errorf("insert security report: %w", err)
 		}
 		return nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf("submit security report: %w", err)
+		return fmt.Errorf("submit security report: %w", err)
 	}
-	return &Submission{TrackingID: trackingID, ReportToken: reportToken, EncryptedBody: append([]byte(nil), encryptedBody...), BodyAlgorithm: method}, nil
+	return nil
 }
 
 // SecurityReportStatus is the researcher-facing view of a report, per AI.md PART 11
@@ -286,20 +338,16 @@ func GetReportStatus(ctx context.Context, db Store, trackingID, token string) (*
 func ListThanks(ctx context.Context, db Store) ([]ThanksEntry, error) {
 	entries := make([]ThanksEntry, 0)
 	err := db.Read(ctx, func(readCtx context.Context, readDB dbstore.Reader) error {
-		rows, err := readDB.QueryContext(readCtx, `SELECT credit, handle, severity, disclosed_on FROM security_thanks WHERE visible = TRUE ORDER BY disclosed_on DESC, tracking_id DESC`)
+		rows, err := readDB.QueryContext(readCtx, `SELECT credit, severity, disclosed_on FROM security_thanks WHERE visible = TRUE ORDER BY disclosed_on DESC, tracking_id DESC`)
 		if err != nil {
 			return fmt.Errorf("query security thanks: %w", err)
 		}
 		defer func() { _ = rows.Close() }()
 		for rows.Next() {
 			var entry ThanksEntry
-			var handle sql.NullString
 			var disclosedOn sql.NullTime
-			if err := rows.Scan(&entry.Credit, &handle, &entry.Severity, &disclosedOn); err != nil {
+			if err := rows.Scan(&entry.Credit, &entry.Severity, &disclosedOn); err != nil {
 				return fmt.Errorf("scan security thanks entry: %w", err)
-			}
-			if handle.Valid {
-				entry.Handle = handle.String
 			}
 			if disclosedOn.Valid {
 				entry.DisclosedOn = disclosedOn.Time.UTC().Format("2006-01-02")
@@ -489,96 +537,127 @@ func GetContactWithPrevious(ctx context.Context, db Store, trackingID, encryptio
 func UpdateReport(ctx context.Context, db Store, trackingID string, update UpdateInput, now time.Time) (*UpdateResult, error) {
 	var result *UpdateResult
 	err := db.Write(ctx, func(tx *sql.Tx) error {
-		var oldStatus, severity, creditPref string
-		var creditName sql.NullString
-		var previousCVE sql.NullString
-		if err := tx.QueryRowContext(ctx, `SELECT status, severity, credit_pref, credit_name, cve_id FROM security_reports WHERE tracking_id = ?`, trackingID).Scan(&oldStatus, &severity, &creditPref, &creditName, &previousCVE); err != nil {
-			if err == sql.ErrNoRows {
-				return fmt.Errorf("security report %q not found", trackingID)
-			}
-			return fmt.Errorf("read security report for update: %w", err)
+		state, err := readReportUpdateState(ctx, tx, trackingID, update)
+		if err != nil {
+			return err
 		}
-		newStatus := oldStatus
-		if update.Status != nil {
-			newStatus = strings.ToLower(strings.TrimSpace(*update.Status))
-			if !validStatus(newStatus) || !statusMayAdvance(oldStatus, newStatus) {
-				return fmt.Errorf("security report status cannot move from %q to %q", oldStatus, newStatus)
-			}
+		values, err := normalizeReportUpdate(state, update, now)
+		if err != nil {
+			return err
 		}
-		if update.Severity != nil {
-			severity = strings.ToLower(strings.TrimSpace(*update.Severity))
-			if !validSeverity(severity) {
-				return fmt.Errorf("invalid security report severity")
-			}
+		if err := writeReportUpdate(ctx, tx, trackingID, state, values, now); err != nil {
+			return err
 		}
-		cveID := previousCVE.String
-		if update.CVEID != nil {
-			cveID = strings.ToUpper(strings.TrimSpace(*update.CVEID))
-			if !cveIDPattern.MatchString(cveID) {
-				return fmt.Errorf("invalid CVE identifier")
-			}
-		}
-		comment := ""
-		if update.Comment != nil {
-			comment = strings.TrimSpace(*update.Comment)
-			if len(comment) > 2000 {
-				return fmt.Errorf("researcher comment exceeds 2000 characters")
-			}
-		} else if err := tx.QueryRowContext(ctx, `SELECT researcher_comment FROM security_reports WHERE tracking_id = ?`, trackingID).Scan(&comment); err != nil {
-			return fmt.Errorf("read security report comment: %w", err)
-		}
-		var disclosureDate any
-		if update.DisclosureDate != nil {
-			disclosureDate = update.DisclosureDate.UTC().Format("2006-01-02")
-		} else {
-			var current sql.NullTime
-			if err := tx.QueryRowContext(ctx, `SELECT disclosure_date FROM security_reports WHERE tracking_id = ?`, trackingID).Scan(&current); err != nil {
-				return fmt.Errorf("read security report disclosure date: %w", err)
-			}
-			if current.Valid {
-				disclosureDate = current.Time.UTC().Format("2006-01-02")
-			}
-		}
-		var closedAt any
-		if newStatus == StatusDisclosed || newStatus == StatusWontFix {
-			closedAt = now.UTC()
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE security_reports SET status = ?, severity = ?, researcher_comment = ?, disclosure_date = ?, cve_id = ?, closed_at = COALESCE(closed_at, ?), updated_at = ? WHERE tracking_id = ?`,
-			newStatus, severity, comment, disclosureDate, nullableString(cveID), closedAt, now.UTC(), trackingID); err != nil {
-			return fmt.Errorf("update security report: %w", err)
-		}
-		if oldStatus != StatusDisclosed && newStatus == StatusDisclosed && creditPref != "no" {
-			credit := ""
-			var handle any
-			switch creditPref {
-			case "anon":
-				var anonymousCount int
-				if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM security_thanks WHERE credit LIKE 'Anonymous Researcher #%'`).Scan(&anonymousCount); err != nil {
-					return fmt.Errorf("count anonymous security thanks entries: %w", err)
-				}
-				credit = fmt.Sprintf("Anonymous Researcher #%d", anonymousCount+1)
-			case "name", "handle":
-				credit = creditName.String
-				if !creditName.Valid || strings.TrimSpace(credit) == "" {
-					return fmt.Errorf("security report credit name is missing")
-				}
-				if creditPref == "handle" {
-					handle = credit
-				}
-			default:
-				return fmt.Errorf("invalid security report credit preference %q", creditPref)
-			}
-			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO security_thanks (tracking_id, credit, handle, severity, disclosed_on) VALUES (?, ?, ?, ?, ?)`, trackingID, credit, handle, severity, now.UTC().Format("2006-01-02")); err != nil {
-				return fmt.Errorf("add security thanks entry: %w", err)
-			}
-		}
-		result = &UpdateResult{OldStatus: oldStatus, NewStatus: newStatus, CVEID: cveID, CVEAssigned: cveID != "" && cveID != previousCVE.String}
+		result = &UpdateResult{OldStatus: state.status, NewStatus: values.status, CVEID: values.cveID, CVEAssigned: values.cveID != "" && values.cveID != state.previousCVE.String}
 		return nil
 	})
 	if err != nil {
 		return nil, fmt.Errorf("update security report: %w", err)
 	}
 	return result, nil
+}
+
+type reportUpdateState struct {
+	status      string
+	severity    string
+	creditPref  string
+	creditName  sql.NullString
+	previousCVE sql.NullString
+	comment     string
+	disclosure  sql.NullTime
+}
+
+type reportUpdateValues struct {
+	status         string
+	severity       string
+	cveID          string
+	comment        string
+	disclosureDate any
+	closedAt       any
+}
+
+func readReportUpdateState(ctx context.Context, tx *sql.Tx, trackingID string, update UpdateInput) (reportUpdateState, error) {
+	var state reportUpdateState
+	err := tx.QueryRowContext(ctx, `SELECT status, severity, credit_pref, credit_name, cve_id, researcher_comment, disclosure_date FROM security_reports WHERE tracking_id = ?`, trackingID).
+		Scan(&state.status, &state.severity, &state.creditPref, &state.creditName, &state.previousCVE, &state.comment, &state.disclosure)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return state, fmt.Errorf("security report %q not found", trackingID)
+		}
+		return state, fmt.Errorf("read security report for update: %w", err)
+	}
+	if update.Comment != nil {
+		state.comment = strings.TrimSpace(*update.Comment)
+		if len(state.comment) > 2000 {
+			return state, fmt.Errorf("researcher comment exceeds 2000 characters")
+		}
+	}
+	return state, nil
+}
+
+func normalizeReportUpdate(state reportUpdateState, update UpdateInput, now time.Time) (reportUpdateValues, error) {
+	values := reportUpdateValues{status: state.status, severity: state.severity, cveID: state.previousCVE.String, comment: state.comment}
+	if update.Status != nil {
+		values.status = strings.ToLower(strings.TrimSpace(*update.Status))
+		if !validStatus(values.status) || !statusMayAdvance(state.status, values.status) {
+			return values, fmt.Errorf("security report status cannot move from %q to %q", state.status, values.status)
+		}
+	}
+	if update.Severity != nil {
+		values.severity = strings.ToLower(strings.TrimSpace(*update.Severity))
+		if !validSeverity(values.severity) {
+			return values, fmt.Errorf("invalid security report severity")
+		}
+	}
+	if update.CVEID != nil {
+		values.cveID = strings.ToUpper(strings.TrimSpace(*update.CVEID))
+		if !cveIDPattern.MatchString(values.cveID) {
+			return values, fmt.Errorf("invalid CVE identifier")
+		}
+	}
+	if update.DisclosureDate != nil {
+		values.disclosureDate = update.DisclosureDate.UTC().Format("2006-01-02")
+	} else if state.disclosure.Valid {
+		values.disclosureDate = state.disclosure.Time.UTC().Format("2006-01-02")
+	}
+	if values.status == StatusDisclosed || values.status == StatusWontFix {
+		values.closedAt = now.UTC()
+	}
+	return values, nil
+}
+
+func writeReportUpdate(ctx context.Context, tx *sql.Tx, trackingID string, state reportUpdateState, values reportUpdateValues, now time.Time) error {
+	_, err := tx.ExecContext(ctx, `UPDATE security_reports SET status = ?, severity = ?, researcher_comment = ?, disclosure_date = ?, cve_id = ?, closed_at = COALESCE(closed_at, ?), updated_at = ? WHERE tracking_id = ?`,
+		values.status, values.severity, values.comment, values.disclosureDate, nullableString(values.cveID), values.closedAt, now.UTC(), trackingID)
+	if err != nil {
+		return fmt.Errorf("update security report: %w", err)
+	}
+	if state.status != StatusDisclosed && values.status == StatusDisclosed && state.creditPref != "no" {
+		return addReportThanks(ctx, tx, trackingID, state, values.severity, now)
+	}
+	return nil
+}
+
+func addReportThanks(ctx context.Context, tx *sql.Tx, trackingID string, state reportUpdateState, severity string, now time.Time) error {
+	credit := state.creditName.String
+	switch state.creditPref {
+	case "anon":
+		var anonymousCount int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM security_thanks WHERE credit LIKE 'Anonymous Researcher #%'`).Scan(&anonymousCount); err != nil {
+			return fmt.Errorf("count anonymous security thanks entries: %w", err)
+		}
+		credit = fmt.Sprintf("Anonymous Researcher #%d", anonymousCount+1)
+	case "name", "handle":
+		if !state.creditName.Valid || strings.TrimSpace(credit) == "" {
+			return fmt.Errorf("security report credit name is missing")
+		}
+	default:
+		return fmt.Errorf("invalid security report credit preference %q", state.creditPref)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO security_thanks (tracking_id, credit, severity, disclosed_on) VALUES (?, ?, ?, ?)`, trackingID, credit, severity, now.UTC().Format("2006-01-02")); err != nil {
+		return fmt.Errorf("add security thanks entry: %w", err)
+	}
+	return nil
 }
 
 // CleanupClosedReports deletes only reports whose closed_at has passed the
@@ -651,19 +730,20 @@ func validSeverity(severity string) bool {
 }
 
 func normalizeCredit(preference, name string) (string, any, error) {
+	name = strings.TrimSpace(name)
 	switch strings.ToLower(strings.TrimSpace(preference)) {
 	case "":
 		return "no", nil, nil
 	case "name", "real_name":
-		if strings.TrimSpace(name) == "" || len(name) > 100 {
+		if name == "" || utf8.RuneCountInString(name) > 100 {
 			return "", nil, fmt.Errorf("invalid security report credit name")
 		}
-		return "name", strings.TrimSpace(name), nil
+		return "name", name, nil
 	case "handle":
-		if strings.TrimSpace(name) == "" || len(name) > 100 {
+		if name == "" || utf8.RuneCountInString(name) > 100 {
 			return "", nil, fmt.Errorf("invalid security report credit handle")
 		}
-		return "handle", strings.TrimSpace(name), nil
+		return "handle", name, nil
 	case "anon", "anonymous":
 		return "anon", nil, nil
 	case "no", "none":

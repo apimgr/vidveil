@@ -1,9 +1,8 @@
-Subject: Security Report Received - {app_name}
+Subject: {ack_subject}
 ---
-Your security report was received.
+{ack_intro}
 
-Tracking ID: {tracking_id}
-Status URL: {status_url}
+{tracking_id_label} {tracking_id}
+{status_url_label} {status_url}
 
-{app_name}
-{app_url}
+{status_page_notice}

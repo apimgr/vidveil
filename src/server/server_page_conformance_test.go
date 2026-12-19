@@ -42,7 +42,18 @@ func TestServerPageConformance(t *testing.T) {
 			if recorder.Code != http.StatusOK {
 				t.Fatalf("GET %s returned %d: %s", path, recorder.Code, recorder.Body.String())
 			}
-			checkServerPageDocument(t, s, path, recorder.Body.String())
+			checkServerPageDocument(t, s, path, recorder.Body.String(), false)
+
+			textBrowser := httptest.NewRecorder()
+			textRequest := httptest.NewRequest(http.MethodGet, path, nil)
+			textRequest.Header.Set("Accept", "text/html")
+			textRequest.Header.Set("User-Agent", "Lynx/2.9.0")
+			textRequest.AddCookie(&http.Cookie{Name: "age_verified", Value: "1"})
+			s.router.ServeHTTP(textBrowser, textRequest)
+			if textBrowser.Code != http.StatusOK {
+				t.Fatalf("text-browser GET %s returned %d: %s", path, textBrowser.Code, textBrowser.Body.String())
+			}
+			checkServerPageDocument(t, s, path, textBrowser.Body.String(), true)
 		})
 	}
 
@@ -80,7 +91,7 @@ func TestServerPageConformance(t *testing.T) {
 		if recorder.Code != http.StatusOK {
 			t.Fatalf("GET %s returned %d: %s", path, recorder.Code, recorder.Body.String())
 		}
-		checkServerPageDocument(t, s, path, recorder.Body.String())
+		checkServerPageDocument(t, s, path, recorder.Body.String(), false)
 	})
 
 	t.Run("themed-error-statuses", func(t *testing.T) {
@@ -109,7 +120,7 @@ func TestServerPageConformance(t *testing.T) {
 				if recorder.Code != status.code {
 					t.Fatalf("error render status = %d, want %d", recorder.Code, status.code)
 				}
-				checkServerPageDocument(t, s, path, recorder.Body.String())
+				checkServerPageDocument(t, s, path, recorder.Body.String(), false)
 			})
 		}
 	})
@@ -125,7 +136,7 @@ func TestServerPageConformance(t *testing.T) {
 		if recorder.Code != http.StatusNotFound {
 			t.Fatalf("GET %s returned %d, want 404", path, recorder.Code)
 		}
-		checkServerPageDocument(t, s, path, recorder.Body.String())
+		checkServerPageDocument(t, s, path, recorder.Body.String(), false)
 	})
 
 	t.Run("operator-header-fragment", func(t *testing.T) {
@@ -319,7 +330,7 @@ func uniquePagePaths(paths []string) []string {
 	return result
 }
 
-func checkServerPageDocument(t *testing.T, s *Server, pagePath, document string) {
+func checkServerPageDocument(t *testing.T, s *Server, pagePath, document string, textBrowser bool) {
 	t.Helper()
 	root, err := html.Parse(strings.NewReader(document))
 	if err != nil {
@@ -402,14 +413,135 @@ func checkServerPageDocument(t *testing.T, s *Server, pagePath, document string)
 
 	checkSkipLinks(t, pagePath, root)
 	checkServerHeader(t, pagePath, root)
-	checkProjectJavaScript(t, pagePath, root)
+	checkServerBodyConformance(t, pagePath, root)
+	if pagePath == "/server/healthz" {
+		checkHealthPageRendering(t, root)
+	}
+	checkProjectJavaScript(t, pagePath, root, textBrowser)
 	checkNoInlineBehavior(t, pagePath, root)
 	checkImagesAndForms(t, pagePath, root)
 	checkTables(t, pagePath, root)
 	checkInternalLinks(t, s, pagePath, root)
 }
 
-func checkProjectJavaScript(t *testing.T, pagePath string, root *html.Node) {
+func checkServerBodyConformance(t *testing.T, pagePath string, root *html.Node) {
+	t.Helper()
+	bodies := findNodes(root, func(node *html.Node) bool {
+		return node.Type == html.ElementNode && node.Data == "body"
+	})
+	if len(bodies) != 1 {
+		t.Errorf("%s has %d body elements, want 1", pagePath, len(bodies))
+		return
+	}
+	body := bodies[0]
+	for _, attribute := range body.Attr {
+		if attribute.Key != "class" {
+			t.Errorf("%s body has forbidden %s attribute", pagePath, attribute.Key)
+		}
+	}
+	classes := strings.Fields(attr(body, "class"))
+	if len(classes) > 1 || (len(classes) == 1 && !strings.HasPrefix(classes[0], "page-")) {
+		t.Errorf("%s body has invalid page-hook classes %q", pagePath, classes)
+	}
+
+	children := elementChildren(body)
+	index := 0
+	expect := func(name, class string) *html.Node {
+		t.Helper()
+		if index >= len(children) {
+			t.Errorf("%s body is missing <%s class=%q> at position %d", pagePath, name, class, index+1)
+			return nil
+		}
+		child := children[index]
+		index++
+		if child.Data != name || (class != "" && !hasClass(child, class)) {
+			t.Errorf("%s body child %d is <%s class=%q>, want <%s class=%q>", pagePath, index, child.Data, attr(child, "class"), name, class)
+			return nil
+		}
+		return child
+	}
+
+	for _, target := range []string{"#main-content", "#navigation"} {
+		link := expect("a", "skip-link")
+		if link != nil && attr(link, "href") != target {
+			t.Errorf("%s body skip link %d targets %q, want %q", pagePath, index, attr(link, "href"), target)
+		}
+	}
+	for index < len(children) && hasClass(children[index], "site-banner") {
+		index++
+	}
+	expect("div", "banner-dock")
+	expect("input", "nav-checkbox")
+	expect("header", "site-header")
+	main := expect("main", "site-main")
+	if main != nil && attr(main, "id") != "main-content" {
+		t.Errorf("%s main id is %q, want main-content", pagePath, attr(main, "id"))
+	}
+	expect("footer", "site-footer")
+	expect("nav", "nav-panel")
+	expect("label", "nav-overlay")
+	expect("div", "toast-container")
+	if index < len(children) && children[index].Data == "noscript" {
+		index++
+	}
+	script := expect("script", "")
+	if script != nil && !strings.Contains(attr(script, "src"), "/static/js/app.js") {
+		t.Errorf("%s final body script is %q, want app.js", pagePath, attr(script, "src"))
+	}
+	if index != len(children) {
+		t.Errorf("%s body has %d unexpected element children after the app.js script", pagePath, len(children)-index)
+	}
+}
+
+func checkHealthPageRendering(t *testing.T, root *html.Node) {
+	t.Helper()
+	stats := findNodes(root, func(node *html.Node) bool {
+		return node.Type == html.ElementNode && node.Data == "dl" && hasClass(node, "info-list") && hasClass(node, "stats-grid")
+	})
+	if len(stats) != 1 {
+		t.Errorf("/server/healthz has %d info-list stats grids, want 1", len(stats))
+	}
+	checkedRegions := findNodes(root, func(node *html.Node) bool {
+		return node.Type == html.ElementNode && hasClass(node, "health-checked")
+	})
+	if len(checkedRegions) != 1 {
+		t.Errorf("/server/healthz has %d last-checked regions, want 1", len(checkedRegions))
+		return
+	}
+	refreshLinks := findNodes(checkedRegions[0], func(node *html.Node) bool {
+		return node.Type == html.ElementNode && node.Data == "a" && attr(node, "href") == "/server/healthz"
+	})
+	if len(refreshLinks) != 1 {
+		t.Errorf("/server/healthz must show one manual refresh link, got %d", len(refreshLinks))
+	}
+	checkedTimes := findNodes(checkedRegions[0], func(node *html.Node) bool {
+		return node.Type == html.ElementNode && node.Data == "time" && attr(node, "id") == "hz-timestamp" && attr(node, "datetime") != ""
+	})
+	if len(checkedTimes) != 1 {
+		t.Errorf("/server/healthz must show one last-checked time")
+	}
+	if len(findNodes(root, func(node *html.Node) bool {
+		return node.Type == html.ElementNode && node.Data == "meta" && strings.EqualFold(attr(node, "http-equiv"), "refresh")
+	})) != 0 {
+		t.Errorf("/server/healthz must not force an inaccessible timed page refresh")
+	}
+	statuses := findNodes(root, func(node *html.Node) bool {
+		return node.Type == html.ElementNode && node.Data == "span" && hasClass(node, "status")
+	})
+	if len(statuses) == 0 {
+		t.Fatal("/server/healthz has no status cells")
+	}
+	for _, status := range statuses {
+		valid := (hasClass(status, "status-ok") && strings.Contains(textContent(status), "✅")) ||
+			(hasClass(status, "status-warning") && strings.Contains(textContent(status), "⚠️")) ||
+			(hasClass(status, "status-error") && strings.Contains(textContent(status), "❌"))
+		if !valid {
+			t.Errorf("/server/healthz status cell lacks its matching class and icon: %q", textContent(status))
+		}
+	}
+}
+
+func checkProjectJavaScript(t *testing.T, pagePath string, root *html.Node, textBrowser bool) {
 	t.Helper()
 	appScripts := 0
 	walkHTML(root, func(node *html.Node) {
@@ -430,10 +562,10 @@ func checkProjectJavaScript(t *testing.T, pagePath string, root *html.Node) {
 	if appScripts != 1 {
 		t.Errorf("%s loads app.js %d times, want exactly once", pagePath, appScripts)
 	}
-	if strings.Contains(pagePath, "/docs/swagger") && !strings.Contains(renderedScriptSources(root), "/static/js/docs-swagger.js") {
+	if !textBrowser && strings.Contains(pagePath, "/docs/swagger") && !strings.Contains(renderedScriptSources(root), "/static/js/docs-swagger.js") {
 		t.Errorf("%s omits its documentation startup script", pagePath)
 	}
-	if strings.Contains(pagePath, "/docs/graphql") && !strings.Contains(renderedScriptSources(root), "/static/js/docs-graphql.js") {
+	if !textBrowser && strings.Contains(pagePath, "/docs/graphql") && !strings.Contains(renderedScriptSources(root), "/static/js/docs-graphql.js") {
 		t.Errorf("%s omits its documentation startup script", pagePath)
 	}
 }
@@ -541,7 +673,12 @@ func checkImagesAndForms(t *testing.T, pagePath string, root *html.Node) {
 		if method == "" {
 			method = "get"
 		}
-		if method != "post" {
+		readOnlyGraphQLQuery := pagePath == "/server/docs/graphql" && method == "get" &&
+			strings.HasSuffix(attr(node, "action"), "/api/v1/server/graphql") &&
+			len(findDescendants(node, func(item *html.Node) bool {
+				return item.Data == "textarea" && attr(item, "name") == "query"
+			})) == 1
+		if method != "post" && !readOnlyGraphQLQuery {
 			for _, submit := range findDescendants(node, func(item *html.Node) bool {
 				return (item.Data == "button" && (attr(item, "type") == "submit" || attr(item, "type") == "")) || (item.Data == "input" && (attr(item, "type") == "submit" || attr(item, "type") == "image"))
 			}) {

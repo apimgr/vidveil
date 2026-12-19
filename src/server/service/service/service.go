@@ -120,18 +120,26 @@ func (m *SystemServiceManager) Reload() error {
 
 // Install installs the service
 func (m *SystemServiceManager) Install() error {
+	var err error
 	switch m.goos {
 	case "linux":
-		return m.linuxInstall()
+		err = m.linuxInstall()
 	case "darwin":
-		return m.darwinInstall()
+		err = m.darwinInstall()
 	case "windows":
-		return m.windowsInstall()
+		err = m.windowsInstall()
 	case "freebsd", "openbsd", "netbsd":
-		return m.bsdInstall()
+		err = m.bsdInstall()
 	default:
 		return fmt.Errorf("unsupported OS: %s", m.goos)
 	}
+	if err != nil {
+		return err
+	}
+	if err := m.Start(); err != nil {
+		return fmt.Errorf("service was installed but failed to start: %w", err)
+	}
+	return nil
 }
 
 // Uninstall removes the service
@@ -395,8 +403,13 @@ func (m *SystemServiceManager) hasSystemd() bool {
 }
 
 func (m *SystemServiceManager) hasOpenRC() bool {
-	_, err := os.Stat(m.path("/sbin/openrc-run"))
-	return err == nil
+	if _, err := os.Stat(m.path("/sbin/openrc-run")); err != nil {
+		return false
+	}
+	if _, err := os.Stat(m.path("/run/openrc")); err != nil {
+		return false
+	}
+	return true
 }
 
 func (m *SystemServiceManager) hasSysVinit() bool {
@@ -428,31 +441,29 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-User=%s
-Group=%s
 ExecStart=%s
 Restart=on-failure
 RestartSec=5
 StandardOutput=journal
 StandardError=journal
-ExecStartPre=+/usr/bin/install -d -m 0755 /etc/apimgr/%s /var/lib/apimgr/%s /var/cache/apimgr/%s /var/log/apimgr/%s /var/run/apimgr/%s
+ExecStartPre=+/usr/bin/install -d -m 0755 /etc/apimgr/%s /var/lib/apimgr/%s /var/cache/apimgr/%s /var/log/apimgr/%s /var/run/apimgr/%s /mnt/Backups/apimgr/%s
 
 # Security hardening per AI.md PART 24
-NoNewPrivileges=yes
-ProtectSystem=strict
+ProtectSystem=true
 ProtectHome=yes
 PrivateTmp=yes
-ReadWritePaths=/etc/apimgr/%s
-ReadWritePaths=/var/lib/apimgr/%s
-ReadWritePaths=/var/cache/apimgr/%s
-ReadWritePaths=/var/log/apimgr/%s
+ReadWritePaths=-/etc/apimgr/%s
+ReadWritePaths=-/var/lib/apimgr/%s
+ReadWritePaths=-/var/cache/apimgr/%s
+ReadWritePaths=-/var/log/apimgr/%s
 ReadWritePaths=-/var/run/apimgr/%s
 ReadWritePaths=-/mnt/Backups/apimgr/%s
+ReadWritePaths=-/usr/local/bin
 
 [Install]
 WantedBy=multi-user.target
-`, m.description, m.name, m.name, m.name, m.execPath,
-		m.name, m.name, m.name, m.name, m.name,
+`, m.description, m.name, m.execPath,
+		m.name, m.name, m.name, m.name, m.name, m.name,
 		m.name, m.name, m.name, m.name, m.name, m.name)
 
 	if err := os.WriteFile(unitPath, []byte(content), 0644); err != nil {
@@ -498,8 +509,7 @@ name="%s"
 description="%s"
 command="%s"
 command_args=""
-command_user="%s:%s"
-pidfile="/var/run/apimgr/%s/%s.pid"
+pidfile="/var/run/apimgr-%s.pid"
 command_background=true
 output_log="/var/log/apimgr/%s/server.log"
 error_log="/var/log/apimgr/%s/error.log"
@@ -511,12 +521,12 @@ depend() {
 }
 
 start_pre() {
+    checkpath -d -m 0755 /var/run/apimgr
+    checkpath -d -m 0755 /var/log/apimgr
     checkpath -d -m 0755 -o %s:%s /var/run/apimgr/%s
     checkpath -d -m 0755 -o %s:%s /var/log/apimgr/%s
 }
 `, m.name, m.description, m.execPath,
-		m.name, m.name,
-		m.name,
 		m.name,
 		m.name,
 		m.name,
@@ -548,11 +558,7 @@ func (m *SystemServiceManager) uninstallOpenRC() error {
 	return nil
 }
 
-func (m *SystemServiceManager) installSysVinit() error {
-	initPath := m.path("/etc/init.d", m.name)
-
-	// Per AI.md PART 24: SysVinit init script
-	content := fmt.Sprintf(`#!/bin/sh
+const sysVinitScriptTemplate = `#!/bin/sh
 ### BEGIN INIT INFO
 # Provides:          %s
 # Required-Start:    $network $remote_fs $syslog
@@ -566,16 +572,16 @@ func (m *SystemServiceManager) installSysVinit() error {
 NAME=%s
 DAEMON=%s
 DAEMON_USER=%s
-PIDFILE=/var/run/apimgr/%s/%s.pid
+PIDFILE=/var/run/apimgr-%s.pid
 LOGFILE=/var/log/apimgr/%s/server.log
 
 case "$1" in
     start)
         echo "Starting $NAME..."
-        mkdir -p $(dirname $PIDFILE) $(dirname $LOGFILE)
-        chown -R $DAEMON_USER:$DAEMON_USER $(dirname $PIDFILE) $(dirname $LOGFILE)
+        mkdir -p $(dirname $LOGFILE)
+        chown -R $DAEMON_USER:$DAEMON_USER $(dirname $LOGFILE)
         start-stop-daemon --start --quiet --background --make-pidfile \
-            --pidfile $PIDFILE --chuid $DAEMON_USER --exec $DAEMON \
+            --pidfile $PIDFILE --exec $DAEMON \
             --no-close >> $LOGFILE 2>&1
         ;;
     stop)
@@ -588,13 +594,9 @@ case "$1" in
         sleep 1
         $0 start
         ;;
-    reload)
-        echo "Reloading $NAME..."
-        start-stop-daemon --stop --signal HUP --quiet --pidfile $PIDFILE
-        ;;
     status)
-        if [ -f $PIDFILE ] && kill -0 $(cat $PIDFILE) 2>/dev/null; then
-            echo "$NAME is running (pid $(cat $PIDFILE))"
+        if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
+            echo "$NAME is running (pid $(cat "$PIDFILE"))"
             exit 0
         else
             echo "$NAME is stopped"
@@ -602,14 +604,17 @@ case "$1" in
         fi
         ;;
     *)
-        echo "Usage: $0 {start|stop|restart|reload|status}"
-        exit 1
+        echo "Usage: $0 {start|stop|restart|status}" >&2
+        exit 2
         ;;
 esac
 exit 0
-`, m.name, m.description, m.description,
-		m.name, m.execPath, m.name,
-		m.name, m.name, m.name)
+`
+
+func (m *SystemServiceManager) installSysVinit() error {
+	initPath := m.path("/etc/init.d", m.name)
+	content := fmt.Sprintf(sysVinitScriptTemplate, m.name, m.description, m.description,
+		m.name, m.execPath, m.name, m.name, m.name)
 
 	if err := os.WriteFile(initPath, []byte(content), 0755); err != nil {
 		return fmt.Errorf("failed to write SysVinit script: %w", err)
@@ -660,8 +665,7 @@ func (m *SystemServiceManager) installRunit() error {
 	}
 
 	runScript := fmt.Sprintf(`#!/bin/sh
-exec 2>&1
-exec %s
+exec %s 2>&1
 `, m.execPath)
 
 	runFile := filepath.Join(svcDir, "run")
@@ -675,9 +679,9 @@ exec %s
 		return fmt.Errorf("failed to create log directory: %w", err)
 	}
 
-	logScript := `#!/bin/sh
-exec svlogd -tt ./main
-`
+	logScript := fmt.Sprintf(`#!/bin/sh
+exec svlogd -tt /var/log/apimgr/%s
+`, m.name)
 	logFile := filepath.Join(logDir, "run")
 	if err := os.WriteFile(logFile, []byte(logScript), 0755); err != nil {
 		return fmt.Errorf("failed to write log script: %w", err)
@@ -875,14 +879,20 @@ func (m *SystemServiceManager) bsdInstall() error {
 . /etc/rc.subr
 
 name="%s"
-rcvar="${name}_enable"
-command="%s"
-command_args=""
-pidfile="/var/run/apimgr/${name}/${name}.pid"
+rcvar="%s_enable"
+pidfile="/var/run/apimgr-%s.pid"
+command="/usr/sbin/daemon"
+command_args="-P ${pidfile} -r -f %s"
+start_precmd="%s_prestart"
+
+%s_prestart()
+{
+    install -d -m 0755 /var/run/apimgr/%s /var/log/apimgr/%s
+}
 
 load_rc_config $name
 run_rc_command "$1"
-`, m.name, m.name, m.execPath)
+`, m.name, m.name, m.name, m.name, m.execPath, m.name, m.name, m.name, m.name)
 
 	if err := os.WriteFile(rcPath, []byte(content), 0755); err != nil {
 		return fmt.Errorf("failed to write rc script: %w", err)

@@ -42,15 +42,14 @@ func floodRequest(ip, method, path string) *http.Request {
 	return r
 }
 
-func TestRequestFloodDetectsConfiguredClassThreshold(t *testing.T) {
+func TestRequestFloodUsesFixedMultiplierForClassThreshold(t *testing.T) {
 	s, _ := floodTestServer(t, func(cfg *config.AppConfig) {
-		cfg.Server.Security.AbuseDetection.RequestFlood = config.RequestFloodConfig{Multiplier: 2, Window: "1h", BlockDuration: "1h"}
-		cfg.Server.RateLimit.Read = config.RateLimitClassConfig{Requests: 2, Window: 3600}
+		cfg.Server.RateLimit.Read = config.RateLimitClassConfig{Requests: 2, Window: 60}
 		cfg.Server.RateLimit.GlobalBurst = 100
 	})
-	for i := 0; i < 4; i++ {
+	for i := 0; i < 20; i++ {
 		if s.recordFloodRequest(floodRequest("198.51.100.1", http.MethodGet, "/api/v1/search")) {
-			t.Fatalf("flood detected at count %d; threshold is strictly greater than 4", i+1)
+			t.Fatalf("flood detected at count %d; threshold is strictly greater than 20", i+1)
 		}
 	}
 	if !s.recordFloodRequest(floodRequest("198.51.100.1", http.MethodGet, "/api/v1/search")) {
@@ -58,36 +57,51 @@ func TestRequestFloodDetectsConfiguredClassThreshold(t *testing.T) {
 	}
 }
 
-func TestRequestFloodCountsRequestsAnswered429(t *testing.T) {
+func TestRequestFloodNormalizesConfiguredClassWindow(t *testing.T) {
 	s, _ := floodTestServer(t, func(cfg *config.AppConfig) {
-		cfg.Server.Security.AbuseDetection.RequestFlood = config.RequestFloodConfig{Multiplier: 1, Window: "1h", BlockDuration: "1h"}
 		cfg.Server.RateLimit.Read = config.RateLimitClassConfig{Requests: 2, Window: 3600}
 		cfg.Server.RateLimit.GlobalBurst = 100
 	})
-	for i := 0; i < 3; i++ {
+	for i := 0; i < 10; i++ {
+		if s.recordFloodRequest(floodRequest("198.51.100.6", http.MethodGet, "/api/v1/search")) {
+			t.Fatalf("flood detected at count %d; normalized threshold is strictly greater than 10", i+1)
+		}
+	}
+	if !s.recordFloodRequest(floodRequest("198.51.100.6", http.MethodGet, "/api/v1/search")) {
+		t.Fatal("flood was not detected after exceeding the normalized read threshold")
+	}
+}
+
+func TestRequestFloodCountsRequestsAnswered429(t *testing.T) {
+	s, _ := floodTestServer(t, func(cfg *config.AppConfig) {
+		cfg.Server.RateLimit.Read = config.RateLimitClassConfig{Requests: 2, Window: 60}
+		cfg.Server.RateLimit.GlobalBurst = 100
+	})
+	for i := 0; i < 21; i++ {
 		w := httptest.NewRecorder()
 		w.WriteHeader(http.StatusTooManyRequests)
-		if got := s.recordFloodRequest(floodRequest("198.51.100.2", http.MethodGet, "/api/v1/search")); got != (i == 2) {
-			t.Fatalf("recordFloodRequest request %d detected=%v, want %v", i+1, got, i == 2)
+		if got := s.recordFloodRequest(floodRequest("198.51.100.2", http.MethodGet, "/api/v1/search")); got != (i == 20) {
+			t.Fatalf("recordFloodRequest request %d detected=%v, want %v", i+1, got, i == 20)
 		}
 	}
 }
 
 func TestRequestFloodDetectsGlobalThresholdAcrossClasses(t *testing.T) {
 	s, _ := floodTestServer(t, func(cfg *config.AppConfig) {
-		cfg.Server.Security.AbuseDetection.RequestFlood = config.RequestFloodConfig{Multiplier: 1, Window: "1h", BlockDuration: "1h"}
-		cfg.Server.RateLimit.Read = config.RateLimitClassConfig{Requests: 20, Window: 3600}
-		cfg.Server.RateLimit.Write = config.RateLimitClassConfig{Requests: 20, Window: 3600}
-		cfg.Server.RateLimit.Health = config.RateLimitClassConfig{Requests: 20, Window: 3600}
+		cfg.Server.RateLimit.Read = config.RateLimitClassConfig{Requests: 20, Window: 60}
+		cfg.Server.RateLimit.Write = config.RateLimitClassConfig{Requests: 20, Window: 60}
+		cfg.Server.RateLimit.Health = config.RateLimitClassConfig{Requests: 20, Window: 60}
 		cfg.Server.RateLimit.GlobalBurst = 4
 	})
-	requests := []*http.Request{
-		floodRequest("198.51.100.3", http.MethodGet, "/api/v1/search"),
-		floodRequest("198.51.100.3", http.MethodPost, "/api/v1/search"),
-		floodRequest("198.51.100.3", http.MethodGet, "/healthz"),
-		floodRequest("198.51.100.3", http.MethodGet, "/api/v1/other"),
-	}
-	for _, r := range requests {
+	for i := 0; i < 40; i++ {
+		method, path := http.MethodGet, "/api/v1/search"
+		switch i % 3 {
+		case 1:
+			method = http.MethodPost
+		case 2:
+			path = "/healthz"
+		}
+		r := floodRequest("198.51.100.3", method, path)
 		if s.recordFloodRequest(r) {
 			t.Fatal("global flood detected before exceeding threshold")
 		}
@@ -99,7 +113,6 @@ func TestRequestFloodDetectsGlobalThresholdAcrossClasses(t *testing.T) {
 
 func TestAllowlistedRequestsAreNotFloodCounted(t *testing.T) {
 	s, _ := floodTestServer(t, func(cfg *config.AppConfig) {
-		cfg.Server.Security.AbuseDetection.RequestFlood = config.RequestFloodConfig{Multiplier: 1, Window: "1h", BlockDuration: "1h"}
 		cfg.Server.RateLimit.Read = config.RateLimitClassConfig{Requests: 1, Window: 3600}
 		cfg.Server.RateLimit.GlobalBurst = 1
 	})
@@ -121,9 +134,6 @@ func TestAllowlistedRequestsAreNotFloodCounted(t *testing.T) {
 
 func TestRequestFloodAutoBlockAndAuditEvent(t *testing.T) {
 	s, svc := floodTestServer(t, func(cfg *config.AppConfig) {
-		cfg.Server.Security.AbuseDetection.AutoBlockIP = true
-		cfg.Server.Security.AbuseDetection.AutoAlert = false
-		cfg.Server.Security.AbuseDetection.RequestFlood = config.RequestFloodConfig{Multiplier: 1, Window: "1h", BlockDuration: "1h"}
 		cfg.Server.RateLimit.Read = config.RateLimitClassConfig{Requests: 1, Window: 3600}
 		cfg.Server.RateLimit.GlobalBurst = 100
 	})
@@ -137,8 +147,10 @@ func TestRequestFloodAutoBlockAndAuditEvent(t *testing.T) {
 	}
 	defer logger.Close()
 	s.logger = logger
-	if s.recordFloodRequest(floodRequest("198.51.100.5", http.MethodGet, "/api/v1/search")) {
-		t.Fatal("flood detected at exact threshold")
+	for i := 0; i < 10; i++ {
+		if s.recordFloodRequest(floodRequest("198.51.100.5", http.MethodGet, "/api/v1/search")) {
+			t.Fatalf("flood detected at count %d; threshold is strictly greater than 10", i+1)
+		}
 	}
 	r := floodRequest("198.51.100.5", http.MethodGet, "/api/v1/search")
 	if !s.recordFloodRequest(r) {

@@ -11,6 +11,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -56,8 +57,8 @@ type Payload struct {
 	Body string `json:"body"`
 	// Severity classifies urgency.
 	Severity Severity `json:"severity"`
-	// Timestamp is Unix seconds of the event.
-	Timestamp int64 `json:"timestamp"`
+	// Timestamp is the immutable event time in UTC with whole-second precision.
+	Timestamp time.Time `json:"timestamp"`
 	// ProjectName is the application name, injected by Dispatcher.
 	ProjectName string `json:"project_name"`
 	// ProjectVersion is injected by Dispatcher.
@@ -66,6 +67,8 @@ type Payload struct {
 	AppURL string `json:"app_url"`
 	// TrackingID is an optional caller-supplied correlation ID.
 	TrackingID string `json:"tracking_id,omitempty"`
+	// Component is a sanitized security-report component summary.
+	Component string `json:"component,omitempty"`
 }
 
 // retryDelays is the exponential backoff schedule per AI.md PART 12.
@@ -78,6 +81,22 @@ var retryDelays = []time.Duration{
 	24 * time.Hour,
 }
 
+type webhookResponseError struct {
+	statusCode int
+	retryAfter time.Duration
+}
+
+func (e *webhookResponseError) Error() string {
+	return fmt.Sprintf("webhook returned HTTP %d", e.statusCode)
+}
+
+type webhookTransportError struct {
+	err error
+}
+
+func (e *webhookTransportError) Error() string { return e.err.Error() }
+func (e *webhookTransportError) Unwrap() error { return e.err }
+
 // Dispatcher routes notifications to the configured webhook transports.
 type Dispatcher struct {
 	mu      sync.RWMutex
@@ -89,18 +108,17 @@ type Dispatcher struct {
 	// httpClient is shared across all sends.
 	httpClient *http.Client
 	// logFailure is an optional sink for permanent webhook failures. It is
-	// invoked (when set) after all retries are exhausted, per AI.md PART 12
-	// "Permanent failures are logged as notify.webhook_failed".
+	// invoked (when set) when a delivery fails permanently or exhausts retries,
+	// per AI.md PART 12.
 	logFailure func(event string, fields map[string]any)
-	// failLogMu guards failLogLast, which rate-limits failure logging per
-	// target URL so a broken receiver cannot flood the logs.
+	// failLogMu guards failLogLast, which rate-limits failures per role and
+	// transport so a broken receiver cannot flood the logs.
 	failLogMu   sync.Mutex
 	failLogLast map[string]time.Time
 }
 
-// failLogInterval is the minimum time between failure-log entries for the same
-// target URL, per AI.md PART 12 (rate-limited so a broken receiver doesn't flood logs).
-const failLogInterval = 5 * time.Minute
+// failLogInterval limits permanent failure logs by role and transport.
+const failLogInterval = time.Minute
 
 // NewDispatcher creates a Dispatcher. Call Update when the config changes (hot-reload safe).
 func NewDispatcher(contact *config.ContactConfig, projectName, projectVersion, appURL string) *Dispatcher {
@@ -110,6 +128,9 @@ func NewDispatcher(contact *config.ContactConfig, projectName, projectVersion, a
 		appURL:         appURL,
 		httpClient: &http.Client{
 			Timeout: 30 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
 		},
 	}
 	if contact != nil {
@@ -127,6 +148,21 @@ func (d *Dispatcher) SetFailureLogger(fn func(event string, fields map[string]an
 	d.logFailure = fn
 }
 
+// SetHTTPClient installs the outbound client during dispatcher wiring.
+// The default client verifies TLS certificates and does not follow redirects.
+func (d *Dispatcher) SetHTTPClient(client *http.Client) {
+	if client == nil {
+		return
+	}
+	configured := *client
+	configured.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.httpClient = &configured
+}
+
 // Update swaps the contact config without restarting the dispatcher (hot-reload safe).
 func (d *Dispatcher) Update(contact *config.ContactConfig) {
 	d.mu.Lock()
@@ -137,34 +173,57 @@ func (d *Dispatcher) Update(contact *config.ContactConfig) {
 	}
 }
 
+// HasConfiguredWebhook reports whether a role resolves to at least one
+// configured transport after applying its fallback chain.
+func (d *Dispatcher) HasConfiguredWebhook(role Role) bool {
+	d.mu.RLock()
+	contact := d.contact
+	d.mu.RUnlock()
+	if contact == nil {
+		return false
+	}
+	for transport, endpoint := range d.resolveWebhooks(contact, role) {
+		if !strings.HasSuffix(transport, "_secret") && endpoint != "" {
+			return true
+		}
+	}
+	return false
+}
+
 // Send dispatches payload to every configured transport for the given role.
 // Retries happen asynchronously — Send returns as soon as all first attempts are
-// launched. Pass ctx to bound the total retry lifetime.
-func (d *Dispatcher) Send(ctx context.Context, role Role, p Payload) {
+// launched. The return value reports whether any transport accepted a handoff.
+// Pass ctx to bound the total retry lifetime.
+func (d *Dispatcher) Send(ctx context.Context, role Role, p Payload) bool {
 	d.mu.RLock()
 	contact := d.contact
 	d.mu.RUnlock()
 
 	if contact == nil {
-		return
+		return false
 	}
 
 	p.Role = role
-	if p.Timestamp == 0 {
-		p.Timestamp = time.Now().Unix()
+	if p.Timestamp.IsZero() {
+		p.Timestamp = time.Now().UTC().Truncate(time.Second)
+	} else {
+		p.Timestamp = p.Timestamp.UTC().Truncate(time.Second)
 	}
 	p.ProjectName = d.projectName
 	p.ProjectVersion = d.projectVersion
 	p.AppURL = d.appURL
 
 	webhooks := d.resolveWebhooks(contact, role)
+	handedOff := false
 	for transport, url := range webhooks {
 		if url == "" {
 			continue
 		}
 		secret := webhooks[transport+"_secret"]
-		go d.dispatchWithRetry(ctx, transport, url, secret, p)
+		go d.dispatchWithRetry(ctx, role, transport, url, secret, p)
+		handedOff = true
 	}
+	return handedOff
 }
 
 // resolveWebhooks returns the effective webhook map for role, applying the
@@ -207,26 +266,33 @@ func mergeWithFallback(primary, fallback map[string]string) map[string]string {
 		out[k] = v
 	}
 	for k, v := range primary {
-		out[k] = v
+		if v != "" {
+			out[k] = v
+		}
 	}
 	return out
 }
 
 // dispatchWithRetry fires the first attempt immediately, then retries on failure
 // using the backoff schedule defined in AI.md PART 12.
-func (d *Dispatcher) dispatchWithRetry(ctx context.Context, transport, url, secret string, p Payload) {
-	webhookID := uuid.New().String()
-	for i := 0; ; i++ {
+func (d *Dispatcher) dispatchWithRetry(ctx context.Context, role Role, transport, url, secret string, p Payload) {
+	id, err := uuid.NewV7()
+	if err != nil {
+		d.logWebhookFailed(role, transport, url, err)
+		return
+	}
+	webhookID := id.String()
+	for retries := 0; ; {
 		err := d.send(ctx, transport, url, secret, webhookID, p)
 		if err == nil {
 			return
 		}
-		if i >= len(retryDelays) {
-			// All retries exhausted — log and drop.
-			d.logWebhookFailed(transport, url, err)
+		delay, retry := nextWebhookRetryDelay(err, retries)
+		if !retry {
+			d.logWebhookFailed(role, transport, url, err)
 			return
 		}
-		delay := retryDelays[i]
+		retries++
 		select {
 		case <-ctx.Done():
 			return
@@ -235,44 +301,83 @@ func (d *Dispatcher) dispatchWithRetry(ctx context.Context, transport, url, secr
 	}
 }
 
+func webhookRetryPolicy(err error) (bool, time.Duration) {
+	var responseErr *webhookResponseError
+	if errors.As(err, &responseErr) {
+		status := responseErr.statusCode
+		return status == http.StatusRequestTimeout || status == http.StatusTooManyRequests || status >= 500 && status <= 599, responseErr.retryAfter
+	}
+	var transportErr *webhookTransportError
+	return errors.As(err, &transportErr), 0
+}
+
+func nextWebhookRetryDelay(err error, retries int) (time.Duration, bool) {
+	retry, retryAfter := webhookRetryPolicy(err)
+	if !retry || retries >= len(retryDelays) {
+		return 0, false
+	}
+	delay := retryDelays[retries]
+	if retryAfter > delay {
+		delay = retryAfter
+	}
+	return delay, true
+}
+
+func parseRetryAfter(value string, now time.Time) time.Duration {
+	if seconds, err := strconv.ParseInt(strings.TrimSpace(value), 10, 64); err == nil {
+		if seconds > 0 && seconds <= int64((1<<63-1)/int64(time.Second)) {
+			return time.Duration(seconds) * time.Second
+		}
+		return 0
+	}
+	when, err := http.ParseTime(value)
+	if err != nil {
+		return 0
+	}
+	if delay := when.Sub(now); delay > 0 {
+		return delay
+	}
+	return 0
+}
+
 // send formats and POSTs a single webhook attempt.
 func (d *Dispatcher) send(ctx context.Context, transport, url, secret, webhookID string, p Payload) error {
-	var (
-		body        []byte
-		contentType string
-		targetURL   string
-		err         error
-	)
-
-	switch strings.ToLower(transport) {
-	case "telegram":
-		body, contentType, targetURL, err = formatTelegram(url, p)
-	case "discord":
-		body, contentType, targetURL, err = formatDiscord(url, p)
-	case "slack":
-		body, contentType, targetURL, err = formatSlack(url, p)
-	case "mattermost":
-		body, contentType, targetURL, err = formatMattermost(url, p)
-	case "pushover":
-		body, contentType, targetURL, err = formatPushover(url, p)
-	case "gotify":
-		body, contentType, targetURL, err = formatGotify(url, p)
-	default:
-		body, contentType, targetURL, err = formatGeneric(url, p)
-	}
+	body, contentType, targetURL, err := formatWebhookPayload(transport, url, p)
 	if err != nil {
 		return err
 	}
+	return d.postWebhook(ctx, targetURL, secret, webhookID, contentType, body, p)
+}
 
+func formatWebhookPayload(transport, url string, payload Payload) ([]byte, string, string, error) {
+	switch strings.ToLower(transport) {
+	case "telegram":
+		return formatTelegram(url, payload)
+	case "discord":
+		return formatDiscord(url, payload)
+	case "slack":
+		return formatSlack(url, payload)
+	case "mattermost":
+		return formatMattermost(url, payload)
+	case "pushover":
+		return formatPushover(url, payload)
+	case "gotify":
+		return formatGotify(url, payload)
+	default:
+		return formatGeneric(url, payload)
+	}
+}
+
+func (d *Dispatcher) postWebhook(ctx context.Context, targetURL, secret, webhookID, contentType string, body []byte, p Payload) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Content-Type", contentType)
-	req.Header.Set("User-Agent", fmt.Sprintf("%s/%s (+%s)", p.ProjectName, p.ProjectVersion, p.AppURL))
+	req.Header.Set("User-Agent", fmt.Sprintf("%s/%s", p.ProjectName, p.ProjectVersion))
 
 	// Signing headers per AI.md PART 12.
-	tsStr := strconv.FormatInt(p.Timestamp, 10)
+	tsStr := strconv.FormatInt(time.Now().Unix(), 10)
 	req.Header.Set("X-Webhook-Timestamp", tsStr)
 	req.Header.Set("X-Webhook-ID", webhookID)
 	req.Header.Set("X-Webhook-Event", p.Event)
@@ -281,17 +386,20 @@ func (d *Dispatcher) send(ctx context.Context, transport, url, secret, webhookID
 		req.Header.Set("X-Webhook-Signature", "sha256="+sig)
 	}
 
-	resp, err := d.httpClient.Do(req)
+	d.mu.RLock()
+	client := d.httpClient
+	d.mu.RUnlock()
+	resp, err := client.Do(req)
 	if err != nil {
-		return err
+		return &webhookTransportError{err: err}
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if _, err := io.Copy(io.Discard, resp.Body); err != nil {
-		return fmt.Errorf("read webhook response: %w", err)
+		return &webhookTransportError{err: fmt.Errorf("read webhook response: %w", err)}
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("webhook %s returned HTTP %d", transport, resp.StatusCode)
+		return &webhookResponseError{statusCode: resp.StatusCode, retryAfter: parseRetryAfter(resp.Header.Get("Retry-After"), time.Now())}
 	}
 	return nil
 }
@@ -313,9 +421,9 @@ func GenerateWebhookSecret() (string, error) {
 }
 
 // logWebhookFailed reports a permanent webhook failure to the configured sink,
-// rate-limited per target URL so a broken receiver cannot flood the logs
-// (AI.md PART 12). Credentials in the URL query string are masked before logging.
-func (d *Dispatcher) logWebhookFailed(transport, rawURL string, cause error) {
+// rate-limited per role and transport (AI.md PART 12). URL query credentials
+// are masked before logging.
+func (d *Dispatcher) logWebhookFailed(role Role, transport, rawURL string, cause error) {
 	d.mu.RLock()
 	sink := d.logFailure
 	d.mu.RUnlock()
@@ -330,22 +438,39 @@ func (d *Dispatcher) logWebhookFailed(transport, rawURL string, cause error) {
 		d.failLogLast = make(map[string]time.Time)
 	}
 	now := time.Now()
-	if last, ok := d.failLogLast[masked]; ok && now.Sub(last) < failLogInterval {
+	key := string(role) + "." + transport
+	if last, ok := d.failLogLast[key]; ok && now.Sub(last) < failLogInterval {
 		d.failLogMu.Unlock()
 		return
 	}
-	d.failLogLast[masked] = now
+	d.failLogLast[key] = now
 	d.failLogMu.Unlock()
 
-	errMsg := ""
-	if cause != nil {
-		errMsg = cause.Error()
-	}
+	errMsg := safeWebhookFailure(cause)
 	sink("notify.webhook_failed", map[string]any{
+		"role":      role,
 		"transport": transport,
 		"url":       masked,
 		"error":     errMsg,
 	})
+}
+
+func safeWebhookFailure(cause error) string {
+	if cause == nil {
+		return "webhook delivery failed"
+	}
+	var responseErr *webhookResponseError
+	if errors.As(cause, &responseErr) {
+		return responseErr.Error()
+	}
+	var transportErr *webhookTransportError
+	if errors.As(cause, &transportErr) {
+		if errors.Is(transportErr, context.DeadlineExceeded) {
+			return "webhook request timed out"
+		}
+		return "webhook transport failed"
+	}
+	return "webhook request could not be prepared"
 }
 
 // maskURL strips the query string (which may carry tokens, chat IDs, or signing

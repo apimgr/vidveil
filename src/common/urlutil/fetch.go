@@ -12,6 +12,9 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/apimgr/vidveil/src/common/version"
+	"github.com/apimgr/vidveil/src/paths"
 )
 
 // FetchRemoteImageConfig configures a bounded, HTTPS-only remote image fetch.
@@ -51,6 +54,12 @@ func (c FetchRemoteImageConfig) normalized() FetchRemoteImageConfig {
 // ValidateRemoteURL checks an image URL and all of its resolved addresses.
 func ValidateRemoteURL(rawURL string, cfg FetchRemoteImageConfig) error {
 	cfg = cfg.normalized()
+	ctx, cancel := context.WithTimeout(context.Background(), cfg.Timeout)
+	defer cancel()
+	return validateRemoteURL(ctx, rawURL, cfg)
+}
+
+func validateRemoteURL(ctx context.Context, rawURL string, cfg FetchRemoteImageConfig) error {
 	u, err := url.Parse(rawURL)
 	if err != nil {
 		return fmt.Errorf("invalid URL: %w", err)
@@ -72,7 +81,7 @@ func ValidateRemoteURL(rawURL string, cfg FetchRemoteImageConfig) error {
 	if host == "localhost" || strings.HasSuffix(host, ".localhost") || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") {
 		return fmt.Errorf("local or internal hostnames are not allowed")
 	}
-	ips, err := resolveAndValidate(context.Background(), host)
+	ips, err := resolveAndValidate(ctx, host)
 	if err != nil {
 		return err
 	}
@@ -114,6 +123,12 @@ func publicIP(ip netip.Addr) bool {
 	return true
 }
 
+// IsPublicIP reports whether an address is globally routable and not reserved
+// for private, link-local, documentation, transition, or special use.
+func IsPublicIP(ip netip.Addr) bool {
+	return publicIP(ip)
+}
+
 var nonPublicRanges = []netip.Prefix{
 	netip.MustParsePrefix("0.0.0.0/8"),
 	netip.MustParsePrefix("100.64.0.0/10"),
@@ -136,11 +151,29 @@ var nonPublicRanges = []netip.Prefix{
 // limit, and strict response MIME validation.
 func FetchRemoteImage(ctx context.Context, rawURL string, cfg FetchRemoteImageConfig) ([]byte, string, error) {
 	cfg = cfg.normalized()
-	if err := ValidateRemoteURL(rawURL, cfg); err != nil {
+	if err := validateRemoteURL(ctx, rawURL, cfg); err != nil {
 		return nil, "", fmt.Errorf("URL validation failed: %w", err)
 	}
+	transport := remoteImageTransport(cfg)
+	defer transport.CloseIdleConnections()
+	client := remoteImageClient(cfg, transport)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return nil, "", fmt.Errorf("creating request: %w", err)
+	}
+	req.Header.Set("User-Agent", paths.ProjectName+"/"+version.GetVersion())
+	req.Header.Set("Accept", strings.Join(cfg.AllowedTypes, ", "))
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, "", fmt.Errorf("fetching URL: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	return validateRemoteImageResponse(resp, cfg)
+}
+
+func remoteImageTransport(cfg FetchRemoteImageConfig) *http.Transport {
 	dialer := &net.Dialer{Timeout: cfg.Timeout, KeepAlive: 30 * time.Second}
-	transport := &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+	return &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
 		host, port, err := net.SplitHostPort(address)
 		if err != nil {
 			return nil, err
@@ -159,27 +192,21 @@ func FetchRemoteImage(ctx context.Context, rawURL string, cfg FetchRemoteImageCo
 		}
 		return nil, lastErr
 	}}
-	defer transport.CloseIdleConnections()
-	client := &http.Client{Timeout: cfg.Timeout, Transport: transport, CheckRedirect: func(req *http.Request, via []*http.Request) error {
+}
+
+func remoteImageClient(cfg FetchRemoteImageConfig, transport *http.Transport) *http.Client {
+	return &http.Client{Timeout: cfg.Timeout, Transport: transport, CheckRedirect: func(req *http.Request, via []*http.Request) error {
 		if len(via) >= 5 {
 			return fmt.Errorf("too many redirects")
 		}
-		if err := ValidateRemoteURL(req.URL.String(), cfg); err != nil {
+		if err := validateRemoteURL(req.Context(), req.URL.String(), cfg); err != nil {
 			return fmt.Errorf("redirect blocked: %w", err)
 		}
 		return nil
 	}}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
-	if err != nil {
-		return nil, "", fmt.Errorf("creating request: %w", err)
-	}
-	req.Header.Set("User-Agent", "vidveil/1.0")
-	req.Header.Set("Accept", strings.Join(cfg.AllowedTypes, ", "))
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, "", fmt.Errorf("fetching URL: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
+}
+
+func validateRemoteImageResponse(resp *http.Response, cfg FetchRemoteImageConfig) ([]byte, string, error) {
 	if resp.StatusCode != http.StatusOK {
 		return nil, "", fmt.Errorf("unexpected status: %d", resp.StatusCode)
 	}

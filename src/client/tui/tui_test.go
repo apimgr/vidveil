@@ -5,172 +5,62 @@ package tui
 import (
 	"testing"
 
+	"github.com/apimgr/vidveil/src/common/terminal"
 	"github.com/apimgr/vidveil/src/common/theme"
+	"github.com/charmbracelet/lipgloss"
 )
 
-// --- GetLayoutMode ---
-
-// TestGetLayoutMode_MicroByNarrowCols verifies very narrow columns produce Micro layout.
-func TestGetLayoutMode_MicroByNarrowCols(t *testing.T) {
-	if got := GetLayoutMode(30, 30); got != LayoutMicro {
-		t.Errorf("GetLayoutMode(30,30) = %v, want Micro", got)
-	}
-}
-
-// TestGetLayoutMode_MicroByShortRows verifies very short rows produce Micro layout.
-func TestGetLayoutMode_MicroByShortRows(t *testing.T) {
-	if got := GetLayoutMode(80, 5); got != LayoutMicro {
-		t.Errorf("GetLayoutMode(80,5) = %v, want Micro", got)
-	}
-}
-
-// TestGetLayoutMode_Minimal verifies 40-59 cols produce Minimal layout.
-func TestGetLayoutMode_Minimal(t *testing.T) {
-	if got := GetLayoutMode(50, 20); got != LayoutMinimal {
-		t.Errorf("GetLayoutMode(50,20) = %v, want Minimal", got)
-	}
-}
-
-// TestGetLayoutMode_Compact verifies 60-79 cols produce Compact layout.
-func TestGetLayoutMode_Compact(t *testing.T) {
-	if got := GetLayoutMode(70, 30); got != LayoutCompact {
-		t.Errorf("GetLayoutMode(70,30) = %v, want Compact", got)
-	}
-}
-
-// TestGetLayoutMode_Standard verifies 80-119 cols produce Standard layout.
-func TestGetLayoutMode_Standard(t *testing.T) {
-	if got := GetLayoutMode(100, 50); got != LayoutStandard {
-		t.Errorf("GetLayoutMode(100,50) = %v, want Standard", got)
-	}
-}
-
-// TestGetLayoutMode_Wide verifies 120-199 cols produce Wide layout.
-func TestGetLayoutMode_Wide(t *testing.T) {
-	if got := GetLayoutMode(150, 70); got != LayoutWide {
-		t.Errorf("GetLayoutMode(150,70) = %v, want Wide", got)
-	}
-}
-
-// TestGetLayoutMode_Ultrawide verifies 200-399 cols produce Ultrawide layout.
-func TestGetLayoutMode_Ultrawide(t *testing.T) {
-	if got := GetLayoutMode(300, 100); got != LayoutUltrawide {
-		t.Errorf("GetLayoutMode(300,100) = %v, want Ultrawide", got)
-	}
-}
-
-// TestGetLayoutMode_Massive verifies 400+ cols produce Massive layout.
-func TestGetLayoutMode_Massive(t *testing.T) {
-	if got := GetLayoutMode(500, 120); got != LayoutMassive {
-		t.Errorf("GetLayoutMode(500,120) = %v, want Massive", got)
-	}
-}
-
-// --- LayoutMode.String ---
-
-// TestLayoutMode_String verifies string representation for all modes.
-func TestLayoutMode_String(t *testing.T) {
+func TestGetLayoutConfigUsesTerminalSizeModes(t *testing.T) {
 	cases := []struct {
-		mode LayoutMode
-		want string
+		mode       terminal.SizeMode
+		maxColumns int
+		truncateAt int
+		sidebar    bool
+		multiPane  bool
+		tileLayout bool
 	}{
-		{LayoutMicro, "micro"},
-		{LayoutMinimal, "minimal"},
-		{LayoutCompact, "compact"},
-		{LayoutStandard, "standard"},
-		{LayoutWide, "wide"},
-		{LayoutUltrawide, "ultrawide"},
-		{LayoutMassive, "massive"},
+		{terminal.SizeModeMicro, 2, 30, false, false, false},
+		{terminal.SizeModeMinimal, 3, 40, false, false, false},
+		{terminal.SizeModeCompact, 4, 60, false, false, false},
+		{terminal.SizeModeStandard, 6, 80, false, false, false},
+		{terminal.SizeModeWide, 8, 120, true, false, false},
+		{terminal.SizeModeUltrawide, 12, 200, true, true, false},
+		{terminal.SizeModeMassive, 20, 0, true, true, true},
 	}
-	for _, c := range cases {
-		if got := c.mode.String(); got != c.want {
-			t.Errorf("LayoutMode(%d).String() = %q, want %q", c.mode, got, c.want)
+	for _, testCase := range cases {
+		config := GetLayoutConfig(testCase.mode)
+		if config.MaxColumns != testCase.maxColumns || config.TruncateAt != testCase.truncateAt {
+			t.Errorf("GetLayoutConfig(%s) = columns %d, truncate %d; want %d, %d", testCase.mode, config.MaxColumns, config.TruncateAt, testCase.maxColumns, testCase.truncateAt)
+		}
+		if config.ShowSidebar != testCase.sidebar || config.MultiPane != testCase.multiPane || config.TileLayout != testCase.tileLayout {
+			t.Errorf("GetLayoutConfig(%s) = sidebar %t, multi-pane %t, tile %t; want %t, %t, %t", testCase.mode, config.ShowSidebar, config.MultiPane, config.TileLayout, testCase.sidebar, testCase.multiPane, testCase.tileLayout)
 		}
 	}
 }
 
-func TestLayoutMode_String_InvalidMode(t *testing.T) {
-	if got := LayoutMode(-1).String(); got != "unknown" {
-		t.Errorf("LayoutMode(-1).String() = %q, want %q", got, "unknown")
-	}
-	if got := LayoutMode(99).String(); got != "unknown" {
-		t.Errorf("LayoutMode(99).String() = %q, want %q", got, "unknown")
+func TestGetLayoutConfigUnknownModeUsesStandard(t *testing.T) {
+	if got, want := GetLayoutConfig(terminal.SizeMode(-1)), GetLayoutConfig(terminal.SizeModeStandard); got != want {
+		t.Fatalf("GetLayoutConfig(unknown) = %#v, want standard %#v", got, want)
 	}
 }
 
-// --- LayoutMode.Config ---
-
-// TestLayoutMode_Config_MicroHasNoSidebar verifies Micro config has no sidebar.
-func TestLayoutMode_Config_MicroHasNoSidebar(t *testing.T) {
-	cfg := LayoutMicro.Config()
-	if cfg.ShowSidebar {
-		t.Error("LayoutMicro.Config().ShowSidebar = true, want false")
+func TestGetSpacingForMode(t *testing.T) {
+	cases := []struct {
+		mode terminal.SizeMode
+		want int
+	}{
+		{terminal.SizeModeMicro, SpaceXS},
+		{terminal.SizeModeMinimal, SpaceXS},
+		{terminal.SizeModeCompact, SpaceS},
+		{terminal.SizeModeStandard, SpaceM},
+		{terminal.SizeModeWide, SpaceL},
+		{terminal.SizeModeUltrawide, SpaceXL},
+		{terminal.SizeModeMassive, SpaceXL},
 	}
-	if cfg.MaxColumns != 2 {
-		t.Errorf("LayoutMicro.Config().MaxColumns = %d, want 2", cfg.MaxColumns)
-	}
-}
-
-// TestLayoutMode_Config_WideHasSidebar verifies Wide config has sidebar enabled.
-func TestLayoutMode_Config_WideHasSidebar(t *testing.T) {
-	cfg := LayoutWide.Config()
-	if !cfg.ShowSidebar {
-		t.Error("LayoutWide.Config().ShowSidebar = false, want true")
-	}
-	if cfg.SidebarWidth != 30 {
-		t.Errorf("LayoutWide.Config().SidebarWidth = %d, want 30", cfg.SidebarWidth)
-	}
-}
-
-// TestLayoutMode_Config_MassiveHasTileLayout verifies Massive config has tile layout.
-func TestLayoutMode_Config_MassiveHasTileLayout(t *testing.T) {
-	cfg := LayoutMassive.Config()
-	if !cfg.TileLayout {
-		t.Error("LayoutMassive.Config().TileLayout = false, want true")
-	}
-}
-
-// --- LayoutMode.Spacing ---
-
-// TestLayoutMode_Spacing_MicroReturnsXS verifies Micro returns SpaceXS.
-func TestLayoutMode_Spacing_MicroReturnsXS(t *testing.T) {
-	if got := LayoutMicro.Spacing(); got != SpaceXS {
-		t.Errorf("LayoutMicro.Spacing() = %d, want %d (SpaceXS)", got, SpaceXS)
-	}
-}
-
-// TestLayoutMode_Spacing_MinimalReturnsXS verifies Minimal returns SpaceXS.
-func TestLayoutMode_Spacing_MinimalReturnsXS(t *testing.T) {
-	if got := LayoutMinimal.Spacing(); got != SpaceXS {
-		t.Errorf("LayoutMinimal.Spacing() = %d, want %d (SpaceXS)", got, SpaceXS)
-	}
-}
-
-// TestLayoutMode_Spacing_CompactReturnsS verifies Compact returns SpaceS.
-func TestLayoutMode_Spacing_CompactReturnsS(t *testing.T) {
-	if got := LayoutCompact.Spacing(); got != SpaceS {
-		t.Errorf("LayoutCompact.Spacing() = %d, want %d (SpaceS)", got, SpaceS)
-	}
-}
-
-// TestLayoutMode_Spacing_StandardReturnsM verifies Standard returns SpaceM.
-func TestLayoutMode_Spacing_StandardReturnsM(t *testing.T) {
-	if got := LayoutStandard.Spacing(); got != SpaceM {
-		t.Errorf("LayoutStandard.Spacing() = %d, want %d (SpaceM)", got, SpaceM)
-	}
-}
-
-// TestLayoutMode_Spacing_WideReturnsL verifies Wide returns SpaceL.
-func TestLayoutMode_Spacing_WideReturnsL(t *testing.T) {
-	if got := LayoutWide.Spacing(); got != SpaceL {
-		t.Errorf("LayoutWide.Spacing() = %d, want %d (SpaceL)", got, SpaceL)
-	}
-}
-
-// TestLayoutMode_Spacing_MassiveReturnsXL verifies Massive returns SpaceXL.
-func TestLayoutMode_Spacing_MassiveReturnsXL(t *testing.T) {
-	if got := LayoutMassive.Spacing(); got != SpaceXL {
-		t.Errorf("LayoutMassive.Spacing() = %d, want %d (SpaceXL)", got, SpaceXL)
+	for _, testCase := range cases {
+		if got := GetSpacingForMode(testCase.mode); got != testCase.want {
+			t.Errorf("GetSpacingForMode(%s) = %d, want %d", testCase.mode, got, testCase.want)
+		}
 	}
 }
 
@@ -196,10 +86,9 @@ func TestLightTUIStyles_NoPanic(t *testing.T) {
 	_ = LightTUIStyles()
 }
 
-// TestTUIStylesFromPalette_DarkPalette verifies palette-based styles are non-zero.
-func TestTUIStylesFromPalette_DarkPalette(t *testing.T) {
-	s := TUIStylesFromPalette(theme.ThemePaletteDark)
-	if s.Base.GetBackground() == s.Title.GetBackground() && s.Error.GetForeground() == s.Success.GetForeground() {
-		t.Log("TUIStylesFromPalette returned styles (field equality check is style-dependent)")
+func TestStylesFromTerminalPaletteUsesConfiguredColors(t *testing.T) {
+	styles := StylesFromTerminalPalette(theme.TerminalPaletteDark)
+	if got, want := styles.Base.GetForeground(), lipgloss.Color(theme.TerminalPaletteDark.Foreground); got != want {
+		t.Fatalf("base foreground = %q, want ANSI palette color %q", got, want)
 	}
 }

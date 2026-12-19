@@ -54,78 +54,67 @@ func (e *TNAFlixEngine) Search(ctx context.Context, query string, page int) ([]m
 	}
 
 	var results []model.VideoResult
-	doc.Find("div.col-xs-6.col-md-4").Each(func(i int, s *goquery.Selection) {
-		// Find link
-		link := s.Find("a").First()
-		href := parser.ExtractAttr(link, "href")
-		if href == "" {
-			return
+	doc.Find("div.col-xs-6.col-md-4").Each(func(_ int, card *goquery.Selection) {
+		if result, ok := parseTNAFlixCard(card, e); ok {
+			results = append(results, result)
 		}
-		href = resolveSourceURL(e.baseURL, href)
-
-		// Get title
-		title := parser.ExtractAttr(link, "title")
-		if title == "" {
-			title = parser.CleanText(s.Find(".title, .video-title, h4").First().Text())
-		}
-		if title == "" {
-			return
-		}
-
-		// Get thumbnail
-		img := s.Find("img").First()
-		thumbnail := parser.ExtractAttr(img, "data-src", "data-original", "src")
-		thumbnail = resolveSourceURL(e.baseURL, thumbnail)
-
-		// TNAFlix places data-trailer on the video link in current search results.
-		previewURL := parser.ExtractAttr(link, "data-trailer", "data-preview", "data-video-preview", "data-rollover")
-		if previewURL == "" {
-			previewURL = parser.ExtractAttr(s, "data-trailer", "data-preview", "data-video-preview", "data-rollover")
-		}
-		if previewURL == "" {
-			previewURL = parser.ExtractAttr(img, "data-trailer", "data-preview", "data-video-preview", "data-rollover")
-		}
-		previewURL = resolveSourceURL(e.baseURL, previewURL)
-
-		// Get duration — TNAFlix uses class "thumb-icon video-duration"
-		durationText := parser.CleanText(s.Find(".thumb-icon.video-duration, .video-duration, .duration, .time, .length").First().Text())
-		duration, durationSeconds := parser.ParseDuration(durationText)
-
-		// Get views
-		viewsText := parser.CleanText(s.Find(".views, .cnt, .info-views").First().Text())
-		views, viewsCount := parser.ParseViews(viewsText)
-		if viewsCount == 0 {
-			eye := s.Find(".icon-eye").First()
-			if eye.Length() > 0 {
-				views, viewsCount = parser.ParseViews(parser.CleanText(eye.Parent().Text()))
-			}
-		}
-
-		// TNAFlix uses /p/ links for performers and /c/ links for categories.
-		var performer string
-		s.Find("a[href^='/p/']").EachWithBreak(func(_ int, link *goquery.Selection) bool {
-			performer = parser.CleanText(link.Text())
-			return performer == ""
-		})
-
-		results = append(results, model.VideoResult{
-			ID:              GenerateResultID(href, e.Name()),
-			URL:             href,
-			Title:           title,
-			Thumbnail:       thumbnail,
-			PreviewURL:      previewURL,
-			Duration:        duration,
-			DurationSeconds: durationSeconds,
-			Views:           views,
-			ViewsCount:      viewsCount,
-			Performer:       performer,
-			Source:          e.Name(),
-			SourceDisplay:   e.DisplayName(),
-		})
 	})
 
 	debugLogEngineParseResult(e.Name(), results, nil)
 	return results, nil
+}
+
+func parseTNAFlixCard(card *goquery.Selection, engine *TNAFlixEngine) (model.VideoResult, bool) {
+	link := card.Find("a").First()
+	href := resolveSourceURL(engine.baseURL, parser.ExtractAttr(link, "href"))
+	title := parser.ExtractAttr(link, "title")
+	if title == "" {
+		title = parser.CleanText(card.Find(".title, .video-title, h4").First().Text())
+	}
+	if href == "" || title == "" {
+		return model.VideoResult{}, false
+	}
+	img := card.Find("img").First()
+	duration, durationSeconds := parser.ParseDuration(parser.CleanText(card.Find(".thumb-icon.video-duration, .video-duration, .duration, .time, .length").First().Text()))
+	views, count := tnaFlixViews(card)
+	return model.VideoResult{
+		ID: GenerateResultID(href, engine.Name()), URL: href, Title: title,
+		Thumbnail:  resolveSourceURL(engine.baseURL, parser.ExtractAttr(img, "data-src", "data-original", "src")),
+		PreviewURL: tnaFlixPreview(card, link, img, engine.baseURL),
+		Duration:   duration, DurationSeconds: durationSeconds, Views: views, ViewsCount: count,
+		Performer: tnaFlixPerformer(card), Source: engine.Name(), SourceDisplay: engine.DisplayName(),
+	}, true
+}
+
+func tnaFlixPreview(card, link, image *goquery.Selection, baseURL string) string {
+	attrs := []string{"data-trailer", "data-preview", "data-video-preview", "data-rollover"}
+	for _, item := range []*goquery.Selection{link, card, image} {
+		if preview := parser.ExtractAttr(item, attrs...); preview != "" {
+			return resolveSourceURL(baseURL, preview)
+		}
+	}
+	return ""
+}
+
+func tnaFlixViews(card *goquery.Selection) (string, int64) {
+	views, count := parser.ParseViews(parser.CleanText(card.Find(".views, .cnt, .info-views").First().Text()))
+	if count != 0 {
+		return views, count
+	}
+	eye := card.Find(".icon-eye").First()
+	if eye.Length() == 0 {
+		return views, count
+	}
+	return parser.ParseViews(parser.CleanText(eye.Parent().Text()))
+}
+
+func tnaFlixPerformer(card *goquery.Selection) string {
+	var performer string
+	card.Find("a[href^='/p/']").EachWithBreak(func(_ int, link *goquery.Selection) bool {
+		performer = parser.CleanText(link.Text())
+		return performer == ""
+	})
+	return performer
 }
 
 // SupportsFeature returns whether the engine supports a feature

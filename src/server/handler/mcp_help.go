@@ -33,6 +33,9 @@ type mcpHelpAuth struct {
 
 // HelpMCPPage renders MCP connection guidance for the always-enabled endpoint.
 func (h *ServerHandler) HelpMCPPage(w http.ResponseWriter, r *http.Request) {
+	if h.serveAPIResponse(w, r, h.APIHelpMCP) {
+		return
+	}
 	tools := mcpPublicTools(h.appConfig, r)
 	canonical := h.appConfig.APIBasePath() + "/server/mcp"
 	h.renderServerTemplate(w, r, "server-help-mcp", map[string]interface{}{

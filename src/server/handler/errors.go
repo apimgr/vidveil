@@ -6,9 +6,14 @@ package handler
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
+	"net/http"
+	"strings"
 	"syscall"
 	"time"
+
+	"github.com/apimgr/vidveil/src/server/service/database"
 )
 
 // AppError represents a standardized API error per PART 9
@@ -147,3 +152,31 @@ var (
 	ErrServerError  = NewAppError(CodeServerError, MsgServerError)
 	ErrMaintenance  = NewAppError(CodeMaintenance, MsgMaintenance)
 )
+
+func sendDatabaseWriteError(w http.ResponseWriter, r *http.Request, err error) bool {
+	if !errors.Is(err, database.ErrDatabaseSyncInProgress) {
+		return false
+	}
+	w.Header().Set("Retry-After", "5")
+	if strings.HasPrefix(r.URL.Path, "/api/") && getAPIResponseFormat(r) == "text" {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = fmt.Fprintln(w, "error: MAINTENANCE")
+		_, _ = fmt.Fprintln(w, "message: Database synchronization is in progress")
+		_, _ = fmt.Fprintln(w, "details.reason: database_sync")
+		return true
+	}
+	if strings.HasPrefix(r.URL.Path, "/api/") || detectResponseFormat(r) == "application/json" {
+		sendErrorWithDetails(w, CodeMaintenance, MsgMaintenance, map[string]string{"reason": "database_sync"})
+		return true
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	http.Error(w, MsgMaintenance, http.StatusServiceUnavailable)
+	return true
+}
+
+// SendDatabaseWriteError writes the maintenance response when a full mirror sync pauses writes.
+func SendDatabaseWriteError(w http.ResponseWriter, r *http.Request, err error) bool {
+	return sendDatabaseWriteError(w, r, err)
+}

@@ -75,11 +75,25 @@ type EnginesListResponse struct {
 // RunEnginesCommand runs the engines command
 // Per AI.md PART 1: Function names MUST reveal intent
 func RunEnginesCommand(args []string) error {
-	// Reset flags
+	resetEnginesOptions()
+	showHelp, err := parseEnginesOptions(args)
+	if err != nil || showHelp {
+		return err
+	}
+	enginesData, err := FetchEnginesList()
+	if err != nil {
+		return fmt.Errorf("failed to fetch engines: %w", err)
+	}
+	return outputEngines(filterEngines(enginesData.Engines))
+}
+
+func resetEnginesOptions() {
 	enginesShowEnabledOnly = false
 	enginesShowDisabledOnly = false
 	enginesShowAllDetails = false
+}
 
+func parseEnginesOptions(args []string) (bool, error) {
 	// Parse engines-specific flags
 	for i := 0; i < len(args); i++ {
 		flagName, _, _ := parseCLILongFlagArgument(args[i])
@@ -93,19 +107,15 @@ func RunEnginesCommand(args []string) error {
 			enginesShowAllDetails = true
 		case "--help", "-h":
 			PrintEnginesCommandHelp()
-			return nil
+			return true, nil
 		}
 	}
+	return false, nil
+}
 
-	// Fetch engines from server
-	enginesData, err := FetchEnginesList()
-	if err != nil {
-		return fmt.Errorf("failed to fetch engines: %w", err)
-	}
-
-	// Filter based on flags
+func filterEngines(engines []EngineInfo) []EngineInfo {
 	var filteredEngines []EngineInfo
-	for _, engine := range enginesData.Engines {
+	for _, engine := range engines {
 		if enginesShowEnabledOnly && !engine.Enabled {
 			continue
 		}
@@ -115,14 +125,13 @@ func RunEnginesCommand(args []string) error {
 		filteredEngines = append(filteredEngines, engine)
 	}
 
-	// Output results
+	return filteredEngines
+}
+
+func outputEngines(filteredEngines []EngineInfo) error {
 	switch cliConfig.Output.Format {
 	case "json":
 		return OutputEnginesAsJSON(filteredEngines)
-	case "yaml":
-		return OutputEnginesAsYAML(filteredEngines)
-	case "csv":
-		return OutputEnginesAsCSV(filteredEngines)
 	case "plain":
 		return OutputEnginesAsPlain(filteredEngines)
 	default:
@@ -154,22 +163,7 @@ func FetchEnginesList() (*EnginesListResponse, error) {
 // PrintEnginesCommandHelp prints help for the engines command
 // Per AI.md PART 1: Function names MUST reveal intent
 func PrintEnginesCommandHelp() {
-	fmt.Printf(`List available search engines
-
-Usage:
-  %s engines [flags]
-
-Flags:
-      --enabled    Show only enabled engines
-      --disabled   Show only disabled engines
-      --all        Show all details
-  -h, --help       Show help
-
-Examples:
-  %s engines
-  %s engines --enabled
-  %s engines --all --output json
-`, BinaryName, BinaryName, BinaryName, BinaryName)
+	fmt.Println(translateCLIMessage("help.engines", "binary", BinaryName))
 }
 
 // OutputEnginesAsJSON outputs engines as JSON
@@ -178,46 +172,17 @@ func OutputEnginesAsJSON(engines []EngineInfo) error {
 	return OutputDataAsJSON(engines)
 }
 
-// OutputEnginesAsYAML outputs engines as YAML
-// Per AI.md PART 1: Function names MUST reveal intent
-func OutputEnginesAsYAML(engines []EngineInfo) error {
-	return OutputDataAsYAML(engines)
-}
-
-// OutputEnginesAsCSV outputs engines as CSV
-// Per AI.md PART 1: Function names MUST reveal intent
-func OutputEnginesAsCSV(engines []EngineInfo) error {
-	csvRows := make([][]string, 0, len(engines))
-	for _, engine := range engines {
-		csvRows = append(csvRows, []string{
-			engine.Name,
-			engine.DisplayName,
-			fmt.Sprintf("%d", engine.Tier),
-			fmt.Sprintf("%t", engine.Enabled),
-			fmt.Sprintf("%t", engine.hasPreview()),
-			fmt.Sprintf("%t", engine.hasDownload()),
-			fmt.Sprintf("%t", engine.Capabilities != nil && engine.Capabilities.HasDuration),
-			fmt.Sprintf("%t", engine.Capabilities != nil && engine.Capabilities.HasViews),
-		})
-	}
-
-	return outputDataAsCSV(
-		[]string{"name", "display_name", "tier", "enabled", "has_preview", "has_download", "has_duration", "has_views"},
-		csvRows,
-	)
-}
-
 // OutputEnginesAsPlain outputs engines as plain text
 // Per AI.md PART 1: Function names MUST reveal intent
 func OutputEnginesAsPlain(engines []EngineInfo) error {
 	for _, engine := range engines {
-		status := EngineStatusDisabled
+		status := translateCLIMessage("output.engine.disabled")
 		if engine.Enabled {
-			status = EngineStatusEnabled
+			status = translateCLIMessage("output.engine.enabled")
 		}
 		fmt.Printf("%s [%s]\n", engine.DisplayName, status)
 	}
-	fmt.Printf("\nTotal: %d engines\n", len(engines))
+	fmt.Println(translateCLIMessage("output.engines.total", "count", len(engines)))
 	return nil
 }
 
@@ -225,69 +190,83 @@ func OutputEnginesAsPlain(engines []EngineInfo) error {
 // Per AI.md PART 1: Function names MUST reveal intent
 func OutputEnginesAsTable(engines []EngineInfo, showDetails bool) error {
 	tableWriter := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	if err := writeEnginesTableHeader(tableWriter, showDetails); err != nil {
+		return err
+	}
+	enabledCount := 0
+	for _, engine := range engines {
+		if engine.Enabled {
+			enabledCount++
+		}
+		if err := writeEnginesTableRow(tableWriter, engine, showDetails); err != nil {
+			return err
+		}
+	}
+	if err := tableWriter.Flush(); err != nil {
+		return fmt.Errorf("flush engine table: %w", err)
+	}
+	fmt.Println(translateCLIMessage("output.engines.total_details", "count", len(engines), "enabled", enabledCount, "disabled", len(engines)-enabledCount))
+	return nil
+}
 
-	// Header
+func writeEnginesTableHeader(tableWriter *tabwriter.Writer, showDetails bool) error {
 	if showDetails {
-		if _, err := fmt.Fprintf(tableWriter, "NAME\tTIER\tSTATUS\tPREVIEW\tDOWNLOAD\tDURATION\tVIEWS\n"); err != nil {
+		if _, err := fmt.Fprintf(tableWriter, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", translateCLIMessage("output.column.name"), translateCLIMessage("output.column.tier"), translateCLIMessage("output.column.status"), translateCLIMessage("output.column.preview"), translateCLIMessage("output.column.download"), translateCLIMessage("output.column.duration"), translateCLIMessage("output.column.views")); err != nil {
 			return fmt.Errorf("write engines table header: %w", err)
 		}
 		if _, err := fmt.Fprintf(tableWriter, "----\t----\t------\t-------\t--------\t--------\t-----\n"); err != nil {
 			return fmt.Errorf("write engines table separator: %w", err)
 		}
 	} else {
-		if _, err := fmt.Fprintf(tableWriter, "NAME\tSTATUS\n"); err != nil {
+		if _, err := fmt.Fprintf(tableWriter, "%s\t%s\n", translateCLIMessage("output.column.name"), translateCLIMessage("output.column.status")); err != nil {
 			return fmt.Errorf("write engines table header: %w", err)
 		}
 		if _, err := fmt.Fprintf(tableWriter, "----\t------\n"); err != nil {
 			return fmt.Errorf("write engines table separator: %w", err)
 		}
 	}
-
-	enabledCount := 0
-	for _, engine := range engines {
-		status := EngineStatusDisabled
-		if engine.Enabled {
-			status = EngineStatusEnabled
-			enabledCount++
-		}
-
-		if showDetails {
-			preview := EngineDataNotAvail
-			download := EngineDataNotAvail
-			duration := EngineDataNotAvail
-			views := EngineDataNotAvail
-			if engine.hasPreview() {
-				preview = EngineDataYes
-			}
-			if engine.hasDownload() {
-				download = EngineDataYes
-			}
-			if engine.Capabilities != nil && engine.Capabilities.HasDuration {
-				duration = EngineDataYes
-			}
-			if engine.Capabilities != nil && engine.Capabilities.HasViews {
-				views = EngineDataYes
-			}
-			if _, err := fmt.Fprintf(tableWriter, "%s\t%d\t%s\t%s\t%s\t%s\t%s\n",
-				engine.DisplayName, engine.Tier, status, preview, download, duration, views); err != nil {
-				return fmt.Errorf("write engine row: %w", err)
-			}
-		} else {
-			if _, err := fmt.Fprintf(tableWriter, "%s\t%s\n",
-				engine.DisplayName, status); err != nil {
-				return fmt.Errorf("write engine row: %w", err)
-			}
-		}
-	}
-
-	if err := tableWriter.Flush(); err != nil {
-		return fmt.Errorf("flush engine table: %w", err)
-	}
-
-	fmt.Printf("\nTotal: %d engines (%d enabled, %d disabled)\n",
-		len(engines), enabledCount, len(engines)-enabledCount)
-
 	return nil
+}
+
+func writeEnginesTableRow(tableWriter *tabwriter.Writer, engine EngineInfo, showDetails bool) error {
+	status := EngineStatusDisabled
+	if engine.Enabled {
+		status = EngineStatusEnabled
+	}
+	if !showDetails {
+		_, err := fmt.Fprintf(tableWriter, "%s\t%s\n", engine.DisplayName, status)
+		if err != nil {
+			return fmt.Errorf("write engine row: %w", err)
+		}
+		return nil
+	}
+	return writeDetailedEngineRow(tableWriter, engine, status)
+}
+
+func writeDetailedEngineRow(tableWriter *tabwriter.Writer, engine EngineInfo, status string) error {
+	preview, download, duration, views := engineCapabilityLabels(engine)
+	if _, err := fmt.Fprintf(tableWriter, "%s\t%d\t%s\t%s\t%s\t%s\t%s\n",
+		engine.DisplayName, engine.Tier, status, preview, download, duration, views); err != nil {
+		return fmt.Errorf("write engine row: %w", err)
+	}
+	return nil
+}
+
+func engineCapabilityLabels(engine EngineInfo) (string, string, string, string) {
+	preview, download, duration, views := EngineDataNotAvail, EngineDataNotAvail, EngineDataNotAvail, EngineDataNotAvail
+	if engine.hasPreview() {
+		preview = EngineDataYes
+	}
+	if engine.hasDownload() {
+		download = EngineDataYes
+	}
+	if engine.Capabilities != nil && engine.Capabilities.HasDuration {
+		duration = EngineDataYes
+	}
+	if engine.Capabilities != nil && engine.Capabilities.HasViews {
+		views = EngineDataYes
+	}
+	return preview, download, duration, views
 }
 
 // RunBangsCommand runs the bangs command
@@ -336,10 +315,6 @@ func RunBangsCommand(args []string) error {
 	switch cliConfig.Output.Format {
 	case "json":
 		return OutputBangsAsJSON(bangs)
-	case "yaml":
-		return OutputBangsAsYAML(bangs)
-	case "csv":
-		return OutputBangsAsCSV(bangs)
 	case "plain":
 		return OutputBangsAsPlain(bangs)
 	default:
@@ -392,58 +367,13 @@ func fetchBangsList() (*BangsListResponse, error) {
 // PrintBangsCommandHelp prints help for the bangs command
 // Per AI.md PART 1: Function names MUST reveal intent
 func PrintBangsCommandHelp() {
-	fmt.Printf(`List bang shortcuts for quick engine selection
-
-Usage:
-  %s bangs [flags]
-
-Flags:
-      --search string   Filter bangs by name
-  -h, --help            Show help
-
-Bang Syntax:
-  Use !<bang> before your search query to search a specific engine.
-  Multiple bangs can be combined.
-
-Examples:
-  %s bangs
-  %s bangs --search porn
-
-  # Using bangs in search:
-  %s search "!ph amateur"        # Search PornHub only
-  %s search "!ph !xv amateur"    # Search PornHub and XVideos
-`, BinaryName, BinaryName, BinaryName, BinaryName, BinaryName)
+	fmt.Println(translateCLIMessage("help.bangs", "binary", BinaryName))
 }
 
 // OutputBangsAsJSON outputs bangs as JSON
 // Per AI.md PART 1: Function names MUST reveal intent
 func OutputBangsAsJSON(bangs []BangInfo) error {
 	return OutputDataAsJSON(bangs)
-}
-
-// OutputBangsAsYAML outputs bangs as YAML
-// Per AI.md PART 1: Function names MUST reveal intent
-func OutputBangsAsYAML(bangs []BangInfo) error {
-	return OutputDataAsYAML(bangs)
-}
-
-// OutputBangsAsCSV outputs bangs as CSV
-// Per AI.md PART 1: Function names MUST reveal intent
-func OutputBangsAsCSV(bangs []BangInfo) error {
-	csvRows := make([][]string, 0, len(bangs))
-	for _, bang := range bangs {
-		csvRows = append(csvRows, []string{
-			bang.Bang,
-			bang.EngineName,
-			bang.DisplayName,
-			bang.ShortCode,
-		})
-	}
-
-	return outputDataAsCSV(
-		[]string{"bang", "engine_name", "display_name", "short_code"},
-		csvRows,
-	)
 }
 
 // OutputBangsAsPlain outputs bangs as plain text

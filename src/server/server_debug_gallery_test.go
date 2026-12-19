@@ -36,7 +36,7 @@ func TestDebugComponentsRendersThemeAndDirectionGallery(t *testing.T) {
 
 func TestToastContainersAreNamedPoliteRegions(t *testing.T) {
 	const productionAttributes = `id="toast-container" class="toast-container" role="region" aria-label="Notifications" aria-live="polite"`
-	const componentContainer = `<div id="toast-container" class="toast-container" role="region" aria-label="Notifications" aria-live="polite">`
+	const componentContainer = `<div id="toast-container" class="toast-container" role="region" aria-label="{{ t "footer.notifications" }}" aria-live="polite">`
 	const galleryExample = `<div class="toast-container" role="region" aria-label="Notifications" aria-live="polite">`
 	s := newTestServer(t)
 

@@ -40,6 +40,13 @@ func reapStaleTor(binary, torrc, pidPath string) error {
 		return fmt.Errorf("inspect Tor process %d: %w", pid, err)
 	}
 	args := strings.Split(strings.TrimRight(string(command), "\x00"), "\x00")
+	if err := validateStaleTorIdentity(pid, procPath, pidPath, binary, torrc, args); err != nil {
+		return err
+	}
+	return terminateStaleTorProcess(pid, procPath, pidPath)
+}
+
+func validateStaleTorIdentity(pid int, procPath, pidPath, binary, torrc string, args []string) error {
 	actualBinary, err := os.Readlink(filepath.Join(procPath, "exe"))
 	if err != nil {
 		return fmt.Errorf("resolve Tor process executable %d: %w", pid, err)
@@ -48,6 +55,10 @@ func reapStaleTor(binary, torrc, pidPath string) error {
 	if err != nil || actualBinary != expectedBinary || !torrcArgumentMatches(args, torrc) {
 		return fmt.Errorf("tor pid file %s points to a process that does not match this instance; refusing to stop it", pidPath)
 	}
+	return nil
+}
+
+func terminateStaleTorProcess(pid int, procPath, pidPath string) error {
 	process, err := os.FindProcess(pid)
 	if err != nil {
 		return err
@@ -55,33 +66,32 @@ func reapStaleTor(binary, torrc, pidPath string) error {
 	if err := process.Signal(syscall.SIGTERM); err != nil && !errors.Is(err, os.ErrProcessDone) {
 		return fmt.Errorf("terminate stale Tor process %d: %w", pid, err)
 	}
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
-		if _, err := os.Stat(procPath); errors.Is(err, os.ErrNotExist) {
-			return os.Remove(pidPath)
-		}
-		state, _ := os.ReadFile(filepath.Join(procPath, "stat"))
-		if len(strings.Fields(string(state))) > 2 && strings.Fields(string(state))[2] == "Z" {
-			return os.Remove(pidPath)
-		}
-		time.Sleep(100 * time.Millisecond)
+	if waitForTorProcessExit(procPath, 10*time.Second, 100*time.Millisecond) {
+		return os.Remove(pidPath)
 	}
 	if err := process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
 		return fmt.Errorf("kill stale Tor process %d: %w", pid, err)
 	}
-	deadline = time.Now().Add(2 * time.Second)
+	if waitForTorProcessExit(procPath, 2*time.Second, 50*time.Millisecond) {
+		return os.Remove(pidPath)
+	}
+	return fmt.Errorf("stale Tor process %d remained after forced termination", pid)
+}
+
+func waitForTorProcessExit(procPath string, timeout, interval time.Duration) bool {
+	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		if _, err := os.Stat(procPath); errors.Is(err, os.ErrNotExist) {
-			return os.Remove(pidPath)
+			return true
 		}
 		state, _ := os.ReadFile(filepath.Join(procPath, "stat"))
 		fields := strings.Fields(string(state))
 		if len(fields) > 2 && fields[2] == "Z" {
-			return os.Remove(pidPath)
+			return true
 		}
-		time.Sleep(50 * time.Millisecond)
+		time.Sleep(interval)
 	}
-	return fmt.Errorf("stale Tor process %d remained after forced termination", pid)
+	return false
 }
 
 func torrcArgumentMatches(args []string, torrc string) bool {

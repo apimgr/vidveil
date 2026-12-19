@@ -103,29 +103,40 @@ func auditLogHasNoHistory(logPath, anchorPath string) bool {
 }
 
 func inspectAuditChain(logPath, anchorPath string) (string, *auditChainIssue) {
-	anchor := ""
-	if data, err := os.ReadFile(anchorPath); err == nil {
-		anchor = strings.TrimSpace(string(data))
-		decoded, decodeErr := hex.DecodeString(anchor)
-		if decodeErr != nil || len(decoded) != sha256.Size || strings.ToLower(anchor) != anchor {
-			return zeroAuditHash, &auditChainIssue{file: filepath.Base(anchorPath), line: 1, reason: "anchor_mismatch"}
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return zeroAuditHash, &auditChainIssue{file: filepath.Base(anchorPath), line: 1, reason: "anchor_read_failed"}
+	anchor, issue := readAuditAnchor(anchorPath)
+	if issue != nil {
+		return zeroAuditHash, issue
 	}
-
 	file, err := os.Open(logPath)
 	if errors.Is(err, os.ErrNotExist) {
-		if anchor != "" {
-			return anchor, nil
-		}
-		return zeroAuditHash, nil
+		return anchorOrZero(anchor), nil
 	}
 	if err != nil {
 		return anchorOrZero(anchor), &auditChainIssue{file: filepath.Base(logPath), line: 1, reason: "read_failed"}
 	}
 	defer func() { _ = file.Close() }()
+	lastHash, issue := inspectAuditEntries(file, logPath, anchor)
+	if lastHash == "" {
+		lastHash = anchorOrZero(anchor)
+	}
+	return lastHash, issue
+}
 
+func readAuditAnchor(anchorPath string) (string, *auditChainIssue) {
+	anchor := ""
+	if data, err := os.ReadFile(anchorPath); err == nil {
+		anchor = strings.TrimSpace(string(data))
+		decoded, decodeErr := hex.DecodeString(anchor)
+		if decodeErr != nil || len(decoded) != sha256.Size || strings.ToLower(anchor) != anchor {
+			return "", &auditChainIssue{file: filepath.Base(anchorPath), line: 1, reason: "anchor_mismatch"}
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", &auditChainIssue{file: filepath.Base(anchorPath), line: 1, reason: "anchor_read_failed"}
+	}
+	return anchor, nil
+}
+
+func inspectAuditEntries(file *os.File, logPath, anchor string) (string, *auditChainIssue) {
 	scanner := bufio.NewScanner(file)
 	scanner.Buffer(make([]byte, 64*1024), 64*1024*1024)
 	previousLineHash := ""

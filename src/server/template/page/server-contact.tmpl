@@ -21,11 +21,10 @@
             <h3 id="contact-review-title">{{ t "contact.review_title" }}</h3>
             <p><strong>{{ t "contact.review_email" }}</strong>: {{index .FormValues "email"}}</p>
             <p><strong>{{ t "contact.review_type" }}</strong>: {{ t "contact.security_type" }}</p>
-            <p><strong>{{ t "contact.label_subject" }}</strong>: {{index .FormValues "subject"}}</p>
+            <p><strong>{{ t "contact.label_summary" }}</strong>: {{index .FormValues "summary"}}</p>
             <form class="contact-review-form" method="POST" action="{{ path "/server/contact" }}?security_id={{.SecurityID}}">{{if .CSRFToken}}<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">{{end}}
                 <input type="hidden" name="form_token" value="{{.ContactFormToken}}">
                 {{range $key, $value := .FormValues}}{{if and (ne $key "form_token") (ne $key "step") (ne $key "type") (ne $key "website") (ne $key "captcha_id") (ne $key "captcha_answer") (ne $key "captcha_response") (ne $key "g-recaptcha-response") (ne $key "h-captcha-response")}}<input type="hidden" name="{{$key}}" value="{{$value}}">{{end}}{{end}}
-                <input type="hidden" name="type" value="security">
                 <input type="hidden" name="step" value="confirm">
                 <input type="hidden" name="review_token" value="{{.ReviewToken}}">
                 <label><input type="checkbox" name="confirmed" value="true" required> {{ t "contact.confirm_truth" }}</label>
@@ -35,7 +34,6 @@
                 {{if .CSRFToken}}<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">{{end}}
                 <input type="hidden" name="form_token" value="{{.ContactFormToken}}">
                 {{range $key, $value := .FormValues}}{{if and (ne $key "form_token") (ne $key "step") (ne $key "type") (ne $key "website") (ne $key "captcha_id") (ne $key "captcha_answer") (ne $key "captcha_response") (ne $key "g-recaptcha-response") (ne $key "h-captcha-response")}}<input type="hidden" name="{{$key}}" value="{{$value}}">{{end}}{{end}}
-                <input type="hidden" name="type" value="security">
                 <input type="hidden" name="step" value="edit">
                 <button type="submit" class="btn btn-secondary">{{ t "contact.edit_report" }}</button>
             </form>
@@ -45,27 +43,26 @@
             {{if .CSRFToken}}<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">{{end}}
             <input type="hidden" name="form_token" value="{{.ContactFormToken}}">
             <input type="hidden" name="security_id" value="{{.SecurityID}}">
-            <input type="hidden" name="type" value="security">
             <input type="hidden" name="step" value="submit">
-            <div class="visually-hidden" aria-hidden="true">
+            <div class="contact-honeypot" aria-hidden="true">
                 <label for="website">{{ t "contact.label_honeypot" }}</label>
                 <input type="text" id="website" name="website" tabindex="-1" autocomplete="off">
             </div>
             <div class="form-group">
-                <label class="form-label" for="name">{{ t "contact.label_name" }}</label>
-                <input class="form-input" type="text" id="name" name="name" required maxlength="100" value="{{index .FormValues "name"}}">
+                <label class="form-label" for="name">{{ t "contact.label_name" }} {{ t "contact.required" }}</label>
+                <input class="form-input" type="text" id="name" name="name" required value="{{index .FormValues "name"}}">
             </div>
             <div class="form-group">
-                <label class="form-label" for="email">{{ t "contact.label_email" }}</label>
+                <label class="form-label" for="email">{{ t "contact.label_email" }} {{ t "contact.required" }}</label>
                 <input class="form-input" aria-describedby="email-error" aria-invalid="false" type="email" id="email" name="email" required maxlength="254" placeholder="{{ t "contact.placeholder_email" }}" value="{{index .FormValues "email"}}">
                 <p id="email-error" class="field-error" role="alert" hidden></p>
             </div>
             <div class="form-group">
-                <label class="form-label" for="researcher_gpg">{{ t "contact.label_researcher_gpg" }}</label>
+                <label class="form-label" for="researcher_gpg">{{ t "contact.label_researcher_gpg" }} {{ t "contact.optional" }}</label>
                 <textarea class="form-input" id="researcher_gpg" name="researcher_gpg" rows="3" maxlength="16384" placeholder="{{ t "contact.placeholder_researcher_gpg" }}"></textarea>
             </div>
             <div class="form-group">
-                <label class="form-label" for="component">{{ t "contact.label_component" }}</label>
+                <label class="form-label" for="component">{{ t "contact.label_component" }} {{ t "contact.required" }}</label>
                 <select class="form-input" aria-describedby="component-error" aria-invalid="false" id="component" name="component" required>
                     <option value="">{{ t "contact.select_component_placeholder" }}</option>
                     {{range .Components}}
@@ -74,15 +71,15 @@
                     <option value="other">{{ t "contact.option_other" }}</option>
                 </select>
                 <p id="component-error" class="field-error" role="alert" hidden></p>
-                <label class="form-label" for="component_other">{{ t "contact.option_other" }}</label>
+                <label class="form-label" for="component_other">{{ t "contact.option_other" }} {{ t "contact.optional" }}</label>
                 <input class="form-input" type="text" id="component_other" name="component_other" maxlength="255" placeholder="{{ t "contact.placeholder_component_other" }}">
             </div>
             <div class="form-group">
-                <label class="form-label" for="endpoint">{{ t "contact.label_endpoint" }}</label>
+                <label class="form-label" for="endpoint">{{ t "contact.label_endpoint" }} {{ t "contact.optional" }}</label>
                 <input class="form-input" type="text" id="endpoint" name="endpoint" maxlength="2048" placeholder="{{.APIBase}}/search">
             </div>
             <div class="form-group">
-                <label class="form-label" for="severity">{{ t "contact.label_severity" }}</label>
+                <label class="form-label" for="severity">{{ t "contact.label_severity" }} {{ t "contact.required" }}</label>
                 <select class="form-input" aria-describedby="severity-error" aria-invalid="false" id="severity" name="severity" required>
                     <option value="critical">{{ t "contact.severity_critical" }}</option>
                     <option value="high">{{ t "contact.severity_high" }}</option>
@@ -93,33 +90,33 @@
                 <p id="severity-error" class="field-error" role="alert" hidden></p>
             </div>
             <div class="form-group">
-                <label class="form-label" for="summary">{{ t "contact.label_summary" }}</label>
+                <label class="form-label" for="summary">{{ t "contact.label_summary" }} {{ t "contact.required" }}</label>
                 <input class="form-input" aria-describedby="summary-error" aria-invalid="false" type="text" id="summary" name="summary" required maxlength="200" placeholder="{{ t "contact.placeholder_summary" }}" value="{{index .FormValues "summary"}}">
                 <p id="summary-error" class="field-error" role="alert" hidden></p>
             </div>
             <div class="form-group">
-                <label class="form-label" for="steps">{{ t "contact.label_steps" }}</label>
+                <label class="form-label" for="steps">{{ t "contact.label_steps" }} {{ t "contact.required" }}</label>
                 <textarea class="form-input" aria-describedby="steps-error" aria-invalid="false" id="steps" name="steps" required maxlength="10000" rows="5"></textarea>
                 <p id="steps-error" class="field-error" role="alert" hidden></p>
             </div>
             <div class="form-group">
-                <label class="form-label" for="impact">{{ t "contact.label_impact" }}</label>
+                <label class="form-label" for="impact">{{ t "contact.label_impact" }} {{ t "contact.required" }}</label>
                 <textarea class="form-input" aria-describedby="impact-error" aria-invalid="false" id="impact" name="impact" required maxlength="5000" rows="4"></textarea>
                 <p id="impact-error" class="field-error" role="alert" hidden></p>
             </div>
             <div class="form-group">
-                <label class="form-label" for="suggested_fix">{{ t "contact.label_suggested_fix" }}</label>
+                <label class="form-label" for="suggested_fix">{{ t "contact.label_suggested_fix" }} {{ t "contact.optional" }}</label>
                 <textarea class="form-input" id="suggested_fix" name="suggested_fix" maxlength="5000" rows="3"></textarea>
             </div>
             <div class="form-group">
-                <label class="form-label"><input type="checkbox" name="cve_requested" value="1"> {{ t "contact.label_cve" }}</label>
+                <label class="form-label"><input type="checkbox" name="cve_requested" value="1"> {{ t "contact.label_cve" }} {{ t "contact.optional" }}</label>
             </div>
             <div class="form-group">
-                <label class="form-label" for="disclosure_days">{{ t "contact.label_disclosure_days" }}</label>
+                <label class="form-label" for="disclosure_days">{{ t "contact.label_disclosure_days" }} {{ t "contact.optional" }}</label>
                 <input class="form-input" type="number" id="disclosure_days" name="disclosure_days" min="1" value="{{.DefaultDisclosureDays}}">
             </div>
             <div class="form-group">
-                <label class="form-label" for="credit_preference">{{ t "contact.label_credit_preference" }}</label>
+                <label class="form-label" for="credit_preference">{{ t "contact.label_credit_preference" }} {{ t "contact.required" }}</label>
                 <select class="form-input" aria-describedby="credit_preference-error" aria-invalid="false" id="credit_preference" name="credit_preference" required>
                     <option value="real_name">{{ t "contact.credit_real_name" }}</option>
                     <option value="handle">{{ t "contact.credit_handle" }}</option>
@@ -129,16 +126,16 @@
                 <p id="credit_preference-error" class="field-error" role="alert" hidden></p>
             </div>
             <div class="form-group">
-                <label class="form-label" for="credit_handle">{{ t "contact.label_credit_name" }}</label>
-                <input class="form-input" type="text" id="credit_handle" name="credit_handle" maxlength="100">
+                <label class="form-label" for="credit_handle">{{ t "contact.label_credit_name" }} {{ t "contact.optional" }}</label>
+                <input class="form-input" type="text" id="credit_handle" name="credit_handle">
                 <p>{{ t "contact.credit_handle_hint" }}</p>
             </div>
             <div class="form-group">
-                <label class="form-label"><input type="checkbox" name="disclosure_agreement" value="1" required> {{ t "contact.label_disclosure_agreement" }}</label>
+                <label class="form-label"><input type="checkbox" name="disclosure_agreement" value="1" required> {{ t "contact.label_disclosure_agreement" }} {{ t "contact.required" }}</label>
             </div>
             {{ if eq .CaptchaType "simple" }}
             <div class="form-group">
-                <label class="form-label" for="captcha_answer">{{ t "contact.captcha_question" }} (required): {{ .CaptchaQuestion }}</label>
+                <label class="form-label" for="captcha_answer">{{ t "contact.captcha_question" }} {{ t "contact.required" }}: {{ .CaptchaQuestion }}</label>
                 <input class="form-input" type="hidden" name="captcha_id" value="{{ .CaptchaID }}">
                 <input class="form-input" type="number" id="captcha_answer" name="captcha_answer" required inputmode="numeric">
             </div>
@@ -147,7 +144,7 @@
             <script async defer src="https://www.google.com/recaptcha/api.js"></script>
             <noscript>
                 <div class="form-group">
-                    <label class="form-label" for="captcha_fallback_answer">{{ t "contact.captcha_question" }} (required): {{ .CaptchaFallbackQuestion }}</label>
+                    <label class="form-label" for="captcha_fallback_answer">{{ t "contact.captcha_question" }} {{ t "contact.required" }}: {{ .CaptchaFallbackQuestion }}</label>
                     <input class="form-input" type="hidden" name="captcha_id" value="{{ .CaptchaFallbackID }}">
                     <input class="form-input" type="number" id="captcha_fallback_answer" name="captcha_answer" required inputmode="numeric">
                 </div>
@@ -157,7 +154,7 @@
             <script async defer src="https://js.hcaptcha.com/1/api.js"></script>
             <noscript>
                 <div class="form-group">
-                    <label class="form-label" for="captcha_fallback_answer">{{ t "contact.captcha_question" }} (required): {{ .CaptchaFallbackQuestion }}</label>
+                    <label class="form-label" for="captcha_fallback_answer">{{ t "contact.captcha_question" }} {{ t "contact.required" }}: {{ .CaptchaFallbackQuestion }}</label>
                     <input class="form-input" type="hidden" name="captcha_id" value="{{ .CaptchaFallbackID }}">
                     <input class="form-input" type="number" id="captcha_fallback_answer" name="captcha_answer" required inputmode="numeric">
                 </div>
@@ -166,6 +163,7 @@
             <button type="submit" class="btn btn-primary" data-loading-text="{{ t "action.submitting" }}">{{ t "contact.submit_security_report" }}</button>
         </form>
         {{end}}
+        <p>{{ t "contact.security_redirect" }} <a href="{{ path "/server/security" }}">/server/security</a>.</p>
         {{else}}
         {{if .ContactEnabled}}
         {{if .ContactType}}
@@ -204,23 +202,23 @@
             <input type="hidden" name="form_token" value="{{.ContactFormToken}}">
             <input type="hidden" name="step" value="submit">
             <input type="hidden" name="type" value="{{.ContactType}}">
-            <div class="visually-hidden" aria-hidden="true">
+            <div class="contact-honeypot" aria-hidden="true">
                 <label for="website">{{ t "contact.label_honeypot" }}</label>
                 <input type="text" id="website" name="website" tabindex="-1" autocomplete="off">
             </div>
             <div class="form-group">
-                <label class="form-label" for="name">{{ t "contact.label_name" }} (required)</label>
-                <input class="form-input" type="text" id="name" name="name" required maxlength="100" value="{{index .FormValues "name"}}">
+                <label class="form-label" for="name">{{ t "contact.label_name" }} {{ t "contact.required" }}</label>
+                <input class="form-input" type="text" id="name" name="name" required value="{{index .FormValues "name"}}">
             </div>
             <div class="form-group">
-                <label class="form-label" for="email">{{ t "contact.label_email" }} (required)</label>
+                <label class="form-label" for="email">{{ t "contact.label_email" }} {{ t "contact.required" }}</label>
                 <input class="form-input" type="email" id="email" name="email" required maxlength="254" placeholder="{{ t "contact.placeholder_email" }}" value="{{index .FormValues "email"}}">
             </div>
             {{if eq .ContactType "abuse"}}
             <div class="form-group">
                 <label class="form-label" for="reported_url">{{ t "contact.reported_url_required" }}</label>
                 <input class="form-input" type="url" id="reported_url" name="reported_url" required maxlength="2048" value="{{index .FormValues "reported_url"}}">
-                <p>A page on this site, for example https://{{.FQDN}}/...</p>
+                <p>{{ tf "contact.reported_url_help" "fqdn" .FQDN }}</p>
             </div>
             <div class="form-group">
                 <label class="form-label" for="reason">{{ t "contact.reason_required" }}</label>
@@ -232,7 +230,7 @@
             <div class="form-group">
                 <label class="form-label" for="reported_url">{{ t "contact.reported_url_required" }}</label>
                 <input class="form-input" type="url" id="reported_url" name="reported_url" required maxlength="2048" value="{{index .FormValues "reported_url"}}">
-                <p>A page on this site, for example https://{{.FQDN}}/...</p>
+                <p>{{ tf "contact.reported_url_help" "fqdn" .FQDN }}</p>
             </div>
             <div class="form-group"><label class="form-label" for="copyrighted_work">{{ t "contact.copyrighted_work_required" }}</label><textarea class="form-input" id="copyrighted_work" name="copyrighted_work" required maxlength="2000" rows="3">{{index .FormValues "copyrighted_work"}}</textarea></div>
             <div class="form-group"><label class="form-label"><input type="checkbox" name="good_faith" value="true" required> {{ t "contact.dmca_good_faith" }}</label></div>
@@ -250,18 +248,18 @@
             </div>
             {{end}}
             <div class="form-group">
-                <label class="form-label" for="subject">{{ t "contact.label_subject" }} (required)</label>
+                <label class="form-label" for="subject">{{ t "contact.label_subject" }} {{ t "contact.required" }}</label>
                 <input class="form-input" aria-describedby="subject-error" aria-invalid="false" type="text" id="subject" name="subject" required maxlength="200" placeholder="{{ t "contact.placeholder_subject" }}" value="{{index .FormValues "subject"}}">
                 <p id="subject-error" class="field-error" role="alert" hidden></p>
             </div>
             <div class="form-group">
-                <label class="form-label" for="message">{{ t "contact.label_message" }} (required)</label>
+                <label class="form-label" for="message">{{ t "contact.label_message" }} {{ t "contact.required" }}</label>
                 <textarea class="form-input" aria-describedby="message-error" aria-invalid="false" id="message" name="message" required maxlength="5000" rows="5" placeholder="{{ t "contact.placeholder_message" }}">{{index .FormValues "message"}}</textarea>
                 <p id="message-error" class="field-error" role="alert" hidden></p>
             </div>
             {{ if eq .CaptchaType "simple" }}
             <div class="form-group">
-                <label class="form-label" for="captcha_answer">{{ t "contact.captcha_question" }} (required): {{ .CaptchaQuestion }}</label>
+                <label class="form-label" for="captcha_answer">{{ t "contact.captcha_question" }} {{ t "contact.required" }}: {{ .CaptchaQuestion }}</label>
                 <input class="form-input" type="hidden" name="captcha_id" value="{{ .CaptchaID }}">
                 <input class="form-input" type="number" id="captcha_answer" name="captcha_answer" required inputmode="numeric">
             </div>
@@ -270,7 +268,7 @@
             <script async defer src="https://www.google.com/recaptcha/api.js"></script>
             <noscript>
                 <div class="form-group">
-                    <label class="form-label" for="captcha_fallback_answer">{{ t "contact.captcha_question" }} (required): {{ .CaptchaFallbackQuestion }}</label>
+                    <label class="form-label" for="captcha_fallback_answer">{{ t "contact.captcha_question" }} {{ t "contact.required" }}: {{ .CaptchaFallbackQuestion }}</label>
                     <input class="form-input" type="hidden" name="captcha_id" value="{{ .CaptchaFallbackID }}">
                     <input class="form-input" type="number" id="captcha_fallback_answer" name="captcha_answer" required inputmode="numeric">
                 </div>
@@ -280,7 +278,7 @@
             <script async defer src="https://js.hcaptcha.com/1/api.js"></script>
             <noscript>
                 <div class="form-group">
-                    <label class="form-label" for="captcha_fallback_answer">{{ t "contact.captcha_question" }} (required): {{ .CaptchaFallbackQuestion }}</label>
+                    <label class="form-label" for="captcha_fallback_answer">{{ t "contact.captcha_question" }} {{ t "contact.required" }}: {{ .CaptchaFallbackQuestion }}</label>
                     <input class="form-input" type="hidden" name="captcha_id" value="{{ .CaptchaFallbackID }}">
                     <input class="form-input" type="number" id="captcha_fallback_answer" name="captcha_answer" required inputmode="numeric">
                 </div>
@@ -291,9 +289,19 @@
         {{else}}
         {{end}}
         {{end}}
-        <p>{{ t "contact.security_redirect" }} <a href="{{ path "/server/security" }}">/server/security</a>.</p>
+        {{if or .ContactType .ReviewMode}}<p>{{ t "contact.security_redirect" }} <a href="{{ path "/server/security" }}">/server/security</a>.</p>{{end}}
         {{end}}
     </section>
+    {{if and .ContactEnabled (not .SecurityMode) (not .ContactType) (not .ReviewMode)}}
+    <section class="section-card" aria-labelledby="contact-security-issues-title">
+        <h2 class="section-card-title" id="contact-security-issues-title">{{ t "contact.security_issues_title" }}</h2>
+        <p>{{ t "contact.security_issues_body_pre" }} <a href="{{ path "/server/security" }}">{{ t "contact.security_issues_link" }}</a>.</p>
+    </section>
+    <section class="section-card" aria-labelledby="contact-abuse-title">
+        <h2 class="section-card-title" id="contact-abuse-title">{{ t "contact.abuse_title" }}</h2>
+        <p>{{ t "contact.abuse_body" }}{{if .AbuseEmail}} {{ t "contact.abuse_body_or_email" }} <a href="mailto:{{.AbuseEmail}}">{{.AbuseEmail}}</a>{{end}}{{ t "contact.abuse_body_end" }}</p>
+    </section>
+    {{end}}
 </div>
 {{end}}
 {{end}}

@@ -1,19 +1,22 @@
 #!/usr/bin/env bash
-# @@License : WTFPL
+# @@License : MIT
 # Vidveil Browser E2E Suite - Headless Chromium (chromedp)
 # Per AI.md PART 28: Browser E2E Testing (on-demand, NEVER the commit gate)
 
 set -eo pipefail
 
-E2E_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+E2E_SCRIPT_PATH="${BASH_SOURCE[0]}"
+if [[ "${E2E_SCRIPT_PATH}" != */* ]]; then E2E_SCRIPT_PATH="$(command -v -- "${E2E_SCRIPT_PATH}")"; fi
+E2E_SCRIPT_DIR="$(cd -- "${E2E_SCRIPT_PATH%/*}" && pwd -P)"
 E2E_PROJECT_ROOT="$(cd "${E2E_SCRIPT_DIR}/.." && pwd)"
 E2E_REMOTE_URL="$(git -C "${E2E_PROJECT_ROOT}" remote get-url origin 2>/dev/null || true)"
 E2E_PROJECT_NAME="${E2E_REMOTE_URL##*/}"
 E2E_PROJECT_NAME="${E2E_PROJECT_NAME%.git}"
 E2E_PROJECT_ORG="$(printf '%s' "${E2E_REMOTE_URL%/*}" | sed -E 's|.*[:/]([^/:]+)$|\1|')"
 if [ -z "${E2E_REMOTE_URL}" ]; then
-  E2E_PROJECT_NAME="$(basename "${E2E_PROJECT_ROOT}")"
-  E2E_PROJECT_ORG="$(basename "$(dirname "${E2E_PROJECT_ROOT}")")"
+  E2E_PROJECT_NAME="${E2E_PROJECT_ROOT##*/}"
+  E2E_PROJECT_PARENT="${E2E_PROJECT_ROOT%/*}"
+  E2E_PROJECT_ORG="${E2E_PROJECT_PARENT##*/}"
 fi
 E2E_INTERNAL_NAME="$(awk '$1 == "internal_name:" {print $2; exit}' "${E2E_PROJECT_ROOT}/IDEA.md")"
 E2E_INTERNAL_NAME="${E2E_INTERNAL_NAME:-${E2E_PROJECT_NAME}}"
@@ -27,7 +30,10 @@ E2E_GO_CONTAINER="${E2E_PROJECT_NAME}-$(head -c6 /dev/urandom | od -An -tx1 | tr
 E2E_TEST_FILTER="${E2E_TEST_FILTER:-}"
 
 # E2E artifacts use a disposable run directory; Go caches are shared with builds/tests.
-E2E_TMP_ROOT="${TMPDIR:-${HOME}/.local/tmp}"
+E2E_TMP_ROOT="$(realpath -m "${TMPDIR:-${HOME}/.local/tmp}")"
+if [[ "${E2E_TMP_ROOT}/" == "${E2E_PROJECT_ROOT}/"* ]]; then
+  E2E_TMP_ROOT="${HOME}/.local/tmp"
+fi
 E2E_PROJECT_TMP_DIR="${E2E_TMP_ROOT}/${E2E_PROJECT_ORG}/${E2E_INTERNAL_NAME}"
 mkdir -p "${E2E_PROJECT_TMP_DIR}/runs" "${E2E_PROJECT_TMP_DIR}/go/mod" "${E2E_PROJECT_TMP_DIR}/go/build"
 E2E_TEMP_DIR="$(mktemp -d "${E2E_PROJECT_TMP_DIR}/runs/${E2E_INTERNAL_NAME}-XXXXXX")"

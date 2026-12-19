@@ -12,7 +12,6 @@ import (
 
 	"github.com/apimgr/vidveil/src/config"
 	"github.com/apimgr/vidveil/src/server/model"
-	svcmetrics "github.com/apimgr/vidveil/src/server/service/metric"
 )
 
 // EngineManager manages all search engines
@@ -83,19 +82,30 @@ func (m *EngineManager) InitializeEngines() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	// Tier 1 - Major Sites (always enabled by default)
+	m.registerTierOneEngines()
+	m.registerTierTwoEngines()
+	m.registerTierThreeEngines()
+	m.registerTierFourEngines()
+	m.registerTierFiveEngines()
+	m.registerTierSixEngines()
+	m.applyConfig()
+}
+
+func (m *EngineManager) registerTierOneEngines() {
 	m.engines["pornhub"] = NewPornHubEngine(m.appConfig)
 	m.engines["xvideos"] = newXVideosEngine(m.appConfig)
 	m.engines["xnxx"] = newXNXXEngine(m.appConfig)
 	m.engines["redtube"] = newRedTubeEngine(m.appConfig)
 	m.engines["xhamster"] = newXHamsterEngine(m.appConfig)
+}
 
-	// Tier 2 - Popular Sites (enabled by default)
+func (m *EngineManager) registerTierTwoEngines() {
 	m.engines["eporner"] = newEpornerEngine(m.appConfig)
 	m.engines["youporn"] = newYouPornEngine(m.appConfig)
 	// pornmd removed - site returns HTTP 403 Cloudflare challenge (no bypass)
+}
 
-	// Tier 3 - Additional Sites
+func (m *EngineManager) registerTierThreeEngines() {
 	// 4tube removed - site returns HTTP 403 Cloudflare challenge (no bypass)
 	// fux removed - site returns HTTP 403 Cloudflare challenge (no bypass)
 	m.engines["youjizz"] = newYouJizzEngine(m.appConfig)
@@ -109,8 +119,9 @@ func (m *EngineManager) InitializeEngines() {
 	// gotporn removed - site returns HTTP 403 Cloudflare challenge (no bypass)
 	m.engines["xxxymovies"] = newXXXYMoviesEngine(m.appConfig)
 	m.engines["lovehomeporn"] = newLoveHomePornEngine(m.appConfig)
+}
 
-	// Tier 4 - Additional yt-dlp supported sites
+func (m *EngineManager) registerTierFourEngines() {
 	// pornerbros removed - site returns HTTP 403 Cloudflare challenge (no bypass)
 	m.engines["nubilesporn"] = newNubilesPornEngine(m.appConfig)
 	m.engines["porntop"] = newPornTopEngine(m.appConfig)
@@ -124,17 +135,16 @@ func (m *EngineManager) InitializeEngines() {
 	m.engines["hqporner"] = newHqpornerEngine(m.appConfig)
 	m.engines["flyflv"] = newFlyflvEngine(m.appConfig)
 	m.engines["tube8"] = newTube8Engine(m.appConfig)
+}
 
-	// Tier 5 - New engines
+func (m *EngineManager) registerTierFiveEngines() {
 	m.engines["anyporn"] = newAnyPornEngine(m.appConfig)
 	// tubegalore removed - site returns HTTP 403 Cloudflare challenge (no bypass)
 	// motherless removed - site uses aggressive TLS fingerprinting that blocks automated requests
+}
 
-	// Tier 6 - Additional engines
+func (m *EngineManager) registerTierSixEngines() {
 	m.engines["3movs"] = newThreeMovsEngine(m.appConfig)
-
-	// Apply configuration
-	m.applyConfig()
 }
 
 // applyConfig applies engine-specific configuration
@@ -271,310 +281,20 @@ func isContentIDRestricted(ctx context.Context, id string) bool {
 // or the bounded batch deadline expires so pagination totals and global sort
 // reflect every available source response.
 func (m *EngineManager) SearchWithOperators(ctx context.Context, query string, page int, engineNames []string, exactPhrases []string, exclusions []string, requiredTerms []string, previewFirst bool, sessionID string, resultsPerPage int, filterOpts ResultFilterOptions) *model.SearchResponse {
-	startTime := time.Now()
-
-	// Bound the number of simultaneous full multi-engine fan-outs (AI.md PART
-	// 11/12: "rate limiting is the primary abuse defense" against
-	// overload/DDoS). The per-IP request-count rate limiter alone cannot catch
-	// this failure mode: a burst of concurrent searches from many distinct IPs
-	// (or many requests within one rate-limit window) each spawn len(engines)
-	// goroutines doing outbound HTTP, and under enough simultaneous fan-outs
-	// total handler time creeps toward the server's WriteTimeout regardless of
-	// the batchDeadline cap below — the queue itself becomes the bottleneck,
-	// not any single engine or search. Reproduced live: a 150-concurrent burst
-	// against /search still produced empty replies after batchDeadline was
-	// capped, because requests were queuing for CPU/goroutine/socket capacity
-	// before ever reaching the collection loop.
-	//
-	// searchSem turns that silent queue into an immediate, bounded decision:
-	// acquire a slot within searchQueueTimeout, or fail fast with a retryable
-	// 429-style response (matches the canonical RATE_LIMITED envelope, PART
-	// 14) instead of letting net/http's WriteTimeout kill the connection with
-	// a raw reset. The server always answers — degraded, but never silent.
-	select {
-	case m.searchSem <- struct{}{}:
-		defer func() { <-m.searchSem }()
-	case <-time.After(searchQueueTimeout):
-		return overloadedSearchResponse(startTime)
-	case <-ctx.Done():
-		return overloadedSearchResponse(startTime)
+	started := time.Now()
+	if !m.acquireSearchSlot(ctx) {
+		return overloadedSearchResponse(started)
 	}
+	defer func() { <-m.searchSem }()
 
-	// Capture the engine set under a brief read lock, then release it before any
-	// network I/O. Holding m.mu across the fan-out would keep the manager lock
-	// held for the entire (up to per-engine-timeout) search duration, starving
-	// any writer (engine registration / config update) — the exact "a slow
-	// engine stalls everything" problem. getEnginesToUse only reads the engines
-	// map; the returned slice holds engine references that are safe to use
-	// without the lock. m.appConfig is immutable after construction and
-	// m.sessionDedup is independently synchronized, so neither needs m.mu below.
-	m.mu.RLock()
-	enginesToUse := m.getEnginesToUse(engineNames)
-	m.mu.RUnlock()
-
-	// Search in parallel. fanCtx lets the collector cancel still-running
-	// engines the moment the page target is filled (first-page-fast early
-	// return below) — outbound work for results the response can never use
-	// is pure waste under load.
-	fanCtx, fanCancel := context.WithCancel(ctx)
-	defer fanCancel()
-	var wg sync.WaitGroup
-	resultsChan := make(chan engineResult, len(enginesToUse))
-
-	for _, engine := range enginesToUse {
-		wg.Add(1)
-		go func(e SearchEngine) {
-			defer wg.Done()
-			engineName := e.Name()
-			engineStart := time.Now()
-			svcmetrics.EngineRequestsTotal.WithLabelValues(engineName).Inc()
-			defer func() {
-				if rec := recover(); rec != nil {
-					svcmetrics.EngineErrorsTotal.WithLabelValues(engineName).Inc()
-					svcmetrics.EngineResponseTime.WithLabelValues(engineName).Observe(time.Since(engineStart).Seconds())
-					log.Printf("[engine] panic in %s.Search: %v", engineName, rec)
-					resultsChan <- engineResult{
-						engine: engineName,
-						err:    fmt.Errorf("engine panic: %v", rec),
-					}
-				}
-			}()
-			// Per-engine timeout context so one slow engine cannot exceed its own
-			// budget (Search.EngineTimeouts override or the global
-			// Search.EngineTimeout), keeping the fan-out resilient per AI.md's
-			// graceful-degradation-across-engines principle.
-			engCtx, cancel := context.WithTimeout(fanCtx, m.engineTimeout(engineName))
-			defer cancel()
-			results, err := e.Search(engCtx, query, page)
-			svcmetrics.EngineResponseTime.WithLabelValues(engineName).Observe(time.Since(engineStart).Seconds())
-			if err != nil {
-				svcmetrics.EngineErrorsTotal.WithLabelValues(engineName).Inc()
-			}
-			resultsChan <- engineResult{
-				engine:         engineName,
-				results:        results,
-				err:            err,
-				responseTimeMS: time.Since(engineStart).Milliseconds(),
-			}
-		}(engine)
-	}
-
-	// Wait for all searches to complete
-	go func() {
-		wg.Wait()
-		close(resultsChan)
-	}()
-
-	// Collect results with deduplication
-	var allResults []model.VideoResult
-	var enginesUsed []string
-	var enginesFailed []string
-	// Track seen URLs and titles for deduplication
-	seenURLs := make(map[string]bool)
-	// for fuzzy Jaro-Winkler dedup
-	seenTitlesNorm := make([]string, 0, 64)
-	// Track per-engine stats
-	engineStats := make(map[string]model.EngineStatInfo)
-
-	// Get min duration from config, defaulting to 0 if config is nil, merged
-	// with the visitor's per-request minimum-duration preference/filter (the
-	// higher of the two wins — server-authoritative, see ResultFilterOptions).
-	minDuration := 0
-	if m.appConfig != nil {
-		minDuration = m.appConfig.Search.MinDurationSeconds
-	}
-	if filterOpts.UserMinDuration > minDuration {
-		minDuration = filterOpts.UserMinDuration
-	}
-	queryIntent := DetectQueryIntent(query)
-
-	// Resolve the effective page size before collection. resultsPerPage > 0 means the caller
-	// passed an explicit per-request override (the visitor's results_per_page
-	// preference cookie); otherwise fall back to the configured default.
-	if resultsPerPage <= 0 {
-		resultsPerPage = 50
-		if m.appConfig != nil {
-			resultsPerPage = m.appConfig.Search.ResultsPerPage
-		}
-	}
-	// Collect with a batch deadline so a hung engine (one ignoring context
-	// cancellation) can never block the response: we return whatever arrived by
-	// the deadline. reported tracks which engines answered so the rest can be
-	// marked as timed-out failures afterward.
-	reported := make(map[string]bool, len(enginesToUse))
-	deadline := time.NewTimer(m.batchDeadline(enginesToUse))
-	defer deadline.Stop()
-
-collect:
-	for {
-		var result engineResult
-		select {
-		case r, ok := <-resultsChan:
-			if !ok {
-				break collect
-			}
-			result = r
-		case <-deadline.C:
-			break collect
-		case <-ctx.Done():
-			break collect
-		}
-		reported[result.engine] = true
-		if result.err != nil {
-			enginesFailed = append(enginesFailed, result.engine)
-			engineStats[result.engine] = model.EngineStatInfo{
-				ResponseTimeMS: result.responseTimeMS,
-				ResultCount:    0,
-				Error:          result.err.Error(),
-			}
-		} else {
-			enginesUsed = append(enginesUsed, result.engine)
-			resultCount := 0
-			engine, _ := m.GetEngine(result.engine)
-			// Filter results by thumbnail validity, minimum duration, term matching, and deduplicate
-			for _, r := range result.results {
-				normalizeResultSource(&r, result.engine, engine)
-				if !model.IsValidVideoMetadata(r.Title, r.Description) {
-					continue
-				}
-				if isContentIDRestricted(ctx, r.ID) {
-					continue
-				}
-				if !isValidVideoURL(r.URL) {
-					continue
-				}
-				// Skip results with empty/invalid thumbnails
-				if !isValidThumbnail(r.Thumbnail) {
-					continue
-				}
-				if m.appConfig != nil && m.appConfig.Search.AIFilter.Enabled && !ShowAIContentFromContext(ctx) && isAIGeneratedContent(strings.ToLower(r.Title), r.Tags, m.appConfig.Search.AIFilter.Keywords) {
-					continue
-				}
-				// Skip if duration is known and below minimum
-				if minDuration > 0 && r.DurationSeconds > 0 && r.DurationSeconds < minDuration {
-					continue
-				}
-				// Skip if duration is known and above the filter panel's maximum
-				if filterOpts.MaxDuration > 0 && r.DurationSeconds > 0 && r.DurationSeconds > filterOpts.MaxDuration {
-					continue
-				}
-				// Skip if quality is known and below the filter panel's minimum
-				if filterOpts.MinQuality > 0 && !meetsMinQuality(r.Quality, filterOpts.MinQuality) {
-					continue
-				}
-				// Drop preview URLs a <video> element cannot play (images, HLS, relative paths)
-				r.PreviewURL = sanitizePreviewURL(r.PreviewURL)
-				// AND-based term filter: result must match ALL search terms (using synonyms)
-				if !resultMatchesAllTerms(r, query) {
-					continue
-				}
-				// Semantic intent filter: reject results that contradict query intent
-				// (e.g. male-presence indicators in a lesbian/female-only query)
-				if !ResultMatchesIntent(r, queryIntent) {
-					continue
-				}
-				// Deduplicate by normalized URL and title
-				normalizedURL := normalizeURL(r.URL)
-				normalizedTitle := normalizeTitle(r.Title)
-				// Check URL first
-				if seenURLs[normalizedURL] {
-					continue
-				}
-				// Fuzzy title dedup: check against all previously seen titles
-				isDupTitle := false
-				if normalizedTitle != "" {
-					for _, seen := range seenTitlesNorm {
-						if titlesAreFuzzyDuplicates(normalizedTitle, seen) {
-							isDupTitle = true
-							break
-						}
-					}
-				}
-				if isDupTitle {
-					continue
-				}
-				// Mark as seen
-				seenURLs[normalizedURL] = true
-				if normalizedTitle != "" {
-					seenTitlesNorm = append(seenTitlesNorm, normalizedTitle)
-				}
-				allResults = append(allResults, r)
-				resultCount++
-			}
-			engineStats[result.engine] = model.EngineStatInfo{
-				ResponseTimeMS: result.responseTimeMS,
-				ResultCount:    resultCount,
-			}
-		}
-	}
-
-	// Any selected engine that never reported before the batch deadline is
-	// recorded as timed out so the response exposes degraded source coverage.
-	for _, e := range enginesToUse {
-		if !reported[e.Name()] {
-			enginesFailed = append(enginesFailed, e.Name())
-			engineStats[e.Name()] = model.EngineStatInfo{Error: "timeout"}
-		}
-	}
-
-	// Sort results by relevance and filter by minimum score
-	// Default minimum score of 10.0 ensures at least one query word matches
-	minScore := 10.0
-	if m.appConfig != nil {
-		minScore = m.appConfig.Search.MinRelevanceScore
-	}
-	// resultsPerPage was resolved before the collection loop (it doubles as
-	// the early-return fill target).
-	allResults = sortAndFilterByRelevanceWithOperators(allResults, query, minScore, exactPhrases, exclusions, requiredTerms, nil)
-	// Server-authoritative sort override from the filter panel (filters.tmpl
-	// "sort" field) — applied to the full deduplicated set before pagination.
-	allResults = sortResultsByFilterOption(allResults, filterOpts.SortBy)
-	// Preview-first is the primary ordering preference. Apply it last so the
-	// selected secondary sort is retained within the preview and non-preview
-	// groups instead of moving non-preview results ahead of previews.
-	if previewFirst {
-		allResults = sortResultsPreviewFirst(allResults)
-	}
-
-	// Mark only the result window returned to the caller. Marking every
-	// collected candidate before slicing would consume the entire upstream
-	// page on page 1, making the next request appear empty while the UI still
-	// reports a larger aggregate result count.
-	total := len(allResults)
-	pages := (total + resultsPerPage - 1) / resultsPerPage
-	pageResults := make([]model.VideoResult, 0, resultsPerPage)
-	for _, result := range allResults {
-		normalizedURL := normalizeURL(result.URL)
-		normalizedTitle := normalizeTitle(result.Title)
-		if m.sessionDedup.CheckAndMark(sessionID, normalizedURL, normalizedTitle) {
-			continue
-		}
-		pageResults = append(pageResults, result)
-		if len(pageResults) >= resultsPerPage {
-			break
-		}
-	}
-
-	// Build response
-	elapsed := time.Since(startTime)
-
-	return &model.SearchResponse{
-		Ok: true,
-		Data: model.SearchData{
-			Query:         query,
-			Results:       pageResults,
-			EnginesUsed:   enginesUsed,
-			EnginesFailed: enginesFailed,
-			SearchTimeMS:  elapsed.Milliseconds(),
-			EngineStats:   engineStats,
-		},
-		Pagination: model.PaginationData{
-			Page:  page,
-			Limit: resultsPerPage,
-			Total: total,
-			Pages: pages,
-		},
-	}
+	engines := m.selectedEngines(engineNames)
+	engineResults, cancel := m.launchSearchRequests(ctx, query, page, engines)
+	defer cancel()
+	collection := m.collectSearchResults(ctx, query, filterOpts, engines, engineResults)
+	pageSize := resolveSearchPageSize(resultsPerPage, m)
+	ordered := orderSearchResults(collection.results, query, m, exactPhrases, exclusions, requiredTerms, filterOpts, previewFirst)
+	pageResults, total, pages := paginateSearchResults(ordered, pageSize, sessionID, m.sessionDedup)
+	return buildSearchResponse(query, page, pageSize, total, pages, pageResults, collection, started)
 }
 
 // sortResultsPreviewFirst stably reorders results so preview-capable results
@@ -640,174 +360,159 @@ func sortAndFilterByRelevance(results []model.VideoResult, query string, minScor
 // performers filters by performer name (OR match)
 func sortAndFilterByRelevanceWithOperators(results []model.VideoResult, query string, minScore float64, exactPhrases []string, exclusions []string, requiredTerms []string, performers []string) []model.VideoResult {
 	queryLower := strings.ToLower(query)
+	results = filterSearchOperators(results, exactPhrases, exclusions, requiredTerms, performers)
 	queryWords := strings.Fields(queryLower)
-
-	// First, apply search operators (exclusions, exact phrases, required terms, performers)
-	if len(exactPhrases) > 0 || len(exclusions) > 0 || len(requiredTerms) > 0 || len(performers) > 0 {
-		var operatorFiltered []model.VideoResult
-		for _, r := range results {
-			titleLower := strings.ToLower(r.Title)
-
-			// Check exclusions - skip if any excluded word is found
-			excluded := false
-			for _, ex := range exclusions {
-				if strings.Contains(titleLower, ex) {
-					excluded = true
-					break
-				}
-			}
-			if excluded {
-				continue
-			}
-
-			// Check exact phrases - require all phrases to be present
-			hasAllPhrases := true
-			for _, phrase := range exactPhrases {
-				if !strings.Contains(titleLower, strings.ToLower(phrase)) {
-					hasAllPhrases = false
-					break
-				}
-			}
-			if !hasAllPhrases {
-				continue
-			}
-
-			// Check required terms - every term must be present (AND)
-			hasAllRequired := true
-			for _, rt := range requiredTerms {
-				if !strings.Contains(titleLower, rt) {
-					hasAllRequired = false
-					break
-				}
-			}
-			if !hasAllRequired {
-				continue
-			}
-
-			// Check performer filter - at least one performer must match (OR)
-			if len(performers) > 0 {
-				performerLower := strings.ToLower(r.Performer)
-				matchesPerformer := false
-				for _, p := range performers {
-					if strings.Contains(performerLower, p) {
-						matchesPerformer = true
-						break
-					}
-				}
-				if !matchesPerformer {
-					continue
-				}
-			}
-
-			operatorFiltered = append(operatorFiltered, r)
-		}
-		results = operatorFiltered
-	}
-
-	// If no query words, return operator-filtered results without scoring
 	if len(queryWords) == 0 {
 		return results
 	}
+	return scoreAndFilterResults(results, queryLower, queryWords, minScore)
+}
 
-	// Calculate scores and create scored results
+func filterSearchOperators(results []model.VideoResult, exactPhrases, exclusions, requiredTerms, performers []string) []model.VideoResult {
+	if len(exactPhrases)+len(exclusions)+len(requiredTerms)+len(performers) == 0 {
+		return results
+	}
+	filtered := make([]model.VideoResult, 0, len(results))
+	for _, result := range results {
+		if searchOperatorsMatch(result, exactPhrases, exclusions, requiredTerms, performers) {
+			filtered = append(filtered, result)
+		}
+	}
+	return filtered
+}
+
+func searchOperatorsMatch(result model.VideoResult, exactPhrases, exclusions, requiredTerms, performers []string) bool {
+	titleLower := strings.ToLower(result.Title)
+	if containsAny(titleLower, exclusions) || !containsAllPhrases(titleLower, exactPhrases) || !containsAllTerms(titleLower, requiredTerms) {
+		return false
+	}
+	return matchesAnyPerformer(result.Performer, performers)
+}
+
+func containsAny(value string, terms []string) bool {
+	for _, term := range terms {
+		if strings.Contains(value, term) {
+			return true
+		}
+	}
+	return false
+}
+
+func containsAllPhrases(value string, phrases []string) bool {
+	for _, phrase := range phrases {
+		if !strings.Contains(value, strings.ToLower(phrase)) {
+			return false
+		}
+	}
+	return true
+}
+
+func containsAllTerms(value string, terms []string) bool {
+	for _, term := range terms {
+		if !strings.Contains(value, term) {
+			return false
+		}
+	}
+	return true
+}
+
+func matchesAnyPerformer(value string, performers []string) bool {
+	if len(performers) == 0 {
+		return true
+	}
+	performerLower := strings.ToLower(value)
+	for _, performer := range performers {
+		if strings.Contains(performerLower, performer) {
+			return true
+		}
+	}
+	return false
+}
+
+func scoreAndFilterResults(results []model.VideoResult, queryLower string, queryWords []string, minScore float64) []model.VideoResult {
 	scored := make([]scoredResult, len(results))
-	for i, r := range results {
-		scored[i] = scoredResult{
-			result: r,
-			score:  calculateRelevanceScore(r, queryLower, queryWords),
-		}
+	for i, result := range results {
+		scored[i] = scoredResult{result: result, score: calculateRelevanceScore(result, queryLower, queryWords)}
 	}
-
-	// Sort by score descending
-	sort.SliceStable(scored, func(i, j int) bool {
-		return scored[i].score > scored[j].score
-	})
-
-	// Filter by minimum score and extract results
+	sort.SliceStable(scored, func(i, j int) bool { return scored[i].score > scored[j].score })
 	filtered := make([]model.VideoResult, 0, len(scored))
-	for _, sr := range scored {
-		if minScore <= 0 || sr.score >= minScore {
-			filtered = append(filtered, sr.result)
+	for _, item := range scored {
+		if minScore <= 0 || item.score >= minScore {
+			filtered = append(filtered, item.result)
 		}
 	}
-
 	return filtered
 }
 
 // calculateRelevanceScore computes a relevance score for a result
 func calculateRelevanceScore(r model.VideoResult, queryLower string, queryWords []string) float64 {
 	titleLower := strings.ToLower(r.Title)
+	return exactAndWordRelevance(titleLower, queryLower, queryWords) +
+		qualityRelevance(r.Quality) + viewsRelevance(r.ViewsCount) + durationAndTitleRelevance(r)
+}
+
+func exactAndWordRelevance(titleLower, queryLower string, queryWords []string) float64 {
 	score := 0.0
-
-	// Exact match bonus (highest priority)
 	if strings.Contains(titleLower, queryLower) {
-		score += 100.0
+		score += 100
 	}
-
-	// Word match scoring
 	matchedWords := 0
 	for _, word := range queryWords {
-		if len(word) < 2 {
+		if len(word) < 2 || !strings.Contains(titleLower, word) {
 			continue
 		}
-		if strings.Contains(titleLower, word) {
-			matchedWords++
-			// Bonus for word at start of title
-			if strings.HasPrefix(titleLower, word) {
-				score += 5.0
-			}
+		matchedWords++
+		if strings.HasPrefix(titleLower, word) {
+			score += 5
 		}
 	}
-
-	// Percentage of query words matched
 	if len(queryWords) > 0 {
-		matchRatio := float64(matchedWords) / float64(len(queryWords))
-		score += matchRatio * 50.0
+		score += float64(matchedWords) / float64(len(queryWords)) * 50
 	}
+	return score
+}
 
-	// Quality bonus (HD/4K content ranked higher)
-	quality := strings.ToUpper(r.Quality)
-	if strings.Contains(quality, "4K") || strings.Contains(quality, "2160") {
-		score += 10.0
-	} else if strings.Contains(quality, "1080") || strings.Contains(quality, "HD") {
-		score += 5.0
-	} else if strings.Contains(quality, "720") {
-		score += 2.0
+func qualityRelevance(value string) float64 {
+	quality := strings.ToUpper(value)
+	switch {
+	case strings.Contains(quality, "4K"), strings.Contains(quality, "2160"):
+		return 10
+	case strings.Contains(quality, "1080"), strings.Contains(quality, "HD"):
+		return 5
+	case strings.Contains(quality, "720"):
+		return 2
+	default:
+		return 0
 	}
+}
 
-	// Views bonus (logarithmic scale to prevent domination)
-	if r.ViewsCount > 0 {
-		// log10(1000) = 3, log10(1000000) = 6
-		viewScore := 0.0
-		if r.ViewsCount >= 1000000 {
-			viewScore = 6.0
-		} else if r.ViewsCount >= 100000 {
-			viewScore = 5.0
-		} else if r.ViewsCount >= 10000 {
-			viewScore = 4.0
-		} else if r.ViewsCount >= 1000 {
-			viewScore = 3.0
-		} else if r.ViewsCount >= 100 {
-			viewScore = 2.0
-		} else {
-			viewScore = 1.0
-		}
-		score += viewScore
+func viewsRelevance(views int64) float64 {
+	switch {
+	case views >= 1000000:
+		return 6
+	case views >= 100000:
+		return 5
+	case views >= 10000:
+		return 4
+	case views >= 1000:
+		return 3
+	case views >= 100:
+		return 2
+	case views > 0:
+		return 1
+	default:
+		return 0
 	}
+}
 
-	// Duration preference (mid-length videos often preferred)
-	if r.DurationSeconds > 0 {
-		// Prefer 5-30 minute videos
-		if r.DurationSeconds >= 300 && r.DurationSeconds <= 1800 {
-			score += 2.0
-		}
+func durationAndTitleRelevance(result model.VideoResult) float64 {
+	score := 0.0
+	if result.DurationSeconds >= 300 && result.DurationSeconds <= 1800 {
+		score += 2
 	}
-
-	// Shorter titles often more relevant (less filler)
-	if len(r.Title) > 0 && len(r.Title) < 60 {
-		score += 1.0
+	if len(result.Title) > 0 && len(result.Title) < 60 {
+		score++
 	}
-
 	return score
 }
 
@@ -981,59 +686,71 @@ func overloadedSearchResponse(startTime time.Time) *model.SearchResponse {
 }
 
 func (m *EngineManager) getEnginesToUse(engineNames []string) []SearchEngine {
-	var engines []SearchEngine
-	for _, name := range engineNames {
-		if name == "__none__" {
-			return engines
-		}
+	if hasNoEngineSelection(engineNames) {
+		return nil
 	}
-
 	if len(engineNames) == 0 {
-		// Use all enabled engines
-		for _, engine := range m.engines {
-			if engine.IsAvailable() {
-				engines = append(engines, engine)
-			}
-		}
-		return engines
+		return m.availableEngines()
 	}
+	if maxTier, ok := engineTierFilter(engineNames); ok {
+		return m.availableEnginesThroughTier(maxTier)
+	}
+	return m.availableEnginesByName(engineNames)
+}
 
-	// Check for special tier-based filter values ("tier1", "tier12")
-	maxTier := 0
-	tierFilter := false
+func hasNoEngineSelection(engineNames []string) bool {
 	for _, name := range engineNames {
 		if name == "__none__" {
-			continue
+			return true
 		}
+	}
+	return false
+}
+
+func engineTierFilter(engineNames []string) (int, bool) {
+	maxTier := 0
+	for _, name := range engineNames {
 		switch name {
 		case "tier1":
-			tierFilter = true
 			if maxTier == 0 || maxTier > 1 {
 				maxTier = 1
 			}
 		case "tier12":
-			tierFilter = true
 			if maxTier == 0 || maxTier > 2 {
 				maxTier = 2
 			}
 		}
 	}
-	if tierFilter {
-		for _, engine := range m.engines {
-			if engine.IsAvailable() && engine.Tier() <= maxTier {
-				engines = append(engines, engine)
-			}
-		}
-		return engines
-	}
+	return maxTier, maxTier > 0
+}
 
-	// Use specified engines by name
+func (m *EngineManager) availableEngines() []SearchEngine {
+	var engines []SearchEngine
+	for _, engine := range m.engines {
+		if engine.IsAvailable() {
+			engines = append(engines, engine)
+		}
+	}
+	return engines
+}
+
+func (m *EngineManager) availableEnginesThroughTier(maxTier int) []SearchEngine {
+	var engines []SearchEngine
+	for _, engine := range m.engines {
+		if engine.IsAvailable() && engine.Tier() <= maxTier {
+			engines = append(engines, engine)
+		}
+	}
+	return engines
+}
+
+func (m *EngineManager) availableEnginesByName(engineNames []string) []SearchEngine {
+	var engines []SearchEngine
 	for _, name := range engineNames {
 		if engine, ok := m.engines[name]; ok && engine.IsAvailable() {
 			engines = append(engines, engine)
 		}
 	}
-
 	return engines
 }
 
@@ -1309,152 +1026,11 @@ type DebugSearchResult struct {
 // This helps identify why results are low by showing filtering at each stage
 func (m *EngineManager) DebugSearch(ctx context.Context, query string, page int) *DebugSearchResult {
 	startTime := time.Now()
-
-	m.mu.RLock()
-	allEngines := make([]SearchEngine, 0, len(m.engines))
-	for _, e := range m.engines {
-		allEngines = append(allEngines, e)
-	}
-	m.mu.RUnlock()
-
-	// Count enabled
-	enabledCount := 0
-	for _, e := range allEngines {
-		if e.IsAvailable() {
-			enabledCount++
-		}
-	}
-
-	// Search all engines concurrently
-	type debugResult struct {
-		engine         SearchEngine
-		results        []model.VideoResult
-		err            error
-		responseTimeMS int64
-	}
-
-	resultsChan := make(chan debugResult, len(allEngines))
-	var wg sync.WaitGroup
-
-	for _, engine := range allEngines {
-		wg.Add(1)
-		go func(e SearchEngine) {
-			defer wg.Done()
-			defer func() {
-				if rec := recover(); rec != nil {
-					log.Printf("[engine] panic in debug %s.Search: %v", e.Name(), rec)
-					resultsChan <- debugResult{
-						engine: e,
-						err:    fmt.Errorf("engine panic: %v", rec),
-					}
-				}
-			}()
-			engineStart := time.Now()
-			results, err := e.Search(ctx, query, page)
-			resultsChan <- debugResult{
-				engine:         e,
-				results:        results,
-				err:            err,
-				responseTimeMS: time.Since(engineStart).Milliseconds(),
-			}
-		}(engine)
-	}
-
-	go func() {
-		wg.Wait()
-		close(resultsChan)
-	}()
-
-	// Process results
-	minDuration := 0
-	if m.appConfig != nil {
-		minDuration = m.appConfig.Search.MinDurationSeconds
-	}
-	var engineInfos []EngineDebugInfo
-	successCount := 0
-	failedCount := 0
-	totalRaw := 0
-	totalFinal := 0
-
-	for result := range resultsChan {
-		info := EngineDebugInfo{
-			Name:           result.engine.Name(),
-			DisplayName:    result.engine.DisplayName(),
-			Tier:           result.engine.Tier(),
-			Enabled:        result.engine.IsAvailable(),
-			ResponseTimeMS: result.responseTimeMS,
-		}
-
-		if result.err != nil {
-			info.Error = result.err.Error()
-			failedCount++
-		} else {
-			successCount++
-			info.RawResults = len(result.results)
-			totalRaw += len(result.results)
-
-			// Apply filters step by step to see where results are lost
-			afterThumbnail := 0
-			afterDuration := 0
-			afterAND := 0
-			var sampleTitles []string
-			var sampleTags []string
-
-			for _, r := range result.results {
-				// Collect sample data (first 3)
-				if len(sampleTitles) < 3 {
-					sampleTitles = append(sampleTitles, r.Title)
-				}
-				if len(sampleTags) < 5 && len(r.Tags) > 0 {
-					for _, t := range r.Tags {
-						if len(sampleTags) < 5 {
-							sampleTags = append(sampleTags, t)
-						}
-					}
-				}
-
-				if !isValidVideoURL(r.URL) {
-					continue
-				}
-
-				// Step 1: Thumbnail filter
-				if !isValidThumbnail(r.Thumbnail) {
-					continue
-				}
-				afterThumbnail++
-
-				// Step 2: Duration filter
-				if minDuration > 0 && r.DurationSeconds > 0 && r.DurationSeconds < minDuration {
-					continue
-				}
-				afterDuration++
-
-				// Step 3: AND-match filter
-				if !resultMatchesAllTerms(r, query) {
-					continue
-				}
-				afterAND++
-			}
-
-			info.AfterThumbnail = afterThumbnail
-			info.AfterDuration = afterDuration
-			info.AfterANDMatch = afterAND
-			info.FinalResults = afterAND
-			info.SampleTitles = sampleTitles
-			info.SampleTags = sampleTags
-			totalFinal += afterAND
-		}
-
-		engineInfos = append(engineInfos, info)
-	}
-
-	// Sort by tier, then by name
-	sort.Slice(engineInfos, func(i, j int) bool {
-		if engineInfos[i].Tier != engineInfos[j].Tier {
-			return engineInfos[i].Tier < engineInfos[j].Tier
-		}
-		return engineInfos[i].Name < engineInfos[j].Name
-	})
+	allEngines := m.snapshotAllEngines()
+	results := m.searchAllForDebug(ctx, query, page, allEngines)
+	minDuration := m.searchMinDuration()
+	engineInfos, successCount, failedCount, totalRaw, totalFinal := summarizeDebugResults(results, query, minDuration)
+	enabledCount := countAvailableEngines(allEngines)
 
 	return &DebugSearchResult{
 		Query:          query,
@@ -1467,6 +1043,138 @@ func (m *EngineManager) DebugSearch(ctx context.Context, query string, page int)
 		TotalFinal:     totalFinal,
 		SearchTimeMS:   time.Since(startTime).Milliseconds(),
 		Engines:        engineInfos,
+	}
+}
+
+func countAvailableEngines(engines []SearchEngine) int {
+	count := 0
+	for _, engine := range engines {
+		if engine.IsAvailable() {
+			count++
+		}
+	}
+	return count
+}
+
+type debugSearchResult struct {
+	engine         SearchEngine
+	results        []model.VideoResult
+	err            error
+	responseTimeMS int64
+}
+
+func (m *EngineManager) snapshotAllEngines() []SearchEngine {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	engines := make([]SearchEngine, 0, len(m.engines))
+	for _, engine := range m.engines {
+		engines = append(engines, engine)
+	}
+	return engines
+}
+
+func (m *EngineManager) searchAllForDebug(ctx context.Context, query string, page int, engines []SearchEngine) []debugSearchResult {
+	results := make(chan debugSearchResult, len(engines))
+	var wg sync.WaitGroup
+	for _, engine := range engines {
+		wg.Add(1)
+		go runDebugEngineSearch(ctx, query, page, engine, &wg, results)
+	}
+	go func() { wg.Wait(); close(results) }()
+	var collected []debugSearchResult
+	for result := range results {
+		collected = append(collected, result)
+	}
+	return collected
+}
+
+func runDebugEngineSearch(ctx context.Context, query string, page int, engine SearchEngine, wg *sync.WaitGroup, results chan<- debugSearchResult) {
+	go func() {
+		defer wg.Done()
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				log.Printf("[engine] panic in debug %s.Search: %v", engine.Name(), recovered)
+				results <- debugSearchResult{engine: engine, err: fmt.Errorf("engine panic: %v", recovered)}
+			}
+		}()
+		started := time.Now()
+		found, err := engine.Search(ctx, query, page)
+		results <- debugSearchResult{engine: engine, results: found, err: err, responseTimeMS: time.Since(started).Milliseconds()}
+	}()
+}
+
+func (m *EngineManager) searchMinDuration() int {
+	if m.appConfig == nil {
+		return 0
+	}
+	return m.appConfig.Search.MinDurationSeconds
+}
+
+func summarizeDebugResults(results []debugSearchResult, query string, minDuration int) ([]EngineDebugInfo, int, int, int, int) {
+	var infos []EngineDebugInfo
+	var successes, failures, totalRaw, totalFinal int
+	for _, result := range results {
+		info := debugInfoForResult(result, query, minDuration)
+		if result.err != nil {
+			failures++
+		} else {
+			successes++
+			totalRaw += info.RawResults
+			totalFinal += info.FinalResults
+		}
+		infos = append(infos, info)
+	}
+	sort.Slice(infos, func(i, j int) bool {
+		if infos[i].Tier != infos[j].Tier {
+			return infos[i].Tier < infos[j].Tier
+		}
+		return infos[i].Name < infos[j].Name
+	})
+	return infos, successes, failures, totalRaw, totalFinal
+}
+
+func debugInfoForResult(result debugSearchResult, query string, minDuration int) EngineDebugInfo {
+	engine := result.engine
+	info := EngineDebugInfo{Name: engine.Name(), DisplayName: engine.DisplayName(), Tier: engine.Tier(), Enabled: engine.IsAvailable(), ResponseTimeMS: result.responseTimeMS}
+	if result.err != nil {
+		info.Error = result.err.Error()
+		return info
+	}
+	info.RawResults = len(result.results)
+	info.AfterThumbnail, info.AfterDuration, info.AfterANDMatch, info.SampleTitles, info.SampleTags = inspectDebugResults(result.results, query, minDuration)
+	info.FinalResults = info.AfterANDMatch
+	return info
+}
+
+func inspectDebugResults(results []model.VideoResult, query string, minDuration int) (int, int, int, []string, []string) {
+	var afterThumbnail, afterDuration, afterAND int
+	var titles, tags []string
+	for _, result := range results {
+		collectDebugSamples(result, &titles, &tags)
+		if !isValidVideoURL(result.URL) || !isValidThumbnail(result.Thumbnail) {
+			continue
+		}
+		afterThumbnail++
+		if minDuration > 0 && result.DurationSeconds > 0 && result.DurationSeconds < minDuration {
+			continue
+		}
+		afterDuration++
+		if resultMatchesAllTerms(result, query) {
+			afterAND++
+		}
+	}
+	return afterThumbnail, afterDuration, afterAND, titles, tags
+}
+
+func collectDebugSamples(result model.VideoResult, titles, tags *[]string) {
+	if len(*titles) < 3 {
+		*titles = append(*titles, result.Title)
+	}
+	for _, tag := range result.Tags {
+		if len(*tags) >= 5 {
+			break
+		}
+		*tags = append(*tags, tag)
 	}
 }
 
@@ -1640,10 +1348,19 @@ func jaroSimilarity(s1, s2 string) float64 {
 		matchDist = 0
 	}
 
+	s1Matches, s2Matches, matches := matchJaroCharacters(s1, s2, matchDist)
+	if matches == 0 {
+		return 0.0
+	}
+	transpositions := countJaroTranspositions(s1, s2, s1Matches, s2Matches)
+	m := float64(matches)
+	return (m/float64(len(s1)) + m/float64(len(s2)) + (m-float64(transpositions)/2)/m) / 3.0
+}
+
+func matchJaroCharacters(s1, s2 string, matchDist int) ([]bool, []bool, int) {
 	s1Matches := make([]bool, len(s1))
 	s2Matches := make([]bool, len(s2))
-
-	var matches, transpositions int
+	matches := 0
 	for i, c1 := range s1 {
 		lo := max(0, i-matchDist)
 		hi := min(len(s2)-1, i+matchDist)
@@ -1657,11 +1374,12 @@ func jaroSimilarity(s1, s2 string) float64 {
 			break
 		}
 	}
-	if matches == 0 {
-		return 0.0
-	}
+	return s1Matches, s2Matches, matches
+}
 
+func countJaroTranspositions(s1, s2 string, s1Matches, s2Matches []bool) int {
 	k := 0
+	transpositions := 0
 	for i := 0; i < len(s1); i++ {
 		if !s1Matches[i] {
 			continue
@@ -1675,8 +1393,7 @@ func jaroSimilarity(s1, s2 string) float64 {
 		k++
 	}
 
-	m := float64(matches)
-	return (m/float64(len(s1)) + m/float64(len(s2)) + (m-float64(transpositions)/2)/m) / 3.0
+	return transpositions
 }
 
 // jaroWinklerSimilarity extends Jaro with a prefix bonus for titles that share a common prefix.
@@ -1786,275 +1503,212 @@ func (m *EngineManager) SearchStream(ctx context.Context, query string, page int
 // so that page=2, page=3, ... of the same infinite-scroll search never resurface
 // a result already returned on an earlier page.
 func (m *EngineManager) SearchStreamWithOperators(ctx context.Context, query string, page int, engineNames []string, exactPhrases []string, exclusions []string, requiredTerms []string, performers []string, showAI bool, minQuality int, previewFirst bool, userMinDuration int, maxDuration int, resultsPerPage int, sessionID string) <-chan StreamResult {
-	resultsChan := make(chan StreamResult, 100)
-
+	output := make(chan StreamResult, 100)
 	go func() {
-		defer close(resultsChan)
-
-		// Same searchSem concurrency guard as SearchWithOperators (AI.md
-		// PART 12 "Rate Limiting" — primary abuse defense). SSE cannot set an
-		// HTTP status after streaming has started, so an overload here is
-		// signaled through the channel itself via Overloaded, rather than a
-		// pre-write 429.
-		select {
-		case m.searchSem <- struct{}{}:
-			defer func() { <-m.searchSem }()
-		case <-time.After(searchQueueTimeout):
-			select {
-			case resultsChan <- StreamResult{Overloaded: true, Error: "RATE_LIMITED", Done: true}:
-			case <-ctx.Done():
-			}
-			return
-		case <-ctx.Done():
-			select {
-			case resultsChan <- StreamResult{Overloaded: true, Error: "RATE_LIMITED", Done: true}:
-			default:
-			}
+		defer close(output)
+		if !m.acquireStreamSearchSlot(ctx, output) {
 			return
 		}
-
-		m.mu.RLock()
-		enginesToUse := m.getEnginesToUse(engineNames)
-		m.mu.RUnlock()
-
-		// Resolve the per-batch result cap: user preference wins, otherwise the
-		// config default — identical fallback to the sync SearchWithOperators path
-		if resultsPerPage <= 0 {
-			resultsPerPage = 50
-			if m.appConfig != nil && m.appConfig.Search.ResultsPerPage > 0 {
-				resultsPerPage = m.appConfig.Search.ResultsPerPage
-			}
-		}
-
-		var wg sync.WaitGroup
-		// Get min duration from config, defaulting to 0 if config is nil
-		minDuration := 0
-		if m.appConfig != nil {
-			minDuration = m.appConfig.Search.MinDurationSeconds
-		}
-		// User's preference overrides config minimum duration
-		if userMinDuration > minDuration {
-			minDuration = userMinDuration
-		}
-
-		// Shared deduplication maps with mutex for concurrent access
-		// Check both URL and normalized title to catch cross-engine duplicates
-		var seenMu sync.Mutex
-		seenURLs := make(map[string]bool)
-		// for fuzzy Jaro-Winkler dedup
-		seenTitlesNorm := make([]string, 0, 64)
-		// Total results accepted across ALL engines this batch — enforces the
-		// user's results-per-page preference server-side (guarded by seenMu)
-		acceptedTotal := 0
-
-		for _, engine := range enginesToUse {
-			wg.Add(1)
-			go func(e SearchEngine) {
-				defer wg.Done()
-				defer func() {
-					if rec := recover(); rec != nil {
-						log.Printf("[engine] panic in SSE %s.Search: %v", e.Name(), rec)
-						select {
-						case resultsChan <- StreamResult{Engine: e.Name(), Error: fmt.Sprintf("engine panic: %v", rec)}:
-						case <-ctx.Done():
-						}
-					}
-				}()
-
-				results, err := e.Search(ctx, query, page)
-				if err != nil {
-					select {
-					case resultsChan <- StreamResult{Engine: e.Name(), Error: err.Error()}:
-					case <-ctx.Done():
-					}
-					return
-				}
-
-				// Stream each result individually with thumbnail validation and deduplication
-				accepted := make([]model.VideoResult, 0, len(results))
-				for _, r := range results {
-					normalizeResultSource(&r, e.Name(), e)
-					if !model.IsValidVideoMetadata(r.Title, r.Description) {
-						continue
-					}
-					if isContentIDRestricted(ctx, r.ID) {
-						continue
-					}
-					if !isValidVideoURL(r.URL) {
-						continue
-					}
-					// Skip results with empty/invalid thumbnails
-					if !isValidThumbnail(r.Thumbnail) {
-						continue
-					}
-					// Skip if duration is known and below minimum
-					if minDuration > 0 && r.DurationSeconds > 0 && r.DurationSeconds < minDuration {
-						continue
-					}
-					// Skip if duration is known and above the filter panel's maximum
-					if maxDuration > 0 && r.DurationSeconds > 0 && r.DurationSeconds > maxDuration {
-						continue
-					}
-
-					// Drop preview URLs a <video> element cannot play (images, HLS, relative paths)
-					r.PreviewURL = sanitizePreviewURL(r.PreviewURL)
-
-					// Apply search operators
-					titleLower := strings.ToLower(r.Title)
-
-					// Check exclusions - skip if any excluded word is found
-					excluded := false
-					for _, ex := range exclusions {
-						if strings.Contains(titleLower, ex) {
-							excluded = true
-							break
-						}
-					}
-					if excluded {
-						continue
-					}
-
-					// Check exact phrases - require all phrases to be present
-					hasAllPhrases := true
-					for _, phrase := range exactPhrases {
-						if !strings.Contains(titleLower, strings.ToLower(phrase)) {
-							hasAllPhrases = false
-							break
-						}
-					}
-					if !hasAllPhrases {
-						continue
-					}
-
-					// Check required terms - every term must be present (AND)
-					hasAllRequired := true
-					for _, rt := range requiredTerms {
-						if !strings.Contains(titleLower, rt) {
-							hasAllRequired = false
-							break
-						}
-					}
-					if !hasAllRequired {
-						continue
-					}
-
-					// Check performer filter - at least one performer must match (OR)
-					if len(performers) > 0 {
-						performerLower := strings.ToLower(r.Performer)
-						matchesPerformer := false
-						for _, p := range performers {
-							if strings.Contains(performerLower, p) {
-								matchesPerformer = true
-								break
-							}
-						}
-						if !matchesPerformer {
-							continue
-						}
-					}
-
-					// Synthetic content filter - skip deepfake/computer-rendered content unless user overrides
-					// showAI=true means user wants to see synthetic content (overrides server default)
-					if m.appConfig != nil && m.appConfig.Search.AIFilter.Enabled && !showAI {
-						if isAIGeneratedContent(titleLower, r.Tags, m.appConfig.Search.AIFilter.Keywords) {
-							continue
-						}
-					}
-
-					// Quality filter - skip if below minimum quality
-					// Unknown quality passes to avoid filtering videos without quality info
-					if !meetsMinQuality(r.Quality, minQuality) {
-						continue
-					}
-
-					// AND-based term filter: result must match ALL search terms (using synonyms)
-					if !resultMatchesAllTerms(r, query) {
-						continue
-					}
-
-					// Deduplicate by normalized URL and title
-					// URL handles: http/https, www, trailing slash differences
-					// Title handles: cross-engine duplicates with matching content
-					normalizedURL := normalizeURL(r.URL)
-					normalizedTitle := normalizeTitle(r.Title)
-
-					seenMu.Lock()
-					// Check URL first
-					if seenURLs[normalizedURL] {
-						seenMu.Unlock()
-						continue
-					}
-					// Fuzzy title dedup: check against all previously seen titles
-					isDupTitle := false
-					if normalizedTitle != "" {
-						for _, seen := range seenTitlesNorm {
-							if titlesAreFuzzyDuplicates(normalizedTitle, seen) {
-								isDupTitle = true
-								break
-							}
-						}
-					}
-					if isDupTitle {
-						seenMu.Unlock()
-						continue
-					}
-					// Per-page cap: once this batch has accepted the user's
-					// results-per-page count, stop accepting. Checked BEFORE
-					// CheckAndMark so a capped-out result is never marked as
-					// returned and remains eligible for the next page of the
-					// same session.
-					if acceptedTotal >= resultsPerPage {
-						seenMu.Unlock()
-						break
-					}
-					// Cross-page dedup: skip results already returned on an
-					// earlier page of the same search session
-					if m.sessionDedup.CheckAndMark(sessionID, normalizedURL, normalizedTitle) {
-						seenMu.Unlock()
-						continue
-					}
-					// Mark as seen
-					seenURLs[normalizedURL] = true
-					if normalizedTitle != "" {
-						seenTitlesNorm = append(seenTitlesNorm, normalizedTitle)
-					}
-					acceptedTotal++
-					seenMu.Unlock()
-
-					accepted = append(accepted, r)
-				}
-
-				// When preview-first is requested, sort this engine's batch so results with
-				// a preview URL stream before results without one. This is a per-engine,
-				// best-effort ordering only — engines stream concurrently onto the shared
-				// channel, so it cannot guarantee a globally preview-first order across
-				// engines by itself. Callers that require a global order use the
-				// non-streaming SearchWithOperators path, which sorts the complete result
-				// set before returning it.
-				if previewFirst {
-					accepted = sortResultsPreviewFirst(accepted)
-				}
-
-				for _, r := range accepted {
-					select {
-					case resultsChan <- StreamResult{Result: r, Engine: e.Name()}:
-					case <-ctx.Done():
-						return
-					}
-				}
-
-				// Signal engine completion
-				select {
-				case resultsChan <- StreamResult{Engine: e.Name(), Done: true}:
-				case <-ctx.Done():
-				}
-			}(engine)
-		}
-
-		wg.Wait()
+		defer func() { <-m.searchSem }()
+		m.runStreamSearch(ctx, query, page, engineNames, exactPhrases, exclusions, requiredTerms, performers, showAI, minQuality, previewFirst, userMinDuration, maxDuration, resultsPerPage, sessionID, output)
 	}()
+	return output
+}
 
-	return resultsChan
+func (m *EngineManager) acquireStreamSearchSlot(ctx context.Context, output chan<- StreamResult) bool {
+	select {
+	case m.searchSem <- struct{}{}:
+		return true
+	case <-time.After(searchQueueTimeout):
+		select {
+		case output <- StreamResult{Overloaded: true, Error: "RATE_LIMITED", Done: true}:
+		case <-ctx.Done():
+		}
+	case <-ctx.Done():
+		select {
+		case output <- StreamResult{Overloaded: true, Error: "RATE_LIMITED", Done: true}:
+		default:
+		}
+	}
+	return false
+}
+
+func (m *EngineManager) runStreamSearch(ctx context.Context, query string, page int, engineNames, exactPhrases, exclusions, requiredTerms, performers []string, showAI bool, minQuality int, previewFirst bool, userMinDuration, maxDuration, resultsPerPage int, sessionID string, output chan<- StreamResult) {
+	engines := m.selectedEngines(engineNames)
+	state := newStreamSearchState(m, ctx, query, page, exactPhrases, exclusions, requiredTerms, performers, showAI, minQuality, userMinDuration, maxDuration, resolveStreamPageSize(resultsPerPage, m), sessionID, previewFirst)
+	var workers sync.WaitGroup
+	for _, engine := range engines {
+		workers.Add(1)
+		go state.searchEngine(engine, output, &workers)
+	}
+	workers.Wait()
+}
+
+type streamSearchState struct {
+	manager       *EngineManager
+	ctx           context.Context
+	query         string
+	page          int
+	exactPhrases  []string
+	exclusions    []string
+	requiredTerms []string
+	performers    []string
+	showAI        bool
+	minQuality    int
+	minDuration   int
+	maxDuration   int
+	resultsLimit  int
+	sessionID     string
+	previewFirst  bool
+	seenMu        sync.Mutex
+	seenURLs      map[string]bool
+	seenTitles    []string
+	acceptedTotal int
+}
+
+func newStreamSearchState(manager *EngineManager, ctx context.Context, query string, page int, exactPhrases, exclusions, requiredTerms, performers []string, showAI bool, minQuality, userMinDuration, maxDuration, resultsLimit int, sessionID string, previewFirst bool) *streamSearchState {
+	minDuration := 0
+	if manager.appConfig != nil {
+		minDuration = manager.appConfig.Search.MinDurationSeconds
+	}
+	if userMinDuration > minDuration {
+		minDuration = userMinDuration
+	}
+	return &streamSearchState{
+		manager: manager, ctx: ctx, query: query, page: page,
+		exactPhrases: exactPhrases, exclusions: exclusions, requiredTerms: requiredTerms,
+		performers: performers, showAI: showAI, minQuality: minQuality,
+		minDuration: minDuration, maxDuration: maxDuration, resultsLimit: resultsLimit,
+		sessionID: sessionID, previewFirst: previewFirst,
+		seenURLs: make(map[string]bool), seenTitles: make([]string, 0, 64),
+	}
+}
+
+func resolveStreamPageSize(requested int, manager *EngineManager) int {
+	if requested > 0 {
+		return requested
+	}
+	if manager.appConfig != nil && manager.appConfig.Search.ResultsPerPage > 0 {
+		return manager.appConfig.Search.ResultsPerPage
+	}
+	return 50
+}
+
+func (state *streamSearchState) searchEngine(engine SearchEngine, output chan<- StreamResult, workers *sync.WaitGroup) {
+	defer workers.Done()
+	defer state.recoverEnginePanic(engine, output)
+	results, err := engine.Search(state.ctx, state.query, state.page)
+	if err != nil {
+		state.sendEngineMessage(output, StreamResult{Engine: engine.Name(), Error: err.Error()})
+		return
+	}
+	accepted := state.filterAndAccept(engine, results)
+	if state.previewFirst {
+		accepted = sortResultsPreviewFirst(accepted)
+	}
+	state.sendEngineResults(engine, accepted, output)
+}
+
+func (state *streamSearchState) recoverEnginePanic(engine SearchEngine, output chan<- StreamResult) {
+	if recovered := recover(); recovered != nil {
+		log.Printf("[engine] panic in SSE %s.Search: %v", engine.Name(), recovered)
+		state.sendEngineMessage(output, StreamResult{Engine: engine.Name(), Error: fmt.Sprintf("engine panic: %v", recovered)})
+	}
+}
+
+func (state *streamSearchState) sendEngineMessage(output chan<- StreamResult, message StreamResult) {
+	select {
+	case output <- message:
+	case <-state.ctx.Done():
+	}
+}
+
+func (state *streamSearchState) sendEngineResults(engine SearchEngine, results []model.VideoResult, output chan<- StreamResult) {
+	for _, result := range results {
+		select {
+		case output <- StreamResult{Result: result, Engine: engine.Name()}:
+		case <-state.ctx.Done():
+			return
+		}
+	}
+	state.sendEngineMessage(output, StreamResult{Engine: engine.Name(), Done: true})
+}
+
+func (state *streamSearchState) filterAndAccept(engine SearchEngine, results []model.VideoResult) []model.VideoResult {
+	accepted := make([]model.VideoResult, 0, len(results))
+	for _, result := range results {
+		normalizeResultSource(&result, engine.Name(), engine)
+		if !state.resultEligible(&result) {
+			continue
+		}
+		ok, full := state.acceptUniqueResult(result)
+		if full {
+			break
+		}
+		if ok {
+			accepted = append(accepted, result)
+		}
+	}
+	return accepted
+}
+
+func (state *streamSearchState) resultEligible(result *model.VideoResult) bool {
+	if !model.IsValidVideoMetadata(result.Title, result.Description) || isContentIDRestricted(state.ctx, result.ID) || !isValidVideoURL(result.URL) || !isValidThumbnail(result.Thumbnail) {
+		return false
+	}
+	if state.minDuration > 0 && result.DurationSeconds > 0 && result.DurationSeconds < state.minDuration {
+		return false
+	}
+	if state.maxDuration > 0 && result.DurationSeconds > 0 && result.DurationSeconds > state.maxDuration {
+		return false
+	}
+	result.PreviewURL = sanitizePreviewURL(result.PreviewURL)
+	return state.matchesStreamOperators(*result)
+}
+
+func (state *streamSearchState) matchesStreamOperators(result model.VideoResult) bool {
+	title := strings.ToLower(result.Title)
+	if containsAny(title, state.exclusions) || !containsAllPhrases(title, state.exactPhrases) || !containsAllTerms(title, state.requiredTerms) || !matchesAnyPerformer(result.Performer, state.performers) {
+		return false
+	}
+	if state.manager.appConfig != nil && state.manager.appConfig.Search.AIFilter.Enabled && !state.showAI && isAIGeneratedContent(title, result.Tags, state.manager.appConfig.Search.AIFilter.Keywords) {
+		return false
+	}
+	return meetsMinQuality(result.Quality, state.minQuality) && resultMatchesAllTerms(result, state.query)
+}
+
+func (state *streamSearchState) acceptUniqueResult(result model.VideoResult) (bool, bool) {
+	url := normalizeURL(result.URL)
+	title := normalizeTitle(result.Title)
+	state.seenMu.Lock()
+	defer state.seenMu.Unlock()
+	if state.seenURLs[url] || titleMatchesSeenResult(title, state.seenTitles) {
+		return false, false
+	}
+	if state.acceptedTotal >= state.resultsLimit {
+		return false, true
+	}
+	if state.manager.sessionDedup.CheckAndMark(state.sessionID, url, title) {
+		return false, false
+	}
+	state.seenURLs[url] = true
+	if title != "" {
+		state.seenTitles = append(state.seenTitles, title)
+	}
+	state.acceptedTotal++
+	return true, false
+}
+
+func titleMatchesSeenResult(title string, seenTitles []string) bool {
+	if title == "" {
+		return false
+	}
+	for _, seen := range seenTitles {
+		if titlesAreFuzzyDuplicates(title, seen) {
+			return true
+		}
+	}
+	return false
 }
 
 // getFeatures returns the features supported by an engine

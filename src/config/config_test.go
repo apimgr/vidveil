@@ -2,16 +2,19 @@
 package config
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"math"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
-	"github.com/apimgr/vidveil/src/common/i18n"
+	"github.com/apimgr/vidveil/src/paths"
 	"gopkg.in/yaml.v3"
 )
 
@@ -32,27 +35,37 @@ func TestDefaultAppConfig(t *testing.T) {
 	if cfg.Server.Mode != "production" {
 		t.Errorf("Expected mode 'production', got '%s'", cfg.Server.Mode)
 	}
+	if cfg.Server.Database.URL != "" {
+		t.Errorf("database URL default = %q, want empty", cfg.Server.Database.URL)
+	}
+	if cfg.Server.Logs.Level != "" {
+		t.Errorf("log level default = %q, want empty for mode-based resolution", cfg.Server.Logs.Level)
+	}
+	if !cfg.Server.Cache.TLSSkipVerify {
+		t.Error("cache TLS skip-verify default = false, want true")
+	}
 	if cfg.Server.Pages.Help.MCP == "" {
 		t.Error("VidVeil MCP project help should be populated from IDEA.md")
 	}
 	if cfg.Server.Tokens.MaxLinked != 25 || cfg.Server.Tokens.CookieMaxAge != "1y" || cfg.Server.Tokens.IdlePurgeDays != 0 {
 		t.Errorf("owner-token defaults = %+v, want max-linked 25, cookie age 1y, and no idle purge", cfg.Server.Tokens)
 	}
-	if cfg.Server.Tor.StartupTimeout != 60 {
-		t.Errorf("tor startup timeout = %d, want 60 seconds", cfg.Server.Tor.StartupTimeout)
-	}
 	if !cfg.Server.Metrics.Enabled || !cfg.Server.Metrics.Root.Enabled || cfg.Server.Metrics.Auth.AllowUnauthenticated {
 		t.Errorf("metrics defaults = %+v, want enabled endpoints, root alias, and token authentication", cfg.Server.Metrics)
 	}
-	if cfg.Data.SecurityDir != "{data_dir}/security" || cfg.Data.CVE.Source != "https://services.nvd.nist.gov/rest/json/cves/2.0" || cfg.Data.CVE.FilterByCPE || cfg.Data.Trivy.Enabled {
-		t.Errorf("security data defaults = %+v, want canonical NVD, no unverified CPE filter, and disabled Trivy", cfg.Data)
+	if cfg.Data.SecurityDir != "{data_dir}/security" || cfg.Data.CVE.Source != "https://services.nvd.nist.gov/rest/json/cves/2.0" || cfg.Data.Trivy.Enabled {
+		t.Errorf("security data defaults = %+v, want canonical NVD settings and disabled Trivy", cfg.Data)
 	}
 	if !cfg.Web.LLMS.IncludeEndpoints || cfg.Web.LLMS.IncludeSchemas {
 		t.Errorf("llms.txt defaults = %+v, want endpoints/no schemas", cfg.Web.LLMS)
 	}
+	wantReportURL := "https://github.com/" + paths.ProjectOrg + "/" + paths.ProjectName + "/security/advisories/new"
+	if cfg.Web.Security.ReportURL != wantReportURL {
+		t.Errorf("web.security.report_url default = %q, want %q", cfg.Web.Security.ReportURL, wantReportURL)
+	}
 
-	if cfg.Server.Branding.Title != "Vidveil" {
-		t.Errorf("Expected title 'Vidveil', got '%s'", cfg.Server.Branding.Title)
+	if cfg.Server.Branding.Title != "vidveil" {
+		t.Errorf("Expected title 'vidveil', got '%s'", cfg.Server.Branding.Title)
 	}
 	if cfg.Server.SEO.Sitemap.MaxURLs != 50000 || cfg.Server.SEO.Sitemap.IncludeImages {
 		t.Errorf("Expected always-on sitemap defaults 50000/no images, got %+v", cfg.Server.SEO.Sitemap)
@@ -145,25 +158,9 @@ func TestDefaultNotificationsConfig(t *testing.T) {
 
 func TestI18NConfigDefaultsAndInvalidLocaleFallback(t *testing.T) {
 	cfg := DefaultAppConfig()
-	if cfg.Server.I18N.DefaultLanguage != "en" || len(cfg.Server.I18N.AvailableLanguages) != len(i18n.SupportedLanguageRegistry) {
+	expected := []string{"en", "es", "fr", "de", "it", "ar"}
+	if cfg.Server.I18N.DefaultLanguage != "en" || !slices.Equal(cfg.Server.I18N.AvailableLanguages, expected) {
 		t.Fatalf("i18n defaults = %#v", cfg.Server.I18N)
-	}
-	hasJapanese, hasChinese := false, false
-	for _, language := range cfg.Server.I18N.AvailableLanguages {
-		hasJapanese = hasJapanese || language == "ja"
-		hasChinese = hasChinese || language == "zh"
-	}
-	if !hasJapanese || !hasChinese {
-		t.Fatalf("default enabled languages omit embedded locales: %#v", cfg.Server.I18N.AvailableLanguages)
-	}
-	for _, locale := range i18n.SupportedLanguageRegistry {
-		found := false
-		for _, enabled := range cfg.Server.I18N.AvailableLanguages {
-			found = found || enabled == locale.Code
-		}
-		if !found {
-			t.Errorf("default enabled languages omit registry locale %q", locale.Code)
-		}
 	}
 
 	cfg.Server.I18N = I18NConfig{DefaultLanguage: "en", AvailableLanguages: []string{"en", "es", "fr", "de", "it", "ar"}}
@@ -173,7 +170,7 @@ func TestI18NConfigDefaultsAndInvalidLocaleFallback(t *testing.T) {
 	}
 	cfg.Server.I18N = I18NConfig{DefaultLanguage: "en", AvailableLanguages: []string{"en", "es", "fr", "de", "it"}}
 	validateConfig(cfg)
-	if len(cfg.Server.I18N.AvailableLanguages) != len(i18n.SupportedLanguageRegistry) {
+	if !slices.Equal(cfg.Server.I18N.AvailableLanguages, expected) {
 		t.Fatalf("override below the six-language minimum did not restore defaults: %#v", cfg.Server.I18N.AvailableLanguages)
 	}
 
@@ -181,6 +178,19 @@ func TestI18NConfigDefaultsAndInvalidLocaleFallback(t *testing.T) {
 	validateConfig(cfg)
 	if cfg.Server.I18N.DefaultLanguage != "en" || len(cfg.Server.I18N.AvailableLanguages) == 0 {
 		t.Fatalf("invalid i18n settings were not reset: %#v", cfg.Server.I18N)
+	}
+}
+
+func TestGenericWebhookRequiresHTTPS(t *testing.T) {
+	cfg := DefaultAppConfig()
+	cfg.Server.Contact.Admin.Webhooks = map[string]string{"generic": "http://hooks.example/admin"}
+	cfg.Server.Contact.Security.Webhooks = map[string]string{"generic": "HTTPS://hooks.example/security"}
+	validateConfig(cfg)
+	if cfg.Server.Contact.Admin.Webhooks["generic"] != "" {
+		t.Fatal("insecure generic webhook URL was not discarded")
+	}
+	if cfg.Server.Contact.Security.Webhooks["generic"] != "HTTPS://hooks.example/security" {
+		t.Fatal("valid case-insensitive HTTPS webhook URL was discarded")
 	}
 }
 
@@ -380,43 +390,6 @@ func TestPrivacyPageTextIsBuiltIn(t *testing.T) {
 	}
 }
 
-func TestValidateTorConfigStartupTimeoutRange(t *testing.T) {
-	defaults := DefaultTorConfig()
-	for _, invalid := range []int{0, 9, 301} {
-		cfg := TorConfig{StartupTimeout: invalid}
-		validateTorConfig(&cfg, defaults)
-		if cfg.StartupTimeout != defaults.StartupTimeout {
-			t.Errorf("startup timeout %d normalized to %d, want %d", invalid, cfg.StartupTimeout, defaults.StartupTimeout)
-		}
-	}
-	valid := TorConfig{StartupTimeout: 120}
-	validateTorConfig(&valid, defaults)
-	if valid.StartupTimeout != 120 {
-		t.Errorf("valid startup timeout normalized to %d, want 120", valid.StartupTimeout)
-	}
-}
-
-func TestValidateI2PBootstrapTimeoutUsesSeconds(t *testing.T) {
-	defaults := DefaultI2PConfig()
-	if defaults.BootstrapTimeout != 300 {
-		t.Fatalf("default I2P bootstrap timeout = %d, want 300 seconds", defaults.BootstrapTimeout)
-	}
-	for _, value := range []int{30, 600} {
-		cfg := I2PConfig{BootstrapTimeout: value}
-		validateI2PConfig(&cfg, defaults)
-		if cfg.BootstrapTimeout != value {
-			t.Errorf("valid timeout %d normalized to %d", value, cfg.BootstrapTimeout)
-		}
-	}
-	for _, value := range []int{0, 29, 601} {
-		cfg := I2PConfig{BootstrapTimeout: value}
-		validateI2PConfig(&cfg, defaults)
-		if cfg.BootstrapTimeout != defaults.BootstrapTimeout {
-			t.Errorf("invalid timeout %d normalized to %d, want %d", value, cfg.BootstrapTimeout, defaults.BootstrapTimeout)
-		}
-	}
-}
-
 func TestNormalizeUpdateChannel(t *testing.T) {
 	cases := map[string]string{
 		"":              "stable",
@@ -525,12 +498,12 @@ func TestResolveSQLiteDatabasePath(t *testing.T) {
 
 func TestLogsDefaultsInheritanceAndSparseYAML(t *testing.T) {
 	var cfg AppConfig
-	contents := []byte("server:\n  logs:\n    defaults:\n      custom: '{time} {level} {msg}'\n      rotate: daily\n      keep: 7d\n    access:\n      format: apache\n    audit:\n      enabled: true\n      format: json\n      rotate: monthly\n")
+	contents := []byte("server:\n  logs:\n    defaults:\n      custom: '{time} {level} {msg}'\n      rotate: daily\n      keep: 7d\n    access:\n      format: custom\n    audit:\n      enabled: true\n      format: json\n      rotate: monthly\n")
 	if err := yaml.Unmarshal(contents, &cfg); err != nil {
 		t.Fatalf("unmarshal config: %v", err)
 	}
-	if cfg.Server.Logs.Server.Rotate != "daily" || cfg.Server.Logs.Server.Keep != "7d" || cfg.Server.Logs.Server.Custom != "{time} {level} {msg}" {
-		t.Fatalf("inherited server log defaults = %+v", cfg.Server.Logs.Server)
+	if cfg.Server.Logs.Server.Rotate != "daily" || cfg.Server.Logs.Server.Keep != "7d" || cfg.Server.Logs.Access.Custom != "{time} {level} {msg}" {
+		t.Fatalf("inherited access log defaults = %+v", cfg.Server.Logs.Access)
 	}
 	if cfg.Server.Logs.Access.Rotate != "daily" || cfg.Server.Logs.Audit.Rotate != "monthly" || cfg.Server.Logs.Audit.Keep != "7d" {
 		t.Fatalf("audit log defaults = %+v, want explicit monthly rotation and inherited retention", cfg.Server.Logs.Audit)
@@ -569,11 +542,19 @@ func TestDefaultConfigOmitsAdminPanelSettings(t *testing.T) {
 		t.Fatalf("marshal default config: %v", err)
 	}
 	text := string(data)
-	if strings.Contains(text, "\n  admin:\n") {
+	if strings.Contains(text, "server:\n  admin:\n") {
 		t.Fatal("default config contains unsupported server.admin panel settings")
 	}
-	if !strings.Contains(text, "\n        admin:\n") {
-		t.Fatal("default config omits the legitimate server.contact.admin notification role")
+	var root map[string]interface{}
+	if err := yaml.Unmarshal(data, &root); err != nil {
+		t.Fatalf("decode default config: %v", err)
+	}
+	contact, ok := root["contact"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("default config omits top-level contact section: %q", text)
+	}
+	if _, ok := contact["admin"]; !ok {
+		t.Fatalf("default config omits contact.admin: %q", text)
 	}
 }
 
@@ -660,6 +641,65 @@ func TestSaveAppConfigPermissions(t *testing.T) {
 	want := os.FileMode(0600)
 	if got := info.Mode().Perm(); got != want {
 		t.Fatalf("config permissions = %04o, want %04o", got, want)
+	}
+}
+
+func TestLoadAppConfigRepairsPrivateConfigModesBeforeReading(t *testing.T) {
+	configDir, dataDir := t.TempDir(), t.TempDir()
+	configPath := filepath.Join(configDir, "server.yml")
+	secretsPath := filepath.Join(configDir, "secrets.yml")
+	dropDir := filepath.Join(configDir, "server.d")
+	dropinPath := filepath.Join(dropDir, "10-test.yml")
+	if err := os.WriteFile(configPath, []byte("server:\n  port: 8080\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(secretsPath, []byte("{}\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(dropDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dropinPath, []byte("server:\n  port: 8181\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, _, err := LoadAppConfig(configDir, dataDir); err != nil {
+		t.Fatalf("LoadAppConfig: %v", err)
+	}
+	for path, want := range map[string]os.FileMode{
+		configPath: 0600, secretsPath: 0600, dropDir: 0700, dropinPath: 0600,
+	} {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatalf("stat %s: %v", path, err)
+		}
+		if got := info.Mode().Perm(); got != want {
+			t.Errorf("mode %s = %04o, want %04o", path, got, want)
+		}
+	}
+}
+
+func TestLoadAppConfigRejectsInsecureReadOnlySymlinkDropin(t *testing.T) {
+	configDir, dataDir := t.TempDir(), t.TempDir()
+	if err := SaveAppConfig(DefaultAppConfig(), filepath.Join(configDir, "server.yml")); err != nil {
+		t.Fatal(err)
+	}
+	dropDir := filepath.Join(configDir, "server.d")
+	if err := os.Mkdir(dropDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(t.TempDir(), "outside.yml")
+	if err := os.WriteFile(target, []byte("server:\n  port: 8181\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(target, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(dropDir, "10-outside.yml")); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := LoadAppConfig(configDir, dataDir); !errors.Is(err, ErrPrivatePath) {
+		t.Fatalf("LoadAppConfig error = %v, want private path enforcement", err)
 	}
 }
 
@@ -807,7 +847,7 @@ func TestBackupPasswordIsStoredInSecretsFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	if strings.Contains(string(serverData), "private-backup-password") || strings.Contains(string(secretsData), "private-backup-password") || !strings.Contains(string(secretsData), "enc:v1:") {
-		t.Fatal("backup password was not encrypted in secrets.yml")
+		t.Fatalf("backup password was not encrypted in secrets.yml; server=%q secrets=%q", serverData, secretsData)
 	}
 	secretInfo, err := os.Stat(filepath.Join(configDir, "secrets.yml"))
 	if err != nil {
@@ -889,40 +929,40 @@ func TestMaskedBackupPasswordRestoresAsUnset(t *testing.T) {
 	}
 }
 
-func TestPlaintextDNSCredentialsAreAtomicallyProtectedFromDropin(t *testing.T) {
+func TestPlaintextDNSCredentialsInSymlinkDropinAreNotWritten(t *testing.T) {
 	configDir := t.TempDir()
 	dataDir := t.TempDir()
 	if err := SaveAppConfig(DefaultAppConfig(), filepath.Join(configDir, "server.yml")); err != nil {
 		t.Fatalf("SaveAppConfig: %v", err)
 	}
-	dropDir := filepath.Join(configDir, "yaml.d")
+	dropDir := filepath.Join(configDir, "server.d")
 	if err := os.MkdirAll(dropDir, 0700); err != nil {
 		t.Fatalf("create drop-in directory: %v", err)
 	}
 	targetPath := filepath.Join(dropDir, "dns-target.yml")
 	dropPath := filepath.Join(dropDir, "dns.yml")
-	if err := os.WriteFile(targetPath, []byte("server:\n  ssl:\n    letsencrypt:\n      dns_provider: cloudflare\n      dns_credentials:\n        CF_DNS_API_TOKEN: plaintext-token\n"), 0644); err != nil {
+	if err := os.WriteFile(targetPath, []byte("server:\n  ssl:\n    letsencrypt:\n      dns_provider: cloudflare\n      dns_credentials:\n        CF_DNS_API_TOKEN: plaintext-token\n"), 0600); err != nil {
 		t.Fatalf("write drop-in: %v", err)
 	}
 	if err := os.Symlink(targetPath, dropPath); err != nil {
 		t.Fatalf("symlink drop-in: %v", err)
 	}
-	loaded, _, err := LoadAppConfig(configDir, dataDir)
+	if _, _, err := LoadAppConfig(configDir, dataDir); err != nil {
+		t.Fatalf("LoadAppConfig rejected a read-only symlink drop-in: %v", err)
+	}
+	targetData, err := os.ReadFile(targetPath)
 	if err != nil {
-		t.Fatalf("LoadAppConfig: %v", err)
+		t.Fatalf("read unchanged symlink target: %v", err)
 	}
-	if got := loaded.Server.SSL.LetsEncrypt.DNSCredentials["CF_DNS_API_TOKEN"]; got != "plaintext-token" {
-		t.Fatalf("loaded credential = %q", got)
+	if !strings.Contains(string(targetData), "plaintext-token") {
+		t.Fatal("read-only symlink target was unexpectedly modified")
 	}
-	secrets, err := os.ReadFile(filepath.Join(configDir, "secrets.yml"))
+	secretsData, err := os.ReadFile(filepath.Join(configDir, "secrets.yml"))
 	if err != nil {
-		t.Fatalf("read migrated secrets: %v", err)
+		t.Fatalf("read secrets.yml: %v", err)
 	}
-	if strings.Contains(string(secrets), "plaintext-token") || !strings.Contains(string(secrets), "enc:v1:") {
-		t.Fatal("plaintext DNS credential was not migrated and encrypted in secrets.yml")
-	}
-	if _, err := os.Stat(targetPath); !os.IsNotExist(err) {
-		t.Fatalf("legacy drop-in target still exists after migration: %v", err)
+	if strings.Contains(string(secretsData), "plaintext-token") || !strings.Contains(string(secretsData), "enc:v1:") {
+		t.Fatalf("credential was not encrypted in secrets.yml before leaving the symlink source read-only: %s", secretsData)
 	}
 }
 
@@ -1268,6 +1308,23 @@ func TestParseBoolOrDefault(t *testing.T) {
 	}
 }
 
+func TestParseBoolOrDefaultWarnsOnlyOnceForInvalidValue(t *testing.T) {
+	var output bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&output, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	name := "test.once." + t.Name()
+	for range 2 {
+		if got := ParseBoolOrDefault(name, "maybe", true); !got {
+			t.Fatal("invalid value did not use the true default")
+		}
+	}
+	if got := strings.Count(output.String(), "invalid boolean; using default"); got != 1 {
+		t.Fatalf("invalid boolean warning count = %d, want 1: %s", got, output.String())
+	}
+}
+
 // TestIsFalsy verifies that falsy strings return true and truthy/empty/invalid return false.
 func TestIsFalsy(t *testing.T) {
 	falsy := []string{"0", "no", "false", "off", "disable", "disabled", "nope", "nah"}
@@ -1329,12 +1386,6 @@ func TestParseBoolEnv(t *testing.T) {
 	if got := ParseBoolEnv("TEST_BOOL_ENV_INVALID", true); got != true {
 		t.Errorf("ParseBoolEnv invalid: got %v, want default true", got)
 	}
-}
-
-// TestIsRunningInContainer just calls the function to ensure no panic. The result
-// depends on the runtime environment and is not asserted.
-func TestIsRunningInContainer(t *testing.T) {
-	_ = isRunningInContainer()
 }
 
 // TestIsProductionMode verifies development mode returns false and production returns true.
@@ -1418,8 +1469,8 @@ func TestInitialServerConfigCreationAndModeUpdate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var loaded AppConfig
-	if err := yaml.Unmarshal(data, &loaded); err != nil {
+	loaded := DefaultAppConfig()
+	if err := yaml.Unmarshal(data, loaded); err != nil {
 		t.Fatal(err)
 	}
 	if loaded.Server.Mode != "debug" || loaded.Server.Address != "[::]" {
@@ -1440,13 +1491,13 @@ func TestGetFQDNWithEnv(t *testing.T) {
 
 // TestResolveFQDNFromSourcesLeavesUnresolvedHostEmpty verifies no guessed localhost URL host.
 func TestResolveFQDNFromSourcesLeavesUnresolvedHostEmpty(t *testing.T) {
-	if got := resolveFQDNFromSources("", "localhost", "127.0.0.1", "", ""); got != "" {
+	if got := resolveFQDNFromDomains(nil, "localhost", "127.0.0.1", "", ""); got != "" {
 		t.Errorf("unresolved FQDN = %q, want empty", got)
 	}
-	if got := resolveFQDNFromSources("first.example.com, second.example.com", "", "", "", ""); got != "first.example.com" {
+	if got := resolveFQDNFromDomains(normalizeDomainEntries("first.example.com, second.example.com"), "", "", "", ""); got != "first.example.com" {
 		t.Errorf("DOMAIN primary = %q, want first entry", got)
 	}
-	if got := resolveFQDNFromSources("localhost,public.example.com", "", "", "", ""); got != "public.example.com" {
+	if got := resolveFQDNFromDomains(normalizeDomainEntries("localhost,public.example.com"), "", "", "", ""); got != "public.example.com" {
 		t.Errorf("DOMAIN with loopback entry = %q, want first usable domain", got)
 	}
 	for _, host := range []string{"localhost.", "127.0.0.1:8080", "[::1]"} {
@@ -1580,7 +1631,6 @@ func TestWatcherReload(t *testing.T) {
 	cfg.Server.SEO.Sitemap.MaxURLs = 19
 	cfg.Server.SEO.OGImage = "https://assets.example.test/social.png"
 	cfg.Server.Token = "reloaded-operator-token"
-	cfg.Server.CORS.MaxAge = 321
 	cfg.Server.Contact.General.Email = "contact@example.test"
 	cfg.Server.Privacy.Data.Sold = true
 	cfg.Server.BaseURL = "/service"
@@ -1591,7 +1641,6 @@ func TestWatcherReload(t *testing.T) {
 	cfg.Server.SEO.Sitemap.MaxURLs = 7
 	cfg.Server.SEO.OGImage = ""
 	cfg.Server.Token = "old-operator-token"
-	cfg.Server.CORS.MaxAge = 0
 	cfg.Server.Contact.General.Email = ""
 	cfg.Server.Privacy.Data.Sold = false
 	cfg.Server.BaseURL = "/"
@@ -1602,9 +1651,44 @@ func TestWatcherReload(t *testing.T) {
 	if cfg.Server.SEO.Sitemap.MaxURLs != 19 || cfg.Server.SEO.OGImage != "https://assets.example.test/social.png" {
 		t.Errorf("Reload() did not apply SEO settings: %+v", cfg.Server.SEO)
 	}
-	if cfg.Server.Token != "reloaded-operator-token" || cfg.Server.CORS.MaxAge != 321 ||
+	if cfg.Server.Token != "reloaded-operator-token" ||
 		cfg.Server.Contact.General.Email != "contact@example.test" || !cfg.Server.Privacy.Data.Sold || cfg.Server.BaseURL != "/service" {
-		t.Errorf("Reload() did not apply hot-reloadable server settings: %+v", cfg.Server)
+		t.Errorf("Reload() hot settings: token=%t contact=%q sold=%t baseurl=%q",
+			cfg.Server.Token == "reloaded-operator-token",
+			cfg.Server.Contact.General.Email, cfg.Server.Privacy.Data.Sold, cfg.Server.BaseURL)
+	}
+}
+
+func TestWatcherReloadRejectsMalformedDropinAndKeepsLastGood(t *testing.T) {
+	configDir, dataDir := t.TempDir(), t.TempDir()
+	configPath := filepath.Join(configDir, "server.yml")
+	if err := SaveAppConfig(DefaultAppConfig(), configPath); err != nil {
+		t.Fatalf("SaveAppConfig: %v", err)
+	}
+	dropDir := filepath.Join(configDir, "server.d")
+	if err := os.Mkdir(dropDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	dropinPath := filepath.Join(dropDir, "10-port.yml")
+	if err := os.WriteFile(dropinPath, []byte("server:\n  port: 8181\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	active, _, err := LoadAppConfig(configDir, dataDir)
+	if err != nil {
+		t.Fatalf("LoadAppConfig: %v", err)
+	}
+	if active.Server.Port != "8181" {
+		t.Fatalf("active port = %q, want 8181", active.Server.Port)
+	}
+	watcher := NewWatcher(configPath, active)
+	if err := os.WriteFile(dropinPath, []byte("server: [\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := watcher.Reload(); err == nil {
+		t.Fatal("Reload() accepted a malformed drop-in")
+	}
+	if active.Server.Port != "8181" {
+		t.Fatalf("active port after rejected reload = %q, want last good 8181", active.Server.Port)
 	}
 }
 
@@ -1629,16 +1713,20 @@ func TestWatcherReloadKeepsRestartRequiredSettingsActive(t *testing.T) {
 	configPath := filepath.Join(tmpDir, "server.yml")
 	active := DefaultAppConfig()
 	originalPort, originalAddress := active.Server.Port, active.Server.Address
-	originalCertPath, originalDatabaseURL := active.Server.SSL.CertPath, active.Server.Database.URL
+	originalDatabaseURL := active.Server.Database.URL
+	originalTLSMinVersion := active.Server.SSL.MinVersion
 	originalDaemonize, originalPIDFile := active.Server.Daemonize, active.Server.PIDFile
 	if err := SaveAppConfig(active, configPath); err != nil {
 		t.Fatalf("SaveAppConfig active config: %v", err)
 	}
 
 	pending := DefaultAppConfig()
+	pending.Server.Mode = "development"
 	pending.Server.Port = "9443"
 	pending.Server.Address = "127.0.0.1"
-	pending.Server.SSL.CertPath = filepath.Join(tmpDir, "new-certs")
+	pending.Server.SSL.MinVersion = "TLS1.3"
+	pending.Server.SSL.Cert = "/etc/ssl/manual.pem"
+	pending.Server.SSL.Key = "/etc/ssl/manual-key.pem"
 	pending.Server.Database.URL = "file:replacement.db"
 	pending.Server.Daemonize = !active.Server.Daemonize
 	pending.Server.PIDFile = !active.Server.PIDFile
@@ -1654,18 +1742,98 @@ func TestWatcherReloadKeepsRestartRequiredSettingsActive(t *testing.T) {
 	if !active.PendingRestart {
 		t.Fatal("PendingRestart = false, want true")
 	}
-	wantReasons := []string{"server.port", "server.address", "server.ssl.cert_path", "server.database", "server.daemonize", "server.pidfile"}
+	wantReasons := []string{"server.mode", "server.port", "server.address", "ssl.cert", "ssl.key", "ssl.min_version", "db", "server.daemonize", "server.pid"}
 	if !reflect.DeepEqual(active.RestartReasons, wantReasons) {
 		t.Errorf("RestartReasons = %v, want %v", active.RestartReasons, wantReasons)
 	}
-	if active.Server.Port != originalPort || active.Server.Address != originalAddress ||
-		active.Server.SSL.CertPath != originalCertPath ||
+	if active.Server.Mode != "production" || active.Server.Port != originalPort || active.Server.Address != originalAddress ||
+		active.Server.SSL.Cert != "" || active.Server.SSL.Key != "" || active.Server.SSL.MinVersion != originalTLSMinVersion ||
 		active.Server.Database.URL != originalDatabaseURL ||
 		active.Server.Daemonize != originalDaemonize || active.Server.PIDFile != originalPIDFile {
 		t.Errorf("restart-required settings became active before restart: %+v", active.Server)
 	}
 	if active.Server.SEO.OGImage != pending.Server.SEO.OGImage {
 		t.Errorf("hot-reloadable SEO setting did not apply: %q", active.Server.SEO.OGImage)
+	}
+}
+
+func TestWatcherReloadRetainsRuntimeOverrides(t *testing.T) {
+	tmpDir := t.TempDir()
+	configPath := filepath.Join(tmpDir, "server.yml")
+	if err := os.WriteFile(configPath, []byte("server:\n  port: 0\n  baseurl: /file\n"), 0600); err != nil {
+		t.Fatalf("write server.yml: %v", err)
+	}
+	active := DefaultAppConfig()
+	active.Runtime = RuntimeConfig{Port: "8125", BaseURL: "/runtime"}
+	active.Server.Port = "8125"
+	active.Server.BaseURL = "/runtime"
+	watcher := NewWatcher(configPath, active)
+
+	if err := watcher.Reload(); err != nil {
+		t.Fatalf("Reload(): %v", err)
+	}
+	if active.Runtime.Port != "8125" || active.Server.Port != "8125" {
+		t.Errorf("runtime port was lost on reload: runtime=%q server=%q", active.Runtime.Port, active.Server.Port)
+	}
+	if active.Runtime.BaseURL != "/runtime" || active.Server.BaseURL != "/runtime" {
+		t.Errorf("runtime base URL was lost on reload: runtime=%q server=%q", active.Runtime.BaseURL, active.Server.BaseURL)
+	}
+}
+
+func TestOutputEnvironmentOverridesShadowInvalidConfigLayers(t *testing.T) {
+	configDir, dataDir := t.TempDir(), t.TempDir()
+	configPath := filepath.Join(configDir, "server.yml")
+	if err := os.WriteFile(configPath, []byte("output:\n  color: invalid\n  emoji: invalid\n"), 0600); err != nil {
+		t.Fatal("write server.yml:", err)
+	}
+	dropinDir := filepath.Join(configDir, "server.d")
+	if err := os.Mkdir(dropinDir, 0700); err != nil {
+		t.Fatal("create server.d:", err)
+	}
+	if err := os.WriteFile(filepath.Join(dropinDir, "10-output.yml"), []byte("output:\n  color: invalid\n  emoji: invalid\n"), 0600); err != nil {
+		t.Fatal("write output drop-in:", err)
+	}
+	t.Setenv("VIDVEIL_OUTPUT_COLOR", "yes")
+	t.Setenv("VIDVEIL_OUTPUT_EMOJI", "off")
+	runtimeConfig, err := ParseRuntime(nil)
+	if err != nil {
+		t.Fatal("ParseRuntime:", err)
+	}
+
+	previousStderr := os.Stderr
+	warningFile, err := os.CreateTemp(t.TempDir(), "output-config-warning-")
+	if err != nil {
+		t.Fatal("create warning capture:", err)
+	}
+	os.Stderr = warningFile
+	cfg, _, loadErr := LoadAppConfig(configDir, dataDir, runtimeConfig.Runtime)
+	os.Stderr = previousStderr
+	if closeErr := warningFile.Close(); closeErr != nil {
+		t.Fatal("close warning capture:", closeErr)
+	}
+	if loadErr != nil {
+		t.Fatal("LoadAppConfig:", loadErr)
+	}
+	warnings, err := os.ReadFile(warningFile.Name())
+	if err != nil {
+		t.Fatal("read warning capture:", err)
+	}
+	if strings.Contains(string(warnings), "output.color") || strings.Contains(string(warnings), "output.emoji") {
+		t.Fatalf("shadowed output settings emitted validation warnings: %s", warnings)
+	}
+	if cfg.Output.Color == nil || !*cfg.Output.Color || cfg.Output.Emoji == nil || *cfg.Output.Emoji {
+		t.Fatalf("output env overrides = (%v, %v), want color=true, emoji=false", cfg.Output.Color, cfg.Output.Emoji)
+	}
+}
+
+func TestValidateConfigInvalidTLSMinVersionUsesDefault(t *testing.T) {
+	cfg := DefaultAppConfig()
+	cfg.Server.SSL.MinVersion = "TLS1.4"
+
+	validateConfig(cfg)
+
+	if cfg.Server.SSL.MinVersion != "TLS1.2" {
+		t.Fatalf("ssl.min_version = %q, want TLS1.2", cfg.Server.SSL.MinVersion)
 	}
 }
 
@@ -1883,6 +2051,33 @@ func TestParsePorts(t *testing.T) {
 	}
 }
 
+func TestHasHTTPSListener(t *testing.T) {
+	cases := []struct {
+		name       string
+		port       string
+		sslEnabled bool
+		testMode   bool
+		want       bool
+	}{
+		{"port 443", "443", false, false, true},
+		{"dual ports", "8080,8443", false, false, true},
+		{"ssl override", "8080", true, false, true},
+		{"http only", "8080", false, false, false},
+		{"test mode", "443", false, true, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := DefaultAppConfig()
+			cfg.Server.Port = tc.port
+			cfg.Server.SSL.Enabled = tc.sslEnabled
+			cfg.Runtime.TestMode = tc.testMode
+			if got := HasHTTPSListener(cfg); got != tc.want {
+				t.Fatalf("HasHTTPSListener() = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestBearerTokenPrefixesAndFormat(t *testing.T) {
 	for _, prefix := range []string{"adm_", "mtr_"} {
 		token, err := newBearerToken(prefix)
@@ -1898,5 +2093,20 @@ func TestBearerTokenPrefixesAndFormat(t *testing.T) {
 				break
 			}
 		}
+	}
+}
+
+func TestClearSiteDataSettingsDefaultsAndDecode(t *testing.T) {
+	defaults := DefaultAppConfig().Web.Headers
+	if !defaults.ClearSiteDataOnConsentWithdrawal || !defaults.ClearSiteDataOnTokenRevocation || defaults.ClearSiteDataExecutionContexts {
+		t.Fatalf("Clear-Site-Data defaults = %#v", defaults)
+	}
+	loaded := DefaultAppConfig()
+	if err := UnmarshalConfigYAML([]byte("web:\n  headers:\n    clear_site_data_on_consent_withdrawal: false\n    clear_site_data_on_token_revocation: false\n    clear_site_data_execution_contexts: true\n"), loaded); err != nil {
+		t.Fatalf("UnmarshalConfigYAML: %v", err)
+	}
+	got := loaded.Web.Headers
+	if got.ClearSiteDataOnConsentWithdrawal || got.ClearSiteDataOnTokenRevocation || !got.ClearSiteDataExecutionContexts {
+		t.Fatalf("decoded Clear-Site-Data settings = %#v", got)
 	}
 }

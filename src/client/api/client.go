@@ -4,14 +4,20 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"math/rand"
+	"net"
 	"net/http"
 	"net/url"
 	"path"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/apimgr/vidveil/src/common/i18n"
 )
 
 // API client defaults
@@ -24,30 +30,68 @@ const (
 
 // APIClient is the API client for VidVeil
 type APIClient struct {
-	baseURL    string
-	apiVersion string
-	token      string
-	httpClient *http.Client
-	userAgent  string
-	language   string
-	tokenMu    sync.RWMutex
-	saverMu    sync.RWMutex
-	tokenSaver func(string) error
+	baseURL       string
+	apiVersion    string
+	token         string
+	httpClient    *http.Client
+	userAgent     string
+	language      string
+	tokenMu       sync.RWMutex
+	saverMu       sync.RWMutex
+	tokenSaver    func(string) error
+	responseCache *apiResponseCache
+	retryAttempts int
+	retryDelay    time.Duration
+}
+
+type localizedAPIError struct {
+	message string
+	cause   error
+}
+
+func (err *localizedAPIError) Error() string { return err.message }
+
+func (err *localizedAPIError) Unwrap() error { return err.cause }
+
+func apiClientMessage(language, key string, args ...interface{}) string {
+	if strings.TrimSpace(language) == "" {
+		language = "en"
+	}
+	return i18n.TranslateFormat(language, key, args...)
+}
+
+func localizeAPIError(language string, err error) error {
+	var connectionError *ConnectionError
+	if errors.As(err, &connectionError) {
+		return &localizedAPIError{
+			message: apiClientMessage(language, "cli.api.connection_failed", "url", connectionError.BaseURL, "error", connectionError.Err),
+			cause:   err,
+		}
+	}
+	var statusError *StatusError
+	if errors.As(err, &statusError) {
+		message := apiClientMessage(language, "cli.api.status", "status", statusError.StatusCode)
+		if statusError.Body != "" {
+			message += " " + statusError.Body
+		}
+		return &localizedAPIError{message: message, cause: err}
+	}
+	return err
 }
 
 // DoAPIRequest sends a request to an API path and leaves the response body
 // open for the caller to stream or decode.
 func (c *APIClient) DoAPIRequest(method, apiPath string, body io.Reader) (*http.Response, error) {
 	if !isSupportedAPIRequestMethod(method) {
-		return nil, fmt.Errorf("unsupported API method %q", method)
+		return nil, fmt.Errorf("%s", apiClientMessage(c.language, "cli.api.method_unsupported", "method", method))
 	}
-	parsedPath, err := validateAPIRequestPath(apiPath)
+	parsedPath, err := validateAPIRequestPath(apiPath, c.language)
 	if err != nil {
 		return nil, err
 	}
 	req, err := http.NewRequest(method, strings.TrimRight(c.baseURL, "/")+parsedPath, body)
 	if err != nil {
-		return nil, fmt.Errorf("creating API request: %w", err)
+		return nil, fmt.Errorf("%s: %w", apiClientMessage(c.language, "cli.api.request_failed"), err)
 	}
 	c.applyCommonHeaders(req)
 	req.Header.Set("Accept", "application/json, */*")
@@ -57,11 +101,28 @@ func (c *APIClient) DoAPIRequest(method, apiPath string, body io.Reader) (*http.
 	if token := c.Token(); token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
-	resp, err := c.httpClient.Do(req)
+	if method == http.MethodGet && req.Body == nil && c.responseCache != nil {
+		if response, ok := c.responseCache.load(req); ok {
+			return response, nil
+		}
+	}
+	resp, err := c.doRequest(req)
 	if err != nil {
-		return nil, &ConnectionError{BaseURL: c.baseURL, Err: err}
+		return nil, localizeAPIError(c.language, &ConnectionError{BaseURL: c.baseURL, Err: err})
+	}
+	if method == http.MethodGet && req.Body == nil && c.responseCache != nil {
+		c.responseCache.store(req, resp)
 	}
 	return resp, nil
+}
+
+// SetResponseCache enables the user-scoped disk cache for successful JSON GETs.
+func (c *APIClient) SetResponseCache(directory string, ttl time.Duration, maxBytes int64) {
+	if strings.TrimSpace(directory) == "" || ttl <= 0 || maxBytes <= 0 {
+		c.responseCache = nil
+		return
+	}
+	c.responseCache = &apiResponseCache{directory: directory, ttl: ttl, maxBytes: maxBytes}
 }
 
 // Token returns the currently active API token.
@@ -105,18 +166,18 @@ func isSupportedAPIRequestMethod(method string) bool {
 	}
 }
 
-func validateAPIRequestPath(apiPath string) (string, error) {
+func validateAPIRequestPath(apiPath, language string) (string, error) {
 	parsed, err := url.ParseRequestURI(apiPath)
 	if err != nil || parsed.IsAbs() || parsed.Host != "" || parsed.User != nil || parsed.Fragment != "" || !strings.HasPrefix(parsed.Path, "/api/") {
-		return "", fmt.Errorf("API path must be a server-relative /api/... path")
+		return "", fmt.Errorf("%s", apiClientMessage(language, "cli.api.path_scope"))
 	}
 	decodedPath, err := url.PathUnescape(parsed.EscapedPath())
 	if err != nil || !strings.HasPrefix(decodedPath, "/api/") || path.Clean(decodedPath) != decodedPath {
-		return "", fmt.Errorf("invalid API path")
+		return "", fmt.Errorf("%s", apiClientMessage(language, "cli.api.path_invalid"))
 	}
 	for _, segment := range strings.Split(decodedPath, "/") {
 		if segment == "." || segment == ".." {
-			return "", fmt.Errorf("invalid API path")
+			return "", fmt.Errorf("%s", apiClientMessage(language, "cli.api.path_invalid"))
 		}
 	}
 	return parsed.RequestURI(), nil
@@ -227,10 +288,39 @@ func (s *SearchResponse) UnmarshalJSON(raw []byte) error {
 
 // VersionResponse is the API response for version
 type VersionResponse struct {
-	Ok      bool   `json:"ok"`
-	Version string `json:"version"`
-	Commit  string `json:"commit"`
-	Built   string `json:"build_date"`
+	Ok   bool `json:"ok"`
+	Data struct {
+		Version      string `json:"version"`
+		Commit       string `json:"commit"`
+		Built        string `json:"build_date"`
+		OfficialSite string `json:"official_site"`
+	} `json:"data"`
+	Version string `json:"-"`
+	Commit  string `json:"-"`
+	Built   string `json:"-"`
+}
+
+func (response *VersionResponse) UnmarshalJSON(data []byte) error {
+	type versionResponseAlias VersionResponse
+	var decoded versionResponseAlias
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	if decoded.Data.Version == "" {
+		var legacy struct {
+			Version string `json:"version"`
+			Commit  string `json:"commit"`
+			Built   string `json:"build_date"`
+		}
+		if err := json.Unmarshal(data, &legacy); err != nil {
+			return err
+		}
+		decoded.Data.Version, decoded.Data.Commit, decoded.Data.Built = legacy.Version, legacy.Commit, legacy.Built
+	}
+	response.Ok = decoded.Ok
+	response.Data = decoded.Data
+	response.Version, response.Commit, response.Built = decoded.Data.Version, decoded.Data.Commit, decoded.Data.Built
+	return nil
 }
 
 // AutodiscoverResponse is the non-versioned client bootstrap response.
@@ -244,11 +334,6 @@ type AutodiscoverResponse struct {
 	URLs          []string                  `json:"urls"`
 	Onion         string                    `json:"onion,omitempty"`
 	I2P           string                    `json:"i2p,omitempty"`
-	Primary       string                    `json:"primary"`
-	APIVersion    string                    `json:"api_version"`
-	Timeout       int                       `json:"timeout"`
-	Retry         int                       `json:"retry"`
-	RetryDelay    int                       `json:"retry_delay"`
 	CLIVersions   map[string]CLIVersionInfo `json:"cli_versions"`
 	CLIMinVersion string                    `json:"cli_min_version"`
 }
@@ -287,6 +372,89 @@ func NewAPIClient(baseURL, token string, timeout int, apiVersion string) *APICli
 // SetUserAgent sets the user agent (called from main with version)
 func (c *APIClient) SetUserAgent(version string) {
 	c.userAgent = fmt.Sprintf("vidveil-cli/%s", version)
+}
+
+// SetRetryPolicy configures bounded retries for idempotent requests.
+func (c *APIClient) SetRetryPolicy(attempts int, delay time.Duration) {
+	if attempts < 0 {
+		attempts = 0
+	}
+	if delay < 0 {
+		delay = 0
+	}
+	c.retryAttempts = attempts
+	c.retryDelay = delay
+}
+
+func (c *APIClient) doRequest(request *http.Request) (*http.Response, error) {
+	canRetry := request.Method == http.MethodGet || request.Method == http.MethodHead || request.Method == http.MethodPut || request.Method == http.MethodDelete
+	if request.Body != nil && request.GetBody == nil {
+		canRetry = false
+	}
+	for attempt := 0; ; attempt++ {
+		current := request
+		if attempt > 0 {
+			current = request.Clone(request.Context())
+			if request.GetBody != nil {
+				body, err := request.GetBody()
+				if err != nil {
+					return nil, err
+				}
+				current.Body = body
+			}
+		}
+		response, err := c.httpClient.Do(current)
+		if attempt >= c.retryAttempts || !canRetry || (!isRetryableError(err) && (response == nil || !isRetryableStatus(response.StatusCode))) {
+			return response, err
+		}
+		delay := c.retryDelayFor(attempt, response)
+		if response != nil {
+			_ = response.Body.Close()
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-request.Context().Done():
+			timer.Stop()
+			return nil, request.Context().Err()
+		case <-timer.C:
+		}
+	}
+}
+
+func isRetryableError(err error) bool {
+	var networkError net.Error
+	return err != nil && errors.As(err, &networkError)
+}
+
+func isRetryableStatus(status int) bool {
+	switch status {
+	case http.StatusRequestTimeout, http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return true
+	default:
+		return false
+	}
+}
+
+func (c *APIClient) retryDelayFor(attempt int, response *http.Response) time.Duration {
+	if response != nil {
+		if seconds, err := strconv.Atoi(strings.TrimSpace(response.Header.Get("Retry-After"))); err == nil && seconds >= 0 {
+			return min(time.Duration(seconds)*time.Second, 30*time.Second)
+		}
+		if retryAt, err := http.ParseTime(response.Header.Get("Retry-After")); err == nil {
+			return min(max(time.Until(retryAt), 0), 30*time.Second)
+		}
+	}
+	delay := c.retryDelay
+	for range attempt {
+		delay *= 2
+		if delay >= 30*time.Second {
+			return 30 * time.Second
+		}
+	}
+	if delay <= 0 {
+		return 0
+	}
+	return min(time.Duration(float64(delay)*(0.8+rand.Float64()*0.4)), 30*time.Second)
 }
 
 // SetLanguage sets the Accept-Language value sent with every request.
@@ -411,7 +579,7 @@ func (c *APIClient) CheckAuth() (string, error) {
 	return response.Data.Kind, nil
 }
 
-// Autodiscover gets server connection defaults from the non-versioned autodiscover endpoint.
+// Autodiscover gets public server metadata from the non-versioned endpoint.
 func (c *APIClient) Autodiscover() (*AutodiscoverResponse, error) {
 	return c.AutodiscoverChannel("")
 }
@@ -428,21 +596,14 @@ func (c *APIClient) AutodiscoverChannel(_ string) (*AutodiscoverResponse, error)
 	if err := c.get(endpoint, &envelope); err != nil {
 		return nil, err
 	}
+	if !envelope.Ok || len(envelope.Data) == 0 || string(envelope.Data) == "null" {
+		return nil, fmt.Errorf("%s", apiClientMessage(c.language, "cli.api.autodiscover_metadata_missing"))
+	}
 	var resp AutodiscoverResponse
-	if len(envelope.Data) > 0 && string(envelope.Data) != "null" {
-		if err := json.Unmarshal(envelope.Data, &resp); err != nil {
-			return nil, fmt.Errorf("decoding autodiscover data: %w", err)
-		}
-		resp.Ok = envelope.Ok
-	} else if err := c.get(endpoint, &resp); err != nil {
-		return nil, err
+	if err := json.Unmarshal(envelope.Data, &resp); err != nil {
+		return nil, fmt.Errorf("%s: %w", apiClientMessage(c.language, "cli.api.autodiscover_decode_failed"), err)
 	}
-	if resp.Primary == "" && len(resp.URLs) > 0 {
-		resp.Primary = resp.URLs[0]
-	}
-	if resp.APIVersion == "" {
-		resp.APIVersion = resp.API.CurrentVersion
-	}
+	resp.Ok = envelope.Ok
 
 	return &resp, nil
 }
@@ -453,13 +614,16 @@ func (c *APIClient) Health() (bool, error) {
 
 	req, err := http.NewRequest("GET", url, nil)
 	if err != nil {
-		return false, err
+		return false, fmt.Errorf("%s: %w", apiClientMessage(c.language, "cli.api.request_failed"), err)
 	}
 	c.applyCommonHeaders(req)
 
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.doRequest(req)
 	if err != nil {
-		return false, err
+		return false, &localizedAPIError{
+			message: apiClientMessage(c.language, "cli.api.connection_failed", "url", c.baseURL, "error", err),
+			cause:   err,
+		}
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -480,7 +644,7 @@ func (c *APIClient) GetAPIBaseURL() string {
 func (c *APIClient) FetchURLResponseBytes(url string) ([]byte, error) {
 	req, err := http.NewRequest("GET", url, nil)
 	if err != nil {
-		return nil, fmt.Errorf("creating request: %w", err)
+		return nil, fmt.Errorf("%s: %w", apiClientMessage(c.language, "cli.api.request_failed"), err)
 	}
 
 	c.applyCommonHeaders(req)
@@ -489,19 +653,19 @@ func (c *APIClient) FetchURLResponseBytes(url string) ([]byte, error) {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
 
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.doRequest(req)
 	if err != nil {
-		return nil, &ConnectionError{BaseURL: c.baseURL, Err: err}
+		return nil, localizeAPIError(c.language, &ConnectionError{BaseURL: c.baseURL, Err: err})
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, fmt.Errorf("reading response: %w", err)
+		return nil, fmt.Errorf("%s: %w", apiClientMessage(c.language, "cli.api.response_read_failed"), err)
 	}
 
 	if resp.StatusCode != 200 {
-		return nil, &StatusError{StatusCode: resp.StatusCode, Body: string(body)}
+		return nil, localizeAPIError(c.language, &StatusError{StatusCode: resp.StatusCode, Body: string(body)})
 	}
 
 	return body, nil
@@ -511,7 +675,7 @@ func (c *APIClient) FetchURLResponseBytes(url string) ([]byte, error) {
 func (c *APIClient) get(url string, result interface{}) error {
 	req, err := http.NewRequest("GET", url, nil)
 	if err != nil {
-		return fmt.Errorf("creating request: %w", err)
+		return fmt.Errorf("%s: %w", apiClientMessage(c.language, "cli.api.request_failed"), err)
 	}
 
 	c.applyCommonHeaders(req)
@@ -520,19 +684,19 @@ func (c *APIClient) get(url string, result interface{}) error {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
 
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.doRequest(req)
 	if err != nil {
-		return &ConnectionError{BaseURL: c.baseURL, Err: err}
+		return localizeAPIError(c.language, &ConnectionError{BaseURL: c.baseURL, Err: err})
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != 200 {
 		body, _ := io.ReadAll(resp.Body)
-		return &StatusError{StatusCode: resp.StatusCode, Body: string(body)}
+		return localizeAPIError(c.language, &StatusError{StatusCode: resp.StatusCode, Body: string(body)})
 	}
 
 	if err := json.NewDecoder(resp.Body).Decode(result); err != nil {
-		return fmt.Errorf("decoding response: %w", err)
+		return fmt.Errorf("%s: %w", apiClientMessage(c.language, "cli.api.response_decode_failed"), err)
 	}
 
 	return nil

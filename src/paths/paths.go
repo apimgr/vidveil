@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
 )
 
 const (
@@ -50,6 +51,11 @@ func pathOverride(explicit, envName, fallback string) string {
 // produced the CLI/server directory-ownership collision this caches
 // against.
 var startupIsRoot = privilegedModeAtStartup()
+
+var runtimeDirectoryDefaults struct {
+	sync.RWMutex
+	data, cache, log, backup string
+}
 
 // IsPrivilegedMode reports the process's cached startup privilege mode —
 // whether system (privileged) or user paths apply — fixed for the process
@@ -104,9 +110,47 @@ func NewProjectRunDir(prefix string) (string, error) {
 
 // GetAppPaths returns OS-appropriate paths per AI.md PART 4.
 func GetAppPaths(configDir, dataDir string) *AppPaths {
+	runtimeDirectoryDefaults.RLock()
+	dataKey, cacheKey, logKey, backupKey := runtimeDirectoryDefaults.data, runtimeDirectoryDefaults.cache, runtimeDirectoryDefaults.log, runtimeDirectoryDefaults.backup
+	runtimeDirectoryDefaults.RUnlock()
+	return GetAppPathsWithKeys(configDir, dataDir, dataKey, cacheKey, logKey, backupKey, "")
+}
+
+// SetRuntimeDirectoryDefaults installs the directories resolved during
+// startup for consumers that do not receive an AppConfig directly.
+func SetRuntimeDirectoryDefaults(data, cache, log, backup string) {
+	runtimeDirectoryDefaults.Lock()
+	runtimeDirectoryDefaults.data = data
+	runtimeDirectoryDefaults.cache = cache
+	runtimeDirectoryDefaults.log = log
+	runtimeDirectoryDefaults.backup = backup
+	runtimeDirectoryDefaults.Unlock()
+}
+
+// GetAppPathsWithKeys resolves directory flags, environment variables, YAML
+// key values, and platform defaults in that order. configKey is intentionally
+// ignored because config.dir cannot locate the file that contains it.
+func GetAppPathsWithKeys(configDir, dataDir, dataKey, cacheKey, logKey, backupKey, configKey string) *AppPaths {
+	return GetAppPathsWithOverrides(configDir, dataDir, "", "", "", dataKey, cacheKey, logKey, backupKey, configKey)
+}
+
+// GetAppPathsWithOverrides resolves explicit startup overrides before
+// environment values, YAML keys, and platform defaults.
+func GetAppPathsWithOverrides(configDir, dataDir, cacheDir, logDir, backupDir, dataKey, cacheKey, logKey, backupKey, configKey string) *AppPaths {
 	isRoot := startupIsRoot
-	resolvedDataDir := pathOverride(dataDir, "DATA_DIR", GetDefaultDataDir(isRoot))
-	backupDir := pathOverride("", "BACKUP_DIR", "")
+	resolvedDataDir := pathOverride(dataDir, "DATA_DIR", dataKey)
+	if resolvedDataDir == "" {
+		resolvedDataDir = GetDefaultDataDir(isRoot)
+	}
+	resolvedCacheDir := pathOverride(cacheDir, "CACHE_DIR", cacheKey)
+	if resolvedCacheDir == "" {
+		resolvedCacheDir = GetDefaultCacheDir(isRoot)
+	}
+	resolvedLogDir := pathOverride(logDir, "LOG_DIR", logKey)
+	if resolvedLogDir == "" {
+		resolvedLogDir = GetDefaultLogDir(isRoot)
+	}
+	backupDir = pathOverride(backupDir, "BACKUP_DIR", backupKey)
 	if backupDir == "" {
 		backupDir = resolveBackupDir(isRoot, resolvedDataDir, canWritePath)
 	}
@@ -114,8 +158,8 @@ func GetAppPaths(configDir, dataDir string) *AppPaths {
 	return &AppPaths{
 		Config:   pathOverride(configDir, "CONFIG_DIR", GetDefaultConfigDir(isRoot)),
 		Data:     resolvedDataDir,
-		Cache:    pathOverride("", "CACHE_DIR", GetDefaultCacheDir(isRoot)),
-		Log:      pathOverride("", "LOG_DIR", GetDefaultLogDir(isRoot)),
+		Cache:    resolvedCacheDir,
+		Log:      resolvedLogDir,
 		Backup:   backupDir,
 		PIDFile:  pathOverride("", "PID_FILE", GetDefaultPIDFile(isRoot)),
 		SSL:      pathOverride("", "SSL_DIR", GetDefaultSSLDir(isRoot)),
@@ -193,10 +237,7 @@ func GetDefaultConfigDir(isRoot bool) string {
 		home, _ := os.UserHomeDir()
 		return filepath.Join(home, "Library", "Application Support", ProjectOrg, ProjectName)
 	case "windows":
-		if isRoot {
-			return filepath.Join(os.Getenv("ProgramData"), ProjectOrg, ProjectName)
-		}
-		return filepath.Join(os.Getenv("APPDATA"), ProjectOrg, ProjectName)
+		return defaultWindowsConfigDir(isRoot, os.Getenv("ProgramData"), os.Getenv("APPDATA"))
 	// BSD and other Unix-like systems
 	default:
 		if isRoot {
@@ -205,6 +246,13 @@ func GetDefaultConfigDir(isRoot bool) string {
 		home, _ := os.UserHomeDir()
 		return filepath.Join(home, ".config", ProjectOrg, ProjectName)
 	}
+}
+
+func defaultWindowsConfigDir(isSystemMode bool, programData, appData string) string {
+	if isSystemMode {
+		return filepath.Join(programData, ProjectOrg, ProjectName, "config")
+	}
+	return filepath.Join(appData, ProjectOrg, ProjectName)
 }
 
 // GetDefaultDataDir returns OS-appropriate data directory

@@ -3,15 +3,21 @@
 package database
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/apimgr/vidveil/src/common/dbstore"
+	"github.com/apimgr/vidveil/src/common/servertiming"
 	"github.com/apimgr/vidveil/src/config"
 	"github.com/apimgr/vidveil/src/server/service/logging"
 )
@@ -28,6 +34,42 @@ func newSQLiteDB(t *testing.T) *AppDatabase {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 	return db
+}
+
+func TestCloseCheckpointsSQLiteWAL(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "server.db")
+	db, err := NewAppDatabase(DatabaseConfig{Driver: DriverSQLite, Path: path})
+	if err != nil {
+		t.Fatalf("NewAppDatabase(): %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	ctx, cancel := context.WithTimeout(context.Background(), TimeoutWrite)
+	defer cancel()
+	if err := db.Write(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`CREATE TABLE checkpoint_test (value TEXT NOT NULL)`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`INSERT INTO checkpoint_test (value) VALUES (?)`, strings.Repeat("x", 4096))
+		return err
+	}); err != nil {
+		t.Fatalf("write checkpoint fixture: %v", err)
+	}
+	walPath := path + "-wal"
+	walInfo, err := os.Stat(walPath)
+	if err != nil {
+		t.Fatalf("stat SQLite WAL before close: %v", err)
+	}
+	if walInfo.Size() == 0 {
+		t.Fatal("SQLite WAL is empty before close; fixture did not create WAL frames")
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("Close(): %v", err)
+	}
+	if walInfo, err := os.Stat(walPath); err == nil && walInfo.Size() != 0 {
+		t.Fatalf("SQLite WAL size after close = %d, want zero or removed", walInfo.Size())
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("stat SQLite WAL after close: %v", err)
+	}
 }
 
 func TestQueryLabelsUsesOnlyDocumentedOperations(t *testing.T) {
@@ -52,6 +94,74 @@ func TestQueryLabelsUsesOnlyDocumentedOperations(t *testing.T) {
 				t.Fatalf("queryLabels(%q) = (%q, %q), want (%q, %q)", test.query, operation, table, test.operation, test.table)
 			}
 		})
+	}
+}
+
+func TestQueryTimeoutUsesComplexSelectDeadlineForJoins(t *testing.T) {
+	tests := []struct {
+		name  string
+		query string
+		want  time.Duration
+	}{
+		{name: "simple select", query: `SELECT value FROM settings`, want: TimeoutSimpleSelect},
+		{name: "joined select", query: "SELECT owners.id FROM owners\nJOIN favorites ON favorites.owner_id = owners.id", want: TimeoutComplexSelect},
+		{name: "aggregate without grouping", query: `SELECT JSON_ARRAYAGG(id) FROM api_tokens`, want: TimeoutReport},
+		{name: "aggregation report", query: `SELECT kind, COUNT(*) FROM api_tokens GROUP BY kind`, want: TimeoutReport},
+		{name: "joined aggregation report", query: `SELECT owners.id, SUM(favorites.saved) FROM owners JOIN favorites ON favorites.owner_id = owners.id GROUP BY owners.id`, want: TimeoutReport},
+		{name: "write query", query: `UPDATE settings SET value = ?`, want: TimeoutSimpleSelect},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := queryTimeout(test.query); got != test.want {
+				t.Fatalf("query timeout = %s, want %s", got, test.want)
+			}
+		})
+	}
+}
+
+func TestInstrumentQueryEmitsSanitizedDebugTiming(t *testing.T) {
+	var output bytes.Buffer
+	previousLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&output, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() {
+		slog.SetDefault(previousLogger)
+		SetDebugQueryLogging(false)
+	})
+
+	SetDebugQueryLogging(true)
+	if err := instrumentQuery("SELECT * FROM favorites", func() error { return nil }); err != nil {
+		t.Fatalf("instrumentQuery(): %v", err)
+	}
+	if got := output.String(); !strings.Contains(got, "db query") || !strings.Contains(got, "duration_ms") || !strings.Contains(got, "SELECT * FROM favorites") {
+		t.Fatalf("debug query record missing query or timing: %q", got)
+	}
+	logDebugRowsAffected("UPDATE favorites SET saved = 1", driver.RowsAffected(2))
+	if got := output.String(); !strings.Contains(got, "db rows affected") || !strings.Contains(got, "rows=2") {
+		t.Fatalf("debug query record missing row count: %q", got)
+	}
+	db := newSQLiteDB(t)
+	if _, err := db.Exec("CREATE TABLE debug_query_rows (id INTEGER)"); err != nil {
+		t.Fatalf("create debug query table: %v", err)
+	}
+	if _, err := db.Exec("INSERT INTO debug_query_rows (id) VALUES (1)"); err != nil {
+		t.Fatalf("insert debug query row: %v", err)
+	}
+	output.Reset()
+	var id int
+	if err := db.QueryRow("SELECT id FROM debug_query_rows").Scan(&id); err != nil || id != 1 {
+		t.Fatalf("QueryRow().Scan() = (%d, %v), want (1, nil)", id, err)
+	}
+	if got := output.String(); !strings.Contains(got, "db query") || !strings.Contains(got, "duration_ms") || strings.Contains(got, "rows=") {
+		t.Fatalf("debug SELECT query record = %q, want timing without a returned-row count", got)
+	}
+
+	output.Reset()
+	SetDebugQueryLogging(false)
+	if err := instrumentQuery("SELECT * FROM favorites", func() error { return nil }); err != nil {
+		t.Fatalf("instrumentQuery() with logging disabled: %v", err)
+	}
+	if output.Len() != 0 {
+		t.Fatalf("debug query logged while disabled: %q", output.String())
 	}
 }
 
@@ -168,6 +278,104 @@ func TestNewAppDatabase_SQLiteInMemory(t *testing.T) {
 	}
 }
 
+func TestNewAppDatabase_RemoteUnavailableServesExistingMirror(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cachePath := privateReadCachePath(t)
+	cache, err := openReadCache(ReadCacheConfig{Path: cachePath, MaxAge: time.Hour})
+	if err != nil {
+		t.Fatal("open local mirror fixture:", err)
+	}
+	if _, err := cache.db.ExecContext(ctx, `INSERT INTO health_stats(name,value,updated_at) VALUES('requests_total',42,1)`); err != nil {
+		_ = cache.app.Close()
+		t.Fatal("seed local mirror:", err)
+	}
+	if _, err := cache.db.ExecContext(ctx, `INSERT INTO cache_meta(table_name,synced_at,watermark) VALUES('health_stats',?,'1')`, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		_ = cache.app.Close()
+		t.Fatal("mark local mirror fresh:", err)
+	}
+	if err := cache.app.Close(); err != nil {
+		t.Fatal("close local mirror fixture:", err)
+	}
+
+	db, err := NewAppDatabase(DatabaseConfig{
+		Driver: DriverPostgres,
+		URL:    "postgres://127.0.0.1:1/vidveil?sslmode=disable",
+		Cache:  ReadCacheConfig{Path: cachePath, MaxAge: time.Hour},
+	})
+	if err != nil {
+		t.Fatalf("open remote database with an unavailable primary: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+	if !db.ReadCacheAvailable() {
+		t.Fatal("remote database did not retain its local mirror")
+	}
+	if err := db.PingContext(ctx); err == nil {
+		t.Fatal("unavailable remote database ping unexpectedly succeeded")
+	}
+	if !db.RemoteDegraded() {
+		t.Fatal("failed remote database probe did not mark the mirror degraded")
+	}
+	var value int
+	if err := db.Read(ctx, func(readCtx context.Context, reader dbstore.Reader) error {
+		return reader.QueryRowContext(readCtx, `SELECT value FROM health_stats WHERE name=?`, "requests_total").Scan(&value)
+	}); err != nil {
+		t.Fatalf("read from synchronized mirror while remote is unavailable: %v", err)
+	}
+	if value != 42 {
+		t.Fatalf("mirrored request count = %d, want 42", value)
+	}
+}
+
+func TestRemoteWriteConnectionFailureFallsBackToJournal(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	remoteManager, err := NewSchemaManager(filepath.Join(t.TempDir(), "mirror-source.db"))
+	if err != nil {
+		t.Fatal("open remote fixture:", err)
+	}
+	defer func() { _ = remoteManager.Close() }()
+	if err := remoteManager.EnsureSchema(); err != nil {
+		t.Fatal("initialize remote fixture:", err)
+	}
+	cache, err := openReadCache(ReadCacheConfig{Path: privateReadCachePath(t), MaxAge: time.Hour})
+	if err != nil {
+		t.Fatal("open local mirror:", err)
+	}
+	defer func() { _ = cache.app.Close() }()
+	if err := cache.Sync(ctx, remoteManager.GetAppDatabase().readDB, DriverSQLite); err != nil {
+		t.Fatal("synchronize local mirror:", err)
+	}
+	remote, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "remote.db"))
+	if err != nil {
+		t.Fatal("open remote handle:", err)
+	}
+	if err := remote.Close(); err != nil {
+		t.Fatal("close remote handle:", err)
+	}
+	db := &AppDatabase{db: remote, readDB: remote, driver: DriverPostgres, cache: cache}
+	cache.offlineWritesEnabled.Store(true)
+	if err := db.Write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO health_stats(name,value,updated_at) VALUES('mirror_fallback_test',1,1)`)
+		return err
+	}); err != nil {
+		t.Fatalf("write after remote connection failure did not fall back to the mirror: %v", err)
+	}
+	if !db.RemoteDegraded() {
+		t.Fatal("remote write connection failure did not mark the mirror degraded")
+	}
+	if !db.RemoteFallbackActive(ctx) {
+		t.Fatal("complete journaled mirror was not reported as active fallback")
+	}
+	var value, journalCount int
+	if err := cache.readDB.QueryRowContext(ctx, `SELECT value FROM health_stats WHERE name='mirror_fallback_test'`).Scan(&value); err != nil || value != 1 {
+		t.Fatalf("mirrored write value = %d, err=%v; want 1", value, err)
+	}
+	if err := cache.readDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM mirror_journal WHERE table_name='health_stats' AND op='insert'`).Scan(&journalCount); err != nil || journalCount != 1 {
+		t.Fatalf("journaled write count = %d, err=%v; want 1", journalCount, err)
+	}
+}
+
 // TestNewAppDatabase_SQLiteAliases verifies sqlite2 and sqlite3 config aliases resolve to SQLite per AI.md PART 3.
 func TestNewAppDatabase_SQLiteAliases(t *testing.T) {
 	for _, alias := range []Driver{"sqlite2", "sqlite3"} {
@@ -225,6 +433,56 @@ func TestAppDatabase_PingContext(t *testing.T) {
 	}
 }
 
+func TestAppDatabase_PingContextAddsDefaultDeadline(t *testing.T) {
+	deadlineSeen := false
+	sqlDB := sql.OpenDB(pingDeadlineConnector{deadlineSeen: &deadlineSeen})
+	defer func() { _ = sqlDB.Close() }()
+	appDB := &AppDatabase{db: sqlDB, readDB: sqlDB, driver: DriverSQLite}
+	if err := appDB.PingContext(context.Background()); err != nil {
+		t.Fatalf("PingContext() = %v, want nil", err)
+	}
+	if !deadlineSeen {
+		t.Fatal("PingContext() called the driver without a deadline")
+	}
+}
+
+type pingDeadlineConnector struct {
+	deadlineSeen *bool
+}
+
+func (c pingDeadlineConnector) Connect(context.Context) (driver.Conn, error) {
+	return pingDeadlineConn(c), nil
+}
+
+func (pingDeadlineConnector) Driver() driver.Driver {
+	return pingDeadlineDriver{}
+}
+
+type pingDeadlineDriver struct{}
+
+func (pingDeadlineDriver) Open(string) (driver.Conn, error) {
+	return nil, errors.New("direct open is unsupported")
+}
+
+type pingDeadlineConn struct {
+	deadlineSeen *bool
+}
+
+func (pingDeadlineConn) Prepare(string) (driver.Stmt, error) {
+	return nil, errors.New("prepare is unsupported")
+}
+
+func (pingDeadlineConn) Close() error { return nil }
+
+func (pingDeadlineConn) Begin() (driver.Tx, error) {
+	return nil, errors.New("begin is unsupported")
+}
+
+func (c pingDeadlineConn) Ping(ctx context.Context) error {
+	_, *c.deadlineSeen = ctx.Deadline()
+	return nil
+}
+
 // TestAppDatabase_Stats_NoPanic verifies Stats() does not panic.
 func TestAppDatabase_Stats_NoPanic(t *testing.T) {
 	db := newSQLiteDB(t)
@@ -251,6 +509,23 @@ func TestAppDatabase_ExecContext_CreateTable(t *testing.T) {
 	_, err := db.ExecContext(context.Background(), "CREATE TABLE IF NOT EXISTS tc (id INTEGER PRIMARY KEY)")
 	if err != nil {
 		t.Errorf("ExecContext CREATE TABLE = %v, want nil", err)
+	}
+}
+
+func TestAppDatabaseRecordsRequestScopedDatabaseTiming(t *testing.T) {
+	db := newSQLiteDB(t)
+	ctx, timings := servertiming.WithTimings(context.Background())
+	if _, err := db.ExecContext(ctx, "CREATE TABLE timing_probe (id INTEGER PRIMARY KEY)"); err != nil {
+		t.Fatalf("create timing probe table: %v", err)
+	}
+	row := db.QueryRowContext(ctx, "SELECT 1")
+	var value int
+	if err := row.Scan(&value); err != nil {
+		t.Fatalf("query timing probe: %v", err)
+	}
+	databaseDuration, _ := timings.Snapshot()
+	if databaseDuration <= 0 {
+		t.Fatal("database timing remained zero after request-scoped database operations")
 	}
 }
 
@@ -488,6 +763,26 @@ func TestSQLiteFileURLAndAbsolutePathOpenSameDatabase(t *testing.T) {
 
 // --- WithTimeout ---
 
+func TestTransactionTimeoutMatchesDriverAndOperation(t *testing.T) {
+	tests := []struct {
+		name   string
+		driver Driver
+		bulk   bool
+		want   time.Duration
+	}{
+		{name: "SQLite transaction", driver: DriverSQLite, want: TimeoutWrite},
+		{name: "remote transaction", driver: DriverPostgres, want: TimeoutTransaction},
+		{name: "remote bulk transaction", driver: DriverMSSQL, bulk: true, want: TimeoutBulk},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := transactionTimeoutForDriver(test.driver, test.bulk); got != test.want {
+				t.Fatalf("transaction timeout = %s, want %s", got, test.want)
+			}
+		})
+	}
+}
+
 // TestWithTimeout_ContextHasDeadline verifies WithTimeout creates a context with deadline.
 func TestWithTimeout_ContextHasDeadline(t *testing.T) {
 	ctx, cancel := WithTimeout(context.Background(), 5*time.Second)
@@ -581,6 +876,23 @@ func TestSchemaManager_EnsureSchema_NoPanic(t *testing.T) {
 		}
 	}()
 	_ = sm.EnsureSchema()
+}
+
+func TestWriteExecErrorIncludesStatementAndTable(t *testing.T) {
+	sm, err := NewSchemaManager(":memory:")
+	if err != nil {
+		t.Fatalf("NewSchemaManager(:memory:): %v", err)
+	}
+	defer func() { _ = sm.Close() }()
+
+	const statement = "INSERT INTO migration_diagnostic_probe (id) VALUES (1)"
+	err = sm.writeExec(context.Background(), statement)
+	if err == nil {
+		t.Fatal("writeExec() succeeded for a missing table")
+	}
+	if !strings.Contains(err.Error(), statement) || !strings.Contains(err.Error(), "migration_diagnostic_probe") {
+		t.Fatalf("writeExec() error = %q, want table and statement context", err)
+	}
 }
 
 func TestSchemaManager_ReadHandleIsSeparateAndReadOnly(t *testing.T) {

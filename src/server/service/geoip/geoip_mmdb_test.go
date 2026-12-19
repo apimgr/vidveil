@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/apimgr/vidveil/src/config"
+	"github.com/apimgr/vidveil/src/server/service/health"
 )
 
 func TestCountryRecordUsesIPLocationDBFields(t *testing.T) {
@@ -93,6 +94,24 @@ func TestGeoIPLastUpdateUsesCanonicalDatabaseIDs(t *testing.T) {
 	if got := service.LastUpdate(); got.Before(want) {
 		t.Fatalf("LastUpdate() = %s, want at or after %s", got, want)
 	}
+}
+
+func TestMissingGeoIPSourceDegradesOnlyItsHealthCheck(t *testing.T) {
+	service := newTestService(t)
+	service.setSourceGone("country", true)
+	registry := health.NewRegistry()
+	service.RegisterHealthChecks(registry)
+	registry.Refresh()
+
+	for _, check := range registry.Snapshot() {
+		if check.Key == "geoip_country" {
+			if check.Status != health.StatusDegraded {
+				t.Fatalf("missing source health = %q, want %q", check.Status, health.StatusDegraded)
+			}
+			return
+		}
+	}
+	t.Fatal("geoip_country health check was not registered")
 }
 
 func TestGeoIPUpstreamDownloads(t *testing.T) {

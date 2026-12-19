@@ -12,9 +12,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/apimgr/vidveil/src/common/i18n"
 	"github.com/apimgr/vidveil/src/config"
 	"github.com/apimgr/vidveil/src/server/service/health"
 	"github.com/apimgr/vidveil/src/server/service/maintenance"
+	"github.com/apimgr/vidveil/src/server/service/urlvar"
 )
 
 // fakeScheduler is a minimal SchedulerHealth for exercising the healthz
@@ -31,12 +33,37 @@ func newHealthyHealthHandler(t *testing.T) *SearchHandler {
 	return h
 }
 
+func TestHealthCheckLabelsUseLocalizedDynamicKinds(t *testing.T) {
+	for _, locale := range i18n.GlobalTranslator().AvailableLocales() {
+		for _, item := range []struct {
+			key         string
+			translation string
+			id          string
+		}{
+			{key: "blocklist_ads", translation: "health.check_kind.blocklist", id: "ads"},
+			{key: "data_countries", translation: "health.check_kind.data", id: "countries"},
+		} {
+			got := healthCheckLabel(locale, item.key)
+			want := i18n.TranslateFormat(locale, item.translation, "id", item.id)
+			if got != want || strings.Contains(got, "health.check.unknown") {
+				t.Errorf("healthCheckLabel(%q, %q) = %q, want %q", locale, item.key, got, want)
+			}
+		}
+
+		key := "health.degraded_reasons.config_migration_failed"
+		if got := i18n.Translate(locale, key); got == key {
+			t.Errorf("locale %q lacks %s", locale, key)
+		}
+	}
+}
+
 func TestHealthFeatureFieldsFollowCanonicalOrder(t *testing.T) {
 	encoded, err := json.Marshal(FeaturesInfo{
-		Tor:   TorInfo{},
-		I2P:   I2PInfo{},
-		GeoIP: "active",
-		Cache: CacheInfo{},
+		Tor:      TorInfo{},
+		I2P:      I2PInfo{},
+		GeoIP:    "active",
+		Cache:    CacheInfo{},
+		Database: &DatabaseFeatureInfo{Fallback: true},
 	})
 	if err != nil {
 		t.Fatalf("marshal health features: %v", err)
@@ -47,10 +74,11 @@ func TestHealthFeatureFieldsFollowCanonicalOrder(t *testing.T) {
 		strings.Index(value, `"i2p"`),
 		strings.Index(value, `"geoip"`),
 		strings.Index(value, `"cache"`),
+		strings.Index(value, `"database"`),
 	}
 	for index, position := range positions {
 		if position < 0 || (index > 0 && position <= positions[index-1]) {
-			t.Fatalf("health feature JSON order = %s, want tor, i2p, geoip, cache", value)
+			t.Fatalf("health feature JSON order = %s, want tor, i2p, geoip, cache, database", value)
 		}
 	}
 	i2pPosition := strings.Index(value, `"i2p"`)
@@ -64,6 +92,44 @@ func TestHealthFeatureFieldsFollowCanonicalOrder(t *testing.T) {
 			t.Fatalf("I2P feature JSON = %s, field %s is out of canonical order", i2p, field)
 		}
 		last = position
+	}
+}
+
+func TestDatabaseFallbackIsOmittedWithoutRemoteMirror(t *testing.T) {
+	h := newHealthyHealthHandler(t)
+	if info := h.databaseFallbackInfo(); info != nil {
+		t.Fatalf("local database fallback info = %+v, want omitted", info)
+	}
+	encoded, err := json.Marshal(FeaturesInfo{Tor: TorInfo{}, I2P: I2PInfo{}, GeoIP: "active", Cache: CacheInfo{}})
+	if err != nil {
+		t.Fatal("marshal local database features:", err)
+	}
+	if strings.Contains(string(encoded), `"database"`) {
+		t.Fatalf("local health features unexpectedly include remote database fallback: %s", encoded)
+	}
+}
+
+func TestHealthTextReportsDatabaseFallback(t *testing.T) {
+	output := httptest.NewRecorder()
+	writeFrontendHealthTextFeatures(output, frontendHealthTextData{
+		locale: "en", databaseFallback: &DatabaseFeatureInfo{Fallback: true},
+	})
+	if !strings.Contains(output.Body.String(), "features.cache.fallback: false") || !strings.Contains(output.Body.String(), "features.database.fallback: true") {
+		t.Fatalf("health text omits database fallback: %s", output.Body.String())
+	}
+	apiOutput := httptest.NewRecorder()
+	writeAPIHealthSnapshotFeatures(apiOutput, HealthResponse{
+		Features: FeaturesInfo{Database: &DatabaseFeatureInfo{Fallback: true}},
+	})
+	if !strings.Contains(apiOutput.Body.String(), "features.cache.fallback: false") || !strings.Contains(apiOutput.Body.String(), "features.database.fallback: true") {
+		t.Fatalf("API health text omits database fallback: %s", apiOutput.Body.String())
+	}
+	liveOutput := httptest.NewRecorder()
+	writeAPIHealthFeatures(liveOutput, apiHealthCheckTextData{
+		handler: newHealthyHealthHandler(t), checks: map[string]string{},
+	})
+	if !strings.Contains(liveOutput.Body.String(), "features.cache.fallback: false") {
+		t.Fatalf("live API health text omits cache fallback: %s", liveOutput.Body.String())
 	}
 }
 
@@ -122,6 +188,7 @@ func TestHealthReportsCredentialDegradationInEveryFormat(t *testing.T) {
 	h := newHealthyHealthHandler(t)
 	h.appConfig.Server.Token = "malformed-token"
 	h.appConfig.SecretsUnreadable = true
+	h.appConfig.ConfigConflict = true
 	h.refreshHealthSnapshotAt(time.Date(2026, time.December, 3, 12, 0, 0, 0, time.UTC))
 
 	jsonResponse := httptest.NewRecorder()
@@ -132,7 +199,7 @@ func TestHealthReportsCredentialDegradationInEveryFormat(t *testing.T) {
 	if err := json.Unmarshal(jsonResponse.Body.Bytes(), &body); err != nil {
 		t.Fatalf("decode health response: %v", err)
 	}
-	want := []string{"server_token_invalid", "secrets_unreadable"}
+	want := []string{"server_token_invalid", "secrets_unreadable", "config_conflict"}
 	if body.Status != "degraded" || !reflect.DeepEqual(body.DegradedReasons, want) {
 		t.Fatalf("JSON status/reasons = %q/%v, want degraded/%v", body.Status, body.DegradedReasons, want)
 	}
@@ -164,10 +231,27 @@ func TestHealthReportsCredentialDegradationInEveryFormat(t *testing.T) {
 	h.refreshHealthSnapshotAt(time.Now().UTC())
 	htmlResponse := httptest.NewRecorder()
 	h.HealthCheck(htmlResponse, httptest.NewRequest(http.MethodGet, "/server/healthz", nil))
-	for _, label := range []string{"Invalid operator token", "Secrets file unreadable"} {
+	for _, label := range []string{"Degraded reasons", "Invalid operator token", "Secrets file unreadable", "Conflicting legacy configuration aliases"} {
 		if !strings.Contains(htmlResponse.Body.String(), label) {
 			t.Errorf("HTML response missing reason label %q", label)
 		}
+	}
+}
+
+func TestHealthReportsUnspecifiedMigrationDegradationWithoutReason(t *testing.T) {
+	h := newHealthyHealthHandler(t)
+	h.appConfig.ConfigMigrationDegraded = true
+	h.refreshHealthSnapshotAt(time.Date(2026, time.December, 3, 12, 0, 0, 0, time.UTC))
+	response := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "/server/healthz", nil)
+	request.Header.Set("Accept", "application/json")
+	h.HealthCheck(response, request)
+	var body HealthResponse
+	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Status != "degraded" || len(body.DegradedReasons) != 0 {
+		t.Fatalf("health status/reasons = %q/%v, want degraded with no invented reason", body.Status, body.DegradedReasons)
 	}
 }
 
@@ -770,6 +854,22 @@ func TestHealthCheckHTMLUsesFrontendStatusAndFeatureMarkup(t *testing.T) {
 		if strings.Contains(body, unexpected) {
 			t.Errorf("health page contains invalid markup %q", unexpected)
 		}
+	}
+}
+
+func TestFrontendHealthTimestampUsesLocaleAndTorUTC(t *testing.T) {
+	t.Setenv("TZ", "America/Los_Angeles")
+	cfg := createTestConfig()
+	cfg.Server.Tor.OnionAddress = "example.onion"
+	urlvar.GlobalResolver().SetAppConfig(cfg)
+	t.Cleanup(func() { urlvar.GlobalResolver().SetAppConfig(nil) })
+
+	value := "2026-01-05T14:03:07Z"
+	if got := frontendHealthTimestamp(value, httptest.NewRequest(http.MethodGet, "http://example.com/healthz", nil), "en"); got != "January 05, 2026 at 06:03:07 PST" {
+		t.Fatalf("clearnet timestamp = %q, want localized server-zone value", got)
+	}
+	if got := frontendHealthTimestamp(value, httptest.NewRequest(http.MethodGet, "http://example.onion/healthz", nil), "en"); got != "January 05, 2026 at 14:03:07 UTC" {
+		t.Fatalf("Tor timestamp = %q, want UTC", got)
 	}
 }
 

@@ -49,7 +49,7 @@ func main() {
 
 	// AI.md PART 32: failures exit with the classified shared code, not a blanket 1.
 	if err := cmd.ExecuteCLI(); err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		fmt.Fprintf(os.Stderr, "%s: %v\n", cmd.CLIErrorPrefix(), err)
 		os.Exit(cmd.ExitCodeForError(err))
 	}
 }

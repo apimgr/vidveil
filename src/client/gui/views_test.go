@@ -10,17 +10,46 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/apimgr/vidveil/src/client/api"
+	"github.com/apimgr/vidveil/src/common/theme"
+	"github.com/gogpu/ui/theme/material3"
+	"github.com/gogpu/ui/widget"
 )
+
+func TestBuildMaterial3ThemeUsesToolkitColorsAndSystemMode(t *testing.T) {
+	const defaultSeed uint32 = 0x6750A4
+	want := material3.New(widget.Hex(defaultSeed))
+	if theme.DetectSystemDark() {
+		want = material3.NewDark(widget.Hex(defaultSeed))
+	}
+	got := buildMaterial3Theme()
+	if got.IsDark() != want.IsDark() || got.Colors != want.Colors {
+		t.Fatalf("buildMaterial3Theme() = %#v, want toolkit default in system mode %#v", got, want)
+	}
+}
 
 func TestGUIHasOneScreenForEveryServerFacingCLICommandInHelpOrder(t *testing.T) {
 	want := []string{"search", "engines", "bangs", "probe", "health", "favorites", "api", "login", "update", "setup"}
 	if !reflect.DeepEqual(guiCommandScreens, want) {
 		t.Fatalf("GUI command screens = %v, want CLI help order %v", guiCommandScreens, want)
+	}
+}
+
+func TestGUIErrorMessageUsesCanonicalAPIMessageAndRedactsTokens(t *testing.T) {
+	message := guiErrorMessage("en", &api.StatusError{
+		StatusCode: http.StatusBadRequest,
+		Body:       `{"ok":false,"error":"VALIDATION_FAILED","message":"Check input: query","details":{"owner_token":"secret-value"}}`,
+	})
+	if message != "Check input: query" {
+		t.Fatalf("GUI error message = %q, want canonical message", message)
+	}
+	if strings.Contains(message, "secret-value") || strings.Contains(message, "VALIDATION_FAILED") {
+		t.Fatalf("GUI error message exposed API details: %q", message)
 	}
 }
 
@@ -61,7 +90,7 @@ func TestGUIAPIRequestPersistsLinkedTokenWithoutDisplayingIt(t *testing.T) {
 	}))
 	defer server.Close()
 
-	tokenPath := t.TempDir() + "/linked-token"
+	tokenPath := privateGUIOutputPath(t, "linked-token")
 	session := &guiSession{cfg: &GUIConfig{Language: "en"}, api: api.NewAPIClient(server.URL, "", 5, "v1")}
 	rows, err := session.requestAPIRoute(http.MethodPost, "/api/v1/auth/tokens/reveal", "{}", tokenPath, "")
 	if err != nil {
@@ -89,7 +118,7 @@ func TestGUIAPIRequestSavesBinaryAndReturnsNonJSONErrors(t *testing.T) {
 	}))
 	defer server.Close()
 	session := &guiSession{cfg: &GUIConfig{Language: "en"}, api: api.NewAPIClient(server.URL, "", 5, "v1")}
-	outputPath := t.TempDir() + "/response.bin"
+	outputPath := privateGUIOutputPath(t, "response.bin")
 	rows, err := session.requestAPIRoute(http.MethodGet, "/api/v1/proxy/file", "", "", outputPath)
 	if err != nil {
 		t.Fatalf("binary request: %v", err)
@@ -106,6 +135,15 @@ func TestGUIAPIRequestSavesBinaryAndReturnsNonJSONErrors(t *testing.T) {
 	if !errors.As(err, &statusErr) || statusErr.StatusCode != http.StatusNotFound {
 		t.Fatalf("non-JSON error = %v, want 404 StatusError", err)
 	}
+}
+
+func privateGUIOutputPath(t *testing.T, name string) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatalf("secure GUI test output directory: %v", err)
+	}
+	return filepath.Join(dir, name)
 }
 
 func TestGUIUsesConfiguredLocaleForLabels(t *testing.T) {

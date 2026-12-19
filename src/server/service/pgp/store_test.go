@@ -11,7 +11,7 @@ import (
 	"github.com/apimgr/vidveil/src/server/service/database"
 )
 
-// newTestDB opens an in-memory SQLite database with the pgp_keypair schema.
+// newTestDB opens an in-memory SQLite database with the security_pgp_key_metadata schema.
 func newTestDB(t *testing.T) *database.AppDatabase {
 	t.Helper()
 	db, err := database.NewAppDatabase(database.DatabaseConfig{Driver: database.DriverSQLite, Path: filepath.Join(t.TempDir(), "test.db")})
@@ -19,7 +19,7 @@ func newTestDB(t *testing.T) *database.AppDatabase {
 		t.Fatalf("open db: %v", err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	_, err = pgpTestExec(db, `CREATE TABLE pgp_keypair (
+	_, err = pgpTestExec(db, `CREATE TABLE security_pgp_key_metadata (
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
 		fingerprint TEXT NOT NULL,
 		created_at DATETIME NOT NULL,
@@ -114,7 +114,7 @@ func TestSaveKeypairMetaNoTable(t *testing.T) {
 	created := time.Now().UTC()
 	kp := &Keypair{Fingerprint: "AAAA", CreatedAt: created, ExpiresAt: created.Add(time.Hour)}
 	if err := SaveKeypairMeta(db, kp); err == nil {
-		t.Fatal("expected error saving to db without pgp_keypair table")
+		t.Fatal("expected error saving to db without security_pgp_key_metadata table")
 	}
 }
 
@@ -127,7 +127,7 @@ func TestGetKeypairMetaRotatedAndPublished(t *testing.T) {
 	published := `[{"url":"https://keys.openpgp.org","published_at":"2026-07-25T00:00:00Z"}]`
 
 	_, err := pgpTestExec(db,
-		`INSERT INTO pgp_keypair (fingerprint, created_at, expires_at, last_rotated_at, keyservers_published, revoked)
+		`INSERT INTO security_pgp_key_metadata (fingerprint, created_at, expires_at, last_rotated_at, keyservers_published, revoked)
 		 VALUES (?, ?, ?, ?, ?, 1)`,
 		"CCCC", created, created.Add(DefaultValidity), rotated, published,
 	)
@@ -176,7 +176,7 @@ func TestSetLastRotated(t *testing.T) {
 func TestSetLastRotatedNoRow(t *testing.T) {
 	db := newTestDB(t)
 	if err := SetLastRotated(db, time.Now()); err == nil {
-		t.Fatal("expected error stamping empty pgp_keypair table")
+		t.Fatal("expected error stamping empty security_pgp_key_metadata table")
 	}
 }
 
@@ -208,12 +208,12 @@ func TestMarkRevoked(t *testing.T) {
 func TestMarkRevokedNoRow(t *testing.T) {
 	db := newTestDB(t)
 	if err := MarkRevoked(db); err == nil {
-		t.Fatal("expected error revoking empty pgp_keypair table")
+		t.Fatal("expected error revoking empty security_pgp_key_metadata table")
 	}
 }
 
 // TestMarkRevokedNoTable verifies the underlying Exec error surfaces when the
-// pgp_keypair table is missing entirely.
+// security_pgp_key_metadata table is missing entirely.
 func TestMarkRevokedNoTable(t *testing.T) {
 	db, err := database.NewAppDatabase(database.DatabaseConfig{Driver: database.DriverSQLite, Path: filepath.Join(t.TempDir(), "missing.db")})
 	if err != nil {
@@ -221,7 +221,7 @@ func TestMarkRevokedNoTable(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 	if err := MarkRevoked(db); err == nil {
-		t.Fatal("expected error revoking with no pgp_keypair table")
+		t.Fatal("expected error revoking with no security_pgp_key_metadata table")
 	}
 }
 
@@ -241,7 +241,7 @@ func TestSaveKeypairMetaReplaces(t *testing.T) {
 	}
 
 	var count int
-	if err := pgpTestQueryRow(db, `SELECT COUNT(*) FROM pgp_keypair`).Scan(&count); err != nil {
+	if err := pgpTestQueryRow(db, `SELECT COUNT(*) FROM security_pgp_key_metadata`).Scan(&count); err != nil {
 		t.Fatalf("count: %v", err)
 	}
 	if count != 1 {

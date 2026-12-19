@@ -23,7 +23,7 @@
     <div class="cookie-banner-content">
         <span class="cookie-message">
             {{.ConsentMessage}} -
-            {{if .TorRequest}}{{.ConsentPolicyURL}}{{else}}<a href="{{.ConsentPolicyURL}}" class="policy-link">{{.ConsentPolicyText}}</a>{{end}}
+            {{if overlayRequest}}{{.ConsentPolicyURL}}{{else}}<a href="{{.ConsentPolicyURL}}" class="policy-link">{{.ConsentPolicyText}}</a>{{end}}
         </span>
         {{ if .ConsentShowPreferences }}
         <a class="policy-link" href="{{ path "/server/privacy" }}#cookie-preferences" data-js-cookie-preferences>{{.ConsentPreferencesText}}</a>

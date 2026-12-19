@@ -145,73 +145,63 @@ func parseBangs(query string, mapping map[string]string) ParsedQuery {
 		return result
 	}
 
-	// First, extract quoted phrases
-	remaining := query
-	for {
-		start := strings.Index(remaining, "\"")
-		if start == -1 {
-			break
-		}
-		end := strings.Index(remaining[start+1:], "\"")
-		if end == -1 {
-			break
-		}
-		// Extract the phrase (without quotes)
-		phrase := strings.TrimSpace(remaining[start+1 : start+1+end])
-		if phrase != "" {
-			result.ExactPhrases = append(result.ExactPhrases, phrase)
-		}
-		// Remove the quoted phrase from the query
-		remaining = remaining[:start] + remaining[start+1+end+1:]
-	}
-
-	words := strings.Fields(remaining)
-	var queryWords []string
-	// Retain phrase words in the base search query (in addition to
-	// ExactPhrases) so a fully-quoted query still yields non-empty
-	// search text for engines to match against; ExactPhrases still
-	// drives exact-match post-filtering.
-	for _, phrase := range result.ExactPhrases {
+	remaining, phrases := extractQuotedPhrases(query)
+	result.ExactPhrases = phrases
+	queryWords := make([]string, 0)
+	for _, phrase := range phrases {
 		queryWords = append(queryWords, strings.Fields(phrase)...)
 	}
-	// Deduplicate engines
 	engineSet := make(map[string]bool)
-
-	for _, word := range words {
-		if strings.HasPrefix(word, "!") && len(word) > 1 {
-			bang := strings.ToLower(word[1:])
-			if engineName, ok := mapping[bang]; ok {
-				result.HasBang = true
-				if !engineSet[engineName] {
-					engineSet[engineName] = true
-					result.Engines = append(result.Engines, engineName)
-				}
-			} else {
-				// Unknown bang - strip it from the query and note it so
-				// the rest of the query still searches cleanly; the
-				// caller can surface InvalidBang as a warning.
-				result.InvalidBang = word
-			}
-		} else if strings.HasPrefix(word, "@") && len(word) > 1 {
-			// @ prefix is for autocomplete only - strip it and keep word in query
-			// e.g., "@dakota skye" becomes "dakota skye" in search
-			queryWords = append(queryWords, word[1:])
-		} else if strings.HasPrefix(word, "-") && len(word) > 1 {
-			// Exclusion term
-			exclusion := strings.ToLower(word[1:])
-			result.Exclusions = append(result.Exclusions, exclusion)
-		} else if strings.HasPrefix(word, "+") && len(word) > 1 {
-			// Required term - must be present in every result
-			required := strings.ToLower(word[1:])
-			result.RequiredTerms = append(result.RequiredTerms, required)
-		} else {
-			queryWords = append(queryWords, word)
-		}
+	for _, word := range strings.Fields(remaining) {
+		queryWords = processBangWord(word, mapping, &result, engineSet, queryWords)
 	}
-
 	result.Query = strings.TrimSpace(strings.Join(queryWords, " "))
-
 	return result
+}
+
+func extractQuotedPhrases(query string) (string, []string) {
+	remaining := query
+	var phrases []string
+	for {
+		start := strings.Index(remaining, "\"")
+		if start < 0 {
+			return remaining, phrases
+		}
+		relativeEnd := strings.Index(remaining[start+1:], "\"")
+		if relativeEnd < 0 {
+			return remaining, phrases
+		}
+		end := start + 1 + relativeEnd
+		if phrase := strings.TrimSpace(remaining[start+1 : end]); phrase != "" {
+			phrases = append(phrases, phrase)
+		}
+		remaining = remaining[:start] + remaining[end+1:]
+	}
+}
+
+func processBangWord(word string, mapping map[string]string, result *ParsedQuery, engines map[string]bool, queryWords []string) []string {
+	switch {
+	case strings.HasPrefix(word, "!") && len(word) > 1:
+		engine, ok := mapping[strings.ToLower(word[1:])]
+		if !ok {
+			result.InvalidBang = word
+			return queryWords
+		}
+		result.HasBang = true
+		if !engines[engine] {
+			engines[engine] = true
+			result.Engines = append(result.Engines, engine)
+		}
+	case strings.HasPrefix(word, "@") && len(word) > 1:
+		return append(queryWords, word[1:])
+	case strings.HasPrefix(word, "-") && len(word) > 1:
+		result.Exclusions = append(result.Exclusions, strings.ToLower(word[1:]))
+	case strings.HasPrefix(word, "+") && len(word) > 1:
+		result.RequiredTerms = append(result.RequiredTerms, strings.ToLower(word[1:]))
+	default:
+		return append(queryWords, word)
+	}
+	return queryWords
 }
 
 // GetEngineBangs returns all bangs for a given engine name
@@ -330,10 +320,17 @@ func autocomplete(prefix string, mapping map[string]string) []AutocompleteSugges
 	if prefix == "" {
 		return nil
 	}
+	bestScore := scoreBangAutocomplete(prefix, mapping)
+	suggestions := buildBangSuggestions(bestScore, mapping)
+	sortBangSuggestions(suggestions)
+	if len(suggestions) > 10 {
+		suggestions = suggestions[:10]
+	}
+	return suggestions
+}
 
-	// Track best score per engine across all its bang aliases
+func scoreBangAutocomplete(prefix string, mapping map[string]string) map[string]int {
 	bestScore := make(map[string]int)
-
 	for bang, engine := range mapping {
 		bangLower := strings.ToLower(bang)
 		engineLower := strings.ToLower(engine)
@@ -352,8 +349,10 @@ func autocomplete(prefix string, mapping map[string]string) []AutocompleteSugges
 			bestScore[engine] = score
 		}
 	}
+	return bestScore
+}
 
-	// Build suggestions from best scores, one entry per engine
+func buildBangSuggestions(bestScore map[string]int, mapping map[string]string) []AutocompleteSuggestion {
 	seen := make(map[string]bool)
 	var suggestions []AutocompleteSuggestion
 
@@ -382,8 +381,10 @@ func autocomplete(prefix string, mapping map[string]string) []AutocompleteSugges
 			Score:       score,
 		})
 	}
+	return suggestions
+}
 
-	// Sort by score (descending)
+func sortBangSuggestions(suggestions []AutocompleteSuggestion) {
 	for i := 0; i < len(suggestions)-1; i++ {
 		for j := i + 1; j < len(suggestions); j++ {
 			if suggestions[j].Score > suggestions[i].Score {
@@ -391,11 +392,4 @@ func autocomplete(prefix string, mapping map[string]string) []AutocompleteSugges
 			}
 		}
 	}
-
-	// Limit results
-	if len(suggestions) > 10 {
-		suggestions = suggestions[:10]
-	}
-
-	return suggestions
 }

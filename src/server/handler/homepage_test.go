@@ -22,7 +22,7 @@ func TestHomepageContentDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("homepageContent() error = %v", err)
 	}
-	if got.Title != paths.ProjectName || got.Description == "" || got.LeadComponent != "Search and suggestions" || got.Actions == nil || len(got.Actions) != 0 || got.Stats == nil || len(got.Stats) != 0 || len(got.Sections) != 1 || got.Sections[0].Component != "Recent searches" {
+	if got.Title != "Video Search" || got.Description == "" || got.LeadComponent != "Search and suggestions" || got.Actions == nil || len(got.Actions) != 0 || got.Stats == nil || len(got.Stats) != 0 || len(got.Sections) != 1 || got.Sections[0].Component != "Recent searches" {
 		t.Fatalf("homepageContent() = %#v, want the declared search tool and recent-search component", got)
 	}
 }
@@ -105,7 +105,7 @@ func TestAPIHomepageEnvelope(t *testing.T) {
 		t.Fatalf("decode response: %v", err)
 	}
 	wantSections := []apiroute.HomepageSection{{ID: "recent-searches", Component: "Recent searches"}}
-	if !response.OK || response.Data.Title != paths.ProjectName || response.Data.Description == "" || response.Data.LeadComponent != "Search and suggestions" || !reflect.DeepEqual(response.Data.Actions, []apiroute.HomepageAction{}) || !reflect.DeepEqual(response.Data.Stats, []apiroute.HomepageStat{}) || !reflect.DeepEqual(response.Data.Sections, wantSections) {
+	if !response.OK || response.Data.Title != "Video Search" || response.Data.Description == "" || response.Data.LeadComponent != "Search and suggestions" || !reflect.DeepEqual(response.Data.Actions, []apiroute.HomepageAction{}) || !reflect.DeepEqual(response.Data.Stats, []apiroute.HomepageStat{}) || !reflect.DeepEqual(response.Data.Sections, wantSections) {
 		t.Fatalf("response = %#v, want successful homepage defaults", response)
 	}
 }
@@ -125,13 +125,14 @@ func TestHomepageHTMLUsesCatalogContract(t *testing.T) {
 	for _, want := range []string{
 		`<main id="main-content" class="site-main page-home">`,
 		`<div class="container stack">`,
-		`<header class="page-header text-center stack">`,
-		`<h1 class="page-title">` + paths.ProjectName + `</h1>`,
+		`<header class="page-header page-header--hero text-center stack">`,
+		`<h1 class="page-title">Video Search</h1>`,
 		`class="page-lead"`,
-		`class="home-search"`,
+		`class="search-form search-form--lead"`,
+		`class="search-form-row"`,
 		`data-action="search-submit"`,
-		`id="search-input"`,
-		`class="search-wrapper"`,
+		`id="homepage-search-q"`,
+		`class="input input-lg search-form-input"`,
 		`aria-autocomplete="list"`,
 		`id="autocomplete-dropdown"`,
 		`id="homepage-section-recent-searches"`,
@@ -176,5 +177,23 @@ func TestNoJSHomepageFeatureWithoutURLIsNotLinked(t *testing.T) {
 	}
 	if !strings.Contains(recorder.Body.String(), `<div class="hub-link" id="homepage-item-features-search">`) || strings.Contains(recorder.Body.String(), `href=""`) {
 		t.Fatalf("no-JS homepage rendered a feature without a URL as a link: %s", recorder.Body.String())
+	}
+}
+
+func TestNoJSHomepageExplainsBrowserOnlyRecentSearches(t *testing.T) {
+	previousTemplatesFS := templatesFS
+	templatesFS = os.DirFS("..")
+	t.Cleanup(func() { templatesFS = previousTemplatesFS })
+	cfg := config.DefaultAppConfig()
+	handler := NewSearchHandler(cfg, engine.NewEngineManager(cfg))
+	request := httptest.NewRequest(http.MethodGet, "/", nil)
+	request.Header.Set("User-Agent", "lynx")
+	recorder := httptest.NewRecorder()
+	handler.HomePage(recorder, request)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("no-JS homepage status = %d, want %d: %s", recorder.Code, http.StatusOK, recorder.Body.String())
+	}
+	if !strings.Contains(recorder.Body.String(), i18n.Translate("en", "home.history_unavailable")) {
+		t.Fatalf("no-JS homepage omitted the browser-only history notice: %s", recorder.Body.String())
 	}
 }

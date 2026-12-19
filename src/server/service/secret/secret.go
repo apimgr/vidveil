@@ -52,18 +52,33 @@ func NewManager(db Store) *Manager {
 // EnsureSecrets initializes all required secrets on first run
 // Per PART 11: Secrets are generated on first startup if missing
 func (m *Manager) EnsureSecrets(ctx context.Context) error {
-	for _, key := range []SecretKey{InstallationSecret, CookieSigningKey, CSRFTokenSecret} {
-		exists, err := m.exists(ctx, key)
+	if m == nil || m.db == nil {
+		return fmt.Errorf("secret database is not initialized")
+	}
+	return m.db.Write(ctx, func(tx *sql.Tx) error {
+		legacyKey, err := dbstore.ApplicationSecretsUseLegacyKey(ctx, tx)
 		if err != nil {
-			return fmt.Errorf("check secret %s: %w", key, err)
+			return fmt.Errorf("inspect application-secret columns: %w", err)
 		}
-		if !exists {
-			if err := m.generate(ctx, key); err != nil {
+		for _, key := range []SecretKey{InstallationSecret, CookieSigningKey, CSRFTokenSecret} {
+			var count int
+			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM app_secrets WHERE name = ?`, string(key)).Scan(&count); err != nil {
+				return fmt.Errorf("check secret %s: %w", key, err)
+			}
+			if count > 0 {
+				continue
+			}
+			secretBytes, err := generateSecretBytes()
+			if err != nil {
 				return fmt.Errorf("generate secret %s: %w", key, err)
 			}
+			name := string(key)
+			if err := dbstore.InsertApplicationSecretRow(ctx, tx, legacyKey, name, base64.StdEncoding.EncodeToString(secretBytes), time.Now().UTC().Format(time.RFC3339Nano), true); err != nil {
+				return fmt.Errorf("store secret %s: %w", key, err)
+			}
 		}
-	}
-	return nil
+		return nil
+	})
 }
 
 // Get retrieves a secret value (base64-encoded)
@@ -73,7 +88,7 @@ func (m *Manager) Get(ctx context.Context, key SecretKey) ([]byte, error) {
 	}
 	var value string
 	err := m.db.Read(ctx, func(readCtx context.Context, db dbstore.Reader) error {
-		return db.QueryRowContext(readCtx, "SELECT value FROM app_secrets WHERE key = ?", string(key)).Scan(&value)
+		return db.QueryRowContext(readCtx, "SELECT value FROM app_secrets WHERE name = ?", string(key)).Scan(&value)
 	})
 	if err != nil {
 		if err == sql.ErrNoRows {
@@ -109,27 +124,35 @@ func (m *Manager) RotateImmediately(ctx context.Context, key SecretKey) error {
 }
 
 func (m *Manager) rotate(ctx context.Context, key SecretKey, grace time.Duration) error {
-	// Get current value
 	var currentValue string
-	// Generate new value
 	newValue, err := generateSecretBytes()
 	if err != nil {
 		return fmt.Errorf("generate new secret: %w", err)
 	}
 
-	// Update with new value, store previous
-	now := time.Now()
+	now := time.Now().UTC()
 	expiresAt := now.Add(grace)
 
 	err = m.db.Write(ctx, func(tx *sql.Tx) error {
-		if err := tx.QueryRowContext(ctx, "SELECT value FROM app_secrets WHERE key = ?", string(key)).Scan(&currentValue); err != nil {
+		legacyKey, err := dbstore.ApplicationSecretsUseLegacyKey(ctx, tx)
+		if err != nil {
+			return fmt.Errorf("inspect application-secret columns: %w", err)
+		}
+		if err := tx.QueryRowContext(ctx, "SELECT value FROM app_secrets WHERE name = ?", string(key)).Scan(&currentValue); err != nil {
 			return fmt.Errorf("get current secret: %w", err)
 		}
-		_, err := tx.ExecContext(ctx, `
-			UPDATE app_secrets
-			SET value = ?, rotated_at = ?, previous_value = ?, expires_at = ?
-			WHERE key = ?`, base64.StdEncoding.EncodeToString(newValue), now, currentValue, expiresAt, string(key))
-		return err
+		if _, err := tx.ExecContext(ctx, `UPDATE app_secrets SET value = ?, updated_at = ? WHERE name = ?`, base64.StdEncoding.EncodeToString(newValue), now.Format(time.RFC3339Nano), string(key)); err != nil {
+			return err
+		}
+		previousName, untilName := string(key)+"_previous", string(key)+"_previous_until"
+		if grace <= 0 {
+			_, err := tx.ExecContext(ctx, `DELETE FROM app_secrets WHERE name IN (?, ?)`, previousName, untilName)
+			return err
+		}
+		if err := upsertSecretRow(ctx, tx, legacyKey, previousName, currentValue, now); err != nil {
+			return err
+		}
+		return upsertSecretRow(ctx, tx, legacyKey, untilName, expiresAt.Format(time.RFC3339Nano), now)
 	})
 	if err != nil {
 		return fmt.Errorf("rotate secret: %w", err)
@@ -144,17 +167,17 @@ func (m *Manager) RotateIfDue(ctx context.Context, key SecretKey, maxAge time.Du
 	if maxAge <= 0 {
 		return false, fmt.Errorf("secret rotation age must be positive")
 	}
-	var rotatedAt, createdAt sql.NullTime
+	var updatedAt string
 	if err := m.db.Read(ctx, func(readCtx context.Context, db dbstore.Reader) error {
-		return db.QueryRowContext(readCtx, `SELECT rotated_at, created_at FROM app_secrets WHERE key = ?`, string(key)).Scan(&rotatedAt, &createdAt)
+		return db.QueryRowContext(readCtx, `SELECT updated_at FROM app_secrets WHERE name = ?`, string(key)).Scan(&updatedAt)
 	}); err != nil {
 		return false, fmt.Errorf("get secret rotation time: %w", err)
 	}
-	lastChanged := createdAt
-	if rotatedAt.Valid {
-		lastChanged = rotatedAt
+	lastChanged, err := parseSecretTimestamp(updatedAt)
+	if err != nil {
+		return false, fmt.Errorf("parse secret rotation time: %w", err)
 	}
-	if !lastChanged.Valid || time.Since(lastChanged.Time) < maxAge {
+	if time.Since(lastChanged) < maxAge {
 		return false, nil
 	}
 	if err := m.RotateImmediately(ctx, key); err != nil {
@@ -166,27 +189,17 @@ func (m *Manager) RotateIfDue(ctx context.Context, key SecretKey, maxAge time.Du
 // ValidateWithPrevious checks if a value matches current or previous (unexpired) secret
 // Per PART 11: Previous key valid for 7 days after rotation
 func (m *Manager) ValidateWithPrevious(ctx context.Context, key SecretKey, value []byte) (bool, error) {
-	var current, previous sql.NullString
-	var expiresAt sql.NullTime
-
-	err := m.db.Read(ctx, func(readCtx context.Context, db dbstore.Reader) error {
-		return db.QueryRowContext(readCtx, "SELECT value, previous_value, expires_at FROM app_secrets WHERE key = ?", string(key)).Scan(&current, &previous, &expiresAt)
-	})
+	current, previous, validPrevious, err := m.currentAndPrevious(ctx, key)
 	if err != nil {
 		return false, fmt.Errorf("get secret for validation: %w", err)
 	}
 
-	// Check current value
-	if current.Valid {
-		currentBytes, err := base64.StdEncoding.DecodeString(current.String)
-		if err == nil && constantTimeBytesEqual(currentBytes, value) {
-			return true, nil
-		}
+	currentBytes, err := base64.StdEncoding.DecodeString(current)
+	if err == nil && constantTimeBytesEqual(currentBytes, value) {
+		return true, nil
 	}
-
-	// Check previous value if not expired
-	if previous.Valid && (!expiresAt.Valid || time.Now().Before(expiresAt.Time)) {
-		prevBytes, err := base64.StdEncoding.DecodeString(previous.String)
+	if validPrevious {
+		prevBytes, err := base64.StdEncoding.DecodeString(previous)
 		if err == nil && constantTimeBytesEqual(prevBytes, value) {
 			return true, nil
 		}
@@ -208,53 +221,120 @@ func (m *Manager) ValidateDerivedWithPrevious(ctx context.Context, key SecretKey
 	if validate == nil {
 		return false, fmt.Errorf("secret validator is required")
 	}
-	var current, previous sql.NullString
-	var expiresAt sql.NullTime
-	if err := m.db.Read(ctx, func(readCtx context.Context, db dbstore.Reader) error {
-		return db.QueryRowContext(readCtx, "SELECT value, previous_value, expires_at FROM app_secrets WHERE key = ?", string(key)).Scan(&current, &previous, &expiresAt)
-	}); err != nil {
+	current, previous, validPrevious, err := m.currentAndPrevious(ctx, key)
+	if err != nil {
 		return false, fmt.Errorf("get secret for validation: %w", err)
 	}
 
 	valid := false
-	if current.Valid {
-		if currentBytes, err := base64.StdEncoding.DecodeString(current.String); err == nil {
-			valid = validate(currentBytes)
-		}
+	if currentBytes, err := base64.StdEncoding.DecodeString(current); err == nil {
+		valid = validate(currentBytes)
 	}
-	if previous.Valid && (!expiresAt.Valid || time.Now().Before(expiresAt.Time)) {
-		if previousBytes, err := base64.StdEncoding.DecodeString(previous.String); err == nil {
-			previousValid := validate(previousBytes)
-			valid = valid || previousValid
+	if validPrevious {
+		if previousBytes, err := base64.StdEncoding.DecodeString(previous); err == nil {
+			valid = validate(previousBytes) || valid
 		}
 	}
 	return valid, nil
 }
 
-// exists checks if a secret key exists in the database
-func (m *Manager) exists(ctx context.Context, key SecretKey) (bool, error) {
-	var count int
+func (m *Manager) currentAndPrevious(ctx context.Context, key SecretKey) (string, string, bool, error) {
+	if reader, ok := m.db.(interface {
+		ReadApplicationSecrets(context.Context) (map[string]string, error)
+	}); ok {
+		secrets, err := reader.ReadApplicationSecrets(ctx)
+		if err != nil {
+			return "", "", false, err
+		}
+		current, exists := secrets[string(key)]
+		if !exists {
+			return "", "", false, sql.ErrNoRows
+		}
+		previous := secrets[string(key)+"_previous"]
+		until := secrets[string(key)+"_previous_until"]
+		if previous == "" || until == "" {
+			return current, previous, false, nil
+		}
+		expiresAt, err := parseSecretTimestamp(until)
+		return current, previous, err == nil && time.Now().Before(expiresAt), nil
+	}
+	var current, previous, until string
 	err := m.db.Read(ctx, func(readCtx context.Context, db dbstore.Reader) error {
-		return db.QueryRowContext(readCtx, "SELECT COUNT(*) FROM app_secrets WHERE key = ?", string(key)).Scan(&count)
+		if err := db.QueryRowContext(readCtx, `SELECT value FROM app_secrets WHERE name = ?`, string(key)).Scan(&current); err != nil {
+			return err
+		}
+		if err := db.QueryRowContext(readCtx, `SELECT value FROM app_secrets WHERE name = ?`, string(key)+"_previous").Scan(&previous); err != nil && err != sql.ErrNoRows {
+			return err
+		}
+		if previous == "" {
+			return nil
+		}
+		if err := db.QueryRowContext(readCtx, `SELECT value FROM app_secrets WHERE name = ?`, string(key)+"_previous_until").Scan(&until); err != nil && err != sql.ErrNoRows {
+			return err
+		}
+		return nil
 	})
 	if err != nil {
-		return false, err
+		return "", "", false, err
 	}
-	return count > 0, nil
+	valid := false
+	if previous != "" && until != "" {
+		expiresAt, err := parseSecretTimestamp(until)
+		valid = err == nil && time.Now().Before(expiresAt)
+	}
+	return current, previous, valid, nil
 }
 
-// generate creates a new secret and stores it
-func (m *Manager) generate(ctx context.Context, key SecretKey) error {
-	secretBytes, err := generateSecretBytes()
-	if err != nil {
+func upsertSecretRow(ctx context.Context, tx *sql.Tx, legacyKey bool, name, value string, updatedAt time.Time) error {
+	var count int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM app_secrets WHERE name = ?`, name).Scan(&count); err != nil {
 		return err
 	}
-
-	err = m.db.Write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO app_secrets (key, value, created_at) VALUES (?, ?, ?)`, string(key), base64.StdEncoding.EncodeToString(secretBytes), time.Now())
+	if count > 0 {
+		_, err := tx.ExecContext(ctx, `UPDATE app_secrets SET value = ?, updated_at = ? WHERE name = ?`, value, updatedAt.Format(time.RFC3339Nano), name)
 		return err
+	}
+	return dbstore.InsertApplicationSecretRow(ctx, tx, legacyKey, name, value, updatedAt.Format(time.RFC3339Nano), false)
+}
+
+func parseSecretTimestamp(value string) (time.Time, error) {
+	for _, layout := range []string{time.RFC3339Nano, "2006-01-02 15:04:05", "2006-01-02 15:04:05-07:00"} {
+		if parsed, err := time.Parse(layout, value); err == nil {
+			return parsed, nil
+		}
+	}
+	return time.Time{}, fmt.Errorf("unsupported timestamp format")
+}
+
+// RetireExpiredPreviousSecrets deletes expired installation and cookie
+// rotation rows during the daily security cleanup task.
+func RetireExpiredPreviousSecrets(ctx context.Context, db Store, now time.Time) (int, error) {
+	retired := 0
+	err := db.Write(ctx, func(tx *sql.Tx) error {
+		for _, name := range []SecretKey{InstallationSecret, CookieSigningKey} {
+			untilName := string(name) + "_previous_until"
+			var until string
+			if err := tx.QueryRowContext(ctx, `SELECT value FROM app_secrets WHERE name = ?`, untilName).Scan(&until); err != nil {
+				if err == sql.ErrNoRows {
+					continue
+				}
+				return err
+			}
+			expiresAt, err := parseSecretTimestamp(until)
+			if err != nil {
+				return fmt.Errorf("parse %s: %w", untilName, err)
+			}
+			if now.Before(expiresAt) {
+				continue
+			}
+			if _, err := tx.ExecContext(ctx, `DELETE FROM app_secrets WHERE name IN (?, ?)`, string(name)+"_previous", untilName); err != nil {
+				return fmt.Errorf("retire previous %s: %w", name, err)
+			}
+			retired++
+		}
+		return nil
 	})
-	return err
+	return retired, err
 }
 
 // generateSecretBytes generates 32 random bytes

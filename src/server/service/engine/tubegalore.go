@@ -62,66 +62,10 @@ func searchTTCache(ctx context.Context, e *BaseEngine, url string) ([]model.Vide
 	}
 
 	var results []model.VideoResult
-	doc.Find("div[data-public-id]").Each(func(i int, s *goquery.Selection) {
-		videoID, exists := s.Attr("data-public-id")
-		if !exists || videoID == "" {
-			return
+	doc.Find("div[data-public-id]").Each(func(_ int, card *goquery.Selection) {
+		if result, ok := parseTTCacheCard(card, e); ok {
+			results = append(results, result)
 		}
-
-		link := s.Find("a").First()
-		href, _ := link.Attr("href")
-		if href == "" {
-			return
-		}
-		href = resolveSourceURL(e.baseURL, href)
-
-		title := parser.ExtractAttr(link, "title")
-		if title == "" {
-			title = parser.CleanText(s.Find(".item-title, .title, h3, h4").First().Text())
-		}
-		// Thumbnail is in the img src (regular src, no lazy loading)
-		img := s.Find("img").First()
-		if title == "" {
-			// Fall back to the thumbnail's alt text, matching the
-			// genericSearch title chain in helpers.go
-			title = parser.ExtractAttr(img, "alt")
-		}
-		if title == "" {
-			title = parser.CleanText(link.Text())
-		}
-		if title == "" {
-			return
-		}
-
-		thumbnail := parser.ExtractAttr(img, "src", "data-src", "data-original")
-		thumbnail = resolveSourceURL(e.baseURL, thumbnail)
-
-		// Preview URL is constructed from the video ID using the ttcache CDN pattern
-		previewURL := fmt.Sprintf("https://c1.ttcache.com/thumbnail/%s/288x162/preview.mp4", videoID)
-
-		// Duration: check text selectors then fall back to data attributes on the container
-		durationText := parser.CleanText(s.Find(".item-duration, .video-duration, .duration, .time, .length, .thumb-icon.video-duration").First().Text())
-		if durationText == "" {
-			// Some ttcache sites put seconds in data-seconds or data-duration on the card
-			durationText = parser.ExtractAttr(s, "data-duration", "data-seconds", "data-length")
-		}
-		duration, durationSeconds := parser.ParseDuration(durationText)
-
-		// Rating badge (e.g. "51%") — normalize via the shared parser helper
-		_, rating := parser.ParseRating(parser.CleanText(s.Find(".rating-badge, .rating, .score").First().Text()))
-
-		results = append(results, model.VideoResult{
-			ID:              GenerateResultID(href, e.Name()),
-			URL:             href,
-			Title:           title,
-			Thumbnail:       thumbnail,
-			PreviewURL:      previewURL,
-			Duration:        duration,
-			DurationSeconds: durationSeconds,
-			Rating:          rating,
-			Source:          e.Name(),
-			SourceDisplay:   e.DisplayName(),
-		})
 	})
 
 	// "preview" equals len(results) because every result gets a
@@ -132,4 +76,55 @@ func searchTTCache(ctx context.Context, e *BaseEngine, url string) ([]model.Vide
 	})
 
 	return results, nil
+}
+
+func parseTTCacheCard(card *goquery.Selection, engine *BaseEngine) (model.VideoResult, bool) {
+	videoID, exists := card.Attr("data-public-id")
+	if !exists || videoID == "" {
+		return model.VideoResult{}, false
+	}
+	link := card.Find("a").First()
+	href := resolveSourceURL(engine.baseURL, parser.ExtractAttr(link, "href"))
+	if href == "" {
+		return model.VideoResult{}, false
+	}
+	title := ttCacheTitle(card, link)
+	if title == "" {
+		return model.VideoResult{}, false
+	}
+	duration, durationSeconds := parser.ParseDuration(ttCacheDurationText(card))
+	return model.VideoResult{
+		ID: GenerateResultID(href, engine.Name()), URL: href, Title: title,
+		Thumbnail:  resolveSourceURL(engine.baseURL, parser.ExtractAttr(card.Find("img").First(), "src", "data-src", "data-original")),
+		PreviewURL: fmt.Sprintf("https://c1.ttcache.com/thumbnail/%s/288x162/preview.mp4", videoID),
+		Duration:   duration, DurationSeconds: durationSeconds,
+		Rating: ttCacheRating(card), Source: engine.Name(), SourceDisplay: engine.DisplayName(),
+	}, true
+}
+
+func ttCacheTitle(card, link *goquery.Selection) string {
+	title := parser.ExtractAttr(link, "title")
+	if title == "" {
+		title = parser.CleanText(card.Find(".item-title, .title, h3, h4").First().Text())
+	}
+	if title == "" {
+		title = parser.ExtractAttr(card.Find("img").First(), "alt")
+	}
+	if title == "" {
+		title = parser.CleanText(link.Text())
+	}
+	return title
+}
+
+func ttCacheDurationText(card *goquery.Selection) string {
+	text := parser.CleanText(card.Find(".item-duration, .video-duration, .duration, .time, .length, .thumb-icon.video-duration").First().Text())
+	if text == "" {
+		text = parser.ExtractAttr(card, "data-duration", "data-seconds", "data-length")
+	}
+	return text
+}
+
+func ttCacheRating(card *goquery.Selection) float64 {
+	_, rating := parser.ParseRating(parser.CleanText(card.Find(".rating-badge, .rating, .score").First().Text()))
+	return rating
 }

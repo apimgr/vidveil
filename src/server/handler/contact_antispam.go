@@ -49,6 +49,11 @@ type contactWindow struct {
 	start time.Time
 	count int
 }
+type contactRateLimit struct {
+	key    string
+	max    int
+	reason string
+}
 type contactDedup struct {
 	digest string
 	seen   time.Time
@@ -70,19 +75,43 @@ func (h *ServerHandler) checkContactRate(r *http.Request, count bool) string {
 	now := time.Now()
 	h.contactMu.Lock()
 	defer h.contactMu.Unlock()
+	h.initializeContactRateState()
+	if reason := h.contactBanReason(ip, isOverlay, now); reason != "" {
+		return reason
+	}
+	h.expireContactRateState(now, window)
+	limits := contactRateLimits(ip, email, cfg)
+	if reason := h.contactRateLimitReason(limits, isOverlay); reason != "" {
+		return reason
+	}
+	if count {
+		h.recordContactRate(limits, isOverlay, now, window)
+	}
+	return ""
+}
+
+func (h *ServerHandler) initializeContactRateState() {
 	if h.contactCounts == nil {
 		h.contactCounts = make(map[string]contactWindow)
 	}
 	if h.contactBans == nil {
 		h.contactBans = make(map[string]time.Time)
 	}
-	if !isOverlay {
-		if until := h.contactBans[ip]; until.After(now) {
-			return "banned"
-		} else if !until.IsZero() {
-			delete(h.contactBans, ip)
-		}
+}
+
+func (h *ServerHandler) contactBanReason(ip string, isOverlay bool, now time.Time) string {
+	if isOverlay {
+		return ""
 	}
+	if until := h.contactBans[ip]; until.After(now) {
+		return "banned"
+	} else if !until.IsZero() {
+		delete(h.contactBans, ip)
+	}
+	return ""
+}
+
+func (h *ServerHandler) expireContactRateState(now time.Time, window time.Duration) {
 	for key, current := range h.contactCounts {
 		if now.Sub(current.start) >= window {
 			delete(h.contactCounts, key)
@@ -93,11 +122,13 @@ func (h *ServerHandler) checkContactRate(r *http.Request, count bool) string {
 			delete(h.contactBans, ip)
 		}
 	}
-	limits := []struct {
-		key    string
-		max    int
-		reason string
-	}{{"ip:" + ip, cfg.PerIP, "rate_ip"}, {"email:" + email, cfg.PerEmail, "rate_email"}, {"global", cfg.Global, "rate_global"}}
+}
+
+func contactRateLimits(ip, email string, cfg config.ContactAntispamConfig) []contactRateLimit {
+	return []contactRateLimit{{"ip:" + ip, cfg.PerIP, "rate_ip"}, {"email:" + email, cfg.PerEmail, "rate_email"}, {"global", cfg.Global, "rate_global"}}
+}
+
+func (h *ServerHandler) contactRateLimitReason(limits []contactRateLimit, isOverlay bool) string {
 	for _, limit := range limits {
 		if limit.reason == "rate_ip" && isOverlay {
 			continue
@@ -110,10 +141,11 @@ func (h *ServerHandler) checkContactRate(r *http.Request, count bool) string {
 			return limit.reason
 		}
 	}
+	return ""
+}
+
+func (h *ServerHandler) recordContactRate(limits []contactRateLimit, isOverlay bool, now time.Time, window time.Duration) {
 	for _, limit := range limits {
-		if !count {
-			break
-		}
 		if limit.max <= 0 || (limit.reason == "rate_ip" && isOverlay) {
 			continue
 		}
@@ -127,7 +159,6 @@ func (h *ServerHandler) checkContactRate(r *http.Request, count bool) string {
 		current.count++
 		h.contactCounts[limit.key] = current
 	}
-	return ""
 }
 
 func (h *ServerHandler) releaseContactRate(r *http.Request) {
@@ -262,6 +293,13 @@ func (h *ServerHandler) issueContactFormToken(r *http.Request) string {
 	mac := hmac.New(sha256.New, secret)
 	_, _ = mac.Write([]byte(message))
 	return fmt.Sprintf("%d.%s.%s", issued, nonce, hex.EncodeToString(mac.Sum(nil)))
+}
+
+func contactFormTokenPlaceholder() string {
+	timestampLength := len(strconv.FormatInt(time.Now().Unix(), 10))
+	length := timestampLength + 1 + base64.RawURLEncoding.EncodedLen(16) + 1 + sha256.Size*2
+	// The placeholder is deliberately invalid and only preserves HEAD metadata.
+	return strings.Repeat("A", length)
 }
 
 func (h *ServerHandler) validContactFormToken(r *http.Request) bool {
@@ -522,6 +560,10 @@ func (h *ServerHandler) contactBlock(r *http.Request, reason string) bool {
 	if err != nil || window <= 0 {
 		window = time.Hour
 	}
+	return h.recordContactStrike(ip, cfg.Strikes, cfg.BanHours, now, window)
+}
+
+func (h *ServerHandler) recordContactStrike(ip string, strikeLimit, banHours int, now time.Time, window time.Duration) bool {
 	h.contactMu.Lock()
 	defer h.contactMu.Unlock()
 	if h.contactStrikes == nil {
@@ -559,11 +601,11 @@ func (h *ServerHandler) contactBlock(r *http.Request, reason string) bool {
 	}
 	strikes = append(strikes, now)
 	h.contactStrikes[ip] = strikes
-	if len(strikes) >= cfg.Strikes && cfg.BanHours > 0 {
+	if len(strikes) >= strikeLimit && banHours > 0 {
 		if _, exists := h.contactBans[ip]; !exists && len(h.contactBans) >= contactStateLimit {
 			evictOldestContactBan(h.contactBans)
 		}
-		h.contactBans[ip] = now.Add(time.Duration(cfg.BanHours) * time.Hour)
+		h.contactBans[ip] = now.Add(time.Duration(banHours) * time.Hour)
 		return true
 	}
 	return false
@@ -607,93 +649,125 @@ func (h *ServerHandler) contactShapeError(r *http.Request, security bool) string
 	if !utf8.ValidString(r.Form.Encode()) {
 		return "shape"
 	}
-	allowed := map[string]bool{
-		"csrf_token": true, "form_token": true, "captcha_id": true, "captcha_answer": true,
-		"g-recaptcha-response": true, "h-captcha-response": true, "captcha_response": true,
-		"website": true, "security_id": true, "step": true, "review_token": true,
-		"confirmed": true, "name": true, "email": true, "subject": true, "message": true,
-		"type": true,
-	}
-	if security {
-		for _, field := range []string{"researcher_gpg", "component", "component_other", "endpoint", "severity", "summary", "steps", "impact", "suggested_fix", "cve_requested", "disclosure_days", "credit_preference", "credit_handle", "disclosure_agreement"} {
-			allowed[field] = true
-		}
-	} else {
-		fieldsByType := map[string][]string{
-			"abuse":   {"reported_url", "reason"},
-			"dmca":    {"reported_url", "copyrighted_work", "good_faith", "accuracy", "signature"},
-			"privacy": {"request_kind"},
-		}
-		fields, ok := fieldsByType[strings.TrimSpace(httputil.FormTextValue(r, "type"))]
-		if !ok {
-			return "shape"
-		}
-		for _, field := range fields {
-			allowed[field] = true
-		}
+	allowed := contactAllowedFields(r, security)
+	if allowed == nil {
+		return "shape"
 	}
 	step := strings.TrimSpace(httputil.FormTextValue(r, "step"))
 	if step != "" && step != "submit" && step != "confirm" && step != "edit" {
 		return "shape"
 	}
-	for key, values := range r.Form {
-		if !allowed[key] || len(values) != 1 && key != "security_id" {
-			return "shape"
-		}
-		for _, value := range values {
-			if !utf8.ValidString(value) {
-				return "shape"
-			}
-			for _, ch := range value {
-				if unicode.Is(unicode.Cf, ch) || ch == 0 {
-					return "shape"
-				}
-			}
-		}
+	if contactFieldsHaveInvalidShape(r.Form, allowed) {
+		return "shape"
 	}
-	required := []string{"name", "email", "subject", "message", "type"}
-	if security {
-		required = []string{"name", "email", "component", "severity", "summary", "steps", "impact", "credit_preference", "disclosure_agreement"}
-	} else {
-		switch httputil.FormTextValue(r, "type") {
-		case "abuse":
-			required = append(required, "reported_url", "reason")
-		case "dmca":
-			required = append(required, "reported_url", "copyrighted_work", "good_faith", "accuracy", "signature")
-		case "privacy":
-			required = append(required, "request_kind")
-		default:
-			return "shape"
-		}
-	}
-	for _, key := range required {
+	for _, key := range contactRequiredFields(r, security) {
 		if strings.TrimSpace(httputil.FormTextValue(r, key)) == "" {
 			return "shape"
 		}
 	}
-	for _, key := range []string{"name", "email"} {
-		for _, ch := range httputil.FormTextValue(r, key) {
-			if unicode.IsControl(ch) {
-				return "shape"
-			}
-		}
-	}
-	for _, ch := range httputil.FormTextValue(r, "subject") {
-		if unicode.IsControl(ch) {
-			return "shape"
-		}
-	}
-	if email := httputil.FormTextValue(r, "email"); email != "" && (strings.ContainsAny(email, ",;<>")) {
-		return "shape"
-	}
-	if httputil.FormTextValue(r, "name") == "" || httputil.FormTextValue(r, "email") == "" {
-		return "shape"
-	}
-	_, err := mail.ParseAddress(httputil.FormTextValue(r, "email"))
-	if err != nil {
+	if contactIdentityHasInvalidShape(r, security) {
 		return "shape"
 	}
 	return ""
+}
+
+func contactAllowedFields(r *http.Request, security bool) map[string]bool {
+	allowed := map[string]bool{
+		"form_token": true, "captcha_id": true, "captcha_answer": true, "captcha_response": true,
+		"step": true, "review_token": true, "confirmed": true, "name": true, "email": true,
+		"security_id": true,
+	}
+	isAPI := strings.HasPrefix(r.URL.Path, "/api/")
+	if isAPI && len(r.PostForm["security_id"]) > 0 {
+		return nil
+	}
+	if !isAPI {
+		allowed["csrf_token"] = true
+		allowed["g-recaptcha-response"] = true
+		allowed["h-captcha-response"] = true
+		allowed["website"] = true
+	}
+	if security {
+		for _, field := range []string{"researcher_gpg", "component", "component_other", "endpoint", "severity", "summary", "steps", "impact", "suggested_fix", "cve_requested", "disclosure_days", "credit_preference", "credit_handle", "disclosure_agreement"} {
+			allowed[field] = true
+		}
+		return allowed
+	}
+	allowed["subject"], allowed["message"], allowed["type"] = true, true, true
+	fieldsByType := map[string][]string{
+		"abuse":   {"reported_url", "reason"},
+		"dmca":    {"reported_url", "copyrighted_work", "good_faith", "accuracy", "signature"},
+		"privacy": {"request_kind"},
+	}
+	fields, ok := fieldsByType[strings.TrimSpace(httputil.FormTextValue(r, "type"))]
+	if !ok {
+		return nil
+	}
+	for _, field := range fields {
+		allowed[field] = true
+	}
+	return allowed
+}
+
+func contactFieldsHaveInvalidShape(form url.Values, allowed map[string]bool) bool {
+	for key, values := range form {
+		if !allowed[key] || len(values) != 1 && key != "security_id" {
+			return true
+		}
+		for _, value := range values {
+			if !utf8.ValidString(value) {
+				return true
+			}
+			for _, ch := range value {
+				if unicode.Is(unicode.Cf, ch) || ch == 0 {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func contactRequiredFields(r *http.Request, security bool) []string {
+	if security {
+		return []string{"name", "email", "component", "severity", "summary", "steps", "impact", "credit_preference", "disclosure_agreement"}
+	}
+	required := []string{"name", "email", "subject", "message", "type"}
+	switch httputil.FormTextValue(r, "type") {
+	case "abuse":
+		return append(required, "reported_url", "reason")
+	case "dmca":
+		return append(required, "reported_url", "copyrighted_work", "good_faith", "accuracy", "signature")
+	case "privacy":
+		return append(required, "request_kind")
+	default:
+		return nil
+	}
+}
+
+func contactIdentityHasInvalidShape(r *http.Request, security bool) bool {
+	for _, key := range []string{"name", "email"} {
+		for _, ch := range httputil.FormTextValue(r, key) {
+			if unicode.IsControl(ch) {
+				return true
+			}
+		}
+	}
+	if !security {
+		for _, ch := range httputil.FormTextValue(r, "subject") {
+			if unicode.IsControl(ch) {
+				return true
+			}
+		}
+	}
+	email := httputil.FormTextValue(r, "email")
+	if email == "" || strings.ContainsAny(email, ",;<>") {
+		return true
+	}
+	if _, err := mail.ParseAddress(email); err != nil {
+		return true
+	}
+	return httputil.FormTextValue(r, "name") == ""
 }
 
 func (h *ServerHandler) contactHoneypotFilled(r *http.Request) bool {

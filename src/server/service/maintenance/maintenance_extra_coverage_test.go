@@ -21,6 +21,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/apimgr/vidveil/src/config"
 )
 
 // buildTestBackupArchive constructs a minimal gzip+tar backup archive with the
@@ -361,6 +363,82 @@ func TestBackupRestoresConfiguredSyslogTLSFilesWithoutIncludeSSL(t *testing.T) {
 				t.Errorf("restored client key mode = %04o, want 0600", got)
 			}
 		}
+	}
+}
+
+func TestBackupRestoresConfiguredExternalManualSSLFilesWithoutIncludeSSL(t *testing.T) {
+	m, tmp := newMaintMgrWithTempDirs(t)
+	setMaintenanceTestDiskSpace(m)
+	m.paths.SSL = filepath.Join(m.paths.Config, "ssl")
+	externalDir := filepath.Join(tmp, "external")
+	if err := os.MkdirAll(externalDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	certPath := filepath.Join(externalDir, "server.pem")
+	keyPath := filepath.Join(externalDir, "server-key.pem")
+	if err := os.WriteFile(certPath, []byte("manual certificate"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyPath, []byte("manual private key"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	serverConfig := fmt.Sprintf("ssl:\n  cert: %q\n  key: %q\n", certPath, keyPath)
+	if err := os.WriteFile(filepath.Join(m.paths.Config, "server.yml"), []byte(serverConfig), 0600); err != nil {
+		t.Fatal(err)
+	}
+	outFile := filepath.Join(tmp, "backup_external_ssl.tar.gz")
+	if err := m.BackupWithOptions(BackupOptions{Filename: outFile}); err != nil {
+		t.Fatalf("BackupWithOptions: %v", err)
+	}
+	data, err := os.ReadFile(outFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	archive, err := loadRestoreArchive(data)
+	if err != nil {
+		t.Fatalf("load backup archive: %v", err)
+	}
+	archived := make(map[string]string)
+	for _, file := range archive.files {
+		content, err := restoreEntryBytes(file)
+		if err != nil {
+			t.Fatalf("read archive entry %q: %v", file.name, err)
+		}
+		archived[file.name] = string(content)
+	}
+	if archived["ssl-external/cert.pem"] != "manual certificate" || archived["ssl-external/key.pem"] != "manual private key" {
+		t.Fatal("external TLS archive entries are missing the configured certificate and key")
+	}
+
+	restoreRoot := filepath.Join(tmp, "external_ssl_restore")
+	m2 := NewMaintenanceManager(filepath.Join(restoreRoot, "config"), filepath.Join(restoreRoot, "data"), "1.0.0")
+	if err := m2.RestoreWithPassword(outFile, ""); err != nil {
+		t.Fatalf("RestoreWithPassword: %v", err)
+	}
+	restoredCert := filepath.Join(m2.paths.Config, "ssl", "external-cert.pem")
+	restoredKey := filepath.Join(m2.paths.Config, "ssl", "external-key.pem")
+	for path, want := range map[string]string{restoredCert: "manual certificate", restoredKey: "manual private key"} {
+		got, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read restored TLS file %q: %v", path, err)
+		}
+		if string(got) != want {
+			t.Errorf("restored TLS file %q = %q, want %q", path, got, want)
+		}
+	}
+	keyInfo, err := os.Stat(restoredKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if keyInfo.Mode().Perm() != 0600 {
+		t.Errorf("restored key mode = %04o, want 0600", keyInfo.Mode().Perm())
+	}
+	gotConfig, _, err := config.LoadAppConfig(m2.paths.Config, m2.paths.Data)
+	if err != nil {
+		t.Fatalf("load restored config: %v", err)
+	}
+	if gotConfig.Server.SSL.Cert != restoredCert || gotConfig.Server.SSL.Key != restoredKey {
+		t.Errorf("restored SSL paths = %q/%q, want %q/%q", gotConfig.Server.SSL.Cert, gotConfig.Server.SSL.Key, restoredCert, restoredKey)
 	}
 }
 

@@ -4,6 +4,7 @@
 package theme
 
 import (
+	"errors"
 	"strings"
 	"testing"
 )
@@ -83,11 +84,12 @@ func TestGetColorPaletteLight(t *testing.T) {
 	}
 }
 
-// "auto" must return a non-empty palette regardless of system state.
-func TestGetColorPaletteAuto(t *testing.T) {
-	p := GetColorPalette("auto")
+// "system" must return a non-empty palette from the terminal background.
+func TestGetColorPaletteSystem(t *testing.T) {
+	t.Setenv("COLORFGBG", "15;0")
+	p := GetColorPalette("system")
 	if p.Background == "" {
-		t.Error("GetColorPalette(\"auto\").Background is empty, want non-empty")
+		t.Error("GetColorPalette(\"system\").Background is empty, want non-empty")
 	}
 }
 
@@ -99,14 +101,15 @@ func TestGetColorPaletteEmptyIsDefault(t *testing.T) {
 	}
 }
 
-// "auto" with light GTK_THEME must return the ThemePaletteLight palette.
-func TestGetColorPaletteAutoLight(t *testing.T) {
-	t.Setenv("GTK_THEME", "Adwaita")
-	t.Setenv("QT_QPA_PLATFORMTHEME", "")
-	t.Setenv("COLOR_SCHEME", "")
-	p := GetColorPalette("auto")
+// The final COLORFGBG field selects the light palette even when desktop hints disagree.
+func TestGetColorPaletteSystemLight(t *testing.T) {
+	t.Setenv("COLORFGBG", "15;7")
+	t.Setenv("GTK_THEME", "Adwaita:dark")
+	t.Setenv("QT_QPA_PLATFORMTHEME", "dark")
+	t.Setenv("COLOR_SCHEME", "prefer-dark")
+	p := GetColorPalette("system")
 	if p.Background != ThemePaletteLight.Background {
-		t.Errorf("GetColorPalette(\"auto\") with GTK_THEME=Adwaita = Background %q, want ThemePaletteLight (%q)", p.Background, ThemePaletteLight.Background)
+		t.Errorf("GetColorPalette(\"system\") with COLORFGBG background 7 = %q, want ThemePaletteLight (%q)", p.Background, ThemePaletteLight.Background)
 	}
 }
 
@@ -144,22 +147,21 @@ func TestGetColorPaletteNameEmptyIsDefault(t *testing.T) {
 	}
 }
 
-// "auto" must return either "dark" or "light" — never empty.
-func TestGetColorPaletteNameAutoNotEmpty(t *testing.T) {
-	got := GetColorPaletteName("auto")
+// "system" resolves to a concrete palette name.
+func TestGetColorPaletteNameSystem(t *testing.T) {
+	t.Setenv("COLORFGBG", "15;7")
+	got := GetColorPaletteName("system")
 	if got != "dark" && got != "light" {
-		t.Errorf("GetColorPaletteName(\"auto\") = %q, want \"dark\" or \"light\"", got)
+		t.Errorf("GetColorPaletteName(\"system\") = %q, want \"dark\" or \"light\"", got)
 	}
 }
 
-// "auto" with light GTK_THEME must return "light".
-func TestGetColorPaletteNameAutoLight(t *testing.T) {
-	t.Setenv("GTK_THEME", "Adwaita")
-	t.Setenv("QT_QPA_PLATFORMTHEME", "")
-	t.Setenv("COLOR_SCHEME", "")
-	got := GetColorPaletteName("auto")
+// A light terminal background resolves to the light palette name.
+func TestGetColorPaletteNameSystemLight(t *testing.T) {
+	t.Setenv("COLORFGBG", "15;7")
+	got := GetColorPaletteName("system")
 	if got != "light" {
-		t.Errorf("GetColorPaletteName(\"auto\") with GTK_THEME=Adwaita = %q, want \"light\"", got)
+		t.Errorf("GetColorPaletteName(\"system\") = %q, want \"light\"", got)
 	}
 }
 
@@ -295,72 +297,38 @@ func TestDetectSystemDarkNoPanic(t *testing.T) {
 
 // --- detectLinuxDark ---
 
-// GTK_THEME containing ":dark" must be detected as dark.
-func TestDetectLinuxDarkGTKThemeDark(t *testing.T) {
-	t.Setenv("GTK_THEME", "Adwaita:dark")
-	t.Setenv("COLOR_SCHEME", "")
-	t.Setenv("QT_QPA_PLATFORMTHEME", "")
-	if !detectLinuxDark() {
-		t.Error("detectLinuxDark() = false for GTK_THEME=Adwaita:dark, want true")
+func TestLinuxThemeIsDarkUsesGSettingsOutput(t *testing.T) {
+	if !linuxThemeIsDark([]byte("'prefer-dark'"), nil) {
+		t.Error("linuxThemeIsDark(prefer-dark) = false, want dark")
+	}
+	if linuxThemeIsDark([]byte("'prefer-light'"), nil) {
+		t.Error("linuxThemeIsDark(prefer-light) = true, want light")
+	}
+	if !linuxThemeIsDark(nil, errors.New("gsettings failed")) {
+		t.Error("linuxThemeIsDark(command failure) = false, want dark fallback")
 	}
 }
 
-// GTK_THEME without "dark" must be detected as light.
-func TestDetectLinuxDarkGTKThemeLight(t *testing.T) {
-	t.Setenv("GTK_THEME", "Adwaita")
-	t.Setenv("COLOR_SCHEME", "")
-	t.Setenv("QT_QPA_PLATFORMTHEME", "")
-	if detectLinuxDark() {
-		t.Error("detectLinuxDark() = true for GTK_THEME=Adwaita (no dark), want false")
+func TestResolveTerminalThemeUsesColorFGBG(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		value     string
+		wantTheme string
+	}{
+		{name: "dark background", value: "15;6", wantTheme: "dark"},
+		{name: "light background", value: "15;7", wantTheme: "light"},
+		{name: "upper light background", value: "15;15", wantTheme: "light"},
+		{name: "missing", value: "", wantTheme: "dark"},
+		{name: "malformed", value: "15;x", wantTheme: "dark"},
+		{name: "out of range", value: "15;16", wantTheme: "dark"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Setenv("COLORFGBG", test.value)
+			if got := ResolveTerminalTheme("system"); got != test.wantTheme {
+				t.Errorf("ResolveTerminalTheme(system) = %q, want %q", got, test.wantTheme)
+			}
+		})
 	}
-}
-
-// COLOR_SCHEME=prefer-dark with no GTK_THEME set must be detected as dark.
-func TestDetectLinuxDarkColorScheme(t *testing.T) {
-	t.Setenv("GTK_THEME", "")
-	t.Setenv("QT_QPA_PLATFORMTHEME", "")
-	t.Setenv("COLOR_SCHEME", "prefer-dark")
-	if !detectLinuxDark() {
-		t.Error("detectLinuxDark() = false for COLOR_SCHEME=prefer-dark, want true")
-	}
-}
-
-// QT_QPA_PLATFORMTHEME containing "dark" with no GTK_THEME must be detected as dark.
-func TestDetectLinuxDarkQTPlatformThemeDark(t *testing.T) {
-	t.Setenv("GTK_THEME", "")
-	t.Setenv("QT_QPA_PLATFORMTHEME", "darktheme")
-	t.Setenv("COLOR_SCHEME", "")
-	if !detectLinuxDark() {
-		t.Error("detectLinuxDark() = false for QT_QPA_PLATFORMTHEME=darktheme, want true")
-	}
-}
-
-// QT_QPA_PLATFORMTHEME without "dark" with no GTK_THEME must fall through.
-func TestDetectLinuxDarkQTPlatformThemeLight(t *testing.T) {
-	t.Setenv("GTK_THEME", "")
-	t.Setenv("QT_QPA_PLATFORMTHEME", "breeze")
-	t.Setenv("COLOR_SCHEME", "")
-	// breeze contains no "dark", so it returns false from the QT check.
-	// Then falls to default (true) — but we can't assert the final value
-	// without controlling gsettings. Just verify no panic.
-	_ = detectLinuxDark()
-}
-
-// No env vars set must fall through to the default (true = dark).
-func TestDetectLinuxDarkDefaultFallback(t *testing.T) {
-	t.Setenv("GTK_THEME", "")
-	t.Setenv("QT_QPA_PLATFORMTHEME", "")
-	t.Setenv("COLOR_SCHEME", "")
-	// gsettings is unlikely to be installed or configured in CI, so the function
-	// falls through to the hard-coded default (true).
-	// We cannot assert a deterministic result when gsettings IS available and
-	// returns a non-dark theme, so we only verify no panic occurs.
-	defer func() {
-		if r := recover(); r != nil {
-			t.Errorf("detectLinuxDark() panicked with no env vars: %v", r)
-		}
-	}()
-	_ = detectLinuxDark()
 }
 
 // detectMacOSDark runs the "defaults" command which is not present on Linux CI,

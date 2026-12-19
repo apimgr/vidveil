@@ -35,6 +35,7 @@ func TestExportablePreferenceQuery_ReflectsCookies(t *testing.T) {
 	req.AddCookie(&http.Cookie{Name: "theme", Value: "light"})
 	req.AddCookie(&http.Cookie{Name: "lang", Value: "fr"})
 	req.AddCookie(&http.Cookie{Name: resultsPerPageCookieName, Value: "50"})
+	req.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.QueryEscape(`{"preferences":true}`)})
 
 	q := h.exportablePreferenceQuery(req)
 	if q != "lang=fr&theme=light&vidveil_pref_results_per_page=50" {
@@ -61,6 +62,7 @@ func TestEngineSelectionPreference_ExportsAndImportsAllEngines(t *testing.T) {
 	}
 
 	exportRequest := httptest.NewRequest(http.MethodGet, "/server/preferences/sync", nil)
+	exportRequest.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.QueryEscape(`{"preferences":true}`)})
 	exportRequest.AddCookie(&http.Cookie{Name: engineSelectionCookieName, Value: "1"})
 	exportRequest.AddCookie(&http.Cookie{Name: engineSelectionValueCookieName, Value: packed})
 	exported, err := url.ParseQuery(h.exportablePreferenceQuery(exportRequest))
@@ -73,11 +75,13 @@ func TestEngineSelectionPreference_ExportsAndImportsAllEngines(t *testing.T) {
 
 	importURL := "/server/preferences/sync/import?" + exported.Encode()
 	importResponse := httptest.NewRecorder()
-	h.PreferencesImport(importResponse, httptest.NewRequest(http.MethodGet, importURL, nil))
+	importRequest := httptest.NewRequest(http.MethodGet, importURL, nil)
+	importRequest.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.QueryEscape(`{"preferences":true}`)})
+	h.PreferencesImport(importResponse, importRequest)
 	if importResponse.Code != http.StatusSeeOther {
 		t.Fatalf("import status = %d, want %d", importResponse.Code, http.StatusSeeOther)
 	}
-	importRequest := httptest.NewRequest(http.MethodGet, "/search?q=test", nil)
+	importRequest = httptest.NewRequest(http.MethodGet, "/search?q=test", nil)
 	for _, cookie := range importResponse.Result().Cookies() {
 		importRequest.AddCookie(cookie)
 	}
@@ -182,6 +186,7 @@ func TestPreferencesImport_ValidQueryParams_SetsCookiesAndRedirects(t *testing.T
 	h := newRenderTestHandler()
 	rr := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/server/preferences/sync/import?theme=light&lang=es", nil)
+	req.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.QueryEscape(`{"preferences":true}`)})
 
 	h.PreferencesImport(rr, req)
 
@@ -205,6 +210,7 @@ func TestPreferencesImport_ValidCode_SetsCookiesAndRedirects(t *testing.T) {
 	rr := httptest.NewRecorder()
 	code := base64.RawURLEncoding.EncodeToString([]byte("theme=dark&lang=de"))
 	req := httptest.NewRequest(http.MethodGet, "/server/preferences/sync/import?code="+code, nil)
+	req.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.QueryEscape(`{"preferences":true}`)})
 
 	h.PreferencesImport(rr, req)
 
@@ -226,6 +232,7 @@ func TestPreferencesSyncSaveAppliesCodeAndRedirectsToSyncPage(t *testing.T) {
 	form := url.Values{"code": {code}}
 	req := httptest.NewRequest(http.MethodPost, "/server/preferences/sync", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.QueryEscape(`{"preferences":true}`)})
 	response := httptest.NewRecorder()
 	h.PreferencesSyncSave(response, req)
 	if response.Code != http.StatusSeeOther || response.Header().Get("Location") != "/server/preferences/sync" || response.Header().Get("Cache-Control") != "no-store" {
@@ -255,6 +262,7 @@ func TestPreferencesImport_IsAdditiveAndIgnoresNonPreferenceCookies(t *testing.T
 	h := newRenderTestHandler()
 	rr := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/server/preferences/sync/import?theme=light&cookie_consent=all&vidveil_build=build&owner_token=secret&vidveil_pref_proxy_images=0", nil)
+	req.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.QueryEscape(`{"preferences":true}`)})
 	req.AddCookie(&http.Cookie{Name: "lang", Value: "fr"})
 	req.AddCookie(&http.Cookie{Name: resultsPerPageCookieName, Value: "50"})
 
@@ -303,6 +311,7 @@ func TestPreferencesImport_InvalidTheme_DropsThemeSilently(t *testing.T) {
 	h := newRenderTestHandler()
 	rr := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/server/preferences/sync/import?theme=not-a-theme&lang=en", nil)
+	req.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.QueryEscape(`{"preferences":true}`)})
 
 	h.PreferencesImport(rr, req)
 
@@ -320,6 +329,7 @@ func TestPreferencesImport_UnsupportedLang_DropsLangSilently(t *testing.T) {
 	h := newRenderTestHandler()
 	rr := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/server/preferences/sync/import?theme=dark&lang=xx-not-real", nil)
+	req.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.QueryEscape(`{"preferences":true}`)})
 
 	h.PreferencesImport(rr, req)
 
@@ -342,8 +352,8 @@ func TestPreferencesImport_NoReferer_RedirectsToPreferences(t *testing.T) {
 
 	h.PreferencesImport(rr, req)
 
-	if loc := rr.Header().Get("Location"); loc != "/" {
-		t.Errorf("PreferencesImport no referer: Location = %q, want /", loc)
+	if loc := rr.Header().Get("Location"); loc != "/server/preferences?consent_required=1" {
+		t.Errorf("PreferencesImport without consent: Location = %q, want consent notice", loc)
 	}
 	if rr.Body.Len() != 0 || rr.Header().Get("Cache-Control") != "no-store" {
 		t.Errorf("import response must be bodyless and no-store")
@@ -355,6 +365,7 @@ func TestPreferencesImport_ValidReferer_RedirectsToReferer(t *testing.T) {
 	rr := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/server/preferences/sync/import?theme=dark", nil)
 	req.Header.Set("Referer", "/search?q=test")
+	req.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.QueryEscape(`{"preferences":true}`)})
 
 	h.PreferencesImport(rr, req)
 
@@ -371,6 +382,7 @@ func TestPreferencesImport_RefererIsImportPage_FallsBackToPreferences(t *testing
 	rr := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/server/preferences/sync/import?theme=dark", nil)
 	req.Header.Set("Referer", "/server/preferences/sync/import")
+	req.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.QueryEscape(`{"preferences":true}`)})
 
 	h.PreferencesImport(rr, req)
 
@@ -384,6 +396,7 @@ func TestPreferencesImport_RefererIsExportPage_FallsBackToPreferences(t *testing
 	rr := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/server/preferences/sync/import?theme=dark", nil)
 	req.Header.Set("Referer", "/server/preferences/sync")
+	req.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.QueryEscape(`{"preferences":true}`)})
 
 	h.PreferencesImport(rr, req)
 

@@ -210,61 +210,20 @@ func (s *BlocklistService) UpdateForce(ctx context.Context) error {
 	return s.update(ctx, true)
 }
 
-func (s *BlocklistService) update(ctx context.Context, force bool) (retErr error) {
+func (s *BlocklistService) update(ctx context.Context, force bool) error {
 	// Check if blocklists are enabled in config
 	if s.appConfig == nil || !s.appConfig.Server.Security.Blocklists.Enabled || (!s.appConfig.Server.Security.Blocklists.AutoUpdate && !force && !s.NeedsInitialUpdate()) {
 		return nil
 	}
 
-	sources := s.sources()
 	var failures []string
-
-	for _, source := range sources {
+	for _, source := range s.sources() {
 		if !source.Enabled {
 			continue
 		}
-
-		attemptPath := filepath.Join(s.dataDir, source.ID+".last_attempt")
-		if !force {
-			if data, err := os.ReadFile(attemptPath); err == nil {
-				if attempted, parseErr := time.Parse(time.RFC3339, strings.TrimSpace(string(data))); parseErr == nil && time.Since(attempted) < time.Hour {
-					continue
-				}
-			}
+		if err := s.updateSource(ctx, source, force); err != nil {
+			failures = append(failures, err.Error())
 		}
-		if err := atomicBlocklistWrite(attemptPath, []byte(time.Now().UTC().Format(time.RFC3339)), 0600); err != nil {
-			failures = append(failures, fmt.Sprintf("%s: record update attempt: %v", source.ID, err))
-			continue
-		}
-		if err := s.downloadAndParse(ctx, source); err != nil {
-			var statusErr *sourcehealth.HTTPStatusError
-			if errors.As(err, &statusErr) && (statusErr.StatusCode == http.StatusNotFound || statusErr.StatusCode == http.StatusGone) && s.logger != nil {
-				sourcehealth.ReportGone(source.ID, source.URL, statusErr.StatusCode, time.Now(), s.logger.Warn)
-			}
-			s.mu.Lock()
-			if s.updateFailed == nil {
-				s.updateFailed = make(map[string]bool)
-			}
-			if s.lastError == nil {
-				s.lastError = make(map[string]string)
-			}
-			s.updateFailed[source.ID] = true
-			if errors.Is(err, errBlocklistTooLarge) {
-				s.lastError[source.ID] = "too_large"
-			} else {
-				s.lastError[source.ID] = "update_failed"
-			}
-			s.mu.Unlock()
-			failures = append(failures, fmt.Sprintf("%s: %v", source.ID, err))
-			continue
-		}
-		s.mu.Lock()
-		if s.updateFailed == nil {
-			s.updateFailed = make(map[string]bool)
-		}
-		s.updateFailed[source.ID] = false
-		delete(s.lastError, source.ID)
-		s.mu.Unlock()
 	}
 
 	if len(failures) > 0 {
@@ -272,6 +231,67 @@ func (s *BlocklistService) update(ctx context.Context, force bool) (retErr error
 	}
 
 	return nil
+}
+
+func (s *BlocklistService) updateSource(ctx context.Context, source config.BlocklistSource, force bool) error {
+	attemptPath := filepath.Join(s.dataDir, source.ID+".last_attempt")
+	if !force && blocklistAttemptIsRecent(attemptPath) {
+		return nil
+	}
+	if err := atomicBlocklistWrite(attemptPath, []byte(time.Now().UTC().Format(time.RFC3339)), 0600); err != nil {
+		return fmt.Errorf("%s: record update attempt: %w", source.ID, err)
+	}
+	if err := s.downloadAndParse(ctx, source); err != nil {
+		s.reportGoneSource(source, err)
+		s.recordSourceUpdateFailure(source.ID, err)
+		return fmt.Errorf("%s: %w", source.ID, err)
+	}
+	s.recordSourceUpdateSuccess(source.ID)
+	return nil
+}
+
+func blocklistAttemptIsRecent(attemptPath string) bool {
+	data, err := os.ReadFile(attemptPath)
+	if err != nil {
+		return false
+	}
+	attempted, err := time.Parse(time.RFC3339, strings.TrimSpace(string(data)))
+	return err == nil && time.Since(attempted) < time.Hour
+}
+
+func (s *BlocklistService) reportGoneSource(source config.BlocklistSource, err error) {
+	var statusErr *sourcehealth.HTTPStatusError
+	if !errors.As(err, &statusErr) || (statusErr.StatusCode != http.StatusNotFound && statusErr.StatusCode != http.StatusGone) || s.logger == nil {
+		return
+	}
+	sourcehealth.ReportGone(source.ID, source.URL, statusErr.StatusCode, time.Now(), s.logger.Warn)
+}
+
+func (s *BlocklistService) recordSourceUpdateFailure(sourceID string, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.updateFailed == nil {
+		s.updateFailed = make(map[string]bool)
+	}
+	if s.lastError == nil {
+		s.lastError = make(map[string]string)
+	}
+	s.updateFailed[sourceID] = true
+	if errors.Is(err, errBlocklistTooLarge) {
+		s.lastError[sourceID] = "too_large"
+		return
+	}
+	s.lastError[sourceID] = "update_failed"
+}
+
+func (s *BlocklistService) recordSourceUpdateSuccess(sourceID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.updateFailed == nil {
+		s.updateFailed = make(map[string]bool)
+	}
+	s.updateFailed[sourceID] = false
+	delete(s.lastError, sourceID)
 }
 
 func (s *BlocklistService) sources() []config.BlocklistSource {

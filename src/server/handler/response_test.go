@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	"github.com/apimgr/vidveil/src/common/i18n"
+	"github.com/apimgr/vidveil/src/server/service/database"
 )
 
 func TestAPIErrorCallsitesUseTranslationKeys(t *testing.T) {
@@ -193,6 +194,29 @@ func TestSendError(t *testing.T) {
 	}
 	if body["error"] != CodeNotFound {
 		t.Errorf("body[error] = %v, want %q", body["error"], CodeNotFound)
+	}
+}
+
+func TestSendDatabaseWriteErrorDuringMirrorSync(t *testing.T) {
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/favorites", nil)
+	request.Header.Set("Accept", "application/json")
+	recorder := httptest.NewRecorder()
+	if !sendDatabaseWriteError(recorder, request, database.ErrDatabaseSyncInProgress) {
+		t.Fatal("database sync error was not handled")
+	}
+	if recorder.Code != http.StatusServiceUnavailable || recorder.Header().Get("Retry-After") != "5" {
+		t.Fatalf("response = %d, Retry-After %q; want 503 and 5", recorder.Code, recorder.Header().Get("Retry-After"))
+	}
+	var response APIResponse
+	if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if response.Error != CodeMaintenance {
+		t.Fatalf("error = %q; want %q", response.Error, CodeMaintenance)
+	}
+	details, ok := response.Details.(map[string]interface{})
+	if !ok || details["reason"] != "database_sync" {
+		t.Fatalf("details = %#v; want reason database_sync", response.Details)
 	}
 }
 

@@ -23,7 +23,8 @@
             <section class="section-card stack" aria-labelledby="health-guidance-title">
                 <h2 class="section-card-title" id="health-guidance-title">{{ t "healthz.system_health" }}</h2>
                 {{if .DegradedReasons}}
-                <ul aria-label="{{ t "healthz.degraded_reasons" }}">{{range .DegradedReasons}}<li>{{.Label}}</li>{{end}}</ul>
+                <h3>{{ t "health.degraded_reasons_title" }}</h3>
+                <ul aria-label="{{ t "health.degraded_reasons_title" }}">{{range .DegradedReasons}}<li>{{.Label}}</li>{{end}}</ul>
                 {{end}}
                 {{if .Maintenance}}
                 <h3>{{ t "healthz.maintenance_title" }}</h3>
@@ -34,6 +35,10 @@
                 {{else}}
                 <p>{{ t "healthz.maintenance_manual" }}</p>
                 {{end}}
+                {{end}}
+                {{if .PendingRestart}}
+                <h3>{{ t "healthz.restart_label" }} {{ t "healthz.restart_required" }}</h3>
+                <ul>{{range .RestartReasons}}<li><code>{{.}}</code></li>{{end}}</ul>
                 {{end}}
             </section>
             {{end}}
@@ -51,30 +56,32 @@
                     <li class="feature-enabled">🧅 {{ t "healthz.tor_label" }} <span class="badge status-{{if eq .Features.TorStatus "unavailable"}}degraded{{else if eq .Features.TorStatus "disabled"}}disabled{{else}}ok{{end}}">{{.Features.TorStatus}}</span>{{if .Features.TorOnionAddr}} — <code>{{.Features.TorOnionAddr}}</code>{{end}}</li>
                     <li class="feature-enabled">🔗 {{ t "healthz.i2p_label" }} <span class="badge status-{{if eq .Features.I2PStatus "unavailable"}}degraded{{else if eq .Features.I2PStatus "disabled"}}disabled{{else}}ok{{end}}">{{.Features.I2PStatus}}</span>{{if .Features.I2PAddress}} — <code>{{.Features.I2PAddress}}</code>{{end}}</li>
                     <li class="feature-enabled">🌍 {{ t "healthz.geoip_label" }} <span class="badge badge-success">{{ t "healthz.always_active" }}</span></li>
+                    {{if .Features.DatabaseFallbackAvailable}}<li class="feature-enabled">🗄️ {{ t "healthz.database_mirror_fallback" }} <span class="badge {{if .Features.DatabaseFallback}}status-warning">⚠️ {{ t "healthz.status_degraded" }}{{else}}status-ok">✅ {{ t "healthz.status_healthy" }}{{end}}</span></li>{{end}}
                 </ul>
             </section>
             <section class="section-card" aria-labelledby="health-checks-title">
                 <h2 class="section-card-title" id="health-checks-title">{{ t "healthz.component_status_title" }}</h2>
                 <dl>
-                    <dt>{{ t "healthz.database_label" }}</dt><dd><span class="badge status-{{.Checks.Database}}">{{.Checks.DatabaseText}}</span></dd>
-                    <dt>{{ t "healthz.cache_label" }}</dt><dd><span class="badge status-{{.Checks.Cache}}">{{.Checks.CacheText}}</span></dd>
-                    <dt>{{ t "healthz.disk_label" }}</dt><dd><span class="badge status-{{.Checks.Disk}}">{{.Checks.DiskText}}</span></dd>
-                    <dt>{{ t "healthz.scheduler_label" }}</dt><dd><span class="badge status-{{.Checks.Scheduler}}">{{.Checks.SchedulerText}}</span></dd>
-                    {{if .Checks.Tor}}<dt>{{ t "healthz.tor_label" }}</dt><dd><span class="badge status-{{.Checks.Tor}}">{{.Checks.TorText}}</span></dd>{{end}}
-                    {{if .Checks.I2P}}<dt>{{ t "healthz.i2p_label" }}</dt><dd><span class="badge status-{{.Checks.I2P}}">{{.Checks.I2PText}}</span></dd>{{end}}
-                    {{range .Checks.Datasets}}<dt>{{.Label}}</dt><dd><span class="badge status-{{.Status}}">{{.StatusText}}</span></dd>{{end}}
+                    <dt>{{ t "health.check.database" }}</dt><dd>{{if eq .Checks.Database "ok"}}<span class="status status-ok">✅ {{.Checks.DatabaseText}}</span>{{else if eq .Checks.Database "degraded"}}<span class="status status-warning">⚠️ {{.Checks.DatabaseText}}</span>{{else}}<span class="status status-error">❌ {{.Checks.DatabaseText}}</span>{{end}}</dd>
+                    <dt>{{ t "health.check.cache" }}</dt><dd>{{if eq .Checks.Cache "ok"}}<span class="status status-ok">✅ {{.Checks.CacheText}}</span>{{else if eq .Checks.Cache "degraded"}}<span class="status status-warning">⚠️ {{.Checks.CacheText}}</span>{{else}}<span class="status status-error">❌ {{.Checks.CacheText}}</span>{{end}}</dd>
+                    <dt>{{ t "health.check.disk" }}</dt><dd>{{if eq .Checks.Disk "ok"}}<span class="status status-ok">✅ {{.Checks.DiskText}}</span>{{else if eq .Checks.Disk "degraded"}}<span class="status status-warning">⚠️ {{.Checks.DiskText}}</span>{{else}}<span class="status status-error">❌ {{.Checks.DiskText}}</span>{{end}}</dd>
+                    <dt>{{ t "health.check.scheduler" }}</dt><dd>{{if eq .Checks.Scheduler "ok"}}<span class="status status-ok">✅ {{.Checks.SchedulerText}}</span>{{else if eq .Checks.Scheduler "degraded"}}<span class="status status-warning">⚠️ {{.Checks.SchedulerText}}</span>{{else}}<span class="status status-error">❌ {{.Checks.SchedulerText}}</span>{{end}}</dd>
+                    {{if .Checks.Tor}}<dt>{{ t "health.check.tor" }}</dt><dd>{{if eq .Checks.Tor "ok"}}<span class="status status-ok">✅ {{.Checks.TorText}}</span>{{else if eq .Checks.Tor "degraded"}}<span class="status status-warning">⚠️ {{.Checks.TorText}}</span>{{else}}<span class="status status-error">❌ {{.Checks.TorText}}</span>{{end}}</dd>{{end}}
+                    {{if .Checks.I2P}}<dt>{{ t "health.check.i2p" }}</dt><dd>{{if eq .Checks.I2P "ok"}}<span class="status status-ok">✅ {{.Checks.I2PText}}</span>{{else if eq .Checks.I2P "degraded"}}<span class="status status-warning">⚠️ {{.Checks.I2PText}}</span>{{else}}<span class="status status-error">❌ {{.Checks.I2PText}}</span>{{end}}</dd>{{end}}
+                    {{range .Checks.Datasets}}<dt>{{.Label}}</dt><dd>{{if eq .Status "ok"}}<span class="status status-ok">✅ {{.StatusText}}</span>{{else if eq .Status "degraded"}}<span class="status status-warning">⚠️ {{.StatusText}}</span>{{else}}<span class="status status-error">❌ {{.StatusText}}</span>{{end}}</dd>{{end}}
                 </dl>
             </section>
             <section class="section-card" aria-labelledby="health-statistics-title">
                 <h2 class="section-card-title" id="health-statistics-title">{{ t "healthz.statistics_title" }}</h2>
-                <dl><dt>{{ t "healthz.requests_total_label" }}</dt><dd>{{.Stats.RequestsTotal}}</dd><dt>{{ t "healthz.requests_24h_label" }}</dt><dd>{{.Stats.Requests24h}}</dd><dt>{{ t "healthz.active_connections_label" }}</dt><dd>{{.Stats.ActiveConnections}}</dd>{{range .Stats.Registered}}<dt>{{.Label}}</dt><dd>{{.Value}}</dd>{{end}}</dl>
+                <dl class="info-list stats-grid"><dt>📥 {{ t "healthz.requests_total_label" }}</dt><dd>{{.Stats.RequestsTotal}}</dd><dt>📅 {{ t "healthz.requests_24h_label" }}</dt><dd>{{.Stats.Requests24h}}</dd><dt>🔌 {{ t "healthz.active_connections_label" }}</dt><dd>{{.Stats.ActiveConnections}}</dd>{{range .Stats.Registered}}<dt>🔎 {{.Label}}</dt><dd>{{.Value}}</dd>{{end}}</dl>
             </section>
             <div class="text-muted health-checked">
-                <p>{{ t "healthz.last_checked" }} <time datetime="{{.Timestamp}}">{{.TimestampDisplay}}</time></p>
+                <p>{{ t "healthz.last_checked" }} <time id="hz-timestamp" datetime="{{.Timestamp}}">{{.TimestampDisplay}}</time> · <a href="/server/healthz">{{ t "action.refresh" }}</a></p>
             </div>
         </div>
     </main>
     {{template "public/footer" .}}
+    {{template "public/scripts" .}}
 </body>
 </html>
 {{end}}

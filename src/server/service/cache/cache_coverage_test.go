@@ -278,10 +278,14 @@ func TestValkeyCache_Open_Stats_ConnRefused_ContainsAddr(t *testing.T) {
 
 // ---- nodeID init ----
 
-func TestNodeIDIsNonEmpty(t *testing.T) {
-	// The init() function in lock.go guarantees nodeID is never empty;
-	// verify that guarantee holds at test time.
+func TestNodeIDUsesSystemHostnameWithFallback(t *testing.T) {
+	if got := nodeIDForHostname("vidveil-node"); got != "vidveil-node" {
+		t.Fatalf("nodeIDForHostname(valid) = %q, want system hostname", got)
+	}
+	if got := nodeIDForHostname(""); got != "single-node" {
+		t.Fatalf("nodeIDForHostname(empty) = %q, want single-node fallback", got)
+	}
 	if nodeID == "" {
-		t.Error("expected nodeID to be non-empty after package init")
+		t.Fatal("system node ID is empty")
 	}
 }

@@ -6,10 +6,13 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/apimgr/vidveil/src/config"
+	"github.com/apimgr/vidveil/src/server/service/urlvar"
 )
 
 // createTestConfig returns a test configuration
@@ -26,16 +29,14 @@ func createTestConfig() *config.AppConfig {
 			Database: config.DatabaseConfig{
 				Driver: "none",
 			},
+			Contact: config.ContactConfig{Security: config.ContactRoleConfig{Email: "security@test.example.com"}},
 		},
 		Web: config.WebConfig{
 			LLMS: config.LLMSConfig{IncludeEndpoints: true},
 			UI: config.UIConfig{
 				Theme: "dark",
 			},
-			Security: config.WebSecurityConfig{
-				Contact: "security@test.example.com",
-				Expires: "2025-12-31T00:00:00Z",
-			},
+			Security: config.WebSecurityConfig{Expires: "2025-12-31T00:00:00Z"},
 		},
 	}
 }
@@ -51,6 +52,7 @@ func TestHealthCheck(t *testing.T) {
 }
 
 func TestRobotsTxt(t *testing.T) {
+	t.Setenv("DOMAIN", "test.example.com")
 	cfg := createTestConfig()
 	// robots.txt uses the shared wildcard policy; the admin prefix is appended
 	// by the handler even when absent from the deny list.
@@ -60,7 +62,7 @@ func TestRobotsTxt(t *testing.T) {
 	}
 	h := &SearchHandler{appConfig: cfg}
 
-	req := httptest.NewRequest("GET", "/robots.txt", nil)
+	req := httptest.NewRequest("GET", "https://test.example.com/robots.txt", nil)
 	rr := httptest.NewRecorder()
 
 	h.RobotsTxt(rr, req)
@@ -101,10 +103,15 @@ func TestRobotsTxt(t *testing.T) {
 }
 
 func TestSecurityTxt(t *testing.T) {
+	t.Setenv("DOMAIN", "test.example.com")
 	cfg := createTestConfig()
+	cfg.Server.I18N.DefaultLanguage = "fr"
+	cfg.Server.I18N.AvailableLanguages = []string{"en", "fr", "de", "fr"}
+	urlvar.GlobalResolver().SetAppConfig(cfg)
+	t.Cleanup(func() { urlvar.GlobalResolver().SetAppConfig(createTestConfig()) })
 	h := &SearchHandler{appConfig: cfg}
 
-	req := httptest.NewRequest("GET", "/.well-known/security.txt", nil)
+	req := httptest.NewRequest("GET", "https://test.example.com/.well-known/security.txt", nil)
 	rr := httptest.NewRecorder()
 
 	h.SecurityTxt(rr, req)
@@ -122,22 +129,110 @@ func TestSecurityTxt(t *testing.T) {
 		t.Error("SecurityTxt should contain 'Expires:'")
 	}
 
-	if !strings.Contains(body, "Preferred-Languages:") {
-		t.Error("SecurityTxt should contain 'Preferred-Languages:'")
+	if !strings.Contains(body, "Policy: https://test.example.com/server/security/policy\n") {
+		t.Errorf("SecurityTxt policy URL should use the policy page: %s", body)
+	}
+	if !strings.Contains(body, "Preferred-Languages: fr, en, de\n") {
+		t.Errorf("SecurityTxt should list configured languages with the default first: %s", body)
 	}
 
 	contentType := rr.Header().Get("Content-Type")
-	if contentType != "text/plain" {
-		t.Errorf("SecurityTxt Content-Type = %s, want text/plain", contentType)
+	if contentType != "text/plain; charset=utf-8" {
+		t.Errorf("SecurityTxt Content-Type = %s, want text/plain; charset=utf-8", contentType)
+	}
+}
+
+func TestSecurityTxtOmitsSingleLanguageAndOverlayLanguageMetadata(t *testing.T) {
+	cfg := createTestConfig()
+	cfg.Server.I18N.DefaultLanguage = "en"
+	cfg.Server.I18N.AvailableLanguages = []string{"en"}
+	cfg.Server.Tor.OnionAddress = "vidveiltest.onion"
+	cfg.Server.I2P.Enabled = true
+	cfg.Server.I2P.Address = "vidveiltest.i2p"
+	urlvar.GlobalResolver().SetAppConfig(cfg)
+	t.Cleanup(func() { urlvar.GlobalResolver().SetAppConfig(createTestConfig()) })
+	h := &SearchHandler{appConfig: cfg}
+
+	for _, host := range []string{"example.com", "vidveiltest.onion", "vidveiltest.i2p"} {
+		t.Run(host, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "https://"+host+"/.well-known/security.txt", nil)
+			req.Host = host
+			rr := httptest.NewRecorder()
+			h.SecurityTxt(rr, req)
+			if strings.Contains(rr.Body.String(), "Preferred-Languages:") {
+				t.Errorf("single-language/overlay security.txt exposed language metadata: %s", rr.Body.String())
+			}
+		})
+	}
+}
+
+func TestRequiredWellKnownFilesAllowDataDirectoryOverrides(t *testing.T) {
+	dataDir := t.TempDir()
+	wellKnownDir := filepath.Join(dataDir, "web", ".well-known")
+	if err := os.MkdirAll(wellKnownDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	h := &SearchHandler{appConfig: createTestConfig(), dataDir: dataDir}
+	for _, route := range []struct {
+		name    string
+		handler http.HandlerFunc
+	}{
+		{name: "security.txt", handler: h.SecurityTxt},
+		{name: "llms.txt", handler: h.LlmsTxt},
+	} {
+		t.Run(route.name, func(t *testing.T) {
+			want := "operator override for " + route.name + "\n"
+			if err := os.WriteFile(filepath.Join(wellKnownDir, route.name), []byte(want), 0600); err != nil {
+				t.Fatal(err)
+			}
+			rr := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodGet, "https://example.com/.well-known/"+route.name, nil)
+			route.handler(rr, req)
+			if rr.Code != http.StatusOK || rr.Body.String() != want {
+				t.Errorf("override response = (%d, %q), want (200, %q)", rr.Code, rr.Body.String(), want)
+			}
+		})
+	}
+}
+
+func TestSecurityTxtTorVariantSuppressesClearnetURLAndOverride(t *testing.T) {
+	cfg := createTestConfig()
+	cfg.Web.Security.ReportURL = "https://github.com/apimgr/vidveil/security/advisories/new"
+	cfg.Server.Tor.OnionAddress = "vidveiltest.onion"
+	cfg.Server.Tor.ContactEmail = "security@tor.example"
+	urlvar.GlobalResolver().SetAppConfig(cfg)
+	t.Cleanup(func() { urlvar.GlobalResolver().SetAppConfig(createTestConfig()) })
+	dataDir := t.TempDir()
+	wellKnownDir := filepath.Join(dataDir, "web", ".well-known")
+	if err := os.MkdirAll(wellKnownDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wellKnownDir, "security.txt"), []byte("Contact: https://github.com/clearnet-override\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	h := &SearchHandler{appConfig: cfg, dataDir: dataDir}
+	req := httptest.NewRequest(http.MethodGet, "http://vidveiltest.onion/.well-known/security.txt", nil)
+	req.Host = "vidveiltest.onion"
+	rr := httptest.NewRecorder()
+	h.SecurityTxt(rr, req)
+	body := rr.Body.String()
+	for _, forbidden := range []string{"github.com", "Preferred-Languages:", "https://"} {
+		if strings.Contains(body, forbidden) {
+			t.Errorf("Tor security.txt contains clearnet/fingerprinting content %q: %s", forbidden, body)
+		}
+	}
+	if !strings.Contains(body, "Contact: mailto:security@tor.example\n") || !strings.Contains(body, "Policy: http://vidveiltest.onion/server/security/policy\n") {
+		t.Errorf("Tor security.txt does not use the onion host and Tor contact: %s", body)
 	}
 }
 
 func TestSitemapXML(t *testing.T) {
+	t.Setenv("DOMAIN", "test.example.com")
 	cfg := createTestConfig()
 	cfg.Server.SEO.Sitemap.MaxURLs = 50000
 	h := &SearchHandler{appConfig: cfg}
 
-	req := httptest.NewRequest("GET", "/sitemap.xml", nil)
+	req := httptest.NewRequest("GET", "https://test.example.com/sitemap.xml", nil)
 	rr := httptest.NewRecorder()
 
 	h.SitemapXML(rr, req)
@@ -183,17 +278,18 @@ func TestSitemapXML(t *testing.T) {
 }
 
 func TestSitemapXMLHonorsConfig(t *testing.T) {
+	t.Setenv("DOMAIN", "test.example.com")
 	cfg := createTestConfig()
 	h := &SearchHandler{appConfig: cfg}
 	rr := httptest.NewRecorder()
-	h.SitemapXML(rr, httptest.NewRequest("GET", "/sitemap.xml", nil))
+	h.SitemapXML(rr, httptest.NewRequest("GET", "https://test.example.com/sitemap.xml", nil))
 	if rr.Code != http.StatusOK {
 		t.Fatalf("always-on sitemap status = %d, want %d", rr.Code, http.StatusOK)
 	}
 
 	cfg.Server.SEO.Sitemap.MaxURLs = 1
 	rr = httptest.NewRecorder()
-	h.SitemapXML(rr, httptest.NewRequest("GET", "/sitemap.xml", nil))
+	h.SitemapXML(rr, httptest.NewRequest("GET", "https://test.example.com/sitemap.xml", nil))
 	if got := strings.Count(rr.Body.String(), "<url>"); got != 1 {
 		t.Fatalf("sitemap URL count = %d, want 1", got)
 	}

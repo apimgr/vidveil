@@ -10,7 +10,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/apimgr/vidveil/src/common/servertiming"
 	"github.com/apimgr/vidveil/src/common/version"
 	"github.com/apimgr/vidveil/src/config"
 	"github.com/apimgr/vidveil/src/server/service/engine"
@@ -27,7 +29,6 @@ type mockTorWithOnion struct {
 func (m *mockTorWithOnion) IsEnabled() bool                   { return true }
 func (m *mockTorWithOnion) IsRunning() bool                   { return true }
 func (m *mockTorWithOnion) IsStarting() bool                  { return false }
-func (m *mockTorWithOnion) AllowUserIPForward() bool          { return false }
 func (m *mockTorWithOnion) UseNetworkEnabled() bool           { return false }
 func (m *mockTorWithOnion) OutboundEnabled() bool             { return false }
 func (m *mockTorWithOnion) GetHTTPClient(_ bool) *http.Client { return &http.Client{} }
@@ -164,13 +165,104 @@ func TestMiddleware_CacheControl_APIPath(t *testing.T) {
 func TestMiddleware_HSTS_WhenSSLEnabled(t *testing.T) {
 	s := newTestServerWithCfg(t, func(cfg *config.AppConfig) {
 		cfg.Server.SSL.Enabled = true
+		cfg.Web.HSTS.MaxAgeSeconds = 3600
+		cfg.Web.HSTS.IncludeSubdomains = false
+		cfg.Web.HSTS.Preload = false
+	})
+	req := httptest.NewRequest(http.MethodGet, "https://example.com/server/healthz", nil)
+	rr := httptest.NewRecorder()
+	s.router.ServeHTTP(rr, req)
+	hsts := rr.Header().Get("Strict-Transport-Security")
+	if hsts != "max-age=3600" {
+		t.Errorf("HSTS header did not follow web.hsts settings: got %q", hsts)
+	}
+}
+
+func TestMiddleware_HSTSForHTTPSOnlyPort(t *testing.T) {
+	s := newTestServerWithCfg(t, func(cfg *config.AppConfig) {
+		cfg.Server.Port = "443"
+		cfg.Server.SSL.Enabled = false
+		cfg.Web.HSTS.MaxAgeSeconds = 3600
+		cfg.Web.HSTS.IncludeSubdomains = false
+		cfg.Web.HSTS.Preload = false
+	})
+	req := httptest.NewRequest(http.MethodGet, "https://example.com/server/healthz", nil)
+	rr := httptest.NewRecorder()
+	s.router.ServeHTTP(rr, req)
+	if got := rr.Header().Get("Strict-Transport-Security"); got != "max-age=3600" {
+		t.Fatalf("HSTS header = %q, want max-age=3600", got)
+	}
+}
+
+func TestMiddleware_ConfigurableSecurityHeaders(t *testing.T) {
+	s := newTestServerWithCfg(t, func(cfg *config.AppConfig) {
+		cfg.Web.Headers.COOP = "same-origin"
+		cfg.Web.Headers.COEP = "require-corp"
+		cfg.Web.Headers.CORP = "same-site"
+		cfg.Web.Headers.OriginAgentCluster = false
+		cfg.Web.Headers.CrossDomainPolicies = "master-only"
+		cfg.Web.Headers.DNSPrefetchControl = "off"
+		cfg.Web.Headers.NELEnabled = false
 	})
 	req := httptest.NewRequest(http.MethodGet, "/server/healthz", nil)
 	rr := httptest.NewRecorder()
 	s.router.ServeHTTP(rr, req)
-	hsts := rr.Header().Get("Strict-Transport-Security")
-	if !strings.Contains(hsts, "max-age=63072000") {
-		t.Errorf("HSTS header when SSL.Enabled=true: got %q", hsts)
+	for header, want := range map[string]string{
+		"Cross-Origin-Opener-Policy":        "same-origin",
+		"Cross-Origin-Embedder-Policy":      "require-corp",
+		"Cross-Origin-Resource-Policy":      "same-site",
+		"X-Permitted-Cross-Domain-Policies": "master-only",
+		"X-DNS-Prefetch-Control":            "off",
+	} {
+		if got := rr.Header().Get(header); got != want {
+			t.Errorf("%s = %q, want %q", header, got, want)
+		}
+	}
+	if got := rr.Header().Get("Origin-Agent-Cluster"); got != "" {
+		t.Errorf("Origin-Agent-Cluster = %q, want omitted", got)
+	}
+	if got := rr.Header().Get("NEL"); got != "" {
+		t.Errorf("NEL = %q, want omitted when disabled", got)
+	}
+}
+
+func TestServerTimingOnlyAppearsUnderConfiguredDebugRules(t *testing.T) {
+	cfg := config.DefaultAppConfig()
+	if serverTimingAllowed(cfg, false) {
+		t.Fatal("production emitted Server-Timing without debug mode")
+	}
+	if serverTimingAllowed(cfg, true) {
+		t.Fatal("production emitted Server-Timing with debug enabled")
+	}
+	cfg.Server.Mode = "development"
+	if !serverTimingAllowed(cfg, true) {
+		t.Fatal("debug mode did not enable Server-Timing in development")
+	}
+	if serverTimingAllowed(cfg, false) {
+		t.Fatal("debug-only Server-Timing was enabled outside debug mode")
+	}
+	cfg.Web.Headers.ServerTimingInDebugOnly = false
+	if !serverTimingAllowed(cfg, false) {
+		t.Fatal("development mode did not honor server_timing_in_debug_only=false")
+	}
+	cfg.Server.Mode = "production"
+	if serverTimingAllowed(cfg, false) {
+		t.Fatal("production emitted Server-Timing when debug-only mode was disabled")
+	}
+}
+
+func TestServerTimingResponseWriterAddsSubsystemsAndTotalBeforeCommit(t *testing.T) {
+	recorder := httptest.NewRecorder()
+	ctx, timings := servertiming.WithTimings(context.Background())
+	servertiming.AddDB(ctx, 12*time.Millisecond)
+	servertiming.AddRender(ctx, 3*time.Millisecond)
+	writer := &serverTimingResponseWriter{ResponseWriter: recorder, started: time.Now().Add(-5 * time.Millisecond), timings: timings}
+	writer.WriteHeader(http.StatusNoContent)
+	if got := recorder.Header().Get("Server-Timing"); !strings.Contains(got, "db;dur=12.0") || !strings.Contains(got, "render;dur=3.0") || !strings.Contains(got, "total;dur=") {
+		t.Fatalf("Server-Timing = %q, want db, render, and total durations", got)
+	}
+	if recorder.Code != http.StatusNoContent {
+		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusNoContent)
 	}
 }
 

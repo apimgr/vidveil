@@ -4,8 +4,8 @@
 package tor
 
 import (
-	"os/exec"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"syscall"

@@ -1,15 +1,11 @@
 stages:
+  - lint
   - build
   - test
   - security
   - package
   - release
   - docker
-
-default:
-  after_script:
-    - PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/$PROJECT_ORG/$INTERNAL_NAME"
-    - if [ -d "$PROJECT_TMP_DIR" ]; then rm -r -- "$PROJECT_TMP_DIR"; fi
 
 variables:
   PROJECT_NAME: "vidveil"
@@ -20,6 +16,9 @@ variables:
   GOOS: "linux"
   GOARCH: "amd64"
   BUILD_IMAGE: "casjaysdev/go:latest"
+
+# Configure the GitLab "Devel Build" schedule with SCHEDULE_TARGET=devel-binaries
+# and the "Devel Image Build" schedule with SCHEDULE_TARGET=devel-image.
 
 .go-cache: &go-cache
   cache:
@@ -40,9 +39,17 @@ variables:
       export RUN_DIR="$PROJECT_TMP_DIR/runs/${CI_PIPELINE_ID}-${CI_JOB_ID}"
       mkdir -m 700 "$RUN_DIR"
       if [ -f site.txt ]; then
-        export OFFICIAL_SITE="$(cat site.txt)"
+        export OFFICIAL_SITE="$(head -n 1 site.txt)"
       else
         export OFFICIAL_SITE="${OFFICIAL_SITE:-}"
+      fi
+      case "$OFFICIAL_SITE" in
+        ""|http://*|https://*) ;;
+        *) echo "OFFICIAL_SITE must be an http(s) URL" >&2; exit 1 ;;
+      esac
+      if printf '%s' "$OFFICIAL_SITE" | grep -q '[^A-Za-z0-9._~:/?#@!&()*+,;=%-]'; then
+        echo "OFFICIAL_SITE has characters outside a URL" >&2
+        exit 1
       fi
     - go run ./src/specgen --check --output-dir "$RUN_DIR/generated-api"
   after_script:
@@ -54,6 +61,7 @@ variables:
     - cp "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-cli-${GOOS}-${GOARCH}${SUFFIX}" ci-artifacts/
     - if [ "$GOOS" != freebsd ] && [ -d src/client/gui ]; then cp "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-cli-gui-${GOOS}-${GOARCH}${SUFFIX}" ci-artifacts/; fi
     - if [ -n "$RUN_DIR" ] && [ -d "$RUN_DIR" ]; then rm -r -- "$RUN_DIR"; fi
+    - if [ -d "$PROJECT_TMP_DIR/go/release" ]; then rm -r -- "$PROJECT_TMP_DIR/go/release"; fi
 
 build:linux-amd64:
   <<: *go-build
@@ -62,7 +70,7 @@ build:linux-amd64:
     GOOS: linux
     GOARCH: amd64
   script:
-    - VERSION="${CI_COMMIT_TAG#v}"
+    - VERSION="${CI_COMMIT_TAG#[vV]}"
     - COMMIT_ID="$(git rev-parse --short=7 HEAD)"
     - BUILD_EPOCH="$(date -u +%s)"
     - LDFLAGS="-s -w -X 'main.Version=${VERSION}' -X 'main.CommitID=${COMMIT_ID}' -X 'main.BuildEpoch=${BUILD_EPOCH}' -X 'main.OfficialSite=${OFFICIAL_SITE}'"
@@ -84,7 +92,7 @@ build:linux-amd64:
       dotenv: ci-artifacts/release.env
     expire_in: 7 days
   rules:
-    - if: $CI_COMMIT_TAG =~ /^v?\d+\.\d+\.\d+/
+    - if: $CI_COMMIT_TAG =~ /^[vV]?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
 
 build:linux-arm64:
   <<: *go-build
@@ -93,7 +101,7 @@ build:linux-arm64:
     GOOS: linux
     GOARCH: arm64
   script:
-    - VERSION="${CI_COMMIT_TAG#v}"
+    - VERSION="${CI_COMMIT_TAG#[vV]}"
     - COMMIT_ID="$(git rev-parse --short=7 HEAD)"
     - BUILD_EPOCH="$(date -u +%s)"
     - LDFLAGS="-s -w -X 'main.Version=${VERSION}' -X 'main.CommitID=${COMMIT_ID}' -X 'main.BuildEpoch=${BUILD_EPOCH}' -X 'main.OfficialSite=${OFFICIAL_SITE}'"
@@ -112,7 +120,7 @@ build:linux-arm64:
       - ci-artifacts/${PROJECT_NAME}-cli-gui-linux-arm64
     expire_in: 7 days
   rules:
-    - if: $CI_COMMIT_TAG =~ /^v?\d+\.\d+\.\d+/
+    - if: $CI_COMMIT_TAG =~ /^[vV]?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
 
 build:darwin-amd64:
   <<: *go-build
@@ -121,7 +129,7 @@ build:darwin-amd64:
     GOOS: darwin
     GOARCH: amd64
   script:
-    - VERSION="${CI_COMMIT_TAG#v}"
+    - VERSION="${CI_COMMIT_TAG#[vV]}"
     - COMMIT_ID="$(git rev-parse --short=7 HEAD)"
     - BUILD_EPOCH="$(date -u +%s)"
     - LDFLAGS="-s -w -X 'main.Version=${VERSION}' -X 'main.CommitID=${COMMIT_ID}' -X 'main.BuildEpoch=${BUILD_EPOCH}' -X 'main.OfficialSite=${OFFICIAL_SITE}'"
@@ -140,7 +148,7 @@ build:darwin-amd64:
       - ci-artifacts/${PROJECT_NAME}-cli-gui-darwin-amd64
     expire_in: 7 days
   rules:
-    - if: $CI_COMMIT_TAG =~ /^v?\d+\.\d+\.\d+/
+    - if: $CI_COMMIT_TAG =~ /^[vV]?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
 
 build:darwin-arm64:
   <<: *go-build
@@ -149,7 +157,7 @@ build:darwin-arm64:
     GOOS: darwin
     GOARCH: arm64
   script:
-    - VERSION="${CI_COMMIT_TAG#v}"
+    - VERSION="${CI_COMMIT_TAG#[vV]}"
     - COMMIT_ID="$(git rev-parse --short=7 HEAD)"
     - BUILD_EPOCH="$(date -u +%s)"
     - LDFLAGS="-s -w -X 'main.Version=${VERSION}' -X 'main.CommitID=${COMMIT_ID}' -X 'main.BuildEpoch=${BUILD_EPOCH}' -X 'main.OfficialSite=${OFFICIAL_SITE}'"
@@ -168,7 +176,7 @@ build:darwin-arm64:
       - ci-artifacts/${PROJECT_NAME}-cli-gui-darwin-arm64
     expire_in: 7 days
   rules:
-    - if: $CI_COMMIT_TAG =~ /^v?\d+\.\d+\.\d+/
+    - if: $CI_COMMIT_TAG =~ /^[vV]?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
 
 build:windows-amd64:
   <<: *go-build
@@ -177,7 +185,7 @@ build:windows-amd64:
     GOOS: windows
     GOARCH: amd64
   script:
-    - VERSION="${CI_COMMIT_TAG#v}"
+    - VERSION="${CI_COMMIT_TAG#[vV]}"
     - COMMIT_ID="$(git rev-parse --short=7 HEAD)"
     - BUILD_EPOCH="$(date -u +%s)"
     - LDFLAGS="-s -w -X 'main.Version=${VERSION}' -X 'main.CommitID=${COMMIT_ID}' -X 'main.BuildEpoch=${BUILD_EPOCH}' -X 'main.OfficialSite=${OFFICIAL_SITE}'"
@@ -196,7 +204,7 @@ build:windows-amd64:
       - ci-artifacts/${PROJECT_NAME}-cli-gui-windows-amd64.exe
     expire_in: 7 days
   rules:
-    - if: $CI_COMMIT_TAG =~ /^v?\d+\.\d+\.\d+/
+    - if: $CI_COMMIT_TAG =~ /^[vV]?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
 
 build:windows-arm64:
   <<: *go-build
@@ -205,7 +213,7 @@ build:windows-arm64:
     GOOS: windows
     GOARCH: arm64
   script:
-    - VERSION="${CI_COMMIT_TAG#v}"
+    - VERSION="${CI_COMMIT_TAG#[vV]}"
     - COMMIT_ID="$(git rev-parse --short=7 HEAD)"
     - BUILD_EPOCH="$(date -u +%s)"
     - LDFLAGS="-s -w -X 'main.Version=${VERSION}' -X 'main.CommitID=${COMMIT_ID}' -X 'main.BuildEpoch=${BUILD_EPOCH}' -X 'main.OfficialSite=${OFFICIAL_SITE}'"
@@ -224,7 +232,7 @@ build:windows-arm64:
       - ci-artifacts/${PROJECT_NAME}-cli-gui-windows-arm64.exe
     expire_in: 7 days
   rules:
-    - if: $CI_COMMIT_TAG =~ /^v?\d+\.\d+\.\d+/
+    - if: $CI_COMMIT_TAG =~ /^[vV]?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
 
 build:freebsd-amd64:
   <<: *go-build
@@ -233,7 +241,7 @@ build:freebsd-amd64:
     GOOS: freebsd
     GOARCH: amd64
   script:
-    - VERSION="${CI_COMMIT_TAG#v}"
+    - VERSION="${CI_COMMIT_TAG#[vV]}"
     - COMMIT_ID="$(git rev-parse --short=7 HEAD)"
     - BUILD_EPOCH="$(date -u +%s)"
     - LDFLAGS="-s -w -X 'main.Version=${VERSION}' -X 'main.CommitID=${COMMIT_ID}' -X 'main.BuildEpoch=${BUILD_EPOCH}' -X 'main.OfficialSite=${OFFICIAL_SITE}'"
@@ -245,7 +253,7 @@ build:freebsd-amd64:
       - ci-artifacts/${PROJECT_NAME}-cli-freebsd-amd64
     expire_in: 7 days
   rules:
-    - if: $CI_COMMIT_TAG =~ /^v?\d+\.\d+\.\d+/
+    - if: $CI_COMMIT_TAG =~ /^[vV]?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
 
 build:freebsd-arm64:
   <<: *go-build
@@ -254,7 +262,7 @@ build:freebsd-arm64:
     GOOS: freebsd
     GOARCH: arm64
   script:
-    - VERSION="${CI_COMMIT_TAG#v}"
+    - VERSION="${CI_COMMIT_TAG#[vV]}"
     - COMMIT_ID="$(git rev-parse --short=7 HEAD)"
     - BUILD_EPOCH="$(date -u +%s)"
     - LDFLAGS="-s -w -X 'main.Version=${VERSION}' -X 'main.CommitID=${COMMIT_ID}' -X 'main.BuildEpoch=${BUILD_EPOCH}' -X 'main.OfficialSite=${OFFICIAL_SITE}'"
@@ -266,11 +274,11 @@ build:freebsd-arm64:
       - ci-artifacts/${PROJECT_NAME}-cli-freebsd-arm64
     expire_in: 7 days
   rules:
-    - if: $CI_COMMIT_TAG =~ /^v?\d+\.\d+\.\d+/
+    - if: $CI_COMMIT_TAG =~ /^[vV]?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
 
 lint:
   image: ${BUILD_IMAGE}
-  stage: test
+  stage: lint
   before_script:
     - |
       TMP_ROOT="${TMPDIR:-$HOME/.local/tmp}"
@@ -287,6 +295,7 @@ lint:
     - PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/$PROJECT_ORG/$INTERNAL_NAME"
     - RUN_DIR="$PROJECT_TMP_DIR/runs/${CI_PIPELINE_ID}-${CI_JOB_ID}"
     - if [ -n "$RUN_DIR" ] && [ -d "$RUN_DIR" ]; then rm -r -- "$RUN_DIR"; fi
+    - if [ -d "$PROJECT_TMP_DIR/go/release" ]; then rm -r -- "$PROJECT_TMP_DIR/go/release"; fi
 
 
 test:
@@ -318,6 +327,7 @@ test:
     - PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/$PROJECT_ORG/$INTERNAL_NAME"
     - RUN_DIR="$PROJECT_TMP_DIR/runs/${CI_PIPELINE_ID}-${CI_JOB_ID}"
     - if [ -n "$RUN_DIR" ] && [ -d "$RUN_DIR" ]; then rm -r -- "$RUN_DIR"; fi
+    - if [ -d "$PROJECT_TMP_DIR/go/release" ]; then rm -r -- "$PROJECT_TMP_DIR/go/release"; fi
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
     - if: $CI_COMMIT_BRANCH
@@ -351,6 +361,22 @@ workflow-policy:
         echo "$bad"
         exit 1
       fi
+      files=$(ls .gitlab-ci.yml .gitlab/*.yml 2>/dev/null || true)
+      bad=$(awk '
+        function ind(s) { match(s, /^ */); return RLENGTH }
+        function chk(r) {
+          gsub("[^-A-Za-z0-9._/:@$]", "", r)
+          if (r != "" && r != "$BUILD_IMAGE" && r != "casjaysdev/go:latest" && r !~ /@sha256:[0-9a-f]+$/) print FILENAME ":" FNR ": " r
+        }
+        { sub(/[[:space:]]+#.*$/, "") }
+        /^[[:space:]]*$/ { next }
+        blk && (ind($0) < bi || (ind($0) == bi && $0 !~ /^[[:space:]]*- /)) { blk = 0 }
+        /^[[:space:]]*(image|services):[[:space:]]*$/ { blk = 1; bi = ind($0); next }
+        /^[[:space:]]*image:[[:space:]]*[^[:space:]]/ { r = $0; sub(/^[[:space:]]*image:[[:space:]]*/, "", r); chk(r); next }
+        blk && /^[[:space:]]*(- )?(name|image):[[:space:]]*[^[:space:]]/ { r = $0; sub(/^[[:space:]]*(- )?(name|image):[[:space:]]*/, "", r); chk(r); next }
+        blk && /^[[:space:]]*- [^[:space:]]+[[:space:]]*$/ { r = $0; sub(/^[[:space:]]*- /, "", r); chk(r) }
+      ' $files)
+      if [ -n "$bad" ]; then echo "unpinned images found:"; echo "$bad"; exit 1; fi
 
 vuln-scan:
   image: ${BUILD_IMAGE}
@@ -372,6 +398,7 @@ vuln-scan:
     - PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/$PROJECT_ORG/$INTERNAL_NAME"
     - RUN_DIR="$PROJECT_TMP_DIR/runs/${CI_PIPELINE_ID}-${CI_JOB_ID}"
     - if [ -n "$RUN_DIR" ] && [ -d "$RUN_DIR" ]; then rm -r -- "$RUN_DIR"; fi
+    - if [ -d "$PROJECT_TMP_DIR/go/release" ]; then rm -r -- "$PROJECT_TMP_DIR/go/release"; fi
   rules:
     - exists:
         - go.sum
@@ -414,7 +441,7 @@ build:beta:
   <<: *go-build
   stage: build
   script:
-    - VERSION="${CI_COMMIT_TAG}"
+    - VERSION="${CI_COMMIT_TAG#[vV]}"
     - COMMIT_ID="$(git rev-parse --short=7 HEAD)"
     - BUILD_EPOCH="$(date -u +%s)"
     - LDFLAGS="-s -w -X 'main.Version=${VERSION}' -X 'main.CommitID=${COMMIT_ID}' -X 'main.BuildEpoch=${BUILD_EPOCH}' -X 'main.OfficialSite=${OFFICIAL_SITE}'"
@@ -437,7 +464,6 @@ build:beta:
     - cp "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-linux-amd64" ci-artifacts/
     - cp "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-cli-linux-amd64" ci-artifacts/
     - if [ -d src/client/gui ]; then cp "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-cli-gui-linux-amd64" "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-cli-gui-linux-arm64" "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-cli-gui-darwin-amd64" "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-cli-gui-darwin-arm64" "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-cli-gui-windows-amd64.exe" "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-cli-gui-windows-arm64.exe" ci-artifacts/; fi
-    - if [ -d "$TMPDIR" ]; then rm -r -- "$TMPDIR"; fi
   artifacts:
     paths:
       - ci-artifacts/${PROJECT_NAME}-cli-gui-linux-amd64
@@ -452,7 +478,7 @@ build:beta:
       dotenv: ci-artifacts/release.env
     expire_in: 7 days
   rules:
-    - if: '$CI_COMMIT_TAG =~ /.*-beta$/'
+    - if: '$CI_COMMIT_TAG =~ /^([vV]?\d+\.\d+\.\d+|\d{14})-beta$/'
 
 build:devel:
   <<: *go-build
@@ -481,7 +507,8 @@ build:devel:
     - cp "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-linux-amd64" ci-artifacts/
     - cp "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-cli-linux-amd64" ci-artifacts/
     - if [ -d src/client/gui ]; then cp "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-cli-gui-linux-amd64" "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-cli-gui-linux-arm64" "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-cli-gui-darwin-amd64" "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-cli-gui-darwin-arm64" "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-cli-gui-windows-amd64.exe" "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-cli-gui-windows-arm64.exe" ci-artifacts/; fi
-    - if [ -d "$TMPDIR" ]; then rm -r -- "$TMPDIR"; fi
+    - if [ -n "$RUN_DIR" ] && [ -d "$RUN_DIR" ]; then rm -r -- "$RUN_DIR"; fi
+    - if [ -d "$PROJECT_TMP_DIR/go/release" ]; then rm -r -- "$PROJECT_TMP_DIR/go/release"; fi
   artifacts:
     paths:
       - ci-artifacts/${PROJECT_NAME}-cli-gui-linux-amd64
@@ -496,8 +523,8 @@ build:devel:
       dotenv: ci-artifacts/release.env
     expire_in: 7 days
   rules:
-    - if: '$CI_PIPELINE_SOURCE == "schedule" && $CI_COMMIT_BRANCH == "main"'
-    - if: '$CI_COMMIT_BRANCH == "main"'
+    - if: '$CI_PIPELINE_SOURCE == "schedule" && $CI_COMMIT_BRANCH == "main" && $SCHEDULE_TARGET == "devel-binaries"'
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "main"'
 
 sbom:release:
   image: ${BUILD_IMAGE}
@@ -520,12 +547,13 @@ sbom:release:
     - mkdir -p ci-artifacts
     - cp "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-${RELEASE_VERSION}-sbom.cdx.json" ci-artifacts/
     - if [ -n "$RUN_DIR" ] && [ -d "$RUN_DIR" ]; then rm -r -- "$RUN_DIR"; fi
+    - if [ -d "$PROJECT_TMP_DIR/go/release" ]; then rm -r -- "$PROJECT_TMP_DIR/go/release"; fi
   artifacts:
     paths:
       - ci-artifacts/${PROJECT_NAME}-${RELEASE_VERSION}-sbom.cdx.json
     expire_in: 7 days
   rules:
-    - if: $CI_COMMIT_TAG =~ /^v?\d+\.\d+\.\d+/
+    - if: $CI_COMMIT_TAG =~ /^[vV]?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
 
 sbom:beta:
   image: ${BUILD_IMAGE}
@@ -548,12 +576,13 @@ sbom:beta:
     - mkdir -p ci-artifacts
     - cp "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-${RELEASE_VERSION}-sbom.cdx.json" ci-artifacts/
     - if [ -n "$RUN_DIR" ] && [ -d "$RUN_DIR" ]; then rm -r -- "$RUN_DIR"; fi
+    - if [ -d "$PROJECT_TMP_DIR/go/release" ]; then rm -r -- "$PROJECT_TMP_DIR/go/release"; fi
   artifacts:
     paths:
       - ci-artifacts/${PROJECT_NAME}-${RELEASE_VERSION}-sbom.cdx.json
     expire_in: 7 days
   rules:
-    - if: '$CI_COMMIT_TAG =~ /.*-beta$/'
+    - if: '$CI_COMMIT_TAG =~ /^([vV]?\d+\.\d+\.\d+|\d{14})-beta$/'
 
 sbom:devel:
   image: ${BUILD_IMAGE}
@@ -576,13 +605,14 @@ sbom:devel:
     - mkdir -p ci-artifacts
     - cp "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-${RELEASE_VERSION}-sbom.cdx.json" ci-artifacts/
     - if [ -n "$RUN_DIR" ] && [ -d "$RUN_DIR" ]; then rm -r -- "$RUN_DIR"; fi
+    - if [ -d "$PROJECT_TMP_DIR/go/release" ]; then rm -r -- "$PROJECT_TMP_DIR/go/release"; fi
   artifacts:
     paths:
       - ci-artifacts/${PROJECT_NAME}-${RELEASE_VERSION}-sbom.cdx.json
     expire_in: 7 days
   rules:
-    - if: '$CI_PIPELINE_SOURCE == "schedule" && $CI_COMMIT_BRANCH == "main"'
-    - if: '$CI_COMMIT_BRANCH == "main"'
+    - if: '$CI_PIPELINE_SOURCE == "schedule" && $CI_COMMIT_BRANCH == "main" && $SCHEDULE_TARGET == "devel-binaries"'
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "main"'
 
 release:
   stage: release
@@ -602,12 +632,15 @@ release:
     - PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/$PROJECT_ORG/$INTERNAL_NAME"
     - mkdir -p "$PROJECT_TMP_DIR/go/release" ci-artifacts
     - echo "${RELEASE_VERSION}" > "$PROJECT_TMP_DIR/go/release/version.txt"
-    - tar --exclude=.git --exclude=ci-artifacts --exclude=*.tar.gz -czf "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-${RELEASE_VERSION}-source.tar.gz" .
+    - tar --exclude=.git --exclude=.ci-tmp --exclude=ci-artifacts --exclude=*.tar.gz -czf "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-${RELEASE_VERSION}-source.tar.gz" .
     - cp -a "$PROJECT_TMP_DIR/go/release/." ci-artifacts/
     - (cd ci-artifacts && FILES="version.txt ${PROJECT_NAME}-*" && sha256sum $FILES > sha256.txt)
     - (cd ci-artifacts && FILES="version.txt ${PROJECT_NAME}-*" && sha512sum $FILES > sha512.txt)
   script:
     - echo "Releasing ${RELEASE_VERSION}"
+  after_script:
+    - PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/$PROJECT_ORG/$INTERNAL_NAME"
+    - if [ -d "$PROJECT_TMP_DIR/go/release" ]; then rm -r -- "$PROJECT_TMP_DIR/go/release"; fi
   artifacts:
     paths:
       - ci-artifacts/${PROJECT_NAME}-*
@@ -658,7 +691,7 @@ release:
         - name: "sha512.txt"
           url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/ci-artifacts/sha512.txt?job=release"
   rules:
-    - if: $CI_COMMIT_TAG =~ /^v?\d+\.\d+\.\d+/
+    - if: $CI_COMMIT_TAG =~ /^[vV]?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
 
 release:beta:
   stage: release
@@ -671,12 +704,15 @@ release:beta:
     - PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/$PROJECT_ORG/$INTERNAL_NAME"
     - mkdir -p "$PROJECT_TMP_DIR/go/release" ci-artifacts
     - echo "${RELEASE_VERSION}" > "$PROJECT_TMP_DIR/go/release/version.txt"
-    - tar --exclude=.git --exclude=ci-artifacts --exclude=*.tar.gz -czf "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-${RELEASE_VERSION}-source.tar.gz" .
+    - tar --exclude=.git --exclude=.ci-tmp --exclude=ci-artifacts --exclude=*.tar.gz -czf "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-${RELEASE_VERSION}-source.tar.gz" .
     - cp -a "$PROJECT_TMP_DIR/go/release/." ci-artifacts/
     - (cd ci-artifacts && FILES="version.txt ${PROJECT_NAME}-*" && sha256sum $FILES > sha256.txt)
     - (cd ci-artifacts && FILES="version.txt ${PROJECT_NAME}-*" && sha512sum $FILES > sha512.txt)
   script:
     - echo "Releasing beta ${RELEASE_VERSION}"
+  after_script:
+    - PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/$PROJECT_ORG/$INTERNAL_NAME"
+    - if [ -d "$PROJECT_TMP_DIR/go/release" ]; then rm -r -- "$PROJECT_TMP_DIR/go/release"; fi
   artifacts:
     paths:
       - ci-artifacts/${PROJECT_NAME}-*
@@ -713,7 +749,7 @@ release:beta:
         - name: "sha512.txt"
           url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/sha512.txt"
   rules:
-    - if: '$CI_COMMIT_TAG =~ /.*-beta$/'
+    - if: '$CI_COMMIT_TAG =~ /^([vV]?\d+\.\d+\.\d+|\d{14})-beta$/'
 
 release:devel:
   stage: release
@@ -733,12 +769,15 @@ release:devel:
     - PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/$PROJECT_ORG/$INTERNAL_NAME"
     - mkdir -p "$PROJECT_TMP_DIR/go/release" ci-artifacts
     - echo "${RELEASE_VERSION}" > "$PROJECT_TMP_DIR/go/release/version.txt"
-    - tar --exclude=.git --exclude=ci-artifacts --exclude=*.tar.gz -czf "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-${RELEASE_VERSION}-source.tar.gz" .
+    - tar --exclude=.git --exclude=.ci-tmp --exclude=ci-artifacts --exclude=*.tar.gz -czf "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-${RELEASE_VERSION}-source.tar.gz" .
     - cp -a "$PROJECT_TMP_DIR/go/release/." ci-artifacts/
     - (cd ci-artifacts && FILES="version.txt ${PROJECT_NAME}-*" && sha256sum $FILES > sha256.txt)
     - (cd ci-artifacts && FILES="version.txt ${PROJECT_NAME}-*" && sha512sum $FILES > sha512.txt)
   script:
     - echo "Releasing devel ${RELEASE_VERSION}"
+  after_script:
+    - PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/$PROJECT_ORG/$INTERNAL_NAME"
+    - if [ -d "$PROJECT_TMP_DIR/go/release" ]; then rm -r -- "$PROJECT_TMP_DIR/go/release"; fi
   artifacts:
     paths:
       - ci-artifacts/${PROJECT_NAME}-*
@@ -775,8 +814,8 @@ release:devel:
         - name: "sha512.txt"
           url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/sha512.txt"
   rules:
-    - if: '$CI_PIPELINE_SOURCE == "schedule" && $CI_COMMIT_BRANCH == "main"'
-    - if: '$CI_COMMIT_BRANCH == "main"'
+    - if: '$CI_PIPELINE_SOURCE == "schedule" && $CI_COMMIT_BRANCH == "main" && $SCHEDULE_TARGET == "devel-binaries"'
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "main"'
 
 docker:build:
   stage: docker
@@ -788,24 +827,32 @@ docker:build:
   script:
     - |
       if [ -n "${CI_COMMIT_TAG}" ]; then
-        VERSION="${CI_COMMIT_TAG#v}"
+        VERSION="${CI_COMMIT_TAG#[vV]}"
       else
         VERSION="${CI_COMMIT_SHORT_SHA}"
       fi
       COMMIT_ID="$(git rev-parse --short=7 HEAD)"
       BUILD_EPOCH="$(date -u +%s)"
       BUILD_DATE="$(date -u -d @${BUILD_EPOCH} +"%Y-%m-%dT%H:%M:%SZ")"
-      if [ -f site.txt ]; then OFFICIAL_SITE="$(cat site.txt)"; else OFFICIAL_SITE="${OFFICIAL_SITE:-}"; fi
+      if [ -f site.txt ]; then OFFICIAL_SITE="$(head -n 1 site.txt)"; else OFFICIAL_SITE="${OFFICIAL_SITE:-}"; fi
+      case "$OFFICIAL_SITE" in
+        ""|http://*|https://*) ;;
+        *) echo "OFFICIAL_SITE must be an http(s) URL" >&2; exit 1 ;;
+      esac
+      if printf '%s' "$OFFICIAL_SITE" | grep -q '[^A-Za-z0-9._~:/?#@!&()*+,;=%-]'; then
+        echo "OFFICIAL_SITE has characters outside a URL" >&2
+        exit 1
+      fi
       YYMM="$(date -u +%y%m)"
 
       docker buildx create --name multiarch-builder --use 2>/dev/null || docker buildx use multiarch-builder
       docker buildx inspect --bootstrap
 
       if [ "${CI_COMMIT_TAG%-beta}" != "${CI_COMMIT_TAG}" ]; then
-        VERSION="${CI_COMMIT_TAG}"
+        VERSION="${CI_COMMIT_TAG#[vV]}"
         TAGS="-t ${CI_REGISTRY_IMAGE}:beta -t ${CI_REGISTRY_IMAGE}:${COMMIT_ID}"
       elif [ -n "${CI_COMMIT_TAG}" ]; then
-        VERSION="${CI_COMMIT_TAG#v}"
+        VERSION="${CI_COMMIT_TAG#[vV]}"
         TAGS="-t ${CI_REGISTRY_IMAGE}:${VERSION} -t ${CI_REGISTRY_IMAGE}:latest -t ${CI_REGISTRY_IMAGE}:${YYMM} -t ${CI_REGISTRY_IMAGE}:${COMMIT_ID}"
       else
         VERSION="${COMMIT_ID}"
@@ -859,8 +906,8 @@ docker:build:
     # The standard image never builds on the scheduled pipeline; that slot belongs to docker:devel.
     - if: '$CI_PIPELINE_SOURCE == "schedule"'
       when: never
-    - if: $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+$/
-    - if: $CI_COMMIT_TAG =~ /^\d{14}-beta$/
+    - if: $CI_COMMIT_TAG =~ /^[vV]?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
+    - if: $CI_COMMIT_TAG =~ /^([vV]?\d+\.\d+\.\d+|\d{14})-beta$/
     - if: '$CI_COMMIT_BRANCH == "main"'
 
 docker:devel:
@@ -878,7 +925,15 @@ docker:devel:
       BUILD_EPOCH="$(date -u +%s)"
       BUILD_DATE="$(date -u -d @${BUILD_EPOCH} +"%Y-%m-%dT%H:%M:%SZ")"
       VERSION="${COMMIT_ID}"
-      if [ -f site.txt ]; then OFFICIAL_SITE="$(cat site.txt)"; else OFFICIAL_SITE="${OFFICIAL_SITE:-}"; fi
+      if [ -f site.txt ]; then OFFICIAL_SITE="$(head -n 1 site.txt)"; else OFFICIAL_SITE="${OFFICIAL_SITE:-}"; fi
+      case "$OFFICIAL_SITE" in
+        ""|http://*|https://*) ;;
+        *) echo "OFFICIAL_SITE must be an http(s) URL" >&2; exit 1 ;;
+      esac
+      if printf '%s' "$OFFICIAL_SITE" | grep -q '[^A-Za-z0-9._~:/?#@!&()*+,;=%-]'; then
+        echo "OFFICIAL_SITE has characters outside a URL" >&2
+        exit 1
+      fi
 
       docker buildx build \
         --platform linux/amd64,linux/arm64 \
@@ -924,5 +979,5 @@ docker:devel:
         -t ${CI_REGISTRY_IMAGE}:devel .
     - ./tests/check-image.sh "${CI_REGISTRY_IMAGE}:devel"
   rules:
-    - if: '$CI_PIPELINE_SOURCE == "schedule" && $CI_COMMIT_BRANCH == "main"'
-    - if: '$CI_COMMIT_BRANCH == "main"'
+    - if: '$CI_PIPELINE_SOURCE == "schedule" && $CI_COMMIT_BRANCH == "main" && $SCHEDULE_TARGET == "devel-image"'
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "main"'

@@ -24,101 +24,101 @@ func (p *RedTubeParser) ItemSelector() string {
 
 // Parse extracts video data from a selection
 func (p *RedTubeParser) Parse(s *goquery.Selection) *VideoItem {
-	item := &VideoItem{}
-
-	// RedTube has used both linked title text and non-link .tm_video_title nodes.
-	titleElem := s.Find(".video-title-text, .tm_video_title").First()
-	item.Title = ExtractAttr(titleElem, "title")
-	if item.Title == "" {
-		item.Title = CleanText(titleElem.Text())
-	}
-	// No title = skip this item
-	if item.Title == "" {
+	titleElem, title := redTubeTitle(s)
+	if title == "" {
 		return nil
 	}
+	videoURL := redTubeVideoURL(s, titleElem, p.BaseURL)
+	if videoURL == "" {
+		return nil
+	}
+	item := &VideoItem{Title: title, URL: videoURL}
+	img, source, thumbnail := redTubeThumbnail(s, p.BaseURL)
+	item.Thumbnail = thumbnail
+	item.PreviewURL = redTubePreviewURL(s, titleElem, img, source, p.BaseURL)
+	item.DownloadURL = redTubeDownloadURL(s, img, p.BaseURL)
+	populateRedTubeMetadata(item, s)
+	return item
+}
 
-	// URL from title link or thumbnail link
-	href := ExtractAttr(titleElem, "href")
+func redTubeTitle(selection *goquery.Selection) (*goquery.Selection, string) {
+	titleElement := selection.Find(".video-title-text, .tm_video_title").First()
+	title := ExtractAttr(titleElement, "title")
+	if title == "" {
+		title = CleanText(titleElement.Text())
+	}
+	return titleElement, title
+}
+
+func redTubeVideoURL(selection, titleElement *goquery.Selection, baseURL string) string {
+	href := ExtractAttr(titleElement, "href")
 	if href == "" {
-		link := s.Find("a.video_link, a.tm_video_link, a").First()
+		link := selection.Find("a.video_link, a.tm_video_link, a").First()
 		href = ExtractAttr(link, "href")
 	}
 	if href == "" {
-		return nil
+		return ""
 	}
-	item.URL = MakeAbsoluteURL(href, p.BaseURL)
+	return MakeAbsoluteURL(href, baseURL)
+}
 
-	// RedTube now lazy-loads many search thumbnails from <source srcset>.
-	source := s.Find(".video_thumb_image source, picture source").First()
-	img := s.Find("img.js_thumbImageTag, img.thumb, img").First()
-	item.Thumbnail = firstSrcsetURL(ExtractAttr(source, "data-srcset", "srcset"))
-	if item.Thumbnail == "" {
-		item.Thumbnail = ExtractAttr(source, "data-src", "src")
+func redTubeThumbnail(selection *goquery.Selection, baseURL string) (*goquery.Selection, *goquery.Selection, string) {
+	source := selection.Find(".video_thumb_image source, picture source").First()
+	image := selection.Find("img.js_thumbImageTag, img.thumb, img").First()
+	thumbnail := firstSrcsetURL(ExtractAttr(source, "data-srcset", "srcset"))
+	if thumbnail == "" {
+		thumbnail = ExtractAttr(source, "data-src", "src")
 	}
-	if item.Thumbnail == "" {
-		item.Thumbnail = ExtractAttr(img, "data-src", "data-original", "data-thumb", "src")
+	if thumbnail == "" {
+		thumbnail = ExtractAttr(image, "data-src", "data-original", "data-thumb", "src")
 	}
-	if item.Thumbnail == "" {
-		item.Thumbnail = firstSrcsetURL(ExtractAttr(img, "data-srcset", "srcset"))
+	if thumbnail == "" {
+		thumbnail = firstSrcsetURL(ExtractAttr(image, "data-srcset", "srcset"))
 	}
-	if item.Thumbnail == "" {
-		item.Thumbnail = ExtractAttr(s.Find("video").First(), "poster")
+	if thumbnail == "" {
+		thumbnail = ExtractAttr(selection.Find("video").First(), "poster")
 	}
-	if item.Thumbnail != "" && !strings.HasPrefix(item.Thumbnail, "data:") {
-		item.Thumbnail = MakeAbsoluteURL(item.Thumbnail, p.BaseURL)
+	if thumbnail != "" && !strings.HasPrefix(thumbnail, "data:") {
+		thumbnail = MakeAbsoluteURL(thumbnail, baseURL)
 	}
+	return image, source, thumbnail
+}
 
-	// RedTube markup has used both image and anchor attributes for previews.
+func redTubePreviewURL(selection, titleElement, image, source *goquery.Selection, baseURL string) string {
 	previewNodes := []*goquery.Selection{
-		img,
-		source,
-		s.Find("video").First(),
-		s.Find("video source").First(),
-		s.Find(".video_thumb_image").First(),
-		s.Find("a.video_link, a.tm_video_link").First(),
-		titleElem,
-		s,
+		image, source, selection.Find("video").First(), selection.Find("video source").First(),
+		selection.Find(".video_thumb_image").First(), selection.Find("a.video_link, a.tm_video_link").First(),
+		titleElement, selection,
 	}
 	for _, node := range previewNodes {
-		item.PreviewURL = ExtractAttr(node, "data-mediabook", "data-preview", "data-trailer", "data-video-preview", "data-preview-src", "data-preview-video", "data-trailer-url")
-		if item.PreviewURL != "" {
-			break
+		previewURL := ExtractAttr(node, "data-mediabook", "data-preview", "data-trailer", "data-video-preview", "data-preview-src", "data-preview-video", "data-trailer-url")
+		if previewURL != "" {
+			return MakeAbsoluteURL(previewURL, baseURL)
 		}
 	}
-	if item.PreviewURL != "" {
-		item.PreviewURL = MakeAbsoluteURL(item.PreviewURL, p.BaseURL)
+	return ""
+}
+
+func redTubeDownloadURL(selection, image *goquery.Selection, baseURL string) string {
+	downloadURL := ExtractAttr(image, "data-video-url", "data-download", "data-mp4")
+	if downloadURL == "" {
+		downloadURL = ExtractAttr(selection, "data-video-url", "data-download")
 	}
-
-	// Try to extract download URL from data attributes (if available in search results)
-	item.DownloadURL = ExtractAttr(img, "data-video-url", "data-download", "data-mp4")
-	if item.DownloadURL == "" {
-		item.DownloadURL = ExtractAttr(s, "data-video-url", "data-download")
+	if downloadURL == "" {
+		return ""
 	}
-	if item.DownloadURL != "" {
-		item.DownloadURL = MakeAbsoluteURL(item.DownloadURL, p.BaseURL)
-	}
+	return MakeAbsoluteURL(downloadURL, baseURL)
+}
 
-	// Duration in .video-properties or .tm_video_duration
-	durElem := s.Find(".video-properties, .tm_video_duration, .duration span")
-	item.Duration, item.DurationSeconds = ParseDuration(CleanText(durElem.Text()))
-
-	// Views in .info-views
-	viewsElem := s.Find(".info-views")
-	item.Views, item.ViewsCount = ParseViews(CleanText(viewsElem.First().Text()))
-
-	// Get quality
-	item.Quality = ExtractQuality(s)
-
-	// Check for premium
-	item.IsPremium = IsPremiumContent(s, item.URL)
-
-	// Extract tags (if available in search results)
-	item.Tags = ExtractTags(s, ".tags a", ".video-tag", "a[href*='/categories/']", "a[href*='/tags/']")
-
-	// Extract uploader/performer
-	item.Uploader = ExtractUploader(s, ".uploader a", ".video-uploader a", "a[href*='/pornstar/']", "a[href*='/channels/']")
-
-	return item
+func populateRedTubeMetadata(item *VideoItem, selection *goquery.Selection) {
+	durationElement := selection.Find(".video-properties, .tm_video_duration, .duration span")
+	item.Duration, item.DurationSeconds = ParseDuration(CleanText(durationElement.Text()))
+	viewsElement := selection.Find(".info-views")
+	item.Views, item.ViewsCount = ParseViews(CleanText(viewsElement.First().Text()))
+	item.Quality = ExtractQuality(selection)
+	item.IsPremium = IsPremiumContent(selection, item.URL)
+	item.Tags = ExtractTags(selection, ".tags a", ".video-tag", "a[href*='/categories/']", "a[href*='/tags/']")
+	item.Uploader = ExtractUploader(selection, ".uploader a", ".video-uploader a", "a[href*='/pornstar/']", "a[href*='/channels/']")
 }
 
 func firstSrcsetURL(srcset string) string {

@@ -64,6 +64,10 @@ func OwnerTokenRevealFromContext(ctx context.Context) (OwnerTokenReveal, bool) {
 // available.
 func (h *SearchHandler) OwnerTokensPage(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
+	if detectResponseFormat(r) == "application/json" {
+		writeNoJSONRepresentation(w)
+		return
+	}
 	data := map[string]interface{}{
 		"Title":            "Owner tokens - " + h.appConfig.Server.Branding.Title,
 		"ActiveNav":        "preferences",
@@ -75,6 +79,14 @@ func (h *SearchHandler) OwnerTokensPage(w http.ResponseWriter, r *http.Request) 
 		"ResourceCount":    int64(0),
 		"PathPrefix":       ownerTokenPathPrefix(r),
 	}
+	h.populateOwnerTokenPageNotice(r, data)
+	if !h.populateOwnerTokenPage(w, r, data) {
+		return
+	}
+	h.renderResponse(w, r, "owner-tokens", data)
+}
+
+func (h *SearchHandler) populateOwnerTokenPageNotice(r *http.Request, data map[string]interface{}) {
 	noticeKeys := map[string]string{
 		"token-created": "owner_tokens.notice_created",
 		"token-rotated": "owner_tokens.notice_rotated",
@@ -98,102 +110,148 @@ func (h *SearchHandler) OwnerTokensPage(w http.ResponseWriter, r *http.Request) 
 			data["NoticeError"] = true
 		}
 	}
-	if h.tokenManager != nil {
-		if cookie, err := r.Cookie(apitoken.OwnerCookieName); err == nil {
-			var principal apitoken.Principal
-			var authErr error
-			if httputil.IsHeadRequest(r) {
-				principal, authErr = h.tokenManager.ValidateReadOnly(r.Context(), cookie.Value)
-			} else {
-				principal, authErr = h.tokenManager.Authenticate(r.Context(), cookie.Value)
-			}
-			status := "failure"
-			if authErr == nil {
-				status = "success"
-			}
-			svcmetrics.RecordAuthAttempt(r, "owner_token", status)
-			if authErr == nil && principal.Kind == "primary" {
-				reveal, _ := r.Context().Value(ownerTokenRevealContextKey{}).(OwnerTokenReveal)
-				revealedToken := ""
-				if reveal.Primary {
-					revealedToken, authErr = h.tokenManager.Reveal(r.Context(), principal, principal.TokenID)
-				} else if reveal.ID != "" {
-					revealedToken, authErr = h.tokenManager.Reveal(r.Context(), principal, reveal.ID)
-				}
-				if authErr != nil {
-					writeGuaranteedErrorPage(w, r, http.StatusInternalServerError)
-					return
-				}
-				primary, metaErr := h.tokenManager.PrimaryMetadata(r.Context(), principal)
-				if metaErr != nil {
-					writeGuaranteedErrorPage(w, r, http.StatusInternalServerError)
-					return
-				}
-				linked, listErr := h.tokenManager.ListLinked(r.Context(), principal)
-				if listErr != nil {
-					writeGuaranteedErrorPage(w, r, http.StatusInternalServerError)
-					return
-				}
-				var linkedCount, resourceCount int64
-				if h.store == nil {
-					writeGuaranteedErrorPage(w, r, http.StatusInternalServerError)
-					return
-				}
-				if countErr := h.store.Read(r.Context(), func(ctx context.Context, reader dbstore.Reader) error {
-					if err := reader.QueryRowContext(ctx, `SELECT COUNT(*) FROM api_tokens WHERE owner_id = ? AND kind = 'linked'`, principal.OwnerID).Scan(&linkedCount); err != nil {
-						return err
-					}
-					return reader.QueryRowContext(ctx, `SELECT COUNT(*) FROM favorites WHERE owner_id = ?`, principal.OwnerID).Scan(&resourceCount)
-				}); countErr != nil {
-					writeGuaranteedErrorPage(w, r, http.StatusInternalServerError)
-					return
-				}
-				data["TokensEnabled"] = true
-				data["LinkedTokenCount"] = linkedCount
-				data["ResourceCount"] = resourceCount
-				data["PrimaryToken"] = ownerTokenPageItem{
-					TokenPrefix: maskedOwnerTokenPrefix(primary.Prefix),
-					Suffix:      primary.Suffix,
-					Created:     time.Unix(primary.CreatedAt, 0).UTC().Format(time.RFC3339),
-					LastUsed:    formatOwnerTokenTime(primary.LastUsed),
-				}
-				if reveal.Primary {
-					item := data["PrimaryToken"].(ownerTokenPageItem)
-					item.Revealed = revealedToken
-					data["PrimaryToken"] = item
-				}
-				items := make([]ownerTokenPageItem, 0, len(linked))
-				now := time.Now().Unix()
-				for _, token := range linked {
-					status, expires := "active", "never"
-					if token.RevokedAt.Valid {
-						status = "revoked"
-					} else if token.ExpiresAt.Valid {
-						expires = time.Unix(token.ExpiresAt.Int64, 0).UTC().Format("2006-01-02")
-						if token.ExpiresAt.Int64 <= now {
-							status = "expired"
-						}
-					}
-					item := ownerTokenPageItem{
-						ID: token.ID, Name: token.Name, TokenPrefix: maskedOwnerTokenPrefix(token.Prefix), Suffix: token.Suffix,
-						Scope:    token.Scope,
-						Created:  time.Unix(token.CreatedAt, 0).UTC().Format(time.RFC3339),
-						LastUsed: formatOwnerTokenTime(token.LastUsed), Expires: expires, Status: status,
-						RevealURL: fmt.Sprintf("%s/server/preferences/tokens/%s/reveal", ownerTokenPathPrefix(r), token.ID),
-						RotateURL: fmt.Sprintf("%s/server/preferences/tokens/%s/rotate", ownerTokenPathPrefix(r), token.ID),
-						UpdateURL: fmt.Sprintf("%s/server/preferences/tokens/%s/update", ownerTokenPathPrefix(r), token.ID),
-						RevokeURL: fmt.Sprintf("%s/server/preferences/tokens/%s/revoke", ownerTokenPathPrefix(r), token.ID),
-					}
-					if !reveal.Primary && reveal.ID == token.ID {
-						item.Revealed = revealedToken
-					}
-					items = append(items, item)
-				}
-				data["LinkedTokens"] = items
-			}
+}
+
+func (h *SearchHandler) populateOwnerTokenPage(w http.ResponseWriter, r *http.Request, data map[string]interface{}) bool {
+	if h.tokenManager == nil {
+		return true
+	}
+	cookie, err := r.Cookie(apitoken.OwnerCookieName)
+	if err != nil {
+		return true
+	}
+	principal, authErr := h.authenticateOwnerTokenPage(r, cookie.Value)
+	status := "failure"
+	if authErr == nil {
+		status = "success"
+	}
+	svcmetrics.RecordAuthAttempt(r, "owner_token", status)
+	if authErr != nil || principal.Kind != "primary" {
+		return true
+	}
+	page, err := h.loadOwnerTokenPageState(r, principal)
+	if err != nil {
+		writeGuaranteedErrorPage(w, r, http.StatusInternalServerError)
+		return false
+	}
+	data["TokensEnabled"] = true
+	data["LinkedTokenCount"] = page.linkedCount
+	data["ResourceCount"] = page.resourceCount
+	data["PrimaryToken"] = page.primary
+	data["LinkedTokens"] = page.linked
+	return true
+}
+
+func (h *SearchHandler) authenticateOwnerTokenPage(r *http.Request, token string) (apitoken.Principal, error) {
+	if httputil.IsHeadRequest(r) {
+		return h.tokenManager.ValidateReadOnly(r.Context(), token)
+	}
+	return h.tokenManager.Authenticate(r.Context(), token)
+}
+
+type ownerTokenPageState struct {
+	primary       ownerTokenPageItem
+	linked        []ownerTokenPageItem
+	linkedCount   int64
+	resourceCount int64
+}
+
+func (h *SearchHandler) loadOwnerTokenPageState(r *http.Request, principal apitoken.Principal) (ownerTokenPageState, error) {
+	reveal, _ := r.Context().Value(ownerTokenRevealContextKey{}).(OwnerTokenReveal)
+	revealedToken, err := h.revealOwnerTokenPageValue(r, principal, reveal)
+	if err != nil {
+		return ownerTokenPageState{}, err
+	}
+	primary, err := h.tokenManager.PrimaryMetadata(r.Context(), principal)
+	if err != nil {
+		return ownerTokenPageState{}, err
+	}
+	linked, err := h.tokenManager.ListLinked(r.Context(), principal)
+	if err != nil {
+		return ownerTokenPageState{}, err
+	}
+	counts, err := h.ownerTokenPageCounts(r.Context(), principal.OwnerID)
+	if err != nil {
+		return ownerTokenPageState{}, err
+	}
+	return ownerTokenPageState{
+		primary:       ownerTokenPrimaryPageItem(primary, reveal, revealedToken),
+		linked:        ownerTokenLinkedPageItems(r, linked, reveal, revealedToken),
+		linkedCount:   counts[0],
+		resourceCount: counts[1],
+	}, nil
+}
+
+func (h *SearchHandler) revealOwnerTokenPageValue(r *http.Request, principal apitoken.Principal, reveal OwnerTokenReveal) (string, error) {
+	if reveal.Primary {
+		return h.tokenManager.Reveal(r.Context(), principal, principal.TokenID)
+	}
+	if reveal.ID != "" {
+		return h.tokenManager.Reveal(r.Context(), principal, reveal.ID)
+	}
+	return "", nil
+}
+
+func (h *SearchHandler) ownerTokenPageCounts(ctx context.Context, ownerID string) ([2]int64, error) {
+	if h.store == nil {
+		return [2]int64{}, sql.ErrConnDone
+	}
+	var counts [2]int64
+	err := h.store.Read(ctx, func(readCtx context.Context, reader dbstore.Reader) error {
+		if err := reader.QueryRowContext(readCtx, `SELECT COUNT(*) FROM api_tokens WHERE owner_id = ? AND kind = 'linked'`, ownerID).Scan(&counts[0]); err != nil {
+			return err
+		}
+		return reader.QueryRowContext(readCtx, `SELECT COUNT(*) FROM favorites WHERE owner_id = ?`, ownerID).Scan(&counts[1])
+	})
+	return counts, err
+}
+
+func ownerTokenPrimaryPageItem(primary apitoken.PrimaryTokenMetadata, reveal OwnerTokenReveal, revealedToken string) ownerTokenPageItem {
+	item := ownerTokenPageItem{
+		TokenPrefix: maskedOwnerTokenPrefix(primary.Prefix),
+		Suffix:      primary.Suffix,
+		Created:     time.Unix(primary.CreatedAt, 0).UTC().Format(time.RFC3339),
+		LastUsed:    formatOwnerTokenTime(primary.LastUsed),
+	}
+	if reveal.Primary {
+		item.Revealed = revealedToken
+	}
+	return item
+}
+
+func ownerTokenLinkedPageItems(r *http.Request, linked []apitoken.LinkedToken, reveal OwnerTokenReveal, revealedToken string) []ownerTokenPageItem {
+	items := make([]ownerTokenPageItem, 0, len(linked))
+	now := time.Now().Unix()
+	prefix := ownerTokenPathPrefix(r)
+	for _, token := range linked {
+		items = append(items, ownerTokenLinkedPageItem(token, prefix, now, reveal, revealedToken))
+	}
+	return items
+}
+
+func ownerTokenLinkedPageItem(token apitoken.LinkedToken, prefix string, now int64, reveal OwnerTokenReveal, revealedToken string) ownerTokenPageItem {
+	status, expires := "active", "never"
+	if token.RevokedAt.Valid {
+		status = "revoked"
+	} else if token.ExpiresAt.Valid {
+		expires = time.Unix(token.ExpiresAt.Int64, 0).UTC().Format("2006-01-02")
+		if token.ExpiresAt.Int64 <= now {
+			status = "expired"
 		}
 	}
-	h.renderResponse(w, r, "owner-tokens", data)
+	item := ownerTokenPageItem{
+		ID: token.ID, Name: token.Name, TokenPrefix: maskedOwnerTokenPrefix(token.Prefix), Suffix: token.Suffix,
+		Scope: token.Scope, Created: time.Unix(token.CreatedAt, 0).UTC().Format(time.RFC3339),
+		LastUsed: formatOwnerTokenTime(token.LastUsed), Expires: expires, Status: status,
+		RevealURL: fmt.Sprintf("%s/server/preferences/tokens/%s/reveal", prefix, token.ID),
+		RotateURL: fmt.Sprintf("%s/server/preferences/tokens/%s/rotate", prefix, token.ID),
+		UpdateURL: fmt.Sprintf("%s/server/preferences/tokens/%s/update", prefix, token.ID),
+		RevokeURL: fmt.Sprintf("%s/server/preferences/tokens/%s/revoke", prefix, token.ID),
+	}
+	if !reveal.Primary && reveal.ID == token.ID {
+		item.Revealed = revealedToken
+	}
+	return item
 }
 
 func maskedOwnerTokenPrefix(prefix string) string {

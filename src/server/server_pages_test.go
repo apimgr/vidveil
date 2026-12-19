@@ -57,7 +57,7 @@ func TestHomepageAPIAndHTMLShareCanonicalContent(t *testing.T) {
 	if err := json.Unmarshal(apiResponse.Body.Bytes(), &payload); err != nil {
 		t.Fatalf("decode homepage response: %v", err)
 	}
-	if !payload.OK || payload.Data.Title != "vidveil" || payload.Data.Description != i18n.Translate("es", "homepage.description") || payload.Data.LeadComponent != "Search and suggestions" || payload.Data.Sections == nil || len(payload.Data.Sections) != 1 {
+	if !payload.OK || payload.Data.Title != i18n.Translate("es", "homepage.title") || payload.Data.Description != i18n.Translate("es", "homepage.description") || payload.Data.LeadComponent != "Search and suggestions" || payload.Data.Sections == nil || len(payload.Data.Sections) != 1 {
 		t.Fatalf("homepage API data = %+v, want the canonical default model", payload.Data)
 	}
 
@@ -74,10 +74,12 @@ func TestHomepageAPIAndHTMLShareCanonicalContent(t *testing.T) {
 	for _, expected := range []string{
 		`<main id="main-content" class="site-main page-home">`,
 		`<div class="container stack">`,
-		`<header class="page-header text-center stack">`,
+		`<header class="page-header page-header--hero text-center stack">`,
 		`<h1 class="page-title">` + payload.Data.Title + `</h1>`,
 		`<p class="page-lead">` + payload.Data.Description + `</p>`,
-		`class="home-search"`,
+		`class="search-form search-form--lead"`,
+		`id="homepage-search-q"`,
+		`class="search-form-row"`,
 		`id="homepage-section-recent-searches"`,
 		`data-home-history`,
 		`name="q"`,
@@ -110,10 +112,11 @@ func TestHomepageAPIAndHTMLShareCanonicalContent(t *testing.T) {
 	noJSBody := noJSResponse.Body.String()
 	for _, expected := range []string{
 		`<main id="main-content" class="site-main page-home">`,
-		`<header class="page-header text-center stack">`,
+		`<header class="page-header page-header--hero text-center stack">`,
 		`<h1 class="page-title">` + payload.Data.Title + `</h1>`,
 		`<p class="page-lead">` + payload.Data.Description + `</p>`,
-		`class="home-search"`,
+		`class="search-form search-form--lead"`,
+		`id="homepage-search-q"`,
 		`name="q"`,
 	} {
 		if !strings.Contains(noJSBody, expected) {
@@ -151,6 +154,20 @@ func TestServerPage_Help_UsesCurrentProjectGuidance(t *testing.T) {
 	}
 	if strings.Contains(body, "example.com/thumb.jpg") {
 		t.Error("GET /server/help: contains a generic thumbnail proxy URL")
+	}
+	for _, expected := range []string{
+		`<section class="section-card install-card" id="install"`,
+		`data-install-action hidden`,
+		"Chrome and Edge:",
+		"Safari on iOS:",
+		"Safari on macOS:",
+		"Firefox on Android:",
+		"Firefox on desktop:",
+		"There is no app store, no account, and no extra permission.",
+	} {
+		if !strings.Contains(body, expected) {
+			t.Errorf("GET /server/help: missing install contract content %q", expected)
+		}
 	}
 }
 

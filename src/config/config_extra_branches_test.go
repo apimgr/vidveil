@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/apimgr/vidveil/src/common/terminal"
 )
 
 // ── LoadAppConfig: YAML parse error ──────────────────────────────────────────
@@ -104,19 +106,29 @@ func TestValidateConfig_SSLLetsEncryptNoEmail(t *testing.T) {
 	cfg.Server.SSL.Enabled = true
 	cfg.Server.SSL.LetsEncrypt.Enabled = true
 	cfg.Server.SSL.LetsEncrypt.Email = ""
-	// Must not panic; warning is written to stderr.
+	// An empty ACME email is valid because SSL resolves the admin contact fallback.
 	validateConfig(cfg)
+	if cfg.Server.SSL.LetsEncrypt.Email != "" {
+		t.Fatalf("validation rewrote the optional ACME email: %q", cfg.Server.SSL.LetsEncrypt.Email)
+	}
 }
 
-// ── validateConfig: port list with trailing comma (empty port entry) ──────────
+func TestReloadIndicatorRespectsNoColor(t *testing.T) {
+	t.Setenv("NO_COLOR", "1")
+	terminal.SetEmojiMode(terminal.ColorModeAuto)
+	t.Cleanup(func() { terminal.SetEmojiMode(terminal.ColorModeAuto) })
+	if got := reloadIndicator("🔄", "[OK]"); got != "[OK]" {
+		t.Fatalf("reload indicator = %q with NO_COLOR set, want fallback", got)
+	}
+}
 
-func TestValidateConfig_PortListWithEmptyEntry(t *testing.T) {
+// ── validateConfig: reject incomplete dual-port values ────────────────────────
+
+func TestValidateConfig_PortListWithEmptyEntryUsesDefault(t *testing.T) {
 	cfg := DefaultAppConfig()
-	// Trailing comma produces an empty string token in the split.
 	cfg.Server.Port = "8080,"
 	validateConfig(cfg)
-	// Port should remain unchanged since 8080 is valid.
-	if cfg.Server.Port == "" {
-		t.Error("validateConfig: Port should not be cleared for valid port with trailing comma")
+	if !validRuntimePort(cfg.Server.Port) || cfg.Server.Port == "8080," {
+		t.Errorf("invalid dual-port value fell through validation: %q", cfg.Server.Port)
 	}
 }

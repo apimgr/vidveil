@@ -39,6 +39,35 @@ func TestDefaultURLVarsConfigFields(t *testing.T) {
 	}
 }
 
+func TestURLVarsConfigFromAppConfig(t *testing.T) {
+	appConfig := config.DefaultAppConfig()
+	appConfig.Server.URLDetection = config.URLDetectionConfig{
+		Learning: false, MinSamples: 7, SampleWindow: "12m", LogChanges: false, LiveReload: false,
+	}
+	want := URLVarsConfig{
+		Learning: false, MinSamples: 7, SampleWindow: 12 * time.Minute,
+		LogChanges: false, LiveReload: false,
+	}
+	if got := URLVarsConfigFromAppConfig(appConfig); got != want {
+		t.Fatalf("URLVarsConfigFromAppConfig() = %+v, want %+v", got, want)
+	}
+	if got := URLVarsConfigFromAppConfig(nil); got != DefaultURLVarsConfig() {
+		t.Fatalf("nil app config = %+v, want defaults %+v", got, DefaultURLVarsConfig())
+	}
+}
+
+func TestURLResolverUsesConfiguredLearningSetting(t *testing.T) {
+	appConfig := config.DefaultAppConfig()
+	appConfig.Server.URLDetection.Learning = false
+	resolver := NewURLResolver(DefaultURLVarsConfig())
+	resolver.SetConfig(URLVarsConfigFromAppConfig(appConfig))
+	request := httptest.NewRequest(http.MethodGet, "http://videos.example.com/", nil)
+	resolver.GetURLVars(request)
+	if got := resolver.GetLearnedDomains(); len(got) != 0 {
+		t.Fatalf("learning-disabled resolver recorded domains %v", got)
+	}
+}
+
 // --- NewURLResolver ---
 
 // NewURLResolver must return a non-nil resolver and store the supplied config.
@@ -145,6 +174,18 @@ func TestResolveProtoXUrlScheme(t *testing.T) {
 	req := httptest.NewRequest("GET", "/", nil)
 	req.RemoteAddr = "127.0.0.1:1234"
 	req.Header.Set("X-Url-Scheme", "https")
+
+	proto, _, _ := r.GetURLVars(req)
+	if proto != "https" {
+		t.Errorf("proto = %q, want https", proto)
+	}
+}
+
+func TestResolveProtoFrontEndHttps(t *testing.T) {
+	r := NewURLResolver(DefaultURLVarsConfig())
+	req := httptest.NewRequest("GET", "/", nil)
+	req.RemoteAddr = "127.0.0.1:1234"
+	req.Header.Set("Front-End-Https", "On")
 
 	proto, _, _ := r.GetURLVars(req)
 	if proto != "https" {
@@ -285,15 +326,56 @@ func TestResolveFQDNNormalizesAndDeduplicatesConfiguredDomains(t *testing.T) {
 	}
 }
 
-func TestRequestHostAllowedUsesNormalizedConfiguredDomains(t *testing.T) {
+func TestRequestHostAllowedUsesNormalizedConfiguredDomainsAndWildcard(t *testing.T) {
 	t.Setenv("DOMAIN", "https://primary.example.com:8443/path, secondary.example.com.")
 	r := NewURLResolver(DefaultURLVarsConfig())
 
 	if !r.requestHostAllowed("secondary.example.com") {
 		t.Fatal("normalized secondary DOMAIN entry was not allowed")
 	}
-	if r.requestHostAllowed("unlisted.example.com") {
-		t.Fatal("unlisted request host was allowed")
+	if !r.requestHostAllowed("unlisted.example.com") {
+		t.Fatal("host matching the inferred DOMAIN wildcard was rejected")
+	}
+	if r.requestHostAllowed("unlisted.example.net") {
+		t.Fatal("request host outside the inferred DOMAIN wildcard was allowed")
+	}
+}
+
+func TestRequestHostAllowedUsesOwnOriginTrust(t *testing.T) {
+	t.Setenv("DOMAIN", "")
+	r := NewURLResolver(DefaultURLVarsConfig())
+	if r.requestHostAllowed("evil.example") {
+		t.Fatal("unconfigured request host was trusted with DOMAIN unset")
+	}
+	if !r.requestHostAllowed("localhost") || !r.requestHostAllowed("127.0.0.1") {
+		t.Fatal("loopback node identity was not trusted with DOMAIN unset")
+	}
+
+	for range 3 {
+		req := httptest.NewRequest("GET", "http://internal/", nil)
+		req.RemoteAddr = "127.0.0.1:1234"
+		req.Header.Set("X-Forwarded-Host", "learned.example.com")
+		req.Header.Set("X-Forwarded-Proto", "https")
+		r.GetURLVars(req)
+	}
+	if !r.requestHostAllowed("learned.example.com") {
+		t.Fatal("host learned through a trusted proxy was not trusted")
+	}
+}
+
+func TestRequestHostAllowedRequiresExposedOverlay(t *testing.T) {
+	t.Setenv("DOMAIN", "")
+	appConfig := config.DefaultAppConfig()
+	appConfig.Server.Tor.OnionAddress = "exampleonion.onion"
+	r := NewURLResolver(DefaultURLVarsConfig())
+	r.SetAppConfig(appConfig)
+	if r.requestHostAllowed("exampleonion.onion") {
+		t.Fatal("unexposed Tor hostname was trusted")
+	}
+	appConfig.Server.Tor.Expose = true
+	r.SetAppConfig(appConfig)
+	if !r.requestHostAllowed("exampleonion.onion") {
+		t.Fatal("exposed Tor hostname was not trusted")
 	}
 }
 
@@ -312,16 +394,16 @@ func TestResolveFQDNHeaderBeatsDomainEnv(t *testing.T) {
 	}
 }
 
-// A valid request Host is preferred when no proxy headers or DOMAIN are set.
+// A valid request Host is preferred only when DOMAIN establishes it as own.
 func TestResolveFQDNFallbackNonEmpty(t *testing.T) {
-	t.Setenv("DOMAIN", "")
+	t.Setenv("DOMAIN", "example.com")
 
 	r := NewURLResolver(DefaultURLVarsConfig())
 	req := httptest.NewRequest("GET", "/", nil)
 
 	_, fqdn, _ := r.GetURLVars(req)
 	if fqdn != "example.com" {
-		t.Errorf("fqdn = %q, want validated request Host example.com", fqdn)
+		t.Errorf("fqdn = %q, want own request Host example.com", fqdn)
 	}
 }
 
@@ -338,6 +420,19 @@ func TestResolvePortXForwardedPort(t *testing.T) {
 	_, _, port := r.GetURLVars(req)
 	if port != "8080" {
 		t.Errorf("port = %q, want 8080", port)
+	}
+}
+
+func TestResolvePortXRealPort(t *testing.T) {
+	r := NewURLResolver(DefaultURLVarsConfig())
+	req := httptest.NewRequest("GET", "/", nil)
+	req.RemoteAddr = "127.0.0.1:1234"
+	req.Header.Set("X-Forwarded-Host", "example.com")
+	req.Header.Set("X-Real-Port", "8081")
+
+	_, _, port := r.GetURLVars(req)
+	if port != "8081" {
+		t.Errorf("port = %q, want 8081", port)
 	}
 }
 
@@ -371,6 +466,7 @@ func TestResolvePortStrips443(t *testing.T) {
 
 // A non-standard port embedded in the Host header must be extracted.
 func TestResolvePortFromHostHeader(t *testing.T) {
+	t.Setenv("DOMAIN", "example.com")
 	r := NewURLResolver(DefaultURLVarsConfig())
 	req := httptest.NewRequest("GET", "/", nil)
 	req.Host = "example.com:9090"
@@ -383,6 +479,7 @@ func TestResolvePortFromHostHeader(t *testing.T) {
 
 // When Host header contains port 80 that port must be stripped.
 func TestResolvePortFromHostHeaderStrips80(t *testing.T) {
+	t.Setenv("DOMAIN", "example.com")
 	r := NewURLResolver(DefaultURLVarsConfig())
 	req := httptest.NewRequest("GET", "/", nil)
 	req.Host = "example.com:80"
@@ -390,6 +487,17 @@ func TestResolvePortFromHostHeaderStrips80(t *testing.T) {
 	_, _, port := r.GetURLVars(req)
 	if port != "" {
 		t.Errorf("port = %q from Host header with :80, want empty string", port)
+	}
+}
+
+func TestResolvePortIgnoresUntrustedHostPort(t *testing.T) {
+	t.Setenv("DOMAIN", "configured.example.com")
+	r := NewURLResolver(DefaultURLVarsConfig())
+	req := httptest.NewRequest("GET", "/", nil)
+	req.Host = "attacker.example:9090"
+	_, _, port := r.GetURLVars(req)
+	if port != "" {
+		t.Fatalf("port = %q from untrusted Host, want no forged port", port)
 	}
 }
 
@@ -419,11 +527,11 @@ func TestExtractBaseDomainSingleLabel(t *testing.T) {
 	}
 }
 
-// Four-part hostname returns the last two parts only.
+// A multi-part public suffix returns its registrable domain.
 func TestExtractBaseDomainFourParts(t *testing.T) {
 	got := extractBaseDomain("sub.example.co.uk")
-	if got != "co.uk" {
-		t.Errorf("extractBaseDomain(sub.example.co.uk) = %q, want co.uk", got)
+	if got != "example.co.uk" {
+		t.Errorf("extractBaseDomain(sub.example.co.uk) = %q, want example.co.uk", got)
 	}
 }
 
@@ -498,6 +606,22 @@ func TestBuildURLEmptyPath(t *testing.T) {
 	want := "http://example.com"
 	if got != want {
 		t.Errorf("BuildURL (empty path) = %q, want %q", got, want)
+	}
+}
+
+func TestBuildURLReturnsBarePathWhenHostCannotResolve(t *testing.T) {
+	t.Setenv("DOMAIN", "")
+	t.Setenv("HOSTNAME", "")
+	r := NewURLResolver(DefaultURLVarsConfig())
+	r.SetAppConfig(config.DefaultAppConfig())
+	req := httptest.NewRequest("GET", "http://untrusted.example/path", nil)
+	req.RemoteAddr = "192.0.2.1:1234"
+
+	if got := r.BuildURL(req, "/server/privacy"); got != "/server/privacy" {
+		t.Fatalf("BuildURL() without a resolved host = %q, want bare path", got)
+	}
+	if got, ok := r.BuildAbsoluteURL(req, "/server/privacy"); ok || got != "" {
+		t.Fatalf("BuildAbsoluteURL() without a resolved host = (%q, %t), want empty and false", got, ok)
 	}
 }
 
@@ -1188,6 +1312,36 @@ func TestIsTorRequest_MatchesConfiguredOnionCaseInsensitively(t *testing.T) {
 	req.Host = "ABC123FAKE.ONION"
 	if !r.isTorRequest(req) {
 		t.Error("isTorRequest should match DNS host names case-insensitively")
+	}
+}
+
+func TestSecureCookieRequestFollowsHTTPSAndOverlayRules(t *testing.T) {
+	r := NewURLResolver(DefaultURLVarsConfig())
+	cfg := config.DefaultAppConfig()
+	cfg.Server.Tor.OnionAddress = "abc123fake.onion"
+	cfg.Server.I2P.Enabled = true
+	cfg.Server.I2P.Address = "abcdefgh.b32.i2p"
+	r.SetAppConfig(cfg)
+
+	cases := []struct {
+		name string
+		url  string
+		host string
+		want bool
+	}{
+		{name: "https", url: "https://example.com/", host: "example.com", want: true},
+		{name: "http", url: "http://example.com/", host: "example.com", want: false},
+		{name: "tor", url: "http://abc123fake.onion/", host: "abc123fake.onion", want: true},
+		{name: "i2p", url: "http://abcdefgh.b32.i2p/", host: "abcdefgh.b32.i2p", want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, tc.url, nil)
+			req.Host = tc.host
+			if got := r.SecureCookieRequest(req); got != tc.want {
+				t.Fatalf("SecureCookieRequest() = %t, want %t", got, tc.want)
+			}
+		})
 	}
 }
 

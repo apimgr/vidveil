@@ -5,81 +5,15 @@
 <meta name="api-base" content="{{path .APIBase}}">
 <meta name="theme-color" content="{{.ThemeColor}}">
 <meta name="offline-variant" content="{{.OfflineVariant}}">
-{{- if .BrandingDescription}}<meta name="description" content="{{.BrandingDescription}}">
-{{- else}}<meta name="description" content="{{ t "app.description" }}">
-{{- end}}
-{{- if .SEOKeywords}}<meta name="keywords" content="{{.SEOKeywords}}">
-{{- end}}
-{{- if .SEOAuthor}}<meta name="author" content="{{.SEOAuthor}}">
-{{- end}}
-<meta name="robots" content="{{if .Robots}}{{.Robots}}{{else}}noindex,nofollow{{end}}">
-{{- if .CanonicalURL}}
-<link rel="canonical" href="{{.CanonicalURL}}">
-{{- end}}
-{{- range $name, $content := .SEOMetaTags}}<meta name="{{$name}}" content="{{$content}}">
-{{- end}}
-<title>{{.Title}}{{if .BrandingTagline}}{{.TitleSeparator}}{{.BrandingTagline}}{{end}}</title>
-{{range docsStylesheets}}<link rel="stylesheet" href="{{asset .}}">
-{{end}}
+{{template "public/seo-head" .}}
 {{ trackingScript }}
-
-{{- if .SEOOpenGraphEnabled}}
-<!-- OpenGraph -->
-<meta property="og:type" content="{{.SEOOpenGraphType}}">
-<meta property="og:title" content="{{.Title}}">
-{{- if .BrandingDescription}}
-<meta property="og:description" content="{{.BrandingDescription}}">
-{{- else}}
-<meta property="og:description" content="{{ t "app.description" }}">
-{{- end}}
-{{- if .SEOOGImage}}<meta property="og:image" content="{{.SEOOGImage}}">{{- end}}
-{{- if .CanonicalURL}}<meta property="og:url" content="{{.CanonicalURL}}">{{- end}}
-{{- if .SEOOpenGraphSiteName}}<meta property="og:site_name" content="{{.SEOOpenGraphSiteName}}">{{- end}}
-{{- end}}
-
-{{- if .SEOTwitterEnabled}}
-<!-- Twitter Card -->
-<meta name="twitter:card" content="{{.SEOTwitterCard}}">
-<meta name="twitter:title" content="{{.Title}}">
-{{- if .BrandingDescription}}
-<meta name="twitter:description" content="{{.BrandingDescription}}">
-{{- else}}
-<meta name="twitter:description" content="{{ t "app.description" }}">
-{{- end}}
-{{- if .SEOOGImage}}<meta name="twitter:image" content="{{.SEOOGImage}}">{{- end}}
-{{- if .SEOTwitterHandle}}<meta name="twitter:site" content="{{.SEOTwitterHandle}}">{{- end}}
-{{- if .SEOTwitterCreator}}<meta name="twitter:creator" content="{{.SEOTwitterCreator}}">{{- end}}
-{{- end}}
-
-{{/* Structured data per AI.md PART 16 — application/ld+json is a non-executable
-     data island, so CSP script-src 'self' does not block it. */}}
-<script type="application/ld+json">{
-    "@context": "https://schema.org",
-    "@type": "WebSite",
-    "name": "{{.Title}}",
-    "description": "{{if .BrandingDescription}}{{.BrandingDescription}}{{else}}{{ t "app.description" }}{{end}}",
-    "url": "{{if .CanonicalURL}}{{.CanonicalURL}}{{else}}{{.AppURL}}{{end}}"
-}</script>
-
-{{- if .SEOVerification}}
-{{- with .SEOVerification}}
-{{- if .Google}}<meta name="google-site-verification" content="{{.Google}}">{{- end}}
-{{- if .Bing}}<meta name="msvalidate.01" content="{{.Bing}}">{{- end}}
-{{- if .Yandex}}<meta name="yandex-verification" content="{{.Yandex}}">{{- end}}
-{{- if .Baidu}}<meta name="baidu-site-verification" content="{{.Baidu}}">{{- end}}
-{{- if .Pinterest}}<meta name="p:domain_verify" content="{{.Pinterest}}">{{- end}}
-{{- if .Facebook}}<meta property="fb:domain_verification" content="{{.Facebook}}">{{- end}}
-{{- range .Custom}}
-{{- if .Name}}<meta name="{{.Name}}" content="{{.Content}}">
-{{- else if .Property}}<meta property="{{.Property}}" content="{{.Content}}">{{- end}}
-{{- end}}
-{{- end}}
-{{- end}}
 
 <link rel="stylesheet" href="{{ asset "/static/css/common.css" }}">
 <link rel="stylesheet" href="{{ runtimeStylesheet }}">
 <link rel="stylesheet" href="{{ asset "/static/css/components.css" }}">
 <link rel="stylesheet" href="{{ asset "/static/css/public.css" }}">
+{{range docsStylesheets}}<link rel="stylesheet" href="{{asset .}}">
+{{end}}
 <link rel="manifest" href="{{ asset "/manifest.json" }}">
 {{- if .BrandingFavicon}}
 <link rel="icon" type="image/png" sizes="16x16" href="{{ path "/branding/favicon-16.png" }}">

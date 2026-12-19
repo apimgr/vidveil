@@ -1,43 +1,35 @@
 @layer reset, tokens, base, components, pages, utilities;
 
 @layer tokens {
-/* Vidveil - Dracula Theme (Dark Default) */
+/* VidVeil - Dracula Theme (Dark Default) */
 /* Mobile-first responsive design per AI.md PART 16 */
 
 :root {
-    /* Colors - Dracula theme */
-    --primary-color: #bd93f9;
-    --success-color: #50fa7b;
-    --warning-color: #ffb86c;
-    --danger-color: #ff5555;
-    --bg-color: #282a36;
-    --text-color: #f8f8f2;
-    --border-color: #44475a;
 
     /* AI.md PART 16: Component CSS variables */
-    --color-primary: #bd93f9;
-    --color-primary-bg: rgba(189, 147, 249, 0.15);
+    --color-primary: #e0c7ff;
+    --color-primary-bg: rgba(224, 199, 255, 0.15);
     --color-success: #50fa7b;
+    --color-secondary: #50fa7b;
     --color-success-bg: rgba(80, 250, 123, 0.15);
     --color-warning: #ffb86c;
     --color-warning-bg: rgba(255, 184, 108, 0.15);
     --color-warning-text: #ffb86c;
-    --color-error: #ff5555;
-    --color-error-bg: rgba(255, 85, 85, 0.15);
-    --color-danger: #ff5555;
+    --color-success-text: #50fa7b;
+    --color-error-text: #ffb3b3;
+    --color-info-text: #8be9fd;
+    --color-error: #ffb3b3;
+    --color-error-bg: rgba(255, 179, 179, 0.15);
     --color-info: #8be9fd;
     --color-info-bg: rgba(139, 233, 253, 0.15);
     --color-info-text: #8be9fd;
     --color-bg: #282a36;
     --color-bg-secondary: #21222c;
-    --color-bg-tertiary: #21222c;
     --color-text: #f8f8f2;
     /* Secondary text meets WCAG AA on the dark background and cards. */
-    --color-text-secondary: #939fcc;
-    --color-muted: #939fcc;
-    --color-border: #44475a;
-    --color-hover: #343746;
-    --color-favorite: #ff4081;
+    --color-muted: #b8c0e0;
+    --color-border: #959bad;
+    --color-border-strong: #abb3c8;
 
     /* AI.md PART 16 CSS Variable Reference: literal values, dark palette (Dracula) */
     --color-bg-card: #2b2d3a;
@@ -45,30 +37,10 @@
     --color-bg-active: #44475a;
     --color-code-bg: rgba(255, 255, 255, 0.1);
     --color-border-hover: #6272a4;
-    --color-secondary: #50fa7b;
-    --color-accent: #ff79c6;
-    --color-on-accent: #ffffff;
-    --color-on-error: #ffffff;
+    --color-accent: #ffb3d9;
+    --color-on-error: var(--color-bg);
     --color-transparent: transparent;
 
-    /* Legacy aliases (for backward compatibility) */
-    --bg-primary: var(--color-bg);
-    --bg-secondary: var(--color-bg-secondary);
-    --bg-tertiary: var(--color-bg-tertiary);
-    --bg-card: var(--color-bg-card);
-    --text-primary: var(--color-text);
-    --text-secondary: var(--color-text-secondary);
-    --text-muted: var(--color-muted);
-    --accent: var(--color-primary);
-    --accent-hover: #ff79c6;
-    --accent-alt: var(--color-info);
-    --success: var(--color-success);
-    --warning: var(--color-warning);
-    --error: var(--color-error);
-    --border: var(--color-border);
-    --shadow: rgba(0, 0, 0, 0.3);
-    --link-color: var(--color-primary);
-    --focus-ring-shadow: rgba(189, 147, 249, 0.3);
 
     /* Typography per AI.md PART 16 */
     --font-size-base: 1rem;
@@ -86,6 +58,23 @@
     --icon-lg: 1.5rem;
     --icon-xl: 2rem;
     --icon-hero: 4rem;
+    --size-sm: 2rem;
+    --size-md: 2.75rem;
+    --size-lg: 3.25rem;
+    --size-xl: 3.75rem;
+    --tap-target: 2.75rem;
+    --border-width: 1px;
+    --opacity-disabled: 0.5;
+    --measure: 72ch;
+    --container-xs: 28rem;
+    --container-sm: 40rem;
+    --container-md: 56rem;
+    --container-lg: 72rem;
+    --container-xl: 87.5rem;
+    --container-aside: 20rem;
+    --container-aside-xl: 24rem;
+    --size-field-short: 10rem;
+    --size-dock-reserve: 12rem;
 
     /* AI.md PART 16 CSS Variable Reference: type scale */
     --font-size-xs: 0.75rem;
@@ -104,10 +93,6 @@
     --font-weight-bold: 700;
 
     /* Spacing per AI.md PART 16 */
-    --spacing-xs: 0.25rem;
-    --spacing-sm: 0.5rem;
-    --spacing-md: 1rem;
-    --spacing-lg: 2rem;
 
     /* AI.md PART 16 CSS Variable Reference: spacing scale (4px base) */
     --space-0: 0;
@@ -127,7 +112,6 @@
     --space-24: 6rem;
 
     /* Borders per AI.md PART 16 */
-    --border-radius: var(--radius-base);
 
     /* AI.md PART 16 CSS Variable Reference: border radius scale */
     --radius-none: 0;
@@ -172,19 +156,15 @@
     --focus-ring: 0 0 0 3px var(--color-primary);
     --focus-ring-offset: 0 0 0 2px var(--color-bg), 0 0 0 4px var(--color-primary);
 
-    /* AI.md PART 16: Mobile-first widths */
-    --content-width: 98%;
-    --content-margin: 1%;
-
     /* HTTP method badge colors — used by swagger-theme.css */
-    --color-method-get: #22c55e;
-    --color-method-get-bg: rgba(34, 197, 94, 0.13);
-    --color-method-post: #3b82f6;
-    --color-method-post-bg: rgba(59, 130, 246, 0.13);
-    --color-method-put: #f59e0b;
-    --color-method-put-bg: rgba(245, 158, 11, 0.13);
-    --color-method-delete: #ef4444;
-    --color-method-delete-bg: rgba(239, 68, 68, 0.13);
+    --color-method-get: var(--color-info);
+    --color-method-get-bg: var(--color-info-bg);
+    --color-method-post: var(--color-success);
+    --color-method-post-bg: var(--color-success-bg);
+    --color-method-put: var(--color-warning);
+    --color-method-put-bg: var(--color-warning-bg);
+    --color-method-delete: var(--color-error);
+    --color-method-delete-bg: var(--color-error-bg);
 
     /* Theme-invariant black scrim/overlay alphas (image/video/modal backdrops) */
     --color-scrim-20: rgba(0, 0, 0, 0.2);
@@ -200,9 +180,7 @@
     --color-on-primary: var(--color-bg);
     --color-on-warning: #000000;
 
-    /* Fixed white text/icon/track for colored button and badge surfaces - both
-       theme accent colors are vivid mid-tones chosen to work with white content */
-    --color-on-accent: #ffffff;
+    /* Accent surfaces use dark content in dark mode and white content in light mode. */
     --color-highlight-30: rgba(255, 255, 255, 0.3);
 
     /* Password/entropy strength indicator - "good" tier, WCAG AA validated per theme */
@@ -228,37 +206,30 @@
 @media (prefers-color-scheme: light) {
     html.theme-auto {
         /* Colors - Light theme per AI.md PART 16 ThemePaletteLight (GitHub Light) */
-        --primary-color: #0969da;
-        --success-color: #1a7f37;
-        --warning-color: #9a6700;
-        --danger-color: #d1242f;
-        --bg-color: #ffffff;
-        --text-color: #1f2328;
-        --border-color: #d1d9e0;
 
         /* AI.md PART 16 CSS Variable Reference: literal values, light palette (GitHub Light) */
         --color-primary: #0969da;
         --color-primary-bg: rgba(9, 105, 218, 0.12);
         --color-success: #1a7f37;
+        --color-secondary: #1a7f37;
         --color-success-bg: rgba(26, 127, 55, 0.12);
-        --color-warning: #9a6700;
+        --color-warning: #7d4e00;
         --color-warning-bg: rgba(154, 103, 0, 0.12);
-        --color-warning-text: #9a6700;
+        --color-warning-text: #7d4e00;
+        --color-success-text: #116329;
+        --color-error-text: #a40e26;
+        --color-info-text: #0550ae;
         --color-error: #d1242f;
         --color-error-bg: rgba(209, 36, 47, 0.12);
-        --color-danger: #d1242f;
         --color-info: #0969da;
         --color-info-bg: rgba(9, 105, 218, 0.12);
         --color-info-text: #0969da;
         --color-bg: #ffffff;
         --color-bg-secondary: #f6f8fa;
-        --color-bg-tertiary: #eff2f5;
         --color-text: #1f2328;
-        --color-text-secondary: #59636e;
         --color-muted: #59636e;
-        --color-border: #d1d9e0;
-        --color-hover: #eff2f5;
-        --color-favorite: #d81b60;
+        --color-border: #818b98;
+        --color-border-strong: #59636e;
 
         /* AI.md PART 16 CSS Variable Reference: literal values, light palette (GitHub Light) */
         --color-bg-card: #ffffff;
@@ -266,27 +237,9 @@
         --color-bg-active: #e6eaef;
         --color-code-bg: rgba(0, 0, 0, 0.05);
         --color-border-hover: #818b98;
-        --color-secondary: #1a7f37;
         --color-accent: #8250df;
         --color-on-error: #ffffff;
 
-        /* Legacy aliases */
-        --bg-primary: var(--color-bg);
-        --bg-secondary: var(--color-bg-secondary);
-        --bg-tertiary: var(--color-bg-tertiary);
-        --bg-card: var(--color-bg-card);
-        --text-primary: var(--color-text);
-        --text-secondary: var(--color-text-secondary);
-        --text-muted: var(--color-muted);
-        --accent: var(--color-primary);
-        --accent-hover: #0757ba;
-        --accent-alt: var(--color-info);
-        --success: var(--color-success);
-        --warning: var(--color-warning);
-        --error: var(--color-error);
-        --border: var(--color-border);
-        --shadow: rgba(0, 0, 0, 0.1);
-        --focus-ring-shadow: rgba(9, 105, 218, 0.3);
 
         /* Content color guaranteed readable on top of --color-primary/--color-warning */
         --color-on-warning: #ffffff;
@@ -302,37 +255,30 @@
 
 html.theme-light {
     /* Colors - Light theme per AI.md PART 16 ThemePaletteLight (GitHub Light) */
-    --primary-color: #0969da;
-    --success-color: #1a7f37;
-    --warning-color: #9a6700;
-    --danger-color: #d1242f;
-    --bg-color: #ffffff;
-    --text-color: #1f2328;
-    --border-color: #d1d9e0;
 
     /* AI.md PART 16 CSS Variable Reference: literal values, light palette (GitHub Light) */
     --color-primary: #0969da;
     --color-primary-bg: rgba(9, 105, 218, 0.12);
     --color-success: #1a7f37;
+    --color-secondary: #1a7f37;
     --color-success-bg: rgba(26, 127, 55, 0.12);
-    --color-warning: #9a6700;
+    --color-warning: #7d4e00;
     --color-warning-bg: rgba(154, 103, 0, 0.12);
-    --color-warning-text: #9a6700;
+    --color-warning-text: #7d4e00;
+    --color-success-text: #116329;
+    --color-error-text: #a40e26;
+    --color-info-text: #0550ae;
     --color-error: #d1242f;
     --color-error-bg: rgba(209, 36, 47, 0.12);
-    --color-danger: #d1242f;
     --color-info: #0969da;
     --color-info-bg: rgba(9, 105, 218, 0.12);
     --color-info-text: #0969da;
     --color-bg: #ffffff;
     --color-bg-secondary: #f6f8fa;
-    --color-bg-tertiary: #eff2f5;
     --color-text: #1f2328;
-    --color-text-secondary: #59636e;
     --color-muted: #59636e;
-    --color-border: #d1d9e0;
-    --color-hover: #eff2f5;
-    --color-favorite: #d81b60;
+    --color-border: #818b98;
+    --color-border-strong: #59636e;
 
     /* AI.md PART 16 CSS Variable Reference: literal values, light palette (GitHub Light) */
     --color-bg-card: #ffffff;
@@ -340,27 +286,9 @@ html.theme-light {
     --color-bg-active: #e6eaef;
     --color-code-bg: rgba(0, 0, 0, 0.05);
     --color-border-hover: #818b98;
-    --color-secondary: #1a7f37;
     --color-accent: #8250df;
     --color-on-error: #ffffff;
 
-    /* Legacy aliases */
-    --bg-primary: var(--color-bg);
-    --bg-secondary: var(--color-bg-secondary);
-    --bg-tertiary: var(--color-bg-tertiary);
-    --bg-card: var(--color-bg-card);
-    --text-primary: var(--color-text);
-    --text-secondary: var(--color-text-secondary);
-    --text-muted: var(--color-muted);
-    --accent: var(--color-primary);
-    --accent-hover: #0757ba;
-    --accent-alt: var(--color-info);
-    --success: var(--color-success);
-    --warning: var(--color-warning);
-    --error: var(--color-error);
-    --border: var(--color-border);
-    --shadow: rgba(0, 0, 0, 0.1);
-    --focus-ring-shadow: rgba(9, 105, 218, 0.3);
 
     /* Content color guaranteed readable on top of --color-primary/--color-warning */
     --color-on-warning: #ffffff;
@@ -371,15 +299,6 @@ html.theme-light {
     /* Native form controls (file picker button, scrollbars, etc.) render in
        the browser's light chrome to match the GitHub Light theme */
     color-scheme: light;
-}
-
-/* BASE spec: Screens ≥720px get 90% width */
-/* md */
-@media (min-width: 768px) {
-    :root {
-        --content-width: 90%;
-        --content-margin: 5%;
-    }
 }
 
 }
@@ -393,13 +312,13 @@ html.theme-light {
 
 @layer base {
 html {
-    height: 100%;
+    min-height: 100%;
 }
 
 body {
     font-family: var(--font-sans);
-    background-color: var(--bg-primary);
-    color: var(--text-primary);
+    background-color: var(--color-bg);
+    color: var(--color-text);
     line-height: var(--line-height-normal);
     min-height: 100dvh;
     display: flex;
@@ -415,16 +334,39 @@ main {
 img,
 video {
     max-width: 100%;
+    height: auto;
+}
+
+.long-string,
+.ip-address,
+.onion-address,
+.api-token,
+.hash,
+.uuid {
+    overflow-wrap: break-word;
+    word-break: break-all;
+    font-family: var(--font-mono);
 }
 
 a {
-    color: var(--accent);
+    color: var(--color-info);
     text-decoration: none;
     transition: color var(--transition-fast);
+    overflow-wrap: anywhere;
+}
+
+.site-main p a:not(.btn),
+.site-main td a:not(.btn),
+.site-main th a:not(.btn),
+.site-main li a:not(.btn):not(.hub-link),
+.site-footer-link {
+    text-decoration: underline;
+    text-underline-offset: 0.15em;
 }
 
 a:hover {
-    color: var(--accent-hover);
+    color: var(--color-info);
+    text-decoration-thickness: 0.12em;
 }
 
 svg {
@@ -452,6 +394,23 @@ svg:not([width]):not([height]) {
         animation-iteration-count: 1 !important;
         transition-duration: 0.01ms !important;
         scroll-behavior: auto !important;
+    }
+}
+
+@media (forced-colors: active) {
+    :where(.btn, .input, .select, .textarea, .tile, .toggle .slider, input[type="checkbox"], input[type="radio"]) {
+        border-color: CanvasText;
+    }
+
+    :focus-visible {
+        outline: 2px solid Highlight;
+        outline-offset: var(--space-px);
+    }
+}
+
+@media (prefers-contrast: more) {
+    :where(.btn, .input, .select, .textarea, .tile, .toggle .slider, input[type="checkbox"], input[type="radio"]) {
+        border-color: var(--color-text);
     }
 }
 
@@ -490,10 +449,12 @@ svg:not([width]):not([height]) {
         line-height: 1.5;
     }
 
-    main {
+    .site-main {
         width: 100% !important;
-        margin: 0 !important;
-        padding: 0 !important;
+        margin-block: 0;
+        margin-inline: 0 !important;
+        padding-block: 0;
+        padding-inline: 0 !important;
     }
 
     /* Show URLs after links */
@@ -539,4 +500,9 @@ svg:not([width]):not([height]) {
         background: var(--color-print-surface);
     }
 
+}
+
+[hidden] {
+    display: none;
+}
 }

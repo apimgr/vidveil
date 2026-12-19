@@ -11,8 +11,10 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,6 +22,7 @@ import (
 
 	"github.com/apimgr/vidveil/src/config"
 	"github.com/apimgr/vidveil/src/paths"
+	"golang.org/x/net/publicsuffix"
 )
 
 // URLVarsConfig holds URL detection configuration per AI.md
@@ -50,6 +53,11 @@ type domainObservation struct {
 	lastSeen  time.Time
 }
 
+type originObservation struct {
+	count    int
+	lastSeen time.Time
+}
+
 var cachedPublicIP atomic.Value
 var cachedPublicIPv4 atomic.Value
 var externalPublicIPv4Lookup = lookupExternalPublicIPv4
@@ -60,6 +68,7 @@ type URLResolver struct {
 	mu           sync.RWMutex
 	config       URLVarsConfig
 	observations map[string]*domainObservation
+	origins      map[string]*originObservation
 	baseDomain   string
 	wildcard     string
 	logger       func(format string, args ...interface{})
@@ -72,7 +81,35 @@ func NewURLResolver(cfg URLVarsConfig) *URLResolver {
 	return &URLResolver{
 		config:       cfg,
 		observations: make(map[string]*domainObservation),
+		origins:      make(map[string]*originObservation),
 	}
+}
+
+// URLVarsConfigFromAppConfig maps PART 5 URL detection settings to the resolver.
+func URLVarsConfigFromAppConfig(appConfig *config.AppConfig) URLVarsConfig {
+	if appConfig == nil {
+		return DefaultURLVarsConfig()
+	}
+	settings := appConfig.Server.URLDetection
+	window, err := time.ParseDuration(settings.SampleWindow)
+	if err != nil || window <= 0 {
+		window = DefaultURLVarsConfig().SampleWindow
+	}
+	return URLVarsConfig{
+		Learning: settings.Learning, MinSamples: settings.MinSamples,
+		SampleWindow: window, LogChanges: settings.LogChanges,
+		LiveReload: settings.LiveReload,
+	}
+}
+
+// SetConfig atomically updates URL detection behavior.
+func (r *URLResolver) SetConfig(cfg URLVarsConfig) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.config = cfg
+	r.mu.Unlock()
 }
 
 // SetAppConfig updates the app config reference used for trusted proxy and Tor detection.
@@ -125,12 +162,8 @@ func matchesOnionAddress(host, onionAddress string) bool {
 // isTrustedProxy returns true when the request's immediate peer IP is in the trusted set
 // per AI.md PART 12: loopback, RFC1918, fc00::/7, link-local, and additional CIDRs.
 func (r *URLResolver) isTrustedProxy(remoteAddr string) bool {
-	host := remoteAddr
-	if h, _, err := net.SplitHostPort(remoteAddr); err == nil {
-		host = h
-	}
-	ip := net.ParseIP(host)
-	if ip == nil {
+	ip, ok := normalizeClientIP(remoteAddr)
+	if !ok {
 		return false
 	}
 	// Always trusted: loopback (127.0.0.0/8, ::1)
@@ -152,11 +185,12 @@ func (r *URLResolver) isTrustedProxy(remoteAddr string) bool {
 	if cfg != nil {
 		// Same /24 as the configured listen address (containerized reverse-proxy
 		// sidecar pattern) per AI.md PART 12 trusted-proxy table.
-		if sameSubnetAsListen(ip, cfg.Server.Address) {
+		netIP := net.IP(ip.AsSlice())
+		if sameSubnetAsListen(netIP, cfg.Server.Address) {
 			return true
 		}
 		for _, cidr := range cfg.Server.TrustedProxies.Additional {
-			if cidrContains(cidr, ip) {
+			if cidrContains(cidr, netIP) {
 				return true
 			}
 		}
@@ -251,8 +285,12 @@ func (r *URLResolver) GetURLVars(req *http.Request) (proto, fqdn, port string) {
 	port = r.resolvePort(req, proto)
 
 	// Record observation for learning
-	if r.config.Learning && fqdn != "" {
+	r.mu.RLock()
+	learning := r.config.Learning
+	r.mu.RUnlock()
+	if learning && fqdn != "" {
 		r.recordObservation(fqdn)
+		r.recordProxyOriginObservation(req)
 	}
 
 	return
@@ -262,7 +300,7 @@ func (r *URLResolver) GetURLVars(req *http.Request) (proto, fqdn, port string) {
 // Priority 1: X-Forwarded-Prefix (from trusted proxy)
 // Priority 2: X-Forwarded-Path (alternative, from trusted proxy)
 // Priority 3: X-Script-Name (WSGI-style, from trusted proxy)
-// Priority 4: server.baseurl config / BASEURL env var / --baseurl CLI flag
+// Priority 4: server.baseurl config or the --baseurl CLI flag
 // Priority 5: "/"
 func (r *URLResolver) resolvePathPrefix(req *http.Request) string {
 	// Reverse proxy headers only trusted from known-good peers
@@ -278,17 +316,12 @@ func (r *URLResolver) resolvePathPrefix(req *http.Request) string {
 		}
 	}
 
-	// Config value (populated from server.baseurl YAML or --baseurl CLI flag via BASEURL env)
+	// Config value, populated from server.baseurl YAML or the --baseurl CLI flag.
 	r.mu.RLock()
 	cfg := r.appCfg
 	r.mu.RUnlock()
 	if cfg != nil && cfg.Server.BaseURL != "" && cfg.Server.BaseURL != "/" {
 		return normalizePathPrefix(cfg.Server.BaseURL)
-	}
-
-	// BASEURL env var (set by main.go from --baseurl or env)
-	if baseurl := os.Getenv("BASEURL"); baseurl != "" && baseurl != "/" {
-		return normalizePathPrefix(baseurl)
 	}
 
 	return "/"
@@ -317,6 +350,19 @@ func (r *URLResolver) IsOverlayRequest(req *http.Request) bool {
 	return r.isTorRequest(req) || r.isI2PRequest(req)
 }
 
+// SecureCookieRequest applies the transport rules for browser cookies: HTTPS
+// and Tor are secure contexts, while I2P never uses the Secure attribute.
+func (r *URLResolver) SecureCookieRequest(req *http.Request) bool {
+	if req == nil || r.isI2PRequest(req) {
+		return false
+	}
+	if r.isTorRequest(req) {
+		return true
+	}
+	proto, _, _ := r.GetURLVars(req)
+	return proto == "https"
+}
+
 // resolveProto resolves protocol per AI.md PART 12 priority order.
 // X-Forwarded-* headers are only honored from trusted proxy peers.
 // Tor requests always return "http" — TLS terminates in the Tor layer.
@@ -342,14 +388,19 @@ func (r *URLResolver) resolveProto(req *http.Request) string {
 		if scheme := req.Header.Get("X-Url-Scheme"); scheme != "" {
 			return strings.ToLower(scheme)
 		}
+
+		// Priority 4: Front-End-Https (IIS ARR)
+		if strings.EqualFold(req.Header.Get("Front-End-Https"), "on") {
+			return "https"
+		}
 	}
 
-	// Priority 4: TLS on connection
+	// Priority 5: TLS on connection
 	if req.TLS != nil {
 		return "https"
 	}
 
-	// Priority 5: Default
+	// Priority 6: Default
 	return "http"
 }
 
@@ -357,63 +408,85 @@ func (r *URLResolver) resolveProto(req *http.Request) string {
 // Priority 0 (Tor) is evaluated before any proxy headers — no IP check required.
 // Reverse proxy headers (priority 1) are only honored from trusted peers.
 func (r *URLResolver) resolveFQDN(req *http.Request) string {
-	// Priority 0: Tor request detection — always trusted, bypasses proxy gate
-	isTor := r.isTorRequest(req)
-	isI2P := !isTor && r.isI2PRequest(req)
-	if isTor || isI2P {
-		r.mu.RLock()
-		fqdn := r.appCfg.Server.Tor.OnionAddress
-		if isI2P {
-			fqdn = r.appCfg.Server.I2P.Address
-		}
-		r.mu.RUnlock()
+	if fqdn := r.resolveOverlayFQDN(req); fqdn != "" {
 		return fqdn
 	}
+	if fqdn := r.resolveForwardedFQDN(req); fqdn != "" {
+		return fqdn
+	}
+	if fqdn := r.resolveRequestHostFQDN(req); fqdn != "" {
+		return fqdn
+	}
+	return r.resolveFallbackFQDN()
+}
 
-	// Priority 1: Reverse Proxy Headers — only from trusted peers
+func (r *URLResolver) resolveOverlayFQDN(req *http.Request) string {
+	// Priority 0: overlay identity detection bypasses the proxy gate.
+	isTor := r.isTorRequest(req)
+	isI2P := !isTor && r.isI2PRequest(req)
+	if !isTor && !isI2P {
+		return ""
+	}
+	r.mu.RLock()
+	fqdn := r.appCfg.Server.Tor.OnionAddress
+	if isI2P {
+		fqdn = r.appCfg.Server.I2P.Address
+	}
+	r.mu.RUnlock()
+	return fqdn
+}
+
+func (r *URLResolver) resolveForwardedFQDN(req *http.Request) string {
+	// Priority 1: reverse proxy host headers are trusted only from known peers.
 	if r.isTrustedProxy(req.RemoteAddr) {
 		if host := req.Header.Get("X-Forwarded-Host"); host != "" {
-			if h, ok := r.validDisplayHost(host); ok {
+			if h, ok := r.validDisplayHost(host); ok && !isLocalIdentityHost(h) {
 				return h
 			}
 		}
 		if host := req.Header.Get("X-Real-Host"); host != "" {
-			if h, ok := r.validDisplayHost(host); ok {
+			if h, ok := r.validDisplayHost(host); ok && !isLocalIdentityHost(h) {
 				return h
 			}
 		}
 		if host := req.Header.Get("X-Original-Host"); host != "" {
-			if h, ok := r.validDisplayHost(host); ok {
+			if h, ok := r.validDisplayHost(host); ok && !isLocalIdentityHost(h) {
 				return h
 			}
 		}
 	}
+	return ""
+}
 
+func (r *URLResolver) resolveRequestHostFQDN(req *http.Request) string {
 	// The request Host is usable only when it is valid and, when DOMAIN pins
 	// the deployment, belongs to that allowlist or its inferred wildcard.
 	if req.Host != "" {
-		if host, ok := r.validDisplayHost(req.Host); ok && r.requestHostAllowed(host) {
+		if host, ok := r.validDisplayHost(req.Host); ok && r.requestHostAllowed(host) && !isLocalIdentityHost(host) {
 			return host
 		}
 	}
+	return ""
+}
 
+func (r *URLResolver) resolveFallbackFQDN() string {
 	// Priority 2: DOMAIN env var (first in comma-separated list)
 	for _, candidate := range config.ConfiguredDomains() {
-		if r.validConfiguredHost(candidate) {
+		if r.validConfiguredHost(candidate) && !isLocalIdentityHost(candidate) {
 			return candidate
 		}
 	}
 
 	// Priority 3: os.Hostname()
 	if hostname, err := os.Hostname(); err == nil && hostname != "" {
-		if candidate, ok := r.validDisplayHost(hostname); ok {
+		if candidate, ok := r.validDisplayHost(hostname); ok && !isLocalIdentityHost(candidate) {
 			return candidate
 		}
 	}
 
 	// Priority 4: $HOSTNAME env var
 	if hostname := os.Getenv("HOSTNAME"); hostname != "" {
-		if candidate, ok := r.validDisplayHost(hostname); ok {
+		if candidate, ok := r.validDisplayHost(hostname); ok && !isLocalIdentityHost(candidate) {
 			return candidate
 		}
 	}
@@ -437,6 +510,12 @@ func (r *URLResolver) validDisplayHost(authority string) (string, bool) {
 	} else if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
 		host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
 	}
+	if strings.EqualFold(strings.TrimSuffix(host, "."), "localhost") {
+		return "localhost", true
+	}
+	if address := net.ParseIP(host); address != nil {
+		return address.String(), true
+	}
 	r.mu.RLock()
 	mode := ""
 	if r.appCfg != nil {
@@ -455,11 +534,17 @@ func (r *URLResolver) validConfiguredHost(host string) bool {
 	return ok
 }
 
-func (r *URLResolver) requestHostAllowed(host string) bool {
-	domains := config.ConfiguredDomains()
-	if len(domains) == 0 {
+func isLocalIdentityHost(host string) bool {
+	name := strings.TrimSuffix(strings.TrimSpace(host), ".")
+	if strings.EqualFold(name, "localhost") {
 		return true
 	}
+	address := net.ParseIP(strings.Trim(name, "[]"))
+	return address != nil && address.IsLoopback()
+}
+
+func (r *URLResolver) requestHostAllowed(host string) bool {
+	domains := config.ConfiguredDomains()
 	for _, allowed := range domains {
 		if allowed == "" || !r.validConfiguredHost(allowed) {
 			continue
@@ -468,8 +553,85 @@ func (r *URLResolver) requestHostAllowed(host string) bool {
 			return true
 		}
 	}
-	wildcard := strings.TrimPrefix(strings.TrimSpace(r.GetWildcardDomain()), "*.")
-	return wildcard != "" && strings.HasSuffix(strings.ToLower(host), "."+strings.ToLower(wildcard))
+	wildcard := strings.TrimPrefix(strings.TrimSpace(ConfiguredWildcardDomain()), "*.")
+	if wildcard != "" && strings.HasSuffix(strings.ToLower(host), "."+strings.ToLower(wildcard)) {
+		return true
+	}
+	if r.isOwnOverlayHost(host) || r.isLearnedProxyHost(host) {
+		return true
+	}
+	return len(domains) == 0 && IsNodeIdentityHost(host)
+}
+
+func (r *URLResolver) isOwnOverlayHost(host string) bool {
+	r.mu.RLock()
+	appConfig := r.appCfg
+	r.mu.RUnlock()
+	if appConfig == nil {
+		return false
+	}
+	if appConfig.Server.Tor.Expose && strings.EqualFold(host, strings.TrimSuffix(appConfig.Server.Tor.OnionAddress, ".")) {
+		return appConfig.Server.Tor.OnionAddress != ""
+	}
+	return appConfig.Server.I2P.Enabled && appConfig.Server.I2P.Expose &&
+		appConfig.Server.I2P.Address != "" &&
+		strings.EqualFold(host, strings.TrimSuffix(appConfig.Server.I2P.Address, "."))
+}
+
+func (r *URLResolver) isLearnedProxyHost(host string) bool {
+	for _, origin := range r.GetLearnedOrigins() {
+		_, authority, ok := strings.Cut(origin, "://")
+		if !ok {
+			continue
+		}
+		learnedHost, _, err := net.SplitHostPort(authority)
+		if err != nil {
+			learnedHost = strings.Trim(authority, "[]")
+		}
+		if strings.EqualFold(strings.TrimSuffix(learnedHost, "."), strings.TrimSuffix(host, ".")) {
+			return true
+		}
+	}
+	return false
+}
+
+func IsNodeIdentityHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	if address := net.ParseIP(host); address != nil && address.IsLoopback() {
+		return true
+	}
+	if hostname, err := os.Hostname(); err == nil && hostname != "" && strings.EqualFold(strings.TrimSuffix(hostname, "."), host) {
+		return true
+	}
+	for _, address := range localInterfaceAddresses() {
+		if strings.EqualFold(address, host) {
+			return true
+		}
+	}
+	return false
+}
+
+func localInterfaceAddresses() []string {
+	interfaces, err := net.Interfaces()
+	if err != nil {
+		return nil
+	}
+	var addresses []string
+	for _, iface := range interfaces {
+		interfaceAddresses, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, address := range interfaceAddresses {
+			ip, _, err := net.ParseCIDR(address.String())
+			if err == nil {
+				addresses = append(addresses, strings.ToLower(ip.String()))
+			}
+		}
+	}
+	return addresses
 }
 
 // resolvePort resolves port per AI.md PART 12 priority order.
@@ -486,14 +648,23 @@ func (r *URLResolver) resolvePort(req *http.Request, proto string) string {
 	// Priority 1: X-Forwarded-Port — only from trusted peers
 	if r.isTrustedProxy(req.RemoteAddr) {
 		if p := req.Header.Get("X-Forwarded-Port"); p != "" {
-			port = p
+			if validPort(p) {
+				port = p
+			}
+		}
+		if port == "" {
+			if p := req.Header.Get("X-Real-Port"); validPort(p) {
+				port = p
+			}
 		}
 	}
 
 	// Priority 2: Host header port
 	if port == "" {
-		if _, p, err := net.SplitHostPort(req.Host); err == nil && p != "" {
-			port = p
+		if host, valid := r.validDisplayHost(req.Host); valid && r.requestHostAllowed(host) {
+			if _, p, err := net.SplitHostPort(req.Host); err == nil && validPort(p) {
+				port = p
+			}
 		}
 	}
 
@@ -707,6 +878,94 @@ func (r *URLResolver) recordObservation(domain string) {
 	r.inferPatterns()
 }
 
+func (r *URLResolver) recordProxyOriginObservation(req *http.Request) {
+	if req == nil || r.isTorRequest(req) || r.isI2PRequest(req) || !r.isTrustedProxy(req.RemoteAddr) {
+		return
+	}
+	origin := r.trustedProxyOrigin(req)
+	if origin == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := time.Now()
+	for observed, entry := range r.origins {
+		if now.Sub(entry.lastSeen) > r.config.SampleWindow {
+			delete(r.origins, observed)
+		}
+	}
+	if entry, ok := r.origins[origin]; ok {
+		entry.count++
+		entry.lastSeen = now
+		return
+	}
+	r.origins[origin] = &originObservation{count: 1, lastSeen: now}
+}
+
+func (r *URLResolver) trustedProxyOrigin(req *http.Request) string {
+	authority := strings.TrimSpace(req.Header.Get("X-Forwarded-Host"))
+	if authority == "" {
+		return ""
+	}
+	host, valid := r.validDisplayHost(authority)
+	if !valid {
+		return ""
+	}
+	port := ""
+	if parsedHost, parsedPort, err := net.SplitHostPort(authority); err == nil {
+		if parsedHost == "" || !validPort(parsedPort) {
+			return ""
+		}
+		port = parsedPort
+	} else if strings.HasPrefix(authority, "[") && !strings.HasSuffix(authority, "]") || strings.Count(authority, ":") == 1 {
+		return ""
+	}
+	host = strings.ToLower(host)
+	scheme := trustedProxyOriginScheme(req)
+	if scheme == "http" && port == "80" || scheme == "https" && port == "443" {
+		port = ""
+	}
+	if port != "" {
+		host = net.JoinHostPort(host, port)
+	} else if ip := net.ParseIP(host); ip != nil && ip.To4() == nil {
+		host = "[" + host + "]"
+	}
+	return scheme + "://" + host
+}
+
+func validPort(port string) bool {
+	value, err := strconv.Atoi(port)
+	return err == nil && value > 0 && value <= 65535
+}
+
+func trustedProxyOriginScheme(req *http.Request) string {
+	if value := strings.TrimSpace(req.Header.Get("X-Forwarded-Proto")); value != "" {
+		return validOriginScheme(value)
+	}
+	if strings.EqualFold(strings.TrimSpace(req.Header.Get("X-Forwarded-Ssl")), "on") {
+		return "https"
+	}
+	if value := strings.TrimSpace(req.Header.Get("X-Url-Scheme")); value != "" {
+		return validOriginScheme(value)
+	}
+	if strings.EqualFold(strings.TrimSpace(req.Header.Get("Front-End-Https")), "on") {
+		return "https"
+	}
+	if req.TLS != nil {
+		return "https"
+	}
+	return "https"
+}
+
+func validOriginScheme(value string) string {
+	switch strings.ToLower(value) {
+	case "http", "https":
+		return strings.ToLower(value)
+	default:
+		return "https"
+	}
+}
+
 // inferPatterns infers base domain and wildcard from observations
 func (r *URLResolver) inferPatterns() {
 	if len(r.observations) < r.config.MinSamples {
@@ -761,6 +1020,13 @@ func (r *URLResolver) inferPatterns() {
 
 // extractBaseDomain extracts base domain (TLD+1) from hostname
 func extractBaseDomain(hostname string) string {
+	hostname = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(hostname)), ".")
+	if net.ParseIP(hostname) != nil {
+		return hostname
+	}
+	if base, err := publicsuffix.EffectiveTLDPlusOne(hostname); err == nil {
+		return base
+	}
 	parts := strings.Split(hostname, ".")
 	if len(parts) <= 2 {
 		return hostname
@@ -774,9 +1040,12 @@ func extractBaseDomain(hostname string) string {
 func (r *URLResolver) BuildURL(req *http.Request, path string) string {
 	proto, fqdn, port := r.GetURLVars(req)
 	if fqdn == "" {
-		return ""
+		return path
 	}
-	prefix := r.resolvePathPrefix(req)
+	return buildResolvedURL(proto, fqdn, port, r.resolvePathPrefix(req), path)
+}
+
+func buildResolvedURL(proto, fqdn, port, prefix, path string) string {
 	// Avoid double-slash: if prefix is "/" treat as empty path component.
 	var base string
 	if port == "" {
@@ -790,6 +1059,16 @@ func (r *URLResolver) BuildURL(req *http.Request, path string) string {
 	return base + prefix + path
 }
 
+// BuildAbsoluteURL reports whether the resolver found a safe host for an
+// absolute URL. Consumers that require an absolute URL must omit it on failure.
+func (r *URLResolver) BuildAbsoluteURL(req *http.Request, path string) (string, bool) {
+	proto, fqdn, port := r.GetURLVars(req)
+	if fqdn == "" {
+		return "", false
+	}
+	return buildResolvedURL(proto, fqdn, port, r.resolvePathPrefix(req), path), true
+}
+
 // GetBaseDomain returns inferred base domain from learning
 // Returns: "myapp.com" even if accessed via "www.myapp.com"
 func (r *URLResolver) GetBaseDomain() string {
@@ -801,9 +1080,29 @@ func (r *URLResolver) GetBaseDomain() string {
 // GetWildcardDomain returns inferred wildcard if detected
 // Returns: "*.myapp.com" or empty if no wildcard pattern
 func (r *URLResolver) GetWildcardDomain() string {
+	if wildcard := ConfiguredWildcardDomain(); wildcard != "" {
+		return wildcard
+	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	return r.wildcard
+}
+
+func ConfiguredWildcardDomain() string {
+	domains := config.ConfiguredDomains()
+	if len(domains) >= 2 {
+		base := extractBaseDomain(domains[0])
+		if base == "" || net.ParseIP(base) != nil {
+			return ""
+		}
+		for _, domain := range domains[1:] {
+			if extractBaseDomain(domain) != base {
+				return ""
+			}
+		}
+		return "*." + base
+	}
+	return ""
 }
 
 // GetLearnedDomains returns observed hosts that reached the configured sample threshold.
@@ -823,6 +1122,24 @@ func (r *URLResolver) GetLearnedDomains() []string {
 	return domains
 }
 
+// GetLearnedOrigins returns trusted-proxy origins that reached the sample threshold.
+func (r *URLResolver) GetLearnedOrigins() []string {
+	if r == nil {
+		return nil
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	origins := make([]string, 0, len(r.origins))
+	now := time.Now()
+	for origin, observation := range r.origins {
+		if observation.count >= r.config.MinSamples && now.Sub(observation.lastSeen) <= r.config.SampleWindow {
+			origins = append(origins, origin)
+		}
+	}
+	sort.Strings(origins)
+	return origins
+}
+
 // GetAllDomains returns all domains from DOMAIN env var
 func GetAllDomains() []string {
 	return config.ConfiguredDomains()
@@ -831,6 +1148,11 @@ func GetAllDomains() []string {
 // GetLearnedDomains returns hosts learned by the process-wide URL resolver.
 func GetLearnedDomains() []string {
 	return GlobalResolver().GetLearnedDomains()
+}
+
+// GetLearnedOrigins returns trusted-proxy origins learned by the global resolver.
+func GetLearnedOrigins() []string {
+	return GlobalResolver().GetLearnedOrigins()
 }
 
 // Global resolver instance
@@ -855,6 +1177,11 @@ func GetURLVars(req *http.Request) (proto, fqdn, port string) {
 // BuildURL is a convenience function using global resolver
 func BuildURL(req *http.Request, path string) string {
 	return GlobalResolver().BuildURL(req, path)
+}
+
+// BuildAbsoluteURL is the global-resolver convenience form of the method.
+func BuildAbsoluteURL(req *http.Request, path string) (string, bool) {
+	return GlobalResolver().BuildAbsoluteURL(req, path)
 }
 
 // BuildPageURL builds an absolute page URL when the public origin is known and
@@ -903,41 +1230,141 @@ func GetPathPrefix(req *http.Request) string {
 // isTrustedProxy — evaluated against req.RemoteAddr, which this resolver never
 // mutates. Otherwise resolution falls straight to req.RemoteAddr (priority 6).
 func (r *URLResolver) resolveClientIP(req *http.Request) string {
-	if r.isTrustedProxy(req.RemoteAddr) {
-		// Priority 1: CF-Connecting-IP (Cloudflare)
-		if ip := strings.TrimSpace(req.Header.Get("CF-Connecting-IP")); ip != "" {
-			return ip
-		}
-		// Priority 2: True-Client-IP (Akamai / Cloudflare Enterprise)
-		if ip := strings.TrimSpace(req.Header.Get("True-Client-IP")); ip != "" {
-			return ip
-		}
-		// Priority 3: X-Real-IP (nginx)
-		if ip := strings.TrimSpace(req.Header.Get("X-Real-IP")); ip != "" {
-			return ip
-		}
-		// Priority 4: X-Forwarded-For — leftmost entry of "client, proxy1, proxy2"
-		if xff := req.Header.Get("X-Forwarded-For"); xff != "" {
-			leftmost := xff
-			if idx := strings.Index(xff, ","); idx != -1 {
-				leftmost = xff[:idx]
-			}
-			if ip := strings.TrimSpace(leftmost); ip != "" {
-				return ip
-			}
-		}
-		// Priority 5: X-Client-IP
-		if ip := strings.TrimSpace(req.Header.Get("X-Client-IP")); ip != "" {
-			return ip
-		}
-	}
-
-	// Priority 6: r.RemoteAddr fallback
-	host, _, err := net.SplitHostPort(req.RemoteAddr)
-	if err != nil {
+	peer, peerOK := normalizeClientIP(req.RemoteAddr)
+	if !peerOK {
 		return req.RemoteAddr
 	}
-	return host
+	peerText := peer.String()
+	if !r.isTrustedProxy(peerText) {
+		return peerText
+	}
+	for _, header := range r.clientIPHeaderOrder() {
+		values := req.Header.Values(header)
+		if len(values) == 0 {
+			continue
+		}
+		var chain []string
+		switch strings.ToLower(header) {
+		case "x-forwarded-for":
+			chain = splitProxyValues(values, ",")
+		case "forwarded":
+			chain = forwardedForValues(values)
+		default:
+			if len(values) == 1 {
+				if ip, ok := normalizeClientIP(values[0]); ok {
+					return ip.String()
+				}
+			}
+			continue
+		}
+		if client, ok := r.resolveProxyChain(peerText, chain); ok {
+			return client
+		}
+	}
+	return peerText
+}
+
+func (r *URLResolver) clientIPHeaderOrder() []string {
+	r.mu.RLock()
+	cfg := r.appCfg
+	r.mu.RUnlock()
+	if cfg != nil {
+		configured := strings.TrimSpace(cfg.Server.TrustedProxies.IPHeader)
+		if configured != "" && !strings.EqualFold(configured, "auto") {
+			return []string{configured}
+		}
+	}
+	return []string{"X-Forwarded-For", "Forwarded", "CF-Connecting-IP", "True-Client-IP", "X-Real-IP", "X-Client-IP"}
+}
+
+func (r *URLResolver) resolveProxyChain(peer string, rawHops []string) (string, bool) {
+	if len(rawHops) == 0 {
+		return "", false
+	}
+	if len(rawHops) > 32 {
+		rawHops = rawHops[len(rawHops)-32:]
+	}
+	nearest := peer
+	haveValidHop := false
+	for index := len(rawHops) - 1; index >= 0; index-- {
+		hop, ok := normalizeClientIP(rawHops[index])
+		if !ok {
+			return nearest, haveValidHop
+		}
+		haveValidHop = true
+		nearest = hop.String()
+		if !r.isTrustedProxy(nearest) {
+			return nearest, true
+		}
+	}
+	return nearest, true
+}
+
+func normalizeClientIP(raw string) (netip.Addr, bool) {
+	value := strings.TrimSpace(raw)
+	if value == "" || strings.EqualFold(value, "unknown") || strings.EqualFold(value, "_hidden") {
+		return netip.Addr{}, false
+	}
+	if host, _, err := net.SplitHostPort(value); err == nil {
+		value = host
+	} else if strings.HasPrefix(value, "[") && strings.HasSuffix(value, "]") {
+		value = strings.Trim(value, "[]")
+	}
+	address, err := netip.ParseAddr(value)
+	if err != nil {
+		return netip.Addr{}, false
+	}
+	address = address.WithZone("").Unmap()
+	return address, address.IsValid()
+}
+
+func splitProxyValues(values []string, separator string) []string {
+	var parts []string
+	for _, value := range values {
+		parts = append(parts, strings.Split(value, separator)...)
+	}
+	return parts
+}
+
+func forwardedForValues(values []string) []string {
+	var result []string
+	for _, value := range splitProxyValues(values, ",") {
+		for _, parameter := range splitQuotedValues(value, ';') {
+			key, item, ok := strings.Cut(strings.TrimSpace(parameter), "=")
+			if !ok || !strings.EqualFold(strings.TrimSpace(key), "for") {
+				continue
+			}
+			item = strings.TrimSpace(item)
+			if len(item) >= 2 && item[0] == '"' && item[len(item)-1] == '"' {
+				if unquoted, err := strconv.Unquote(item); err == nil {
+					item = unquoted
+				}
+			}
+			result = append(result, item)
+			break
+		}
+	}
+	return result
+}
+
+func splitQuotedValues(value string, separator byte) []string {
+	var parts []string
+	start := 0
+	quoted, escaped := false, false
+	for index := 0; index < len(value); index++ {
+		switch {
+		case escaped:
+			escaped = false
+		case quoted && value[index] == '\\':
+			escaped = true
+		case value[index] == '"':
+			quoted = !quoted
+		case value[index] == separator && !quoted:
+			parts = append(parts, value[start:index])
+			start = index + 1
+		}
+	}
+	return append(parts, value[start:])
 }
 
 // ResolveClientIP returns the resolved client IP for req using the global
@@ -961,6 +1388,11 @@ func IsTorRequest(req *http.Request) bool {
 // IsI2PRequest reports whether req arrived through this application's I2P address.
 func IsI2PRequest(req *http.Request) bool {
 	return GlobalResolver().isI2PRequest(req)
+}
+
+// SecureCookieRequest reports whether a cookie on req should carry Secure.
+func SecureCookieRequest(req *http.Request) bool {
+	return GlobalResolver().SecureCookieRequest(req)
 }
 
 // IsTorRequestForAddress classifies a request against an explicit configured

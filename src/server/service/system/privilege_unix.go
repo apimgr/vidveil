@@ -24,37 +24,17 @@ import (
 // Per AI.md PART 23: "Unix: Service starts as root, binary drops to user after port binding"
 // This should be called AFTER binding to privileged ports but BEFORE serving requests
 func DropPrivileges(username string, configDirs ...string) error {
-	// Only drop if we're root
 	if os.Getuid() != 0 {
-		// Already non-root, nothing to do
 		return nil
 	}
 
-	// If no username specified, use the app name
 	if username == "" {
 		username = "vidveil"
 	}
-
-	// Look up user
-	u, err := user.Lookup(username)
+	u, err := lookupOrCreateServiceUser(username, configDirs)
 	if err != nil {
-		// User doesn't exist - create it
-		configDir, dataDir := "", ""
-		if len(configDirs) > 0 {
-			configDir = configDirs[0]
-		}
-		if len(configDirs) > 1 {
-			dataDir = configDirs[1]
-		}
-		if err := createSystemUser(username, configDir, dataDir); err != nil {
-			return fmt.Errorf("failed to create user %s: %w", username, err)
-		}
-		u, err = user.Lookup(username)
-		if err != nil {
-			return fmt.Errorf("failed to lookup user %s after creation: %w", username, err)
-		}
+		return err
 	}
-
 	uid, err := strconv.Atoi(u.Uid)
 	if err != nil {
 		return fmt.Errorf("invalid uid for user %s: %w", username, err)
@@ -68,17 +48,14 @@ func DropPrivileges(username string, configDirs ...string) error {
 		return fmt.Errorf("service account %s conflict: %w", username, err)
 	}
 
-	// Drop supplementary groups first
 	if err := syscall.Setgroups([]int{gid}); err != nil {
 		return fmt.Errorf("setgroups failed: %w", err)
 	}
 
-	// Drop group privileges (must be before setuid)
 	if err := syscall.Setgid(gid); err != nil {
 		return fmt.Errorf("setgid(%d) failed: %w", gid, err)
 	}
 
-	// Drop user privileges (final step - cannot regain root after this)
 	if err := syscall.Setuid(uid); err != nil {
 		return fmt.Errorf("setuid(%d) failed: %w", uid, err)
 	}
@@ -89,6 +66,28 @@ func DropPrivileges(username string, configDirs ...string) error {
 	}
 
 	return nil
+}
+
+func lookupOrCreateServiceUser(username string, configDirs []string) (*user.User, error) {
+	account, err := user.Lookup(username)
+	if err == nil {
+		return account, nil
+	}
+	configDir, dataDir := "", ""
+	if len(configDirs) > 0 {
+		configDir = configDirs[0]
+	}
+	if len(configDirs) > 1 {
+		dataDir = configDirs[1]
+	}
+	if err := createSystemUser(username, configDir, dataDir); err != nil {
+		return nil, fmt.Errorf("failed to create user %s: %w", username, err)
+	}
+	account, err = user.Lookup(username)
+	if err != nil {
+		return nil, fmt.Errorf("failed to lookup user %s after creation: %w", username, err)
+	}
+	return account, nil
 }
 
 func validateExistingServiceAccount(account *user.User, uid, gid int) error {
@@ -158,7 +157,6 @@ func serviceAccountShell(username string) (string, error) {
 
 // createSystemUser creates a system user for the service
 func createSystemUser(username, configDir, dataDir string) error {
-	// Find available UID in 200-899 range per AI.md PART 23
 	uid, err := findAvailableSystemID()
 	if runtime.GOOS == "darwin" {
 		uid, err = findAvailableMacOSSystemID()
@@ -169,15 +167,23 @@ func createSystemUser(username, configDir, dataDir string) error {
 	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" && runtime.GOOS != "freebsd" {
 		return fmt.Errorf("automatic service user creation is unsupported on %s", runtime.GOOS)
 	}
-
-	// The service account home is the resolved data directory on every platform.
-	homeDir := dataDir
-	if homeDir == "" {
-		homeDir = filepath.Join("/var/lib/apimgr", username)
+	configDir, homeDir, err := prepareSystemUserDirectories(username, configDir, dataDir)
+	if err != nil {
+		return err
 	}
+	if runtime.GOOS == "darwin" {
+		return createDarwinSystemUser(username, uid, configDir, homeDir)
+	}
+	if runtime.GOOS == "freebsd" {
+		return createFreeBSDSystemUser(username, uid, configDir, homeDir)
+	}
+	return createLinuxSystemUser(username, uid, configDir, homeDir)
+}
 
-	// groupadd --system --gid {id} {name} per AI.md PART 23
-	// --gid is numeric; Alpine uses addgroup -g -S
+func prepareSystemUserDirectories(username, configDir, dataDir string) (string, string, error) {
+	if dataDir == "" {
+		dataDir = filepath.Join("/var/lib/apimgr", username)
+	}
 	if configDir == "" {
 		switch runtime.GOOS {
 		case "darwin":
@@ -189,83 +195,64 @@ func createSystemUser(username, configDir, dataDir string) error {
 		}
 	}
 	if err := os.MkdirAll(configDir, 0755); err != nil {
-		return fmt.Errorf("create config directory for service user: %w", err)
+		return "", "", fmt.Errorf("create config directory for service user: %w", err)
 	}
-	if err := os.MkdirAll(homeDir, 0755); err != nil {
-		return fmt.Errorf("create home directory for service user: %w", err)
+	if err := os.MkdirAll(dataDir, 0755); err != nil {
+		return "", "", fmt.Errorf("create home directory for service user: %w", err)
 	}
-	if runtime.GOOS == "darwin" {
-		if err := createMacOSServiceUser(username, uid, homeDir); err != nil {
-			return err
-		}
-		if err := chownServiceTree(homeDir, uid, uid); err != nil {
-			return err
-		}
-		if err := chownServiceTree(configDir, uid, uid); err != nil {
-			return err
-		}
-		return markServiceUserCreated(configDir, username)
-	}
-	if runtime.GOOS == "freebsd" {
-		if err := exec.Command("pw", "groupadd", "-n", username, "-g", strconv.Itoa(uid)).Run(); err != nil {
-			return fmt.Errorf("create service group: %w", err)
-		}
-		if err := exec.Command("pw", "useradd", "-n", username, "-u", strconv.Itoa(uid), "-g", strconv.Itoa(uid), "-d", homeDir, "-s", "/usr/sbin/nologin", "-c", username+" service account").Run(); err != nil {
-			return fmt.Errorf("create service user: %w", err)
-		}
-		if err := chownServiceTree(homeDir, uid, uid); err != nil {
-			return err
-		}
-		if err := chownServiceTree(configDir, uid, uid); err != nil {
-			return err
-		}
-		return markServiceUserCreated(configDir, username)
-	}
-	if _, err := exec.LookPath("groupadd"); err == nil {
-		// Group may already exist; useradd below fails loudly if it does not
-		if err := exec.Command("groupadd", "--system", "--gid", strconv.Itoa(uid), username).Run(); err != nil {
-			return fmt.Errorf("create service group: %w", err)
-		}
-		// useradd: --system, numeric --gid per AI.md PART 23
-		cmd := exec.Command("useradd",
-			"--system",
-			"--uid", strconv.Itoa(uid),
-			"--gid", strconv.Itoa(uid),
-			"--home-dir", homeDir,
-			"--no-create-home",
-			"--shell", "/sbin/nologin",
-			"--comment", username+" service account",
-			username,
-		)
-		if err := cmd.Run(); err != nil {
-			return err
-		}
-		if err := chownServiceTree(homeDir, uid, uid); err != nil {
-			return err
-		}
-		if err := chownServiceTree(configDir, uid, uid); err != nil {
-			return err
-		}
-		return markServiceUserCreated(configDir, username)
-	}
+	return configDir, dataDir, nil
+}
 
-	// Alpine Linux uses addgroup/adduser (busybox)
-	// Group may already exist; adduser below fails loudly if it does not
+func createDarwinSystemUser(username string, uid int, configDir, homeDir string) error {
+	if err := createMacOSServiceUser(username, uid, homeDir); err != nil {
+		return err
+	}
+	return ownSystemUserDirectories(username, uid, configDir, homeDir)
+}
+
+func createFreeBSDSystemUser(username string, uid int, configDir, homeDir string) error {
+	if err := exec.Command("pw", "groupadd", "-n", username, "-g", strconv.Itoa(uid)).Run(); err != nil {
+		return fmt.Errorf("create service group: %w", err)
+	}
+	if err := exec.Command("pw", "useradd", "-n", username, "-u", strconv.Itoa(uid), "-g", strconv.Itoa(uid), "-d", homeDir, "-s", "/usr/sbin/nologin", "-c", username+" service account").Run(); err != nil {
+		return fmt.Errorf("create service user: %w", err)
+	}
+	return ownSystemUserDirectories(username, uid, configDir, homeDir)
+}
+
+func createLinuxSystemUser(username string, uid int, configDir, homeDir string) error {
+	if _, err := exec.LookPath("groupadd"); err == nil {
+		if err := createLinuxUserWithUseradd(username, uid, homeDir); err != nil {
+			return err
+		}
+	} else if err := createLinuxUserWithBusybox(username, uid); err != nil {
+		return err
+	}
+	return ownSystemUserDirectories(username, uid, configDir, homeDir)
+}
+
+func createLinuxUserWithUseradd(username string, uid int, homeDir string) error {
+	if err := exec.Command("groupadd", "--system", "--gid", strconv.Itoa(uid), username).Run(); err != nil {
+		return fmt.Errorf("create service group: %w", err)
+	}
+	cmd := exec.Command("useradd", "--system", "--uid", strconv.Itoa(uid), "--gid", strconv.Itoa(uid), "--home-dir", homeDir, "--no-create-home", "--shell", "/sbin/nologin", "--comment", username+" service account", username)
+	if err := cmd.Run(); err != nil {
+		return err
+	}
+	return nil
+}
+
+func createLinuxUserWithBusybox(username string, uid int) error {
 	if err := exec.Command("addgroup", "-g", strconv.Itoa(uid), "-S", username).Run(); err != nil {
 		return fmt.Errorf("create service group: %w", err)
 	}
-	if err := exec.Command("adduser",
-		"-D",
-		"-S",
-		"-H",
-		"-u", strconv.Itoa(uid),
-		"-G", username,
-		"-s", "/sbin/nologin",
-		"-g", username+" service account",
-		username,
-	).Run(); err != nil {
+	if err := exec.Command("adduser", "-D", "-S", "-H", "-u", strconv.Itoa(uid), "-G", username, "-s", "/sbin/nologin", "-g", username+" service account", username).Run(); err != nil {
 		return err
 	}
+	return nil
+}
+
+func ownSystemUserDirectories(username string, uid int, configDir, homeDir string) error {
 	if err := chownServiceTree(homeDir, uid, uid); err != nil {
 		return err
 	}
@@ -297,23 +284,62 @@ func canEscalate() bool {
 }
 
 func DetectEscalation() string {
-	if _, err := exec.LookPath("sudo"); err == nil {
-		if exec.Command("sudo", "-n", "true").Run() == nil || ((runtime.GOOS == "linux" || runtime.GOOS == "darwin") && userInAdminGroup()) {
-			return "sudo"
-		}
-	}
-	if doasPermitted() {
-		return "doas"
-	}
-	if runtime.GOOS == "linux" && hasGraphicalSession() {
-		if _, err := exec.LookPath("pkexec"); err == nil {
-			return "pkexec"
-		}
-	}
-	if runtime.GOOS == "darwin" && hasGraphicalSession() {
-		return "osascript"
+	commands := detectedElevationCommands()
+	if len(commands) > 0 {
+		return commands[0]
 	}
 	return ""
+}
+
+func detectedElevationCommands() []string {
+	available := make(map[string]bool, 3)
+	switch runtime.GOOS {
+	case "linux":
+		available["sudo"] = sudoAvailableOrGroupMember(true)
+		available["doas"] = doasPermitted()
+		available["pkexec"] = hasGraphicalSession() && commandAvailable("pkexec")
+	case "darwin":
+		available["sudo"] = userInAdminGroup() && commandAvailable("sudo")
+		available["osascript"] = hasGraphicalSession() && commandAvailable("osascript")
+	case "freebsd", "openbsd", "netbsd":
+		available["doas"] = doasPermitted()
+		available["sudo"] = sudoAvailableOrGroupMember(false)
+	}
+	return orderedElevationCommands(runtime.GOOS, available)
+}
+
+func orderedElevationCommands(goos string, available map[string]bool) []string {
+	var order []string
+	switch goos {
+	case "linux":
+		order = []string{"sudo", "doas", "pkexec"}
+	case "darwin":
+		order = []string{"sudo", "osascript"}
+	case "freebsd", "openbsd", "netbsd":
+		order = []string{"doas", "sudo"}
+	}
+	commands := make([]string, 0, len(order))
+	for _, method := range order {
+		if available[method] {
+			commands = append(commands, method)
+		}
+	}
+	return commands
+}
+
+func sudoAvailableOrGroupMember(checkGroup bool) bool {
+	if !commandAvailable("sudo") {
+		return false
+	}
+	if exec.Command("sudo", "-n", "true").Run() == nil {
+		return true
+	}
+	return checkGroup && userInAdminGroup()
+}
+
+func commandAvailable(command string) bool {
+	_, err := exec.LookPath(command)
+	return err == nil
 }
 
 func doasPermitted() bool {
@@ -373,46 +399,46 @@ func HandleEscalation(action string, locales ...string) error {
 
 // execElevated re-executes the current process with elevated privileges
 func execElevated(args []string) error {
-	// Prefer a detected permission path so an unrelated installed tool does not
-	// mask a configured alternative.
-	var elevateCmd string
-	if _, err := exec.LookPath("sudo"); err == nil {
-		if exec.Command("sudo", "-n", "true").Run() == nil || ((runtime.GOOS == "linux" || runtime.GOOS == "darwin") && userInAdminGroup()) {
-			elevateCmd = "sudo"
+	var lastErr error
+	for _, command := range detectedElevationCommands() {
+		if command == "osascript" {
+			if err := runWithOSAScript(args); err != nil {
+				lastErr = fmt.Errorf("macOS administrator prompt failed: %w", err)
+				continue
+			}
+			os.Exit(0)
+		}
+		if err := execWithElevationCommand(command, args); err != nil {
+			lastErr = err
 		}
 	}
-	if elevateCmd == "" && doasPermitted() {
-		elevateCmd = "doas"
+	if hasInteractiveTerminal() {
+		return execWithSu(args)
 	}
-	if elevateCmd == "" && runtime.GOOS == "linux" && hasGraphicalSession() {
-		if _, err := exec.LookPath("pkexec"); err == nil {
-			elevateCmd = "pkexec"
-		}
+	if lastErr != nil {
+		return lastErr
 	}
-	if elevateCmd == "" && runtime.GOOS == "darwin" && hasGraphicalSession() {
-		if err := runWithOSAScript(args); err != nil {
-			return fmt.Errorf("macOS administrator prompt failed: %w", err)
-		}
-		os.Exit(0)
-	}
-	if elevateCmd == "" {
-		if !hasInteractiveTerminal() {
-			return fmt.Errorf("no permitted privilege escalation method is available")
-		}
-		commandLine := make([]string, 0, len(args))
-		for _, arg := range args {
-			commandLine = append(commandLine, shellQuote(arg))
-		}
-		cmd := exec.Command("su", "-c", strings.Join(commandLine, " "))
-		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-		if err := cmd.Run(); err != nil {
-			return fmt.Errorf("su escalation failed: %w", err)
-		}
-		os.Exit(0)
-		return nil
-	}
+	return fmt.Errorf("no permitted privilege escalation method is available")
+}
 
-	// Build command: sudo/doas <current binary> <args...>
+func execWithSu(args []string) error {
+	if !hasInteractiveTerminal() {
+		return fmt.Errorf("no permitted privilege escalation method is available")
+	}
+	commandLine := make([]string, 0, len(args))
+	for _, arg := range args {
+		commandLine = append(commandLine, shellQuote(arg))
+	}
+	cmd := exec.Command("su", "-c", strings.Join(commandLine, " "))
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("su escalation failed: %w", err)
+	}
+	os.Exit(0)
+	return nil
+}
+
+func execWithElevationCommand(elevateCmd string, args []string) error {
 	cmdArgs := append([]string{args[0]}, args[1:]...)
 	cmd := exec.Command(elevateCmd, cmdArgs...)
 	cmd.Stdin = os.Stdin
@@ -423,7 +449,6 @@ func execElevated(args []string) error {
 		return fmt.Errorf("escalation failed: %w", err)
 	}
 
-	// Exit after elevated command completes
 	os.Exit(0)
 	return nil
 }

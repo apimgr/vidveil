@@ -13,6 +13,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/apimgr/vidveil/src/common/version"
+	"github.com/apimgr/vidveil/src/paths"
 	"github.com/apimgr/vidveil/src/server/model"
 	"golang.org/x/net/html"
 )
@@ -172,9 +174,20 @@ func (h *SearchHandler) fetchFavoriteMetadata(ctx context.Context, raw string) (
 	if err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" || (parsed.Port() != "" && parsed.Port() != "443") || parsed.User != nil || isPrivateHost(parsed.Hostname()) {
 		return importFavoriteEntry{}, false
 	}
-	name := ""
-	if h.engineMgr == nil {
+	name := h.favoriteImportSource(parsed.Hostname())
+	if name == "" || !isAllowedProxyHost(parsed.Hostname()) {
 		return importFavoriteEntry{}, false
+	}
+	body, ok := h.fetchFavoritePage(ctx, parsed.String())
+	if !ok {
+		return importFavoriteEntry{}, false
+	}
+	return favoriteImportEntryFromPage(parsed, name, body)
+}
+
+func (h *SearchHandler) favoriteImportSource(hostname string) string {
+	if h.engineMgr == nil {
+		return ""
 	}
 	for _, info := range h.engineMgr.ListEngines() {
 		eng, ok := h.engineMgr.GetEngine(info.Name)
@@ -186,20 +199,19 @@ func (h *SearchHandler) fetchFavoriteMetadata(ctx context.Context, raw string) (
 			continue
 		}
 		base, parseErr := url.Parse(engineWithURL.BaseURL())
-		if parseErr == nil && strings.EqualFold(parsed.Hostname(), base.Hostname()) {
-			name = info.Name
-			break
+		if parseErr == nil && strings.EqualFold(hostname, base.Hostname()) {
+			return info.Name
 		}
 	}
-	if name == "" || !isAllowedProxyHost(parsed.Hostname()) {
-		return importFavoriteEntry{}, false
-	}
+	return ""
+}
 
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
+func (h *SearchHandler) fetchFavoritePage(ctx context.Context, pageURL string) ([]byte, bool) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, pageURL, nil)
 	if err != nil {
-		return importFavoriteEntry{}, false
+		return nil, false
 	}
-	request.Header.Set("User-Agent", "VidVeil/1.0 (+https://x.scour.li)")
+	request.Header.Set("User-Agent", paths.ProjectName+"/"+version.GetVersion())
 	request.Header.Set("Accept", "text/html,application/xhtml+xml")
 	client := h.getProxyClient(8 * time.Second)
 	client.CheckRedirect = func(next *http.Request, via []*http.Request) error {
@@ -210,17 +222,21 @@ func (h *SearchHandler) fetchFavoriteMetadata(ctx context.Context, raw string) (
 	}
 	response, err := client.Do(request)
 	if err != nil {
-		return importFavoriteEntry{}, false
+		return nil, false
 	}
 	defer func() { _ = response.Body.Close() }()
 	mediaType, _, _ := mime.ParseMediaType(response.Header.Get("Content-Type"))
 	if response.StatusCode < 200 || response.StatusCode >= 300 || (mediaType != "text/html" && mediaType != "application/xhtml+xml") {
-		return importFavoriteEntry{}, false
+		return nil, false
 	}
 	body, err := io.ReadAll(io.LimitReader(response.Body, maxMetadataBytes+1))
 	if err != nil || len(body) > maxMetadataBytes {
-		return importFavoriteEntry{}, false
+		return nil, false
 	}
+	return body, true
+}
+
+func favoriteImportEntryFromPage(parsed *url.URL, name string, body []byte) (importFavoriteEntry, bool) {
 	title, description, thumbnail, preview := extractFavoriteMetadata(body)
 	if title == "" || !model.IsValidVideoMetadata(title, description) {
 		return importFavoriteEntry{}, false

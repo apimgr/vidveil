@@ -117,6 +117,18 @@ func removeUpdateCandidate(path string) error {
 	return nil
 }
 
+func (m *MaintenanceManager) applyWindowsServiceUpdate(string, string, []byte, string) error {
+	return fmt.Errorf("windows service update orchestration is unavailable on this platform")
+}
+
+func (m *MaintenanceManager) applyWindowsUserUpdate(string, string, []byte, string) error {
+	return fmt.Errorf("windows per-user update orchestration is unavailable on this platform")
+}
+
+func renameUpdateAttempt(source, target string) error {
+	return os.Rename(source, target)
+}
+
 func syncUpdateDirectory(path string) error {
 	dir, err := os.Open(path)
 	if err != nil {

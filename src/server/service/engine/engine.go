@@ -68,38 +68,15 @@ type TorClientProvider interface {
 	OutboundEnabled() bool
 	// UseNetworkEnabled returns true if Tor network routing is configured server-wide
 	UseNetworkEnabled() bool
-	// AllowUserIPForward returns true if admin allows users to forward their IP
-	AllowUserIPForward() bool
 }
 
-// Context keys for user IP forwarding.
+// Context keys used while rendering engine results.
 type contextKey string
 
 const (
-	// UserIPContextKey is used to pass user's IP through context for optional forwarding
-	UserIPContextKey contextKey = "user_ip"
-	// ForwardIPContextKey indicates user has opted-in to IP forwarding (via cookie/preference)
-	ForwardIPContextKey contextKey = "forward_ip"
 	// ShowAIContextKey carries whether the visitor explicitly opted into AI-generated content.
 	ShowAIContextKey contextKey = "show_ai_content"
 )
-
-// WithUserIP adds user IP to context for potential forwarding to video sites
-func WithUserIP(ctx context.Context, ip string, forwardEnabled bool) context.Context {
-	ctx = context.WithValue(ctx, UserIPContextKey, ip)
-	ctx = context.WithValue(ctx, ForwardIPContextKey, forwardEnabled)
-	return ctx
-}
-
-// GetUserIPFromContext retrieves user IP from context if forwarding is enabled
-func GetUserIPFromContext(ctx context.Context) (string, bool) {
-	forwardEnabled, ok := ctx.Value(ForwardIPContextKey).(bool)
-	if !ok || !forwardEnabled {
-		return "", false
-	}
-	ip, ok := ctx.Value(UserIPContextKey).(string)
-	return ip, ok && ip != ""
-}
 
 func WithShowAIContent(ctx context.Context, show bool) context.Context {
 	return context.WithValue(ctx, ShowAIContextKey, show)
@@ -183,43 +160,8 @@ type BaseEngine struct {
 
 // NewBaseEngine creates a new base engine
 func NewBaseEngine(name, displayName, baseURL string, tier int, appConfig *config.AppConfig) *BaseEngine {
-	timeoutSecs := appConfig.Search.EngineTimeout
-	// Apply per-engine timeout override if configured
-	if appConfig.Search.EngineTimeouts != nil {
-		if override, ok := appConfig.Search.EngineTimeouts[name]; ok && override > 0 {
-			timeoutSecs = override
-		}
-	}
+	timeoutSecs := configuredEngineTimeout(name, appConfig)
 	timeout := time.Duration(timeoutSecs) * time.Second
-
-	// Create circuit breaker for this engine
-	cbConfig := retry.DefaultCircuitBreakerConfig(name)
-	// Open after 5 failures
-	cbConfig.FailureThreshold = 5
-	// Close after 2 successes in half-open
-	cbConfig.SuccessThreshold = 2
-	cbConfig.Timeout = 30 * time.Second
-
-	// Create retry config for transient errors
-	retryConfig := &retry.RetryConfig{
-		MaxAttempts:  3,
-		InitialDelay: 100 * time.Millisecond,
-		MaxDelay:     2 * time.Second,
-		Multiplier:   2.0,
-		Jitter:       0.1,
-		RetryableErrors: []error{
-			retry.ErrTemporary,
-			retry.ErrTimeout,
-			retry.ErrNetworkError,
-			retry.ErrServerError,
-		},
-	}
-
-	// Determine per-engine throttle interval
-	minInterval := time.Duration(appConfig.Search.EngineRequestInterval) * time.Millisecond
-	if override, ok := appConfig.Search.EngineRequestIntervals[name]; ok {
-		minInterval = time.Duration(override) * time.Millisecond
-	}
 
 	return &BaseEngine{
 		name:               name,
@@ -232,10 +174,42 @@ func NewBaseEngine(name, displayName, baseURL string, tier int, appConfig *confi
 		appConfig:          appConfig,
 		httpClient:         createHTTPClient(timeoutSecs),
 		spoofedClient:      utl.CreateHTTPClientWithFingerprint(timeout, "chrome"),
-		circuitBreaker:     retry.NewCircuitBreaker(cbConfig),
-		retryConfig:        retryConfig,
-		minRequestInterval: minInterval,
+		circuitBreaker:     retry.NewCircuitBreaker(engineCircuitBreakerConfig(name)),
+		retryConfig:        engineRetryConfig(),
+		minRequestInterval: configuredRequestInterval(name, appConfig),
 	}
+}
+
+func configuredEngineTimeout(name string, appConfig *config.AppConfig) int {
+	timeout := appConfig.Search.EngineTimeout
+	if override := appConfig.Search.EngineTimeouts[name]; override > 0 {
+		return override
+	}
+	return timeout
+}
+
+func engineCircuitBreakerConfig(name string) *retry.CircuitBreakerConfig {
+	config := retry.DefaultCircuitBreakerConfig(name)
+	config.FailureThreshold = 5
+	config.SuccessThreshold = 2
+	config.Timeout = 30 * time.Second
+	return config
+}
+
+func engineRetryConfig() *retry.RetryConfig {
+	return &retry.RetryConfig{
+		MaxAttempts: 3, InitialDelay: 100 * time.Millisecond, MaxDelay: 2 * time.Second,
+		Multiplier: 2.0, Jitter: 0.1,
+		RetryableErrors: []error{retry.ErrTemporary, retry.ErrTimeout, retry.ErrNetworkError, retry.ErrServerError},
+	}
+}
+
+func configuredRequestInterval(name string, appConfig *config.AppConfig) time.Duration {
+	interval := appConfig.Search.EngineRequestInterval
+	if override, ok := appConfig.Search.EngineRequestIntervals[name]; ok {
+		interval = override
+	}
+	return time.Duration(interval) * time.Millisecond
 }
 
 // Name returns the engine identifier
@@ -336,22 +310,8 @@ func (e *BaseEngine) MakeRequestWithMod(ctx context.Context, reqURL string, mod 
 		return nil, retry.ErrCircuitOpen
 	}
 
-	// Enforce per-engine minimum request interval (outbound throttle)
-	if e.minRequestInterval > 0 {
-		e.throttleMu.Lock()
-		if !e.lastRequestAt.IsZero() {
-			if wait := e.minRequestInterval - time.Since(e.lastRequestAt); wait > 0 {
-				e.throttleMu.Unlock()
-				select {
-				case <-ctx.Done():
-					return nil, ctx.Err()
-				case <-time.After(wait):
-				}
-				e.throttleMu.Lock()
-			}
-		}
-		e.lastRequestAt = time.Now()
-		e.throttleMu.Unlock()
+	if err := e.waitForRequestInterval(ctx); err != nil {
+		return nil, err
 	}
 
 	var resp *http.Response
@@ -360,97 +320,9 @@ func (e *BaseEngine) MakeRequestWithMod(ctx context.Context, reqURL string, mod 
 
 	// Execute with retry logic
 	err := retry.ExecuteWithRetry(ctx, e.retryConfig, func() error {
-		req, err := http.NewRequestWithContext(ctx, "GET", reqURL, nil)
-		if err != nil {
-			return err
-		}
-
-		// Set browser headers using configured user agent
-		req.Header.Set("User-Agent", e.GetUserAgent())
-		req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8")
-		req.Header.Set("Accept-Language", "en-US,en;q=0.9")
-		req.Header.Set("Connection", "keep-alive")
-		req.Header.Set("Upgrade-Insecure-Requests", "1")
-		req.Header.Set("Sec-Fetch-Dest", "document")
-		req.Header.Set("Sec-Fetch-Mode", "navigate")
-		req.Header.Set("Sec-Fetch-Site", "none")
-		req.Header.Set("Sec-Fetch-User", "?1")
-		// Sec-Ch-* headers only for Chromium-based browsers
-		if e.appConfig != nil && e.appConfig.Engines.UserAgent.IsChromiumBased() {
-			req.Header.Set("Sec-Ch-Ua", e.appConfig.Engines.UserAgent.SecChUa())
-			req.Header.Set("Sec-Ch-Ua-Mobile", "?0")
-			req.Header.Set("Sec-Ch-Ua-Platform", e.appConfig.Engines.UserAgent.SecChUaPlatform())
-		} else if e.appConfig == nil {
-			// Fallback to Chrome defaults
-			req.Header.Set("Sec-Ch-Ua", `"Google Chrome";v="131", "Chromium";v="131", "Not_A Brand";v="24"`)
-			req.Header.Set("Sec-Ch-Ua-Mobile", "?0")
-			req.Header.Set("Sec-Ch-Ua-Platform", `"Windows"`)
-		}
-
-		// Add X-Forwarded-For if user opted in and admin allows it
-		// This allows users to get geo-targeted content while server remains anonymous
-		if e.torProvider != nil && e.torProvider.AllowUserIPForward() {
-			if userIP, ok := GetUserIPFromContext(ctx); ok {
-				req.Header.Set("X-Forwarded-For", userIP)
-			}
-		}
-
-		// Apply custom modifier if provided
-		if mod != nil {
-			mod(req)
-		}
-
-		client := e.getClientForCtx(ctx)
-		resp, lastErr = client.Do(req)
-		if lastErr != nil {
-			// Classify error for retry logic
-			return classifyHTTPError(lastErr)
-		}
-
-		// Check for server errors that should trigger retry
-		if resp.StatusCode >= 500 {
-			// Close the body to allow retry
-			_, _ = io.Copy(io.Discard, resp.Body)
-			_ = resp.Body.Close()
-			return retry.ErrServerError
-		}
-
-		// Check for rate limiting
-		if resp.StatusCode == 429 {
-			// Respect Retry-After header if present; default to 60s cooldown
-			cooldown := 60 * time.Second
-			if ra := resp.Header.Get("Retry-After"); ra != "" {
-				if secs, parseErr := strconv.Atoi(ra); parseErr == nil && secs > 0 {
-					cooldown = time.Duration(secs) * time.Second
-				}
-			}
-			e.statsMu.Lock()
-			e.rateLimitedUntil = time.Now().Add(cooldown)
-			e.statsMu.Unlock()
-			_, _ = io.Copy(io.Discard, resp.Body)
-			_ = resp.Body.Close()
-			return retry.ErrRateLimit
-		}
-		if resp.StatusCode >= 400 {
-			if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone {
-				e.statsMu.Lock()
-				e.sourceGone = true
-				e.statsMu.Unlock()
-				if logger, ok := debugLogger.(interface {
-					Warn(string, map[string]interface{})
-				}); ok {
-					sourcehealth.ReportGone(e.name, e.baseURL, resp.StatusCode, time.Now(), logger.Warn)
-				}
-			}
-			_, _ = io.Copy(io.Discard, resp.Body)
-			_ = resp.Body.Close()
-			return fmt.Errorf("upstream returned HTTP status %d", resp.StatusCode)
-		}
-
-		e.statsMu.Lock()
-		e.sourceGone = false
-		e.statsMu.Unlock()
-		return nil
+		var attemptErr error
+		resp, lastErr, attemptErr = e.requestAttempt(ctx, reqURL, mod)
+		return attemptErr
 	})
 
 	if err != nil {
@@ -465,6 +337,118 @@ func (e *BaseEngine) MakeRequestWithMod(ctx context.Context, reqURL string, mod 
 	e.circuitBreaker.RecordSuccess()
 	e.recordSuccessStat(time.Since(start).Milliseconds())
 	return resp, nil
+}
+
+func (e *BaseEngine) waitForRequestInterval(ctx context.Context) error {
+	if e.minRequestInterval <= 0 {
+		return nil
+	}
+	e.throttleMu.Lock()
+	if !e.lastRequestAt.IsZero() {
+		wait := e.minRequestInterval - time.Since(e.lastRequestAt)
+		if wait > 0 {
+			e.throttleMu.Unlock()
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(wait):
+			}
+			e.throttleMu.Lock()
+		}
+	}
+	e.lastRequestAt = time.Now()
+	e.throttleMu.Unlock()
+	return nil
+}
+
+func (e *BaseEngine) requestAttempt(ctx context.Context, reqURL string, mod RequestModifier) (*http.Response, error, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	e.setRequestHeaders(req)
+	if mod != nil {
+		mod(req)
+	}
+	resp, err := e.getClientForCtx(ctx).Do(req)
+	if err != nil {
+		return nil, err, classifyHTTPError(err)
+	}
+	if err := e.checkResponseStatus(resp); err != nil {
+		return nil, nil, err
+	}
+	return resp, nil, nil
+}
+
+func (e *BaseEngine) setRequestHeaders(req *http.Request) {
+	req.Header.Set("User-Agent", e.GetUserAgent())
+	req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8")
+	req.Header.Set("Accept-Language", "en-US,en;q=0.9")
+	req.Header.Set("Connection", "keep-alive")
+	req.Header.Set("Upgrade-Insecure-Requests", "1")
+	req.Header.Set("Sec-Fetch-Dest", "document")
+	req.Header.Set("Sec-Fetch-Mode", "navigate")
+	req.Header.Set("Sec-Fetch-Site", "none")
+	req.Header.Set("Sec-Fetch-User", "?1")
+	if e.appConfig != nil && e.appConfig.Engines.UserAgent.IsChromiumBased() {
+		req.Header.Set("Sec-Ch-Ua", e.appConfig.Engines.UserAgent.SecChUa())
+		req.Header.Set("Sec-Ch-Ua-Mobile", "?0")
+		req.Header.Set("Sec-Ch-Ua-Platform", e.appConfig.Engines.UserAgent.SecChUaPlatform())
+	} else if e.appConfig == nil {
+		req.Header.Set("Sec-Ch-Ua", `"Google Chrome";v="131", "Chromium";v="131", "Not_A Brand";v="24"`)
+		req.Header.Set("Sec-Ch-Ua-Mobile", "?0")
+		req.Header.Set("Sec-Ch-Ua-Platform", `"Windows"`)
+	}
+}
+
+func (e *BaseEngine) checkResponseStatus(resp *http.Response) error {
+	if resp.StatusCode >= 500 {
+		drainAndClose(resp.Body)
+		return retry.ErrServerError
+	}
+	if resp.StatusCode == http.StatusTooManyRequests {
+		e.recordRateLimit(resp.Header.Get("Retry-After"))
+		drainAndClose(resp.Body)
+		return retry.ErrRateLimit
+	}
+	if resp.StatusCode >= 400 {
+		e.recordGoneSource(resp.StatusCode)
+		drainAndClose(resp.Body)
+		return fmt.Errorf("upstream returned HTTP status %d", resp.StatusCode)
+	}
+	e.statsMu.Lock()
+	e.sourceGone = false
+	e.statsMu.Unlock()
+	return nil
+}
+
+func drainAndClose(body io.ReadCloser) {
+	_, _ = io.Copy(io.Discard, body)
+	_ = body.Close()
+}
+
+func (e *BaseEngine) recordRateLimit(retryAfter string) {
+	cooldown := 60 * time.Second
+	if seconds, err := strconv.Atoi(retryAfter); err == nil && seconds > 0 {
+		cooldown = time.Duration(seconds) * time.Second
+	}
+	e.statsMu.Lock()
+	e.rateLimitedUntil = time.Now().Add(cooldown)
+	e.statsMu.Unlock()
+}
+
+func (e *BaseEngine) recordGoneSource(status int) {
+	if status != http.StatusNotFound && status != http.StatusGone {
+		return
+	}
+	e.statsMu.Lock()
+	e.sourceGone = true
+	e.statsMu.Unlock()
+	if logger, ok := debugLogger.(interface {
+		Warn(string, map[string]interface{})
+	}); ok {
+		sourcehealth.ReportGone(e.name, e.baseURL, status, time.Now(), logger.Warn)
+	}
 }
 
 // recordSuccessStat updates runtime health stats on a successful request

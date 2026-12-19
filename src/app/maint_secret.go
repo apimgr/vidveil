@@ -119,7 +119,7 @@ func rotateEncryptionKey(configDir, dataDir string) error {
 	}
 	old := cfg.Server.Security.EncryptionKey
 	if len(old) == 0 {
-		return fmt.Errorf("server.security.encryption_key is not configured")
+		return fmt.Errorf("security.encryption_key is not configured")
 	}
 	mgr, err := openSecretDB(configDir, dataDir)
 	if err != nil {
@@ -132,39 +132,51 @@ func rotateEncryptionKey(configDir, dataDir string) error {
 	if unlock := secreport.LockKeyRotation(); unlock != nil {
 		defer unlock()
 	}
+	if err := prepareEncryptionKeyRotation(ctx, db, old); err != nil {
+		return err
+	}
+	newKey, newVersion, err := stageEncryptionKeyRotation(ctx, db, configDir, cfg.Server.Security.EncryptionKeyVersion, old)
+	if err != nil {
+		return err
+	}
+	return activateEncryptionKeyRotation(ctx, db, configDir, dataDir, cfg, old, newKey, newVersion)
+}
+
+func prepareEncryptionKeyRotation(ctx context.Context, db *database.AppDatabase, old string) error {
 	if err := secret.ImportLegacyPreviousEncryptionKey(ctx, db, old); err != nil {
 		return err
 	}
-	if exists, err := secret.PreviousEncryptionKeyExists(ctx, db); err != nil {
+	exists, err := secret.PreviousEncryptionKeyExists(ctx, db)
+	if err != nil || !exists {
 		return err
-	} else if exists {
-		previous, valid, err := secret.LoadPreviousEncryptionKey(ctx, db, old, time.Now().UTC())
-		if err != nil {
-			return err
-		}
-		if !valid {
-			previous = ""
-		}
-		if err := completeEncryptionKeyRotation(ctx, db, old, previous); err != nil {
-			return fmt.Errorf("cannot rotate again until previous encryption-key data is complete: %w", err)
-		}
-		if err := db.Write(ctx, func(tx *sql.Tx) error {
-			return secret.DeletePreviousEncryptionKey(ctx, tx)
-		}); err != nil {
-			return err
-		}
 	}
+	previous, valid, err := secret.LoadPreviousEncryptionKey(ctx, db, old, time.Now().UTC())
+	if err != nil {
+		return err
+	}
+	if !valid {
+		previous = ""
+	}
+	if err := completeEncryptionKeyRotation(ctx, db, old, previous); err != nil {
+		return fmt.Errorf("cannot rotate again until previous encryption-key data is complete: %w", err)
+	}
+	return db.Write(ctx, func(tx *sql.Tx) error {
+		return secret.DeletePreviousEncryptionKey(ctx, tx)
+	})
+}
+
+func stageEncryptionKeyRotation(ctx context.Context, db *database.AppDatabase, configDir string, currentVersion int, old string) (string, int, error) {
 	newBytes := make([]byte, 32)
 	if _, err := rand.Read(newBytes); err != nil {
-		return err
+		return "", 0, err
 	}
 	newKey := hex.EncodeToString(newBytes)
-	newVersion := cfg.Server.Security.EncryptionKeyVersion + 1
+	newVersion := currentVersion + 1
 	if newVersion < 1 {
 		newVersion = 1
 	}
 	if err := config.StageEncryptionKey(configDir, newKey, newVersion); err != nil {
-		return fmt.Errorf("stage rotated encryption key: %w", err)
+		return "", 0, fmt.Errorf("stage rotated encryption key: %w", err)
 	}
 	if err := db.Write(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `UPDATE api_tokens SET token_prefix = token_prefix WHERE id = ''`); err != nil {
@@ -172,8 +184,12 @@ func rotateEncryptionKey(configDir, dataDir string) error {
 		}
 		return secret.StorePreviousEncryptionKey(ctx, tx, old, newKey, time.Now().UTC().Add(30*24*time.Hour))
 	}); err != nil {
-		return fmt.Errorf("persist wrapped previous encryption key: %w", err)
+		return "", 0, fmt.Errorf("persist wrapped previous encryption key: %w", err)
 	}
+	return newKey, newVersion, nil
+}
+
+func activateEncryptionKeyRotation(ctx context.Context, db *database.AppDatabase, configDir, dataDir string, cfg *config.AppConfig, old, newKey string, newVersion int) error {
 	cfg.Server.Security.EncryptionKey = newKey
 	cfg.Server.Security.EncryptionKeyVersion = newVersion
 	if err := config.InstallStagedEncryptionKey(configDir); err != nil {
@@ -239,60 +255,22 @@ func recoverStagedEncryptionKey(ctx context.Context, db *database.AppDatabase, c
 // only with the wrapped grace-period key. It is safe to rerun after a crash.
 func completeEncryptionKeyRotation(ctx context.Context, db *database.AppDatabase, currentKey, previousKey string) error {
 	const batch = 100
+	if err := completeAPITokenEncryptionRotation(ctx, db, currentKey, previousKey, batch); err != nil {
+		return err
+	}
+	return completeSecurityReportEncryptionRotation(ctx, db, currentKey, previousKey, batch)
+}
+
+type encryptedAPIToken struct {
+	id, hash, token string
+}
+
+func completeAPITokenEncryptionRotation(ctx context.Context, db *database.AppDatabase, currentKey, previousKey string, batch int) error {
 	for offset := 0; ; offset += batch {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		count := 0
-		err := db.Write(ctx, func(tx *sql.Tx) error {
-			rows, err := tx.QueryContext(ctx, `SELECT id, token_hash, token_enc FROM api_tokens ORDER BY id LIMIT ? OFFSET ?`, batch, offset)
-			if err != nil {
-				return fmt.Errorf("read owner-token encryption state: %w", err)
-			}
-			type item struct{ id, hash, token string }
-			items := make([]item, 0, batch)
-			for rows.Next() {
-				var value item
-				if err := rows.Scan(&value.id, &value.hash, &value.token); err != nil {
-					_ = rows.Close()
-					return err
-				}
-				items = append(items, value)
-			}
-			if err := rows.Err(); err != nil {
-				_ = rows.Close()
-				return err
-			}
-			if err := rows.Close(); err != nil {
-				return err
-			}
-			count = len(items)
-			for _, value := range items {
-				if hash, usedPrevious, err := apitoken.DecryptHashWithPrevious(currentKey, previousKey, value.hash); err != nil {
-					return fmt.Errorf("decrypt API token digest %s during recovery: %w", value.id, err)
-				} else if usedPrevious {
-					if _, err := tx.ExecContext(ctx, `UPDATE api_tokens SET token_hash = ? WHERE id = ?`, hash, value.id); err != nil {
-						return err
-					}
-				}
-				if value.token != "" {
-					token, usedPrevious, err := apitoken.DecryptTokenWithPrevious(currentKey, previousKey, value.token)
-					if err != nil {
-						return fmt.Errorf("decrypt API token %s during recovery: %w", value.id, err)
-					}
-					if usedPrevious {
-						encrypted, err := apitoken.EncryptToken(currentKey, token)
-						if err != nil {
-							return err
-						}
-						if _, err := tx.ExecContext(ctx, `UPDATE api_tokens SET token_enc = ? WHERE id = ?`, encrypted, value.id); err != nil {
-							return err
-						}
-					}
-				}
-			}
-			return nil
-		})
+		count, err := rotateAPITokenBatch(ctx, db, currentKey, previousKey, batch, offset)
 		if err != nil {
 			return err
 		}
@@ -303,73 +281,78 @@ func completeEncryptionKeyRotation(ctx context.Context, db *database.AppDatabase
 			return err
 		}
 	}
+	return nil
+}
 
+func rotateAPITokenBatch(ctx context.Context, db *database.AppDatabase, currentKey, previousKey string, batch, offset int) (int, error) {
+	count := 0
+	err := db.Write(ctx, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, `SELECT id, token_hash, token_enc FROM api_tokens ORDER BY id LIMIT ? OFFSET ?`, batch, offset)
+		if err != nil {
+			return fmt.Errorf("read owner-token encryption state: %w", err)
+		}
+		items := make([]encryptedAPIToken, 0, batch)
+		for rows.Next() {
+			var value encryptedAPIToken
+			if err := rows.Scan(&value.id, &value.hash, &value.token); err != nil {
+				_ = rows.Close()
+				return err
+			}
+			items = append(items, value)
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		if err := rows.Close(); err != nil {
+			return err
+		}
+		count = len(items)
+		for _, item := range items {
+			if err := rotateAPIToken(ctx, tx, item, currentKey, previousKey); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return count, err
+}
+
+func rotateAPIToken(ctx context.Context, tx *sql.Tx, item encryptedAPIToken, currentKey, previousKey string) error {
+	hash, usedPrevious, err := apitoken.DecryptHashWithPrevious(currentKey, previousKey, item.hash)
+	if err != nil {
+		return fmt.Errorf("decrypt API token digest %s during recovery: %w", item.id, err)
+	}
+	if usedPrevious {
+		if _, err := tx.ExecContext(ctx, `UPDATE api_tokens SET token_hash = ? WHERE id = ?`, hash, item.id); err != nil {
+			return err
+		}
+	}
+	if item.token == "" {
+		return nil
+	}
+	token, usedPrevious, err := apitoken.DecryptTokenWithPrevious(currentKey, previousKey, item.token)
+	if err != nil {
+		return fmt.Errorf("decrypt API token %s during recovery: %w", item.id, err)
+	}
+	if !usedPrevious {
+		return nil
+	}
+	encrypted, err := apitoken.EncryptToken(currentKey, token)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE api_tokens SET token_enc = ? WHERE id = ?`, encrypted, item.id)
+	return err
+}
+
+func completeSecurityReportEncryptionRotation(ctx context.Context, db *database.AppDatabase, currentKey, previousKey string, batch int) error {
 	for _, field := range []struct{ column, label string }{{"body_enc", "security report"}, {"contact_enc", "security contact"}} {
 		for offset := 0; ; offset += batch {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			count := 0
-			err := db.Write(ctx, func(tx *sql.Tx) error {
-				query := `SELECT tracking_id, ` + field.column + ` FROM security_reports WHERE ` + field.column + ` IS NOT NULL`
-				if field.column == "body_enc" {
-					query += ` AND body_alg = ? ORDER BY tracking_id LIMIT ? OFFSET ?`
-				} else {
-					query += ` ORDER BY tracking_id LIMIT ? OFFSET ?`
-				}
-				var rows *sql.Rows
-				var err error
-				if field.column == "body_enc" {
-					rows, err = tx.QueryContext(ctx, query, string(secreport.EncryptionMethodAES), batch, offset)
-				} else {
-					rows, err = tx.QueryContext(ctx, query, batch, offset)
-				}
-				if err != nil {
-					return fmt.Errorf("read %s during recovery: %w", field.label, err)
-				}
-				type blob struct {
-					id   string
-					data []byte
-				}
-				items := make([]blob, 0, batch)
-				for rows.Next() {
-					var value blob
-					if err := rows.Scan(&value.id, &value.data); err != nil {
-						_ = rows.Close()
-						return err
-					}
-					items = append(items, value)
-				}
-				if err := rows.Err(); err != nil {
-					_ = rows.Close()
-					return err
-				}
-				if err := rows.Close(); err != nil {
-					return err
-				}
-				count = len(items)
-				for _, value := range items {
-					_, err := secreport.DecryptAESGCM(currentKey, value.data)
-					if err == nil {
-						continue
-					}
-					if previousKey == "" {
-						return fmt.Errorf("decrypt %s %s with current encryption key: %w", field.label, value.id, err)
-					}
-					plain, previousErr := secreport.DecryptAESGCM(previousKey, value.data)
-					if previousErr != nil {
-						return fmt.Errorf("decrypt %s %s with current or previous encryption key: %w", field.label, value.id, previousErr)
-					}
-					encrypted, err := secreport.EncryptAESGCM(currentKey, plain)
-					if err != nil {
-						return err
-					}
-					if _, err := tx.ExecContext(ctx, `UPDATE security_reports SET `+field.column+` = ?, updated_at = CURRENT_TIMESTAMP WHERE tracking_id = ?`, encrypted, value.id); err != nil {
-						return err
-					}
-				}
-				return nil
-			})
+			count, err := rotateSecurityReportBatch(ctx, db, currentKey, previousKey, field.column, field.label, batch, offset)
 			if err != nil {
 				return err
 			}
@@ -382,6 +365,84 @@ func completeEncryptionKeyRotation(ctx context.Context, db *database.AppDatabase
 		}
 	}
 	return nil
+}
+
+type encryptedSecurityValue struct {
+	id   string
+	data []byte
+}
+
+func rotateSecurityReportBatch(ctx context.Context, db *database.AppDatabase, currentKey, previousKey, column, label string, batch, offset int) (int, error) {
+	count := 0
+	err := db.Write(ctx, func(tx *sql.Tx) error {
+		items, err := readSecurityReportBatch(ctx, tx, column, label, batch, offset)
+		if err != nil {
+			return err
+		}
+		count = len(items)
+		for _, item := range items {
+			if err := rotateSecurityReportValue(ctx, tx, item, column, label, currentKey, previousKey); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return count, err
+}
+
+func readSecurityReportBatch(ctx context.Context, tx *sql.Tx, column, label string, batch, offset int) ([]encryptedSecurityValue, error) {
+	query := `SELECT tracking_id, ` + column + ` FROM security_reports WHERE ` + column + ` IS NOT NULL`
+	if column == "body_enc" {
+		query += ` AND body_alg = ? ORDER BY tracking_id LIMIT ? OFFSET ?`
+	} else {
+		query += ` ORDER BY tracking_id LIMIT ? OFFSET ?`
+	}
+	var rows *sql.Rows
+	var err error
+	if column == "body_enc" {
+		rows, err = tx.QueryContext(ctx, query, string(secreport.EncryptionMethodAES), batch, offset)
+	} else {
+		rows, err = tx.QueryContext(ctx, query, batch, offset)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read %s during recovery: %w", label, err)
+	}
+	defer func() { _ = rows.Close() }()
+	items := make([]encryptedSecurityValue, 0, batch)
+	for rows.Next() {
+		var item encryptedSecurityValue
+		if err := rows.Scan(&item.id, &item.data); err != nil {
+			return nil, err
+		}
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+func rotateSecurityReportValue(ctx context.Context, tx *sql.Tx, item encryptedSecurityValue, column, label, currentKey, previousKey string) error {
+	_, err := secreport.DecryptAESGCM(currentKey, item.data)
+	if err == nil {
+		return nil
+	}
+	if previousKey == "" {
+		return fmt.Errorf("decrypt %s %s with current encryption key: %w", label, item.id, err)
+	}
+	plain, err := secreport.DecryptAESGCM(previousKey, item.data)
+	if err != nil {
+		return fmt.Errorf("decrypt %s %s with current or previous encryption key: %w", label, item.id, err)
+	}
+	encrypted, err := secreport.EncryptAESGCM(currentKey, plain)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE security_reports SET `+column+` = ?, updated_at = CURRENT_TIMESTAMP WHERE tracking_id = ?`, encrypted, item.id)
+	return err
 }
 
 func yieldRotationBatch(ctx context.Context) error {

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // AI.md PART 28: Coverage tests for handler functions at 0% coverage.
-// Tests SetTemplatesFS, getUserIPForwardPreference,
+// Tests SetTemplatesFS,
 // AgeVerifyPage, ContentRestrictedPage,
 // HomePage, APIEngineDetails, detectResponseFormat,
 // getAPIResponseFormat, and getProxyClient.
@@ -24,21 +24,19 @@ import (
 // ── mock types ────────────────────────────────────────────────────────────────
 
 type testTorChecker struct {
-	enabled        bool
-	running        bool
-	starting       bool
-	allowIPForward bool
-	useNetwork     bool
-	outbound       bool
-	info           map[string]interface{}
+	enabled    bool
+	running    bool
+	starting   bool
+	useNetwork bool
+	outbound   bool
+	info       map[string]interface{}
 }
 
-func (t *testTorChecker) IsEnabled() bool          { return t.enabled }
-func (t *testTorChecker) IsRunning() bool          { return t.running }
-func (t *testTorChecker) IsStarting() bool         { return t.starting }
-func (t *testTorChecker) AllowUserIPForward() bool { return t.allowIPForward }
-func (t *testTorChecker) UseNetworkEnabled() bool  { return t.useNetwork }
-func (t *testTorChecker) OutboundEnabled() bool    { return t.outbound }
+func (t *testTorChecker) IsEnabled() bool         { return t.enabled }
+func (t *testTorChecker) IsRunning() bool         { return t.running }
+func (t *testTorChecker) IsStarting() bool        { return t.starting }
+func (t *testTorChecker) UseNetworkEnabled() bool { return t.useNetwork }
+func (t *testTorChecker) OutboundEnabled() bool   { return t.outbound }
 func (t *testTorChecker) GetInfo() map[string]interface{} {
 	if t.info != nil {
 		return t.info
@@ -54,45 +52,6 @@ func newTestHandlerWithEngine() *SearchHandler {
 	cfg := createTestConfig()
 	mgr := engine.NewEngineManager(cfg)
 	return &SearchHandler{appConfig: cfg, engineMgr: mgr}
-}
-
-// ── User IP forwarding preference ────────────────────────────────────────────
-
-func TestGetUserIPForwardPreference_AdminDisallowed(t *testing.T) {
-	h := &SearchHandler{
-		appConfig: createTestConfig(),
-		torSvc:    &testTorChecker{enabled: true, allowIPForward: false},
-	}
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
-	ok, ip := h.getUserIPForwardPreference(req)
-	if ok || ip != "" {
-		t.Errorf("getUserIPForwardPreference admin-disallowed = (%v, %q), want (false, '')", ok, ip)
-	}
-}
-
-func TestGetUserIPForwardPreference_NoCookie(t *testing.T) {
-	h := &SearchHandler{
-		appConfig: createTestConfig(),
-		torSvc:    &testTorChecker{enabled: true, allowIPForward: true},
-	}
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
-	ok, _ := h.getUserIPForwardPreference(req)
-	if ok {
-		t.Error("getUserIPForwardPreference no cookie: should return false")
-	}
-}
-
-func TestGetUserIPForwardPreference_WithCookieValue1_ReturnsTrue(t *testing.T) {
-	h := &SearchHandler{
-		appConfig: createTestConfig(),
-		torSvc:    &testTorChecker{enabled: true, allowIPForward: true},
-	}
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
-	req.AddCookie(&http.Cookie{Name: iPForwardCookieName, Value: "1"})
-	ok, _ := h.getUserIPForwardPreference(req)
-	if !ok {
-		t.Error("getUserIPForwardPreference(cookie=1): expected true")
-	}
 }
 
 // callsNext returns true if the wrapped handler is invoked.
@@ -501,22 +460,6 @@ func TestPrivacyPage_BrowserDefault_CoversHTMLPath(t *testing.T) {
 	// Coverage: enters default case → renderResponse
 }
 
-// ── getUserIPForwardPreference — torSvc set + user opts in ────────────────────
-
-// UserIPForward requires torSvc.AllowUserIPForward() to be true.
-// We can't easily mock the full TorService, but we can verify the nil path works.
-func TestGetUserIPForwardPreference_TorNil_ReturnsFalseEmpty(t *testing.T) {
-	h := newAPITestHandler()
-	req := httptest.NewRequest(http.MethodGet, "/search?q=test", nil)
-	fwd, ip := h.getUserIPForwardPreference(req)
-	if fwd {
-		t.Error("getUserIPForwardPreference(no tor): expected false")
-	}
-	if ip != "" {
-		t.Errorf("getUserIPForwardPreference(no tor): expected empty IP, got %q", ip)
-	}
-}
-
 func TestHandleSearchSSE_NonFlusher_Returns500(t *testing.T) {
 	h := newAPITestHandler()
 	rr := httptest.NewRecorder()
@@ -524,7 +467,10 @@ func TestHandleSearchSSE_NonFlusher_Returns500(t *testing.T) {
 
 	// httptest.NewRecorder does NOT implement http.Flusher
 	// → handleSearchSSE detects streaming not supported → returns 500
-	h.handleSearchSSE(rr, req, time.Now(), "test", 1, nil, nil, nil, nil, nil, false, 0, false, 0, 0, 0, "")
+	h.handleSearchSSE(rr, req, apiSearchRequest{
+		requestStart: time.Now(), query: "test", searchQuery: "test",
+		parsed: engine.ParsedQuery{Query: "test"}, page: 1, resultsPerPage: 10,
+	})
 
 	if rr.Code != http.StatusInternalServerError {
 		t.Logf("handleSearchSSE(non-flusher): status = %d (may be SSE-compatible in some versions)", rr.Code)
@@ -551,12 +497,11 @@ type torCheckerNoStatus struct {
 	running bool
 }
 
-func (t *torCheckerNoStatus) IsEnabled() bool          { return true }
-func (t *torCheckerNoStatus) IsRunning() bool          { return t.running }
-func (t *torCheckerNoStatus) IsStarting() bool         { return false }
-func (t *torCheckerNoStatus) AllowUserIPForward() bool { return false }
-func (t *torCheckerNoStatus) UseNetworkEnabled() bool  { return false }
-func (t *torCheckerNoStatus) OutboundEnabled() bool    { return false }
+func (t *torCheckerNoStatus) IsEnabled() bool         { return true }
+func (t *torCheckerNoStatus) IsRunning() bool         { return t.running }
+func (t *torCheckerNoStatus) IsStarting() bool        { return false }
+func (t *torCheckerNoStatus) UseNetworkEnabled() bool { return false }
+func (t *torCheckerNoStatus) OutboundEnabled() bool   { return false }
 func (t *torCheckerNoStatus) GetInfo() map[string]interface{} {
 	return map[string]interface{}{"onion_address": "test.onion"}
 }

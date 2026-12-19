@@ -51,15 +51,14 @@
             </section>
 
         {{/* Server-rendered per AI.md PART 16 — view/remove work fully without
-             JS via the per-card DELETE form below; app.js layers instant
-             (no-reload) removal on top via data-action="remove-fav". */}}
+             JavaScript via the per-card DELETE form below. */}}
         <div id="favorites-grid" class="video-grid" role="list" aria-label="{{ t "favorites.title" }}">
             {{$csrf := .CSRFToken}}
             {{range .Favorites}}
             <div class="video-card" role="listitem" data-source="{{.Source}}" data-fav-id="{{.ID}}">
                 <a class="card-link" href="{{.URL}}" {{if $.OpenNewTab}}target="_blank" {{end}}rel="noopener noreferrer nofollow" aria-label="{{.Title}} - {{.Source}}">
                     <div class="thumb-container"{{if .PreviewURL}} data-preview="{{path $.APIBase}}/proxy/videos?url={{urlquery .PreviewURL}}"{{end}}>
-                    {{if .Thumbnail}}<img class="thumb-static" src="{{ path $.APIBase }}/proxy/thumbnails?url={{urlquery .Thumbnail}}" alt="" loading="lazy">{{else}}<img class="thumb-static" src="{{ path "/static/images/placeholder.svg" }}" alt="" loading="lazy">{{end}}
+                    {{if .Thumbnail}}<img class="thumb-static" src="{{ path $.APIBase }}/proxy/thumbnails?url={{urlquery .Thumbnail}}" data-fallback="{{ path "/static/images/placeholder.svg" }}" alt="" loading="lazy">{{else}}<img class="thumb-static" src="{{ path "/static/images/placeholder.svg" }}" data-fallback="{{ path "/static/images/placeholder.svg" }}" alt="" loading="lazy">{{end}}
                     {{if .PreviewURL}}<video class="thumb-preview" src="{{path $.APIBase}}/proxy/videos?url={{urlquery .PreviewURL}}" muted loop playsinline preload="none"></video>{{end}}
                     </div>
                     <div class="video-info">

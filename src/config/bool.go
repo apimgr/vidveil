@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 )
 
 // Truthy values (case-insensitive)
@@ -29,6 +30,14 @@ var falsyValues = map[string]bool{
 	"nein": true, "non": true, "niet": true, "iie": true, "lie": true,
 	"negative": true, "reject": true, "block": true, "revoke": true,
 	"deny": true, "never": true, "noway": true,
+}
+
+var invalidBoolWarnings sync.Map
+
+func shouldWarnInvalidBool(name, value string) bool {
+	warningKey := name + "\x00" + strings.ToLower(strings.TrimSpace(value))
+	_, warned := invalidBoolWarnings.LoadOrStore(warningKey, struct{}{})
+	return !warned
 }
 
 // ParseBool parses a string into a boolean using truthy/falsy values.
@@ -60,7 +69,9 @@ func ParseBool(s string, defaultVal bool) (bool, error) {
 func ParseBoolOrDefault(name, s string, defaultVal bool) bool {
 	val, err := ParseBool(s, defaultVal)
 	if err != nil {
-		slog.Warn("invalid boolean; using default", "setting", name, "value", s, "default", defaultVal)
+		if shouldWarnInvalidBool(name, s) {
+			slog.Warn("invalid boolean; using default", "setting", name, "value", s, "default", defaultVal)
+		}
 		return defaultVal
 	}
 	return val

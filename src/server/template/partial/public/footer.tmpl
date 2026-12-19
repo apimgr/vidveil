@@ -38,7 +38,7 @@
     </p>
 
     <p class="site-footer-branding">
-        <a class="site-footer-link" href="https://github.com/apimgr/vidveil" target="_blank">{{ t "footer.made_with" }}</a> &#10084;&#65039;
+        {{if overlayRequest}}{{ t "footer.made_with" }}{{else}}<a class="site-footer-link" href="https://github.com/apimgr/vidveil" target="_blank" rel="noopener noreferrer">{{ t "footer.made_with" }}</a>{{end}} &#10084;&#65039;
         <span class="site-footer-separator">&#8226;</span>
         <span class="site-footer-version">{{.Version}}</span>
     </p>
@@ -51,6 +51,6 @@
 {{template "public/nav-panel" .}}
 
 {{/* Toast container for notifications */}}
-<div id="toast-container" class="toast-container" role="region" aria-label="Notifications" aria-live="polite"{{toastDataAttrs}}></div>
+<div id="toast-container" class="toast-container" role="region" aria-label="{{ t "footer.notifications" }}" aria-live="polite"{{toastDataAttrs}}></div>
 {{trackingNoScript}}
 {{end}}

@@ -67,3 +67,25 @@ func TestValidateSecurityID_DifferentSecretRejected(t *testing.T) {
 		t.Fatalf("ValidateSecurityID: expected id generated with a different secret to be rejected")
 	}
 }
+
+func TestWindowIndexUsesFloorForUnixSeconds(t *testing.T) {
+	tests := []struct {
+		name string
+		unix int64
+		want int64
+	}{
+		{name: "zero", unix: 0, want: 0},
+		{name: "positive boundary", unix: windowSeconds, want: 1},
+		{name: "positive remainder", unix: windowSeconds + 1, want: 1},
+		{name: "negative boundary", unix: -windowSeconds, want: -1},
+		{name: "negative remainder", unix: -1, want: -1},
+		{name: "negative second window", unix: -windowSeconds - 1, want: -2},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := windowIndex(time.Unix(tt.unix, 0)); got != tt.want {
+				t.Fatalf("windowIndex(%d) = %d, want %d", tt.unix, got, tt.want)
+			}
+		})
+	}
+}

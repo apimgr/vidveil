@@ -30,6 +30,7 @@
                          role="listbox"
                          aria-label="{{ t "a11y.search_suggestions" }}"
                          hidden></div>
+                    {{template "public/autocomplete-templates" .}}
                     <button type="submit" class="search-btn search-btn--compact" aria-label="{{ t "search.button" }}">
                         <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                             <circle cx="11" cy="11" r="8"></circle>
@@ -47,7 +48,7 @@
             <div class="spinner spinner--lg" aria-hidden="true"></div>
             <p class="initial-loading-message" id="loading-text">{{ t "search.connecting_engines" }}</p>
         </div>
-        <p class="meta" id="search-meta" data-query="{{.Query}}" data-search-session="{{.SearchSessionID}}" data-total-results="{{.TotalResults}}" data-page="{{.Page}}" data-has-more="{{.HasMore}}" data-preferences-applied="true" data-filter-duration="{{.FilterDuration}}" data-filter-quality="{{.FilterQuality}}" data-filter-sort="{{.FilterSort}}" data-preview-first="{{.PreviewFirst}}" aria-live="polite"><span id="result-count">{{ count .TotalResults }}</span> {{ t "search.results_word" }} <span id="search-time-container">{{ tf "search.results_duration" "duration" .SearchTime }}</span></p>
+        <p class="meta" id="search-meta" data-query="{{.Query}}" data-search-session="{{.SearchSessionID}}" data-total-results="{{.TotalResults}}" data-page="{{.Page}}" data-has-more="{{.HasMore}}" data-infinite-scroll="{{.InfiniteScroll}}" data-grid-density="{{.GridDensity}}" data-thumbnail-size="{{.ThumbnailSize}}" data-open-new-tab="{{.OpenNewTab}}" data-autoplay-preview="{{.AutoplayPreview}}" data-preview-delay="{{.PreviewDelay}}" data-show-ai-content="{{.ShowAIContent}}" data-min-quality="{{.MinQuality}}" data-min-duration="{{.MinDuration}}" data-enabled-engines="{{range .SelectedEngines}}{{.}},{{end}}" data-engine-selection-set="{{.EngineSelectionSet}}" data-preferences-applied="true" data-filter-duration="{{.FilterDuration}}" data-filter-quality="{{.FilterQuality}}" data-filter-sort="{{.FilterSort}}" data-preview-first="{{.PreviewFirst}}" aria-live="polite"><span id="result-count">{{ count .TotalResults }}</span> {{ t "search.results_word" }} <span id="search-time-container">{{ tf "search.results_duration" "duration" .SearchTime }}</span></p>
 
         {{/* Server-rendered empty state — visible for every client, including
              no-JS. app.js reuses/overwrites this same #no-results-message
@@ -57,8 +58,8 @@
         <div class="empty-state search-error" role="alert" aria-live="assertive">
             <h2 class="empty-state-title">{{ t "search.search_busy" }}</h2>
         </div>
-        {{else if eq (len .Results) 0}}
-        <div class="empty-state no-results" id="no-results-message" role="status" aria-live="polite">
+        {{end}}
+        <div class="empty-state no-results{{if or (eq .ErrorCode "RATE_LIMITED") (gt (len .Results) 0)}} hidden{{end}}" id="no-results-message" role="status" aria-live="polite">
             <svg class="empty-state-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                 <circle cx="11" cy="11" r="8"></circle>
                 <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
@@ -66,7 +67,6 @@
             <h2 class="empty-state-title">{{ t "search.no_results" }}</h2>
             <p class="empty-state-message">{{ t "search.no_results_hint" }}</p>
         </div>
-        {{end}}
 
         <div class="status-bar hidden" id="status-bar">
             <span id="status-text" class="status-text">{{ t "search.connecting" }}</span>
@@ -81,8 +81,8 @@
         <nav class="related-searches" id="related-searches" role="navigation" aria-label="{{ t "a11y.related_searches" }}">
             <span class="related-label">{{ t "search.related_searches" }}</span>
             <div class="related-tags" id="related-tags">
-                {{range $i, $term := .RelatedSearches}}
-                <a class="related-tag{{if ge $i 6}} related-tag--hidden{{end}}" href="{{ path "/search" }}?q={{urlquery $term}}{{if $.EnginesParam}}&amp;engines={{urlquery $.EnginesParam}}{{end}}" aria-label="{{tf "a11y.search_for" "term" $term}}">
+                {{range $term := .RelatedSearches}}
+                <a class="related-tag" href="{{ path "/search" }}?q={{urlquery $term}}{{if $.EnginesParam}}&amp;engines={{urlquery $.EnginesParam}}{{end}}" aria-label="{{tf "a11y.search_for" "term" $term}}">
                     <svg class="related-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg>
                     <span>{{$term}}</span>
                 </a>
@@ -102,19 +102,20 @@
             {{$isFav := index $favs .URL}}
             <div class="video-card" role="listitem" data-source="{{.Source}}">
                 <a class="card-link" href="{{.URL}}" {{if $.OpenNewTab}}target="_blank" {{end}}rel="noopener noreferrer nofollow" aria-label="{{.Title}} - {{.Duration}} - {{.Source}}">
-                    {{if .Thumbnail}}<img class="thumb-static" src="{{ path $.APIBase }}/proxy/thumbnails?url={{urlquery .Thumbnail}}" alt="" loading="lazy">{{else}}<img class="thumb-static" src="{{ path "/static/images/placeholder.svg" }}" alt="" loading="lazy">{{end}}
+                    <div class="thumb-container{{if .PreviewURL}}" data-preview="{{ path $.APIBase }}/proxy/videos?url={{urlquery .PreviewURL}}"{{else}}"{{end}}>
+                        {{if .Thumbnail}}<img class="thumb-static" src="{{ path $.APIBase }}/proxy/thumbnails?url={{urlquery .Thumbnail}}" data-fallback="{{ path "/static/images/placeholder.svg" }}" alt="" loading="lazy">{{else}}<img class="thumb-static" src="{{ path "/static/images/placeholder.svg" }}" data-fallback="{{ path "/static/images/placeholder.svg" }}" alt="" loading="lazy">{{end}}
+                        {{if .PreviewURL}}<video class="thumb-preview" src="{{ path $.APIBase }}/proxy/videos?url={{urlquery .PreviewURL}}" muted loop playsinline preload="none"></video>{{end}}
+                        {{if .Duration}}<span class="duration">{{.Duration}}</span>{{end}}
+                        {{if .Quality}}<span class="quality-badge">{{.Quality}}</span>{{end}}
+                    </div>
                     <div class="video-info">
                         <h2 class="video-title">{{.Title}}</h2>
-                        <p class="video-meta">
-                            <span class="duration">{{.Duration}}</span>
-                            {{if .Views}}<span class="views">{{.Views}} {{ t "time.views" }}</span>{{end}}
-                        </p>
+                        <p class="video-meta">{{if .Views}}<span class="views">{{.Views}} {{ t "time.views" }}</span>{{end}}</p>
                         <p class="video-source">{{.Source}}</p>
                     </div>
                 </a>
                 {{/* Server-rendered per AI.md PART 16 — add/remove favorite works
-                     fully without JS via this form; app.js layers instant
-                     (no-reload) toggling on top via data-action="favorite-toggle-form". */}}
+                     fully without JavaScript through this form. */}}
                 <form action="{{ path "/favorites" }}" method="post" class="favorite-toggle-form" data-action="favorite-toggle-form">{{if $csrf}}<input type="hidden" name="csrf_token" value="{{$csrf}}">{{end}}
                     {{if $isFav}}<input type="hidden" name="_method" value="DELETE">{{end}}
                     <input type="hidden" name="url" value="{{.URL}}">
@@ -129,7 +130,37 @@
             </div>
             {{end}}
         </div>
-        <div class="loading hidden" id="loading" role="status" aria-live="polite"><div class="spinner" aria-hidden="true"></div><span>{{ t "search.loading_more" }}</span></div>
+        <div class="infinite-scroll-sentinel" id="scroll-sentinel" aria-hidden="true"></div>
+        <template id="video-result-template">
+            <div class="video-card" role="listitem">
+                <a class="card-link" href="" rel="noopener noreferrer nofollow">
+                    <div class="thumb-container">
+                        <img class="thumb-static" src="{{ path "/static/images/placeholder.svg" }}" data-fallback="{{ path "/static/images/placeholder.svg" }}" alt="" loading="lazy">
+                        <video class="thumb-preview" muted loop playsinline preload="none" hidden></video>
+                        <span class="duration" hidden></span>
+                        <span class="quality-badge" hidden></span>
+                    </div>
+                    <div class="video-info">
+                        <h3 class="video-title"></h3>
+                        <p class="video-meta"><span class="views" data-suffix="{{ t "time.views" }}" hidden></span></p>
+                        <p class="video-source"></p>
+                    </div>
+                </a>
+                <form action="{{ path "/favorites" }}" method="post" class="favorite-toggle-form">
+                    {{if .CSRFToken}}<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">{{end}}
+                    <input type="hidden" name="url">
+                    <input type="hidden" name="title">
+                    <input type="hidden" name="description">
+                    <input type="hidden" name="thumbnail">
+                    <input type="hidden" name="preview_url">
+                    <input type="hidden" name="source">
+                    <input type="hidden" name="redirect" value="{{.CurrentPath}}">
+                    <button type="submit" class="video-card-fav-btn" aria-label="{{ t "favorites.add" }}" title="{{ t "favorites.add" }}">&#9733;</button>
+                </form>
+            </div>
+        </template>
+        <div class="load-more-indicator hidden" id="load-more-indicator" role="status" aria-live="polite"><div class="spinner" aria-hidden="true"></div><span>{{ t "search.loading_more" }}</span></div>
+        <p class="no-more-results hidden" id="no-more-results-message">{{ t "search.no_more_results" }}</p>
 
         {{/* Server-driven pagination keeps navigation available without JS,
              including when infinite scroll is the saved preference. */}}
@@ -159,26 +190,24 @@
              (never a second /api/v1/search) to build enhanced cards under strict CSP. */}}
         <script type="application/json" id="favorites-data" data-has-owner="{{if .HasOwner}}1{{else}}0{{end}}">{{.FavoritesJSON}}</script>
         <script type="application/json" id="search-results-data">{{.ResultsJSON}}</script>
+        <script type="application/json" id="search-i18n">{
+            "noResults": "{{ t "search.no_results" }}",
+            "noResultsHint": "{{ t "search.no_results_hint" }}",
+            "resultsCount": "{{ t "search.results_count" }}",
+            "resultsTime": "{{ t "search.results_time" }}",
+            "resultsDuration": "{{ t "search.results_duration" }}",
+            "resultCountFormats": {{toJSON .ResultCountFormats}},
+            "loadingMore": "{{ t "search.loading_more" }}",
+            "updatingResults": "{{ t "search.updating_results" }}",
+            "connectionRetry": "{{ t "search.connection_retry" }}",
+            "enginesFailed": "{{ t "search.engines_failed" }}",
+            "failedLoadMore": "{{ t "search.failed_load_more" }}",
+            "loadingResults": "{{ t "search.loading_results" }}",
+            "searchBusy": "{{ t "search.search_busy" }}",
+            "searchingEngines": "{{ t "search.searching_engines" }}"
+        }</script>
     </main>
     {{template "public/footer" .}}
-    {{/* i18n strings for the search results logic in app.js. type="application/json"
-         is a non-executable data island (CSP script-src does not block it). */}}
-    <script type="application/json" id="search-i18n">{
-        "noResults": "{{ t "search.no_results" }}",
-        "noResultsHint": "{{ t "search.no_results_hint" }}",
-        "resultsCount": "{{ t "search.results_count" }}",
-        "resultsTime": "{{ t "search.results_time" }}",
-        "resultsDuration": "{{ t "search.results_duration" }}",
-        "resultCountFormats": {{toJSON .ResultCountFormats}},
-        "loadingMore": "{{ t "search.loading_more" }}",
-        "updatingResults": "{{ t "search.updating_results" }}",
-        "connectionRetry": "{{ t "search.connection_retry" }}",
-        "enginesFailed": "{{ t "search.engines_failed" }}",
-        "failedLoadMore": "{{ t "search.failed_load_more" }}",
-        "loadingResults": "{{ t "search.loading_results" }}",
-        "searchBusy": "{{ t "search.search_busy" }}",
-        "searchingEngines": "{{ t "search.searching_engines" }}"
-    }</script>
     {{template "public/scripts" .}}
 </body>
 </html>

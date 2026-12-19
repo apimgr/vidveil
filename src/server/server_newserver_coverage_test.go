@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -304,6 +305,7 @@ func TestNewServer_WindowRateLimiterSet(t *testing.T) {
 }
 
 func TestReportingHeadersUseSeparateDefaultAndNELGroups(t *testing.T) {
+	t.Setenv("DOMAIN", "example.com")
 	s := newTestServer(t)
 	req := httptest.NewRequest(http.MethodGet, "/server/healthz", nil)
 	req.Host = "example.com"
@@ -341,6 +343,21 @@ func TestNewServerKeepsBrandingRefreshInternalAndSeedsDefaultOGImage(t *testing.
 	}
 	if got := w.Header().Get("Content-Type"); got != "image/png" {
 		t.Fatalf("branding image Content-Type = %q, want image/png", got)
+	}
+}
+
+func TestSecurityCleanupTaskUsesConfiguredSchedule(t *testing.T) {
+	s := newTestServerWithOptions(t, func(cfg *config.AppConfig) {
+		task := cfg.Server.Schedule.Tasks["security_cleanup"]
+		task.Schedule = "@every 1h"
+		cfg.Server.Schedule.Tasks["security_cleanup"] = task
+	})
+	task, err := s.scheduler.GetTask("security_cleanup")
+	if err != nil {
+		t.Fatalf("GetTask(security_cleanup): %v", err)
+	}
+	if task.Schedule != "@every 1h" {
+		t.Fatalf("security_cleanup schedule = %q, want configured schedule", task.Schedule)
 	}
 }
 
@@ -536,6 +553,7 @@ func TestServer_GuestPreferenceAPIUsesCanonicalRoutesWithoutCSRF(t *testing.T) {
 	post := httptest.NewRequest(http.MethodPost, "/api/v1/server/preferences", strings.NewReader(`{"theme":"light"}`))
 	post.Header.Set("Content-Type", "application/json")
 	post.Header.Set("Accept", "application/json")
+	post.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.QueryEscape(`{"preferences":true}`)})
 	updated := httptest.NewRecorder()
 	s.router.ServeHTTP(updated, post)
 	if updated.Code != http.StatusOK || !strings.Contains(updated.Body.String(), `"applied"`) {

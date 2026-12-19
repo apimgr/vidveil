@@ -14,6 +14,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/apimgr/vidveil/src/common/dbstore"
 )
 
 const bearerAlphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
@@ -23,10 +25,21 @@ func ensureGeneratedConfigSecrets(configDir string, cfg *AppConfig) error {
 		return nil
 	}
 	generated := make(map[string]string)
+	if err := generatePrimaryConfigSecrets(cfg, generated); err != nil {
+		return err
+	}
+	generateWebhookSecrets(cfg, generated)
+	if err := generateMetricsSecrets(cfg, generated); err != nil {
+		return err
+	}
+	return persistGeneratedConfigSecrets(configDir, cfg, generated)
+}
+
+func generatePrimaryConfigSecrets(cfg *AppConfig, generated map[string]string) error {
 	if cfg.Server.Token == "" {
 		token, err := newBearerToken("adm_")
 		if err != nil {
-			return err
+			return fmt.Errorf("generate server.token: %w", err)
 		}
 		cfg.Server.Token = token
 		cfg.GeneratedServerToken = true
@@ -37,8 +50,12 @@ func ensureGeneratedConfigSecrets(configDir string, cfg *AppConfig) error {
 	if cfg.Server.Security.EncryptionKey == "" {
 		cfg.Server.Security.EncryptionKey = generateToken(32)
 		cfg.Server.Security.EncryptionKeyVersion = 1
-		generated["server.security.encryption_key"] = cfg.Server.Security.EncryptionKey
+		generated["security.encryption_key"] = cfg.Server.Security.EncryptionKey
 	}
+	return nil
+}
+
+func generateWebhookSecrets(cfg *AppConfig, generated map[string]string) {
 	for _, role := range []struct {
 		name     string
 		webhooks *map[string]string
@@ -58,55 +75,69 @@ func ensureGeneratedConfigSecrets(configDir string, cfg *AppConfig) error {
 			}
 			secret := generateToken(32)
 			(*role.webhooks)[secretName] = secret
-			generated["server.contact."+role.name+".webhooks."+secretName] = secret
+			generated["contact."+role.name+".webhooks."+secretName] = secret
 		}
 	}
+}
+
+func generateMetricsSecrets(cfg *AppConfig, generated map[string]string) error {
 	for _, token := range []struct {
 		name  string
 		value *string
 	}{
-		{"server.metrics.auth.tokens.prometheus", &cfg.Server.Metrics.Auth.Tokens.Prometheus},
-		{"server.metrics.auth.tokens.grafana", &cfg.Server.Metrics.Auth.Tokens.Grafana},
-		{"server.metrics.auth.tokens.loki", &cfg.Server.Metrics.Auth.Tokens.Loki},
+		{"metrics.prometheus.token", &cfg.Server.Metrics.Auth.Tokens.Prometheus},
+		{"metrics.grafana.token", &cfg.Server.Metrics.Auth.Tokens.Grafana},
+		{"metrics.loki.token.pull", &cfg.Server.Metrics.Auth.Tokens.Loki},
 	} {
 		if *token.value != "" {
 			continue
 		}
 		value, err := newBearerToken("mtr_")
 		if err != nil {
-			return err
+			return fmt.Errorf("generate %s: %w", token.name, err)
 		}
 		*token.value = value
 		generated[token.name] = value
 	}
+	return nil
+}
+
+func persistGeneratedConfigSecrets(configDir string, cfg *AppConfig, generated map[string]string) error {
 	if len(generated) == 0 && (cfg.Server.Security.EncryptionKey == "" || cfg.Server.Security.EncryptionKeyVersion != 0) {
 		return nil
 	}
 	keys := make([]string, 0, len(generated))
 	for key := range generated {
-		if key != "server.security.encryption_key_version" {
+		if key != "security.encryption_key_version" {
 			keys = append(keys, key)
 		}
 	}
 	sort.Strings(keys)
 	cfg.GeneratedSecretKeys = keys
 	secretsPath := filepath.Join(configDir, "secrets.yml")
-	secrets := make(map[string]interface{})
-	if data, err := os.ReadFile(secretsPath); err == nil {
-		secrets, err = decodeConfigMap(data)
-		if err != nil {
-			return fmt.Errorf("parse secrets.yml: %w", err)
-		}
-	} else if !os.IsNotExist(err) {
+	secrets, err := readConfigNode(secretsPath)
+	if err != nil {
 		return fmt.Errorf("read secrets.yml: %w", err)
 	}
 	for key, value := range generated {
 		parts := strings.Split(key, ".")
-		setPathValue(secrets, value, parts...)
+		node, nodeErr := yamlNodeForValue(value)
+		if nodeErr != nil {
+			return fmt.Errorf("encode generated secret %s: %w", key, nodeErr)
+		}
+		if err := setYAMLPath(secrets, parts, node); err != nil {
+			return fmt.Errorf("set generated secret %s: %w", key, err)
+		}
 	}
 	if cfg.Server.Security.EncryptionKey != "" && cfg.Server.Security.EncryptionKeyVersion == 0 {
 		cfg.Server.Security.EncryptionKeyVersion = 1
-		setPathValue(secrets, 1, "server", "security", "encryption_key_version")
+		node, nodeErr := yamlNodeForValue(1)
+		if nodeErr != nil {
+			return fmt.Errorf("encode encryption key version: %w", nodeErr)
+		}
+		if err := setYAMLPath(secrets, []string{"security", "encryption_key_version"}, node); err != nil {
+			return fmt.Errorf("set encryption key version: %w", err)
+		}
 	}
 	data, err := marshalYAML(secrets)
 	if err != nil {
@@ -132,17 +163,22 @@ func StageEncryptionKey(configDir, key string, version int) error {
 		return fmt.Errorf("inspect staged encryption key file: %w", err)
 	}
 	secretsPath := filepath.Join(configDir, "secrets.yml")
-	secrets := make(map[string]interface{})
-	if data, err := os.ReadFile(secretsPath); err == nil {
-		secrets, err = decodeConfigMap(data)
-		if err != nil {
-			return fmt.Errorf("parse secrets.yml: %w", err)
-		}
-	} else if !os.IsNotExist(err) {
+	secrets, err := readConfigNode(secretsPath)
+	if err != nil {
 		return fmt.Errorf("read secrets.yml: %w", err)
 	}
-	setPathValue(secrets, key, "server", "security", "encryption_key")
-	setPathValue(secrets, version, "server", "security", "encryption_key_version")
+	for _, item := range []struct {
+		name  string
+		value interface{}
+	}{{"encryption_key", key}, {"encryption_key_version", version}} {
+		node, nodeErr := yamlNodeForValue(item.value)
+		if nodeErr != nil {
+			return fmt.Errorf("encode staged %s: %w", item.name, nodeErr)
+		}
+		if err := setYAMLPath(secrets, []string{"security", item.name}, node); err != nil {
+			return fmt.Errorf("set staged %s: %w", item.name, err)
+		}
+	}
 	data, err := marshalYAML(secrets)
 	if err != nil {
 		return fmt.Errorf("encode staged secrets.yml: %w", err)
@@ -174,9 +210,9 @@ func LoadStagedEncryptionKey(configDir string) (string, int, bool, error) {
 	if err != nil {
 		return "", 0, false, fmt.Errorf("parse staged secrets.yml: %w", err)
 	}
-	value, ok := pathValue(secrets, "server", "security", "encryption_key")
+	value, ok := pathValue(secrets, "security", "encryption_key")
 	key, keyOK := value.(string)
-	versionValue, versionOK := pathValue(secrets, "server", "security", "encryption_key_version")
+	versionValue, versionOK := pathValue(secrets, "security", "encryption_key_version")
 	version, versionIntOK := versionValue.(int)
 	if !ok || !keyOK || len(key) != 64 || !versionOK || !versionIntOK || version < 1 {
 		return "", 0, false, fmt.Errorf("staged secrets.yml has an invalid encryption key")
@@ -273,9 +309,26 @@ func ImportLegacyAppSecrets(db secretImportStore, configPath string, cfg *AppCon
 		return nil
 	}
 	if err := db.Write(context.Background(), func(tx *sql.Tx) error {
-		for key, value := range cfg.LegacyAppSecrets {
-			if _, err := tx.Exec(`INSERT OR IGNORE INTO app_secrets (key, value, created_at) VALUES (?, ?, ?)`, key, base64.StdEncoding.EncodeToString([]byte(value)), time.Now()); err != nil {
-				return fmt.Errorf("import legacy app secret %s: %w", key, err)
+		legacyKey, err := dbstore.ApplicationSecretsUseLegacyKey(context.Background(), tx)
+		if err != nil {
+			return fmt.Errorf("inspect application-secret columns: %w", err)
+		}
+		for legacyName, value := range cfg.LegacyAppSecrets {
+			name := legacyName
+			encodedValue := base64.StdEncoding.EncodeToString([]byte(value))
+			if strings.HasSuffix(name, "_previous_expires") {
+				name = strings.TrimSuffix(name, "_expires") + "_until"
+				encodedValue = value
+			}
+			var count int
+			if err := tx.QueryRow(`SELECT COUNT(*) FROM app_secrets WHERE name = ?`, name).Scan(&count); err != nil {
+				return fmt.Errorf("check legacy app secret %s: %w", name, err)
+			}
+			if count != 0 {
+				continue
+			}
+			if err := dbstore.InsertApplicationSecretRow(context.Background(), tx, legacyKey, name, encodedValue, time.Now().UTC().Format(time.RFC3339Nano), false); err != nil {
+				return fmt.Errorf("import legacy app secret %s: %w", name, err)
 			}
 		}
 		return nil
@@ -290,7 +343,10 @@ func ImportLegacyAppSecrets(db secretImportStore, configPath string, cfg *AppCon
 
 func removeLegacySecretsFromFiles(configPath string) error {
 	paths := []string{configPath}
-	dropDir := filepath.Join(filepath.Dir(configPath), "yaml.d")
+	dropDir, err := configDropinDir(filepath.Dir(configPath))
+	if err != nil {
+		return err
+	}
 	entries, err := os.ReadDir(dropDir)
 	if err != nil && !os.IsNotExist(err) {
 		return err

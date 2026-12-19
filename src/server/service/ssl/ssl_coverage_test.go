@@ -23,6 +23,7 @@ import (
 	"testing"
 
 	"github.com/apimgr/vidveil/src/config"
+	"github.com/go-acme/lego/v4/lego"
 )
 
 // newEnabledSSLManager returns a manager with SSL enabled, using a fresh tempdir
@@ -31,12 +32,12 @@ func newEnabledSSLManager(t *testing.T) *SSLManager {
 	t.Helper()
 	cfg := config.DefaultAppConfig()
 	cfg.Server.SSL.Enabled = true
-	cfg.Server.SSL.CertPath = t.TempDir()
+	cfg.Server.SSL.CertDir = t.TempDir()
 	cfg.Server.Host = ""
 	cfg.Server.SSL.LetsEncrypt.Enabled = false
 	return &SSLManager{
 		appConfig:     cfg,
-		certPath:      cfg.Server.SSL.CertPath,
+		certPath:      cfg.Server.SSL.CertDir,
 		httpChallenge: make(map[string]string),
 	}
 }
@@ -320,6 +321,26 @@ func TestRequestHTTP01SetsAutocert(t *testing.T) {
 	}
 }
 
+func TestRequestHTTP01HonorsStagingAndConfiguredDomains(t *testing.T) {
+	m := newEnabledSSLManager(t)
+	m.appConfig.Server.SSL.LetsEncrypt.Staging = true
+	m.appConfig.Server.SSL.LetsEncrypt.Domains = []string{"example.com", "www.example.com"}
+	if err := m.requestHTTP01("example.com"); err != nil {
+		t.Fatalf("requestHTTP01() error: %v", err)
+	}
+	if m.autocertMgr.Client == nil || m.autocertMgr.Client.DirectoryURL != lego.LEDirectoryStaging {
+		t.Fatalf("ACME directory = %#v, want Let's Encrypt staging", m.autocertMgr.Client)
+	}
+	for _, domain := range m.appConfig.Server.SSL.LetsEncrypt.Domains {
+		if err := m.autocertMgr.HostPolicy(context.Background(), domain); err != nil {
+			t.Errorf("configured domain %q rejected by autocert host policy: %v", domain, err)
+		}
+	}
+	if err := m.autocertMgr.HostPolicy(context.Background(), "other.example.com"); err == nil {
+		t.Error("autocert host policy accepted an unconfigured domain")
+	}
+}
+
 func TestRequestHTTP01SetsIsAutocertEnabled(t *testing.T) {
 	m := newEnabledSSLManager(t)
 	if err := m.requestHTTP01("example.com"); err != nil {
@@ -338,6 +359,21 @@ func TestRequestHTTP01WithEmailFromConfig(t *testing.T) {
 	}
 	if m.autocertMgr == nil {
 		t.Error("autocertMgr should be set")
+	}
+	if m.autocertMgr.Email != "test@example.com" {
+		t.Fatalf("ACME email = %q, want configured email", m.autocertMgr.Email)
+	}
+}
+
+func TestRequestHTTP01UsesAdminContactEmailFallback(t *testing.T) {
+	m := newEnabledSSLManager(t)
+	m.appConfig.Server.SSL.LetsEncrypt.Email = ""
+	m.appConfig.Server.Contact.Admin.Email = "ops@example.com"
+	if err := m.requestHTTP01("example.com"); err != nil {
+		t.Fatalf("requestHTTP01() error: %v", err)
+	}
+	if got := m.autocertMgr.Email; got != "ops@example.com" {
+		t.Fatalf("ACME email = %q, want admin contact email", got)
 	}
 }
 
@@ -453,12 +489,12 @@ func TestGetHTTPHandlerAutocertPathNonNil(t *testing.T) {
 func TestInitialize_WithFQDN_NoLECertsFailsWithCheckedPaths(t *testing.T) {
 	cfg := config.DefaultAppConfig()
 	cfg.Server.SSL.Enabled = true
-	cfg.Server.SSL.CertPath = t.TempDir()
+	cfg.Server.SSL.CertDir = t.TempDir()
 	cfg.Server.Host = "test.example.com"
 	cfg.Server.SSL.LetsEncrypt.Enabled = false
 	m := &SSLManager{
 		appConfig:     cfg,
-		certPath:      cfg.Server.SSL.CertPath,
+		certPath:      cfg.Server.SSL.CertDir,
 		httpChallenge: make(map[string]string),
 	}
 
@@ -473,12 +509,12 @@ func TestInitialize_WithFQDN_NoLECertsFailsWithCheckedPaths(t *testing.T) {
 func TestInitialize_LetsEncryptEnabled_ValidDomain_RequestCertFails(t *testing.T) {
 	cfg := config.DefaultAppConfig()
 	cfg.Server.SSL.Enabled = true
-	cfg.Server.SSL.CertPath = t.TempDir()
+	cfg.Server.SSL.CertDir = t.TempDir()
 	cfg.Server.Host = "valid.example.com"
 	cfg.Server.SSL.LetsEncrypt.Enabled = true
 	m := &SSLManager{
 		appConfig:     cfg,
-		certPath:      cfg.Server.SSL.CertPath,
+		certPath:      cfg.Server.SSL.CertDir,
 		httpChallenge: make(map[string]string),
 	}
 
@@ -494,12 +530,12 @@ func TestInitialize_LetsEncryptEnabled_ValidDomain_RequestCertFails(t *testing.T
 func TestInitialize_LetsEncryptEnabled_InvalidDomainFailsWithCheckedPaths(t *testing.T) {
 	cfg := config.DefaultAppConfig()
 	cfg.Server.SSL.Enabled = true
-	cfg.Server.SSL.CertPath = t.TempDir()
+	cfg.Server.SSL.CertDir = t.TempDir()
 	cfg.Server.Host = "localhost"
 	cfg.Server.SSL.LetsEncrypt.Enabled = true
 	m := &SSLManager{
 		appConfig:     cfg,
-		certPath:      cfg.Server.SSL.CertPath,
+		certPath:      cfg.Server.SSL.CertDir,
 		httpChallenge: make(map[string]string),
 	}
 

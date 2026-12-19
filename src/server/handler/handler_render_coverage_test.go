@@ -308,7 +308,7 @@ func TestAutodiscoverTorKeepsOverlayOutOfURLs(t *testing.T) {
 func TestAutodiscoverOmitsOverlayDomainsFromClearnetURLs(t *testing.T) {
 	t.Setenv("DOMAIN", "current.example,clearnet.example,private.onion,private.b32.i2p")
 	h := newRenderTestHandler()
-	req := httptest.NewRequest(http.MethodGet, "https://current.example/api/autodiscover", nil)
+	req := httptest.NewRequest(http.MethodGet, "https://current.example.com/api/autodiscover", nil)
 	rr := httptest.NewRecorder()
 	h.Autodiscover(rr, req)
 	body := rr.Body.String()
@@ -317,6 +317,18 @@ func TestAutodiscoverOmitsOverlayDomainsFromClearnetURLs(t *testing.T) {
 	}
 	if strings.Contains(body, "private.onion") || strings.Contains(body, "private.b32.i2p") {
 		t.Fatalf("autodiscover exposed an overlay origin in urls: %s", body)
+	}
+}
+
+func TestAutodiscoverURLsPreserveLearnedOriginSchemeAndPort(t *testing.T) {
+	t.Setenv("DOMAIN", "current.example.com")
+	req := httptest.NewRequest(http.MethodGet, "https://current.example.com/api/autodiscover", nil)
+	got := autodiscoverURLsWithLearnedOrigins(req, []string{
+		"http://learned.example.com:8080",
+		"https://private.onion",
+	})
+	if len(got) != 2 || got[0] != "https://current.example.com" || got[1] != "http://learned.example.com:8080" {
+		t.Fatalf("autodiscover origins = %#v, want current origin first and learned scheme/port preserved", got)
 	}
 }
 

@@ -6,10 +6,12 @@
 
 package gui
 
-import "errors"
+import (
+	"errors"
+	"time"
 
-// errGUIUnsupported is returned when the binary was not compiled with -tags gui.
-var errGUIUnsupported = errors.New("GUI not available: binary was not built with -tags gui")
+	"github.com/apimgr/vidveil/src/common/i18n"
+)
 
 // GUIConfig holds the configuration passed to the GUI launcher.
 // Defined here (not in gui.go) so both stub and real builds share the same type.
@@ -18,10 +20,16 @@ type GUIConfig struct {
 	Token            string
 	APIVersion       string
 	Timeout          int
+	Retry            int
+	RetryDelay       time.Duration
 	Version          string
 	BinaryName       string
 	Language         string
 	FirstRun         bool
+	CacheDirectory   string
+	CacheEnabled     bool
+	CacheTTL         time.Duration
+	CacheMaxBytes    int64
 	SaveLogin        func(serverURL, token string) error
 	SaveServer       func(serverURL, token string) error
 	SaveSetup        func(serverURL, token string, save, setAsDefault bool) error
@@ -38,6 +46,10 @@ func IsGUIAvailable() bool {
 }
 
 // Launch always returns errGUIUnsupported in standard builds.
-func Launch(_ *GUIConfig) error {
-	return errGUIUnsupported
+func Launch(config *GUIConfig) error {
+	language := ""
+	if config != nil {
+		language = config.Language
+	}
+	return errors.New(i18n.Translate(language, "gui.unsupported_build"))
 }

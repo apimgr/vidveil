@@ -22,7 +22,6 @@ func formatTelegram(rawURL string, p Payload) (body []byte, contentType, targetU
 	}
 	q := parsed.Query()
 	q.Set("text", text)
-	q.Set("parse_mode", "HTML")
 	parsed.RawQuery = q.Encode()
 
 	return nil, "application/json", parsed.String(), nil

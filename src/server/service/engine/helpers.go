@@ -97,34 +97,7 @@ func genericSearchWithPageValidation(ctx context.Context, e *BaseEngine, url, se
 		return nil, fmt.Errorf("upstream requires browser cookies")
 	}
 
-	// Best-effort schema.org VideoObject data emitted as JSON-LD, keyed by
-	// the video's absolute URL so it can be merged into the matching card.
-	ldIndex := parseJSONLDVideos(doc, e.baseURL)
-
-	var results []model.VideoResult
-	fieldStats := map[string]int{
-		"preview": 0,
-		"thumb":   0,
-		"quality": 0,
-	}
-	doc.Find(selector).Each(func(i int, s *goquery.Selection) {
-		r := parseGenericVideoItem(s, e.baseURL, e.Name(), e.DisplayName())
-		if r.Title != "" && r.URL != "" {
-			if ld, ok := ldIndex[r.URL]; ok {
-				mergeLDVideoInfo(&r, ld)
-			}
-			results = append(results, r)
-			if r.PreviewURL != "" {
-				fieldStats["preview"]++
-			}
-			if r.Thumbnail != "" {
-				fieldStats["thumb"]++
-			}
-			if r.Quality != "" {
-				fieldStats["quality"]++
-			}
-		}
-	})
+	results, fieldStats := parseGenericSearchResults(doc, selector, e)
 	if rejectUnrenderedEmptyPage && len(results) == 0 && strings.TrimSpace(doc.Find("title").First().Text()) == "" {
 		return nil, fmt.Errorf("upstream returned an unrendered search page")
 	}
@@ -137,6 +110,36 @@ func genericSearchWithPageValidation(ctx context.Context, e *BaseEngine, url, se
 	debugLogEngineParseResult(e.Name(), results, fieldStats)
 
 	return results, nil
+}
+
+func parseGenericSearchResults(doc *goquery.Document, selector string, engine *BaseEngine) ([]model.VideoResult, map[string]int) {
+	ldIndex := parseJSONLDVideos(doc, engine.baseURL)
+	results := make([]model.VideoResult, 0)
+	fieldStats := map[string]int{"preview": 0, "thumb": 0, "quality": 0}
+	doc.Find(selector).Each(func(_ int, card *goquery.Selection) {
+		result := parseGenericVideoItem(card, engine.baseURL, engine.Name(), engine.DisplayName())
+		if result.Title == "" || result.URL == "" {
+			return
+		}
+		if ld, ok := ldIndex[result.URL]; ok {
+			mergeLDVideoInfo(&result, ld)
+		}
+		results = append(results, result)
+		countParsedFields(fieldStats, result)
+	})
+	return results, fieldStats
+}
+
+func countParsedFields(stats map[string]int, result model.VideoResult) {
+	if result.PreviewURL != "" {
+		stats["preview"]++
+	}
+	if result.Thumbnail != "" {
+		stats["thumb"]++
+	}
+	if result.Quality != "" {
+		stats["quality"]++
+	}
 }
 
 // enrichDetailResults optionally fetches each result's own detail page to
@@ -220,77 +223,18 @@ func enrichOneDetailResult(ctx context.Context, e *BaseEngine, r *model.VideoRes
 
 // parseGenericVideoItem extracts video data using common patterns
 func parseGenericVideoItem(s *goquery.Selection, baseURL, sourceName, sourceDisplay string) model.VideoResult {
-	var r model.VideoResult
-
-	// Find link - check if element itself is a link first
-	var link *goquery.Selection
-	if s.Is("a") {
-		link = s
-	} else {
-		link = s.Find("a").First()
-	}
+	link := resultLink(s)
 	href := parser.ExtractAttr(link, "href")
 	if href == "" {
-		return r
-	}
-	r.URL = resolveSourceURL(baseURL, href)
-	if !isValidVideoURL(r.URL) {
 		return model.VideoResult{}
 	}
-
-	// Find title - try multiple patterns
-	r.Title = parser.ExtractAttr(link, "title")
-	if r.Title == "" {
-		// Try alt from image (common in card layouts)
-		img := s.Find("img").First()
-		r.Title = parser.ExtractAttr(img, "alt")
+	resultURL := resolveSourceURL(baseURL, href)
+	if !isValidVideoURL(resultURL) {
+		return model.VideoResult{}
 	}
-	if r.Title == "" {
-		// Try specific title selectors
-		titleElem := s.Find(".title, .name, .video-title, a.video-title, h4, h3")
-		r.Title = parser.CleanText(titleElem.First().Text())
-	}
-	if r.Title == "" {
-		// DrTuber-style: span > em for title
-		titleEm := s.Find("span > em")
-		r.Title = parser.CleanText(titleEm.First().Text())
-	}
-	if r.Title == "" {
-		// Try strong > span for title
-		titleSpan := s.Find("strong span, strong em")
-		r.Title = parser.CleanText(titleSpan.First().Text())
-	}
-	if r.Title == "" {
-		r.Title = parser.CleanText(link.Text())
-	}
-
-	// Find thumbnail
+	r := model.VideoResult{URL: resultURL, Title: resultTitle(s, link)}
 	img := s.Find("img").First()
-	r.Thumbnail = parser.ExtractAttr(img, "data-src", "data-original-src", "data-lazy-src", "data-original", "data-bestthumb", "data-thumb", "data-poster", "src")
-	if r.Thumbnail == "" {
-		if srcset := parser.ExtractAttr(img, "data-srcset", "srcset"); srcset != "" {
-			r.Thumbnail = strings.TrimSpace(strings.Split(srcset, ",")[0])
-			if fields := strings.Fields(r.Thumbnail); len(fields) > 0 {
-				r.Thumbnail = fields[0]
-			}
-		}
-	}
-	if r.Thumbnail == "" {
-		r.Thumbnail = parser.ExtractAttr(s.Find("video").First(), "poster")
-	}
-	if r.Thumbnail == "" {
-		pictureSource := s.Find("picture source").First()
-		r.Thumbnail = parser.ExtractAttr(pictureSource, "data-src", "src")
-		if r.Thumbnail == "" {
-			if srcset := parser.ExtractAttr(pictureSource, "data-srcset", "srcset"); srcset != "" {
-				r.Thumbnail = strings.TrimSpace(strings.Split(srcset, ",")[0])
-				if fields := strings.Fields(r.Thumbnail); len(fields) > 0 {
-					r.Thumbnail = fields[0]
-				}
-			}
-		}
-	}
-	r.Thumbnail = resolveSourceURL(baseURL, r.Thumbnail)
+	r.Thumbnail = resultThumbnail(s, img, baseURL)
 
 	// Find preview URL - common data attributes for video preview/rollover.
 	// "data-preview-custom" is specifically used by PornHat.
@@ -300,48 +244,97 @@ func parseGenericVideoItem(s *goquery.Selection, baseURL, sourceName, sourceDisp
 		"data-thumb-url", "data-trailer", "data-teaser",
 		"data-preview-custom", "data-preview-src", "data-preview-video", "data-trailer-url",
 	}
-	// Check on the container element
-	for _, attr := range previewAttrs {
-		if preview := parser.ExtractAttr(s, attr); preview != "" {
-			r.PreviewURL = resolveSourceURL(baseURL, preview)
-			break
-		}
-	}
-	// Check on the image element
-	if r.PreviewURL == "" {
-		for _, attr := range previewAttrs {
-			if preview := parser.ExtractAttr(img, attr); preview != "" {
-				r.PreviewURL = resolveSourceURL(baseURL, preview)
-				break
-			}
-		}
-	}
-	// Check on the link element
-	if r.PreviewURL == "" {
-		for _, attr := range previewAttrs {
-			if preview := parser.ExtractAttr(link, attr); preview != "" {
-				r.PreviewURL = resolveSourceURL(baseURL, preview)
-				break
-			}
-		}
-	}
-	if r.PreviewURL == "" {
-		video := s.Find("video").First()
-		for _, attr := range previewAttrs {
-			if preview := parser.ExtractAttr(video, attr); preview != "" {
-				r.PreviewURL = resolveSourceURL(baseURL, preview)
-				break
-			}
-		}
-		if r.PreviewURL == "" {
-			if preview := parser.ExtractAttr(video.Find("source").First(), "data-src", "data-preview-src"); preview != "" {
-				r.PreviewURL = resolveSourceURL(baseURL, preview)
-			}
-		}
-	}
+	r.PreviewURL = resultPreview(s, img, link, baseURL, previewAttrs)
 
-	// Find duration - try multiple selectors and also data attributes
-	durSelectors := []string{
+	r.Duration, r.DurationSeconds = resultDuration(s)
+	r.Views, r.ViewsCount = resultViews(s)
+	r.Rating = resultRating(s)
+	r.Quality = parser.ExtractQuality(s)
+	r.Tags = extractTags(s)
+	r.Performer = extractPerformer(s)
+	r.Published = extractPublished(s)
+	r.Source, r.SourceDisplay = sourceName, sourceDisplay
+	r.ID = GenerateResultID(r.URL, sourceName)
+	return r
+}
+
+func resultLink(card *goquery.Selection) *goquery.Selection {
+	if card.Is("a") {
+		return card
+	}
+	return card.Find("a").First()
+}
+
+func resultTitle(card, link *goquery.Selection) string {
+	if title := parser.ExtractAttr(link, "title"); title != "" {
+		return title
+	}
+	for _, selector := range []string{"img", ".title, .name, .video-title, a.video-title, h4, h3", "span > em", "strong span, strong em"} {
+		candidate := card.Find(selector).First()
+		if selector == "img" {
+			if title := parser.ExtractAttr(candidate, "alt"); title != "" {
+				return title
+			}
+		} else if title := parser.CleanText(candidate.Text()); title != "" {
+			return title
+		}
+	}
+	return parser.CleanText(link.Text())
+}
+
+func firstSrcset(source string) string {
+	if source == "" {
+		return ""
+	}
+	value := strings.TrimSpace(strings.Split(source, ",")[0])
+	if fields := strings.Fields(value); len(fields) > 0 {
+		return fields[0]
+	}
+	return ""
+}
+
+func resultThumbnail(card, image *goquery.Selection, baseURL string) string {
+	thumbnail := parser.ExtractAttr(image, "data-src", "data-original-src", "data-lazy-src", "data-original", "data-bestthumb", "data-thumb", "data-poster", "src")
+	if thumbnail == "" {
+		thumbnail = firstSrcset(parser.ExtractAttr(image, "data-srcset", "srcset"))
+	}
+	if thumbnail == "" {
+		thumbnail = parser.ExtractAttr(card.Find("video").First(), "poster")
+	}
+	if thumbnail == "" {
+		pictureSource := card.Find("picture source").First()
+		thumbnail = parser.ExtractAttr(pictureSource, "data-src", "src")
+		if thumbnail == "" {
+			thumbnail = firstSrcset(parser.ExtractAttr(pictureSource, "data-srcset", "srcset"))
+		}
+	}
+	return resolveSourceURL(baseURL, thumbnail)
+}
+
+func resultPreview(card, image, link *goquery.Selection, baseURL string, attrs []string) string {
+	for _, candidate := range []*goquery.Selection{card, image, link} {
+		if preview := extractPreviewAttribute(candidate, baseURL, attrs); preview != "" {
+			return preview
+		}
+	}
+	video := card.Find("video").First()
+	if preview := extractPreviewAttribute(video, baseURL, attrs); preview != "" {
+		return preview
+	}
+	return resolveSourceURL(baseURL, parser.ExtractAttr(video.Find("source").First(), "data-src", "data-preview-src"))
+}
+
+func extractPreviewAttribute(selection *goquery.Selection, baseURL string, attrs []string) string {
+	for _, attr := range attrs {
+		if preview := parser.ExtractAttr(selection, attr); preview != "" {
+			return resolveSourceURL(baseURL, preview)
+		}
+	}
+	return ""
+}
+
+func resultDuration(card *goquery.Selection) (string, int) {
+	selectors := []string{
 		// Generic common patterns
 		".duration", ".dur", ".time", ".length", ".video-duration",
 		"var.duration", "span.duration", ".video_duration", ".video__time",
@@ -362,110 +355,92 @@ func parseGenericVideoItem(s *goquery.Selection, baseURL, sourceName, sourceDisp
 		// data attribute as element
 		"[data-duration]", "[data-seconds]",
 	}
-	for _, sel := range durSelectors {
-		if d := s.Find(sel).First(); d.Length() > 0 {
+	for _, sel := range selectors {
+		if d := card.Find(sel).First(); d.Length() > 0 {
 			// Try data attributes first (used by some sites)
 			durText := parser.ExtractAttr(d, "data-content", "data-duration", "data-seconds")
 			if durText == "" {
 				durText = parser.CleanText(d.Text())
 			}
 			if durText != "" {
-				r.Duration, r.DurationSeconds = parser.ParseDuration(durText)
-				break
+				return parser.ParseDuration(durText)
 			}
 		}
 	}
 	// PornHat stores duration, upload date, and views in separate metadata
 	// items; only the item without an eye icon or date label is a duration.
-	if r.DurationSeconds == 0 {
-		s.Find(".video-meta li").EachWithBreak(func(_ int, item *goquery.Selection) bool {
-			text := parser.CleanText(item.Text())
-			if text == "" || item.Find(".fa-eye").Length() > 0 || strings.Contains(strings.ToLower(text), "ago") {
-				return true
-			}
-			if duration, seconds := parser.ParseDuration(text); seconds > 0 {
-				r.Duration, r.DurationSeconds = duration, seconds
-				return false
-			}
-			return true
-		})
+	if duration, seconds := durationFromMetadata(card); seconds > 0 {
+		return duration, seconds
 	}
-	// Also check data attributes on the container element itself
-	if r.DurationSeconds == 0 {
-		for _, attr := range []string{"data-duration", "data-seconds", "data-length"} {
-			if dur := parser.ExtractAttr(s, attr); dur != "" {
-				r.Duration, r.DurationSeconds = parser.ParseDuration(dur)
-				if r.DurationSeconds > 0 {
-					break
-				}
-			}
+	for _, attr := range []string{"data-duration", "data-seconds", "data-length"} {
+		if duration, seconds := parser.ParseDuration(parser.ExtractAttr(card, attr)); seconds > 0 {
+			return duration, seconds
 		}
 	}
+	return "", 0
+}
 
-	// Find views - expanded selectors
-	viewsSelectors := []string{
+func durationFromMetadata(card *goquery.Selection) (string, int) {
+	var duration string
+	var seconds int
+	card.Find(".video-meta li").EachWithBreak(func(_ int, item *goquery.Selection) bool {
+		text := parser.CleanText(item.Text())
+		if text == "" || item.Find(".fa-eye").Length() > 0 || strings.Contains(strings.ToLower(text), "ago") {
+			return true
+		}
+		if parsedDuration, parsedSeconds := parser.ParseDuration(text); parsedSeconds > 0 {
+			duration, seconds = parsedDuration, parsedSeconds
+			return false
+		}
+		return true
+	})
+	return duration, seconds
+}
+
+func resultViews(card *goquery.Selection) (string, int64) {
+	selectors := []string{
 		".views", ".view", ".cnt", "span.views", ".video-views",
 		".video__views", ".thumb__views", ".meta-views", ".stats",
 		".view-count", ".viewCount", ".video-count", ".added-views",
 		// Live source markup: Tube8/YouPorn and PornTrex.
 		".info-views", ".viewsthumb",
 	}
-	for _, sel := range viewsSelectors {
-		if v := s.Find(sel).First(); v.Length() > 0 {
+	for _, sel := range selectors {
+		if v := card.Find(sel).First(); v.Length() > 0 {
 			viewsText := parser.CleanText(v.Text())
 			if viewsText != "" {
-				r.Views, r.ViewsCount = parser.ParseViews(viewsText)
-				break
+				return parser.ParseViews(viewsText)
 			}
 		}
 	}
 	// PornHat puts view totals in the list item marked by an eye icon, beside
 	// a separate duration and upload-date item in the same metadata list.
-	if r.ViewsCount == 0 {
-		s.Find(".video-meta li").EachWithBreak(func(_ int, item *goquery.Selection) bool {
-			if item.Find(".fa-eye").Length() == 0 {
-				return true
-			}
-			r.Views, r.ViewsCount = parser.ParseViews(parser.CleanText(item.Text()))
-			return false
-		})
-	}
+	var views string
+	var count int64
+	card.Find(".video-meta li").EachWithBreak(func(_ int, item *goquery.Selection) bool {
+		if item.Find(".fa-eye").Length() == 0 {
+			return true
+		}
+		views, count = parser.ParseViews(parser.CleanText(item.Text()))
+		return false
+	})
+	return views, count
+}
 
-	// Find rating - common selectors
-	ratingSelectors := []string{".rating", ".rate", ".video-rating", ".thumb__rating", ".score", ".likes", ".percent"}
-	for _, sel := range ratingSelectors {
-		if rt := s.Find(sel).First(); rt.Length() > 0 {
+func resultRating(card *goquery.Selection) float64 {
+	selectors := []string{".rating", ".rate", ".video-rating", ".thumb__rating", ".score", ".likes", ".percent"}
+	for _, sel := range selectors {
+		if rt := card.Find(sel).First(); rt.Length() > 0 {
 			ratingText := parser.CleanText(rt.Text())
 			if ratingText != "" {
 				_, rating := parser.ParseRating(ratingText)
 				if rating > 0 {
-					r.Rating = rating
-					break
+					return rating
 				}
 			}
 		}
 	}
-
-	// Check for quality
-	quality := parser.ExtractQuality(s)
-	if quality != "" {
-		r.Quality = quality
-	}
-
-	// Extract tags/categories - common patterns across sites
-	r.Tags = extractTags(s)
-
-	// Extract performer if available
-	r.Performer = extractPerformer(s)
-
-	// Extract published/upload date - common patterns
-	r.Published = extractPublished(s)
-
-	r.Source = sourceName
-	r.SourceDisplay = sourceDisplay
-	r.ID = GenerateResultID(r.URL, sourceName)
-
-	return r
+	return 0
 }
 
 // extractTags extracts tags/categories from video card elements
@@ -697,28 +672,38 @@ func collectLDVideoObjects(node map[string]interface{}, baseURL string, out map[
 	if node == nil {
 		return
 	}
+	if nodeType(node) == "ItemList" {
+		collectLDItemList(node, baseURL, out)
+		return
+	}
+	if nodeType(node) != "VideoObject" {
+		return
+	}
+	info := decodeLDVideoInfo(node)
+	indexLDVideoURLs(node, baseURL, info, out)
+}
 
-	typ, _ := node["@type"].(string)
-	if typ == "ItemList" {
-		elems, _ := node["itemListElement"].([]interface{})
-		for _, el := range elems {
-			em, ok := el.(map[string]interface{})
-			if !ok {
-				continue
-			}
-			if item, ok := em["item"].(map[string]interface{}); ok {
-				collectLDVideoObjects(item, baseURL, out)
-			} else {
-				collectLDVideoObjects(em, baseURL, out)
-			}
+func nodeType(node map[string]interface{}) string {
+	typeName, _ := node["@type"].(string)
+	return typeName
+}
+
+func collectLDItemList(node map[string]interface{}, baseURL string, out map[string]ldVideoInfo) {
+	elements, _ := node["itemListElement"].([]interface{})
+	for _, element := range elements {
+		entry, ok := element.(map[string]interface{})
+		if !ok {
+			continue
 		}
-		return
+		if item, ok := entry["item"].(map[string]interface{}); ok {
+			collectLDVideoObjects(item, baseURL, out)
+			continue
+		}
+		collectLDVideoObjects(entry, baseURL, out)
 	}
+}
 
-	if typ != "VideoObject" {
-		return
-	}
-
+func decodeLDVideoInfo(node map[string]interface{}) ldVideoInfo {
 	info := ldVideoInfo{}
 	info.description, _ = node["description"].(string)
 	info.thumbnail = ldFirstString(node["thumbnailUrl"])
@@ -737,7 +722,10 @@ func collectLDVideoObjects(node map[string]interface{}, baseURL string, out map[
 		info.rating = ldFloat(rating["ratingValue"])
 	}
 	info.viewCount = ldInteractionCount(node["interactionCount"])
+	return info
+}
 
+func indexLDVideoURLs(node map[string]interface{}, baseURL string, info ldVideoInfo, out map[string]ldVideoInfo) {
 	for _, key := range []string{"contentUrl", "embedUrl", "url", "@id"} {
 		v, _ := node[key].(string)
 		v = strings.TrimSpace(v)

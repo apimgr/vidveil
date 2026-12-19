@@ -56,35 +56,38 @@ func reapStaleI2PD(binary, confPath, pidPath string) error {
 	if err != nil {
 		return removeStaleI2PPID(pidPath, err)
 	}
+	return terminateStaleI2PDProcess(process, pid, procPath, pidPath)
+}
+
+func terminateStaleI2PDProcess(process *os.Process, pid int, procPath, pidPath string) error {
 	if err := process.Signal(syscall.SIGTERM); err != nil && !errors.Is(err, os.ErrProcessDone) {
 		return fmt.Errorf("terminate stale i2pd process %d: %w", pid, err)
 	}
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
-		if _, err := os.Stat(procPath); errors.Is(err, os.ErrNotExist) {
-			return removeStaleI2PPID(pidPath, nil)
-		}
-		state, _ := os.ReadFile(filepath.Join(procPath, "stat"))
-		if procState(string(state)) == 'Z' {
-			return removeStaleI2PPID(pidPath, nil)
-		}
-		time.Sleep(100 * time.Millisecond)
+	if waitForI2PDExit(procPath, 10*time.Second, 100*time.Millisecond) {
+		return removeStaleI2PPID(pidPath, nil)
 	}
 	if err := process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
 		return fmt.Errorf("kill stale i2pd process %d: %w", pid, err)
 	}
-	deadline = time.Now().Add(2 * time.Second)
+	if waitForI2PDExit(procPath, 2*time.Second, 50*time.Millisecond) {
+		return removeStaleI2PPID(pidPath, nil)
+	}
+	return fmt.Errorf("i2pd process %d remained after forced termination", pid)
+}
+
+func waitForI2PDExit(procPath string, timeout, interval time.Duration) bool {
+	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		if _, err := os.Stat(procPath); errors.Is(err, os.ErrNotExist) {
-			return removeStaleI2PPID(pidPath, nil)
+			return true
 		}
 		state, _ := os.ReadFile(filepath.Join(procPath, "stat"))
 		if procState(string(state)) == 'Z' {
-			return removeStaleI2PPID(pidPath, nil)
+			return true
 		}
-		time.Sleep(50 * time.Millisecond)
+		time.Sleep(interval)
 	}
-	return fmt.Errorf("i2pd process %d remained after forced termination", pid)
+	return false
 }
 
 func hasI2PConfigArg(args []string, confPath string) bool {

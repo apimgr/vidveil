@@ -156,9 +156,16 @@ func TestCsrfSecureFlag(t *testing.T) {
 	}
 	// auto with forwarded-proto https -> true
 	rFwd := httptest.NewRequest(http.MethodGet, "/", nil)
+	rFwd.RemoteAddr = "127.0.0.1:1234"
 	rFwd.Header.Set("X-Forwarded-Proto", "https")
 	if !csrfSecureFlag("auto", rFwd) {
 		t.Error(`auto with X-Forwarded-Proto=https should be true`)
+	}
+	// A forwarded scheme from an untrusted peer is ignored.
+	rSpoofed := httptest.NewRequest(http.MethodGet, "/", nil)
+	rSpoofed.Header.Set("X-Forwarded-Proto", "https")
+	if csrfSecureFlag("auto", rSpoofed) {
+		t.Error("auto should ignore X-Forwarded-Proto from an untrusted peer")
 	}
 }
 

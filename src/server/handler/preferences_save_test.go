@@ -11,6 +11,32 @@ import (
 	"testing"
 )
 
+func TestPreferencesSaveConsentWithdrawalExpiresPreferenceCookies(t *testing.T) {
+	h := newRenderTestHandler()
+	form := url.Values{"consent_form": {"1"}}
+	request := httptest.NewRequest(http.MethodPost, "/server/preferences", strings.NewReader(form.Encode()))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	request.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.QueryEscape(`{"preferences":true}`)})
+	request.AddCookie(&http.Cookie{Name: "theme", Value: "light"})
+	request.AddCookie(&http.Cookie{Name: resultsPerPageCookieName, Value: "50"})
+	response := httptest.NewRecorder()
+	h.PreferencesSave(response, request)
+	if response.Code != http.StatusSeeOther || response.Header().Get("Clear-Site-Data") != `"cache", "storage"` {
+		t.Fatalf("withdrawal response = %d with Clear-Site-Data %q", response.Code, response.Header().Get("Clear-Site-Data"))
+	}
+	expired := map[string]bool{}
+	for _, cookie := range response.Result().Cookies() {
+		if cookie.MaxAge < 0 {
+			expired[cookie.Name] = true
+		}
+	}
+	for _, name := range []string{"theme", resultsPerPageCookieName} {
+		if !expired[name] {
+			t.Errorf("withdrawal did not expire %s preference cookie", name)
+		}
+	}
+}
+
 // ── getRequestResultsPerPage ────────────────────────────────────────────────
 
 func TestGetRequestResultsPerPage_NoCookie_ReturnsDefault(t *testing.T) {
@@ -113,6 +139,7 @@ func TestPreferencesSaveAutomaticLanguageDeletesExplicitCookie(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/server/preferences", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.AddCookie(&http.Cookie{Name: "lang", Value: "fr"})
+	req.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.QueryEscape(`{"preferences":true}`)})
 	response := httptest.NewRecorder()
 	h.PreferencesSave(response, req)
 	if response.Code != http.StatusSeeOther {
@@ -200,6 +227,8 @@ func TestPreferencesSave_ValidPost_SetsAllCookiesAndRedirects(t *testing.T) {
 	form.Set("theme", "dark")
 	form.Set(resultsPerPageCookieName, "50")
 	form.Set(openNewTabCookieName, "1")
+	form.Set("consent_form", "1")
+	form.Set("consent_preferences", "1")
 
 	req := httptest.NewRequest(http.MethodPost, "/server/preferences", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -228,12 +257,47 @@ func TestPreferencesSave_ValidPost_SetsAllCookiesAndRedirects(t *testing.T) {
 	}
 }
 
+func TestPreferencesSaveWithoutConsentWritesNothingAndShowsConsentNotice(t *testing.T) {
+	setRealTemplatesFS(t)
+	h := newRenderTestHandler()
+	form := url.Values{
+		"theme":                         {"light"},
+		"vidveil_pref_results_per_page": {"50"},
+		"consent_form":                  {"1"},
+		"engines_selection_set":         {"1"},
+	}
+	request := httptest.NewRequest(http.MethodPost, "/server/preferences", strings.NewReader(form.Encode()))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	response := httptest.NewRecorder()
+	h.PreferencesSave(response, request)
+	if response.Code != http.StatusSeeOther || !strings.Contains(response.Header().Get("Location"), "consent_required=1") {
+		t.Fatalf("save without consent = %d %q, want 303 with consent notice", response.Code, response.Header().Get("Location"))
+	}
+	if cookies := response.Result().Cookies(); len(cookies) != 0 {
+		for _, cookie := range cookies {
+			if cookie.Name != "cookie_consent" {
+				t.Fatalf("preference %q was written without consent", cookie.Name)
+			}
+		}
+	}
+
+	page := httptest.NewRecorder()
+	pageRequest := httptest.NewRequest(http.MethodGet, "/server/preferences?consent_required=1", nil)
+	pageRequest.Header.Set("User-Agent", "Mozilla/5.0")
+	h.PreferencesPage(page, pageRequest)
+	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), `id="consent-heading"`) || !strings.Contains(page.Body.String(), "Your changes were not stored") {
+		t.Fatalf("consent notice page = %d: expected translated notice and consent control", page.Code)
+	}
+}
+
 func TestPreferencesSave_PersistsEngineSelectionIncludingUncheckedEngines(t *testing.T) {
 	h := newRenderTestHandler()
 	h.engineMgr.InitializeEngines()
 	rr := httptest.NewRecorder()
 	form := url.Values{}
 	form.Set("engines_selection_set", "1")
+	form.Set("consent_form", "1")
+	form.Set("consent_preferences", "1")
 	form.Add("engines", "pornhub")
 	req := httptest.NewRequest(http.MethodPost, "/server/preferences", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -285,6 +349,7 @@ func TestPreferencesSave_OmittedPreferenceIsNotReset(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodPost, "/server/preferences", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.QueryEscape(`{"preferences":true}`)})
 
 	h.PreferencesSave(rr, req)
 
@@ -332,6 +397,7 @@ func TestPreferencesSave_ValidReturnTo_RedirectsToOriginatingPage(t *testing.T) 
 
 	req := httptest.NewRequest(http.MethodPost, "/server/preferences", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.QueryEscape(`{"preferences":true}`)})
 
 	h.PreferencesSave(rr, req)
 
@@ -350,6 +416,7 @@ func TestPreferencesSave_CrossHostReturnTo_FallsBackToPreferences(t *testing.T) 
 
 	req := httptest.NewRequest(http.MethodPost, "/server/preferences", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.QueryEscape(`{"preferences":true}`)})
 
 	h.PreferencesSave(rr, req)
 
@@ -368,6 +435,7 @@ func TestPreferencesSave_ProtocolRelativeReturnTo_FallsBackToPreferences(t *test
 
 	req := httptest.NewRequest(http.MethodPost, "/server/preferences", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.QueryEscape(`{"preferences":true}`)})
 
 	h.PreferencesSave(rr, req)
 
@@ -386,6 +454,7 @@ func TestPreferencesSave_SelfLoopReturnTo_FallsBackToPreferences(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodPost, "/server/preferences", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.QueryEscape(`{"preferences":true}`)})
 
 	h.PreferencesSave(rr, req)
 

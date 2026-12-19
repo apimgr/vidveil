@@ -2,10 +2,14 @@
 package ratelimit
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
+	"io"
 	"math"
 	"mime"
 	"net"
@@ -15,6 +19,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/apimgr/vidveil/src/common/dbstore"
 	"github.com/apimgr/vidveil/src/config"
 	"github.com/apimgr/vidveil/src/server/service/database"
 	"github.com/apimgr/vidveil/src/server/service/logging"
@@ -35,6 +40,7 @@ type WindowRules struct {
 
 type WindowLimiter struct {
 	rules             WindowRules
+	appDB             *database.AppDatabase
 	db                *DatabaseWindowStore
 	memory            *MemoryWindowStore
 	external          *RedisWindowStore
@@ -45,6 +51,7 @@ type WindowLimiter struct {
 	fallback          atomic.Bool
 	warned            atomic.Bool
 	mu                sync.Mutex
+	authBudgetMu      sync.Mutex
 	fallbackAt        time.Time
 	nextRetry         time.Time
 	maxWindow         time.Duration
@@ -71,7 +78,13 @@ func NewWindowLimiter(db *database.AppDatabase, rate config.RateLimitConfig, cac
 		rules.Strict = config.RateLimitClassConfig{Requests: 10, Window: 900}
 	}
 	if rules.AuthFailures.Requests <= 0 {
-		rules.AuthFailures = config.RateLimitClassConfig{Requests: 5, Window: 900}
+		rules.AuthFailures = config.RateLimitClassConfig{Requests: 5, Window: 900, PrefixRequests: 20, GlobalRequests: 1000}
+	}
+	if rules.AuthFailures.PrefixRequests <= 0 {
+		rules.AuthFailures.PrefixRequests = 20
+	}
+	if rules.AuthFailures.GlobalRequests <= 0 {
+		rules.AuthFailures.GlobalRequests = 1000
 	}
 	if rules.GlobalBurst <= 0 {
 		rules.GlobalBurst = 240
@@ -83,7 +96,7 @@ func NewWindowLimiter(db *database.AppDatabase, rate config.RateLimitConfig, cac
 	} else {
 		keySecret, keyErr = secret.NewManager(db).GetInstallationSecret(context.Background())
 	}
-	l := &WindowLimiter{rules: rules, db: NewDatabaseWindowStore(db, keySecret), memory: NewMemoryWindowStore(keySecret), cacheConfig: cacheConfig, identity: identity, keyErr: keyErr, reportMinuteLimit: 60, reportBurstLimit: 10, persist: db != nil, flushStop: make(chan struct{}), flushDone: make(chan struct{})}
+	l := &WindowLimiter{rules: rules, appDB: db, db: NewDatabaseWindowStore(db, keySecret), memory: NewMemoryWindowStore(keySecret), cacheConfig: cacheConfig, identity: identity, keyErr: keyErr, reportMinuteLimit: 60, reportBurstLimit: 10, persist: db != nil, flushStop: make(chan struct{}), flushDone: make(chan struct{})}
 	l.maxWindow = longestWindow(rules)
 	if keyErr != nil {
 		l.beginFallback(time.Now().UTC())
@@ -175,95 +188,227 @@ func (l *WindowLimiter) flush(ctx context.Context) {
 	}
 }
 
+type windowRequestLimit struct {
+	ip         string
+	now        time.Time
+	authWindow time.Duration
+}
+
 func (l *WindowLimiter) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if isReportEndpoint(r.URL.Path) {
-			mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
-			wantType, recognized := reportContentType(r.URL.Path)
-			if r.Method == http.MethodPost && recognized && mediaType == wantType {
-				if l.keyErr != nil {
-					writeEmptyWindowLimitResponse(w, time.Second)
-					return
-				}
-				_, clientIP := l.requestIdentity(r)
-				now := time.Now().UTC()
-				if l.reportNow != nil {
-					now = l.reportNow().UTC()
-				}
-				decision, err := l.checkReports(r.Context(), clientIP, now)
-				if err != nil {
-					if l.logger != nil {
-						l.logger.Warn("report rate-limit counter check failed", map[string]interface{}{"error": err.Error()})
-					}
-					writeEmptyWindowLimitResponse(w, time.Second)
-					return
-				}
-				if !decision.Allowed {
-					writeEmptyWindowLimitResponse(w, time.Until(decision.ResetAt))
-					return
-				}
-				next.ServeHTTP(w, r)
-				return
-			}
-			// The report handler owns unsupported media, unknown names, and methods.
-			next.ServeHTTP(w, r)
+		if l.handleReportEndpoint(w, r, next) {
 			return
 		}
-		if l.keyErr != nil {
-			writeWindowLimitResponse(w, time.Second)
+		request, allowed := l.checkRequestLimit(w, r)
+		if !allowed || !l.checkAuthFailureLimit(w, r, request) {
 			return
 		}
-		identity, ip := l.requestIdentity(r)
-		now := time.Now().UTC()
-		class, limits := classifyRequest(r, l.rules)
-		decision, err := l.check(r.Context(), identity, class, now, limits.Requests, time.Duration(limits.Window)*time.Second)
-		if err != nil {
-			if l.logger != nil {
-				l.logger.Warn("rate-limit counter check failed", map[string]interface{}{"error": err.Error()})
-			}
-			writeWindowLimitResponse(w, time.Second)
-			return
-		}
-		status := "allowed"
-		if !decision.Allowed {
-			status = "limited"
-		}
-		metric.RateLimitRequestsTotal.WithLabelValues("per_endpoint", status).Inc()
-		w.Header().Set("X-RateLimit-Remaining", itoa(maxInt(0, decision.Remaining)))
-		reset := decision.ResetAt
-		if reset.IsZero() {
-			reset = now.Add(time.Duration(limits.Window) * time.Second)
-		}
-		w.Header().Set("X-RateLimit-Reset", itoa(int(reset.Unix())))
-		if !decision.Allowed {
-			metric.RateLimitBlockedTotal.WithLabelValues("per_endpoint").Inc()
-			l.logRateLimited(l.logIdentity(ip), r)
-			writeWindowLimitResponse(w, time.Until(decision.ResetAt))
-			return
-		}
-		authWindow := time.Duration(l.rules.AuthFailures.Window) * time.Second
-		authCount, err := l.count(r.Context(), ip, "auth_failure", now, authWindow)
-		if err != nil {
-			writeWindowLimitResponse(w, time.Second)
-			return
-		}
-		if authCount >= l.rules.AuthFailures.Requests {
-			reset, err := l.resetAt(r.Context(), ip, "auth_failure", now, l.rules.AuthFailures.Requests, authWindow)
-			if err != nil {
-				writeWindowLimitResponse(w, time.Second)
-				return
-			}
-			writeWindowLimitResponse(w, reset.Sub(now))
-			return
-		}
-		capture := &statusCapture{ResponseWriter: w}
-		next.ServeHTTP(capture, r)
-		if capture.status == http.StatusUnauthorized && hasBearerAttempt(r) {
-			if err := l.record(r.Context(), ip, "auth_failure", now, authWindow, time.Minute); err != nil && l.logger != nil {
-				l.logger.Warn("authentication-failure counter persistence failed", map[string]interface{}{"error": err.Error()})
-			}
-		}
+		l.serveAndRecordAuthFailure(w, r, next, request)
 	})
+}
+
+func (l *WindowLimiter) handleReportEndpoint(w http.ResponseWriter, r *http.Request, next http.Handler) bool {
+	if !isReportEndpoint(r.URL.Path) {
+		return false
+	}
+	mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	wantType, recognized := reportContentType(r.URL.Path)
+	if r.Method != http.MethodPost || !recognized || mediaType != wantType {
+		// The report handler owns unsupported media, unknown names, and methods.
+		next.ServeHTTP(w, r)
+		return true
+	}
+	if l.keyErr != nil {
+		writeEmptyWindowLimitResponse(w, time.Second)
+		return true
+	}
+	_, clientIP := l.requestIdentity(r)
+	now := time.Now().UTC()
+	if l.reportNow != nil {
+		now = l.reportNow().UTC()
+	}
+	decision, err := l.checkReports(r.Context(), clientIP, now)
+	if err != nil {
+		if l.logger != nil {
+			l.logger.Warn("report rate-limit counter check failed", map[string]interface{}{"error": err.Error()})
+		}
+		writeEmptyWindowLimitResponse(w, time.Second)
+		return true
+	}
+	if !decision.Allowed {
+		writeEmptyWindowLimitResponse(w, time.Until(decision.ResetAt))
+		return true
+	}
+	next.ServeHTTP(w, r)
+	return true
+}
+
+func (l *WindowLimiter) checkRequestLimit(w http.ResponseWriter, r *http.Request) (windowRequestLimit, bool) {
+	if l.keyErr != nil {
+		writeWindowLimitResponse(w, time.Second)
+		return windowRequestLimit{}, false
+	}
+	identity, ip := l.requestIdentity(r)
+	now := time.Now().UTC()
+	class, limits := classifyRequest(r, l.rules)
+	window := time.Duration(limits.Window) * time.Second
+	decision, err := l.check(r.Context(), identity, class, now, limits.Requests, window)
+	if err != nil {
+		if l.logger != nil {
+			l.logger.Warn("rate-limit counter check failed", map[string]interface{}{"error": err.Error()})
+		}
+		writeWindowLimitResponse(w, time.Second)
+		return windowRequestLimit{}, false
+	}
+	l.writeEndpointLimitHeaders(w, r, ip, now, limits, decision)
+	if !decision.Allowed {
+		writeWindowLimitResponse(w, time.Until(decision.ResetAt))
+		return windowRequestLimit{}, false
+	}
+	return windowRequestLimit{ip: ip, now: now, authWindow: time.Duration(l.rules.AuthFailures.Window) * time.Second}, true
+}
+
+func (l *WindowLimiter) writeEndpointLimitHeaders(w http.ResponseWriter, r *http.Request, ip string, now time.Time, limits config.RateLimitClassConfig, decision WindowDecision) {
+	status := "allowed"
+	if !decision.Allowed {
+		status = "limited"
+	}
+	metric.RateLimitRequestsTotal.WithLabelValues("per_endpoint", status).Inc()
+	w.Header().Set("X-RateLimit-Remaining", itoa(maxInt(0, decision.Remaining)))
+	reset := decision.ResetAt
+	if reset.IsZero() {
+		reset = now.Add(time.Duration(limits.Window) * time.Second)
+	}
+	w.Header().Set("X-RateLimit-Reset", itoa(int(reset.Unix())))
+	if !decision.Allowed {
+		metric.RateLimitBlockedTotal.WithLabelValues("per_endpoint").Inc()
+		l.logRateLimited(l.logIdentity(ip), r)
+	}
+}
+
+func (l *WindowLimiter) checkAuthFailureLimit(w http.ResponseWriter, r *http.Request, request windowRequestLimit) bool {
+	authCount, err := l.count(r.Context(), request.ip, "auth_failure", request.now, request.authWindow)
+	if err != nil {
+		writeWindowLimitResponse(w, time.Second)
+		return false
+	}
+	if authCount >= l.rules.AuthFailures.Requests {
+		reset, err := l.resetAt(r.Context(), request.ip, "auth_failure", request.now, l.rules.AuthFailures.Requests-1, request.authWindow)
+		if err != nil {
+			writeWindowLimitResponse(w, time.Second)
+			return false
+		}
+		writeWindowLimitResponse(w, reset.Sub(request.now))
+		return false
+	}
+	return true
+}
+
+func (l *WindowLimiter) serveAndRecordAuthFailure(w http.ResponseWriter, r *http.Request, next http.Handler, request windowRequestLimit) {
+	capture := newAuthFailureResponseWriter(w)
+	next.ServeHTTP(capture, r)
+	if capture.status == http.StatusUnauthorized && hasBearerAttempt(r) {
+		if !l.recordFailedAuthentication(w, r, capture, request) {
+			return
+		}
+	}
+	capture.flush()
+}
+
+func (l *WindowLimiter) recordFailedAuthentication(w http.ResponseWriter, r *http.Request, capture *authFailureResponseWriter, request windowRequestLimit) bool {
+	l.authBudgetMu.Lock()
+	defer l.authBudgetMu.Unlock()
+	prefix, existingPrefix, err := l.existingBearerPrefix(r.Context(), bearerToken(r))
+	if err != nil {
+		if l.logger != nil {
+			l.logger.Warn("authentication-failure prefix check failed", map[string]interface{}{"error": err.Error()})
+		}
+		capture.discard()
+		writeWindowLimitResponse(w, time.Second)
+		return false
+	}
+	retry, limited, err := l.recordAuthFailureBudget(r.Context(), request.ip, prefix, existingPrefix, request.now, request.authWindow)
+	if err != nil {
+		if l.logger != nil {
+			l.logger.Warn("authentication-failure budget check failed", map[string]interface{}{"error": err.Error()})
+		}
+		capture.discard()
+		writeWindowLimitResponse(w, time.Second)
+		return false
+	}
+	if limited {
+		capture.discard()
+		writeWindowLimitResponse(w, retry)
+		return false
+	}
+	return true
+}
+
+func bearerToken(r *http.Request) string {
+	parts := strings.Fields(r.Header.Get("Authorization"))
+	if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") {
+		return ""
+	}
+	return parts[1]
+}
+
+func (l *WindowLimiter) existingBearerPrefix(ctx context.Context, token string) (string, bool, error) {
+	if len(token) < 8 || !strings.HasPrefix(token, "own_") && !strings.HasPrefix(token, "tok_") || l.appDB == nil {
+		return "", false, nil
+	}
+	prefix := token[:8]
+	found := false
+	query := l.appDB.TranslateQuery("SELECT token_prefix FROM api_tokens WHERE SUBSTRING(token_prefix, 1, 8) = ?")
+	if err := l.appDB.Read(ctx, func(ctx context.Context, reader dbstore.Reader) (queryErr error) {
+		rows, err := reader.QueryContext(ctx, query, prefix)
+		if err != nil {
+			return err
+		}
+		defer func() {
+			if closeErr := rows.Close(); queryErr == nil {
+				queryErr = closeErr
+			}
+		}()
+		for rows.Next() {
+			var stored string
+			if err := rows.Scan(&stored); err != nil {
+				return err
+			}
+			if len(stored) >= 8 && subtle.ConstantTimeCompare([]byte(stored[:8]), []byte(prefix)) == 1 {
+				found = true
+				break
+			}
+		}
+		return rows.Err()
+	}); err != nil {
+		return "", false, err
+	}
+	return prefix, found, nil
+}
+
+func (l *WindowLimiter) recordAuthFailureBudget(ctx context.Context, ip, prefix string, hasPrefix bool, now time.Time, window time.Duration) (time.Duration, bool, error) {
+	ipLimit := l.rules.AuthFailures.Requests
+	prefixLimit := l.rules.AuthFailures.PrefixRequests
+	globalLimit := l.rules.AuthFailures.GlobalRequests
+	if l.cacheConfig.Type != "redis" && l.cacheConfig.Type != "valkey" {
+		if l.persist {
+			return l.db.RecordAuthFailureBudget(ctx, ip, prefix, hasPrefix, now, window, ipLimit, prefixLimit, globalLimit)
+		}
+		return l.memory.RecordAuthFailureBudget(ctx, ip, prefix, hasPrefix, now, window, ipLimit, prefixLimit, globalLimit)
+	}
+	l.tryExternal(now)
+	if l.external != nil && !l.fallback.Load() {
+		retry, limited, err := l.external.RecordAuthFailureBudget(ctx, ip, prefix, hasPrefix, now, window, ipLimit, prefixLimit, globalLimit)
+		if err == nil {
+			return retry, limited, nil
+		}
+		l.beginFallback(now)
+	}
+	retry, limited, err := l.memory.RecordAuthFailureBudget(ctx, ip, prefix, hasPrefix, now, window, ipLimit, prefixLimit, globalLimit)
+	if err != nil || limited || !l.persist {
+		return retry, limited, err
+	}
+	return l.db.RecordAuthFailureBudget(ctx, ip, prefix, hasPrefix, now, window, ipLimit, prefixLimit, globalLimit)
 }
 
 func (l *WindowLimiter) AllowStrict(identity string) bool {
@@ -460,25 +605,6 @@ func (l *WindowLimiter) resetAt(ctx context.Context, identity, class string, now
 	l.beginFallback(now)
 	return l.memory.ResetAt(ctx, identity, class, now, limit, window)
 }
-func (l *WindowLimiter) record(ctx context.Context, identity, class string, now time.Time, classWindow, globalWindow time.Duration) error {
-	if l.keyErr != nil {
-		return l.keyErr
-	}
-	if l.cacheConfig.Type != "redis" && l.cacheConfig.Type != "valkey" {
-		return l.db.RecordClass(ctx, identity, class, now, classWindow)
-	}
-	if l.fallback.Load() || l.external == nil {
-		if l.persist {
-			return l.db.RecordClass(ctx, identity, class, now, classWindow)
-		}
-		return l.memory.RecordClass(ctx, identity, class, now, classWindow)
-	}
-	if err := l.external.RecordClass(ctx, identity, class, now, classWindow); err != nil {
-		l.beginFallback(now)
-		return l.memory.RecordClass(ctx, identity, class, now, classWindow)
-	}
-	return nil
-}
 func (l *WindowLimiter) StrictWindowSeconds() int { return l.rules.Strict.Window }
 func (l *WindowLimiter) logRateLimited(ip string, r *http.Request) {
 	if l.logger != nil {
@@ -532,33 +658,141 @@ func writeWindowLimitResponse(w http.ResponseWriter, retry time.Duration) {
 	_, _ = w.Write([]byte(`{"ok":false,"error":"RATE_LIMITED","message":"Too many requests"}` + "\n"))
 }
 
-type statusCapture struct {
-	http.ResponseWriter
-	status int
+type authFailureResponseWriter struct {
+	underlying http.ResponseWriter
+	header     http.Header
+	status     int
+	body       bytes.Buffer
+	committed  bool
+	flushAfter bool
 }
 
-func (w *statusCapture) WriteHeader(status int) {
-	if w.status != 0 {
+func newAuthFailureResponseWriter(underlying http.ResponseWriter) *authFailureResponseWriter {
+	return &authFailureResponseWriter{underlying: underlying, header: underlying.Header().Clone()}
+}
+
+func (w *authFailureResponseWriter) Header() http.Header { return w.header }
+
+func (w *authFailureResponseWriter) WriteHeader(status int) {
+	if w.status != 0 || w.committed {
 		return
 	}
 	w.status = status
-	w.ResponseWriter.WriteHeader(status)
-}
-func (w *statusCapture) Write(data []byte) (int, error) {
-	if w.status == 0 {
-		w.WriteHeader(http.StatusOK)
+	if status != http.StatusUnauthorized {
+		w.commit()
 	}
-	return w.ResponseWriter.Write(data)
 }
-func (w *statusCapture) Flush() {
+
+func (w *authFailureResponseWriter) Write(data []byte) (int, error) {
 	if w.status == 0 {
-		w.WriteHeader(http.StatusOK)
+		w.status = http.StatusOK
+		w.commit()
 	}
-	if flusher, ok := w.ResponseWriter.(http.Flusher); ok {
+	if !w.committed && w.status == http.StatusUnauthorized {
+		const maxBufferedAuthError = 64 << 10
+		available := maxBufferedAuthError - w.body.Len()
+		if available > len(data) {
+			available = len(data)
+		}
+		if available > 0 {
+			_, _ = w.body.Write(data[:available])
+		}
+		if available < len(data) {
+			return available, io.ErrShortWrite
+		}
+		return available, nil
+	}
+	return w.underlying.Write(data)
+}
+
+func (w *authFailureResponseWriter) Unwrap() http.ResponseWriter { return w.underlying }
+
+func (w *authFailureResponseWriter) Flush() {
+	if w.status == http.StatusUnauthorized && !w.committed {
+		w.flushAfter = true
+		return
+	}
+	if !w.committed {
+		if w.status == 0 {
+			w.status = http.StatusOK
+		}
+		w.commit()
+	}
+	if flusher, ok := w.underlying.(http.Flusher); ok {
 		flusher.Flush()
 	}
 }
-func (w *statusCapture) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func (w *authFailureResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	if !w.committed && w.status == http.StatusUnauthorized {
+		return nil, nil, http.ErrNotSupported
+	}
+	hijacker, ok := w.underlying.(http.Hijacker)
+	if !ok {
+		return nil, nil, http.ErrNotSupported
+	}
+	return hijacker.Hijack()
+}
+
+func (w *authFailureResponseWriter) Push(target string, options *http.PushOptions) error {
+	if pusher, ok := w.underlying.(http.Pusher); ok {
+		return pusher.Push(target, options)
+	}
+	return http.ErrNotSupported
+}
+
+func (w *authFailureResponseWriter) ReadFrom(reader io.Reader) (int64, error) {
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
+	if !w.committed && w.status == http.StatusUnauthorized {
+		return io.Copy(struct{ io.Writer }{w}, reader)
+	}
+	w.commit()
+	return io.Copy(struct{ io.Writer }{w.underlying}, reader)
+}
+
+func (w *authFailureResponseWriter) flush() {
+	if w.committed {
+		return
+	}
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
+	w.commit()
+	if w.body.Len() > 0 {
+		_, _ = w.body.WriteTo(w.underlying)
+	}
+}
+
+func (w *authFailureResponseWriter) discard() {
+	w.body.Reset()
+	w.status = 0
+	w.header = make(http.Header)
+	w.committed = true
+}
+
+func (w *authFailureResponseWriter) commit() {
+	if w.committed {
+		return
+	}
+	underlyingHeader := w.underlying.Header()
+	for key := range underlyingHeader {
+		delete(underlyingHeader, key)
+	}
+	for key, values := range w.header {
+		for _, value := range values {
+			underlyingHeader.Add(key, value)
+		}
+	}
+	w.committed = true
+	w.underlying.WriteHeader(w.status)
+	if w.flushAfter {
+		if flusher, ok := w.underlying.(http.Flusher); ok {
+			flusher.Flush()
+		}
+	}
+}
 func longestWindow(rules WindowRules) time.Duration {
 	max := rules.Read.Window
 	for _, window := range []int{rules.Write.Window, rules.Health.Window, rules.Strict.Window, rules.AuthFailures.Window} {

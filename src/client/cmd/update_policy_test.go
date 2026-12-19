@@ -186,7 +186,7 @@ func TestCheckCLIUpdateBeforeRequestsBlocksBelowMinimum(t *testing.T) {
 			t.Errorf("unexpected bootstrap request: %s", r.URL.String())
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"cli_min_version":"2.0.0","cli_versions":{}}`))
+		_, _ = w.Write([]byte(`{"ok":true,"data":{"name":"vidveil","cli_min_version":"2.0.0","cli_versions":{}}}`))
 	}))
 	defer server.Close()
 

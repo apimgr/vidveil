@@ -23,17 +23,21 @@ func (p *PornHubParser) ItemSelector() string {
 // Parse extracts video data from a selection
 func (p *PornHubParser) Parse(s *goquery.Selection) *VideoItem {
 	item := &VideoItem{}
-
-	// Get link - try multiple selectors
 	link := s.Find("a.linkVideoThumb, a.videoPreviewBg, a").First()
-	href := ExtractAttr(link, "href")
-	if href == "" {
+	if !populatePornHubIdentity(item, s, link, p.BaseURL) {
 		return nil
 	}
-	item.URL = MakeAbsoluteURL(href, p.BaseURL)
+	populatePornHubMetadata(item, s, link, p.BaseURL)
+	return item
+}
 
-	// Get title from multiple sources
-	titleElem := s.Find("span.title a, a[title]")
+func populatePornHubIdentity(item *VideoItem, selection, link *goquery.Selection, baseURL string) bool {
+	href := ExtractAttr(link, "href")
+	if href == "" {
+		return false
+	}
+	item.URL = MakeAbsoluteURL(href, baseURL)
+	titleElem := selection.Find("span.title a, a[title]")
 	item.Title = ExtractAttr(titleElem, "title")
 	if item.Title == "" {
 		item.Title = CleanText(titleElem.Text())
@@ -42,14 +46,16 @@ func (p *PornHubParser) Parse(s *goquery.Selection) *VideoItem {
 		item.Title = ExtractAttr(link, "title")
 	}
 	if item.Title == "" {
-		return nil
+		return false
 	}
+	return true
+}
 
-	// Get thumbnail
-	img := s.Find("img").First()
+func populatePornHubMetadata(item *VideoItem, selection, link *goquery.Selection, baseURL string) {
+	img := selection.Find("img").First()
 	item.Thumbnail = ExtractAttr(img, "data-thumb_url", "data-src", "data-mediumthumb", "src")
 	if item.Thumbnail != "" {
-		item.Thumbnail = MakeAbsoluteURL(item.Thumbnail, p.BaseURL)
+		item.Thumbnail = MakeAbsoluteURL(item.Thumbnail, baseURL)
 	}
 
 	// Get video preview URL from data-mediabook attribute
@@ -59,33 +65,22 @@ func (p *PornHubParser) Parse(s *goquery.Selection) *VideoItem {
 	}
 
 	// Try to extract download URL from data attributes (if available in search results)
-	item.DownloadURL = ExtractAttr(s, "data-video-url", "data-download", "data-mp4")
+	item.DownloadURL = ExtractAttr(selection, "data-video-url", "data-download", "data-mp4")
 	if item.DownloadURL == "" {
 		item.DownloadURL = ExtractAttr(link, "data-video-url", "data-download")
 	}
 	if item.DownloadURL != "" {
-		item.DownloadURL = MakeAbsoluteURL(item.DownloadURL, p.BaseURL)
+		item.DownloadURL = MakeAbsoluteURL(item.DownloadURL, baseURL)
 	}
 
-	// Get duration
-	durElem := s.Find("var.duration, .duration, .time")
+	durElem := selection.Find("var.duration, .duration, .time")
 	item.Duration, item.DurationSeconds = ParseDuration(CleanText(durElem.Text()))
 
-	// Get views
-	viewsElem := s.Find("var.views, .views, span.views")
+	viewsElem := selection.Find("var.views, .views, span.views")
 	item.Views, item.ViewsCount = ParseViews(CleanText(viewsElem.Text()))
 
-	// Get quality
-	item.Quality = ExtractQuality(s)
-
-	// Check for premium
-	item.IsPremium = IsPremiumContent(s, item.URL)
-
-	// Extract tags (if available in search results)
-	item.Tags = ExtractTags(s, ".tags a", ".video-tag", ".category a", "a[href*='/categories/']", "a[href*='/tags/']")
-
-	// Extract uploader/performer
-	item.Uploader = ExtractUploader(s, ".usernameWrap a", ".uploader a", ".channel a", ".pornstar a", "a[href*='/model/']", "a[href*='/pornstar/']")
-
-	return item
+	item.Quality = ExtractQuality(selection)
+	item.IsPremium = IsPremiumContent(selection, item.URL)
+	item.Tags = ExtractTags(selection, ".tags a", ".video-tag", ".category a", "a[href*='/categories/']", "a[href*='/tags/']")
+	item.Uploader = ExtractUploader(selection, ".usernameWrap a", ".uploader a", ".channel a", ".pornstar a", "a[href*='/model/']", "a[href*='/pornstar/']")
 }

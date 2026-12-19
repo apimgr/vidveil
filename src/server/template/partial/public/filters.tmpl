@@ -16,18 +16,17 @@
             <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"></polygon>
         </svg>
         <span class="filters-toggle-text">{{ t "filter.filters" }}</span>
-        <span class="filter-count hidden" id="filter-count" aria-live="polite">0</span>
     </summary>
     <div class="filters-content" id="filters-content" role="group" aria-label="{{ t "a11y.search_filters" }}">
         {{if .SelfForm}}
-        <form method="get" action="{{ path "/search" }}" class="filters-form" id="filters-form" data-action="filters-submit">
+        <form method="get" action="{{ path "/search" }}" class="filters-form" id="filters-form">
         <input type="hidden" name="q" value="{{.Query}}">
         <input type="hidden" name="engines" value="__none__">
         {{end}}
         <div class="filters-grid">
             <div class="filter-group">
                 <label for="filter-duration" class="filter-label">{{ t "filter.duration" }}</label>
-                <select id="filter-duration" name="duration" data-action="filter-change" class="filter-select">
+                <select id="filter-duration" name="duration" class="filter-select">
                     <option value=""{{if not .FilterDuration}} selected{{end}}>{{ t "filter.any" }}</option>
                     <option value="short"{{if eq .FilterDuration "short"}} selected{{end}}>{{ t "filter.under_10" }}</option>
                     <option value="medium"{{if eq .FilterDuration "medium"}} selected{{end}}>{{ t "filter.10_30" }}</option>
@@ -36,7 +35,7 @@
             </div>
             <div class="filter-group">
                 <label for="filter-quality" class="filter-label">{{ t "filter.quality" }}</label>
-                <select id="filter-quality" name="quality" data-action="filter-change" class="filter-select">
+                <select id="filter-quality" name="quality" class="filter-select">
                     <option value=""{{if not .FilterQuality}} selected{{end}}>{{ t "filter.any" }}</option>
                     <option value="4k"{{if eq .FilterQuality "4k"}} selected{{end}}>{{ t "filter.quality_4k" }}</option>
                     <option value="1080"{{if eq .FilterQuality "1080"}} selected{{end}}>{{ t "filter.quality_1080" }}</option>
@@ -45,7 +44,7 @@
             </div>
             <div class="filter-group">
                 <label for="filter-sort" class="filter-label">{{ t "filter.sort" }}</label>
-                <select id="filter-sort" name="sort" data-action="filter-change" class="filter-select">
+                <select id="filter-sort" name="sort" class="filter-select">
                     <option value=""{{if not .FilterSort}} selected{{end}}>{{ t "filter.relevance" }}</option>
                     <option value="duration-desc"{{if eq .FilterSort "duration-desc"}} selected{{end}}>{{ t "filter.longest" }}</option>
                     <option value="duration-asc"{{if eq .FilterSort "duration-asc"}} selected{{end}}>{{ t "filter.shortest" }}</option>
@@ -56,7 +55,7 @@
             {{if .ShowEngines}}
             <div class="filter-group">
                 <label for="filter-engines" class="filter-label">{{ t "filter.engines" }}</label>
-                <select id="filter-engines" name="engines" data-action="filter-change" class="filter-select">
+                <select id="filter-engines" name="engines" class="filter-select">
                     <option value="">{{ t "filter.all_engines" }}</option>
                     <option value="tier1">{{ t "filter.tier1_only" }}</option>
                     <option value="tier12">{{ t "filter.tier12" }}</option>
@@ -72,12 +71,12 @@
                     </summary>
                     <div class="source-filter-dropdown" id="source-filter-list" role="group" aria-label="{{ t "a11y.source_filter_options" }}">
                         <label class="source-option source-option--special">
-                            <input type="checkbox" id="filter-preview-first" name="preview_first" value="1"{{if .PreviewFirst}} checked{{end}} data-action="preview-first">
+                            <input type="checkbox" id="filter-preview-first" name="preview_first" value="1"{{if .PreviewFirst}} checked{{end}}>
                             <input type="hidden" name="preview_first" value="0">
                             <span class="source-option-label">{{ t "filter.preview_first" }}</span>
                         </label>
                         <label class="source-option">
-                            <input type="checkbox" id="source-all" name="engines" value="__all__"{{if .AllSourcesSelected}} checked{{end}} data-action="toggle-all-sources">
+                            <input type="checkbox" id="source-all" name="engines" value="__all__"{{if .AllSourcesSelected}} checked{{end}}>
                             <span class="source-option-label">{{ t "filter.all_sources" }}</span>
                         </label>
                         <div class="source-options" id="source-options">

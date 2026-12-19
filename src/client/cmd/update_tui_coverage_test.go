@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/apimgr/vidveil/src/common/terminal"
-	"github.com/apimgr/vidveil/src/common/theme"
 )
 
 // ── update.go ─────────────────────────────────────────────────────────────────
@@ -148,31 +147,18 @@ func TestGetTUILayoutConfig_UnknownMode_FallsBackToStandard(t *testing.T) {
 	}
 }
 
-func TestCreateTUIStylesFromPalette_DarkTheme_NoPanic(t *testing.T) {
-	palette := theme.GetColorPalette("dark")
-	styles := createTUIStylesFromPalette(palette)
-	_ = styles.Base
-	_ = styles.Title
-	_ = styles.Input
-	_ = styles.Result
-	_ = styles.Selected
-	_ = styles.Help
-	_ = styles.Status
-	_ = styles.Error
-	_ = styles.Warning
-	_ = styles.Muted
-	_ = styles.Border
-}
-
-func TestCreateTUIStylesFromPalette_LightTheme_NoPanic(t *testing.T) {
-	palette := theme.GetColorPalette("light")
-	styles := createTUIStylesFromPalette(palette)
-	_ = styles.Base
-}
-
 func TestCreateInitialTUIModel_NoPanic(t *testing.T) {
 	model := createInitialTUIModel()
 	_ = model
+}
+
+func TestTruncateTUITextFitsNarrowAndUnicodeWidths(t *testing.T) {
+	if got := truncateTUIText("東京 results", 4); got != "..." {
+		t.Fatalf("truncateTUIText narrow wide-rune value = %q, want %q", got, "...")
+	}
+	if got := truncateTUIText("abcdef", 5); got != "ab..." {
+		t.Fatalf("truncateTUIText ASCII value = %q, want %q", got, "ab...")
+	}
 }
 
 func TestTUIModel_Init_ReturnsNil(t *testing.T) {

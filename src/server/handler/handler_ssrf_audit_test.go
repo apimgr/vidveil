@@ -10,6 +10,18 @@ import (
 	"testing"
 )
 
+func usePublicProxyDNS(t *testing.T) {
+	t.Helper()
+	previousLookup := proxyHostLookup
+	proxyHostLookup = func(host string) ([]string, error) {
+		if host == "localhost" {
+			return []string{"127.0.0.1"}, nil
+		}
+		return []string{"93.184.216.34"}, nil
+	}
+	t.Cleanup(func() { proxyHostLookup = previousLookup })
+}
+
 // TestIsPrivateIP verifies the CIDR-based private/reserved address check.
 func TestIsPrivateIP(t *testing.T) {
 	cases := []struct {
@@ -42,6 +54,7 @@ func TestIsPrivateIP(t *testing.T) {
 
 // TestSSRFCheckRedirect verifies redirect-time SSRF protection.
 func TestSSRFCheckRedirect(t *testing.T) {
+	usePublicProxyDNS(t)
 	mkReq := func(rawurl string) *http.Request {
 		req, err := http.NewRequest(http.MethodGet, rawurl, nil)
 		if err != nil {

@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -23,6 +24,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/apimgr/vidveil/src/common/urlutil"
 	"github.com/apimgr/vidveil/src/config"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
@@ -45,6 +47,7 @@ type remoteLogEvent struct {
 
 type remotePipeline struct {
 	queueMu     sync.RWMutex
+	statusMu    sync.RWMutex
 	sink        string
 	queue       chan remoteLogEvent
 	batchSize   int
@@ -77,6 +80,8 @@ func (p *remotePipeline) enqueue(event remoteLogEvent) {
 }
 
 func (p *remotePipeline) deliveryStatus() (string, int, time.Time, string) {
+	p.statusMu.RLock()
+	defer p.statusMu.RUnlock()
 	state, _ := p.state.Load().(string)
 	failure, _ := p.lastFailure.Load().(string)
 	var succeeded time.Time
@@ -84,6 +89,29 @@ func (p *remotePipeline) deliveryStatus() (string, int, time.Time, string) {
 		succeeded = time.Unix(0, stamp).UTC()
 	}
 	return state, len(p.queue), succeeded, failure
+}
+
+func (p *remotePipeline) markSending() {
+	p.statusMu.Lock()
+	p.state.Store("sending")
+	p.statusMu.Unlock()
+}
+
+func (p *remotePipeline) markFailure(err error) {
+	failure := remoteFailureCode(err)
+	p.statusMu.Lock()
+	p.lastFailure.Store(failure)
+	p.state.Store("error")
+	p.statusMu.Unlock()
+}
+
+func (p *remotePipeline) markSuccess() {
+	success := time.Now().UTC().UnixNano()
+	p.statusMu.Lock()
+	p.lastFailure.Store("")
+	p.lastSuccess.Store(success)
+	p.state.Store("idle")
+	p.statusMu.Unlock()
 }
 
 func (p *remotePipeline) warn(format string, values ...interface{}) {
@@ -119,15 +147,12 @@ func (p *remotePipeline) run() {
 		if len(batch) == 0 {
 			return
 		}
-		p.state.Store("sending")
+		p.markSending()
 		if err := retryRemoteSend(p.send, batch); err != nil {
-			p.state.Store("error")
-			p.lastFailure.Store(remoteFailureCode(err))
+			p.markFailure(err)
 			p.warn("WARN remote_log.delivery_failed sink=%s error=%q\n", p.sink, sanitizeLogText(err.Error()))
 		} else {
-			p.state.Store("idle")
-			p.lastFailure.Store("")
-			p.lastSuccess.Store(time.Now().UTC().UnixNano())
+			p.markSuccess()
 		}
 		batch = batch[:0]
 	}
@@ -214,7 +239,7 @@ func (l *AppLogger) ReloadRemoteSinks(appConfig *config.AppConfig) error {
 	if remote.Loki.Enabled {
 		cfg := remote.Loki
 		if err := validateRemoteLokiConfig(cfg); err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: invalid server.logs.remote.loki setting; remote sink disabled: %v\n", err)
+			fmt.Fprintf(os.Stderr, "Warning: invalid metrics.loki setting; remote sink disabled: %v\n", err)
 		} else {
 			interval, _ := time.ParseDuration(cfg.FlushInterval)
 			lokiSink = newRemotePipeline("loki", cfg.QueueCapacity, cfg.BatchSize, interval, func(batch []remoteLogEvent) error {
@@ -226,7 +251,7 @@ func (l *AppLogger) ReloadRemoteSinks(appConfig *config.AppConfig) error {
 		cfg := remote.Syslog
 		transport, err := newRemoteSyslogTransport(cfg, appConfig.Runtime.ConfigDir)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: invalid server.logs.remote.syslog setting; remote sink disabled: %v\n", err)
+			fmt.Fprintf(os.Stderr, "Warning: invalid log.syslog setting; remote sink disabled: %v\n", err)
 		} else {
 			syslogSink = newRemotePipeline("syslog", 10000, 100, time.Second, func(batch []remoteLogEvent) error {
 				return transport.send(batch)
@@ -458,6 +483,41 @@ type lokiPushStream struct {
 }
 
 func sendLokiBatch(cfg config.RemoteLokiConfig, events []remoteLogEvent) error {
+	return sendLokiBatchWithResolver(cfg, events, defaultLokiIPLookup)
+}
+
+type lokiIPLookup func(context.Context, string) ([]netip.Addr, error)
+
+func defaultLokiIPLookup(ctx context.Context, host string) ([]netip.Addr, error) {
+	return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+}
+
+func sendLokiBatchWithResolver(cfg config.RemoteLokiConfig, events []remoteLogEvent, lookup lokiIPLookup) error {
+	body, err := encodeLokiBatchPayload(cfg, events)
+	if err != nil {
+		return err
+	}
+	request, err := newLokiPushRequest(cfg, body)
+	if err != nil {
+		return err
+	}
+	client, err := newLokiPushHTTPClient(cfg.PushURL, lookup)
+	if err != nil {
+		return fmt.Errorf("configure loki push transport: %w", err)
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		return fmt.Errorf("send loki push request: %w", err)
+	}
+	defer func() { _ = response.Body.Close() }()
+	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return remoteHTTPStatusError{statusCode: response.StatusCode}
+	}
+	return nil
+}
+
+func encodeLokiBatchPayload(cfg config.RemoteLokiConfig, events []remoteLogEvent) ([]byte, error) {
 	grouped := make(map[string]*lokiPushStream)
 	for _, event := range events {
 		labels := make(map[string]string, len(cfg.Labels)+1)
@@ -478,7 +538,7 @@ func sendLokiBatch(cfg config.RemoteLokiConfig, events []remoteLogEvent) error {
 			Fields   map[string]interface{} `json:"fields,omitempty"`
 		}{event.category, event.message, event.fields})
 		if err != nil {
-			return fmt.Errorf("encode loki log event: %w", err)
+			return nil, fmt.Errorf("encode loki log event: %w", err)
 		}
 		stream.Values = append(stream.Values, [2]string{strconv.FormatInt(event.timestamp.UnixNano(), 10), string(line)})
 	}
@@ -488,11 +548,15 @@ func sendLokiBatch(cfg config.RemoteLokiConfig, events []remoteLogEvent) error {
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {
-		return fmt.Errorf("encode loki batch: %w", err)
+		return nil, fmt.Errorf("encode loki batch: %w", err)
 	}
+	return body, nil
+}
+
+func newLokiPushRequest(cfg config.RemoteLokiConfig, body []byte) (*http.Request, error) {
 	request, err := http.NewRequestWithContext(context.Background(), http.MethodPost, cfg.PushURL, bytes.NewReader(body))
 	if err != nil {
-		return fmt.Errorf("create loki push request: %w", err)
+		return nil, fmt.Errorf("create loki push request: %w", err)
 	}
 	request.Header.Set("Content-Type", "application/json")
 	if cfg.TenantID != "" {
@@ -504,15 +568,84 @@ func sendLokiBatch(cfg config.RemoteLokiConfig, events []remoteLogEvent) error {
 	case "basic":
 		request.SetBasicAuth(cfg.Auth.Username, cfg.Auth.Password)
 	}
-	client := &http.Client{Timeout: 10 * time.Second}
-	response, err := client.Do(request)
-	if err != nil {
-		return fmt.Errorf("send loki push request: %w", err)
+	return request, nil
+}
+
+func newLokiPushHTTPClient(pushURL string, lookup lokiIPLookup) (*http.Client, error) {
+	parsed, err := url.Parse(pushURL)
+	if err != nil || parsed.Hostname() == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+		return nil, errors.New("invalid Loki push URL")
 	}
-	defer func() { _ = response.Body.Close() }()
-	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return remoteHTTPStatusError{statusCode: response.StatusCode}
+	if lookup == nil {
+		lookup = defaultLokiIPLookup
+	}
+	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
+	transport := &http.Transport{
+		Proxy:             nil,
+		DisableKeepAlives: true,
+		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+			host, port, splitErr := net.SplitHostPort(address)
+			if splitErr != nil || !strings.EqualFold(strings.TrimSuffix(host, "."), strings.TrimSuffix(parsed.Hostname(), ".")) {
+				return nil, errors.New("loki push attempted an unexpected destination")
+			}
+			addresses, lookupErr := resolveLokiPushHost(ctx, parsed.Hostname(), parsed.Scheme, lookup)
+			if lookupErr != nil {
+				return nil, lookupErr
+			}
+			var lastErr error
+			for _, ip := range addresses {
+				connection, dialErr := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+				if dialErr == nil {
+					return connection, nil
+				}
+				lastErr = dialErr
+			}
+			return nil, lastErr
+		},
+	}
+	return &http.Client{
+		Timeout:   10 * time.Second,
+		Transport: transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}, nil
+}
+
+func resolveLokiPushHost(ctx context.Context, host, scheme string, lookup lokiIPLookup) ([]netip.Addr, error) {
+	addresses, err := netip.ParseAddr(host)
+	if err == nil {
+		resolved := []netip.Addr{addresses.Unmap()}
+		if err := validateLokiPushAddresses(resolved, scheme); err != nil {
+			return nil, err
+		}
+		return resolved, nil
+	}
+	resolved, err := lookup(ctx, host)
+	if err != nil {
+		return nil, fmt.Errorf("resolve Loki push host: %w", err)
+	}
+	for index := range resolved {
+		resolved[index] = resolved[index].Unmap()
+	}
+	if err := validateLokiPushAddresses(resolved, scheme); err != nil {
+		return nil, err
+	}
+	return resolved, nil
+}
+
+func validateLokiPushAddresses(addresses []netip.Addr, scheme string) error {
+	if len(addresses) == 0 {
+		return errors.New("loki push host resolved to no addresses")
+	}
+	for _, address := range addresses {
+		allowed := urlutil.IsPublicIP(address)
+		if scheme == "http" {
+			allowed = address.IsPrivate() || address.IsLoopback()
+		}
+		if !allowed {
+			return errors.New("loki push host resolved to an address prohibited by the configured scheme")
+		}
 	}
 	return nil
 }

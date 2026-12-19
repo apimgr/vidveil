@@ -84,27 +84,27 @@ func TestEffectiveEmailConfig_ReturnsConfigValues(t *testing.T) {
 	}
 }
 
-func TestEffectiveEmailConfig_EnvVarOverridesHost(t *testing.T) {
+func TestEffectiveEmailConfigIgnoresPostFirstRunSMTPHostEnvironment(t *testing.T) {
 	t.Setenv("SMTP_HOST", "envhost.example.com")
 	cfg := config.DefaultAppConfig()
 	cfg.Server.Notifications.Email.SMTP.Host = "config-host.example.com"
 	svc := &EmailService{appConfig: cfg, templateDir: t.TempDir()}
 
 	host, _, _, _, _, _, _ := svc.effectiveEmailConfig()
-	if host != "envhost.example.com" {
-		t.Errorf("SMTP_HOST env override: host = %q, want envhost.example.com", host)
+	if host != "config-host.example.com" {
+		t.Errorf("effective host = %q, want persisted config-host.example.com", host)
 	}
 }
 
-func TestEffectiveEmailConfig_EnvVarOverridesPort(t *testing.T) {
+func TestEffectiveEmailConfigIgnoresPostFirstRunSMTPPortEnvironment(t *testing.T) {
 	t.Setenv("SMTP_PORT", "2525")
 	cfg := config.DefaultAppConfig()
 	cfg.Server.Notifications.Email.SMTP.Port = 25
 	svc := &EmailService{appConfig: cfg, templateDir: t.TempDir()}
 
 	_, port, _, _, _, _, _ := svc.effectiveEmailConfig()
-	if port != 2525 {
-		t.Errorf("SMTP_PORT env override: port = %d, want 2525", port)
+	if port != 25 {
+		t.Errorf("effective port = %d, want persisted config value 25", port)
 	}
 }
 
@@ -120,63 +120,63 @@ func TestEffectiveEmailConfig_InvalidPortEnvIgnored(t *testing.T) {
 	}
 }
 
-func TestEffectiveEmailConfig_EnvVarOverridesUsername(t *testing.T) {
+func TestEffectiveEmailConfigIgnoresPostFirstRunSMTPUsernameEnvironment(t *testing.T) {
 	t.Setenv("SMTP_USERNAME", "envuser")
 	cfg := config.DefaultAppConfig()
 	cfg.Server.Notifications.Email.SMTP.Username = "cfguser"
 	svc := &EmailService{appConfig: cfg, templateDir: t.TempDir()}
 
 	_, _, username, _, _, _, _ := svc.effectiveEmailConfig()
-	if username != "envuser" {
-		t.Errorf("SMTP_USERNAME env override: username = %q, want envuser", username)
+	if username != "cfguser" {
+		t.Errorf("effective SMTP username = %q, want persisted cfguser", username)
 	}
 }
 
-func TestEffectiveEmailConfig_EnvVarOverridesPassword(t *testing.T) {
+func TestEffectiveEmailConfigIgnoresPostFirstRunSMTPPasswordEnvironment(t *testing.T) {
 	t.Setenv("SMTP_PASSWORD", "envpass")
 	cfg := config.DefaultAppConfig()
 	cfg.Server.Notifications.Email.SMTP.Password = "cfgpass"
 	svc := &EmailService{appConfig: cfg, templateDir: t.TempDir()}
 
 	_, _, _, password, _, _, _ := svc.effectiveEmailConfig()
-	if password != "envpass" {
-		t.Errorf("SMTP_PASSWORD env override: password = %q, want envpass", password)
+	if password != "cfgpass" {
+		t.Errorf("effective SMTP password = %q, want persisted cfgpass", password)
 	}
 }
 
-func TestEffectiveEmailConfig_EnvVarOverridesTLS(t *testing.T) {
+func TestEffectiveEmailConfigIgnoresPostFirstRunSMTPTLSEnvironment(t *testing.T) {
 	t.Setenv("SMTP_TLS", "tls")
 	cfg := config.DefaultAppConfig()
 	cfg.Server.Notifications.Email.SMTP.TLS = "none"
 	svc := &EmailService{appConfig: cfg, templateDir: t.TempDir()}
 
 	_, _, _, _, _, _, tlsMode := svc.effectiveEmailConfig()
-	if tlsMode != "tls" {
-		t.Errorf("SMTP_TLS env override: tlsMode = %q, want tls", tlsMode)
+	if tlsMode != "none" {
+		t.Errorf("effective SMTP TLS mode = %q, want persisted none", tlsMode)
 	}
 }
 
-func TestEffectiveEmailConfig_EnvVarOverridesFromEmail(t *testing.T) {
+func TestEffectiveEmailConfigIgnoresPostFirstRunSMTPFromEmailEnvironment(t *testing.T) {
 	t.Setenv("SMTP_FROM_EMAIL", "env-from@example.com")
 	cfg := config.DefaultAppConfig()
 	cfg.Server.Notifications.Email.From.Email = "cfg-from@example.com"
 	svc := &EmailService{appConfig: cfg, templateDir: t.TempDir()}
 
 	_, _, _, _, fromAddr, _, _ := svc.effectiveEmailConfig()
-	if fromAddr != "env-from@example.com" {
-		t.Errorf("SMTP_FROM_EMAIL env override: fromAddr = %q, want env-from@example.com", fromAddr)
+	if fromAddr != "cfg-from@example.com" {
+		t.Errorf("effective sender address = %q, want persisted cfg-from@example.com", fromAddr)
 	}
 }
 
-func TestEffectiveEmailConfig_EnvVarOverridesFromName(t *testing.T) {
+func TestEffectiveEmailConfigIgnoresPostFirstRunSMTPFromNameEnvironment(t *testing.T) {
 	t.Setenv("SMTP_FROM_NAME", "Env App Name")
 	cfg := config.DefaultAppConfig()
 	cfg.Server.Notifications.Email.From.Name = "Config App Name"
 	svc := &EmailService{appConfig: cfg, templateDir: t.TempDir()}
 
 	_, _, _, _, _, fromName, _ := svc.effectiveEmailConfig()
-	if fromName != "Env App Name" {
-		t.Errorf("SMTP_FROM_NAME env override: fromName = %q, want Env App Name", fromName)
+	if fromName != "Config App Name" {
+		t.Errorf("effective sender name = %q, want persisted Config App Name", fromName)
 	}
 }
 

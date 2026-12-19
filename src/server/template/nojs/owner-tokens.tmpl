@@ -26,7 +26,6 @@
                     <p><code class="copy-value" data-owner-token-value>{{if .PrimaryToken.Revealed}}{{.PrimaryToken.Revealed}}{{else}}{{.PrimaryToken.TokenPrefix}}••••••••••••••••••••••••{{.PrimaryToken.Suffix}}{{end}}</code></p>
                     <p>{{ t "owner_tokens.primary_help" }}</p>
                     {{if .PrimaryToken.Revealed}}
-                    <p></p>
                     <p>{{ t "owner_tokens.shown_once" }}</p>
                     {{end}}
                     <div class="form-actions">
@@ -85,7 +84,7 @@
                         <p>{{ t "owner_tokens.restore_saved_warning" }}</p>
                         <form method="post" action="{{$.PathPrefix}}/server/preferences/token/restore">{{if .CSRFToken}}<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">{{end}}
                             <label for="owner-token-restore">{{ t "owner_tokens.primary_token" }}</label>
-                            <input class="form-input" id="owner-token-restore" name="token" type="password" autocomplete="off" placeholder="{{ t "owner_tokens.paste_hint" }}" required>
+                            <input class="form-input" id="owner-token-restore" name="token" type="password" autocomplete="off" required>
                             <button type="submit" class="btn btn-primary">{{ t "owner_tokens.restore_identity" }}</button>
                         </form>
                     </details>
@@ -118,7 +117,6 @@
                         <header><h3>{{.Name}}</h3><span class="badge {{if eq .Status "active"}}badge-success{{else if eq .Status "expired"}}badge-warning{{else}}badge-danger{{end}}">{{if eq .Status "active"}}{{ t "owner_tokens.status_active" }}{{else if eq .Status "expired"}}{{ t "owner_tokens.status_expired" }}{{else}}{{ t "owner_tokens.status_revoked" }}{{end}}</span></header>
                         <p><code class="copy-value" data-owner-token-value>{{if .Revealed}}{{.Revealed}}{{else}}{{.TokenPrefix}}••••••••••••••••••••••••{{.Suffix}}{{end}}</code></p>
                         {{if .Revealed}}
-                        <p></p>
                         <p>{{ t "owner_tokens.shown_once" }}</p>
                         {{end}}
                         <dl>
@@ -149,7 +147,7 @@
                                     <button type="submit" class="btn btn-secondary">{{ t "owner_tokens.save" }}</button>
                                 </form>
                             </details>
-                            <details class=" ">
+                            <details>
                                 <summary class="btn btn-danger">{{ t "owner_tokens.revoke" }}</summary>
                                 <form method="post" action="{{.RevokeURL}}">{{if $.CSRFToken}}<input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">{{end}}<button type="submit" class="btn btn-danger">{{ t "owner_tokens.confirm_revoke" }}</button>
                                 </form>
@@ -177,7 +175,7 @@
             <h2 class="section-card-title" id="restore-token-heading">{{ t "owner_tokens.restore_identity" }}</h2>
             <form method="post" action="{{.PathPrefix}}/server/preferences/token/restore" >{{if .CSRFToken}}<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">{{end}}
                 <label for="owner-token-restore">{{ t "owner_tokens.primary_token" }}</label>
-                <input id="owner-token-restore" name="token" type="password" autocomplete="off" placeholder="{{ t "owner_tokens.paste_hint" }}" required>
+                <input id="owner-token-restore" name="token" type="password" autocomplete="off" required>
                 <button type="submit" class="btn btn-primary">{{ t "owner_tokens.restore_identity" }}</button>
             </form>
         </section>

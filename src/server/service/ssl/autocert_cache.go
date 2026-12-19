@@ -21,45 +21,73 @@ import (
 // public certificate and private-key paths while keeping autocert account and
 // challenge state in a private auxiliary cache.
 type managedACMECache struct {
-	domain string
-	cert   string
-	key    string
-	state  autocert.DirCache
-	mu     sync.Mutex
+	configDir string
+	domains   map[string]struct{}
+	cert      string
+	key       string
+	state     autocert.DirCache
+	mu        sync.Mutex
 }
 
-func newManagedACMECache(configDir, domain string) *managedACMECache {
-	domain = normalizeACMECacheKey(domain)
-	base := filepath.Join(configDir, "ssl", "letsencrypt", domain)
-	return &managedACMECache{
-		domain: domain,
-		cert:   filepath.Join(base, "fullchain.pem"),
-		key:    filepath.Join(base, "privkey.pem"),
-		state:  autocert.DirCache(filepath.Join(configDir, "ssl", "acme-state")),
+func newManagedACMECache(configDir string, domains ...string) *managedACMECache {
+	returnCache := &managedACMECache{
+		configDir: configDir,
+		domains:   make(map[string]struct{}, len(domains)),
+		state:     autocert.DirCache(filepath.Join(configDir, "ssl", "acme-state")),
 	}
+	for _, domain := range domains {
+		domain = normalizeACMECacheKey(domain)
+		if !isManagedACMEDomain(domain) {
+			continue
+		}
+		returnCache.domains[domain] = struct{}{}
+		if returnCache.cert == "" {
+			returnCache.cert, returnCache.key = returnCache.pathsForDomain(domain)
+		}
+	}
+	return returnCache
 }
 
 func normalizeACMECacheKey(key string) string {
 	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(key)), ".")
 }
 
+func isManagedACMEDomain(domain string) bool {
+	return strings.Contains(domain, ".") && domain != "." && domain != ".." && !strings.ContainsAny(domain, `/\\`)
+}
+
+func (c *managedACMECache) pathsForDomain(domain string) (string, string) {
+	base := filepath.Join(c.configDir, "ssl", "letsencrypt", domain)
+	return filepath.Join(base, "fullchain.pem"), filepath.Join(base, "privkey.pem")
+}
+
+func (c *managedACMECache) managedPaths(key string) (string, string, bool) {
+	domain := normalizeACMECacheKey(key)
+	if _, ok := c.domains[domain]; !ok {
+		return "", "", false
+	}
+	cert, keyPath := c.pathsForDomain(domain)
+	return cert, keyPath, true
+}
+
 func (c *managedACMECache) Get(ctx context.Context, key string) ([]byte, error) {
-	if normalizeACMECacheKey(key) != c.domain {
+	certPath, keyPath, managed := c.managedPaths(key)
+	if !managed {
 		return c.state.Get(ctx, key)
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	privateKey, err := os.ReadFile(c.key)
+	privateKey, err := os.ReadFile(keyPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return nil, autocert.ErrCacheMiss
+			return c.state.Get(ctx, key)
 		}
 		return nil, fmt.Errorf("read managed certificate key: %w", err)
 	}
-	certificate, err := os.ReadFile(c.cert)
+	certificate, err := os.ReadFile(certPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return nil, autocert.ErrCacheMiss
+			return c.state.Get(ctx, key)
 		}
 		return nil, fmt.Errorf("read managed certificate chain: %w", err)
 	}
@@ -67,20 +95,33 @@ func (c *managedACMECache) Get(ctx context.Context, key string) ([]byte, error) 
 }
 
 func (c *managedACMECache) Put(ctx context.Context, key string, data []byte) (retErr error) {
-	if normalizeACMECacheKey(key) != c.domain {
+	certPath, keyPath, managed := c.managedPaths(key)
+	if !managed {
 		return c.state.Put(ctx, key, data)
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	keyData, certificateData, err := validateManagedCertificate(data)
+	if err != nil {
+		return err
+	}
+	return persistManagedCertificate(certPath, keyPath, keyData, certificateData)
+}
+
+func validateManagedCertificate(data []byte) ([]byte, []byte, error) {
 	block, remainder := pem.Decode(data)
 	if block == nil || !strings.Contains(block.Type, "PRIVATE") || len(bytes.TrimSpace(remainder)) == 0 {
-		return fmt.Errorf("autocert returned an invalid certificate cache value")
+		return nil, nil, fmt.Errorf("autocert returned an invalid certificate cache value")
 	}
 	keyData := pem.EncodeToMemory(block)
 	if _, err := tls.X509KeyPair(remainder, keyData); err != nil {
-		return fmt.Errorf("autocert returned a mismatched certificate and private key: %w", err)
+		return nil, nil, fmt.Errorf("autocert returned a mismatched certificate and private key: %w", err)
 	}
-	keyTemp, err := stagePrivateFile(c.key, keyData)
+	return keyData, remainder, nil
+}
+
+func persistManagedCertificate(certPath, keyPath string, keyData, certificateData []byte) (retErr error) {
+	keyTemp, err := stagePrivateFile(keyPath, keyData)
 	if err != nil {
 		log.Printf("ERROR: failed to stage managed ACME private key: %v", err)
 		return fmt.Errorf("stage managed certificate key: %w", err)
@@ -90,7 +131,7 @@ func (c *managedACMECache) Put(ctx context.Context, key string, data []byte) (re
 			retErr = errors.Join(retErr, fmt.Errorf("remove staged managed certificate key: %w", err))
 		}
 	}()
-	certTemp, err := stagePrivateFile(c.cert, remainder)
+	certTemp, err := stagePrivateFile(certPath, certificateData)
 	if err != nil {
 		log.Printf("ERROR: failed to stage managed ACME certificate chain: %v", err)
 		return fmt.Errorf("stage managed certificate chain: %w", err)
@@ -100,20 +141,20 @@ func (c *managedACMECache) Put(ctx context.Context, key string, data []byte) (re
 			retErr = errors.Join(retErr, fmt.Errorf("remove staged managed certificate chain: %w", err))
 		}
 	}()
-	previousKey, keyReadErr := os.ReadFile(c.key)
+	previousKey, keyReadErr := os.ReadFile(keyPath)
 	hadPreviousKey := keyReadErr == nil
 	if keyReadErr != nil && !errors.Is(keyReadErr, os.ErrNotExist) {
 		return fmt.Errorf("preserve managed certificate key: %w", keyReadErr)
 	}
-	if err := os.Rename(keyTemp, c.key); err != nil {
+	if err := os.Rename(keyTemp, keyPath); err != nil {
 		return fmt.Errorf("replace managed certificate key: %w", err)
 	}
-	if err := os.Rename(certTemp, c.cert); err != nil {
+	if err := os.Rename(certTemp, certPath); err != nil {
 		rollbackErr := error(nil)
 		if hadPreviousKey {
-			rollbackErr = writePrivateFile(c.key, previousKey)
+			rollbackErr = writePrivateFile(keyPath, previousKey)
 		} else {
-			rollbackErr = os.Remove(c.key)
+			rollbackErr = os.Remove(keyPath)
 			if errors.Is(rollbackErr, os.ErrNotExist) {
 				rollbackErr = nil
 			}
@@ -125,17 +166,19 @@ func (c *managedACMECache) Put(ctx context.Context, key string, data []byte) (re
 }
 
 func (c *managedACMECache) Delete(ctx context.Context, key string) error {
-	if normalizeACMECacheKey(key) != c.domain {
+	certPath, keyPath, managed := c.managedPaths(key)
+	if !managed {
 		return c.state.Delete(ctx, key)
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for _, path := range []string{c.cert, c.key} {
+	var removeErr error
+	for _, path := range []string{certPath, keyPath} {
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("remove managed certificate file: %w", err)
+			removeErr = errors.Join(removeErr, fmt.Errorf("remove managed certificate file: %w", err))
 		}
 	}
-	return nil
+	return errors.Join(removeErr, c.state.Delete(ctx, key))
 }
 
 func writePrivateFile(path string, data []byte) (retErr error) {

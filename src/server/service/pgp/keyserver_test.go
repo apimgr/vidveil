@@ -268,7 +268,7 @@ func TestUpdateKeyserversPublished(t *testing.T) {
 	db := newTestDB(t)
 	created := time.Now().UTC().Truncate(time.Second)
 	if _, err := pgpTestExec(db,
-		`INSERT INTO pgp_keypair (fingerprint, created_at, expires_at) VALUES (?, ?, ?)`,
+		`INSERT INTO security_pgp_key_metadata (fingerprint, created_at, expires_at) VALUES (?, ?, ?)`,
 		"FFFF", created, created.Add(DefaultValidity),
 	); err != nil {
 		t.Fatalf("insert: %v", err)
@@ -278,7 +278,7 @@ func TestUpdateKeyserversPublished(t *testing.T) {
 		t.Fatalf("UpdateKeyserversPublished: %v", err)
 	}
 	var raw string
-	if err := pgpTestQueryRow(db, `SELECT keyservers_published FROM pgp_keypair WHERE fingerprint = 'FFFF'`).Scan(&raw); err != nil {
+	if err := pgpTestQueryRow(db, `SELECT keyservers_published FROM security_pgp_key_metadata WHERE fingerprint = 'FFFF'`).Scan(&raw); err != nil {
 		t.Fatalf("scan: %v", err)
 	}
 	var got []KeyserverState
@@ -298,6 +298,6 @@ func TestUpdateKeyserversPublishedNoTable(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 	if err := UpdateKeyserversPublished(db, nil); err == nil {
-		t.Fatal("expected error updating without pgp_keypair table")
+		t.Fatal("expected error updating without security_pgp_key_metadata table")
 	}
 }

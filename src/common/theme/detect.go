@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"strconv"
 	"strings"
 )
 
@@ -27,27 +28,41 @@ func DetectSystemDark() bool {
 
 // detectLinuxDark checks for dark theme on Linux
 func detectLinuxDark() bool {
-	// Check GNOME/GTK
-	if theme := os.Getenv("GTK_THEME"); theme != "" {
-		return strings.Contains(strings.ToLower(theme), "dark")
-	}
-	// Prefer explicit desktop hints before querying GNOME, which may be
-	// installed even when the active session uses another desktop environment.
-	if theme := os.Getenv("QT_QPA_PLATFORMTHEME"); theme != "" {
-		return strings.Contains(strings.ToLower(theme), "dark")
-	}
-	if colorScheme := os.Getenv("COLOR_SCHEME"); colorScheme != "" {
-		return strings.Contains(strings.ToLower(colorScheme), "dark")
-	}
+	cmd := exec.Command("gsettings", "get", "org.gnome.desktop.interface", "color-scheme")
+	output, err := cmd.Output()
+	return linuxThemeIsDark(output, err)
+}
 
-	// Try gsettings for GNOME
-	cmd := exec.Command("gsettings", "get", "org.gnome.desktop.interface", "gtk-theme")
-	if output, err := cmd.Output(); err == nil {
-		return strings.Contains(strings.ToLower(string(output)), "dark")
+func linuxThemeIsDark(output []byte, err error) bool {
+	if err != nil {
+		return true
 	}
+	return strings.Contains(strings.ToLower(string(output)), "dark")
+}
 
-	// Default to dark for terminals (most developers prefer dark)
-	return true
+// DetectTerminalDark reads the terminal background index from COLORFGBG.
+func DetectTerminalDark() bool {
+	fields := strings.Split(os.Getenv("COLORFGBG"), ";")
+	background, err := strconv.Atoi(fields[len(fields)-1])
+	if err != nil || background < 0 || background > 15 {
+		return true
+	}
+	return background <= 6
+}
+
+// ResolveTerminalTheme resolves the configured TUI theme to a concrete palette.
+func ResolveTerminalTheme(mode string) string {
+	switch mode {
+	case "dark", "light":
+		return mode
+	case "system":
+		if DetectTerminalDark() {
+			return "dark"
+		}
+		return "light"
+	default:
+		return "dark"
+	}
 }
 
 // detectMacOSDark checks for dark mode on macOS

@@ -29,22 +29,22 @@ func RunLoginCommand(args []string) error {
 	// Get server address
 	serverURL := cliConfig.Server.Address
 	if serverURL == "" {
-		fmt.Print("Server URL: ")
+		fmt.Print(translateCLIMessage("output.login.server_prompt"))
 		input, _ := reader.ReadString('\n')
 		serverURL = strings.TrimSpace(input)
 		if serverURL == "" {
-			return NewExitError(ExitUsage, fmt.Errorf("server URL is required"))
+			return NewExitError(ExitUsage, fmt.Errorf("%s", translateCLIMessage("error.login.server_required")))
 		}
 	} else {
-		fmt.Printf("Server URL: %s\n", serverURL)
+		fmt.Println(translateCLIMessage("output.login.server", "url", serverURL))
 	}
 
 	// Get token
-	fmt.Print("API Token: ")
+	fmt.Print(translateCLIMessage("output.login.token_prompt"))
 	input, _ := reader.ReadString('\n')
 	apiTokenInput := strings.TrimSpace(input)
 	if apiTokenInput == "" {
-		return NewExitError(ExitUsage, fmt.Errorf("token is required"))
+		return NewExitError(ExitUsage, fmt.Errorf("%s", translateCLIMessage("error.login.token_required")))
 	}
 
 	if err := validateCLIServerURL(serverURL); err != nil {
@@ -56,10 +56,10 @@ func RunLoginCommand(args []string) error {
 	tokenFileLocation := paths.TokenFile()
 	configFileLocation := getCLIConfigFilePath()
 
-	fmt.Printf("\nLogged in successfully!\n")
-	fmt.Printf("  Server: %s\n", serverURL)
-	fmt.Printf("  Token saved to: %s\n", tokenFileLocation)
-	fmt.Printf("  Config saved to: %s\n", configFileLocation)
+	fmt.Printf("\n%s\n", translateCLIMessage("output.login.success"))
+	fmt.Println(translateCLIMessage("output.login.server", "url", serverURL))
+	fmt.Println(translateCLIMessage("output.login.token_saved", "path", tokenFileLocation))
+	fmt.Println(translateCLIMessage("output.login.config_saved", "path", configFileLocation))
 	return nil
 }
 
@@ -139,23 +139,5 @@ func saveCLIServerConfiguration(serverURL, apiTokenInput string) error {
 // printLoginCommandHelp prints help for the login command
 // Per AI.md PART 1: Function names MUST reveal intent - "loginHelp" is ambiguous
 func printLoginCommandHelp() {
-	fmt.Printf(`Save API token for future use
-
-Usage:
-  %s login
-
-This command prompts for:
-  - Server URL (if not already configured)
-  - API Token
-
-The token is saved securely to %s
-The server URL is saved to the selected config file (default: %s)
-
-You can also use environment variables or flags:
-  VIDVEIL_SERVER_PRIMARY Server URL
-  DOMAIN, PORT           Server host and optional port
-  VIDVEIL_TOKEN          API token
-  TOKEN                  API token fallback
-  --token-file      Read token from a file
-`, BinaryName, paths.TokenFile(), paths.ConfigFile())
+	fmt.Println(translateCLIMessage("help.login", "binary", BinaryName, "token_path", paths.TokenFile(), "config_path", paths.ConfigFile()))
 }

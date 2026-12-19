@@ -1,24 +1,27 @@
 #!/usr/bin/env bash
-# @@License : WTFPL
+# @@License : MIT
 # Vidveil Integration Tests - Docker Runtime
 # Per AI.md PART 28: Testing & Development
 
-set -euo pipefail
+set -eo pipefail
 
 if [ "$#" -gt 0 ]; then
   echo "Usage: $0" >&2
   exit 2
 fi
 
-DOCKER_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+DOCKER_SCRIPT_PATH="${BASH_SOURCE[0]}"
+if [[ "${DOCKER_SCRIPT_PATH}" != */* ]]; then DOCKER_SCRIPT_PATH="$(command -v -- "${DOCKER_SCRIPT_PATH}")"; fi
+DOCKER_SCRIPT_DIR="$(cd -- "${DOCKER_SCRIPT_PATH%/*}" && pwd -P)"
 DOCKER_PROJECT_ROOT="$(cd "${DOCKER_SCRIPT_DIR}/.." && pwd)"
 DOCKER_REMOTE_URL="$(git -C "${DOCKER_PROJECT_ROOT}" remote get-url origin 2>/dev/null || true)"
 DOCKER_PROJECT_NAME="$(sed -n 's/^project_name:[[:space:]]*//p' "${DOCKER_PROJECT_ROOT}/IDEA.md" | head -n1 | tr -d '[:space:]')"
 DOCKER_PROJECT_ORG="$(sed -n 's/^project_org:[[:space:]]*//p' "${DOCKER_PROJECT_ROOT}/IDEA.md" | head -n1 | tr -d '[:space:]')"
 DOCKER_INTERNAL_NAME="$(sed -n 's/^internal_name:[[:space:]]*//p' "${DOCKER_PROJECT_ROOT}/IDEA.md" | head -n1 | tr -d '[:space:]')"
 if [ -z "${DOCKER_REMOTE_URL}" ]; then
-  DOCKER_PROJECT_NAME="${DOCKER_PROJECT_NAME:-$(basename "${DOCKER_PROJECT_ROOT}")}"
-  DOCKER_PROJECT_ORG="${DOCKER_PROJECT_ORG:-$(basename "$(dirname "${DOCKER_PROJECT_ROOT}")")}"
+  DOCKER_PROJECT_NAME="${DOCKER_PROJECT_NAME:-${DOCKER_PROJECT_ROOT##*/}}"
+  DOCKER_PROJECT_PARENT="${DOCKER_PROJECT_ROOT%/*}"
+  DOCKER_PROJECT_ORG="${DOCKER_PROJECT_ORG:-${DOCKER_PROJECT_PARENT##*/}}"
 else
   DOCKER_REMOTE_NAME="${DOCKER_REMOTE_URL##*/}"
   DOCKER_REMOTE_NAME="${DOCKER_REMOTE_NAME%.git}"
@@ -64,6 +67,7 @@ DOCKER_CONTAINER_REGISTRY="${DOCKER_TEMP_DIR}/containers"
 touch "${DOCKER_CONTAINER_REGISTRY}"
 mkdir -p "${DOCKER_TEMP_DIR}/config" "${DOCKER_TEMP_DIR}/data"
 mkdir -p "${DOCKER_TEMP_DIR}/tmp"
+chmod 0755 "${DOCKER_TEMP_DIR}"
 chmod 0700 "${DOCKER_TEMP_DIR}/config" "${DOCKER_TEMP_DIR}/data"
 mkdir -p "${DOCKER_TEMP_DIR}/config/yaml.d"
 cat >"${DOCKER_TEMP_DIR}/config/server.yml" <<'EOF'
@@ -85,23 +89,23 @@ server:
     allowlist:
       - cidr: 127.0.0.1/32
         description: Local Docker integration test client
-  rate_limit:
-    read:
-      requests: 5000
-      window: 60
-    write:
-      requests: 5000
-      window: 60
-    health:
-      requests: 5000
-      window: 60
-    strict:
-      requests: 5000
-      window: 60
-    auth_failures:
-      requests: 1000
-      window: 60
-    global_burst: 10000
+limit:
+  read:
+    requests: 5000
+    window: 60
+  write:
+    requests: 5000
+    window: 60
+  health:
+    requests: 5000
+    window: 60
+  strict:
+    requests: 5000
+    window: 60
+  auth_failures:
+    requests: 1000
+    window: 60
+  global_burst: 10000
 EOF
 DOCKER_GO_CACHE="${GO_CACHE:-${DOCKER_PROJECT_TMP_DIR}/go/mod}"
 DOCKER_GO_BUILD="${GO_BUILD:-${DOCKER_PROJECT_TMP_DIR}/go/build}"
@@ -109,23 +113,35 @@ mkdir -p "${DOCKER_GO_CACHE}" "${DOCKER_GO_BUILD}"
 # ShellCheck does not count the indirect EXIT trap invocation.
 # shellcheck disable=SC2329
 __cleanup_docker_test_artifacts() {
-  local container_name
+  local exit_status=$? container_name
   if [ -f "${DOCKER_CONTAINER_REGISTRY}" ]; then
     while IFS= read -r container_name; do
       [ -n "${container_name}" ] || continue
       if __docker_resource_matches_run container "${container_name}"; then
+        if [ "${exit_status}" -ne 0 ]; then
+          printf 'Docker test logs for %s (last 100 lines):\n' "${container_name}" >&2
+          timeout -k 5 "${VIDVEIL_EXEC_TIMEOUT:-60}" docker logs --tail 100 "${container_name}" 2>&1 |
+            sed -E \
+              -e 's/((Admin )?[Tt]oken[^:]*: ).*/\1xxxxx/' \
+              -e 's/(Bearer[[:space:]]+)[^[:space:]]+/\1xxxxx/Ig' \
+              -e 's/((token|password|secret)[=:][[:space:]]*)[^[:space:],"]+/\1xxxxx/Ig' \
+              -e 's/(adm|own)_[A-Za-z0-9]+/xxxxx/g' >&2 || true
+        fi
         timeout -k 5 30 docker stop "${container_name}" >/dev/null 2>&1 || true
+        timeout -k 5 30 docker rm "${container_name}" >/dev/null 2>&1 || true
       fi
     done <"${DOCKER_CONTAINER_REGISTRY}"
   fi
   rm -r -- "${DOCKER_TEMP_DIR}"
+  return "${exit_status}"
 }
 # ShellCheck does not follow calls from the cleanup function used by EXIT.
 # shellcheck disable=SC2329
 __docker_resource_matches_run() {
   local kind="$1" name="$2" label=""
   [ "${kind}" = container ] || return 1
-  label=$(timeout -k 5 "${DOCKER_EXEC_TIMEOUT:-60}" docker inspect --format '{{ index .Config.Labels "vidveil.test-run" }}' "${name}" 2>/dev/null || true)
+  label=$(timeout -k 5 "${VIDVEIL_EXEC_TIMEOUT:-60}" docker inspect \
+    --format '{{ index .Config.Labels "vidveil.test-run" }}' "${name}" 2>/dev/null || true)
   [ "${label}" = "${DOCKER_TEST_SUFFIX}" ]
 }
 trap __cleanup_docker_test_artifacts EXIT
@@ -169,12 +185,12 @@ __docker_run() {
 }
 
 __docker_exec() {
-  timeout -k 5 "${DOCKER_EXEC_TIMEOUT:-60}" docker exec "$@"
+  timeout -k 5 "${VIDVEIL_EXEC_TIMEOUT:-60}" docker exec "$@"
 }
 
 __health_json() {
-  __docker_exec "${DOCKER_TEST_CONTAINER}" curl -q -LSsff --max-time 10 \
-    -H 'Accept: application/json' "http://localhost:8080/server/healthz"
+  __docker_exec "${DOCKER_TEST_CONTAINER}" curl -q -LSsff --max-time 30 \
+    -H 'Accept: application/json' "http://localhost:8080/server/healthz" 2>/dev/null || true
 }
 
 __overlay_value() {
@@ -182,32 +198,34 @@ __overlay_value() {
 }
 
 __check_overlay_pending_contract() {
-  local overlay="$1" status="" expected_check=""
-  status="$(__overlay_value "${overlay}" status)"
+  local overlay="$1" status="" expected_check="" overlay_json="" running="" hostname="" health_check=""
+  overlay_json="$(__health_json)"
+  status="$(printf '%s' "${overlay_json}" | jq -r ".features.${overlay}.status // empty")"
   if [ "${status}" = healthy ]; then
     __pass "${overlay} became healthy during the pending-state check"
-    return
+    return 0
   fi
   case "${status}" in
     starting) expected_check=ok ;;
     unavailable) expected_check=degraded ;;
     *)
       __fail "${overlay} is neither healthy nor in a valid pending state (${status:-missing})"
-      return
+      return 0
       ;;
   esac
-  if [ "$(__overlay_value "${overlay}" running)" != false ]; then
-    __fail "${overlay} is not healthy but reports running"
+  running="$(printf '%s' "${overlay_json}" | jq -r ".features.${overlay} | if has(\"running\") then (.running | tostring) else \"missing\" end")"
+  if [ "${running}" != false ]; then
+    __fail "${overlay} state is inconsistent (status=${status:-missing}, running=${running:-missing})"
   else
     __pass "${overlay} pending state reports not running"
   fi
-  if [ -n "$(__overlay_value "${overlay}" hostname)" ]; then
+  hostname="$(printf '%s' "${overlay_json}" | jq -r ".features.${overlay}.hostname // empty")"
+  if [ -n "${hostname}" ]; then
     __fail "${overlay} pending state exposes a hostname"
   else
     __pass "${overlay} pending state has no hostname"
   fi
-  local health_check
-  health_check="$(__health_json | __docker_exec -i "${DOCKER_TEST_CONTAINER}" jq -r ".checks.${overlay} // empty")"
+  health_check="$(printf '%s' "${overlay_json}" | jq -r ".checks.${overlay} // empty")"
   if [ "${health_check}" = "${expected_check}" ]; then
     __pass "checks.${overlay} matches ${status} state (${expected_check})"
   else
@@ -230,18 +248,18 @@ __check_overlay_health() {
 
   if [ "${enabled}" != true ]; then
     __fail "${overlay} is not enabled in the application container"
-    return
+    return 0
   fi
   case "${status}" in
     starting | healthy | unavailable) __pass "${overlay} enabled status is valid (${status})" ;;
     *)
       __fail "${overlay} enabled status is invalid (${status:-missing})"
-      return
+      return 0
       ;;
   esac
   if [ "${overlay}" = i2p ] && [ "${provider}" != i2pd ]; then
     __fail "I2P provider is not i2pd (${provider:-missing})"
-    return
+    return 0
   fi
 
   if ! __docker_exec "${DOCKER_TEST_CONTAINER}" curl -q -LSsff --connect-timeout 3 --max-time 5 \
@@ -369,13 +387,17 @@ DOCKER_VERSION="${VERSION:-$(tr -d '[:space:]' <"${DOCKER_PROJECT_ROOT}/release.
 DOCKER_VERSION="${DOCKER_VERSION:-${DOCKER_COMMIT_ID}}"
 DOCKER_OFFICIAL_SITE="${OFFICIAL_SITE:-}"
 if [ -f "${DOCKER_PROJECT_ROOT}/site.txt" ]; then
-  DOCKER_OFFICIAL_SITE="$(cat "${DOCKER_PROJECT_ROOT}/site.txt")"
+  DOCKER_OFFICIAL_SITE="$(<"${DOCKER_PROJECT_ROOT}/site.txt")"
 fi
 DOCKER_BUILD_LDFLAGS="-X main.Version=${DOCKER_VERSION} -X main.CommitID=${DOCKER_COMMIT_ID} -X main.BuildEpoch=${DOCKER_BUILD_EPOCH} -X main.OfficialSite=${DOCKER_OFFICIAL_SITE}"
-DOCKER_CLI_LDFLAGS="-X main.ProjectName=${DOCKER_PROJECT_NAME} -X main.Version=${DOCKER_VERSION} -X main.CommitID=${DOCKER_COMMIT_ID} -X main.BuildEpoch=${DOCKER_BUILD_EPOCH} -X main.OfficialSite=${DOCKER_OFFICIAL_SITE}"
+DOCKER_CLI_LDFLAGS="-X main.ProjectName=${DOCKER_PROJECT_NAME} -X main.Version=${DOCKER_VERSION}"
+DOCKER_CLI_LDFLAGS+=" -X main.CommitID=${DOCKER_COMMIT_ID}"
+DOCKER_CLI_LDFLAGS+=" -X main.BuildEpoch=${DOCKER_BUILD_EPOCH}"
+DOCKER_CLI_LDFLAGS+=" -X main.OfficialSite=${DOCKER_OFFICIAL_SITE}"
 DOCKER_BUILD_CONTAINER="${DOCKER_PROJECT_NAME}-${DOCKER_TEST_SUFFIX}"
 printf '%s\n' "${DOCKER_BUILD_CONTAINER}" >>"${DOCKER_CONTAINER_REGISTRY}"
 mkdir -p "${DOCKER_BIN_DIR}"
+chmod 0755 "${DOCKER_BIN_DIR}"
 # ShellCheck does not expand variables that must be evaluated inside the toolchain container.
 # shellcheck disable=SC2016
 timeout -k 30 "${DOCKER_TIMEOUT}" docker run --rm --no-healthcheck \
@@ -395,12 +417,14 @@ timeout -k 30 "${DOCKER_TIMEOUT}" docker run --rm --no-healthcheck \
   -e BUILD_LDFLAGS="${DOCKER_BUILD_LDFLAGS}" -e CLI_LDFLAGS="${DOCKER_CLI_LDFLAGS}" \
   casjaysdev/go:latest sh -c 'set -eu; go mod download; go run ./src/specgen --check --output-dir "$RUN_DIR/generated-api"; \
     go build -buildvcs=false -gcflags "all=-N -l" -ldflags "$BUILD_LDFLAGS" -o "/build/$PROJECT_NAME" ./src; \
-    if [ -d src/client ]; then go build -buildvcs=false -gcflags "all=-N -l" -ldflags "$CLI_LDFLAGS" -o "/build/$PROJECT_NAME-cli" ./src/client; fi'
+    if [ -d src/client ]; then go build -buildvcs=false -gcflags "all=-N -l" -ldflags "$CLI_LDFLAGS" -o "/build/$PROJECT_NAME-cli" ./src/client; fi; \
+    bash tests/installer_test.sh'
 if [ ! -f "${DOCKER_BIN_DIR}/${DOCKER_PROJECT_NAME}" ]; then
   echo -e "${DOCKER_RED}x Build failed${DOCKER_NC}"
   exit 1
 fi
 __pass "Server and CLI binaries built successfully"
+__pass "Installer rejects platforms without release artifacts"
 
 # Step 3: Test server binary info
 __info "Testing server binary..."
@@ -457,21 +481,24 @@ rm -- "${DOCKER_TEMP_DIR}/myveil-cli"
 
 # Step 6: Start the binary in an Alpine application container per PART 28/31
 __info "Starting vidveil server..."
-if timeout -k 5 "${DOCKER_EXEC_TIMEOUT:-60}" docker container inspect "${DOCKER_TEST_CONTAINER}" >/dev/null 2>&1; then
+if timeout -k 5 "${VIDVEIL_EXEC_TIMEOUT:-60}" docker container inspect \
+  "${DOCKER_TEST_CONTAINER}" >/dev/null 2>&1; then
   echo "ERROR: refusing to replace existing container ${DOCKER_TEST_CONTAINER}" >&2
   exit 73
 fi
 printf '%s\n' "${DOCKER_TEST_CONTAINER}" >>"${DOCKER_CONTAINER_REGISTRY}"
-timeout -k 30 "${DOCKER_TIMEOUT}" docker run -d --rm --no-healthcheck \
+timeout -k 30 "${DOCKER_TIMEOUT}" docker run -d --no-healthcheck \
   --name "${DOCKER_TEST_CONTAINER}" \
   --label "vidveil.test-run=${DOCKER_TEST_SUFFIX}" \
   --memory="${DOCKER_MEM}" --cpus="${DOCKER_CPUS}" --cpu-shares="${DOCKER_CPU_SHARES}" \
   -v "${DOCKER_TEMP_DIR}":/app \
   -v "${DOCKER_TEMP_DIR}/config":/config \
   -v "${DOCKER_TEMP_DIR}/data":/data \
-  -e TMPDIR=/app/tmp \
+  -e VIDVEIL_UPDATE_ATTEMPT= \
   alpine:latest \
-  sh -c "apk add --no-cache curl bash file jq tor i2pd tzdata ca-certificates >/dev/null 2>&1 && /app/bin/${DOCKER_PROJECT_NAME} --address 0.0.0.0 --port 8080 --mode development --config /config --data /data"
+  sh -c "apk add --no-cache curl bash file jq tor i2pd tzdata ca-certificates >/dev/null 2>&1 && \\
+    /app/bin/${DOCKER_PROJECT_NAME} --address 0.0.0.0 --port 8080 \\
+      --mode development --config /config --data /data"
 
 sleep 3
 
@@ -482,7 +509,11 @@ __info "Waiting for server to be ready..."
 DOCKER_RETRIES=60
 DOCKER_SERVER_READY=false
 while [ "$DOCKER_RETRIES" -gt 0 ]; do
-  DOCKER_HEALTH_STATUS=$(__docker_exec "${DOCKER_TEST_CONTAINER}" curl -q -LSsf -o /dev/null -w "%{http_code}" "http://localhost:8080/server/healthz" 2>/dev/null || true)
+  DOCKER_HEALTH_STATUS=$(
+    __docker_exec "${DOCKER_TEST_CONTAINER}" curl -q -LSsf \
+      --connect-timeout 3 --max-time 5 -o /dev/null -w "%{http_code}" \
+      "http://localhost:8080/server/healthz" 2>/dev/null || true
+  )
   if [ "${DOCKER_HEALTH_STATUS}" = 200 ]; then
     DOCKER_SERVER_READY=true
     break
@@ -492,8 +523,16 @@ while [ "$DOCKER_RETRIES" -gt 0 ]; do
 done
 if [ "$DOCKER_SERVER_READY" != "true" ]; then
   echo -e "${DOCKER_RED}x Server did not become ready within 60 seconds${DOCKER_NC}" >&2
-  timeout -k 5 "${DOCKER_EXEC_TIMEOUT:-60}" docker logs "${DOCKER_TEST_CONTAINER}" 2>/dev/null |
-    sed -E 's/(adm|own)_[A-Za-z0-9]{32}/\1_[REDACTED]/g' >&2 || true
+  timeout -k 5 "${VIDVEIL_EXEC_TIMEOUT:-60}" docker inspect \
+    --format 'Container state: {{.State.Status}} (exit {{.State.ExitCode}})' \
+    "${DOCKER_TEST_CONTAINER}" >&2 2>/dev/null || true
+  timeout -k 5 "${VIDVEIL_EXEC_TIMEOUT:-60}" docker logs \
+    "${DOCKER_TEST_CONTAINER}" 2>/dev/null |
+    sed -E \
+      -e 's/((Admin )?[Tt]oken[^:]*: ).*/\1xxxxx/' \
+      -e 's/(Bearer[[:space:]]+)[^[:space:]]+/\1xxxxx/Ig' \
+      -e 's/((token|password|secret)[=:][[:space:]]*)[^[:space:],"]+/\1xxxxx/Ig' \
+      -e 's/(adm|own)_[A-Za-z0-9]+/xxxxx/g' >&2 || true
   exit 1
 fi
 
@@ -535,13 +574,22 @@ if [ "${AUTH_MISSING_STATUS}" = 401 ]; then
 else
   __fail "Auth check missing-token status was ${AUTH_MISSING_STATUS}"
 fi
-AUTH_INVALID_STATUS=$(__docker_exec "${DOCKER_TEST_CONTAINER}" curl -q -LSsf -o /dev/null -w "%{http_code}" -H 'Authorization: Bearer invalid-token' "http://localhost:8080/api/v1/server/auth/check" 2>/dev/null || true)
+AUTH_INVALID_STATUS=$(
+  __docker_exec "${DOCKER_TEST_CONTAINER}" curl -q -LSsf -o /dev/null \
+    -w "%{http_code}" -H 'Authorization: Bearer invalid-token' \
+    "http://localhost:8080/api/v1/server/auth/check" 2>/dev/null || true
+)
 if [ "${AUTH_INVALID_STATUS}" = 401 ]; then
   __pass "Auth check rejects invalid bearer token"
 else
   __fail "Auth check invalid-token status was ${AUTH_INVALID_STATUS}"
 fi
-AUTH_OPERATOR_KIND=$(__docker_exec "${DOCKER_TEST_CONTAINER}" curl -q -LSsff -H 'Accept: application/json' -H "Authorization: Bearer ${OPERATOR_TOKEN}" "http://localhost:8080/api/v1/server/auth/check" | __docker_exec -i "${DOCKER_TEST_CONTAINER}" jq -r '.data.kind // empty' 2>/dev/null || true)
+AUTH_OPERATOR_KIND=$(
+  __docker_exec "${DOCKER_TEST_CONTAINER}" curl -q -LSsff \
+    -H 'Accept: application/json' -H "Authorization: Bearer ${OPERATOR_TOKEN}" \
+    "http://localhost:8080/api/v1/server/auth/check" |
+    __docker_exec -i "${DOCKER_TEST_CONTAINER}" jq -r '.data.kind // empty' 2>/dev/null || true
+)
 if [ "${AUTH_OPERATOR_KIND}" = operator ]; then
   __pass "Auth check accepts server.token"
 else
@@ -550,7 +598,11 @@ fi
 
 # Issue one isolated owner token through the documented public endpoint for
 # authenticated CLI coverage; keep it out of stdout and never persist it.
-OWNER_TOKEN_RESPONSE=$(__docker_exec "${DOCKER_TEST_CONTAINER}" curl -q -LSsf --max-time 30 -H 'Accept: application/json' -w "\n%{http_code}" -X POST "http://localhost:8080/api/v1/server/preferences/tokens/primary" 2>/dev/null || true)
+OWNER_TOKEN_RESPONSE=$(
+  __docker_exec "${DOCKER_TEST_CONTAINER}" curl -q -LSsf --max-time 30 \
+    -H 'Accept: application/json' -w "\n%{http_code}" -X POST \
+    "http://localhost:8080/api/v1/server/preferences/tokens/primary" 2>/dev/null || true
+)
 OWNER_TOKEN_STATUS=$(printf '%s\n' "${OWNER_TOKEN_RESPONSE}" | tail -n1)
 OWNER_TOKEN=$(printf '%s\n' "${OWNER_TOKEN_RESPONSE}" | sed '$d' | __docker_exec -i "${DOCKER_TEST_CONTAINER}" jq -r '.data.owner_token // empty' 2>/dev/null || true)
 unset OWNER_TOKEN_RESPONSE
@@ -559,7 +611,12 @@ if [ "${OWNER_TOKEN_STATUS}" = 201 ] && [[ "${OWNER_TOKEN}" =~ ^own_[A-Za-z0-9]{
 else
   __fail "Primary owner-token issuance did not return a valid token"
 fi
-AUTH_OWNER_KIND=$(__docker_exec "${DOCKER_TEST_CONTAINER}" curl -q -LSsff -H 'Accept: application/json' -H "Authorization: Bearer ${OWNER_TOKEN}" "http://localhost:8080/api/v1/server/auth/check" | __docker_exec -i "${DOCKER_TEST_CONTAINER}" jq -r '.data.kind // empty' 2>/dev/null || true)
+AUTH_OWNER_KIND=$(
+  __docker_exec "${DOCKER_TEST_CONTAINER}" curl -q -LSsff \
+    -H 'Accept: application/json' -H "Authorization: Bearer ${OWNER_TOKEN}" \
+    "http://localhost:8080/api/v1/server/auth/check" |
+    __docker_exec -i "${DOCKER_TEST_CONTAINER}" jq -r '.data.kind // empty' 2>/dev/null || true
+)
 if [ "${AUTH_OWNER_KIND}" = owner ]; then
   __pass "Auth check accepts primary owner token"
 else
@@ -576,8 +633,12 @@ fi
 
 CLI_BIN="/app/bin/${DOCKER_PROJECT_NAME}-cli"
 CLI_HOME="/tmp/${DOCKER_INTERNAL_NAME}-cli-home-${DOCKER_TEST_SUFFIX}"
+CLI_BAD_TOKEN_HOME="/tmp/${DOCKER_INTERNAL_NAME}-cli-bad-token-home-${DOCKER_TEST_SUFFIX}"
 CLI_HEALTH_STATUS=0
-CLI_HEALTH_OUTPUT=$(__docker_exec "${DOCKER_TEST_CONTAINER}" env "HOME=${CLI_HOME}" "${CLI_BIN}" --server http://localhost:8080 --token "${OWNER_TOKEN}" health 2>&1) || CLI_HEALTH_STATUS=$?
+CLI_HEALTH_OUTPUT=$(
+  __docker_exec "${DOCKER_TEST_CONTAINER}" env "HOME=${CLI_HOME}" \
+    "${CLI_BIN}" --server http://localhost:8080 --token "${OWNER_TOKEN}" health 2>&1
+) || CLI_HEALTH_STATUS=$?
 if [ "${CLI_HEALTH_STATUS}" -eq 0 ] && grep -q -- 'Server is healthy' <<<"${CLI_HEALTH_OUTPUT}"; then
   __pass "CLI health command checks the running server"
 else
@@ -588,7 +649,10 @@ if __docker_exec "${DOCKER_TEST_CONTAINER}" env "HOME=${CLI_HOME}" "${CLI_BIN}" 
 else
   __fail "CLI engines read command failed with an API token"
 fi
-if __docker_exec "${DOCKER_TEST_CONTAINER}" env "HOME=${CLI_HOME}" "${CLI_BIN}" --server http://localhost:8080 --token "${OWNER_TOKEN}" favorites add --url https://example.test/vidveil-cli-check --title VidVeil-CLI-Integration >/dev/null 2>&1; then
+if __docker_exec "${DOCKER_TEST_CONTAINER}" env "HOME=${CLI_HOME}" \
+  "${CLI_BIN}" --server http://localhost:8080 --token "${OWNER_TOKEN}" \
+  favorites add --url https://example.test/vidveil-cli-check \
+  --title VidVeil-CLI-Integration >/dev/null 2>&1; then
   __pass "CLI favorites write command uses an API token"
 else
   __fail "CLI favorites write command failed with an API token"
@@ -599,13 +663,21 @@ if [[ "${CLI_FAVORITES}" == *VidVeil-CLI-Integration* ]]; then
 else
   __fail "CLI favorites read command omitted the saved item"
 fi
-CLI_BAD_TOKEN_OUTPUT=$(__docker_exec "${DOCKER_TEST_CONTAINER}" env "HOME=${CLI_HOME}" "${CLI_BIN}" --server http://localhost:8080 --token invalid-token favorites list 2>&1 || true)
+CLI_BAD_TOKEN_OUTPUT=$(
+  __docker_exec "${DOCKER_TEST_CONTAINER}" env "HOME=${CLI_BAD_TOKEN_HOME}" \
+    "${CLI_BIN}" --server http://localhost:8080 --token invalid-token \
+    favorites list 2>&1 || true
+)
 if [[ "${CLI_BAD_TOKEN_OUTPUT}" == *401* || "${CLI_BAD_TOKEN_OUTPUT}" == *UNAUTHORIZED* || "${CLI_BAD_TOKEN_OUTPUT}" == *unauthorized* ]]; then
   __pass "CLI reports a clear error for an invalid API token"
 else
   __fail "CLI invalid-token failure did not include a clear authentication error: ${CLI_BAD_TOKEN_OUTPUT}"
 fi
-unset OWNER_TOKEN OPERATOR_TOKEN AUTH_OPERATOR_KIND AUTH_OWNER_KIND OPERATOR_ROUTE OPERATOR_NO_TOKEN_STATUS OPERATOR_WRONG_TOKEN_STATUS OPERATOR_OWNER_TOKEN_STATUS OPERATOR_VALID_TOKEN_STATUS OPERATOR_QUERY_TOKEN_STATUS CLI_HOME CLI_FAVORITES CLI_BAD_TOKEN_OUTPUT
+unset OWNER_TOKEN OPERATOR_TOKEN AUTH_OPERATOR_KIND AUTH_OWNER_KIND \
+  OPERATOR_ROUTE OPERATOR_NO_TOKEN_STATUS OPERATOR_WRONG_TOKEN_STATUS \
+  OPERATOR_OWNER_TOKEN_STATUS OPERATOR_VALID_TOKEN_STATUS \
+  OPERATOR_QUERY_TOKEN_STATUS CLI_HOME CLI_BAD_TOKEN_HOME CLI_FAVORITES \
+  CLI_BAD_TOKEN_OUTPUT
 
 # Step 8: Test VidVeil-specific endpoints
 __info "Testing vidveil-specific endpoints..."
@@ -726,7 +798,10 @@ fi
 
 # Step 15: Test comprehensive content negotiation (PART 28 — ALL routes ALL headers)
 __info "Running comprehensive content negotiation tests..."
-EXEC_PREFIX="timeout -k 5 ${DOCKER_EXEC_TIMEOUT:-60} docker exec ${DOCKER_TEST_CONTAINER}" BASE_URL="http://localhost:8080" "${DOCKER_SCRIPT_DIR}/test_content_negotiation.sh" || DOCKER_TESTS_FAILED=$((DOCKER_TESTS_FAILED + 1))
+EXEC_PREFIX="timeout -k 5 ${VIDVEIL_EXEC_TIMEOUT:-60} docker exec ${DOCKER_TEST_CONTAINER}" \
+  BASE_URL="http://localhost:8080" \
+  "${DOCKER_SCRIPT_DIR}/test_content_negotiation.sh" ||
+  DOCKER_TESTS_FAILED=$((DOCKER_TESTS_FAILED + 1))
 
 # Step 16: Test shell completions (PART 8 - built into binary)
 __info "Testing shell completions..."
@@ -763,6 +838,61 @@ for shell_name in bash zsh fish; do
     __fail "CLI shell completions: ${shell_name}"
   fi
 done
+
+# Step 17: Exercise generated completion scripts in every supported shell.
+__info "Running shell completion behavior tests..."
+COMPLETION_TEST_DIR="${DOCKER_TEMP_DIR}/completion"
+mkdir -p "${COMPLETION_TEST_DIR}/tmp" "${COMPLETION_TEST_DIR}/bin"
+chmod 0700 "${COMPLETION_TEST_DIR}/tmp"
+if __docker_run \
+  -v "${DOCKER_PROJECT_ROOT}:/app:ro" \
+  -v "${COMPLETION_TEST_DIR}:/completion" \
+  -v "${DOCKER_GO_CACHE}:/usr/local/share/go/pkg/mod" \
+  -v "${DOCKER_GO_BUILD}:/usr/local/share/go/cache" \
+  -w /app \
+  -e CGO_ENABLED=0 \
+  -e GOFLAGS=-buildvcs=false \
+  -e GOMODCACHE=/usr/local/share/go/pkg/mod \
+  -e GOCACHE=/usr/local/share/go/cache \
+  -e TMPDIR=/completion/tmp \
+  casjaysdev/go:latest sh -c '
+    go test -c -o /completion/server-completion.test ./src/app &&
+      go test -c -o /completion/client-completion.test ./src/client/cmd
+  '; then
+  if __docker_run \
+    -v "${COMPLETION_TEST_DIR}:/completion" \
+    -w /completion \
+    alpine:3.25 sh -c '
+      set -eu
+      apk add --no-cache bash zsh fish >/dev/null
+      export VIDVEIL_COMPLETION_SHELLS_REQUIRED=bash,zsh,fish TMPDIR=/completion/tmp
+      ./server-completion.test -test.run="^TestServerShellCompletionScriptsExecuteBothOrders$"
+      ./client-completion.test -test.run="^TestShellCompletionScriptsExecuteBothOrders$"
+    '; then
+    __pass "Completion behavior: bash, zsh, fish"
+  else
+    __fail "Completion behavior: bash, zsh, fish"
+  fi
+  if __docker_run \
+    -v "${COMPLETION_TEST_DIR}:/completion" \
+    --entrypoint /bin/sh \
+    mcr.microsoft.com/powershell:latest -c '
+      set -eu
+      ln -s /usr/bin/pwsh /completion/bin/powershell
+      export PATH=/completion/bin:/usr/bin:/bin \
+        VIDVEIL_COMPLETION_SHELLS_REQUIRED=powershell,pwsh TMPDIR=/completion/tmp
+      /completion/server-completion.test \
+        -test.run="^TestServerShellCompletionScriptsExecuteBothOrders$"
+      /completion/client-completion.test \
+        -test.run="^TestShellCompletionScriptsExecuteBothOrders$"
+    '; then
+    __pass "Completion behavior: powershell, pwsh"
+  else
+    __fail "Completion behavior: powershell, pwsh"
+  fi
+else
+  __fail "Compile shell completion behavior tests"
+fi
 
 # Final Summary
 echo

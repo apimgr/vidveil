@@ -2,6 +2,7 @@
 package server
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -10,6 +11,7 @@ import (
 	"embed"
 	"encoding/base64"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"net"
@@ -18,6 +20,7 @@ import (
 	"os"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -34,6 +37,7 @@ import (
 	"github.com/apimgr/vidveil/src/common/i18n"
 	"github.com/apimgr/vidveil/src/common/netutil"
 	"github.com/apimgr/vidveil/src/common/outsan"
+	"github.com/apimgr/vidveil/src/common/servertiming"
 	sharedtheme "github.com/apimgr/vidveil/src/common/theme"
 	"github.com/apimgr/vidveil/src/common/version"
 	"github.com/apimgr/vidveil/src/config"
@@ -50,6 +54,7 @@ import (
 	"github.com/apimgr/vidveil/src/server/service/database"
 	"github.com/apimgr/vidveil/src/server/service/email"
 	"github.com/apimgr/vidveil/src/server/service/engine"
+	geoipservice "github.com/apimgr/vidveil/src/server/service/geoip"
 	"github.com/apimgr/vidveil/src/server/service/health"
 	"github.com/apimgr/vidveil/src/server/service/ipblock"
 	"github.com/apimgr/vidveil/src/server/service/logging"
@@ -78,6 +83,10 @@ type GeoIPBlocker interface {
 	IsBlocked(ipStr string) bool
 }
 
+type geoIPLogLookup interface {
+	Lookup(ip string) *geoipservice.GeoIPResult
+}
+
 type GeoIPRequestBlocker interface {
 	IsBlockedForRequest(ipStr string, isTor bool) bool
 }
@@ -101,41 +110,45 @@ type TLSProvider interface {
 
 // Server represents the HTTP server
 type Server struct {
-	appConfig          *config.AppConfig
-	configDir          string
-	dataDir            string
-	engineMgr          *engine.EngineManager
-	migrationMgr       MigrationManager
-	scheduler          *scheduler.Scheduler
-	logger             *logging.AppLogger
-	router             *chi.Mux
-	apiRoutes          *apiroute.Registry
-	srv                *http.Server
-	windowLimiter      *ratelimit.WindowLimiter
-	tokenActionLimiter *ratelimit.RateLimiter
-	searchHandler      *handler.SearchHandler
-	submitOnce         *SubmitOnceStore
-	metrics            *handler.ServerMetrics
-	serverHandler      *handler.ServerHandler
-	emailService       *email.EmailService
-	activeRequests     atomic.Int64
-	maxActiveRequests  atomic.Int64
-	notifyDispatcher   *notify.Dispatcher
-	brandingImages     *branding.ImageCache
-	brandingCtx        context.Context
-	brandingCancel     context.CancelFunc
-	brandingRefreshWG  sync.WaitGroup
-	databaseMonitor    alertcheck.DatabaseMonitor
-	diskMonitor        alertcheck.DiskMonitor
-	serversMu          sync.Mutex
-	servers            []*http.Server
+	appConfig                    *config.AppConfig
+	configDir                    string
+	dataDir                      string
+	engineMgr                    *engine.EngineManager
+	migrationMgr                 MigrationManager
+	scheduler                    *scheduler.Scheduler
+	logger                       *logging.AppLogger
+	router                       *chi.Mux
+	apiRoutes                    *apiroute.Registry
+	srv                          *http.Server
+	windowLimiter                *ratelimit.WindowLimiter
+	tokenActionLimiter           *ratelimit.RateLimiter
+	searchHandler                *handler.SearchHandler
+	submitOnce                   *SubmitOnceStore
+	metrics                      *handler.ServerMetrics
+	serverHandler                *handler.ServerHandler
+	emailService                 *email.EmailService
+	activeRequests               atomic.Int64
+	maxActiveRequests            atomic.Int64
+	databaseDegradedNotified     atomic.Bool
+	databaseDegradedEmailSent    atomic.Bool
+	databaseDegradedLastNotified atomic.Int64
+	notifyDispatcher             *notify.Dispatcher
+	brandingImages               *branding.ImageCache
+	brandingCtx                  context.Context
+	brandingCancel               context.CancelFunc
+	brandingRefreshWG            sync.WaitGroup
+	databaseMonitor              alertcheck.DatabaseMonitor
+	diskMonitor                  alertcheck.DiskMonitor
+	serversMu                    sync.Mutex
+	servers                      []*http.Server
 	// stored for Onion-Location middleware
 	torSvc handler.TorStatusChecker
 	// internal loopback-only Tor control channel per AI.md PART 31
 	torControl TorControl
 	// geoip for country blocking middleware per AI.md PART 19
-	geoIPBlocker GeoIPBlocker
-	geoIPCache   geoIPCacheMetadataProvider
+	geoIPBlocker   GeoIPBlocker
+	geoIPLogLookup geoIPLogLookup
+	geoIPCache     geoIPCacheMetadataProvider
 	// blocklist for IP/domain blocklist middleware per AI.md PART 11
 	ipBlocklist    IPBlocklistChecker
 	blocklistCache blocklistCacheSummaryProvider
@@ -200,9 +213,6 @@ func permissionsPolicyHeader() string {
 		}
 		features[feature] = value
 	}
-	for _, feature := range []string{"attribution-reporting", "browsing-topics"} {
-		features[feature] = "()"
-	}
 	for _, feature := range []string{"autoplay", "encrypted-media", "fullscreen", "payment", "picture-in-picture", "publickey-credentials-get", "storage-access"} {
 		features[feature] = "(self)"
 	}
@@ -220,6 +230,23 @@ func permissionsPolicyHeader() string {
 
 // NewServer creates a new server instance
 func NewServer(appConfig *config.AppConfig, configDir, dataDir string, engineMgr *engine.EngineManager, migrationMgr MigrationManager, sched *scheduler.Scheduler, logger *logging.AppLogger) *Server {
+	s := newServerState(appConfig, configDir, dataDir, engineMgr, migrationMgr, sched, logger)
+	s.ApplyDebugSettings()
+	s.maxActiveRequests.Store(int64(config.EffectiveMaxActiveRequests(appConfig.Server.Limits.MaxActiveRequests)))
+	s.initializeServerDatabaseSecrets()
+	s.configureServerRateLimiters()
+	s.initializeBrandingImageCache()
+	s.startBrandingImageRefresh()
+	s.registerBuiltInServerTasks()
+	s.RefreshOperatorTokenHash()
+	urlvar.GlobalResolver().SetConfig(urlvar.URLVarsConfigFromAppConfig(appConfig))
+	urlvar.GlobalResolver().SetAppConfig(appConfig)
+	s.setupMiddleware()
+	s.setupRoutes()
+	return s
+}
+
+func newServerState(appConfig *config.AppConfig, configDir, dataDir string, engineMgr *engine.EngineManager, migrationMgr MigrationManager, sched *scheduler.Scheduler, logger *logging.AppLogger) *Server {
 	if len(appConfig.Server.I18N.AvailableLanguages) > 0 {
 		i18n.GlobalTranslator().SetAvailableLocales(appConfig.Server.I18N.AvailableLanguages)
 	}
@@ -241,15 +268,24 @@ func NewServer(appConfig *config.AppConfig, configDir, dataDir string, engineMgr
 		tokenActionLimiter: ratelimit.NewRateLimiter(true, 10, 15*60),
 		submitOnce:         NewSubmitOnceStore(appConfig.Server.Session.CookieName),
 	}
-	s.maxActiveRequests.Store(int64(config.EffectiveMaxActiveRequests(appConfig.Server.Limits.MaxActiveRequests)))
-	if migrationMgr != nil && migrationMgr.GetAppDatabase() != nil {
-		s.secretsMgr = secret.NewManager(migrationMgr.GetAppDatabase())
+	return s
+}
+
+func (s *Server) initializeServerDatabaseSecrets() {
+	if s.migrationMgr == nil {
+		return
 	}
+	if db := s.migrationMgr.GetAppDatabase(); db != nil {
+		s.secretsMgr = secret.NewManager(db)
+	}
+}
+
+func (s *Server) configureServerRateLimiters() {
 	var counterDB *database.AppDatabase
-	if migrationMgr != nil {
-		counterDB = migrationMgr.GetAppDatabase()
+	if s.migrationMgr != nil {
+		counterDB = s.migrationMgr.GetAppDatabase()
 	}
-	s.windowLimiter = ratelimit.NewWindowLimiter(counterDB, appConfig.Server.RateLimit, appConfig.Server.Cache, func(r *http.Request) (string, string) {
+	s.windowLimiter = ratelimit.NewWindowLimiter(counterDB, s.appConfig.Server.RateLimit, s.appConfig.Server.Cache, func(r *http.Request) (string, string) {
 		clientIP := urlvar.ResolveClientIP(r)
 		identity := clientIP
 		if isI2PBackendRequest(r) {
@@ -274,19 +310,25 @@ func NewServer(appConfig *config.AppConfig, configDir, dataDir string, engineMgr
 		}
 		return identity, clientIP
 	})
-	s.windowLimiter.SetReportLimits(appConfig.Web.Reports.RateLimitPerMinute, appConfig.Web.Reports.RateLimitPerIPBurst)
-	s.windowLimiter.SetLogger(logger)
+	s.windowLimiter.SetReportLimits(s.appConfig.Web.Reports.RateLimitPerMinute, s.appConfig.Web.Reports.RateLimitPerIPBurst)
+	s.windowLimiter.SetLogger(s.logger)
 	s.tokenActionLimiter.SetAllowFunc(func(identity string) bool { return s.windowLimiter.AllowStrict(identity) })
-	s.brandingImages = branding.NewImageCache(config.GetAppPaths(configDir, dataDir).Data, branding.ImageSources{
-		Logo:    appConfig.Server.Branding.Logo,
-		Favicon: appConfig.Server.Branding.Favicon,
-		OGImage: appConfig.Server.SEO.OGImage,
+}
+
+func (s *Server) initializeBrandingImageCache() {
+	s.brandingImages = branding.NewImageCache(config.GetAppPaths(s.configDir, s.dataDir).Data, branding.ImageSources{
+		Logo:    s.appConfig.Server.Branding.Logo,
+		Favicon: s.appConfig.Server.Branding.Favicon,
+		OGImage: s.appConfig.Server.SEO.OGImage,
 	})
 	if defaultOG, err := embeddedFS.ReadFile("static/icons/icon-512.png"); err != nil {
 		log.Printf("branding default OpenGraph image could not be read")
 	} else if err := s.brandingImages.SeedDefaultOG(defaultOG); err != nil {
 		log.Printf("branding default OpenGraph image could not be cached")
 	}
+}
+
+func (s *Server) startBrandingImageRefresh() {
 	brandingCtx, brandingCancel := context.WithCancel(context.Background())
 	s.brandingCtx = brandingCtx
 	s.brandingCancel = brandingCancel
@@ -310,92 +352,113 @@ func NewServer(appConfig *config.AppConfig, configDir, dataDir string, engineMgr
 			}
 		}
 	}()
-	if sched != nil {
-		databaseSchedule := appConfig.Server.Schedule.Tasks["database_check"].Schedule
-		if databaseSchedule == "" {
-			databaseSchedule = "@every 1m"
+}
+
+func (s *Server) registerBuiltInServerTasks() {
+	if s.scheduler != nil {
+		s.registerDatabaseCheckTask()
+		s.registerDiskCheckTask()
+		s.registerSecurityCleanupTask()
+		s.registerCSRFSecretRotationTask()
+	}
+}
+
+func (s *Server) registerDatabaseCheckTask() {
+	sched := s.scheduler
+	databaseSchedule := s.appConfig.Server.Schedule.Tasks["database_check"].Schedule
+	if databaseSchedule == "" {
+		databaseSchedule = "@every 1m"
+	}
+	if err := sched.RegisterTask("database_check", "Database Connection Check", "Probe the database and notify after consecutive failures", databaseSchedule, func(ctx context.Context) error {
+		return s.runDatabaseCheck(ctx)
+	}); err != nil {
+		if s.logger != nil {
+			s.logger.Error("database check task registration failed", map[string]interface{}{"error": err.Error()})
 		}
-		if err := sched.RegisterTask("database_check", "Database Connection Check", "Probe the database and notify after consecutive failures", databaseSchedule, func(ctx context.Context) error {
-			return s.runDatabaseCheck(ctx)
-		}); err != nil {
+	} else if !s.appConfig.Server.Notifications.DatabaseError.Enabled {
+		if err := sched.DisableTask("database_check"); err != nil {
 			if s.logger != nil {
-				s.logger.Error("database check task registration failed", map[string]interface{}{"error": err.Error()})
-			}
-		} else if !appConfig.Server.Notifications.DatabaseError.Enabled {
-			if err := sched.DisableTask("database_check"); err != nil {
-				if s.logger != nil {
-					s.logger.Error("database check task disable failed", map[string]interface{}{"error": err.Error()})
-				}
-			}
-		}
-		diskSchedule := appConfig.Server.Schedule.Tasks["disk_check"].Schedule
-		if diskSchedule == "" {
-			diskSchedule = "@every 5m"
-		}
-		if err := sched.RegisterTask("disk_check", "Disk Space Check", "Check data, log, and backup filesystem usage", diskSchedule, func(ctx context.Context) error {
-			return s.runDiskCheck(ctx)
-		}); err != nil {
-			if s.logger != nil {
-				s.logger.Error("disk check task registration failed", map[string]interface{}{"error": err.Error()})
-			}
-		} else if !appConfig.Server.Notifications.DiskLow.Enabled {
-			if err := sched.DisableTask("disk_check"); err != nil {
-				if s.logger != nil {
-					s.logger.Error("disk check task disable failed", map[string]interface{}{"error": err.Error()})
-				}
-			}
-		}
-		if err := sched.RegisterTask("security_cleanup", "Security Report Cleanup", "Delete expired reports and old audit mirror rows", "30 3 * * *", func(ctx context.Context) error {
-			if _, err := pgp.CleanupRetiredPrivateKey(configDir, time.Now().UTC()); err != nil {
-				return err
-			}
-			if s.migrationMgr == nil || s.migrationMgr.GetAppDatabase() == nil {
-				return nil
-			}
-			if _, err := secret.RetirePreviousEncryptionKey(ctx, s.migrationMgr.GetAppDatabase(), time.Now().UTC()); err != nil {
-				return err
-			}
-			deleted, err := secreport.CleanupClosedReports(ctx, s.migrationMgr.GetAppDatabase(), appConfig.Server.Security.Reports.RetentionDays, time.Now().UTC())
-			if err == nil && deleted > 0 {
-				log.Printf("deleted %d expired security reports", deleted)
-			}
-			if err != nil {
-				return err
-			}
-			db := s.migrationMgr.GetAppDatabase()
-			removed, err := cleanupAuditMirrorRows(ctx, db, time.Now())
-			if err != nil {
-				return err
-			}
-			if removed > 0 {
-				log.Printf("deleted %d old audit log mirror rows", removed)
-			}
-			return nil
-		}); err != nil {
-			log.Printf("security report cleanup task registration failed: %v", err)
-		}
-		if s.secretsMgr != nil {
-			if err := sched.RegisterTask("csrf_secret_rotation", "CSRF Secret Rotation", "Rotate the CSRF token HMAC secret every 180 days", "@daily", func(ctx context.Context) error {
-				rotated, err := s.secretsMgr.RotateIfDue(ctx, secret.CSRFTokenSecret, 180*24*time.Hour)
-				if err == nil && rotated {
-					log.Printf("CSRF token secret rotated after reaching its 180-day age")
-				}
-				return err
-			}); err != nil {
-				log.Printf("CSRF secret rotation task registration failed: %v", err)
+				s.logger.Error("database check task disable failed", map[string]interface{}{"error": err.Error()})
 			}
 		}
 	}
-	s.RefreshOperatorTokenHash()
+}
 
-	// Wire app config into the URL resolver for trusted proxy gate and Tor detection
-	// per AI.md PART 12. Must be called before setupMiddleware uses the resolver.
-	urlvar.GlobalResolver().SetAppConfig(appConfig)
+func (s *Server) registerDiskCheckTask() {
+	sched := s.scheduler
+	diskSchedule := s.appConfig.Server.Schedule.Tasks["disk_check"].Schedule
+	if diskSchedule == "" {
+		diskSchedule = "@every 5m"
+	}
+	if err := sched.RegisterTask("disk_check", "Disk Space Check", "Check data, log, and backup filesystem usage", diskSchedule, func(ctx context.Context) error {
+		return s.runDiskCheck(ctx)
+	}); err != nil {
+		if s.logger != nil {
+			s.logger.Error("disk check task registration failed", map[string]interface{}{"error": err.Error()})
+		}
+	} else if !s.appConfig.Server.Notifications.DiskLow.Enabled {
+		if err := sched.DisableTask("disk_check"); err != nil {
+			if s.logger != nil {
+				s.logger.Error("disk check task disable failed", map[string]interface{}{"error": err.Error()})
+			}
+		}
+	}
+}
 
-	s.setupMiddleware()
-	s.setupRoutes()
+func (s *Server) registerSecurityCleanupTask() {
+	sched := s.scheduler
+	configDir := s.configDir
+	cleanupSchedule := s.appConfig.Server.Schedule.Tasks["security_cleanup"].Schedule
+	if cleanupSchedule == "" {
+		cleanupSchedule = "30 3 * * *"
+	}
+	if err := sched.RegisterTask("security_cleanup", "Security Report Cleanup", "Delete expired reports and old audit mirror rows", cleanupSchedule, func(ctx context.Context) error {
+		if _, err := pgp.CleanupRetiredPrivateKey(configDir, time.Now().UTC()); err != nil {
+			return err
+		}
+		if s.migrationMgr == nil || s.migrationMgr.GetAppDatabase() == nil {
+			return nil
+		}
+		if _, err := secret.RetirePreviousEncryptionKey(ctx, s.migrationMgr.GetAppDatabase(), time.Now().UTC()); err != nil {
+			return err
+		}
+		if _, err := secret.RetireExpiredPreviousSecrets(ctx, s.migrationMgr.GetAppDatabase(), time.Now().UTC()); err != nil {
+			return err
+		}
+		deleted, err := secreport.CleanupClosedReports(ctx, s.migrationMgr.GetAppDatabase(), s.appConfig.Server.Security.Reports.RetentionDays, time.Now().UTC())
+		if err == nil && deleted > 0 {
+			log.Printf("deleted %d expired security reports", deleted)
+		}
+		if err != nil {
+			return err
+		}
+		db := s.migrationMgr.GetAppDatabase()
+		removed, err := cleanupAuditMirrorRows(ctx, db, time.Now())
+		if err != nil {
+			return err
+		}
+		if removed > 0 {
+			log.Printf("deleted %d old audit log mirror rows", removed)
+		}
+		return nil
+	}); err != nil {
+		log.Printf("security report cleanup task registration failed: %v", err)
+	}
+}
 
-	return s
+func (s *Server) registerCSRFSecretRotationTask() {
+	sched := s.scheduler
+	if s.secretsMgr != nil {
+		if err := sched.RegisterTask("csrf_secret_rotation", "CSRF Secret Rotation", "Rotate the CSRF token HMAC secret every 180 days", "@daily", func(ctx context.Context) error {
+			rotated, err := s.secretsMgr.RotateIfDue(ctx, secret.CSRFTokenSecret, 180*24*time.Hour)
+			if err == nil && rotated {
+				log.Printf("CSRF token secret rotated after reaching its 180-day age")
+			}
+			return err
+		}); err != nil {
+			log.Printf("CSRF secret rotation task registration failed: %v", err)
+		}
+	}
 }
 
 // RefreshBrandingImages reloads configured sources and refreshes the local
@@ -414,6 +477,9 @@ func (s *Server) RefreshBrandingImages(ctx context.Context) error {
 
 func (s *Server) runDatabaseCheck(ctx context.Context) error {
 	if !s.appConfig.Server.Notifications.DatabaseError.Enabled {
+		return nil
+	}
+	if s.migrationMgr != nil && s.migrationMgr.GetAppDatabase() != nil && s.migrationMgr.GetAppDatabase().RemoteFallbackActive(ctx) {
 		return nil
 	}
 	var probeErr error
@@ -455,6 +521,112 @@ func (s *Server) runDatabaseCheck(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+func (s *Server) handleDatabaseMirrorLifecycle(event string, details map[string]interface{}) {
+	if s == nil {
+		return
+	}
+	since, _ := details["since"].(string)
+	errorText, _ := details["error"].(string)
+	if errorText == "" {
+		errorText = "remote database connection failed"
+	}
+	errorText = safeNotificationText(errorText)
+	switch event {
+	case "db.degraded", "db.degraded_repeat":
+		s.handleDatabaseMirrorDegraded(event, since, errorText)
+	case "db.recovered":
+		s.handleDatabaseMirrorRecovered(details)
+	}
+}
+
+func (s *Server) handleDatabaseMirrorDegraded(event, since, errorText string) {
+	message := fmt.Sprintf("Database degraded: the remote database is unreachable (%s); running from the local SQLite mirror. Fix the remote database now: writes are kept locally and synced when it returns.", errorText)
+	log.Printf("%s", message)
+	if s.logger != nil {
+		s.logger.Error(message, map[string]interface{}{"event": event, "since": since, "error": errorText})
+	}
+	if s.appConfig == nil || !s.appConfig.Server.Notifications.DatabaseError.Enabled {
+		return
+	}
+	if event == "db.degraded" {
+		s.notifyDatabaseMirrorDegraded(message, since, errorText)
+		return
+	}
+	s.notifyDatabaseMirrorDegradedRepeat(message, since, errorText)
+}
+
+func (s *Server) notifyDatabaseMirrorDegraded(message, since, errorText string) {
+	if s.databaseDegradedNotified.CompareAndSwap(false, true) && s.notifyDispatcher != nil {
+		s.notifyDispatcher.Send(context.Background(), notify.RoleAdmin, notify.Payload{
+			Event: "admin.database_error", Subject: "Database connection problem", Body: message, Severity: notify.SeverityCritical,
+		})
+	}
+	if s.databaseDegradedLastNotified.Load() == 0 {
+		s.databaseDegradedLastNotified.CompareAndSwap(0, time.Now().UTC().Unix())
+	}
+	if s.emailService == nil || !s.emailService.TransportAvailable() || s.appConfig.Server.Contact.Admin.Email == "" || !s.databaseDegradedEmailSent.CompareAndSwap(false, true) {
+		return
+	}
+	if err := s.emailService.Send("database_error", s.appConfig.Server.Contact.Admin.Email, map[string]string{"since": since, "error": errorText}); err != nil {
+		s.databaseDegradedEmailSent.Store(false)
+		if s.logger != nil {
+			s.logger.Warn("database problem notification email failed", map[string]interface{}{"error": err.Error()})
+		}
+	}
+}
+
+func (s *Server) notifyDatabaseMirrorDegradedRepeat(message, since, errorText string) {
+	repeat := parseDuration(s.appConfig.Server.Notifications.DatabaseError.Repeat, 24*time.Hour)
+	now := time.Now().UTC().Unix()
+	last := s.databaseDegradedLastNotified.Load()
+	if last != 0 && now-last < int64(repeat/time.Second) {
+		return
+	}
+	s.databaseDegradedLastNotified.Store(now)
+	if s.notifyDispatcher != nil {
+		s.notifyDispatcher.Send(context.Background(), notify.RoleAdmin, notify.Payload{
+			Event: "admin.database_error", Subject: "Database connection problem", Body: message, Severity: notify.SeverityCritical,
+		})
+	}
+	if s.emailService != nil && s.emailService.TransportAvailable() && s.appConfig.Server.Contact.Admin.Email != "" {
+		if err := s.emailService.Send("database_error", s.appConfig.Server.Contact.Admin.Email, map[string]string{"since": since, "error": errorText}); err != nil && s.logger != nil {
+			s.logger.Warn("database problem notification email failed", map[string]interface{}{"error": err.Error()})
+		}
+	}
+}
+
+func (s *Server) handleDatabaseMirrorRecovered(details map[string]interface{}) {
+	s.databaseDegradedNotified.Store(false)
+	s.databaseDegradedEmailSent.Store(false)
+	s.databaseDegradedLastNotified.Store(0)
+	if s.logger != nil {
+		s.logger.Info("Database connection recovered, mirror synced", details)
+	}
+	if s.appConfig == nil || !s.appConfig.Server.Notifications.DatabaseError.Enabled {
+		return
+	}
+	variables := map[string]string{
+		"duration":  stringField(details, "duration"),
+		"replayed":  fmt.Sprint(details["replayed_writes"]),
+		"conflicts": fmt.Sprint(details["conflicts"]),
+	}
+	if s.notifyDispatcher != nil {
+		s.notifyDispatcher.Send(context.Background(), notify.RoleAdmin, notify.Payload{
+			Event: "admin.database_recovered", Subject: "Database recovered", Body: fmt.Sprintf("The remote database is back and the local mirror is synchronized after %s. Replayed writes: %s. Conflicts (remote values kept): %s.", variables["duration"], variables["replayed"], variables["conflicts"]), Severity: notify.SeverityInfo,
+		})
+	}
+	if s.emailService != nil && s.emailService.TransportAvailable() && s.appConfig.Server.Contact.Admin.Email != "" {
+		if err := s.emailService.Send("database_recovered", s.appConfig.Server.Contact.Admin.Email, variables); err != nil && s.logger != nil {
+			s.logger.Warn("database recovery notification email failed", map[string]interface{}{"error": err.Error()})
+		}
+	}
+}
+
+func stringField(values map[string]interface{}, key string) string {
+	value, _ := values[key].(string)
+	return value
 }
 
 func (s *Server) runDiskCheck(context.Context) error {
@@ -507,7 +679,11 @@ func safeNotificationError(err error) string {
 	if err == nil {
 		return "unknown database error"
 	}
-	fields := logging.SanitizeLogFields(map[string]interface{}{"error": err.Error()})
+	return safeNotificationText(err.Error())
+}
+
+func safeNotificationText(message string) string {
+	fields := logging.SanitizeLogFields(map[string]interface{}{"error": message})
 	if safe, ok := fields["error"].(string); ok {
 		return safe
 	}
@@ -605,6 +781,9 @@ func (s *Server) SetRuntimeSMTP(host string, port int) {
 func (s *Server) SetEmailTransportAvailable(available bool) {
 	if s.emailService != nil {
 		s.emailService.SetTransportAvailable(available)
+		if available && s.migrationMgr != nil && s.migrationMgr.GetAppDatabase() != nil {
+			s.migrationMgr.GetAppDatabase().SetMirrorLifecycleHandler(s.handleDatabaseMirrorLifecycle)
+		}
 	}
 }
 
@@ -688,6 +867,70 @@ func (s *Server) NotifySSLExpiring(domain string, days int, expiry time.Time) {
 	}
 }
 
+// NotifySSLRenewed records a successful certificate renewal and sends its
+// optional operator email when the configured event switch is enabled.
+func (s *Server) NotifySSLRenewed(domain string, validUntil time.Time) {
+	if s.appConfig == nil {
+		return
+	}
+	if s.logger != nil {
+		s.logger.Info("SSL certificate renewed", map[string]interface{}{
+			"certificate_domain": domain,
+			"valid_until":        validUntil.UTC().Format(time.RFC3339),
+		})
+	}
+	if s.emailService == nil || !s.emailService.TransportAvailable() || s.appConfig.Server.Contact.Admin.Email == "" {
+		return
+	}
+	validUntilText := i18n.FormatTimeInZone(validUntil, s.appConfig.Server.I18N.DefaultLanguage, s.appConfig.Server.Schedule.Timezone)
+	if err := s.emailService.Send("ssl_renewed", s.appConfig.Server.Contact.Admin.Email, map[string]string{
+		"certificate_domain": domain,
+		"valid_until":        validUntilText,
+	}); err != nil && s.logger != nil {
+		s.logger.Warn("SSL renewal notification email failed", map[string]interface{}{"error": err.Error()})
+	}
+}
+
+// NotifyIPBlocked records a configured permanent IP block and sends its optional operator alert.
+func (s *Server) NotifyIPBlocked(cidr, reason string) {
+	if s.appConfig == nil {
+		return
+	}
+	if strings.TrimSpace(reason) == "" {
+		reason = "configured permanent block"
+	}
+	details := map[string]interface{}{"ip": cidr, "reason": reason, "duration": "permanent", "source": "config"}
+	if s.logger != nil {
+		s.logger.Warn("IP blocked", details)
+		s.logger.Audit("security.ip_blocked", "", "system", "", "success", details)
+	}
+	if s.emailService == nil || !s.emailService.TransportAvailable() || s.appConfig.Server.Contact.Admin.Email == "" {
+		return
+	}
+	if err := s.emailService.Send("security_alert", s.appConfig.Server.Contact.Admin.Email, map[string]string{
+		"event":   "IP blocked",
+		"ip":      cidr,
+		"details": reason,
+	}); err != nil && s.logger != nil {
+		s.logger.Warn("IP block notification email failed", map[string]interface{}{"error": err.Error(), "ip": cidr})
+	}
+}
+
+// NotifyIPUnblocked records removal of a configured permanent IP block.
+func (s *Server) NotifyIPUnblocked(cidr, reason string) {
+	if s.appConfig == nil {
+		return
+	}
+	if strings.TrimSpace(reason) == "" {
+		reason = "removed from configured block list"
+	}
+	details := map[string]interface{}{"ip": cidr, "reason": reason, "source": "config"}
+	if s.logger != nil {
+		s.logger.Info("IP unblocked", details)
+		s.logger.Audit("security.ip_unblocked", "", "system", "", "success", details)
+	}
+}
+
 func cleanupAuditMirrorRows(ctx context.Context, db *database.AppDatabase, now time.Time) (int64, error) {
 	if db == nil {
 		return 0, fmt.Errorf("database handle is unavailable")
@@ -741,34 +984,61 @@ func (s *Server) NotifyMaintenance(entered bool, reason string, duration time.Du
 	if s.appConfig == nil {
 		return
 	}
-	settings := s.appConfig.Server.Maintenance.Notify
-	event := "admin.maintenance_recovered"
-	subject := "Server recovered from maintenance mode"
-	body := fmt.Sprintf("The server recovered from maintenance mode after %s. Cause: %s.", duration.Round(time.Second), reason)
-	enabled := settings.OnExit
-	if entered {
-		event = "admin.maintenance_entered"
-		subject = "Server entered read-only maintenance mode"
-		body = "The server entered read-only maintenance mode. Cause: " + reason + ". Self-healing retries continue in the background."
-		enabled = settings.OnEnter
-	}
+	payload, enabled := maintenanceNotificationPayload(s.appConfig.Server.Maintenance.Notify, entered, reason, duration)
 	if !enabled {
 		return
 	}
 	if s.notifyDispatcher != nil {
-		s.notifyDispatcher.Send(context.Background(), notify.RoleAdmin, notify.Payload{
-			Event: event, Subject: subject, Body: body, Severity: notify.SeverityCritical,
-		})
+		s.notifyDispatcher.Send(context.Background(), notify.RoleAdmin, payload)
+	}
+	s.sendMaintenanceEmail(entered, reason)
+}
+
+func maintenanceNotificationPayload(settings config.MaintenanceNotifyConfig, entered bool, reason string, duration time.Duration) (notify.Payload, bool) {
+	if entered {
+		return notify.Payload{
+			Event: "admin.maintenance_entered", Subject: "Server entered read-only maintenance mode",
+			Body: "The server entered read-only maintenance mode. Cause: " + reason + ". Self-healing retries continue in the background.", Severity: notify.SeverityCritical,
+		}, settings.OnEnter
+	}
+	return notify.Payload{
+		Event: "admin.maintenance_recovered", Subject: "Server recovered from maintenance mode",
+		Body: fmt.Sprintf("The server recovered from maintenance mode after %s. Cause: %s.", duration.Round(time.Second), reason), Severity: notify.SeverityCritical,
+	}, settings.OnExit
+}
+
+func (s *Server) sendMaintenanceEmail(entered bool, reason string) {
+	event := "maintenance_recovered"
+	if entered {
+		event = "maintenance_entered"
 	}
 	if s.emailService != nil && s.emailService.TransportAvailable() && s.appConfig.Server.Contact.Admin.Email != "" {
 		var err error
 		if entered {
-			err = s.emailService.SendRaw(s.appConfig.Server.Contact.Admin.Email, subject, body)
+			err = s.emailService.Send("maintenance_entered", s.appConfig.Server.Contact.Admin.Email, map[string]string{
+				"reason": reason,
+			})
 		} else {
+			recoveredAt := i18n.FormatTimeInZone(time.Now(), s.appConfig.Server.I18N.DefaultLanguage, s.appConfig.Server.Schedule.Timezone)
+			status := "degraded"
+			if s.searchHandler != nil {
+				status = s.searchHandler.CurrentHealthStatus()
+			}
+			language := s.appConfig.Server.I18N.DefaultLanguage
+			causeKey := "email.maintenance_cause." + reason
+			causeLabel := i18n.Translate(language, causeKey)
+			if causeLabel == causeKey {
+				causeLabel = reason
+			}
+			statusKey := "healthz.status_" + status
+			statusLabel := i18n.Translate(language, statusKey)
+			if statusLabel == statusKey {
+				statusLabel = status
+			}
 			err = s.emailService.Send("maintenance_recovered", s.appConfig.Server.Contact.Admin.Email, map[string]string{
-				"recovery_cause": reason,
-				"recovery_time":  time.Now().UTC().Format(time.RFC3339),
-				"status":         "healthy",
+				"cause":        causeLabel,
+				"recovered_at": recoveredAt,
+				"status":       statusLabel,
 			})
 		}
 		if err != nil && s.logger != nil {
@@ -791,7 +1061,10 @@ func (s *Server) NotifySelfHealingExhausted(reason string, attempts uint64) {
 		})
 	}
 	if s.emailService != nil && s.emailService.TransportAvailable() && s.appConfig.Server.Contact.Admin.Email != "" {
-		if err := s.emailService.SendRaw(s.appConfig.Server.Contact.Admin.Email, subject, body); err != nil && s.logger != nil {
+		if err := s.emailService.Send("self_healing_exhausted", s.appConfig.Server.Contact.Admin.Email, map[string]string{
+			"reason":   reason,
+			"attempts": strconv.FormatUint(attempts, 10),
+		}); err != nil && s.logger != nil {
 			s.logger.Warn("self-healing exhaustion notification email failed", map[string]interface{}{"error": err.Error()})
 		}
 	}
@@ -854,6 +1127,13 @@ func (s *Server) SetGeoIPService(g handler.GeoIPChecker) {
 	// Also store as GeoIPBlocker for the country-blocking middleware per AI.md PART 19
 	if blocker, ok := g.(GeoIPBlocker); ok {
 		s.geoIPBlocker = blocker
+	} else {
+		s.geoIPBlocker = nil
+	}
+	if lookup, ok := g.(geoIPLogLookup); ok {
+		s.geoIPLogLookup = lookup
+	} else {
+		s.geoIPLogLookup = nil
 	}
 	if provider, ok := g.(geoIPCacheMetadataProvider); ok {
 		s.geoIPCache = provider
@@ -921,12 +1201,22 @@ func (s *Server) RefreshDatabaseDependencies() error {
 
 // setupMiddleware configures middleware
 func (s *Server) setupMiddleware() {
-	// Middleware execution order per AI.md PART 5 / PART 16 spec (first Use = first to execute):
-	// 1. URLNormalize → 2. RequestID → 3. PathSecurity → 4. SecurityHeaders →
-	// 5. Allowlist → 6. Blocklist → 7. RateLimit → 8. GeoIP → 10. Logger (innermost)
+	// Middleware execution order per AI.md PART 5 / PART 16: request ID, logging,
+	// URL normalization, path security, response headers, access policy, limits,
+	// GeoIP, and authentication.
+	s.setupRequestLoggingMiddleware()
+	s.setupRequestNormalizationMiddleware()
+	s.setupURLResolutionMiddleware()
+	s.setupAccessPolicyMiddleware()
+	s.setupMutationProtectionMiddleware()
+	s.setupRequestRateMiddleware()
+	s.setupRequestIdentityMiddleware()
+}
 
-	// URL Normalization per AI.md PART 16 — MUST be first to execute.
+func (s *Server) setupRequestNormalizationMiddleware() {
+	// URL normalization follows request identity and request logging per AI.md PART 16.
 	s.router.Use(URLNormalizeMiddleware)
+	s.router.Use(s.serverTimingMiddleware)
 	// Strip HEAD response bodies and response cookies while preserving GET metadata.
 	s.router.Use(headResponseMiddleware)
 	s.router.Use(func(next http.Handler) http.Handler {
@@ -941,7 +1231,6 @@ func (s *Server) setupMiddleware() {
 			next.ServeHTTP(w, r)
 		})
 	})
-	s.router.Use(middleware.RequestID)
 	s.router.Use(paths.PathSecurityMiddleware)
 	s.router.Use(s.securityHeadersMiddleware)
 	s.router.Use(requestStatsMiddleware(s.metrics))
@@ -958,7 +1247,9 @@ func (s *Server) setupMiddleware() {
 	// This covers both successful writes and early failures from downstream
 	// middleware or handlers, including CSRF and rate-limit rejections.
 	s.router.Use(writeResponseTimingMiddleware)
+}
 
+func (s *Server) setupURLResolutionMiddleware() {
 	// NOTE: chi's middleware.RealIP is intentionally NOT used — it mutates
 	// r.RemoteAddr from proxy headers unconditionally (no trusted_proxies gate),
 	// which is the same IP-spoofing class as GHSA-3fxj-6jh8-hvhx / GHSA-rjr7-jggh-pgcp
@@ -978,7 +1269,9 @@ func (s *Server) setupMiddleware() {
 
 	// CORS
 	s.router.Use(s.corsMiddleware)
+}
 
+func (s *Server) setupAccessPolicyMiddleware() {
 	// Allowlist middleware per AI.md PART 11 — sets trusted-IP context flag so
 	// downstream blocklist / rate-limit / geoip middleware can skip enforcement.
 	// Auth middleware IGNORES this flag; authentication is always required.
@@ -990,18 +1283,36 @@ func (s *Server) setupMiddleware() {
 
 	// Sec-Fetch-* validation per AI.md PART 11 — defense-in-depth against CSRF
 	// and clickjacking. Present-and-bad reject only; absence is a legacy-browser pass.
-	s.router.Use(secFetchValidationMiddleware)
+	if s.appConfig.Web.Headers.SecFetchValidation {
+		s.router.Use(secFetchValidationMiddleware)
+	}
 
 	// Privacy signal headers per AI.md PART 11 — honor Sec-GPC (and DNT when the
 	// operator opts in) as an opt-out; sets the request-lifecycle opt-out flag.
 	s.router.Use(s.privacySignalsMiddleware)
+}
 
+func (s *Server) setupMutationProtectionMiddleware() {
 	// Bound request bodies before CSRF or form middleware can parse them.
 	maxBodyBytes := parseBodySize(s.appConfig.Server.Limits.MaxBodySize, 10*1024*1024)
 	s.router.Use(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			requestLimit := maxBodyBytes
 			r.Body = http.MaxBytesReader(w, r.Body, requestLimit)
+			next.ServeHTTP(w, r)
+		})
+	})
+	s.router.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.Method {
+			case http.MethodGet, http.MethodHead, http.MethodOptions:
+				next.ServeHTTP(w, r)
+				return
+			}
+			if s.migrationMgr != nil && s.migrationMgr.GetAppDatabase() != nil && s.migrationMgr.GetAppDatabase().SyncInProgress() {
+				handler.SendDatabaseWriteError(w, r, database.ErrDatabaseSyncInProgress)
+				return
+			}
 			next.ServeHTTP(w, r)
 		})
 	})
@@ -1023,7 +1334,9 @@ func (s *Server) setupMiddleware() {
 	if s.appConfig.Web.CSRF.Enabled {
 		s.router.Use(newCSRFMiddleware(s.appConfig.Web.CSRF, s.logger, s.secretsMgr))
 	}
+}
 
+func (s *Server) setupRequestRateMiddleware() {
 	// Rate limiting per AI.md PART 12 — allowlisted IPs bypass rate limiting
 	s.router.Use(func(next http.Handler) http.Handler {
 		inner := s.windowLimiter.Middleware(next)
@@ -1045,7 +1358,9 @@ func (s *Server) setupMiddleware() {
 	// GeoIP country blocking per AI.md PART 19 — enforces deny_countries /
 	// allow_countries config. Allowlisted IPs are exempt.
 	s.router.Use(s.geoIPMiddleware)
+}
 
+func (s *Server) setupRequestIdentityMiddleware() {
 	// Onion-Location header per Tor spec: when a hidden service is running,
 	// clearnet responses include the .onion address so Tor Browser auto-redirects.
 	s.router.Use(s.onionLocationMiddleware)
@@ -1068,15 +1383,20 @@ func (s *Server) setupMiddleware() {
 		proto, _, _ := urlvar.GetURLVars(r)
 		return strings.EqualFold(proto, "https")
 	}))
+}
 
-	// Logger is LAST (innermost) per AI.md PART 5/16 so logs carry request_id.
+func (s *Server) setupRequestLoggingMiddleware() {
+	// Request identity and logging run before URL normalization so redirects are logged.
 	// NOTE: chi's stock middleware.Logger is intentionally NOT used here — its
 	// DefaultLogFormatter logs r.RemoteAddr directly, which is blind to
 	// X-Forwarded-For/X-Real-IP/CF-Connecting-IP and defeats the trusted-proxy
 	// resolution built in urlvar.ResolveClientIP (PART 12 "Client IP Detection").
 	// requestLogMiddleware below reproduces the same console format but sources
 	// the IP through ResolveClientIP so console logs match the access log file.
-	s.router.Use(requestLogMiddleware)
+	s.router.Use(requestIDMiddleware(s.logger))
+	s.router.Use(func(next http.Handler) http.Handler {
+		return s.requestLogMiddleware(next)
+	})
 }
 
 func (s *Server) activeRequestLimitMiddleware(next http.Handler) http.Handler {
@@ -1104,70 +1424,227 @@ func (s *Server) RefreshActiveRequestLimit() {
 // timing floor so success and failure paths do not expose internal state.
 func (s *Server) securityHeadersMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		targetWriter := w
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
-		w.Header().Set("X-XSS-Protection", "1; mode=block")
-		w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
-		w.Header().Set("X-Permitted-Cross-Domain-Policies", "none")
-		w.Header().Set("Origin-Agent-Cluster", "?1")
-		w.Header().Set("Cross-Origin-Opener-Policy", "unsafe-none")
-		w.Header().Set("Cross-Origin-Embedder-Policy", "unsafe-none")
-		w.Header().Set("Cross-Origin-Resource-Policy", "cross-origin")
-		if s.appConfig.Web.CSP.Enabled {
-			headerName := "Content-Security-Policy"
-			if s.appConfig.Web.CSP.Mode == "report-only" {
-				headerName = "Content-Security-Policy-Report-Only"
-			}
-			w.Header().Set(headerName, s.buildCSPHeader(r))
-		}
-		w.Header().Set("Permissions-Policy", permissionsPolicyHeader())
-		if s.appConfig.Server.SSL.Enabled && !urlvar.GlobalResolver().IsOverlayRequest(r) {
-			w.Header().Set("Strict-Transport-Security", "max-age=63072000; includeSubDomains; preload")
-		}
-		reportsBase := urlvar.BuildURL(r, s.appConfig.APIBasePath()+"/server/reports")
-		if reportsBase != "" {
-			defaultReportsURL := reportsBase + "/default"
-			nelReportsURL := reportsBase + "/nel"
-			w.Header().Set("Reporting-Endpoints", `default="`+defaultReportsURL+`", nel="`+nelReportsURL+`"`)
-			w.Header().Set("Report-To", `{"group":"default","max_age":10886400,"endpoints":[{"url":"`+defaultReportsURL+`"}]}, {"group":"nel","max_age":10886400,"endpoints":[{"url":"`+nelReportsURL+`"}]}`)
-			w.Header().Set("NEL", `{"report_to":"nel","max_age":2592000,"include_subdomains":true}`)
-		}
-		if reqID := middleware.GetReqID(r.Context()); reqID != "" {
-			w.Header().Set("X-Request-ID", reqID)
-		}
-		requestPath := r.URL.Path
-		if strings.HasPrefix(requestPath, "/static/") {
-			if httputil.QueryTextValue(r, "v") == version.AssetStamp() {
-				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-			} else {
-				w.Header().Set("Cache-Control", "no-cache")
-				w.Header().Set("ETag", `"`+version.AssetStamp()+`"`)
-			}
-		} else if strings.HasPrefix(requestPath, "/api/") {
-			if (r.Method == http.MethodGet || r.Method == http.MethodHead) && r.Header.Get("Authorization") == "" {
-				w.Header().Set("Cache-Control", "public, max-age=60")
-			} else {
-				w.Header().Set("Cache-Control", "private, no-store")
-			}
-		} else {
-			w.Header().Set("Cache-Control", "no-store, must-revalidate")
-			w.Header().Set("ETag", `"`+version.AssetStamp()+`"`)
-			stamp := version.AssetStamp()
-			staleBuild := false
-			if cookie, err := r.Cookie("vidveil_build"); err == nil && cookie.Value != stamp {
-				staleBuild = true
-			}
-			targetWriter = &buildStampWriter{
-				ResponseWriter: w,
-				request:        r,
-				stamp:          stamp,
-				secure:         s.appConfig.Server.SSL.Enabled && !urlvar.GlobalResolver().IsOverlayRequest(r),
-				purge:          staleBuild,
-			}
-		}
+		s.setSecurityHeaders(w, r)
+		targetWriter := s.responseCacheWriter(w, r)
 		next.ServeHTTP(targetWriter, r)
 	})
+}
+
+func (s *Server) serverTimingMiddleware(next http.Handler) http.Handler {
+	if s.appConfig == nil || !serverTimingAllowed(s.appConfig, mode.IsDebugEnabled()) {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx, timings := servertiming.WithTimings(r.Context())
+		writer := &serverTimingResponseWriter{ResponseWriter: w, started: time.Now(), timings: timings}
+		r = r.WithContext(ctx)
+		next.ServeHTTP(writer, r)
+		writer.finish()
+	})
+}
+
+func serverTimingAllowed(cfg *config.AppConfig, debugEnabled bool) bool {
+	if cfg == nil {
+		return false
+	}
+	if cfg.IsProductionMode() {
+		return false
+	}
+	if debugEnabled {
+		return true
+	}
+	return !cfg.Web.Headers.ServerTimingInDebugOnly
+}
+
+type serverTimingResponseWriter struct {
+	http.ResponseWriter
+	started   time.Time
+	timings   *servertiming.Timings
+	committed bool
+}
+
+func (w *serverTimingResponseWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
+func (w *serverTimingResponseWriter) WriteHeader(status int) {
+	if status < http.StatusOK {
+		w.ResponseWriter.WriteHeader(status)
+		return
+	}
+	w.commitTiming()
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *serverTimingResponseWriter) Write(data []byte) (int, error) {
+	w.commitTiming()
+	return w.ResponseWriter.Write(data)
+}
+
+func (w *serverTimingResponseWriter) Flush() {
+	w.commitTiming()
+	if flusher, ok := w.ResponseWriter.(http.Flusher); ok {
+		flusher.Flush()
+	}
+}
+
+func (w *serverTimingResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	hijacker, ok := w.ResponseWriter.(http.Hijacker)
+	if !ok {
+		return nil, nil, http.ErrNotSupported
+	}
+	return hijacker.Hijack()
+}
+
+func (w *serverTimingResponseWriter) Push(target string, options *http.PushOptions) error {
+	if pusher, ok := w.ResponseWriter.(http.Pusher); ok {
+		return pusher.Push(target, options)
+	}
+	return http.ErrNotSupported
+}
+
+func (w *serverTimingResponseWriter) ReadFrom(reader io.Reader) (int64, error) {
+	w.commitTiming()
+	return io.Copy(struct{ io.Writer }{w.ResponseWriter}, reader)
+}
+
+func (w *serverTimingResponseWriter) finish() {
+	if !w.committed {
+		w.WriteHeader(http.StatusOK)
+	}
+}
+
+func (w *serverTimingResponseWriter) commitTiming() {
+	if w.committed {
+		return
+	}
+	w.committed = true
+	database, render := w.timings.Snapshot()
+	value := fmt.Sprintf("db;dur=%.1f, render;dur=%.1f, total;dur=%.1f",
+		float64(database)/float64(time.Millisecond),
+		float64(render)/float64(time.Millisecond),
+		float64(time.Since(w.started))/float64(time.Millisecond))
+	if previous := w.Header().Get("Server-Timing"); previous != "" {
+		value = previous + ", " + value
+	}
+	w.Header().Set("Server-Timing", value)
+}
+
+func (s *Server) setSecurityHeaders(w http.ResponseWriter, r *http.Request) {
+	s.setBaseSecurityHeaders(w)
+	s.setCrossOriginSecurityHeaders(w)
+	s.setContentSecurityPolicy(w, r)
+	s.setHSTSHeader(w, r)
+	s.setReportingHeaders(w, r)
+	if reqID := middleware.GetReqID(r.Context()); reqID != "" {
+		w.Header().Set("X-Request-ID", reqID)
+	}
+}
+
+func (s *Server) setBaseSecurityHeaders(w http.ResponseWriter) {
+	webHeaders := s.appConfig.Web.Headers
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("X-Frame-Options", "SAMEORIGIN")
+	w.Header().Set("X-XSS-Protection", "1; mode=block")
+	w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
+	w.Header().Set("Permissions-Policy", permissionsPolicyHeader())
+	if webHeaders.CrossDomainPolicies != "" {
+		w.Header().Set("X-Permitted-Cross-Domain-Policies", webHeaders.CrossDomainPolicies)
+	}
+	if webHeaders.OriginAgentCluster {
+		w.Header().Set("Origin-Agent-Cluster", "?1")
+	}
+}
+
+func (s *Server) setCrossOriginSecurityHeaders(w http.ResponseWriter) {
+	webHeaders := s.appConfig.Web.Headers
+	if webHeaders.COOP != "" {
+		w.Header().Set("Cross-Origin-Opener-Policy", webHeaders.COOP)
+	}
+	if webHeaders.COEP != "" {
+		w.Header().Set("Cross-Origin-Embedder-Policy", webHeaders.COEP)
+	}
+	if webHeaders.CORP != "" {
+		w.Header().Set("Cross-Origin-Resource-Policy", webHeaders.CORP)
+	}
+	if webHeaders.DNSPrefetchControl != "" {
+		w.Header().Set("X-DNS-Prefetch-Control", webHeaders.DNSPrefetchControl)
+	}
+}
+
+func (s *Server) setContentSecurityPolicy(w http.ResponseWriter, r *http.Request) {
+	if s.appConfig.Web.CSP.Enabled {
+		headerName := "Content-Security-Policy"
+		if s.appConfig.Web.CSP.Mode == "report-only" {
+			headerName = "Content-Security-Policy-Report-Only"
+		}
+		w.Header().Set(headerName, s.buildCSPHeader(r))
+	}
+}
+
+func (s *Server) setHSTSHeader(w http.ResponseWriter, r *http.Request) {
+	hsts := s.appConfig.Web.HSTS
+	proto, _, _ := urlvar.GetURLVars(r)
+	if proto == "https" && hsts.Enabled && hsts.MaxAgeSeconds > 0 && !urlvar.GlobalResolver().IsOverlayRequest(r) {
+		value := "max-age=" + strconv.Itoa(hsts.MaxAgeSeconds)
+		if hsts.IncludeSubdomains {
+			value += "; includeSubDomains"
+		}
+		if hsts.Preload {
+			value += "; preload"
+		}
+		w.Header().Set("Strict-Transport-Security", value)
+	}
+}
+
+func (s *Server) setReportingHeaders(w http.ResponseWriter, r *http.Request) {
+	webHeaders := s.appConfig.Web.Headers
+	reportsBase := urlvar.BuildURL(r, s.appConfig.APIBasePath()+"/server/reports")
+	if reportsBase != "" {
+		defaultReportsURL := reportsBase + "/default"
+		nelReportsURL := reportsBase + "/nel"
+		w.Header().Set("Reporting-Endpoints", `default="`+defaultReportsURL+`", nel="`+nelReportsURL+`"`)
+		w.Header().Set("Report-To", `{"group":"default","max_age":10886400,"endpoints":[{"url":"`+defaultReportsURL+`"}]}, {"group":"nel","max_age":10886400,"endpoints":[{"url":"`+nelReportsURL+`"}]}`)
+		if webHeaders.NELEnabled {
+			value := fmt.Sprintf(`{"report_to":"nel","max_age":%d,"include_subdomains":%t,"failure_fraction":%g}`, webHeaders.NELMaxAgeSeconds, webHeaders.NELIncludeSubdomains, webHeaders.NELSampleRate)
+			w.Header().Set("NEL", value)
+		}
+	}
+}
+
+func (s *Server) responseCacheWriter(w http.ResponseWriter, r *http.Request) http.ResponseWriter {
+	targetWriter := w
+	requestPath := r.URL.Path
+	if strings.HasPrefix(requestPath, "/static/") {
+		if httputil.QueryTextValue(r, "v") == version.AssetStamp() {
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		} else {
+			w.Header().Set("Cache-Control", "no-cache")
+			w.Header().Set("ETag", `"`+version.AssetStamp()+`"`)
+		}
+	} else if strings.HasPrefix(requestPath, "/api/") {
+		if (r.Method == http.MethodGet || r.Method == http.MethodHead) && r.Header.Get("Authorization") == "" {
+			w.Header().Set("Cache-Control", "public, max-age=60")
+		} else {
+			w.Header().Set("Cache-Control", "private, no-store")
+		}
+	} else {
+		w.Header().Set("Cache-Control", "no-store, must-revalidate")
+		w.Header().Set("ETag", `"`+version.AssetStamp()+`"`)
+		stamp := version.AssetStamp()
+		staleBuild := false
+		if cookie, err := r.Cookie("vidveil_build"); err == nil && cookie.Value != stamp {
+			staleBuild = true
+		}
+		targetWriter = &buildStampWriter{
+			ResponseWriter: w,
+			request:        r,
+			stamp:          stamp,
+			secure:         urlvar.SecureCookieRequest(r),
+			purge:          staleBuild,
+		}
+	}
+	return targetWriter
 }
 
 func writeResponseTimingMiddleware(next http.Handler) http.Handler {
@@ -1186,63 +1663,123 @@ func writeResponseTimingMiddleware(next http.Handler) http.Handler {
 // corsMiddleware resolves configured and trusted learned origins per request.
 func (s *Server) corsMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		preflight := r.Method == http.MethodOptions && r.Header.Get("Access-Control-Request-Method") != ""
+		allowedMethods := []string{"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"}
+		if preflight {
+			allowedMethods = s.allowedMethodsForPath(r.URL.Path)
+			if len(allowedMethods) == 0 {
+				http.NotFound(w, r)
+				return
+			}
+			allowedMethods = appendCORSOptionsMethod(allowedMethods)
+		}
 		cfg := s.appConfig.Server.CORS
-		if len(cfg.AllowedOrigins) == 1 && cfg.AllowedOrigins[0] == "" {
+		origins, wildcard := s.corsOrigins(r, cfg.AllowedOrigins)
+		if len(origins) == 0 {
 			next.ServeHTTP(w, r)
 			return
-		}
-
-		origins := make([]string, 0, len(cfg.AllowedOrigins)+4)
-		for _, origin := range cfg.AllowedOrigins {
-			if origin != "" {
-				origins = appendUniqueOrigin(origins, origin)
-			}
-		}
-		for _, domain := range urlvar.GetAllDomains() {
-			origins = appendUniqueOrigin(origins, "https://"+domain)
-		}
-		torRequest := s.isTorRequest(r)
-		if urlvar.GlobalResolver().IsTrustedProxy(r) {
-			proto, host, port := urlvar.GlobalResolver().GetURLVars(r)
-			if proto == "http" || proto == "https" {
-				if port != "" {
-					host = net.JoinHostPort(strings.Trim(host, "[]"), port)
-				} else if strings.Contains(host, ":") && !strings.HasPrefix(host, "[") {
-					host = "[" + host + "]"
-				}
-				origins = appendUniqueOrigin(origins, proto+"://"+host)
-			}
-		}
-		if torRequest {
-			origins = appendUniqueOrigin(nil, "http://"+strings.ToLower(strings.Trim(s.appConfig.Server.Tor.OnionAddress, "[]")))
-		}
-		if len(origins) == 0 {
-			origins = []string{"*"}
-		}
-
-		wildcard := false
-		for _, origin := range origins {
-			if origin == "*" {
-				wildcard = true
-				break
-			}
 		}
 		maxAge := cfg.MaxAge
 		if maxAge <= 0 {
 			maxAge = 86400
 		}
-		cors.New(cors.Options{
+		handler := cors.New(cors.Options{
 			AllowedOrigins: origins,
-			AllowedMethods: []string{"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
+			AllowedMethods: allowedMethods,
 			AllowedHeaders: []string{
 				"Content-Type", "Accept", "X-Requested-With", "Authorization",
-				"X-CSRF-Token", "X-XSRF-Token",
+				"X-CSRF-Token", "X-XSRF-Token", "MCP-Protocol-Version", "Mcp-Method", "Mcp-Name",
 			},
 			ExposedHeaders:   []string{"Link"},
-			AllowCredentials: cfg.AllowCredentials && !wildcard,
+			AllowCredentials: !wildcard,
 			MaxAge:           maxAge,
-		}).Handler(next).ServeHTTP(w, r)
+		}).Handler(next)
+		if preflight {
+			w = &corsMethodResponseWriter{ResponseWriter: w, allowedMethods: strings.Join(allowedMethods, ", ")}
+		}
+		handler.ServeHTTP(w, r)
 	})
+}
+
+func appendCORSOptionsMethod(methods []string) []string {
+	for _, method := range methods {
+		if method == http.MethodOptions {
+			return methods
+		}
+	}
+	return append(methods, http.MethodOptions)
+}
+
+type corsMethodResponseWriter struct {
+	http.ResponseWriter
+	allowedMethods string
+	wroteHeader    bool
+}
+
+func (w *corsMethodResponseWriter) WriteHeader(status int) {
+	if w.wroteHeader {
+		return
+	}
+	w.wroteHeader = true
+	if status == http.StatusNoContent && w.Header().Get("Access-Control-Allow-Origin") != "" {
+		w.Header().Set("Access-Control-Allow-Methods", w.allowedMethods)
+	}
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *corsMethodResponseWriter) Write(body []byte) (int, error) {
+	if !w.wroteHeader {
+		w.WriteHeader(http.StatusOK)
+	}
+	return w.ResponseWriter.Write(body)
+}
+
+func (s *Server) corsOrigins(r *http.Request, configured []string) ([]string, bool) {
+	if len(configured) == 1 && configured[0] == "" {
+		return nil, false
+	}
+	origins := make([]string, 0, len(configured)+len(urlvar.GetAllDomains())+2)
+	wildcard, includeFQDN := false, false
+	for _, origin := range configured {
+		switch strings.ToLower(strings.TrimSpace(origin)) {
+		case "*":
+			wildcard = true
+		case "fqdn":
+			includeFQDN = true
+		case "remote", "":
+		default:
+			origins = appendUniqueOrigin(origins, origin)
+		}
+	}
+	if wildcard {
+		return []string{"*"}, true
+	}
+	for _, domain := range urlvar.GetAllDomains() {
+		origins = appendUniqueOrigin(origins, "https://"+domain)
+	}
+	for _, origin := range urlvar.GetLearnedOrigins() {
+		origins = appendUniqueOrigin(origins, origin)
+	}
+	if includeFQDN {
+		origins = appendResolvedRequestOrigin(origins, r)
+	}
+	if includeFQDN && s.isTorRequest(r) {
+		origins = appendUniqueOrigin(origins, "http://"+strings.ToLower(strings.Trim(s.appConfig.Server.Tor.OnionAddress, "[]")))
+	}
+	return origins, false
+}
+
+func appendResolvedRequestOrigin(origins []string, r *http.Request) []string {
+	proto, host, port := urlvar.GlobalResolver().GetURLVars(r)
+	if proto != "http" && proto != "https" {
+		return origins
+	}
+	if port != "" {
+		host = net.JoinHostPort(strings.Trim(host, "[]"), port)
+	} else if strings.Contains(host, ":") && !strings.HasPrefix(host, "[") {
+		host = "[" + host + "]"
+	}
+	return appendUniqueOrigin(origins, proto+"://"+host)
 }
 
 // isTorRequest recognizes requests addressed to the configured onion host,
@@ -1314,7 +1851,29 @@ func isValidCSPHostname(host string) bool {
 // Policy" the operator never has to redefine the whole policy.
 func (s *Server) buildCSPHeader(r *http.Request) string {
 	cfg := s.appConfig.Web.CSP
+	sources := s.requestCSPSources(r)
+	learnedSuffix := cspSourceSuffix(sources.learned)
+	connectSrc := "'self'" + learnedSuffix + cspSourceSuffix(append(sources.connections, cfg.ConnectSrcExtra))
+	frameAncestors := "'self'" + learnedSuffix
+	formAction := "'self'" + learnedSuffix + cspSourceSuffix([]string{cfg.FormActionExtra})
+	scriptDefaults := "'self'" + cspSourceSuffix(sources.scripts)
+	if isNarrowScriptSourceOverride(cfg.ScriptSrcOverride, scriptDefaults) {
+		scriptDefaults = cfg.ScriptSrcOverride
+	}
+	frameSrc := "'self'" + cspSourceSuffix(sources.frames)
+	proto, _, _ := urlvar.GlobalResolver().GetURLVars(r)
+	return buildCSPPolicy(cfg, scriptDefaults, connectSrc, frameSrc, frameAncestors, formAction, s.appConfig.APIBasePath(), s.appConfig.Server.SSL.Enabled || proto == "https")
+}
 
+type requestCSPSources struct {
+	learned     []string
+	scripts     []string
+	frames      []string
+	connections []string
+}
+
+func (s *Server) requestCSPSources(r *http.Request) requestCSPSources {
+	var sources requestCSPSources
 	// {learned_origins} per PART 11: DOMAIN env entries + reverse-proxy-
 	// detected host (same source as CORS resolution — PART 16). Applied to
 	// connect-src, frame-ancestors, and form-action per the "Auto-detection"
@@ -1322,91 +1881,77 @@ func (s *Server) buildCSPHeader(r *http.Request) string {
 	// being concatenated into the header — request-derived values (fqdn from
 	// X-Forwarded-Host) are otherwise attacker-influenced and could inject
 	// CSP metacharacters/directives if trusted blindly.
-	var learnedOrigins []string
 	for _, o := range urlvar.GetAllDomains() {
 		if isValidCSPHostname(o) {
-			learnedOrigins = append(learnedOrigins, o)
+			sources.learned = append(sources.learned, o)
 		}
 	}
 	proto, fqdn, _ := urlvar.GlobalResolver().GetURLVars(r)
 	if isValidCSPHostname(fqdn) {
 		self := proto + "://" + fqdn
 		found := false
-		for _, o := range learnedOrigins {
+		for _, o := range sources.learned {
 			if o == fqdn || o == self {
 				found = true
 				break
 			}
 		}
 		if !found {
-			learnedOrigins = append(learnedOrigins, self)
+			sources.learned = append(sources.learned, self)
 		}
 	}
-	learnedSuffix := ""
-	for _, o := range learnedOrigins {
-		learnedSuffix += " " + o
-	}
-
 	trackingScripts, trackingConnections := handler.TrackingCSPOrigins(s.appConfig.Server.Tracking, r)
 	captchaScripts, captchaFrames, captchaConnections := handler.CaptchaCSPOrigins(s.appConfig.Server.Pages.Contact, r)
-	connectSrc := "'self'" + learnedSuffix
-	for _, origin := range append(trackingConnections, captchaConnections...) {
-		connectSrc += " " + origin
-	}
-	if cfg.ConnectSrcExtra != "" {
-		connectSrc += " " + cfg.ConnectSrcExtra
-	}
-	frameAncestors := "'self'" + learnedSuffix
-	formAction := "'self'" + learnedSuffix
-	if cfg.FormActionExtra != "" {
-		formAction += " " + cfg.FormActionExtra
-	}
+	sources.scripts = append(trackingScripts, captchaScripts...)
+	sources.frames = captchaFrames
+	sources.connections = append(trackingConnections, captchaConnections...)
+	return sources
+}
 
-	directive := func(name, def, extra, override string) string {
-		if override != "" {
-			return name + " " + override + "; "
+func cspSourceSuffix(sources []string) string {
+	var suffix strings.Builder
+	for _, source := range sources {
+		if source != "" {
+			suffix.WriteByte(' ')
+			suffix.WriteString(source)
 		}
-		val := def
-		if extra != "" {
-			val += " " + extra
-		}
-		return name + " " + val + "; "
 	}
+	return suffix.String()
+}
 
-	scriptDefaults := "'self'"
-	for _, origin := range append(trackingScripts, captchaScripts...) {
-		scriptDefaults += " " + origin
+func buildCSPPolicy(cfg config.CSPConfig, scriptSource, connectSrc, frameSrc, frameAncestors, formAction, apiBasePath string, upgradeInsecure bool) string {
+	directives := []string{
+		cspDirective("default-src", "'self'", "", ""),
+		cspDirective("script-src", scriptSource, "", ""),
+		cspDirective("style-src", "'self' 'unsafe-inline'", cfg.StyleSrcExtra, cfg.StyleSrcOverride),
+		cspDirective("img-src", "'self' data: blob: https:", cfg.ImgSrcExtra, ""),
+		cspDirective("font-src", "'self' data: https:", cfg.FontSrcExtra, ""),
+		"connect-src " + connectSrc + "; ",
+		cspDirective("media-src", "'self' blob:", "", ""),
+		cspDirective("worker-src", "'self' blob:", "", ""),
+		cspDirective("manifest-src", "'self'", "", ""),
+		cspDirective("frame-src", frameSrc, cfg.FrameSrcExtra, ""),
+		"frame-ancestors " + frameAncestors + "; ",
+		cspDirective("base-uri", "'self'", "", ""),
+		"form-action " + formAction + "; ",
+		cspDirective("object-src", "'none'", "", ""),
 	}
-	scriptSource := scriptDefaults
-	if isNarrowScriptSourceOverride(cfg.ScriptSrcOverride, scriptDefaults) {
-		scriptSource = cfg.ScriptSrcOverride
+	if upgradeInsecure {
+		directives = append(directives, "upgrade-insecure-requests; ")
 	}
-	frameSrc := "'self'"
-	for _, origin := range captchaFrames {
-		frameSrc += " " + origin
-	}
-	policy := directive("default-src", "'self'", "", "") +
-		directive("script-src", scriptSource, "", "") +
-		directive("style-src", "'self' 'unsafe-inline'", cfg.StyleSrcExtra, cfg.StyleSrcOverride) +
-		directive("img-src", "'self' data: blob: https:", cfg.ImgSrcExtra, "") +
-		directive("font-src", "'self' data: https:", cfg.FontSrcExtra, "") +
-		"connect-src " + connectSrc + "; " +
-		directive("media-src", "'self' blob:", "", "") +
-		directive("worker-src", "'self' blob:", "", "") +
-		directive("manifest-src", "'self'", "", "") +
-		directive("frame-src", frameSrc, cfg.FrameSrcExtra, "") +
-		"frame-ancestors " + frameAncestors + "; " +
-		directive("base-uri", "'self'", "", "") +
-		"form-action " + formAction + "; " +
-		directive("object-src", "'none'", "", "")
-	if s.appConfig.Server.SSL.Enabled || proto == "https" {
-		policy += "upgrade-insecure-requests; "
-	}
-	policy +=
-		"report-to default; " +
-			"report-uri " + s.appConfig.APIBasePath() + "/server/reports/csp"
+	directives = append(directives, "report-to default; ", "report-uri "+apiBasePath+"/server/reports/csp")
+	return strings.Join(directives, "")
+}
 
-	return policy
+func cspDirective(name, defaultValue, extra, override string) string {
+	if override != "" {
+		return name + " " + override + "; "
+	}
+	value := defaultValue
+	if extra != "" {
+		value += " " + extra
+	}
+	return name + " " + value + "; "
 }
 
 func isNarrowScriptSourceOverride(override, allowedSources string) bool {
@@ -1453,7 +1998,19 @@ func isValidScriptHashSource(source string) bool {
 // from <ip> - <status> <size>B in <duration>"), but resolves the client IP via
 // urlvar.ResolveClientIP instead of raw r.RemoteAddr, so console output honors
 // trusted reverse-proxy headers per AI.md PART 12.
-func requestLogMiddleware(next http.Handler) http.Handler {
+func requestLogMiddleware(next http.Handler, loggers ...*logging.AppLogger) http.Handler {
+	var logger *logging.AppLogger
+	if len(loggers) > 0 {
+		logger = loggers[0]
+	}
+	return requestLogMiddlewareWithDetails(next, logger, nil)
+}
+
+func (s *Server) requestLogMiddleware(next http.Handler) http.Handler {
+	return requestLogMiddlewareWithDetails(next, s.logger, s.accessLogDetails)
+}
+
+func requestLogMiddlewareWithDetails(next http.Handler, logger *logging.AppLogger, detailsProvider func(*http.Request, time.Duration) logging.AccessLogDetails) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		ww := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
@@ -1476,6 +2033,25 @@ func requestLogMiddleware(next http.Handler) http.Handler {
 		}
 		requestHost := urlvar.RequestHost(r)
 		requestURI := outsan.RedactURL(r.URL.RequestURI())
+		latency := time.Since(start)
+		details := accessLogDetails(r, requestHost, requestURI, latency)
+		if detailsProvider != nil {
+			details = detailsProvider(r, latency)
+		}
+		if logger != nil {
+			logger.AccessWithDetails(
+				r.Method,
+				requestURI,
+				r.Proto,
+				clientIP,
+				r.Referer(),
+				r.UserAgent(),
+				ww.Status(),
+				ww.BytesWritten(),
+				reqID,
+				details,
+			)
+		}
 		source := ""
 		if mcpserver.IsInternalDispatch(r.Context()) {
 			source = " source=mcp"
@@ -1485,9 +2061,63 @@ func requestLogMiddleware(next http.Handler) http.Handler {
 			fmt.Sprintf("%s %s://%s%s %s", r.Method, scheme, requestHost, requestURI, r.Proto),
 			clientIP,
 			ww.Status(), ww.BytesWritten(),
-			time.Since(start), source,
+			latency, source,
 		)
 	})
+}
+
+func (s *Server) accessLogDetails(r *http.Request, latency time.Duration) logging.AccessLogDetails {
+	details := accessLogDetails(r, urlvar.RequestHost(r), outsan.RedactURL(r.URL.RequestURI()), latency)
+	if s.geoIPLogLookup == nil || s.appConfig == nil || urlvar.IsTorRequest(r) {
+		return details
+	}
+	access := s.appConfig.Server.Logs.Access
+	if strings.ToLower(access.Format) != "custom" {
+		return details
+	}
+	custom := access.Custom
+	if strings.TrimSpace(custom) == "" {
+		custom = s.appConfig.Server.Logs.Defaults.Custom
+	}
+	if !strings.Contains(custom, "{country}") && !strings.Contains(custom, "{asn}") {
+		return details
+	}
+	if result := s.geoIPLogLookup.Lookup(urlvar.ResolveClientIP(r)); result != nil {
+		details.Country = result.CountryCode
+		if result.ASN != 0 {
+			details.ASN = strconv.FormatUint(uint64(result.ASN), 10)
+		}
+	}
+	return details
+}
+
+func accessLogDetails(r *http.Request, host, requestURI string, latency time.Duration) logging.AccessLogDetails {
+	now := time.Now()
+	_, query, _ := strings.Cut(requestURI, "?")
+	details := logging.AccessLogDetails{
+		Time:      now.Format("15:04:05"),
+		Date:      now.Format("2006-01-02"),
+		Datetime:  now.Format(time.RFC3339),
+		Query:     query,
+		Latency:   latency.String(),
+		LatencyMS: strconv.FormatInt(latency.Milliseconds(), 10),
+		FQDN:      host,
+	}
+	if r.TLS != nil {
+		switch r.TLS.Version {
+		case tls.VersionTLS10:
+			details.TLSVersion = "TLS 1.0"
+		case tls.VersionTLS11:
+			details.TLSVersion = "TLS 1.1"
+		case tls.VersionTLS12:
+			details.TLSVersion = "TLS 1.2"
+		case tls.VersionTLS13:
+			details.TLSVersion = "TLS 1.3"
+		default:
+			details.TLSVersion = fmt.Sprintf("0x%x", r.TLS.Version)
+		}
+	}
+	return details
 }
 
 func successfulHealthPath(path string) bool {
@@ -1627,35 +2257,57 @@ func extensionStripMiddleware(next http.Handler) http.Handler {
 
 // setupRoutes configures all routes
 func (s *Server) setupRoutes() {
+	h, secretsMgr := s.configureSearchHandler()
+	s.setupRouteMiddlewareAndAssets(h)
+	gql := s.configureGraphQLHandler(h)
+	s.registerGraphQLDocsPages()
+	s.registerAgeVerifiedProjectRoutes(h)
+	server := s.configureServerHandler(secretsMgr)
+	server.SetGraphQLAPIHandler(gql.HandleGraphQLRequest)
+	s.registerServerPages(server)
+	s.registerAPIContractRoutes(h, server, gql, s.appConfig.APIBasePath())
+	s.configureRouterFallbacks(h, server)
+}
+
+func (s *Server) configureSearchHandler() (*handler.SearchHandler, *secret.Manager) {
 	h := handler.NewSearchHandler(s.appConfig, s.engineMgr)
 	h.SetRateLimitCacheFallback(s.windowLimiter.Fallback)
-	if s.migrationMgr != nil {
-		manager, err := apitoken.NewManager(s.migrationMgr.GetAppDatabase(), s.appConfig.Server.Security.EncryptionKey)
-		if err != nil {
-			log.Printf("owner-token manager could not be initialized: %v", err)
-		} else {
-			manager.SetDecryptionFailureLogger(func(table, rowID string) {
-				if s.logger != nil {
-					s.logger.Security("security.decrypt_failed", "", map[string]interface{}{"table": table, "row_id": rowID})
-				}
-			})
-			s.tokenManager = manager
-		}
-	}
-	if s.migrationMgr != nil {
-		if err := svcmetrics.RefreshOwnerTokenMetrics(s.migrationMgr.GetAppDatabase()); err != nil && s.logger != nil {
-			s.logger.Warn("could not initialize active owner-token metrics", map[string]interface{}{"error": err.Error()})
-		}
-	}
+	s.initializeOwnerTokenManager()
+	s.refreshOwnerTokenMetrics()
 	s.router.Use(s.ownerTokenCookieMiddleware)
-	// Store handler reference for later service injection
 	s.searchHandler = h
-	// Set data directory for thumbnail disk cache
 	h.SetDataDir(config.GetAppPaths(s.configDir, s.dataDir).Data)
+	secretsMgr := s.configureSearchHandlerDependencies(h)
+	return h, secretsMgr
+}
 
-	// Secrets manager backs the {security_id} rotating token (AI.md PART 11
-	// "Security Reports") for both the security.txt Contact: line and the
-	// /server/contact?security_id={id} mode switch.
+func (s *Server) initializeOwnerTokenManager() {
+	if s.migrationMgr == nil {
+		return
+	}
+	manager, err := apitoken.NewManager(s.migrationMgr.GetAppDatabase(), s.appConfig.Server.Security.EncryptionKey)
+	if err != nil {
+		log.Printf("owner-token manager could not be initialized: %v", err)
+		return
+	}
+	manager.SetDecryptionFailureLogger(func(table, rowID string) {
+		if s.logger != nil {
+			s.logger.Security("security.decrypt_failed", "", map[string]interface{}{"table": table, "row_id": rowID})
+		}
+	})
+	s.tokenManager = manager
+}
+
+func (s *Server) refreshOwnerTokenMetrics() {
+	if s.migrationMgr == nil {
+		return
+	}
+	if err := svcmetrics.RefreshOwnerTokenMetrics(s.migrationMgr.GetAppDatabase()); err != nil && s.logger != nil {
+		s.logger.Warn("could not initialize active owner-token metrics", map[string]interface{}{"error": err.Error()})
+	}
+}
+
+func (s *Server) configureSearchHandlerDependencies(h *handler.SearchHandler) *secret.Manager {
 	secretsMgr := s.secretsMgr
 	if secretsMgr == nil {
 		db := s.migrationMgr.GetAppDatabase()
@@ -1666,19 +2318,13 @@ func (s *Server) setupRoutes() {
 	}
 	h.SetSecretsManager(secretsMgr)
 	h.SetOwnerTokenAuditLogger(s.logger)
-	// Set config directory so the PGP public key (/.well-known/pgp-key.asc) can
-	// be served from {config_dir}/security/pgp.pub.asc per AI.md PART 12.
 	h.SetConfigDir(s.configDir)
-	metrics := s.metrics
-	h.SetMetrics(metrics)
+	h.SetMetrics(s.metrics)
 	if s.migrationMgr != nil {
-		if err := metrics.SetPersistence(s.migrationMgr.GetAppDatabase()); err != nil {
+		if err := s.metrics.SetPersistence(s.migrationMgr.GetAppDatabase()); err != nil {
 			log.Printf("health: failed to restore request statistics: %v", err)
 		}
 	}
-
-	// Wire real dependency probes for /server/healthz (AI.md PART 13): the
-	// database ping and the scheduler running-state check.
 	h.SetDatabase(s.migrationMgr.GetAppDatabase())
 	h.SetOwnerTokenManager(s.tokenManager)
 	h.SetOwnerTokenDelivery(func(w http.ResponseWriter, r *http.Request, _ string) {
@@ -1690,67 +2336,46 @@ func (s *Server) setupRoutes() {
 	if s.scheduler != nil {
 		h.SetScheduler(s.scheduler)
 	}
+	return secretsMgr
+}
 
-	// Prometheus labeled HTTP metrics per AI.md PART 20 (REQUIRED)
+func (s *Server) setupRouteMiddlewareAndAssets(h *handler.SearchHandler) {
 	s.router.Use(svcmetrics.AuthAttemptMiddleware)
 	s.router.Use(svcmetrics.InstrumentMiddleware)
-	// Keep saturation responses inside the statistics, access-log, and
-	// Prometheus instrumentation already registered on the router.
 	s.router.Use(s.activeRequestLimitMiddleware)
 	if s.submitOnce != nil {
 		s.router.Use(s.submitOnce.Middleware)
 	}
-	// Recover inside submission capture so panic responses are replayed exactly.
 	s.router.Use(guaranteedRecoverer)
-
-	// Tor hidden service request counter per AI.md PART 20
 	s.router.Use(torRequestMetricMiddleware)
 	s.router.Use(s.headRoutingMiddleware)
-
-	// Maintenance mode middleware (applied globally, but allows admin access)
-
 	s.registerStaticAssetRoutes()
-
-	// Age verification endpoints (before middleware)
 	s.router.Get("/age-verify", h.AgeVerifyPage)
 	s.router.Post("/age-verify", h.AgeVerifySubmit)
-
-	// Zero-JS site-banner dismissal per AI.md PART 16 "Site Banner"
 	s.router.Post("/server/announcements/dismiss", h.AnnouncementDismiss)
-
 	s.registerPublicMetadataRoutes(h)
-
 	s.registerPWAAssetRoutes()
-	// Debug endpoints (PART 6: only when --debug flag or DEBUG=true)
 	s.registerDebugRoutes(s.router)
-
-	// Internal loopback-only Tor control channel per AI.md PART 31 —
-	// always registered, gated per-request by requireLoopback.
 	s.registerTorControlRoutes(s.router)
+}
 
-	// OpenAPI/Swagger and GraphQL — canonical routes per AI.md PART 14.
-	// Web UI pages: /server/docs/swagger  /server/docs/graphql
-	// Versioned API: {api_version}/server/swagger  {api_version}/server/graphql
-	// Unversioned aliases (same handler, no redirect): /api/swagger  /api/graphql
-	apiBase := s.appConfig.APIBasePath()
-	var server *handler.ServerHandler
+func (s *Server) configureGraphQLHandler(h *handler.SearchHandler) *graphql.GraphQLHandler {
 	gql := graphql.NewGraphQLHandler(s.appConfig, s.engineMgr)
 	gql.SetSearchRecorder(h.RecordRecentSearch)
 	s.registerGraphQLReadOperations(h, gql)
+	return gql
+}
 
-	// Interactive documentation pages use the shared server-rendered shell.
+func (s *Server) registerGraphQLDocsPages() {
 	s.router.Get("/server/docs/swagger", func(w http.ResponseWriter, r *http.Request) { s.serverHandler.SwaggerDocsPage(w, r) })
 	s.router.Get("/server/docs/graphql", func(w http.ResponseWriter, r *http.Request) { s.serverHandler.GraphQLDocsPage(w, r) })
+}
 
-	// Routes that require age verification (project-specific per PART 14)
+func (s *Server) registerAgeVerifiedProjectRoutes(h *handler.SearchHandler) {
 	s.router.Group(func(r chi.Router) {
-		// Age verification check comes second
 		r.Use(h.AgeVerifyMiddleware)
-
 		r.Get("/", h.HomePage)
 		r.Get("/search", h.SearchPage)
-		r.Get("/search.rss", h.SearchRSSFeed)
-		r.Get("/search.atom", h.SearchAtomFeed)
 		r.Get("/server/preferences", h.PreferencesPage)
 		r.Get("/server/preferences/sync", h.PreferencesExport)
 		r.Post("/server/preferences/sync", h.PreferencesSyncSave)
@@ -1764,24 +2389,25 @@ func (s *Server) setupRoutes() {
 		r.Post("/server/preferences/token/rotate", s.ownerTokenWebRotatePrimary)
 		r.Post("/server/preferences/token/revoke", s.ownerTokenWebRevokePrimary)
 		r.Post("/server/preferences/tokens", s.ownerTokenWebCreateLinked)
-		r.Post("/server/preferences/tokens/{id}/reveal", s.ownerTokenWebRevealLinked)
-		r.Post("/server/preferences/tokens/{id}/rotate", s.ownerTokenWebRotateLinked)
-		r.Post("/server/preferences/tokens/{id}/update", s.ownerTokenWebUpdateLinked)
-		r.Post("/server/preferences/tokens/{id}/revoke", s.ownerTokenWebRevokeLinked)
+		r.Post("/server/preferences/tokens/{token_id}/reveal", s.ownerTokenWebRevealLinked)
+		r.Post("/server/preferences/tokens/{token_id}/rotate", s.ownerTokenWebRotateLinked)
+		r.Post("/server/preferences/tokens/{token_id}/update", s.ownerTokenWebUpdateLinked)
+		r.Post("/server/preferences/tokens/{token_id}/revoke", s.ownerTokenWebRevokeLinked)
 		r.With(s.ownerTokenRevealMiddlewareFor("/favorites")).Get("/favorites", h.FavoritesPage)
 		r.Post("/favorites", h.FavoritesSave)
 		r.Get("/favorites/export", h.FavoritesExport)
 		r.Get("/favorites/import", h.FavoritesImportPage)
 		r.Post("/favorites/import", h.FavoritesImport)
-		// About/privacy are at /server/* per PART 14 Route Scopes
 	})
+}
 
-	// Server routes per AI.md PART 14 (Route Scopes)
-	server = handler.NewServerHandler(s.appConfig)
+func (s *Server) configureServerHandler(secretsMgr *secret.Manager) *handler.ServerHandler {
+	server := handler.NewServerHandler(s.appConfig)
 	server.SetDatabase(s.migrationMgr.GetAppDatabase())
 	server.SetSecretsManager(secretsMgr)
 	server.SetConfigDir(s.configDir)
 	server.SetLogger(s.logger)
+	server.SetOwnerIDResolver(s.resolveOwnerIDFromRequest)
 	s.emailService = email.NewEmailServiceAt(s.appConfig, s.configDir)
 	server.SetEmailService(s.emailService)
 	s.notifyDispatcher = notify.NewDispatcher(&s.appConfig.Server.Contact, paths.ProjectName, version.GetVersion(), s.appConfig.GetPublicURL())
@@ -1790,14 +2416,34 @@ func (s *Server) setupRoutes() {
 			s.logger.Warn(event, fields)
 		})
 	}
+	if s.migrationMgr != nil && s.migrationMgr.GetAppDatabase() != nil {
+		s.migrationMgr.GetAppDatabase().SetMirrorLifecycleHandler(s.handleDatabaseMirrorLifecycle)
+	}
 	server.SetNotifyDispatcher(s.notifyDispatcher)
 	if s.scheduler != nil {
 		s.scheduler.SetFailureNotifier(s.notifyScheduledTaskFailure)
 	}
 	s.serverHandler = server
+	return server
+}
+
+func (s *Server) resolveOwnerIDFromRequest(ctx context.Context, r *http.Request) (string, bool) {
+	if s.tokenManager == nil {
+		return "", false
+	}
+	cookie, err := r.Cookie(apitoken.OwnerCookieName)
+	if err != nil {
+		return "", false
+	}
+	principal, err := s.tokenManager.ValidateReadOnly(ctx, cookie.Value)
+	if err != nil || principal.OwnerID == "" {
+		return "", false
+	}
+	return principal.OwnerID, true
+}
+
+func (s *Server) registerServerPages(server *handler.ServerHandler) {
 	s.router.Route("/server", func(r chi.Router) {
-		// Per AI.md PART 16 Standard Pages table: bare /server redirects to
-		// /server/about (301, no shim/legacy handler duplication).
 		r.Get("/", func(w http.ResponseWriter, req *http.Request) {
 			http.Redirect(w, req, "/server/about", http.StatusMovedPermanently)
 		})
@@ -1807,9 +2453,7 @@ func (s *Server) setupRoutes() {
 		r.Get("/tracking.js", server.TrackingJavaScript)
 		r.Get("/contact", server.ContactPage)
 		r.Post("/contact", server.ContactPage)
-		// Zero-JS cookie-consent flow per AI.md PART 12 — banner forms POST here
 		r.Post("/consent", server.ConsentSubmit)
-		// CCPA "Do Not Sell" opt-out toggle on /server/privacy (AI.md PART 12)
 		r.Post("/ccpa", server.CCPASubmit)
 		r.Get("/help", withPublicOfflineCache(server.HelpPage))
 		r.Get("/help/mcp", withPublicOfflineCache(server.HelpMCPPage))
@@ -1819,52 +2463,73 @@ func (s *Server) setupRoutes() {
 		r.Get("/security/thanks", server.SecurityThanksPage)
 		r.Get("/security/report/{tracking_id}", server.SecurityReportStatusPage)
 	})
+}
 
-	s.registerAPIContractRoutes(h, server, gql, apiBase)
-
-	// Custom 404 handler per AI.md PART 14
+func (s *Server) configureRouterFallbacks(h *handler.SearchHandler, server *handler.ServerHandler) {
 	s.router.NotFound(h.NotFoundHandler)
-	s.router.MethodNotAllowed(func(w http.ResponseWriter, r *http.Request) {
+	s.router.MethodNotAllowed(s.methodNotAllowedHandler(h))
+	server.SetPathMatcher(s.pathExists)
+}
+
+func (s *Server) methodNotAllowedHandler(h *handler.SearchHandler) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/server/tor/") {
 			http.NotFound(w, r)
 			return
 		}
-		methods := make([]string, 0, 7)
-		for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodHead, http.MethodOptions} {
-			if s.router.Match(chi.NewRouteContext(), method, r.URL.Path) {
-				methods = append(methods, method)
-			} else if method == http.MethodHead && s.router.Match(chi.NewRouteContext(), http.MethodGet, r.URL.Path) {
-				methods = append(methods, method)
-			}
-		}
+		methods := s.allowedMethodsForPath(r.URL.Path)
 		if len(methods) > 0 {
 			w.Header().Set("Allow", strings.Join(methods, ", "))
 		}
 		if strings.HasPrefix(r.URL.Path, "/api/") {
-			if strings.Contains(r.URL.Path, "/server/reports/") {
-				handler.SendLocalizedError(w, r, handler.CodeMethodNotAllowed, "error.method_not_allowed")
-				return
-			}
-			handler.SendNegotiatedLocalizedError(w, r, handler.CodeMethodNotAllowed, "error.method_not_allowed")
+			s.writeAPIMethodNotAllowed(w, r)
 			return
 		}
 		h.RenderErrorPage(w, r, http.StatusMethodNotAllowed, "Method Not Allowed", handler.MsgMethodNotAllowed)
-	})
-	server.SetPathMatcher(func(path string) bool {
-		for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodHead} {
-			if s.router.Match(chi.NewRouteContext(), method, path) ||
-				method == http.MethodHead && s.router.Match(chi.NewRouteContext(), http.MethodGet, path) {
-				return true
-			}
+	}
+}
+
+func (s *Server) allowedMethodsForPath(path string) []string {
+	if s.router == nil {
+		return nil
+	}
+	methods := make([]string, 0, 7)
+	for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodHead, http.MethodOptions} {
+		if s.router.Match(chi.NewRouteContext(), method, path) || method == http.MethodHead && s.router.Match(chi.NewRouteContext(), http.MethodGet, path) {
+			methods = append(methods, method)
 		}
-		return false
-	})
+	}
+	return methods
+}
+
+func (s *Server) writeAPIMethodNotAllowed(w http.ResponseWriter, r *http.Request) {
+	if strings.Contains(r.URL.Path, "/server/reports/") {
+		handler.SendLocalizedError(w, r, handler.CodeMethodNotAllowed, "error.method_not_allowed")
+		return
+	}
+	handler.SendNegotiatedLocalizedError(w, r, handler.CodeMethodNotAllowed, "error.method_not_allowed")
+}
+
+func (s *Server) pathExists(path string) bool {
+	for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodHead} {
+		if s.router.Match(chi.NewRouteContext(), method, path) || method == http.MethodHead && s.router.Match(chi.NewRouteContext(), http.MethodGet, path) {
+			return true
+		}
+	}
+	return false
 }
 
 // registerGraphQLReadOperations reuses REST handlers to keep response shapes aligned.
 func (s *Server) registerGraphQLReadOperations(h *handler.SearchHandler, gql *graphql.GraphQLHandler) {
 	registerRead := func(name string, endpoint http.HandlerFunc) {
 		gql.SetReadOperation(name, func(request *http.Request, args map[string]any) (string, error) {
+			if name == "searchVideos" || name == "searchRSSFeed" || name == "searchAtomFeed" {
+				values := request.URL.Query()
+				for key, value := range args {
+					values.Set(key, fmt.Sprint(value))
+				}
+				request.URL.RawQuery = values.Encode()
+			}
 			if name == "engineDetails" {
 				routeContext := chi.NewRouteContext()
 				engineName, _ := args["name"].(string)
@@ -1874,26 +2539,35 @@ func (s *Server) registerGraphQLReadOperations(h *handler.SearchHandler, gql *gr
 			if name == "searchBatch" {
 				return graphql.CaptureJSONPost(endpoint, request, map[string]any{"queries": args["queries"]})
 			}
+			if name == "health" {
+				return graphql.CaptureHealthResponse(endpoint, request)
+			}
 			return graphql.CaptureResponse(endpoint, request)
 		})
 	}
+	registerRead("searchVideos", h.APISearch)
+	registerRead("searchRSSFeed", h.SearchRSSFeed)
+	registerRead("searchAtomFeed", h.SearchAtomFeed)
+	registerRead("bangs", h.APIBangs)
+	registerRead("engines", h.APIEngines)
 	registerRead("engineHealth", h.APIEngineHealth)
 	registerRead("engineDetails", h.APIEngineDetails)
 	registerRead("searchBatch", h.BatchSearch)
 	registerRead("stats", h.APIStats)
 	registerRead("version", h.APIVersion)
-	registerRead("healthz", h.APIHealthCheck)
+	registerRead("health", h.APIHealthCheck)
+	registerRead("homepageData", h.APIHomepage)
+	registerRead("apiRoot", h.Autodiscover)
+	registerRead("autodiscover", h.Autodiscover)
 	registerRead("serverAbout", func(w http.ResponseWriter, r *http.Request) { s.serverHandler.APIAbout(w, r) })
 	registerRead("serverPrivacy", func(w http.ResponseWriter, r *http.Request) { s.serverHandler.APIPrivacy(w, r) })
 	registerRead("serverDpo", func(w http.ResponseWriter, r *http.Request) { s.serverHandler.APIDPO(w, r) })
-	registerRead("serverContact", func(w http.ResponseWriter, r *http.Request) { s.serverHandler.APIContact(w, r) })
 	registerRead("serverHelp", func(w http.ResponseWriter, r *http.Request) { s.serverHandler.APIHelp(w, r) })
 	registerRead("serverHelpMcp", func(w http.ResponseWriter, r *http.Request) { s.serverHandler.APIHelpMCP(w, r) })
 	registerRead("serverTerms", func(w http.ResponseWriter, r *http.Request) { s.serverHandler.APITerms(w, r) })
 	registerRead("serverSecurity", func(w http.ResponseWriter, r *http.Request) { s.serverHandler.APISecurity(w, r) })
 	registerRead("serverSecurityPolicy", func(w http.ResponseWriter, r *http.Request) { s.serverHandler.APISecurityPolicy(w, r) })
 	registerRead("serverSecurityThanks", func(w http.ResponseWriter, r *http.Request) { s.serverHandler.APISecurityThanks(w, r) })
-	registerRead("openAPI", swagger.SpecHandler(s.appConfig))
 }
 
 func (s *Server) registerAPIContractRoutes(h *handler.SearchHandler, server *handler.ServerHandler, gql *graphql.GraphQLHandler, apiBase string) {
@@ -1932,6 +2606,7 @@ func (s *Server) registerAPIContractRoutes(h *handler.SearchHandler, server *han
 func (s *Server) apiHandlerMap(h *handler.SearchHandler, server *handler.ServerHandler, gql *graphql.GraphQLHandler, metrics http.HandlerFunc) map[string]http.HandlerFunc {
 	return map[string]http.HandlerFunc{
 		"searchVideos": h.APISearch, "batchSearch": h.BatchSearch,
+		"getSearchRSSFeed": h.SearchRSSFeed, "getSearchAtomFeed": h.SearchAtomFeed,
 		"listBangs": h.APIBangs, "autocompleteBangs": h.APIAutocomplete,
 		"listEngines": h.APIEngines, "getEngineHealth": h.APIEngineHealth,
 		"getEngineDetails": h.APIEngineDetails, "getServerStats": h.APIStats,
@@ -1963,7 +2638,7 @@ func (s *Server) apiHandlerMap(h *handler.SearchHandler, server *handler.ServerH
 		"revokeLinkedToken": s.ownerTokensAPIRevokeLinked,
 		"getOpenAPISpec":    swagger.SpecHandler(s.appConfig), "executeGraphQL": gql.HandleGraphQLRequest, "executeGraphQLQuery": gql.HandleGraphQLRequest,
 		"getMetrics": metrics, "getServiceMetrics": metrics,
-		"getAPIRoot": h.Autodiscover, "autodiscover": h.Autodiscover,
+		"getApiRoot": h.Autodiscover, "autodiscover": h.Autodiscover,
 	}
 }
 
@@ -1995,7 +2670,6 @@ func (s *Server) newMCPHandler() http.Handler {
 
 func (s *Server) registerStaticAssetRoutes() {
 	staticFS, _ := fs.Sub(embeddedFS, "static")
-	s.router.Get("/locales/{lang}.json", i18n.LocaleJSONHandler().ServeHTTP)
 	s.router.Get("/static/css/runtime.css", s.serveGeneratedStylesheet)
 	s.router.Get("/static/css/swagger-theme.css", s.serveGeneratedStylesheet)
 	s.router.Get("/static/css/graphql-theme.css", s.serveGeneratedStylesheet)
@@ -2427,11 +3101,14 @@ func (s *Server) ServeHTTPRedirectOn(listener net.Listener, httpsPort string) er
 }
 
 func (s *Server) httpRedirectServerHandler(httpsPort string) http.Handler {
-	observedRedirect := middleware.RequestID(s.securityHeadersMiddleware(requestStatsMiddleware(s.metrics)(requestLogMiddleware(
-		svcmetrics.InstrumentMiddleware(s.activeRequestLimitMiddleware(s.httpRedirectHandler(httpsPort))),
-	))))
+	redirectHandler := svcmetrics.InstrumentMiddleware(s.activeRequestLimitMiddleware(s.httpRedirectHandler(httpsPort)))
+	redirectHandler = requestStatsMiddleware(s.metrics)(redirectHandler)
+	redirectHandler = s.securityHeadersMiddleware(redirectHandler)
+	redirectHandler = URLNormalizeMiddleware(redirectHandler)
+	redirectHandler = s.requestLogMiddleware(redirectHandler)
+	observedRedirect := requestIDMiddleware(s.logger)(redirectHandler)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if urlvar.IsTorRequest(r) {
+		if urlvar.IsTorRequest(r) || urlvar.IsI2PRequest(r) {
 			s.router.ServeHTTP(w, r)
 			return
 		}
@@ -2447,7 +3124,7 @@ func (s *Server) registerHTTPServer(server *http.Server) {
 }
 
 // httpRedirectHandler routes ACME challenges to the TLS provider's HTTP handler
-// and 301-redirects everything else to the HTTPS endpoint per AI.md PART 15.
+// and 308-redirects everything else to the HTTPS endpoint per AI.md PART 15.
 func (s *Server) httpRedirectHandler(httpsPort string) http.Handler {
 	var acme http.Handler
 	if s.tlsProvider != nil {
@@ -2458,17 +3135,21 @@ func (s *Server) httpRedirectHandler(httpsPort string) http.Handler {
 			acme.ServeHTTP(w, r)
 			return
 		}
-		if urlvar.IsTorRequest(r) {
+		if urlvar.IsTorRequest(r) || urlvar.IsI2PRequest(r) || isLoopbackPeer(r) {
 			s.router.ServeHTTP(w, r)
 			return
 		}
 		_, host, _ := urlvar.GlobalResolver().GetURLVars(r)
+		if host == "" {
+			http.Error(w, "public host is unresolved", http.StatusServiceUnavailable)
+			return
+		}
 		target := "https://" + host
 		if httpsPort != "" && httpsPort != "443" {
 			target += ":" + httpsPort
 		}
 		target += r.URL.RequestURI()
-		http.Redirect(w, r, target, http.StatusMovedPermanently)
+		http.Redirect(w, r, target, http.StatusPermanentRedirect)
 	})
 }
 
@@ -2596,13 +3277,58 @@ func URLNormalizeMiddleware(next http.Handler) http.Handler {
 				if r.Method != http.MethodGet && r.Method != http.MethodHead {
 					status = http.StatusPermanentRedirect
 				}
-				http.Redirect(w, r, canonical, status)
+				if r.Method == http.MethodHead {
+					writeHeadRedirect(w, r, canonical, status)
+				} else {
+					http.Redirect(w, r, canonical, status)
+				}
 				return
 			}
 		}
 
 		next.ServeHTTP(w, r)
 	})
+}
+
+type headRedirectCapture struct {
+	header  http.Header
+	status  int
+	written int
+}
+
+func (w *headRedirectCapture) Header() http.Header {
+	return w.header
+}
+
+func (w *headRedirectCapture) WriteHeader(status int) {
+	if w.status == 0 {
+		w.status = status
+	}
+}
+
+func (w *headRedirectCapture) Write(body []byte) (int, error) {
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
+	w.written += len(body)
+	return len(body), nil
+}
+
+func writeHeadRedirect(w http.ResponseWriter, r *http.Request, target string, status int) {
+	capture := &headRedirectCapture{header: make(http.Header)}
+	getRequest := r.Clone(r.Context())
+	getRequest.Method = http.MethodGet
+	http.Redirect(capture, getRequest, target, status)
+	for name, values := range capture.header {
+		w.Header()[name] = append([]string(nil), values...)
+	}
+	if w.Header().Get("Content-Length") == "" && capture.written > 0 {
+		w.Header().Set("Content-Length", strconv.Itoa(capture.written))
+	}
+	if capture.status == 0 {
+		capture.status = status
+	}
+	w.WriteHeader(capture.status)
 }
 
 // ctxKeyAllowlisted is the context key used to flag a request as allowlisted.
@@ -2617,7 +3343,7 @@ func isAllowlisted(r *http.Request) bool {
 }
 
 // allowlistMiddleware sets the allowlisted context flag when the client IP matches
-// a trusted CIDR in server.security.allowlist. Downstream middleware (blocklist,
+// a trusted CIDR in security.allowlist. Downstream middleware (blocklist,
 // rate limit, geoip) must check isAllowlisted() and skip enforcement for flagged
 // requests. Auth middleware IGNORES this flag — authentication is always required.
 // Spec: AI.md PART 11
@@ -2725,6 +3451,7 @@ func requestFloodClass(r *http.Request) string {
 }
 
 func (s *Server) recordFloodRequest(r *http.Request) bool {
+	const requestFloodMultiplier = 10
 	if isAllowlisted(r) || mcpserver.IsInternalDispatch(r.Context()) {
 		return false
 	}
@@ -2735,20 +3462,22 @@ func (s *Server) recordFloodRequest(r *http.Request) bool {
 	if ip == "" {
 		return false
 	}
-	cfg := s.appConfig.Server.Security.AbuseDetection
-	window, err := time.ParseDuration(cfg.RequestFlood.Window)
-	if err != nil || window <= 0 {
-		window = time.Minute
-	}
-	multiplier := cfg.RequestFlood.Multiplier
-	if multiplier <= 0 {
-		multiplier = 10
+	if s.appConfig == nil {
+		return false
 	}
 	class := requestFloodClass(r)
-	now := time.Now()
+	limits := s.appConfig.Server.RateLimit
+	globalThreshold := multipliedFloodThreshold(limits.GlobalBurst, requestFloodMultiplier, 240)
+	classThreshold := floodClassThreshold(class, limits, requestFloodMultiplier)
+	return s.recordFloodWindowRequest(ip, class, time.Now(), globalThreshold, classThreshold)
+}
+
+func (s *Server) recordFloodWindowRequest(ip, class string, now time.Time, globalThreshold, classThreshold int) bool {
+	const requestFloodWindow = time.Minute
 	s.floodMu.Lock()
+	defer s.floodMu.Unlock()
 	requests := s.floodRequests[ip]
-	cutoff := now.Add(-window)
+	cutoff := now.Add(-requestFloodWindow)
 	kept := requests[:0]
 	counts := map[string]int{}
 	for _, item := range requests {
@@ -2761,56 +3490,96 @@ func (s *Server) recordFloodRequest(r *http.Request) bool {
 	counts[class]++
 	s.floodRequests[ip] = kept
 	if triggered, ok := s.floodTriggered[ip]; ok && triggered.After(cutoff) {
-		s.floodMu.Unlock()
 		return false
 	}
-	for key, at := range s.floodTriggered {
-		if !at.After(cutoff) {
-			delete(s.floodTriggered, key)
-		}
-	}
-	for key, items := range s.floodRequests {
-		if len(items) == 0 || items[len(items)-1].at.Before(cutoff) {
-			delete(s.floodRequests, key)
-		}
-	}
-	globalBurst := s.appConfig.Server.RateLimit.GlobalBurst
-	if globalBurst <= 0 {
-		globalBurst = 240
-	}
-	limits := map[string]int{"read": s.appConfig.Server.RateLimit.Read.Requests, "write": s.appConfig.Server.RateLimit.Write.Requests, "health": s.appConfig.Server.RateLimit.Health.Requests}
-	defaults := map[string]int{"read": 120, "write": 10, "health": 120}
-	for name := range limits {
-		if limits[name] <= 0 {
-			limits[name] = defaults[name]
-		}
-	}
-	detected := len(kept) > multiplier*globalBurst
-	if counts[class] > multiplier*limits[class] {
-		detected = true
-	}
+	pruneFloodState(s, cutoff)
+	detected := len(kept) > globalThreshold || counts[class] > classThreshold
 	if detected {
 		s.floodTriggered[ip] = now
 	}
-	s.floodMu.Unlock()
 	return detected
 }
 
+func pruneFloodState(s *Server, cutoff time.Time) {
+	for ip, triggered := range s.floodTriggered {
+		if !triggered.After(cutoff) {
+			delete(s.floodTriggered, ip)
+		}
+	}
+	for ip, requests := range s.floodRequests {
+		if len(requests) == 0 || requests[len(requests)-1].at.Before(cutoff) {
+			delete(s.floodRequests, ip)
+		}
+	}
+}
+
+func floodClassThreshold(class string, limits config.RateLimitConfig, multiplier int) int {
+	classLimits := map[string]config.RateLimitClassConfig{
+		"read": limits.Read, "write": limits.Write, "health": limits.Health,
+	}
+	defaults := map[string]config.RateLimitClassConfig{
+		"read":   {Requests: 120, Window: 60},
+		"write":  {Requests: 10, Window: 60},
+		"health": {Requests: 120, Window: 60},
+	}
+	limit, ok := classLimits[class]
+	if !ok {
+		return multipliedFloodThreshold(120, multiplier, 120)
+	}
+	if limit.Requests <= 0 {
+		limit.Requests = defaults[class].Requests
+	}
+	if limit.Window <= 0 {
+		limit.Window = defaults[class].Window
+	}
+	perMinute := normalizedFloodRequestsPerMinute(limit.Requests, limit.Window)
+	return multipliedFloodThreshold(perMinute, multiplier, defaults[class].Requests)
+}
+
+func normalizedFloodRequestsPerMinute(requests, windowSeconds int) int {
+	maxInt := int64(^uint(0) >> 1)
+	count, window := int64(requests), int64(windowSeconds)
+	quotient, remainder := count/window, count%window
+	if quotient > maxInt/60 {
+		return int(maxInt)
+	}
+	normalized := quotient * 60
+	partial := (remainder*60 + window - 1) / window
+	if normalized > maxInt-partial {
+		return int(maxInt)
+	}
+	normalized += partial
+	if normalized < 1 {
+		return 1
+	}
+	return int(normalized)
+}
+
+func multipliedFloodThreshold(value, multiplier, fallback int) int {
+	if value <= 0 {
+		value = fallback
+	}
+	maxInt := int(^uint(0) >> 1)
+	if value > maxInt/multiplier {
+		return maxInt
+	}
+	return value * multiplier
+}
+
 func (s *Server) handleRequestFlood(r *http.Request) bool {
+	const requestFloodMultiplier = 10
+	const requestFloodWindow = time.Minute
+	const requestFloodBlockDuration = time.Hour
+
 	ip := extractClientIP(r)
 	if isI2PBackendRequest(r) {
 		ip = "i2p:global"
 	}
-	cfg := s.appConfig.Server.Security.AbuseDetection
-	duration, err := time.ParseDuration(cfg.RequestFlood.BlockDuration)
-	if err != nil || duration <= 0 {
-		duration = time.Hour
-	}
 	blocked := false
 	if isI2PBackendRequest(r) {
 		blocked = true
-	} else if cfg.AutoBlockIP && s.ipBlocks != nil {
-		if err := s.ipBlocks.AddTemporary(r.Context(), ip, "request flood", duration, 1); err != nil {
+	} else if s.ipBlocks != nil {
+		if err := s.ipBlocks.AddTemporary(r.Context(), ip, "request flood", requestFloodBlockDuration, 1); err != nil {
 			if s.logger != nil {
 				s.logger.Warn("automatic IP block failed", map[string]interface{}{"error": err.Error()})
 			}
@@ -2818,7 +3587,7 @@ func (s *Server) handleRequestFlood(r *http.Request) bool {
 			blocked = true
 		}
 	}
-	details := map[string]interface{}{"ip": ip, "path": r.URL.Path, "class": requestFloodClass(r), "window": cfg.RequestFlood.Window, "multiplier": cfg.RequestFlood.Multiplier}
+	details := map[string]interface{}{"ip": ip, "path": r.URL.Path, "class": requestFloodClass(r), "window": requestFloodWindow.String(), "multiplier": requestFloodMultiplier}
 	if s.logger != nil {
 		subjectType := "ip"
 		if isI2PBackendRequest(r) {
@@ -2826,7 +3595,7 @@ func (s *Server) handleRequestFlood(r *http.Request) bool {
 		}
 		s.logger.Audit("abuse.request_flood", "", subjectType, ip, "success", details)
 	}
-	event, shouldSendSecurityAlert := requestFloodEmailEvent(cfg.AutoAlert, blocked, s.appConfig.Server.Notifications.Email.Events)
+	event, shouldSendSecurityAlert := requestFloodEmailEvent(true, blocked, s.appConfig.Server.Notifications.Email.Events)
 	if shouldSendSecurityAlert && s.emailService != nil && s.emailService.TransportAvailable() {
 		to := s.appConfig.Server.Contact.Security.Email
 		if to == "" {
@@ -2834,7 +3603,7 @@ func (s *Server) handleRequestFlood(r *http.Request) bool {
 		}
 		if to != "" {
 			go func() {
-				if err := s.emailService.Send("security_alert", to, map[string]string{"event": event, "ip": ip, "details": fmt.Sprintf("Class %s exceeded %dx its limit within %s; temporary block applied: %t", details["class"], cfg.RequestFlood.Multiplier, cfg.RequestFlood.Window, blocked)}); err != nil && s.logger != nil {
+				if err := s.emailService.Send("security_alert", to, map[string]string{"event": event, "ip": ip, "details": fmt.Sprintf("Class %s exceeded %dx its limit within %s; temporary block applied: %t", details["class"], requestFloodMultiplier, requestFloodWindow, blocked)}); err != nil && s.logger != nil {
 					s.logger.Warn("request flood alert email failed", map[string]interface{}{"error": err.Error()})
 				}
 			}()
@@ -2844,12 +3613,10 @@ func (s *Server) handleRequestFlood(r *http.Request) bool {
 }
 
 func requestFloodEmailEvent(autoAlert, blocked bool, events config.EmailEventsConfig) (string, bool) {
-	shouldSend := autoAlert || (blocked && events.IPBlocked)
-	event := "Request flood detected"
-	if blocked && (!autoAlert || !events.SecurityAlert) {
-		event = "IP blocked"
+	if autoAlert {
+		return "Abuse Detection", true
 	}
-	return event, shouldSend
+	return "IP blocked", blocked && events.IPBlocked
 }
 
 // geoIPMiddleware enforces country blocking per server.geoip.deny_countries /

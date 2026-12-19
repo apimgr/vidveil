@@ -1,8 +1,8 @@
 #!/bin/sh
-# @@License : WTFPL
+# @@License : MIT
 # Validate a built container image against AI.md PART 26.
 
-set -eu
+set -e
 
 if [ "$#" -ne 1 ]; then
   echo "Usage: $0 IMAGE_REF" >&2
@@ -19,7 +19,10 @@ CHECK_IMAGE_SUFFIX="$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
 CHECK_PACKAGE_CONTAINER="vidveil-${CHECK_IMAGE_SUFFIX}"
 CHECK_HEALTH_CONTAINER="vidveil-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
 
-docker pull "$CHECK_IMAGE_REF"
+if ! docker image inspect "$CHECK_IMAGE_REF" >/dev/null 2>&1; then
+  docker pull "$CHECK_IMAGE_REF"
+fi
+
 docker run --rm --name "$CHECK_PACKAGE_CONTAINER" --entrypoint sh "$CHECK_IMAGE_REF" -c \
   'for c in bash curl tor i2pd tini; do command -v "$c" >/dev/null || exit 1; done; test -s /etc/ssl/certs/ca-certificates.crt; test -f /usr/share/zoneinfo/America/New_York'
 
@@ -51,5 +54,10 @@ while [ "$CHECK_ATTEMPT" -lt 180 ]; do
   sleep 1
 done
 echo "ERROR: Tor did not become healthy within 180 seconds (status: ${CHECK_LAST_STATUS:-missing})" >&2
-docker logs --tail 100 "$CHECK_HEALTH_CONTAINER" >&2 || true
+docker logs --tail 100 "$CHECK_HEALTH_CONTAINER" 2>/dev/null |
+  sed -E \
+    -e 's/((Admin )?[Tt]oken[^:]*: ).*/\1xxxxx/' \
+    -e 's/(Bearer[[:space:]]+)[^[:space:]]+/\1xxxxx/Ig' \
+    -e 's/((token|password|secret)[=:][[:space:]]*)[^[:space:],"]+/\1xxxxx/Ig' \
+    -e 's/(adm|own)_[A-Za-z0-9]+/xxxxx/g' >&2 || true
 exit 1

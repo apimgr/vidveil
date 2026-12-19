@@ -6,8 +6,147 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"strings"
 	"testing"
 )
+
+func TestSysVInitScriptMatchesServiceContract(t *testing.T) {
+	sm := NewServiceManager("vidveil", "/usr/local/bin/vidveil", "/etc/vidveil", "/var/lib/vidveil")
+	script := sm.sysVInitScript()
+	for _, want := range []string{
+		"DAEMON_USER=vidveil",
+		"PIDFILE=/var/run/apimgr-vidveil.pid",
+		"chown -R $DAEMON_USER:$DAEMON_USER $(dirname $LOGFILE)",
+		"Usage: $0 {start|stop|restart|status}\" >&2",
+		"exit 2",
+	} {
+		if !strings.Contains(script, want) {
+			t.Errorf("SysV init script is missing %q", want)
+		}
+	}
+}
+
+func TestWriteServiceDefinitionIfChanged(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "service.unit")
+	original := []byte("old definition\n")
+	if err := os.WriteFile(path, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	changed, err := writeServiceDefinitionIfChanged(path, []byte("new definition\n"), 0644)
+	if err != nil {
+		t.Fatalf("write changed definition: %v", err)
+	}
+	if !changed {
+		t.Fatal("write changed definition reported no change")
+	}
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(content) != "new definition\n" {
+		t.Fatalf("definition = %q, want updated content", content)
+	}
+
+	changed, err = writeServiceDefinitionIfChanged(path, []byte("new definition\n"), 0644)
+	if err != nil {
+		t.Fatalf("check unchanged definition: %v", err)
+	}
+	if changed {
+		t.Fatal("unchanged definition was rewritten")
+	}
+}
+
+func TestWriteServiceDefinitionIfChangedRejectsSymlinks(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "target")
+	if err := os.WriteFile(target, []byte("custom definition\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "service.unit")
+	if err := os.Symlink(target, path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writeServiceDefinitionIfChanged(path, []byte("generated definition\n"), 0644); err == nil {
+		t.Fatal("symlink service definition was accepted")
+	}
+	content, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(content) != "custom definition\n" {
+		t.Fatalf("symlink target changed to %q", content)
+	}
+}
+
+func TestWriteServiceDefinitionCreatesExecutableFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "run")
+	if err := writeServiceDefinition(path, []byte("#!/bin/sh\n"), 0755); err != nil {
+		t.Fatalf("write service definition: %v", err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0755 {
+		t.Fatalf("service definition mode = %04o, want 0755", got)
+	}
+}
+
+func TestWriteServiceDefinitionCorrectsExistingMode(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "run")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeServiceDefinition(path, []byte("#!/bin/sh\n"), 0755); err != nil {
+		t.Fatalf("write service definition: %v", err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0755 {
+		t.Fatalf("service definition mode = %04o, want 0755", got)
+	}
+}
+
+func TestEnsureServiceSymlinkPreservesExistingEntry(t *testing.T) {
+	dir := t.TempDir()
+	serviceDir := filepath.Join(dir, "service")
+	otherDir := filepath.Join(dir, "other")
+	destination := filepath.Join(dir, "scan", "vidveil")
+	if err := os.MkdirAll(filepath.Dir(destination), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(otherDir, destination); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureServiceSymlink(serviceDir, destination); err == nil {
+		t.Fatal("ensureServiceSymlink() accepted a link to another service")
+	}
+	got, err := os.Readlink(destination)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != otherDir {
+		t.Fatalf("existing link target = %q, want %q", got, otherDir)
+	}
+}
+
+func TestEnsureServiceSymlinkIsIdempotent(t *testing.T) {
+	dir := t.TempDir()
+	serviceDir := filepath.Join(dir, "service")
+	destination := filepath.Join(dir, "scan", "vidveil")
+	if err := os.MkdirAll(filepath.Dir(destination), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureServiceSymlink(serviceDir, destination); err != nil {
+		t.Fatalf("create service symlink: %v", err)
+	}
+	if err := ensureServiceSymlink(serviceDir, destination); err != nil {
+		t.Fatalf("repeat service symlink setup: %v", err)
+	}
+}
 
 func TestChownServiceTreeExceptSkipsBackupTree(t *testing.T) {
 	if runtime.GOOS != "linux" || os.Geteuid() != 0 {
@@ -170,6 +309,40 @@ func TestIsRunningAsRoot_TrueInDocker(t *testing.T) {
 	}
 }
 
+func TestServiceReloadPlan(t *testing.T) {
+	tests := []struct {
+		name        string
+		goos        string
+		manager     string
+		inContainer bool
+		system      bool
+		user        bool
+		wantCommand string
+		wantArgs    []string
+		wantMessage string
+		wantError   bool
+	}{
+		{name: "system systemd", goos: "linux", manager: "systemd", system: true, wantCommand: "systemctl", wantArgs: []string{"daemon-reload"}, wantMessage: "cli.service.definition_reload_systemd"},
+		{name: "user systemd", goos: "linux", manager: "systemd", user: true, wantCommand: "systemctl", wantArgs: []string{"--user", "daemon-reload"}, wantMessage: "cli.service.definition_reload_systemd"},
+		{name: "OpenRC", goos: "linux", manager: "other", system: true, wantMessage: "cli.service.definition_reload_noop"},
+		{name: "launchd", goos: "darwin", manager: "other", system: true, wantMessage: "cli.service.definition_reload_launchd"},
+		{name: "Windows", goos: "windows", manager: "other", system: true, wantMessage: "cli.service.definition_reload_windows"},
+		{name: "not installed", goos: "linux", manager: "systemd", wantError: true},
+		{name: "container", goos: "linux", manager: "systemd", inContainer: true, system: true, wantError: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			command, args, message, err := serviceReloadPlan(tt.goos, tt.manager, tt.inContainer, tt.system, tt.user)
+			if (err != nil) != tt.wantError {
+				t.Fatalf("serviceReloadPlan() error = %v, wantError %v", err, tt.wantError)
+			}
+			if command != tt.wantCommand || !reflect.DeepEqual(args, tt.wantArgs) || message != tt.wantMessage {
+				t.Fatalf("serviceReloadPlan() = (%q, %#v, %q), want (%q, %#v, %q)", command, args, message, tt.wantCommand, tt.wantArgs, tt.wantMessage)
+			}
+		})
+	}
+}
+
 // --- IsRunningInContainer ---
 
 // TestIsRunningInContainer_NoPanic verifies the function returns without panicking.
@@ -284,6 +457,41 @@ func TestDetectServiceManager_ContainerEnvVarCausesContainerResult(t *testing.T)
 	got := DetectServiceManager()
 	if got != "container" {
 		t.Errorf("DetectServiceManager() = %q, want 'container' when container env var is set", got)
+	}
+}
+
+func TestHostInitFromPID1RecognizesSystemContainers(t *testing.T) {
+	tests := []struct {
+		name         string
+		pid1Name     string
+		openRCActive bool
+		want         string
+	}{
+		{name: "systemd", pid1Name: "systemd", want: "systemd"},
+		{name: "openrc init", pid1Name: "openrc-init", want: "openrc"},
+		{name: "openrc init alias", pid1Name: "init", openRCActive: true, want: "openrc"},
+		{name: "unrecognized init", pid1Name: "init", want: ""},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := hostInitFromPID1(test.pid1Name, test.openRCActive); got != test.want {
+				t.Errorf("hostInitFromPID1() = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+func TestDetectSupervisedServiceManagerRecognizesRunlevelEnvironment(t *testing.T) {
+	t.Setenv("SVDIR", "/run/service")
+	t.Setenv("S6_LOGGING", "")
+	if got := detectSupervisedServiceManager(); got != "runit" {
+		t.Errorf("detectSupervisedServiceManager() = %q, want runit", got)
+	}
+	t.Setenv("SVDIR", "")
+	t.Setenv("S6_LOGGING", "1")
+	if got := detectSupervisedServiceManager(); got != "s6" {
+		t.Errorf("detectSupervisedServiceManager() = %q, want s6", got)
 	}
 }
 
@@ -475,16 +683,22 @@ func TestGetParentProcessName_NoNullBytes(t *testing.T) {
 // under systemd always returns false (foreground).
 func TestShouldDaemonize_ServiceStartWithSystemd(t *testing.T) {
 	t.Setenv("INVOCATION_ID", "fake-invocation-id")
-	got := ShouldDaemonize(true, false, false)
+	got := ShouldDaemonize(true, false, false, false)
 	if got {
 		t.Error("ShouldDaemonize(serviceStart=true) under systemd should return false")
+	}
+}
+
+func TestShouldDaemonize_ServiceStartRemainsForeground(t *testing.T) {
+	if got := ShouldDaemonize(true, true, true, true); got {
+		t.Error("ShouldDaemonize(serviceStart=true) should ignore daemon settings and remain foreground")
 	}
 }
 
 // TestShouldDaemonize_ManualStartWithFlag verifies that passing daemonFlag=true
 // returns true when isServiceStart is false.
 func TestShouldDaemonize_ManualStartWithFlag(t *testing.T) {
-	got := ShouldDaemonize(false, true, false)
+	got := ShouldDaemonize(false, true, true, false)
 	if !got {
 		t.Error("ShouldDaemonize(serviceStart=false, daemonFlag=true) should return true")
 	}
@@ -493,7 +707,7 @@ func TestShouldDaemonize_ManualStartWithFlag(t *testing.T) {
 // TestShouldDaemonize_ManualStartConfigTrue verifies that configDaemonize drives
 // the result when neither isServiceStart nor daemonFlag is set.
 func TestShouldDaemonize_ManualStartConfigTrue(t *testing.T) {
-	got := ShouldDaemonize(false, false, true)
+	got := ShouldDaemonize(false, false, false, true)
 	if !got {
 		t.Error("ShouldDaemonize(serviceStart=false, daemonFlag=false, config=true) should return true")
 	}
@@ -502,7 +716,7 @@ func TestShouldDaemonize_ManualStartConfigTrue(t *testing.T) {
 // TestShouldDaemonize_ManualStartAllFalse verifies that all-false inputs return
 // false.
 func TestShouldDaemonize_ManualStartAllFalse(t *testing.T) {
-	got := ShouldDaemonize(false, false, false)
+	got := ShouldDaemonize(false, false, false, false)
 	if got {
 		t.Error("ShouldDaemonize(false, false, false) should return false")
 	}
@@ -517,7 +731,7 @@ func TestShouldDaemonize_ContainerReturnsFalse(t *testing.T) {
 	if _, err := os.Stat("/.dockerenv"); os.IsNotExist(err) {
 		t.Setenv("container", "podman")
 	}
-	got := ShouldDaemonize(true, false, false)
+	got := ShouldDaemonize(true, false, false, false)
 	if got {
 		t.Error("ShouldDaemonize(serviceStart=true) inside a container should return false")
 	}
@@ -667,6 +881,42 @@ func TestDetectEscalation_ReturnsStringOrEmpty(t *testing.T) {
 	valid := map[string]bool{"sudo": true, "doas": true, "pkexec": true, "osascript": true, "runas": true, "": true}
 	if !valid[got] {
 		t.Errorf("DetectEscalation() = %q, want a documented escalation method or empty", got)
+	}
+}
+
+func TestOrderedElevationCommandsFollowsPlatformPriority(t *testing.T) {
+	tests := []struct {
+		name      string
+		goos      string
+		available map[string]bool
+		want      []string
+	}{
+		{
+			name:      "linux",
+			goos:      "linux",
+			available: map[string]bool{"sudo": true, "doas": true, "pkexec": true},
+			want:      []string{"sudo", "doas", "pkexec"},
+		},
+		{
+			name:      "macOS",
+			goos:      "darwin",
+			available: map[string]bool{"sudo": true, "osascript": true, "doas": true},
+			want:      []string{"sudo", "osascript"},
+		},
+		{
+			name:      "BSD",
+			goos:      "freebsd",
+			available: map[string]bool{"sudo": true, "doas": true, "pkexec": true},
+			want:      []string{"doas", "sudo"},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := orderedElevationCommands(test.goos, test.available); !reflect.DeepEqual(got, test.want) {
+				t.Errorf("orderedElevationCommands() = %v, want %v", got, test.want)
+			}
+		})
 	}
 }
 

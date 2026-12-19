@@ -53,7 +53,12 @@ func SecurityIDWindow(installationSecret []byte, id string, t time.Time) (int64,
 }
 
 func windowIndex(t time.Time) int64 {
-	return t.Unix() / windowSeconds
+	seconds := t.Unix()
+	window := seconds / windowSeconds
+	if seconds < 0 && seconds%windowSeconds != 0 {
+		window--
+	}
+	return window
 }
 
 func computeSecurityID(installationSecret []byte, window int64) string {

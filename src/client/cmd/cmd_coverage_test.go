@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Additional coverage tests for pure-logic functions in the cmd package.
 // Targets: TruncateSearchResultText, compareCLIVersions, cliReleaseBinaryName,
-// DetectCurrentShellType, OutputDataAsJSON/YAML, PrintCLIVersionInfo,
+// DetectCurrentShellType, OutputDataAsJSON, PrintCLIVersionInfo,
 // IsServerConfigured, GetCLIHelpServerDefault, printConnectionWarning,
 // CheckServerConnection (nil guard), and various output helpers.
 package cmd
@@ -175,23 +175,6 @@ func TestOutputDataAsJSON_ContainsKey(t *testing.T) {
 	})
 	if !strings.Contains(out, "hello") {
 		t.Errorf("OutputDataAsJSON output = %q, want to contain 'hello'", out)
-	}
-}
-
-// --- OutputDataAsYAML ---
-
-func TestOutputDataAsYAML_NoPanic(t *testing.T) {
-	captureStdoutForTest(t, func() error {
-		return OutputDataAsYAML(map[string]string{"key": "value"})
-	})
-}
-
-func TestOutputDataAsYAML_ContainsKey(t *testing.T) {
-	out := captureStdoutForTest(t, func() error {
-		return OutputDataAsYAML(map[string]string{"mykey": "myval"})
-	})
-	if !strings.Contains(out, "mykey") {
-		t.Errorf("OutputDataAsYAML output = %q, want to contain 'mykey'", out)
 	}
 }
 

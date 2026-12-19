@@ -30,12 +30,12 @@ func formatGotify(rawURL string, p Payload) (body []byte, contentType, targetURL
 	q := parsed.Query()
 	targetURL = base + "/message?" + q.Encode()
 
-	priority := 5
+	priority := 2
 	switch p.Severity {
 	case SeverityCritical:
-		priority = 10
+		priority = 8
 	case SeverityWarning:
-		priority = 7
+		priority = 5
 	}
 
 	gp := gotifyPayload{

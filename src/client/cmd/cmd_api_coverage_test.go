@@ -211,22 +211,6 @@ func TestRunSearchCommand_JSONFormat_NoPanic(t *testing.T) {
 	}
 }
 
-func TestRunSearchCommand_YAMLFormat_NoPanic(t *testing.T) {
-	srv := newAPITestServer(t)
-	setupAPITestEnv(t, srv, "yaml")
-	if err := RunSearchCommand([]string{"test"}); err != nil {
-		t.Errorf("RunSearchCommand yaml: %v", err)
-	}
-}
-
-func TestRunSearchCommand_CSVFormat_NoPanic(t *testing.T) {
-	srv := newAPITestServer(t)
-	setupAPITestEnv(t, srv, "csv")
-	if err := RunSearchCommand([]string{"test"}); err != nil {
-		t.Errorf("RunSearchCommand csv: %v", err)
-	}
-}
-
 func TestRunSearchCommand_PlainFormat_NoPanic(t *testing.T) {
 	srv := newAPITestServer(t)
 	setupAPITestEnv(t, srv, "plain")
@@ -369,22 +353,6 @@ func TestRunEnginesCommand_JSONFormat_NoPanic(t *testing.T) {
 	}
 }
 
-func TestRunEnginesCommand_YAMLFormat_NoPanic(t *testing.T) {
-	srv := newAPITestServer(t)
-	setupAPITestEnv(t, srv, "yaml")
-	if err := RunEnginesCommand([]string{}); err != nil {
-		t.Errorf("RunEnginesCommand yaml: %v", err)
-	}
-}
-
-func TestRunEnginesCommand_CSVFormat_NoPanic(t *testing.T) {
-	srv := newAPITestServer(t)
-	setupAPITestEnv(t, srv, "csv")
-	if err := RunEnginesCommand([]string{}); err != nil {
-		t.Errorf("RunEnginesCommand csv: %v", err)
-	}
-}
-
 func TestRunEnginesCommand_PlainFormat_NoPanic(t *testing.T) {
 	srv := newAPITestServer(t)
 	setupAPITestEnv(t, srv, "plain")
@@ -448,22 +416,6 @@ func TestRunBangsCommand_JSONFormat_NoPanic(t *testing.T) {
 	setupAPITestEnv(t, srv, "json")
 	if err := RunBangsCommand([]string{}); err != nil {
 		t.Errorf("RunBangsCommand json: %v", err)
-	}
-}
-
-func TestRunBangsCommand_YAMLFormat_NoPanic(t *testing.T) {
-	srv := newAPITestServer(t)
-	setupAPITestEnv(t, srv, "yaml")
-	if err := RunBangsCommand([]string{}); err != nil {
-		t.Errorf("RunBangsCommand yaml: %v", err)
-	}
-}
-
-func TestRunBangsCommand_CSVFormat_NoPanic(t *testing.T) {
-	srv := newAPITestServer(t)
-	setupAPITestEnv(t, srv, "csv")
-	if err := RunBangsCommand([]string{}); err != nil {
-		t.Errorf("RunBangsCommand csv: %v", err)
 	}
 }
 
@@ -534,27 +486,11 @@ func TestRunProbeCommand_SpecificEngine_JSON_NoPanic(t *testing.T) {
 	}
 }
 
-func TestRunProbeCommand_SpecificEngine_YAML_NoPanic(t *testing.T) {
-	srv := newAPITestServer(t)
-	setupAPITestEnv(t, srv, "yaml")
-	if err := RunProbeCommand([]string{"--engines", "ph"}); err != nil {
-		t.Errorf("RunProbeCommand --engines ph yaml: %v", err)
-	}
-}
-
-func TestRunProbeCommand_SpecificEngine_CSV_NoPanic(t *testing.T) {
-	srv := newAPITestServer(t)
-	setupAPITestEnv(t, srv, "csv")
-	if err := RunProbeCommand([]string{"--engines", "ph"}); err != nil {
-		t.Errorf("RunProbeCommand --engines ph csv: %v", err)
-	}
-}
-
-func TestRunProbeCommand_SpecificEngine_Verbose_NoPanic(t *testing.T) {
+func TestRunProbeCommand_SpecificEngine_NoPanic(t *testing.T) {
 	srv := newAPITestServer(t)
 	setupAPITestEnv(t, srv, "table")
-	if err := RunProbeCommand([]string{"--engines", "ph", "--verbose"}); err != nil {
-		t.Errorf("RunProbeCommand --verbose: %v", err)
+	if err := RunProbeCommand([]string{"--engines", "ph"}); err != nil {
+		t.Errorf("RunProbeCommand --engines ph: %v", err)
 	}
 }
 
@@ -582,11 +518,11 @@ func TestRunProbeCommand_AllEngines_NoPanic(t *testing.T) {
 	}
 }
 
-func TestRunProbeCommand_AllEngines_Verbose_NoPanic(t *testing.T) {
-	srv := newAPITestServer(t)
-	setupAPITestEnv(t, srv, "table")
-	if err := RunProbeCommand([]string{"--all", "--verbose"}); err != nil {
-		t.Errorf("RunProbeCommand --all --verbose: %v", err)
+func TestRunProbeCommandRejectsUndocumentedVerboseFlag(t *testing.T) {
+	setupAPITestEnv(t, newAPITestServer(t), "table")
+	err := RunProbeCommand([]string{"--all", "--verbose"})
+	if ExitCodeForError(err) != ExitUsage {
+		t.Fatalf("RunProbeCommand --verbose error = %v, want usage error", err)
 	}
 }
 
@@ -627,13 +563,6 @@ func TestRunProbeCommand_EngineSearchError_StillOutputs(t *testing.T) {
 
 // ── helper output functions (not yet covered elsewhere) ───────────────────────
 
-func TestOutputEnginesAsCSV_NoPanic(t *testing.T) {
-	engines := []EngineInfo{{Name: "ph", DisplayName: "PornHub", Tier: 1, Enabled: false, Capabilities: &EngineCapabilities{HasPreview: true, HasDownload: true}}}
-	if err := OutputEnginesAsCSV(engines); err != nil {
-		t.Errorf("OutputEnginesAsCSV: %v", err)
-	}
-}
-
 func TestOutputEnginesAsTable_NoDetails_NoPanic(t *testing.T) {
 	engines := []EngineInfo{
 		{Name: "ph", DisplayName: "PornHub", Tier: 1, Enabled: true},
@@ -650,32 +579,5 @@ func TestOutputEnginesAsTable_WithDetails_NoPanic(t *testing.T) {
 	}
 	if err := OutputEnginesAsTable(engines, true); err != nil {
 		t.Errorf("OutputEnginesAsTable with-details: %v", err)
-	}
-}
-
-func TestOutputSearchResultsAsYAML_NoPanic(t *testing.T) {
-	resp := searchResponseFixture()
-	if err := OutputSearchResultsAsYAML(resp); err != nil {
-		t.Errorf("OutputSearchResultsAsYAML: %v", err)
-	}
-}
-
-func TestOutputSearchResultsAsCSV_NoPanic(t *testing.T) {
-	resp := searchResponseFixture()
-	if err := OutputSearchResultsAsCSV(resp); err != nil {
-		t.Errorf("OutputSearchResultsAsCSV: %v", err)
-	}
-}
-
-// searchResponseFixture builds a minimal SearchResponse for output tests.
-func searchResponseFixture() *api.SearchResponse {
-	return &api.SearchResponse{
-		Ok:    true,
-		Query: "test",
-		Count: 2,
-		Results: []api.SearchResult{
-			{Title: "Alpha", URL: "https://a.com/1", Duration: "5:00", Views: "500", Engine: "ph"},
-			{Title: "Beta", URL: "https://b.com/2", Duration: "", Views: "", Engine: "xv", Description: "desc", Tags: []string{"a", "b"}},
-		},
 	}
 }

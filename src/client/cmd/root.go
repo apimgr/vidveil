@@ -26,6 +26,8 @@ import (
 	"github.com/apimgr/vidveil/src/common/terminal"
 	"github.com/apimgr/vidveil/src/config"
 	serverlogging "github.com/apimgr/vidveil/src/server/service/logging"
+	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 	"golang.org/x/term"
 	"gopkg.in/yaml.v3"
 )
@@ -63,14 +65,101 @@ type CLIAuthConfig struct {
 type CLIOutputConfig struct {
 	Format  string `yaml:"format"`
 	Color   string `yaml:"color"`
-	Emoji   string `yaml:"emoji"`
+	Emoji   string `yaml:"emoji,omitempty"`
 	Pager   string `yaml:"pager"`
 	Quiet   bool   `yaml:"quiet"`
 	Verbose bool   `yaml:"verbose"`
 }
 
-// CLILoggingConfig holds persisted logging preferences.
-type CLILoggingConfig struct {
+func (output *CLIOutputConfig) UnmarshalYAML(node *yaml.Node) error {
+	var input struct {
+		Format  *string     `yaml:"format"`
+		Color   interface{} `yaml:"color"`
+		Emoji   interface{} `yaml:"emoji"`
+		Pager   *string     `yaml:"pager"`
+		Quiet   *bool       `yaml:"quiet"`
+		Verbose *bool       `yaml:"verbose"`
+	}
+	if err := node.Decode(&input); err != nil {
+		return err
+	}
+	if input.Format != nil {
+		output.Format = *input.Format
+	}
+	if input.Pager != nil {
+		output.Pager = *input.Pager
+	}
+	if input.Quiet != nil {
+		output.Quiet = *input.Quiet
+	}
+	if input.Verbose != nil {
+		output.Verbose = *input.Verbose
+	}
+	if input.Color != nil {
+		value, err := cliOutputScalar(input.Color, "output.color")
+		if err != nil {
+			return err
+		}
+		output.Color, err = normalizeCLIOutputColor(value)
+		if err != nil {
+			return err
+		}
+	}
+	if input.Emoji != nil {
+		value, err := cliOutputScalar(input.Emoji, "output.emoji")
+		if err != nil {
+			return err
+		}
+		output.Emoji, err = normalizeCLIOutputEmoji(value)
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func cliOutputScalar(value interface{}, key string) (string, error) {
+	switch value := value.(type) {
+	case string:
+		return value, nil
+	case bool, int, int64, uint64, float64:
+		return fmt.Sprint(value), nil
+	default:
+		return "", fmt.Errorf("%s", translateCLIMessage("error.output.scalar", "key", key))
+	}
+}
+
+func normalizeCLIOutputColor(value string) (string, error) {
+	value = strings.TrimSpace(value)
+	if strings.EqualFold(value, "auto") || value == "" {
+		return "auto", nil
+	}
+	enabled, err := config.ParseBool(value, false)
+	if err != nil {
+		return "", fmt.Errorf("%s", translateCLIMessage("error.output.color"))
+	}
+	if enabled {
+		return "on", nil
+	}
+	return "off", nil
+}
+
+func normalizeCLIOutputEmoji(value string) (string, error) {
+	if strings.TrimSpace(value) == "" {
+		return "", nil
+	}
+	enabled, err := config.ParseBool(value, false)
+	if err != nil {
+		return "", fmt.Errorf("%s", translateCLIMessage("error.output.emoji"))
+	}
+	if enabled {
+		return "yes", nil
+	}
+	return "no", nil
+}
+
+// CLILogConfig holds persisted logging preferences.
+type CLILogConfig struct {
 	Level  string `yaml:"level"`
 	File   string `yaml:"file"`
 	Rotate string `yaml:"rotate"`
@@ -131,9 +220,9 @@ func parseCLITimeoutSeconds(timeoutValue interface{}) (int, error) {
 			return timeoutSeconds, nil
 		}
 
-		return 0, fmt.Errorf("invalid timeout value %q", parsedTimeoutValue)
+		return 0, fmt.Errorf("%s", translateCLIMessage("error.timeout.invalid", "value", parsedTimeoutValue))
 	default:
-		return 0, fmt.Errorf("unsupported timeout type %T", timeoutValue)
+		return 0, fmt.Errorf("%s", translateCLIMessage("error.timeout.type", "type", fmt.Sprintf("%T", timeoutValue)))
 	}
 }
 
@@ -203,23 +292,27 @@ func (cliServerConfig CLIServerConfig) MarshalYAML() (interface{}, error) {
 // CLIConfig holds CLI configuration
 // Per AI.md PART 1: Type names MUST be specific - "Config" is ambiguous
 type CLIConfig struct {
-	Lang    string           `yaml:"lang"`
-	Server  CLIServerConfig  `yaml:"server"`
-	Display CLIDisplayConfig `yaml:"display"`
-	Auth    CLIAuthConfig    `yaml:"auth"`
-	Token   string           `yaml:"token,omitempty"`
-	Update  CLIUpdateConfig  `yaml:"update"`
-	Output  CLIOutputConfig  `yaml:"output"`
-	Logging CLILoggingConfig `yaml:"logging"`
-	Cache   CLICacheConfig   `yaml:"cache"`
-	TUI     CLITUIConfig     `yaml:"tui"`
-	Debug   bool             `yaml:"debug"`
+	Defaults CLIDefaultsConfig `yaml:"defaults"`
+	Server   CLIServerConfig   `yaml:"server"`
+	Display  CLIDisplayConfig  `yaml:"display"`
+	Auth     CLIAuthConfig     `yaml:"auth"`
+	Token    string            `yaml:"token,omitempty"`
+	Update   CLIUpdateConfig   `yaml:"update"`
+	Output   CLIOutputConfig   `yaml:"output"`
+	Log      CLILogConfig      `yaml:"log"`
+	Cache    CLICacheConfig    `yaml:"cache"`
+	TUI      CLITUIConfig      `yaml:"tui"`
+	Debug    bool              `yaml:"debug"`
 }
 
 // CLIUpdateConfig controls per-invocation update discovery and channel.
 type CLIUpdateConfig struct {
-	Auto          bool   `yaml:"auto"`
-	CheckInterval string `yaml:"check_interval"`
+	Auto bool `yaml:"auto"`
+}
+
+// CLIDefaultsConfig holds client defaults that are separate from runtime flags.
+type CLIDefaultsConfig struct {
+	Lang string `yaml:"lang"`
 }
 
 type CLIDisplayConfig struct {
@@ -237,11 +330,11 @@ var (
 	tokenFilePath     string
 	outputFormatFlag  string
 	// Per AI.md PART 8: --color flag (auto, yes, no)
-	colorFlag             string
-	requestTimeoutSeconds int
-	debugModeEnabled      bool
-	debugFlagProvided     bool
-	updateConsentProvided bool
+	colorFlag              string
+	debugModeEnabled       bool
+	debugFlagProvided      bool
+	updateConsentProvided  bool
+	cliEarlyActionComplete bool
 )
 
 // Global config and client
@@ -263,205 +356,308 @@ var (
 // Per AI.md PART 32: Auto-detect TUI mode when interactive terminal + no command
 func ExecuteCLI() error {
 	args := os.Args[1:]
+	startupDisplayEnv, err := prepareCLIInvocation(&args)
+	if err != nil {
+		return err
+	}
+	if cliEarlyActionComplete {
+		return nil
+	}
+	if versionFlagRequested {
+		PrintCLIVersionInfo()
+		return nil
+	}
+	if len(args) == 0 {
+		return runCLIWithoutCommand(startupDisplayEnv)
+	}
+	return dispatchCLICommand(args)
+}
 
-	// Parse global flags first
-	args = ParseCLIGlobalFlags(args)
+func prepareCLIInvocation(args *[]string) (display.DisplayEnv, error) {
+	*args = ParseCLIGlobalFlags(*args)
 	if cliFlagParseError != nil {
-		return cliFlagParseError
+		return display.DisplayEnv{}, cliFlagParseError
 	}
-
-	// Per AI.md PART 32: After parsing flags, ensure the standard client directories exist.
+	if versionFlagRequested {
+		return display.DisplayEnv{}, nil
+	}
+	if cliEarlyActionComplete {
+		return display.DisplayEnv{}, nil
+	}
 	if err := paths.EnsureClientDirs(); err != nil {
-		return fmt.Errorf("creating client directories: %w", err)
+		return display.DisplayEnv{}, fmt.Errorf("%s: %w", translateCLIMessage("error.client.directories"), err)
 	}
-
-	// Load config
 	if err := LoadCLIConfigFromFile(); err != nil {
+		return display.DisplayEnv{}, err
+	}
+	if err := initializeCLILogging(); err != nil {
+		return display.DisplayEnv{}, err
+	}
+	logCLIUpdateCompletionIfRestarted()
+	startupDisplayEnv := display.DetectDisplayEnv()
+	if !versionFlagRequested && !cliSkipsServerResolution(*args) {
+		interactive := len(*args) == 0 && (startupDisplayEnv.IsTerminal || startupDisplayEnv.HasDisplay)
+		if err := resolveCLIServerAddress(*args, interactive); err != nil {
+			return display.DisplayEnv{}, err
+		}
+	}
+	if versionFlagRequested {
+		return startupDisplayEnv, nil
+	}
+	initAPIClient()
+	if err := persistCLIFlagTokenIfConfirmed(); err != nil {
+		return display.DisplayEnv{}, err
+	}
+	if err := checkCLIUpdateBeforeRequests(startupDisplayEnv.IsTerminal); err != nil {
+		return display.DisplayEnv{}, err
+	}
+	return startupDisplayEnv, nil
+}
+
+func runCLIWithoutCommand(startupDisplayEnv display.DisplayEnv) error {
+	displayEnv, err := resolveCLIInteractiveDisplayMode(startupDisplayEnv)
+	if err != nil {
+		return err
+	}
+	if displayEnv.IsAutoDetectDisplayModeGUI() && gui.IsGUIAvailable() {
+		return launchCLIGUI()
+	}
+	if shouldRunCLIInlineSetup(displayEnv) {
+		return runCLIInlineSetup()
+	}
+	if shouldRunCLITUI(displayEnv) {
+		return runCLITUI(displayEnv)
+	}
+	if displayEnv.Mode == display.DisplayModeHeadless {
+		return fmt.Errorf("%s", i18n.Translate(resolveCLILanguage(), "cli.headless.no_interactive"))
+	}
+	printCLIHelpMessage()
+	return nil
+}
+
+func resolveCLIInteractiveDisplayMode(displayEnv display.DisplayEnv) (display.DisplayEnv, error) {
+	if os.Getenv("TERM") == "dumb" {
+		displayEnv.Mode = display.DisplayModeCLI
+		return displayEnv, nil
+	}
+	switch cliConfig.Display.Mode {
+	case "gui":
+		if !displayEnv.HasDisplay || !gui.IsGUIAvailable() {
+			return display.DisplayEnv{}, NewExitError(ExitGeneral, fmt.Errorf("%s", translateCLIMessage("error.display.gui_unavailable")))
+		}
+		displayEnv.Mode = display.DisplayModeGUI
+	case "tui":
+		if !displayEnv.IsTerminal || !term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stdout.Fd())) {
+			return display.DisplayEnv{}, NewExitError(ExitGeneral, fmt.Errorf("%s", translateCLIMessage("error.display.tui_unavailable")))
+		}
+		displayEnv.Mode = display.DisplayModeTUI
+	case "", "auto":
+	default:
+		return display.DisplayEnv{}, NewExitError(ExitConfig, fmt.Errorf("%s", translateCLIMessage("error.display.invalid", "mode", cliConfig.Display.Mode)))
+	}
+	return displayEnv, nil
+}
+
+func shouldRunCLIInlineSetup(displayEnv display.DisplayEnv) bool {
+	return !IsServerConfigured() && displayEnv.Mode != display.DisplayModeGUI &&
+		(displayEnv.Mode == display.DisplayModeCLI || displayEnv.Cols < 40 || !term.IsTerminal(int(os.Stdin.Fd())))
+}
+
+func runCLIInlineSetup() error {
+	if err := RunInlineSetupWizard(); err != nil {
 		return err
 	}
 	if err := initializeCLILogging(); err != nil {
 		return err
 	}
-	logCLIUpdateCompletionIfRestarted()
-	startupDisplayEnv := display.DetectDisplayEnv()
-	if versionFlagRequested {
-		PrintCLIVersionInfo()
-		return nil
-	}
-	if !cliSkipsServerResolution(args) {
-		interactive := len(args) == 0 && (startupDisplayEnv.IsTerminal || startupDisplayEnv.HasDisplay)
-		if err := resolveCLIServerAddress(args, interactive); err != nil {
+	initAPIClient()
+	printCLIHelpMessage()
+	return nil
+}
+
+func shouldRunCLITUI(displayEnv display.DisplayEnv) bool {
+	return displayEnv.Mode == display.DisplayModeTUI && displayEnv.IsTerminal && IsCLITUIEnabled()
+}
+
+func runCLITUI(displayEnv display.DisplayEnv) error {
+	if !IsServerConfigured() {
+		if err := runSetupWizard(); err != nil {
+			return err
+		}
+		if err := initializeCLILogging(); err != nil {
+			return err
+		}
+		initAPIClient()
+		if err := checkCLIUpdateBeforeRequests(displayEnv.IsTerminal); err != nil {
 			return err
 		}
 	}
+	commonbanner.Print(cliStartupBanner())
+	return runInteractiveTUI()
+}
 
-	// Initialize API client
-	initAPIClient()
-	if err := persistCLIFlagTokenIfConfirmed(); err != nil {
-		return err
+func launchCLIGUI() error {
+	guiCfg := cliGUIConfig()
+	commonbanner.Print(cliStartupBanner())
+	return gui.Launch(guiCfg)
+}
+
+func cliGUIConfig() *gui.GUIConfig {
+	guiCfg := &gui.GUIConfig{
+		BinaryName: BinaryName,
+		Version:    Version,
+		Language:   resolveCLILanguage(),
+		FirstRun:   !IsServerConfigured(),
+		SaveLogin:  saveCLILogin,
+		SaveServer: saveCLIServerConfiguration,
+		SaveSetup: func(serverURL, token string, save, setAsDefault bool) error {
+			return SaveSetupWizardConfig(serverURL, token, save, setAsDefault)
+		},
+		SaveOwnerToken: persistCLIOwnerToken,
+		CheckUpdate:    cliGUIUpdateStatus,
+		ApplyUpdate:    func() error { return RunCLIUpdateCommand([]string{"yes"}) },
 	}
-	if err := checkCLIUpdateBeforeRequests(startupDisplayEnv.IsTerminal); err != nil {
-		return err
+	if cliAutostartSupported() {
+		guiCfg.AutostartEnabled = cliAutostartEnabled
+		guiCfg.SetAutostart = setCLIAutostartEnabled
 	}
-	startCLIBackgroundDiscovery()
-
-	// Per AI.md PART 32: Automatic Mode Detection using display.DetectDisplayEnv()
-	// - Local display + not SSH/Mosh = GUI mode (native GTK/Cocoa/Win32 when available)
-	// - Interactive terminal + no command = TUI mode
-	// - Interactive terminal + only config flags = TUI mode
-	// - Interactive terminal + command provided = CLI mode
-	// - Piped/redirected output = Plain output (no TUI)
-	if len(args) == 0 {
-		// Use display.DetectDisplayEnv() from src/common/display for mode detection
-		displayEnv := startupDisplayEnv
-		if os.Getenv("TERM") == "dumb" {
-			displayEnv.Mode = display.DisplayModeCLI
-		} else {
-			switch cliConfig.Display.Mode {
-			case "gui":
-				if !displayEnv.HasDisplay || !gui.IsGUIAvailable() {
-					return NewExitError(ExitGeneral, fmt.Errorf("gui_unavailable: GUI mode is configured but no supported display is available"))
-				}
-				displayEnv.Mode = display.DisplayModeGUI
-			case "tui":
-				if !displayEnv.IsTerminal || !term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stdout.Fd())) {
-					return NewExitError(ExitGeneral, fmt.Errorf("TUI mode is configured but no interactive terminal is available"))
-				}
-				displayEnv.Mode = display.DisplayModeTUI
-			case "", "auto":
-			default:
-				return NewExitError(ExitConfig, fmt.Errorf("invalid display.mode %q; use auto, gui, or tui", cliConfig.Display.Mode))
-			}
+	if cliConfig != nil {
+		if cliConfig.Cache.Enabled {
+			cacheTTL, _ := time.ParseDuration(cliConfig.Cache.TTL)
+			cacheSize, _ := config.ParseSizeBytes(cliConfig.Cache.MaxSize)
+			guiCfg.CacheDirectory = paths.CacheDir()
+			guiCfg.CacheEnabled = true
+			guiCfg.CacheTTL = cacheTTL
+			guiCfg.CacheMaxBytes = int64(cacheSize)
 		}
-
-		// Priority 1: GUI mode — local display, not a remote session
-		if displayEnv.IsAutoDetectDisplayModeGUI() && gui.IsGUIAvailable() {
-			guiCfg := &gui.GUIConfig{
-				BinaryName: BinaryName,
-				Version:    Version,
-				Language:   resolveCLILanguage(),
-				FirstRun:   !IsServerConfigured(),
-				SaveLogin:  saveCLILogin,
-				SaveServer: saveCLIServerConfiguration,
-				SaveSetup: func(serverURL, token string, save, setAsDefault bool) error {
-					return SaveSetupWizardConfig(serverURL, token, save, setAsDefault)
-				},
-				SaveOwnerToken: persistCLIOwnerToken,
-				CheckUpdate: func() (string, error) {
-					info, err := CheckCLIUpdate()
-					if err != nil {
-						return "", err
-					}
-					if info == nil || !info.UpdateAvailable {
-						return i18n.Translate(resolveCLILanguage(), "cli.update.current"), nil
-					}
-					return i18n.TranslateFormat(resolveCLILanguage(), "cli.update.available", "version", info.LatestVersion), nil
-				},
-				ApplyUpdate: func() error { return RunCLIUpdateCommand([]string{"yes"}) },
-			}
-			if cliAutostartSupported() {
-				guiCfg.AutostartEnabled = cliAutostartEnabled
-				guiCfg.SetAutostart = setCLIAutostartEnabled
-			}
-			if cliConfig != nil {
-				guiCfg.ServerURL = cliConfig.Server.Address
-				guiCfg.Token = cliConfig.Server.Token
-				guiCfg.APIVersion = cliConfig.Server.APIVersion
-				guiCfg.Timeout = cliConfig.Server.Timeout
-			}
-			commonbanner.Print(cliStartupBanner())
-			return gui.Launch(guiCfg)
-		}
-
-		if !IsServerConfigured() && displayEnv.Mode != display.DisplayModeGUI && (displayEnv.Mode == display.DisplayModeCLI || displayEnv.Cols < 40 || !term.IsTerminal(int(os.Stdin.Fd()))) {
-			if err := RunInlineSetupWizard(); err != nil {
-				return err
-			}
-			if err := initializeCLILogging(); err != nil {
-				return err
-			}
-			initAPIClient()
-			printCLIHelpMessage()
-			return nil
-		}
-
-		// Priority 2: TUI mode — interactive terminal
-		if displayEnv.Mode == display.DisplayModeTUI && displayEnv.IsTerminal && IsCLITUIEnabled() {
-			// Per AI.md PART 32: CLI First-Run Flow
-			// Run setup wizard if no server configured
-			if !IsServerConfigured() {
-				if err := runSetupWizard(); err != nil {
-					return err
-				}
-				if err := initializeCLILogging(); err != nil {
-					return err
-				}
-				initAPIClient()
-				if err := checkCLIUpdateBeforeRequests(displayEnv.IsTerminal); err != nil {
-					return err
-				}
-				startCLIBackgroundDiscovery()
-			}
-			commonbanner.Print(cliStartupBanner())
-			return runInteractiveTUI()
-		}
-		if displayEnv.Mode == display.DisplayModeHeadless {
-			return fmt.Errorf("%s", i18n.Translate(resolveCLILanguage(), "cli.headless.no_interactive"))
-		}
-		// Non-interactive CLI mode: show help.
-		printCLIHelpMessage()
-		return nil
+		guiCfg.ServerURL = cliConfig.Server.Address
+		guiCfg.Token = cliConfig.Server.Token
+		guiCfg.APIVersion = cliConfig.Server.APIVersion
+		guiCfg.Timeout = cliConfig.Server.Timeout
+		guiCfg.Retry = cliConfig.Server.Retry
+		guiCfg.RetryDelay = time.Duration(cliConfig.Server.RetryDelay) * time.Second
 	}
+	return guiCfg
+}
+
+func cliGUIUpdateStatus() (string, error) {
+	info, err := CheckCLIUpdate()
+	if err != nil {
+		return "", err
+	}
+	if info == nil || !info.UpdateAvailable {
+		return i18n.Translate(resolveCLILanguage(), "cli.update.current"), nil
+	}
+	return i18n.TranslateFormat(resolveCLILanguage(), "cli.update.available", "version", info.LatestVersion), nil
+}
+
+func dispatchCLICommand(args []string) error {
 	if args[0] == "--" {
 		return RunSearchCommand(args[1:])
 	}
+	command := newCLICommandTree(args)
+	command.SetArgs(args)
+	command.SetOut(io.Discard)
+	command.SetErr(io.Discard)
+	return command.Execute()
+}
 
-	// Route to command
-	// Per AI.md PART 32: No tui command (auto-launches), no config command (edit cli.yml directly)
-	switch args[0] {
-	case "search":
-		// Check server connection before search commands
-		if healthy, err := CheckServerConnection(); !healthy && cliConfig.Server.Address != "" {
-			printConnectionWarning(err)
-		}
-		return RunSearchCommand(args[1:])
-	case "engines":
-		// Check server connection before engines command
-		if healthy, err := CheckServerConnection(); !healthy && cliConfig.Server.Address != "" {
-			printConnectionWarning(err)
-		}
-		return RunEnginesCommand(args[1:])
-	case "bangs":
-		// Check server connection before bangs command
-		if healthy, err := CheckServerConnection(); !healthy && cliConfig.Server.Address != "" {
-			printConnectionWarning(err)
-		}
-		return RunBangsCommand(args[1:])
-	case "login":
-		return RunLoginCommand(args[1:])
-	case "probe":
-		// Probe command tests connection itself
-		return RunProbeCommand(args[1:])
-	case "health":
-		return RunHealthCommand(args[1:])
-	case "favorites":
-		return RunFavoritesCommand(args[1:])
-	case "api":
-		return RunAPICommand(args[1:])
-	default:
-		// Treat first arg as search query
-		// Check server connection before search
-		if healthy, err := CheckServerConnection(); !healthy && cliConfig.Server.Address != "" {
-			printConnectionWarning(err)
-		}
-		return RunSearchCommand(args)
+func newCLICommandTree(rawArgs []string) *cobra.Command {
+	commandRunners := map[string]func([]string) error{
+		"search":    runCLICommandSearch,
+		"engines":   func(args []string) error { return runCLICommandSearchRelated(RunEnginesCommand, args) },
+		"bangs":     func(args []string) error { return runCLICommandSearchRelated(RunBangsCommand, args) },
+		"login":     RunLoginCommand,
+		"probe":     RunProbeCommand,
+		"health":    RunHealthCommand,
+		"favorites": RunFavoritesCommand,
+		"api":       RunAPICommand,
 	}
+	runRawCommand := func(name string) error {
+		if len(rawArgs) > 0 && rawArgs[0] == name {
+			return commandRunners[name](rawArgs[1:])
+		}
+		return runCLICommandSearch(rawArgs)
+	}
+	root := &cobra.Command{
+		Use:              filepath.Base(os.Args[0]) + " [args] [flags]",
+		Args:             cobra.ArbitraryArgs,
+		TraverseChildren: true,
+		SilenceErrors:    true,
+		SilenceUsage:     true,
+		RunE:             func(_ *cobra.Command, _ []string) error { return runCLICommandSearch(rawArgs) },
+	}
+	addCLICompletionFlags(root.PersistentFlags(), cliCompletionGlobalFlags)
+	root.InitDefaultHelpFlag()
+	for _, definition := range cliCompletionCommands {
+		root.AddCommand(newCLIChildCommand(definition, func(_ []string) error { return runRawCommand(definition.name) }))
+	}
+	root.InitDefaultHelpCmd()
+	for _, command := range root.Commands() {
+		command.InitDefaultHelpCmd()
+	}
+	root.SetHelpFunc(func(command *cobra.Command, _ []string) {
+		printCLICommandHelp(command.Name())
+	})
+	return root
+}
+
+func newCLIChildCommand(definition cliCompletionCommandDefinition, run func([]string) error) *cobra.Command {
+	command := &cobra.Command{
+		Use:   definition.usage,
+		Short: cliCommandDescription(definition.name),
+		Args:  cobra.ArbitraryArgs,
+		RunE:  func(_ *cobra.Command, args []string) error { return run(args) },
+	}
+	command.InitDefaultHelpFlag()
+	addCLICompletionFlags(command.Flags(), definition.flags)
+	return command
+}
+
+func cliCommandDescription(name string) string {
+	message := translateCLIMessage("help."+name, "binary", BinaryName)
+	return strings.SplitN(message, "\n", 2)[0]
+}
+
+func addCLICompletionFlags(flags *pflag.FlagSet, definitions []cliCompletionFlagDefinition) {
+	for _, definition := range definitions {
+		name := strings.TrimLeft(definition.name, "-")
+		if definition.name == "--help" || definition.name == "-h" || definition.name == "--version" {
+			continue
+		}
+		if definition.name == "-v" {
+			flags.BoolP("version", "v", false, definition.description)
+			continue
+		}
+		if definition.value {
+			flags.String(name, "", definition.description)
+			if definition.name == "--update" {
+				flags.Lookup(name).NoOptDefVal = "yes"
+			}
+			continue
+		}
+		flags.Bool(name, false, definition.description)
+	}
+}
+
+func runCLICommandSearch(args []string) error {
+	if healthy, err := CheckServerConnection(); !healthy && cliConfig.Server.Address != "" {
+		printConnectionWarning(err)
+	}
+	return RunSearchCommand(args)
+}
+
+func runCLICommandSearchRelated(run func([]string) error, args []string) error {
+	if healthy, err := CheckServerConnection(); !healthy && cliConfig.Server.Address != "" {
+		printConnectionWarning(err)
+	}
+	return run(args)
 }
 
 // resolveCLILogFilePath returns the configured CLI log file path or the default paths.
 func resolveCLILogFilePath() string {
 	if cliConfig != nil {
-		configuredLogFilePath := strings.TrimSpace(cliConfig.Logging.File)
+		configuredLogFilePath := strings.TrimSpace(cliConfig.Log.File)
 		if configuredLogFilePath != "" {
 			return configuredLogFilePath
 		}
@@ -474,28 +670,28 @@ func resolveCLILogFilePath() string {
 func initializeCLILogging() error {
 	logFilePath := resolveCLILogFilePath()
 	if logFilePath == "" {
-		return fmt.Errorf("CLI log file path is required")
+		return fmt.Errorf("%s", translateCLIMessage("error.log.path_required"))
 	}
 
 	defaultLogFilePath := paths.LogFile()
-	if cliConfig != nil && strings.TrimSpace(cliConfig.Logging.File) != "" {
+	if cliConfig != nil && strings.TrimSpace(cliConfig.Log.File) != "" {
 		if !filepath.IsAbs(logFilePath) {
-			log.Printf("configured CLI log path must be absolute; using %s", defaultLogFilePath)
+			log.Print(translateCLIMessage("warning.log.path_fallback", "path", defaultLogFilePath))
 			logFilePath = defaultLogFilePath
 		} else if _, err := os.Stat(filepath.Dir(logFilePath)); err != nil {
-			log.Printf("configured CLI log directory is unavailable; using %s", defaultLogFilePath)
+			log.Print(translateCLIMessage("warning.log.directory_fallback", "path", defaultLogFilePath))
 			logFilePath = defaultLogFilePath
 		}
 	}
 
 	rotatingLogFile, err := openCLIRotatingLogFile(logFilePath)
 	if err != nil && logFilePath != defaultLogFilePath {
-		log.Printf("configured CLI log file is unavailable; using %s", defaultLogFilePath)
+		log.Print(translateCLIMessage("warning.log.file_fallback", "path", defaultLogFilePath))
 		logFilePath = defaultLogFilePath
 		rotatingLogFile, err = openCLIRotatingLogFile(logFilePath)
 	}
 	if err != nil {
-		return fmt.Errorf("opening CLI log file: %w", err)
+		return fmt.Errorf("%s: %w", translateCLIMessage("error.log.open"), err)
 	}
 
 	closeCLILogging()
@@ -510,10 +706,10 @@ func openCLIRotatingLogFile(logFilePath string) (*serverlogging.RotatingFile, er
 	rotation := "weekly,50MB"
 	retention := "none"
 	if cliConfig != nil {
-		if configuredRotation := strings.TrimSpace(cliConfig.Logging.Rotate); configuredRotation != "" {
+		if configuredRotation := strings.TrimSpace(cliConfig.Log.Rotate); configuredRotation != "" {
 			rotation = configuredRotation
 		}
-		if configuredRetention := strings.TrimSpace(cliConfig.Logging.Keep); configuredRetention != "" {
+		if configuredRetention := strings.TrimSpace(cliConfig.Log.Keep); configuredRetention != "" {
 			retention = configuredRetention
 		}
 	}
@@ -554,267 +750,369 @@ func closeCLILogging() {
 	}
 }
 
-// ParseCLIGlobalFlags parses global CLI flags
-// Per AI.md PART 32: Short flags only for -h (help) and -v (version)
-// Per AI.md PART 32: NO --tui/--cli/--gui flags - UI mode is auto-detected
-// Note: -h/--help and -v/--version only trigger exit if they appear BEFORE any command
+// ParseCLIGlobalFlags parses CLI arguments through the Cobra and pflag command tree.
 func ParseCLIGlobalFlags(args []string) []string {
+	resetCLIGlobalFlagState()
+	if handleCLIRequestedFlagHelp(args) {
+		return nil
+	}
+	root, command, err := parseCLIGlobalFlagCommand(args)
+	if err != nil {
+		cliFlagParseError = NewExitError(ExitUsage, err)
+		return nil
+	}
+	if err := applyCLIGlobalFlagValues(command); err != nil {
+		cliFlagParseError = NewExitError(ExitUsage, err)
+		return nil
+	}
+	if handleCLIEarlyFlagAction(command, root) {
+		return nil
+	}
+	return cliRebuildCommandArguments(command, root)
+}
+
+func resetCLIGlobalFlagState() {
 	updateConsentProvided = false
 	versionFlagRequested = false
 	cliFlagParseError = nil
-	var remaining []string
-	commandSeen := false
-	i := 0
-	for i < len(args) {
-		flagName, _, _ := parseCLILongFlagArgument(args[i])
-
-		switch flagName {
-		case "--shell":
-			shellCommandArgs := make([]string, 0, len(args)-i)
-			_, inlineFlagValue, hasInlineFlagValue := parseCLILongFlagArgument(args[i])
-			if hasInlineFlagValue {
-				shellCommandArgs = append(shellCommandArgs, inlineFlagValue)
-			}
-			if i+1 < len(args) {
-				shellCommandArgs = append(shellCommandArgs, args[i+1:]...)
-			}
-			if err := RunShellCommand(shellCommandArgs); err != nil {
-				fmt.Fprintln(os.Stderr, err)
-				os.Exit(ExitCodeForError(err))
-			}
-			os.Exit(0)
-		case "--server":
-			flagValue, nextIndex, hasFlagValue := readCLILongFlagValue(args, i)
-			if hasFlagValue {
-				serverAddressFlag = flagValue
-				i = nextIndex + 1
-			} else {
-				cliFlagParseError = NewExitError(ExitUsage, fmt.Errorf("--server requires a URL"))
-				i++
-			}
-		case "--token":
-			flagValue, nextIndex, hasFlagValue := readCLILongFlagValue(args, i)
-			if hasFlagValue {
-				apiTokenFlag = flagValue
-				i = nextIndex + 1
-			} else {
-				cliFlagParseError = NewExitError(ExitUsage, fmt.Errorf("--token requires a value"))
-				i++
-			}
-		case "--token-file":
-			flagValue, nextIndex, hasFlagValue := readCLILongFlagValue(args, i)
-			if hasFlagValue {
-				tokenFilePath = flagValue
-				i = nextIndex + 1
-			} else {
-				cliFlagParseError = NewExitError(ExitUsage, fmt.Errorf("--token-file requires a path"))
-				i++
-			}
-		case "--output":
-			flagValue, nextIndex, hasFlagValue := readCLILongFlagValue(args, i)
-			if hasFlagValue {
-				if flagValue != "json" && flagValue != "yaml" && flagValue != "csv" && flagValue != "table" && flagValue != "plain" {
-					cliFlagParseError = NewExitError(ExitUsage, fmt.Errorf("unsupported output format %q", flagValue))
-				} else {
-					outputFormatFlag = flagValue
-				}
-				i = nextIndex + 1
-			} else {
-				cliFlagParseError = NewExitError(ExitUsage, fmt.Errorf("--output requires a format"))
-				i++
-			}
-		case "--config":
-			flagValue, nextIndex, hasFlagValue := readCLILongFlagValue(args, i)
-			if hasFlagValue {
-				cliConfigFilePath = paths.ResolveConfigFilePath(flagValue)
-				i = nextIndex + 1
-			} else {
-				cliFlagParseError = NewExitError(ExitUsage, fmt.Errorf("--config requires a name or path"))
-				i++
-			}
-		case "--color":
-			// Per AI.md PART 8: --color {auto|yes|no}
-			flagValue, nextIndex, hasFlagValue := readCLILongFlagValue(args, i)
-			if hasFlagValue {
-				if flagValue != "auto" && flagValue != "yes" && flagValue != "no" {
-					cliFlagParseError = NewExitError(ExitUsage, fmt.Errorf("--color must be auto, yes, or no"))
-				} else {
-					colorFlag = flagValue
-				}
-				i = nextIndex + 1
-			} else {
-				cliFlagParseError = NewExitError(ExitUsage, fmt.Errorf("--color requires auto, yes, or no"))
-				i++
-			}
-		case "--lang":
-			// Per AI.md PART 8: --lang {code} — set UI/output language
-			flagValue, nextIndex, hasFlagValue := readCLILongFlagValue(args, i)
-			if hasFlagValue {
-				cliLanguageFlag = flagValue
-				i = nextIndex + 1
-			} else {
-				cliFlagParseError = NewExitError(ExitUsage, fmt.Errorf("--lang requires a language code"))
-				i++
-			}
-		case "--timeout":
-			flagValue, nextIndex, hasFlagValue := readCLILongFlagValue(args, i)
-			if hasFlagValue {
-				timeout, err := strconv.Atoi(flagValue)
-				if err != nil || timeout <= 0 {
-					cliFlagParseError = NewExitError(ExitUsage, fmt.Errorf("--timeout requires a positive number of seconds"))
-				} else {
-					requestTimeoutSeconds = timeout
-				}
-				i = nextIndex + 1
-			} else {
-				cliFlagParseError = NewExitError(ExitUsage, fmt.Errorf("--timeout requires a positive number of seconds"))
-				i++
-			}
-		case "--debug":
-			debugModeEnabled = true
-			debugFlagProvided = true
-			i++
-		case "--update":
-			// Per AI.md PART 32: --update [check|yes|branch <name>|--help]
-			updateArgs := make([]string, 0, 2)
-			j := i + 1
-			_, inlineUpdateValue, hasInlineUpdateValue := parseCLILongFlagArgument(args[i])
-			if hasInlineUpdateValue {
-				updateArgs = append(updateArgs, inlineUpdateValue)
-			} else if j < len(args) && !strings.HasPrefix(args[j], "-") {
-				updateArgs = append(updateArgs, args[j])
-				j++
-			}
-			if len(updateArgs) == 1 && updateArgs[0] == "branch" && j < len(args) && !strings.HasPrefix(args[j], "-") {
-				updateArgs = append(updateArgs, args[j])
-				j++
-			}
-			if j < len(args) && (args[j] == "--help" || args[j] == "-h") {
-				updateArgs = append(updateArgs, args[j])
-			}
-			if len(updateArgs) == 1 && updateArgs[0] == "yes" && (commandSeen || hasCLICommandAfter(args, j)) {
-				updateConsentProvided = true
-				i = j
-				continue
-			}
-			if err := RunCLIUpdateCommand(updateArgs); err != nil {
-				fmt.Fprintln(os.Stderr, err)
-				os.Exit(ExitCodeForError(err))
-			}
-			os.Exit(0)
-		case "-h", "--help":
-			if !commandSeen {
-				printCLIHelpMessage()
-				os.Exit(0)
-			}
-			remaining = append(remaining, args[i])
-			i++
-		case "-v", "--version":
-			if !commandSeen {
-				versionFlagRequested = true
-				return remaining
-			}
-			remaining = append(remaining, args[i])
-			i++
-		case "--":
-			remaining = append(remaining, args[i:]...)
-			return remaining
-		default:
-			remaining = append(remaining, args[i])
-			// First non-flag argument is a command
-			if !commandSeen && !strings.HasPrefix(args[i], "-") {
-				commandSeen = true
-			}
-			i++
-		}
-	}
-	return remaining
+	cliEarlyActionComplete = false
 }
 
-// hasCLICommandAfter reports whether a command follows a global update-consent flag.
-func hasCLICommandAfter(args []string, start int) bool {
-	for index := start; index < len(args); {
-		argument := args[index]
-		if !strings.HasPrefix(argument, "-") {
-			return true
+func handleCLIRequestedFlagHelp(args []string) bool {
+	flagName, ok := cliRequestedCommandFlagHelp(args)
+	if !ok {
+		return false
+	}
+	if flagName == "shell" {
+		printShellCommandHelp()
+	} else {
+		printCLIUpdateHelp()
+	}
+	cliEarlyActionComplete = true
+	return true
+}
+
+func parseCLIGlobalFlagCommand(args []string) (*cobra.Command, *cobra.Command, error) {
+	args = cliNormalizeOptionalUpdateValue(args)
+	root := newCLICommandTree(nil)
+	command, commandArgs, err := root.Find(args)
+	if err != nil {
+		return root, nil, err
+	}
+	command.Flags().SetOutput(io.Discard)
+	if err := command.ParseFlags(commandArgs); err != nil {
+		return root, nil, err
+	}
+	return root, command, nil
+}
+
+func applyCLIGlobalFlagValues(command *cobra.Command) error {
+	versionFlagRequested = cliCommandBoolFlag(command, "version")
+	debugModeEnabled = cliCommandBoolFlag(command, "debug")
+	debugFlagProvided = cliCommandFlagChanged(command, "debug")
+	serverAddressFlag = cliCommandStringFlag(command, "server")
+	apiTokenFlag = cliCommandStringFlag(command, "token")
+	tokenFilePath = cliCommandStringFlag(command, "token-file")
+	outputFormatFlag = ""
+	if cliCommandFlagChanged(command, "format") {
+		if err := setCLIOutputFormat(cliCommandStringFlag(command, "format")); err != nil {
+			return err
 		}
-		flagName, _, inlineValue := parseCLILongFlagArgument(argument)
-		if !inlineValue && cliFlagTakesValue(flagName) && index+1 < len(args) {
-			index += 2
+	}
+	if cliCommandFlagChanged(command, "config") {
+		cliConfigFilePath = paths.ResolveConfigFilePath(cliCommandStringFlag(command, "config"))
+	}
+	if cliCommandFlagChanged(command, "color") {
+		if err := setCLIColorValue(cliCommandStringFlag(command, "color")); err != nil {
+			return err
+		}
+	}
+	cliLanguageFlag = cliCommandStringFlag(command, "lang")
+	return nil
+}
+
+func handleCLIEarlyFlagAction(command, root *cobra.Command) bool {
+	if cliCommandBoolFlag(command, "help") || command.Name() == "help" {
+		printCLICommandHelp(cliCommandHelpTarget(command))
+		cliEarlyActionComplete = true
+		return true
+	}
+	if versionFlagRequested {
+		return true
+	}
+	if cliCommandFlagChanged(command, "shell") {
+		shellArgs := append([]string{cliCommandStringFlag(command, "shell")}, command.Flags().Args()...)
+		if err := RunShellCommand(shellArgs); err != nil {
+			cliFlagParseError = err
+		}
+		cliEarlyActionComplete = true
+		return true
+	}
+	return handleCLIUpdateFlagAction(command, root)
+}
+
+func handleCLIUpdateFlagAction(command, root *cobra.Command) bool {
+	if !cliCommandFlagChanged(command, "update") {
+		return false
+	}
+	updateCommand := cliCommandStringFlag(command, "update")
+	if updateCommand == "yes" && cliCommandHasWork(command, root) {
+		updateConsentProvided = true
+		return false
+	}
+	if err := RunCLIUpdateCommand([]string{updateCommand}); err != nil {
+		cliFlagParseError = err
+	}
+	cliEarlyActionComplete = true
+	return true
+}
+
+func cliNormalizeOptionalUpdateValue(args []string) []string {
+	normalized := make([]string, 0, len(args))
+	for index := 0; index < len(args); index++ {
+		argument := args[index]
+		if argument == "--" {
+			normalized = append(normalized, args[index:]...)
+			break
+		}
+		if argument == "--update" && index+1 < len(args) && args[index+1] != "--" && !strings.HasPrefix(args[index+1], "-") {
+			normalized = append(normalized, "--update="+args[index+1])
+			index++
 			continue
 		}
-		index++
+		normalized = append(normalized, argument)
+	}
+	return normalized
+}
+
+func cliRequestedCommandFlagHelp(args []string) (string, bool) {
+	for index := 0; index+1 < len(args); index++ {
+		next := args[index+1]
+		if next != "--help" && next != "-h" && next != "help" {
+			continue
+		}
+		if args[index] == "--shell" || strings.HasPrefix(args[index], "--shell=") {
+			return "shell", true
+		}
+		if args[index] == "--update" || strings.HasPrefix(args[index], "--update=") {
+			return "update", true
+		}
+	}
+	return "", false
+}
+
+func cliCommandBoolFlag(command *cobra.Command, name string) bool {
+	value, err := command.Flags().GetBool(name)
+	return err == nil && value
+}
+
+func cliCommandStringFlag(command *cobra.Command, name string) string {
+	value, err := command.Flags().GetString(name)
+	if err != nil {
+		return ""
+	}
+	return value
+}
+
+func cliCommandFlagChanged(command *cobra.Command, name string) bool {
+	flag := command.Flags().Lookup(name)
+	return flag != nil && flag.Changed
+}
+
+func cliCommandHasWork(command, root *cobra.Command) bool {
+	return command != root || len(command.Flags().Args()) > 0
+}
+
+func cliCommandHelpTarget(command *cobra.Command) string {
+	if command.Name() == "help" {
+		if args := command.Flags().Args(); len(args) > 0 {
+			return args[0]
+		}
+		if parent := command.Parent(); parent != nil && parent != command.Root() {
+			return parent.Name()
+		}
+		return "root"
+	}
+	return command.Name()
+}
+
+func cliRebuildCommandArguments(command, root *cobra.Command) []string {
+	var rebuilt []string
+	if command != root {
+		rebuilt = append(rebuilt, command.Name())
+	}
+	positionals := command.Flags().Args()
+	dashIndex := command.Flags().ArgsLenAtDash()
+	if dashIndex < 0 || dashIndex > len(positionals) {
+		dashIndex = len(positionals)
+	}
+	rebuilt = append(rebuilt, positionals[:dashIndex]...)
+	for _, definition := range cliCommandFlagDefinitions(command.Name()) {
+		name := strings.TrimLeft(definition.name, "-")
+		if cliGlobalFlagName(name) || !cliCommandFlagChanged(command, name) {
+			continue
+		}
+		flag := command.Flags().Lookup(name)
+		if flag != nil {
+			if flag.Value.Type() == "bool" && flag.Value.String() == "true" {
+				rebuilt = append(rebuilt, "--"+name)
+			} else {
+				rebuilt = append(rebuilt, "--"+name+"="+flag.Value.String())
+			}
+		}
+	}
+	if command.Flags().ArgsLenAtDash() >= 0 {
+		rebuilt = append(rebuilt, "--")
+		rebuilt = append(rebuilt, positionals[dashIndex:]...)
+	} else {
+		rebuilt = append(rebuilt, positionals[dashIndex:]...)
+	}
+	return rebuilt
+}
+
+func cliCommandFlagDefinitions(name string) []cliCompletionFlagDefinition {
+	for _, definition := range cliCompletionCommands {
+		if definition.name == name {
+			return definition.flags
+		}
+	}
+	return nil
+}
+
+func cliGlobalFlagName(name string) bool {
+	for _, definition := range cliCompletionGlobalFlags {
+		if strings.TrimLeft(definition.name, "-") == name {
+			return true
+		}
 	}
 	return false
 }
 
-func cliFlagTakesValue(flagName string) bool {
-	switch flagName {
-	case "--server", "--token", "--token-file", "--output", "--config", "--color", "--lang", "--timeout":
-		return true
-	default:
-		return false
+func setCLIOutputFormat(value string) error {
+	if !isSupportedCLIOutputFormat(value) {
+		return fmt.Errorf("%s", translateCLIMessage("error.output.format", "format", value))
 	}
+	outputFormatFlag = value
+	return nil
+}
+
+func setCLIColorValue(value string) error {
+	if strings.EqualFold(strings.TrimSpace(value), "auto") {
+		colorFlag = "auto"
+		return nil
+	}
+	parsedColor, err := config.ParseBool(value, false)
+	if err != nil {
+		return fmt.Errorf("%s", translateCLIMessage("error.output.color"))
+	}
+	colorFlag = "off"
+	if parsedColor {
+		colorFlag = "on"
+	}
+	compatibilityValue := strings.ToLower(strings.TrimSpace(value))
+	if compatibilityValue == "yes" || compatibilityValue == "no" {
+		colorFlag = compatibilityValue
+	}
+	return nil
 }
 
 // LoadCLIConfigFromFile loads CLI configuration from file
 // Per AI.md PART 1: Function names MUST reveal intent - "loadConfig" is ambiguous
 func LoadCLIConfigFromFile() error {
-	// Initialize config
-	cliConfig = &CLIConfig{}
+	cliConfig = defaultCLIConfig()
 	cliConfigHasSavedServerAddress = false
-
-	// Default config
-	cliConfig.Lang = "auto"
-	cliConfig.Display.Mode = "auto"
-	cliConfig.Server.APIVersion = "v1"
-	cliConfig.Server.Timeout = 30
-	cliConfig.Server.Retry = 3
-	cliConfig.Server.RetryDelay = 1
-	cliConfig.Output.Format = "table"
-	cliConfig.Output.Color = "auto"
-	cliConfig.Output.Emoji = "auto"
-	cliConfig.Output.Pager = "auto"
-	cliConfig.Logging.Level = "warn"
-	cliConfig.Logging.Rotate = "weekly,50MB"
-	cliConfig.Logging.Keep = "none"
-	cliConfig.Cache.Enabled = true
-	cliConfig.Cache.TTL = "5m"
-	cliConfig.Cache.MaxSize = "100MB"
-	cliConfig.TUI.Enabled = true
-	cliConfig.TUI.Theme = "dark"
-	cliConfig.TUI.Mouse = true
-	cliConfig.TUI.Unicode = true
-	cliConfig.Debug = false
-	cliConfig.Update.CheckInterval = "per_invocation"
-
-	// Determine config path per AI.md PART 32
-	// Uses paths module for OS-specific resolution
 	cliConfigFilePath = getCLIConfigFilePath()
-
-	// Read config file if exists
-	data, err := os.ReadFile(cliConfigFilePath)
-	if err == nil {
-		if err := config.UnmarshalConfigYAML(data, cliConfig); err != nil {
-			return NewExitError(ExitConfig, fmt.Errorf("invalid CLI configuration %s: %w", cliConfigFilePath, err))
-		}
-	} else if os.IsNotExist(err) {
-		if !isCLIConfigPathWritable(cliConfigFilePath) {
-			return NewExitError(ExitConfig, fmt.Errorf("selected CLI configuration does not exist and cannot be created outside %s", paths.ConfigDir()))
-		}
-		if err := writeCLIConfigFile(*cliConfig, cliConfigFilePath); err != nil {
-			return err
-		}
-	} else {
-		return NewExitError(ExitIO, fmt.Errorf("reading config file %s: %w", cliConfigFilePath, err))
+	if err := loadOrCreateCLIConfig(cliConfigFilePath); err != nil {
+		return err
 	}
 	if err := EnsureCLIConfigFilePermissions(cliConfigFilePath); err != nil {
 		return NewExitError(ExitConfig, err)
 	}
-	if cliConfig.Display.Mode != "" && cliConfig.Display.Mode != "auto" && cliConfig.Display.Mode != "gui" && cliConfig.Display.Mode != "tui" {
-		return NewExitError(ExitConfig, fmt.Errorf("invalid display.mode %q; use auto, gui, or tui", cliConfig.Display.Mode))
+	if err := validateCLIConfigDisplayMode(); err != nil {
+		return err
 	}
+	if err := validateCLIConfigResponseCache(); err != nil {
+		return err
+	}
+	loadConfiguredCLIToken()
+	if err := loadDefaultCLITokenFile(); err != nil {
+		return err
+	}
+	if err := applyCLIEnvironmentOverrides(); err != nil {
+		return err
+	}
+	applyCLITokenFileFlag()
+	if err := applyCLIFlagsToConfig(); err != nil {
+		return err
+	}
+	return applyCLIOutputModes()
+}
 
+func defaultCLIConfig() *CLIConfig {
+	defaults := &CLIConfig{}
+	defaults.Defaults.Lang = "auto"
+	defaults.Display.Mode = "auto"
+	defaults.Server.APIVersion = "v1"
+	defaults.Server.Timeout = 30
+	defaults.Server.Retry = 3
+	defaults.Server.RetryDelay = 1
+	defaults.Output.Format = "table"
+	defaults.Output.Color = "auto"
+	defaults.Output.Emoji = ""
+	defaults.Output.Pager = "auto"
+	defaults.Log.Level = "warn"
+	defaults.Log.Rotate = "weekly,50MB"
+	defaults.Log.Keep = "none"
+	defaults.Cache.Enabled = true
+	defaults.Cache.TTL = "5m"
+	defaults.Cache.MaxSize = "100MB"
+	defaults.TUI.Enabled = true
+	defaults.TUI.Theme = "dark"
+	defaults.TUI.Mouse = true
+	defaults.TUI.Unicode = true
+	return defaults
+}
+
+func loadOrCreateCLIConfig(configFilePath string) error {
+	data, err := os.ReadFile(configFilePath)
+	if err == nil {
+		if err := config.UnmarshalConfigYAML(data, cliConfig); err != nil {
+			return NewExitError(ExitConfig, fmt.Errorf("%s: %w", translateCLIMessage("error.config.invalid", "path", configFilePath), err))
+		}
+	} else if os.IsNotExist(err) {
+		if !isCLIConfigPathWritable(configFilePath) {
+			return NewExitError(ExitConfig, fmt.Errorf("%s", translateCLIMessage("error.config.outside", "path", paths.ConfigDir())))
+		}
+		if err := writeCLIConfigFile(*cliConfig, configFilePath); err != nil {
+			return err
+		}
+	} else {
+		return NewExitError(ExitIO, fmt.Errorf("%s: %w", translateCLIMessage("error.config.read", "path", configFilePath), err))
+	}
+	return nil
+}
+
+func validateCLIConfigDisplayMode() error {
+	if cliConfig.Display.Mode != "" && cliConfig.Display.Mode != "auto" && cliConfig.Display.Mode != "gui" && cliConfig.Display.Mode != "tui" {
+		return NewExitError(ExitConfig, fmt.Errorf("%s", translateCLIMessage("error.display.invalid", "mode", cliConfig.Display.Mode)))
+	}
+	return nil
+}
+
+func validateCLIConfigResponseCache() error {
+	if !cliConfig.Cache.Enabled {
+		return nil
+	}
+	if ttl, err := time.ParseDuration(cliConfig.Cache.TTL); err != nil || ttl <= 0 {
+		return NewExitError(ExitConfig, fmt.Errorf("%s", translateCLIMessage("error.cache.ttl")))
+	}
+	if _, err := config.ParseSizeBytes(cliConfig.Cache.MaxSize); err != nil {
+		return NewExitError(ExitConfig, fmt.Errorf("%s: %w", translateCLIMessage("error.cache.max_size"), err))
+	}
+	return nil
+}
+
+func loadConfiguredCLIToken() {
 	configAuthToken := strings.TrimSpace(cliConfig.Auth.Token)
 	legacyTopLevelToken := strings.TrimSpace(cliConfig.Token)
 	legacyServerToken := strings.TrimSpace(cliConfig.Server.Token)
@@ -845,40 +1143,35 @@ func LoadCLIConfigFromFile() error {
 	configuredServerAddressOnDisk = strings.TrimSpace(cliConfig.Server.Address)
 	cliServerAddressResolved = false
 	debugModeEnabled = cliConfig.Debug
+}
 
-	// Per AI.md PART 32: Token priority
-	// 1. --token flag (highest)
-	// 2. --token-file flag
-	// 3. VIDVEIL_TOKEN env var, then TOKEN fallback
-	// 4. config file (already loaded above)
-	// 5. token file at default path (lowest)
-
-	// Default token file location
-	if cliConfig.Server.Token == "" {
-		defaultTokenFilePath := paths.TokenFile()
-		if err := EnsureCLIDefaultTokenFilePermissions(defaultTokenFilePath); err != nil {
-			return err
-		}
-		if tokenFromFile, err := readCLIAuthTokenFile(defaultTokenFilePath); err == nil {
-			cliConfig.Server.Token = tokenFromFile
-		}
+func loadDefaultCLITokenFile() error {
+	if cliConfig.Server.Token != "" {
+		return nil
 	}
-
-	if err := applyCLIEnvironmentOverrides(); err != nil {
+	defaultTokenFilePath := paths.TokenFile()
+	if err := EnsureCLIDefaultTokenFilePermissions(defaultTokenFilePath); err != nil {
 		return err
 	}
-
-	// Token file flag overrides environment variables and config file values.
-	if tokenFilePath != "" {
-		if tokenFromFile, err := readCLIAuthTokenFile(tokenFilePath); err == nil {
-			cliConfig.Server.Token = tokenFromFile
-		}
+	if token, err := readCLIAuthTokenFile(defaultTokenFilePath); err == nil {
+		cliConfig.Server.Token = token
 	}
+	return nil
+}
 
-	// Command-line flags override everything (highest priority)
+func applyCLITokenFileFlag() {
+	if tokenFilePath == "" {
+		return
+	}
+	if token, err := readCLIAuthTokenFile(tokenFilePath); err == nil {
+		cliConfig.Server.Token = token
+	}
+}
+
+func applyCLIFlagsToConfig() error {
 	if serverAddressFlag != "" {
 		if err := validateCLIServerURL(serverAddressFlag); err != nil {
-			return NewExitError(ExitUsage, fmt.Errorf("invalid --server URL: %w", err))
+			return NewExitError(ExitUsage, fmt.Errorf("%s: %w", translateCLIMessage("error.server.invalid_flag"), err))
 		}
 		cliConfig.Server.Address = serverAddressFlag
 	}
@@ -888,30 +1181,38 @@ func LoadCLIConfigFromFile() error {
 	if outputFormatFlag != "" {
 		cliConfig.Output.Format = outputFormatFlag
 	}
-	if requestTimeoutSeconds > 0 {
-		cliConfig.Server.Timeout = requestTimeoutSeconds
+	if !isSupportedCLIOutputFormat(cliConfig.Output.Format) {
+		return NewExitError(ExitConfig, fmt.Errorf("%s", translateCLIMessage("error.output.format", "format", cliConfig.Output.Format)))
 	}
-	// Per AI.md PART 8: --color flag overrides config
 	if colorFlag != "" {
 		cliConfig.Output.Color = colorFlag
 	}
 	if debugFlagProvided {
 		debugModeEnabled = true
 	}
+	return nil
+}
 
-	// Per AI.md PART 8: Initialize color mode
-	// A non-empty NO_COLOR takes precedence over the CLI flag and configuration.
+func applyCLIOutputModes() error {
 	terminal.SetColorMode(terminal.ParseColorFlag(cliConfig.Output.Color))
 	emojiValue := strings.ToLower(strings.TrimSpace(cliConfig.Output.Emoji))
-	if emojiValue != "auto" && emojiValue != "yes" && emojiValue != "no" {
-		return NewExitError(ExitConfig, fmt.Errorf("output.emoji must be auto, yes, or no"))
+	if emojiValue != "" && emojiValue != "yes" && emojiValue != "no" {
+		return NewExitError(ExitConfig, fmt.Errorf("%s", translateCLIMessage("error.output.emoji")))
 	}
 	terminal.SetEmojiMode(terminal.ParseColorFlag(emojiValue))
 	if colorFlag != "" {
 		terminal.SetColorFlag(terminal.ParseColorFlag(colorFlag))
 	}
-
 	return nil
+}
+
+func isSupportedCLIOutputFormat(format string) bool {
+	switch format {
+	case "table", "json", "plain":
+		return true
+	default:
+		return false
+	}
 }
 
 // EnsureCLIConfigFilePermissions checks that cli.yml is not group/world-readable.
@@ -924,25 +1225,23 @@ func EnsureCLIConfigFilePermissions(configFilePath string) error {
 		if os.IsNotExist(err) {
 			return nil
 		}
-		return fmt.Errorf("stating CLI config file: %w", err)
+		return fmt.Errorf("%s: %w", translateCLIMessage("error.operation_failed"), err)
 	}
 	if !isCLIConfigPathWritable(configFilePath) {
 		if runtime.GOOS != "windows" && info.Mode().Perm()&0o022 != 0 {
-			return fmt.Errorf("selected CLI config file %s is writable by group or others", configFilePath)
+			return fmt.Errorf("%s", translateCLIMessage("error.config.group_writable", "path", configFilePath))
 		}
 		if runtime.GOOS != "windows" && info.Mode().Perm()&0o044 != 0 && configFileContainsCredential(configFilePath) {
-			log.Printf("warning: selected CLI config file %s contains credentials readable by group or others", configFilePath)
+			log.Print(translateCLIMessage("warning.credentials.readable", "path", configFilePath))
 		}
 		return nil
 	}
 	if info.Mode().Perm()&0o077 != 0 {
-		fmt.Fprintf(os.Stderr, "WARNING: config file %s has insecure permissions (%s). "+
-			"Run: chmod 0600 %s\n", configFilePath, info.Mode().Perm(), configFilePath)
-		return fmt.Errorf("config file %s has insecure permissions; run: chmod 0600 %s",
-			configFilePath, configFilePath)
+		fmt.Fprintln(os.Stderr, translateCLIMessage("warning.permissions.config", "path", configFilePath, "mode", info.Mode().Perm()))
+		return fmt.Errorf("%s", translateCLIMessage("error.permissions.config", "path", configFilePath))
 	}
-	if err := paths.EnsurePathOwnership(configFilePath); err != nil {
-		return fmt.Errorf("verifying CLI config file ownership: %w", err)
+	if err := paths.EnsurePathOwnership(configFilePath, resolveCLILanguage()); err != nil {
+		return fmt.Errorf("%s: %w", translateCLIMessage("error.operation_failed"), err)
 	}
 
 	return nil
@@ -957,16 +1256,14 @@ func EnsureCLIDefaultTokenFilePermissions(tokenFilePath string) error {
 		if os.IsNotExist(err) {
 			return nil
 		}
-		return fmt.Errorf("stating CLI token file: %w", err)
+		return fmt.Errorf("%s: %w", translateCLIMessage("error.operation_failed"), err)
 	}
 	if info.Mode().Perm()&0o077 != 0 {
-		fmt.Fprintf(os.Stderr, "WARNING: token file %s has insecure permissions (%s). "+
-			"Run: chmod 0600 %s\n", tokenFilePath, info.Mode().Perm(), tokenFilePath)
-		return fmt.Errorf("token file %s has insecure permissions; run: chmod 0600 %s",
-			tokenFilePath, tokenFilePath)
+		fmt.Fprintln(os.Stderr, translateCLIMessage("warning.permissions.token", "path", tokenFilePath, "mode", info.Mode().Perm()))
+		return fmt.Errorf("%s", translateCLIMessage("error.permissions.token", "path", tokenFilePath))
 	}
-	if err := paths.EnsurePathOwnership(tokenFilePath); err != nil {
-		return fmt.Errorf("verifying CLI token file ownership: %w", err)
+	if err := paths.EnsurePathOwnership(tokenFilePath, resolveCLILanguage()); err != nil {
+		return fmt.Errorf("%s: %w", translateCLIMessage("error.operation_failed"), err)
 	}
 
 	return nil
@@ -984,22 +1281,22 @@ func writeCLIAuthTokenFile(tokenFilePath, tokenValue string) error {
 func persistCLIOwnerToken(token string) error {
 	configFilePath := getCLIConfigFilePath()
 	if !isCLIConfigPathWritable(configFilePath) {
-		return fmt.Errorf("selected CLI configuration is read-only: %s", configFilePath)
+		return fmt.Errorf("%s", translateCLIMessage("error.config.readonly", "path", configFilePath))
 	}
 	var fileCLIConfig CLIConfig
 	if data, err := os.ReadFile(configFilePath); err == nil {
 		if err := config.UnmarshalConfigYAML(data, &fileCLIConfig); err != nil {
-			return fmt.Errorf("reading CLI configuration for owner token: %w", err)
+			return fmt.Errorf("%s: %w", translateCLIMessage("error.operation_failed"), err)
 		}
 	} else if !os.IsNotExist(err) {
-		return fmt.Errorf("reading CLI configuration for owner token: %w", err)
+		return fmt.Errorf("%s: %w", translateCLIMessage("error.operation_failed"), err)
 	}
 	if strings.TrimSpace(fileCLIConfig.Auth.Token) != "" {
 		return nil
 	}
 	fileCLIConfig.Auth.Token = token
 	if err := writeCLIConfigFile(fileCLIConfig, configFilePath); err != nil {
-		return fmt.Errorf("saving owner token to CLI configuration: %w", err)
+		return fmt.Errorf("%s: %w", translateCLIMessage("error.operation_failed"), err)
 	}
 	if cliConfig != nil {
 		cliConfig.Auth.Token = token
@@ -1007,7 +1304,7 @@ func persistCLIOwnerToken(token string) error {
 	}
 	ownerTokenNoticeMu.Lock()
 	if !ownerTokenNoticeShown {
-		_, _ = fmt.Fprintf(os.Stderr, "Saved your owner token to %s\n", configFilePath)
+		_, _ = fmt.Fprintln(os.Stderr, translateCLIMessage("output.owner_token_saved", "path", configFilePath))
 		ownerTokenNoticeShown = true
 	}
 	ownerTokenNoticeMu.Unlock()
@@ -1065,7 +1362,7 @@ func getCLITimeoutSecondsFromEnv() (int, error) {
 
 	var timeoutSeconds int
 	if _, err := fmt.Sscanf(timeoutEnvValue, "%d", &timeoutSeconds); err != nil || timeoutSeconds <= 0 {
-		return 0, NewExitError(ExitConfig, fmt.Errorf("invalid timeout value %q", timeoutEnvValue))
+		return 0, NewExitError(ExitConfig, fmt.Errorf("%s", translateCLIMessage("error.timeout.invalid", "value", timeoutEnvValue)))
 	}
 
 	return timeoutSeconds, nil
@@ -1075,7 +1372,7 @@ func getCLITimeoutSecondsFromEnv() (int, error) {
 func applyCLIEnvironmentOverrides() error {
 	if envServerAddress := getCLIServerAddressFromEnv(); envServerAddress != "" {
 		if err := validateCLIServerURL(envServerAddress); err != nil {
-			return NewExitError(ExitConfig, fmt.Errorf("invalid server environment variable: %w", err))
+			return NewExitError(ExitConfig, fmt.Errorf("%s: %w", translateCLIMessage("error.operation_failed"), err))
 		}
 		cliConfig.Server.Address = envServerAddress
 	}
@@ -1089,10 +1386,18 @@ func applyCLIEnvironmentOverrides() error {
 	}
 
 	if envOutputColor := getCLIOutputColorFromEnv(); envOutputColor != "" {
-		cliConfig.Output.Color = envOutputColor
+		color, err := normalizeCLIOutputColor(envOutputColor)
+		if err != nil {
+			return NewExitError(ExitConfig, fmt.Errorf("%s: %w", translateCLIMessage("error.output.color"), err))
+		}
+		cliConfig.Output.Color = color
 	}
 	if envOutputEmoji := strings.TrimSpace(os.Getenv("VIDVEIL_OUTPUT_EMOJI")); envOutputEmoji != "" {
-		cliConfig.Output.Emoji = envOutputEmoji
+		emoji, err := normalizeCLIOutputEmoji(envOutputEmoji)
+		if err != nil {
+			return NewExitError(ExitConfig, fmt.Errorf("%s: %w", translateCLIMessage("error.output.emoji"), err))
+		}
+		cliConfig.Output.Emoji = emoji
 	}
 
 	timeoutSeconds, err := getCLITimeoutSecondsFromEnv()
@@ -1104,7 +1409,7 @@ func applyCLIEnvironmentOverrides() error {
 	}
 
 	if debugEnvValue := os.Getenv("VIDVEIL_DEBUG"); debugEnvValue != "" {
-		debugModeEnabled = config.IsTruthy(debugEnvValue)
+		debugModeEnabled = config.ParseBoolOrDefault("VIDVEIL_DEBUG", debugEnvValue, debugModeEnabled)
 	}
 
 	return nil
@@ -1113,18 +1418,18 @@ func applyCLIEnvironmentOverrides() error {
 // validateCLIServerURL verifies that a server URL is absolute and uses http or https.
 func validateCLIServerURL(serverURL string) error {
 	if serverURL == "" {
-		return NewExitError(ExitConfig, fmt.Errorf("server URL is required"))
+		return NewExitError(ExitConfig, fmt.Errorf("%s", translateCLIMessage("error.server.url_required")))
 	}
 
 	parsedServerURL, err := url.ParseRequestURI(serverURL)
 	if err != nil {
-		return fmt.Errorf("parse server URL: %w", err)
+		return fmt.Errorf("%s: %w", translateCLIMessage("error.operation_failed"), err)
 	}
 	if parsedServerURL.Scheme != "http" && parsedServerURL.Scheme != "https" {
-		return fmt.Errorf("URL must start with http:// or https://")
+		return fmt.Errorf("%s", translateCLIMessage("error.server.url_scheme"))
 	}
 	if parsedServerURL.Host == "" || parsedServerURL.User != nil {
-		return fmt.Errorf("server URL must include a host and cannot include credentials")
+		return fmt.Errorf("%s", translateCLIMessage("error.server.url_host"))
 	}
 
 	return nil
@@ -1151,32 +1456,18 @@ func cliSkipsServerResolution(args []string) bool {
 
 func resolveCLIServerAddress(args []string, interactive bool) error {
 	if cliConfig == nil {
-		return NewExitError(ExitConfig, fmt.Errorf("CLI configuration is unavailable"))
+		return NewExitError(ExitConfig, fmt.Errorf("%s", translateCLIMessage("error.config.unavailable")))
 	}
-	candidates := make([]cliServerCandidate, 0, 5)
-	if serverAddressFlag != "" {
-		candidates = append(candidates, cliServerCandidate{source: "--server", address: serverAddressFlag, explicit: true, saveFlag: true})
-	}
-	if address := strings.TrimSpace(os.Getenv("VIDVEIL_SERVER_PRIMARY")); address != "" {
-		candidates = append(candidates, cliServerCandidate{source: "VIDVEIL_SERVER_PRIMARY", address: address, explicit: true})
-	} else if address, set, err := domainEnvironmentServerAddress(); err != nil {
+	candidates, err := cliServerAddressCandidates()
+	if err != nil {
 		return NewExitError(ExitConfig, err)
-	} else if set {
-		candidates = append(candidates, cliServerCandidate{source: "DOMAIN", address: address, explicit: true})
 	}
-	if configuredServerAddressOnDisk != "" {
-		candidates = append(candidates, cliServerCandidate{source: "server.primary", address: configuredServerAddressOnDisk})
-	}
-	if address := officialSiteServerDefault(); address != "" {
-		candidates = append(candidates, cliServerCandidate{source: "OfficialSite", address: address})
-	}
-
 	tried := make([]string, 0, len(candidates))
 	for _, candidate := range candidates {
 		tried = append(tried, candidate.address)
 		if err := verifyCLIServerAddress(candidate.address); err != nil {
 			if candidate.explicit {
-				return NewExitError(ExitConfig, fmt.Errorf("%s server %q failed project discovery: %w", candidate.source, candidate.address, err))
+				return NewExitError(ExitConfig, fmt.Errorf("%s: %w", translateCLIMessage("error.server.discovery_failed", "source", candidate.source, "address", candidate.address), err))
 			}
 			continue
 		}
@@ -1196,11 +1487,31 @@ func resolveCLIServerAddress(args []string, interactive bool) error {
 	}
 	triedMessage := ""
 	if len(tried) > 0 {
-		triedMessage = "; checked " + strings.Join(tried, ", ")
+		triedMessage = " (" + strings.Join(tried, ", ") + ")"
 	}
-	return NewExitError(ExitConfig, fmt.Errorf("no VidVeil server passed /api/autodiscover; set --server, VIDVEIL_SERVER_PRIMARY, DOMAIN, or cli.yml server.primary%s", triedMessage))
+	return NewExitError(ExitConfig, fmt.Errorf("%s", translateCLIMessage("error.server.discovery_none", "tried", triedMessage)))
 }
 
+func cliServerAddressCandidates() ([]cliServerCandidate, error) {
+	candidates := make([]cliServerCandidate, 0, 5)
+	if serverAddressFlag != "" {
+		candidates = append(candidates, cliServerCandidate{source: "--server", address: serverAddressFlag, explicit: true, saveFlag: true})
+	}
+	if address := strings.TrimSpace(os.Getenv("VIDVEIL_SERVER_PRIMARY")); address != "" {
+		candidates = append(candidates, cliServerCandidate{source: "VIDVEIL_SERVER_PRIMARY", address: address, explicit: true})
+	} else if address, set, err := domainEnvironmentServerAddress(); err != nil {
+		return nil, err
+	} else if set {
+		candidates = append(candidates, cliServerCandidate{source: "DOMAIN", address: address, explicit: true})
+	}
+	if configuredServerAddressOnDisk != "" {
+		candidates = append(candidates, cliServerCandidate{source: "server.primary", address: configuredServerAddressOnDisk})
+	}
+	if address := officialSiteServerDefault(); address != "" {
+		candidates = append(candidates, cliServerCandidate{source: "OfficialSite", address: address})
+	}
+	return candidates, nil
+}
 func domainEnvironmentServerAddress() (string, bool, error) {
 	domain := strings.TrimSpace(os.Getenv("DOMAIN"))
 	if domain == "" {
@@ -1208,18 +1519,18 @@ func domainEnvironmentServerAddress() (string, bool, error) {
 	}
 	if strings.Contains(domain, "://") {
 		if err := validateCLIServerURL(domain); err != nil {
-			return "", false, fmt.Errorf("invalid DOMAIN URL: %w", err)
+			return "", false, fmt.Errorf("%s: %w", translateCLIMessage("error.server.domain_invalid"), err)
 		}
 		return domain, true, nil
 	}
 	if strings.ContainsAny(domain, "/?#@") {
-		return "", false, fmt.Errorf("DOMAIN must be a host or a full HTTP(S) URL")
+		return "", false, fmt.Errorf("%s", translateCLIMessage("error.server.domain_invalid"))
 	}
 	port := strings.TrimSpace(os.Getenv("PORT"))
 	if port != "" {
 		portNumber, err := strconv.Atoi(port)
 		if err != nil || portNumber < 1 || portNumber > 65535 {
-			return "", false, fmt.Errorf("PORT must be a valid TCP port")
+			return "", false, fmt.Errorf("%s", translateCLIMessage("error.server.port_invalid"))
 		}
 	}
 	host := domain
@@ -1232,7 +1543,7 @@ func domainEnvironmentServerAddress() (string, bool, error) {
 	} else {
 		parsedHost, err := url.Parse("//" + domain)
 		if err != nil || parsedHost.Hostname() == "" || parsedHost.User != nil || parsedHost.Path != "" {
-			return "", false, fmt.Errorf("DOMAIN must be a valid host")
+			return "", false, fmt.Errorf("%s", translateCLIMessage("error.server.host_invalid"))
 		}
 		if port != "" && parsedHost.Port() == "" {
 			host = net.JoinHostPort(parsedHost.Hostname(), port)
@@ -1244,7 +1555,7 @@ func domainEnvironmentServerAddress() (string, bool, error) {
 	}
 	address := scheme + "://" + host
 	if err := validateCLIServerURL(address); err != nil {
-		return "", false, fmt.Errorf("invalid DOMAIN server: %w", err)
+		return "", false, fmt.Errorf("%s: %w", translateCLIMessage("error.server.domain_invalid"), err)
 	}
 	return address, true, nil
 }
@@ -1264,12 +1575,15 @@ func verifyCLIServerAddress(serverAddress string) error {
 		}
 	}
 	serverClient := api.NewAPIClient(serverAddress, "", timeout, apiVersion)
+	if cliConfig != nil {
+		serverClient.SetRetryPolicy(cliConfig.Server.Retry, time.Duration(cliConfig.Server.RetryDelay)*time.Second)
+	}
 	discovery, err := serverClient.Autodiscover()
 	if err != nil {
 		return err
 	}
 	if discovery == nil || !discovery.Ok || !strings.EqualFold(discovery.Name, ProjectName) {
-		return fmt.Errorf("discovery response is not for %s", ProjectName)
+		return fmt.Errorf("%s", translateCLIMessage("error.server.wrong_project", "project", ProjectName))
 	}
 	return nil
 }
@@ -1285,10 +1599,10 @@ func saveCLIPrimaryIfUnset(serverAddress string) error {
 	var fileCLIConfig CLIConfig
 	if data, err := os.ReadFile(cliConfigFilePath); err == nil {
 		if err := config.UnmarshalConfigYAML(data, &fileCLIConfig); err != nil {
-			return fmt.Errorf("reading CLI configuration before saving server address: %w", err)
+			return fmt.Errorf("%s: %w", translateCLIMessage("error.operation_failed"), err)
 		}
 	} else if !os.IsNotExist(err) {
-		return fmt.Errorf("reading CLI configuration before saving server address: %w", err)
+		return fmt.Errorf("%s: %w", translateCLIMessage("error.operation_failed"), err)
 	}
 	fileCLIConfig.Server.Address = serverAddress
 	if err := writeCLIConfigFile(fileCLIConfig, cliConfigFilePath); err != nil {
@@ -1302,21 +1616,43 @@ func saveCLIPrimaryIfUnset(serverAddress string) error {
 // writeCLIConfigFile writes the CLI config file to disk using the spec-aligned yaml shape.
 func writeCLIConfigFile(fileCLIConfig CLIConfig, configFilePath string) error {
 	if !isCLIConfigPathWritable(configFilePath) {
-		return fmt.Errorf("selected CLI configuration is read-only: %s", configFilePath)
+		return fmt.Errorf("%s", translateCLIMessage("error.config.readonly", "path", configFilePath))
 	}
+	if err := prepareCLIConfigDirectory(configFilePath); err != nil {
+		return err
+	}
+	applyCLIConfigWriteDefaults(&fileCLIConfig)
+	data, err := yaml.Marshal(fileCLIConfig)
+	if err != nil {
+		return fmt.Errorf("%s: %w", translateCLIMessage("error.operation_failed"), err)
+	}
+	content := "# " + i18n.Translate(resolveCLILanguage(), "cli.config.comment_title") + "\n# " + i18n.Translate(resolveCLILanguage(), "cli.config.comment_edit") + "\n\n" + string(data)
+	if err := os.WriteFile(configFilePath, []byte(content), 0600); err != nil {
+		return fmt.Errorf("%s: %w", translateCLIMessage("error.operation_failed"), err)
+	}
+	return nil
+}
+
+func prepareCLIConfigDirectory(configFilePath string) error {
 	configDirPath := filepath.Dir(configFilePath)
 	if err := os.MkdirAll(configDirPath, 0700); err != nil {
-		return fmt.Errorf("creating config directory: %w", err)
+		return fmt.Errorf("%s: %w", translateCLIMessage("error.operation_failed"), err)
 	}
 	if err := os.Chmod(configDirPath, 0700); err != nil {
-		return fmt.Errorf("setting config directory permissions: %w", err)
+		return fmt.Errorf("%s: %w", translateCLIMessage("error.operation_failed"), err)
 	}
-	if err := paths.EnsurePathOwnership(configDirPath); err != nil {
-		return fmt.Errorf("verifying config directory ownership: %w", err)
+	if err := paths.EnsurePathOwnership(configDirPath, resolveCLILanguage()); err != nil {
+		return fmt.Errorf("%s: %w", translateCLIMessage("error.operation_failed"), err)
 	}
+	return nil
+}
 
+func applyCLIConfigWriteDefaults(fileCLIConfig *CLIConfig) {
 	if fileCLIConfig.Server.APIVersion == "" {
 		fileCLIConfig.Server.APIVersion = "v1"
+	}
+	if fileCLIConfig.Defaults.Lang == "" {
+		fileCLIConfig.Defaults.Lang = "auto"
 	}
 	if fileCLIConfig.Server.Retry == 0 {
 		fileCLIConfig.Server.Retry = 3
@@ -1327,23 +1663,20 @@ func writeCLIConfigFile(fileCLIConfig CLIConfig, configFilePath string) error {
 	if fileCLIConfig.Output.Pager == "" {
 		fileCLIConfig.Output.Pager = "auto"
 	}
-	if fileCLIConfig.Logging.Level == "" {
-		fileCLIConfig.Logging.Level = "warn"
+	if fileCLIConfig.Log.Level == "" {
+		fileCLIConfig.Log.Level = "warn"
 	}
-	if fileCLIConfig.Logging.Rotate == "" {
-		fileCLIConfig.Logging.Rotate = "weekly,50MB"
+	if fileCLIConfig.Log.Rotate == "" {
+		fileCLIConfig.Log.Rotate = "weekly,50MB"
 	}
-	if fileCLIConfig.Logging.Keep == "" {
-		fileCLIConfig.Logging.Keep = "none"
+	if fileCLIConfig.Log.Keep == "" {
+		fileCLIConfig.Log.Keep = "none"
 	}
 	if fileCLIConfig.Cache.TTL == "" {
 		fileCLIConfig.Cache.TTL = "5m"
 	}
 	if fileCLIConfig.Cache.MaxSize == "" {
 		fileCLIConfig.Cache.MaxSize = "100MB"
-	}
-	if fileCLIConfig.Update.CheckInterval == "" {
-		fileCLIConfig.Update.CheckInterval = "per_invocation"
 	}
 	if fileCLIConfig.Auth.Token == "" {
 		if fileCLIConfig.Token != "" {
@@ -1354,18 +1687,6 @@ func writeCLIConfigFile(fileCLIConfig CLIConfig, configFilePath string) error {
 	}
 	fileCLIConfig.Server.Token = ""
 	fileCLIConfig.Token = ""
-
-	data, err := yaml.Marshal(fileCLIConfig)
-	if err != nil {
-		return fmt.Errorf("marshaling config: %w", err)
-	}
-
-	content := "# VidVeil CLI Configuration\n# Edit this file or use --server/--token flags\n\n" + string(data)
-	if err := os.WriteFile(configFilePath, []byte(content), 0600); err != nil {
-		return fmt.Errorf("writing config file: %w", err)
-	}
-
-	return nil
 }
 
 func isCLIConfigPathWritable(configFilePath string) bool {
@@ -1426,6 +1747,12 @@ func configFileContainsCredential(configFilePath string) bool {
 // Per AI.md PART 1: Function names MUST reveal intent - "initClient" is ambiguous
 func initAPIClient() {
 	apiClient = api.NewAPIClient(cliConfig.Server.Address, cliConfig.Server.Token, cliConfig.Server.Timeout, cliConfig.Server.APIVersion)
+	apiClient.SetRetryPolicy(cliConfig.Server.Retry, time.Duration(cliConfig.Server.RetryDelay)*time.Second)
+	if cliConfig.Cache.Enabled {
+		cacheTTL, _ := time.ParseDuration(cliConfig.Cache.TTL)
+		cacheSize, _ := config.ParseSizeBytes(cliConfig.Cache.MaxSize)
+		apiClient.SetResponseCache(paths.CacheDir(), cacheTTL, int64(cacheSize))
+	}
 	apiClient.SetOwnerTokenSaver(persistCLIOwnerToken)
 	// Per AI.md PART 32: User-Agent uses hardcoded project name with version
 	apiClient.SetUserAgent(Version)
@@ -1439,8 +1766,8 @@ func resolveCLILanguage() string {
 	if language := strings.TrimSpace(cliLanguageFlag); language != "" {
 		return language
 	}
-	if cliConfig != nil && cliConfig.Lang != "" && cliConfig.Lang != "auto" {
-		return cliConfig.Lang
+	if cliConfig != nil && cliConfig.Defaults.Lang != "" && cliConfig.Defaults.Lang != "auto" {
+		return cliConfig.Defaults.Lang
 	}
 	for _, variable := range []string{"LC_ALL", "LANG"} {
 		value := strings.TrimSpace(os.Getenv(variable))
@@ -1459,6 +1786,15 @@ func resolveCLILanguage() string {
 		}
 	}
 	return i18n.DefaultLocale
+}
+
+func translateCLIMessage(key string, values ...interface{}) string {
+	return i18n.TranslateFormat(resolveCLILanguage(), "cli."+key, values...)
+}
+
+// CLIErrorPrefix returns the localized label used for command failures.
+func CLIErrorPrefix() string {
+	return translateCLIMessage("error.prefix")
 }
 
 // CheckServerConnection checks if the server is reachable
@@ -1500,6 +1836,7 @@ func persistCLIFlagTokenIfConfirmed() error {
 
 func checkCLITokenValidity(serverAddress, token string) (valid, determined bool) {
 	serverClient := api.NewAPIClient(serverAddress, token, cliConfig.Server.Timeout, cliConfig.Server.APIVersion)
+	serverClient.SetRetryPolicy(cliConfig.Server.Retry, time.Duration(cliConfig.Server.RetryDelay)*time.Second)
 	_, err := serverClient.CheckAuth()
 	if err == nil {
 		return true, true
@@ -1511,134 +1848,49 @@ func checkCLITokenValidity(serverAddress, token string) (valid, determined bool)
 	return false, false
 }
 
-// startCLIBackgroundDiscovery refreshes server connection settings from /api/autodiscover.
-func startCLIBackgroundDiscovery() {
-	if apiClient == nil || cliConfig == nil || cliConfig.Server.Address == "" || !isCLIConfigPathWritable(getCLIConfigFilePath()) {
-		return
-	}
-
-	discoveryClient := apiClient
-	configFilePath := getCLIConfigFilePath()
-	fileCLIConfig := *cliConfig
-	go func() {
-		discoveredConfig, err := discoverCLIServerConfig(discoveryClient, fileCLIConfig)
-		if err != nil {
-			return
-		}
-		if err := writeCLIConfigFile(discoveredConfig, configFilePath); err != nil {
-			log.Printf("warning: failed to save autodiscovered CLI configuration: %v", err)
-		}
-	}()
-}
-
-// discoverCLIServerConfig merges autodiscover settings into the current CLI config.
-func discoverCLIServerConfig(discoveryClient *api.APIClient, fileCLIConfig CLIConfig) (CLIConfig, error) {
-	discoveryResponse, err := discoveryClient.Autodiscover()
-	if err != nil {
-		return fileCLIConfig, err
-	}
-
-	if discoveryResponse.Primary != "" {
-		if err := validateCLIServerURL(discoveryResponse.Primary); err == nil {
-			fileCLIConfig.Server.Address = discoveryResponse.Primary
-		}
-	}
-
-	if discoveryResponse.APIVersion != "" {
-		fileCLIConfig.Server.APIVersion = discoveryResponse.APIVersion
-	}
-	if discoveryResponse.Timeout > 0 {
-		fileCLIConfig.Server.Timeout = discoveryResponse.Timeout
-	}
-	if discoveryResponse.Retry > 0 {
-		fileCLIConfig.Server.Retry = discoveryResponse.Retry
-	}
-	if discoveryResponse.RetryDelay > 0 {
-		fileCLIConfig.Server.RetryDelay = discoveryResponse.RetryDelay
-	}
-
-	return fileCLIConfig, nil
-}
-
 // printConnectionWarning prints a warning if server is unreachable
 // Per AI.md PART 1: Function names MUST reveal intent
 // Per AI.md PART 8: Respects NO_COLOR
 func printConnectionWarning(err error) {
-	fmt.Fprintf(os.Stderr, "%s Cannot reach server at %s\n",
-		terminal.WarningIcon(), cliConfig.Server.Address)
+	fmt.Fprintf(os.Stderr, "%s %s\n", terminal.WarningIcon(), translateCLIMessage("output.connection_unavailable", "url", cliConfig.Server.Address))
 	if err != nil && debugModeEnabled {
-		fmt.Fprintf(os.Stderr, "  Error: %v\n", err)
+		fmt.Fprintf(os.Stderr, "  %s\n", translateCLIMessage("output.connection_error", "error", err))
 	}
 }
 
 // printCLIHelpMessage prints CLI help message
 // Per AI.md PART 1: Function names MUST reveal intent - "printHelp" is ambiguous
 func printCLIHelpMessage() {
-	serverHelp := "Server URL"
+	serverHelp := ""
 	if serverDefault := GetCLIHelpServerDefault(); serverDefault != "" {
-		serverHelp += " (default: " + serverDefault + ")"
+		serverHelp = translateCLIMessage("help.server_default", "url", serverDefault)
 	}
-	fmt.Printf(`%s %s - CLI client for VidVeil video search
+	fmt.Println(translateCLIMessage("help.root", "binary", BinaryName, "version", Version, "server_default", serverHelp))
+}
 
-Usage:
-  %s [args] [flags]
-  %s                    # TUI mode (no args)
-
-Flags:
-  -h, --help                        Show help
-  -v, --version                     Show version
-      --shell completions [SHELL]   Print shell completions (auto-detect if SHELL omitted)
-      --shell init [SHELL]          Print shell init command (auto-detect if SHELL omitted)
-      --shell --help                Show shell integration help
-      --server URL                  %s
-      --token TOKEN                 API token for authentication
-      --token-file FILE             Read token from file
-      --config FILE                 Config file name or path (default: cli.yml)
-      --output FORMAT               Output format: json, yaml, csv, table, plain (default: table)
-      --timeout SECONDS             Request timeout in seconds (default: 30)
-      --debug                       Debug output
-      --color {auto|yes|no}         Color output (default: auto, respects NO_COLOR)
-      --lang CODE                   Language for output (default: auto)
-      --update [CMD]                Self-update (--update --help for details)
-
-Commands:
-  search <query>                    Search for videos
-  engines                           List available search engines
-  bangs                             List bang shortcuts
-  probe                             Test engine availability
-  health                            Check server health
-  favorites                         List and manage private favorites
-  api                               Make a direct request to a server API route
-  login                             Save API token for future use
-
-Completions: bash, zsh, fish, powershell, pwsh; init also accepts sh, dash, and ksh
-
-Environment Variables:
-  VIDVEIL_SERVER_PRIMARY            Server URL
-  DOMAIN, PORT                      Server host and optional port
-  VIDVEIL_TOKEN, TOKEN              API token
-  VIDVEIL_SERVER_TIMEOUT            Request timeout
-  VIDVEIL_OUTPUT_FORMAT             Output format
-  VIDVEIL_OUTPUT_COLOR              Output color
-  VIDVEIL_OUTPUT_EMOJI              Output emoji
-  VIDVEIL_DEBUG                     Debug output
-
-Run without arguments for interactive TUI mode.
-
-Examples:
-  %s "search term"                Search for videos
-  %s search --limit 20 "test"     Search with limit
-  %s engines --enabled            List enabled engines
-  %s bangs                        List bang shortcuts
-  %s health                       Check server health
-  %s favorites list               List private favorites
-  %s api request GET /api/v1/stats Request aggregate server statistics
-  %s --output json "query"        Output as JSON
-  %s login                        Save token interactively
-  %s --shell completions bash     Output bash completions
-
-Run '%s <command> --help' for more information about a command.
-`, BinaryName, Version, BinaryName, BinaryName, serverHelp, BinaryName, BinaryName, BinaryName, BinaryName, BinaryName, BinaryName, BinaryName, BinaryName, BinaryName, BinaryName, BinaryName)
+func printCLICommandHelp(name string) {
+	switch name {
+	case "", "root", "vidveil-cli":
+		printCLIHelpMessage()
+	case "search":
+		printSearchCommandHelp()
+	case "engines":
+		PrintEnginesCommandHelp()
+	case "bangs":
+		PrintBangsCommandHelp()
+	case "probe":
+		printProbeCommandHelp()
+	case "health":
+		fmt.Println(translateCLIMessage("output.health_help") + "\n\nUsage:\n  " + BinaryName + " health")
+	case "favorites":
+		printFavoritesHelp()
+	case "api":
+		printAPICommandHelp()
+	case "login":
+		printLoginCommandHelp()
+	default:
+		printCLIHelpMessage()
+	}
 }
 
 func GetCLIHelpServerDefault() string {
@@ -1658,7 +1910,7 @@ func cliStartupBanner() commonbanner.Banner {
 		serverAddress = strings.TrimSpace(cliConfig.Server.Address)
 	}
 	if serverAddress != "" {
-		groups = append(groups, []commonbanner.Line{{Icon: "📡", Plain: "Server: " + serverAddress}})
+		groups = append(groups, []commonbanner.Line{{Icon: "📡", Plain: translateCLIMessage("output.banner.server", "url", serverAddress)}})
 	}
 	micro := name
 	if serverAddress != "" {
@@ -1707,7 +1959,7 @@ func PrintCLIVersionInfo() {
 		commitID = commitID[:7]
 	}
 	fmt.Printf("%s %s (%s)\n", BinaryName, Version, commitID)
-	fmt.Printf("Built: %s\n", BuildDate)
-	fmt.Printf("Go: %s\n", runtime.Version())
-	fmt.Printf("OS/Arch: %s/%s\n", runtime.GOOS, runtime.GOARCH)
+	fmt.Println(translateCLIMessage("output.version.built", "date", BuildDate))
+	fmt.Println(translateCLIMessage("output.version.go", "version", runtime.Version()))
+	fmt.Println(translateCLIMessage("output.version.platform", "platform", runtime.GOOS+"/"+runtime.GOARCH))
 }

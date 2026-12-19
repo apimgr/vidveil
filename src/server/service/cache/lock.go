@@ -10,13 +10,22 @@ import (
 	"time"
 )
 
-// nodeID identifies this node for lock ownership
-var nodeID = os.Getenv("HOSTNAME")
+// nodeID identifies this node for lock ownership.
+var nodeID = systemNodeID()
 
-func init() {
-	if nodeID == "" {
-		nodeID = "single-node"
+func systemNodeID() string {
+	hostname, err := os.Hostname()
+	if err != nil {
+		hostname = ""
 	}
+	return nodeIDForHostname(hostname)
+}
+
+func nodeIDForHostname(hostname string) string {
+	if hostname == "" {
+		return "single-node"
+	}
+	return hostname
 }
 
 // LockStore manages distributed locks per AI.md PART 9

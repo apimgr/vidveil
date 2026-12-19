@@ -1,3 +1,15 @@
 {{define "public/scripts"}}
 <script src="{{ asset "/static/js/app.js" }}"></script>
 {{end}}
+
+{{define "public/autocomplete-templates"}}
+<template id="autocomplete-bang-template">
+    <div class="autocomplete-item" role="option"><svg class="autocomplete-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg><span class="bang-code"></span><span class="bang-name"></span></div>
+</template>
+<template id="autocomplete-search-template">
+    <div class="autocomplete-item" role="option"><svg class="autocomplete-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg><span class="search-term"></span></div>
+</template>
+<template id="autocomplete-performer-template">
+    <div class="autocomplete-item" role="option"><svg class="autocomplete-icon autocomplete-icon--performer" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg><span class="search-term"></span><span class="suggestion-type suggestion-type--performer">{{ t "autocomplete.performer_type" }}</span></div>
+</template>
+{{end}}

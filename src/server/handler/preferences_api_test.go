@@ -48,6 +48,7 @@ func TestPreferencesImportDirectValuesOverrideCodeAndSetsCookieContract(t *testi
 	raw := "theme=dark&lang=fr&vidveil_pref_results_per_page=50"
 	code := base64.RawURLEncoding.EncodeToString([]byte(raw))
 	req := httptest.NewRequest(http.MethodGet, "https://example.test/server/preferences/sync/import?code="+url.QueryEscape(code)+"&theme=light", nil)
+	req.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.QueryEscape(`{"preferences":true}`)})
 	rr := httptest.NewRecorder()
 	h.PreferencesImport(rr, req)
 	if rr.Code != http.StatusSeeOther || rr.Body.Len() != 0 || rr.Header().Get("Cache-Control") != "no-store" {
@@ -68,7 +69,7 @@ func TestPreferencesImportDirectValuesOverrideCodeAndSetsCookieContract(t *testi
 		if cookie == nil {
 			t.Fatalf("missing %s cookie", name)
 		}
-		if cookie.HttpOnly || cookie.Path != "/" || cookie.MaxAge != 31536000 || cookie.SameSite != http.SameSiteLaxMode || !cookie.Secure {
+		if !cookie.HttpOnly || cookie.Path != "/" || cookie.MaxAge != 31536000 || cookie.SameSite != http.SameSiteLaxMode || !cookie.Secure {
 			t.Errorf("%s cookie attributes = %#v", name, cookie)
 		}
 	}
@@ -87,9 +88,10 @@ func TestPreferencesAPIGetAndSet(t *testing.T) {
 		t.Fatalf("GET response = %d %s", get.Code, get.Body.String())
 	}
 
-	body := `{"theme":"dark","vidveil_pref_results_per_page":"100","cookie_consent":"all","vidveil_pref_proxy_images":"0"}`
+	body := `{"theme":"dark","vidveil_pref_results_per_page":"100","cookie_consent":"all","vidveil_pref_proxy_images":"0","consent_form":"1","consent_preferences":"1"}`
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/server/preferences", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
+	req.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.QueryEscape(`{"preferences":true}`)})
 	set := httptest.NewRecorder()
 	h.PreferencesAPISet(set, req)
 	if set.Code != http.StatusOK || !strings.Contains(set.Body.String(), `"applied"`) || !strings.Contains(set.Body.String(), `"ignored"`) || !strings.Contains(set.Body.String(), `"vidveil_pref_proxy_images"`) {
@@ -106,14 +108,51 @@ func TestPreferencesAPIGetAndSet(t *testing.T) {
 	}
 	cookies := set.Result().Cookies()
 	if len(cookies) != 3 {
-		t.Fatalf("expected exactly three preference cookies, got %d", len(cookies))
+		t.Fatalf("expected three preference cookies, got %d", len(cookies))
 	}
 	cookieNames := map[string]bool{}
 	for _, cookie := range cookies {
 		cookieNames[cookie.Name] = true
 	}
-	if !cookieNames["vidveil_pref_proxy_images"] || !cookieNames["vidveil_pref_results_per_page"] {
-		t.Fatalf("generic preference cookies were not applied: %v", cookieNames)
+	if !cookieNames["vidveil_pref_proxy_images"] || !cookieNames["vidveil_pref_results_per_page"] || cookieNames["cookie_consent"] {
+		t.Fatalf("preference cookies or API consent write contract violated: %v", cookieNames)
+	}
+}
+
+func TestPreferencesAPISetCannotUseRequestConsentFields(t *testing.T) {
+	h := newRenderTestHandler()
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/server/preferences", strings.NewReader(`{"theme":"light","consent_form":"1","consent_preferences":"1"}`))
+	request.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	h.PreferencesAPISet(response, request)
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"consent_required": true`) {
+		t.Fatalf("API consent fields bypassed the stored-consent gate: %d %s", response.Code, response.Body.String())
+	}
+	if cookies := response.Result().Cookies(); len(cookies) != 0 {
+		t.Fatalf("API consent fields produced cookies: %#v", cookies)
+	}
+}
+
+func TestPreferencesAPISetRequiresPreferenceConsent(t *testing.T) {
+	h := newRenderTestHandler()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/server/preferences", strings.NewReader(`{"theme":"light","vidveil_pref_results_per_page":"50"}`))
+	req.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	h.PreferencesAPISet(response, req)
+	if response.Code != http.StatusOK {
+		t.Fatalf("POST status = %d, want 200: %s", response.Code, response.Body.String())
+	}
+	var result struct {
+		Data preferenceResult `json:"data"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+		t.Fatalf("decode consent-gated response: %v", err)
+	}
+	if !result.Data.ConsentRequired || len(result.Data.Applied) != 0 || len(result.Data.Ignored) != 2 {
+		t.Fatalf("consent-gated result = %#v", result.Data)
+	}
+	if cookies := response.Result().Cookies(); len(cookies) != 0 {
+		t.Fatalf("preferences were written without consent: %#v", cookies)
 	}
 }
 

@@ -30,6 +30,18 @@ var (
 // Per AI.md PART 1: Function names MUST reveal intent - "runSearch" is ambiguous
 // No short flags except -h
 func RunSearchCommand(args []string) error {
+	queryParts, showHelp := parseSearchCommandArguments(args)
+	if showHelp {
+		printSearchCommandHelp()
+		return nil
+	}
+	if len(queryParts) == 0 {
+		return fmt.Errorf("search query required")
+	}
+	return executeSearchCommand(strings.Join(queryParts, " "), selectedSearchEngines())
+}
+
+func parseSearchCommandArguments(args []string) ([]string, bool) {
 	// Parse search-specific flags
 	var queryParts []string
 	for i := 0; i < len(args); i++ {
@@ -59,8 +71,7 @@ func RunSearchCommand(args []string) error {
 				i = nextIndex
 			}
 		case "--help", "-h":
-			printSearchCommandHelp()
-			return nil
+			return queryParts, true
 		default:
 			// Skip if it starts with - (unknown flag)
 			if !strings.HasPrefix(args[i], "-") {
@@ -68,19 +79,18 @@ func RunSearchCommand(args []string) error {
 			}
 		}
 	}
+	return queryParts, false
+}
 
-	if len(queryParts) == 0 {
-		return fmt.Errorf("search query required")
-	}
-
-	searchQueryString := strings.Join(queryParts, " ")
-
-	// Parse engines
+func selectedSearchEngines() []string {
 	var engineList []string
 	if searchEngineFilter != "" {
 		engineList = strings.Split(searchEngineFilter, ",")
 	}
+	return engineList
+}
 
+func executeSearchCommand(searchQueryString string, engineList []string) error {
 	// Perform search
 	searchResponse, err := apiClient.Search(searchQueryString, searchPageNumber, searchResultLimit, engineList)
 	if err != nil {
@@ -95,10 +105,6 @@ func RunSearchCommand(args []string) error {
 	switch cliConfig.Output.Format {
 	case "json":
 		return OutputSearchResultsAsJSON(searchResponse)
-	case "yaml":
-		return OutputSearchResultsAsYAML(searchResponse)
-	case "csv":
-		return OutputSearchResultsAsCSV(searchResponse)
 	case "plain":
 		return OutputSearchResultsAsPlain(searchResponse)
 	default:
@@ -109,58 +115,13 @@ func RunSearchCommand(args []string) error {
 // printSearchCommandHelp prints search command help per AI.md PART 32
 // Per AI.md PART 1: Function names MUST reveal intent - "searchHelp" is ambiguous
 func printSearchCommandHelp() {
-	fmt.Printf(`Search for videos
-
-Usage:
-  %s search [flags] <query>
-  %s <query>              (shortcut)
-
-Flags:
-      --limit int       Number of results (default: server default)
-      --page int        Page number (default: 1)
-      --engines string  Comma-separated list of engines
-   -h, --help            Show help
-
-Examples:
-  %s search "amateur"
-  %s search --limit 20 "test query"
-  %s search --engines pornhub,xvideos "query"
-  %s "quick search"
-`, BinaryName, BinaryName, BinaryName, BinaryName, BinaryName, BinaryName)
+	fmt.Println(translateCLIMessage("help.search", "binary", BinaryName))
 }
 
 // OutputSearchResultsAsJSON outputs search results as JSON
 // Per AI.md PART 1: Function names MUST reveal intent - "outputJSON" is ambiguous
 func OutputSearchResultsAsJSON(responseData interface{}) error {
 	return OutputDataAsJSON(responseData)
-}
-
-// OutputSearchResultsAsYAML outputs search results as YAML
-// Per AI.md PART 1: Function names MUST reveal intent
-func OutputSearchResultsAsYAML(responseData interface{}) error {
-	return OutputDataAsYAML(responseData)
-}
-
-// OutputSearchResultsAsCSV outputs search results as CSV
-// Per AI.md PART 1: Function names MUST reveal intent
-func OutputSearchResultsAsCSV(searchResponse *api.SearchResponse) error {
-	csvRows := make([][]string, 0, len(searchResponse.Results))
-	for _, result := range searchResponse.Results {
-		csvRows = append(csvRows, []string{
-			result.Title,
-			result.URL,
-			result.Duration,
-			result.Views,
-			result.Engine,
-			result.Description,
-			strings.Join(result.Tags, ","),
-		})
-	}
-
-	return outputDataAsCSV(
-		[]string{"title", "url", "duration", "views", "engine", "description", "tags"},
-		csvRows,
-	)
 }
 
 // OutputSearchResultsAsPlain outputs search results as plain text
@@ -170,15 +131,15 @@ func OutputSearchResultsAsPlain(searchResponse *api.SearchResponse) error {
 		fmt.Printf("%s\n", result.Title)
 		fmt.Printf("  %s\n", result.URL)
 		if result.Duration != "" {
-			fmt.Printf("  Duration: %s", result.Duration)
+			fmt.Printf("  %s: %s", translateCLIMessage("output.search.duration"), result.Duration)
 		}
 		if result.Views != "" {
-			fmt.Printf("  Views: %s", result.Views)
+			fmt.Printf("  %s: %s", translateCLIMessage("output.search.views"), result.Views)
 		}
 		fmt.Println()
 		fmt.Println()
 	}
-	fmt.Printf("Found %d results for \"%s\"\n", searchResponse.Count, searchResponse.Query)
+	fmt.Println(translateCLIMessage("output.search.found", "count", searchResponse.Count, "query", searchResponse.Query))
 	return nil
 }
 
@@ -188,7 +149,7 @@ func OutputSearchResultsAsTable(searchResponse *api.SearchResponse) error {
 	tableWriter := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 
 	// Header
-	if _, err := fmt.Fprintf(tableWriter, "TITLE\tDURATION\tENGINE\tURL\n"); err != nil {
+	if _, err := fmt.Fprintf(tableWriter, "%s\t%s\t%s\t%s\n", translateCLIMessage("output.column.title"), translateCLIMessage("output.column.duration"), translateCLIMessage("output.column.engine"), translateCLIMessage("output.column.url")); err != nil {
 		return fmt.Errorf("write search table header: %w", err)
 	}
 	if _, err := fmt.Fprintf(tableWriter, "-----\t--------\t------\t---\n"); err != nil {
@@ -206,7 +167,7 @@ func OutputSearchResultsAsTable(searchResponse *api.SearchResponse) error {
 		return fmt.Errorf("flush search table: %w", err)
 	}
 
-	fmt.Printf("\nFound %d results for \"%s\"\n", searchResponse.Count, searchResponse.Query)
+	fmt.Println("\n" + translateCLIMessage("output.search.found", "count", searchResponse.Count, "query", searchResponse.Query))
 	return nil
 }
 

@@ -116,47 +116,66 @@ func normalizeTextValue(value reflect.Value, secret bool, fieldName string) erro
 		}
 		value.Set(copyValue)
 	case reflect.Struct:
-		for index := 0; index < value.NumField(); index++ {
-			field := value.Type().Field(index)
-			fieldValue := value.Field(index)
-			if !fieldValue.CanSet() {
-				continue
-			}
-			name := field.Name
-			if jsonName := strings.Split(field.Tag.Get("json"), ",")[0]; jsonName != "" && jsonName != "-" {
-				name = jsonName
-			}
-			fieldSecret := secret || field.Tag.Get("secret") == "true"
-			if err := normalizeTextValue(fieldValue, fieldSecret, name); err != nil {
-				return err
-			}
-		}
+		return normalizeTextStruct(value, secret)
 	case reflect.Slice, reflect.Array:
-		for index := 0; index < value.Len(); index++ {
-			if err := normalizeTextValue(value.Index(index), secret, fieldName); err != nil {
-				return err
-			}
-		}
+		return normalizeTextSequence(value, secret, fieldName)
 	case reflect.Map:
-		iterator := value.MapRange()
-		for iterator.Next() {
-			mapValue := reflect.New(value.Type().Elem()).Elem()
-			mapValue.Set(iterator.Value())
-			if err := normalizeTextValue(mapValue, secret, fieldName); err != nil {
-				return err
-			}
-			value.SetMapIndex(iterator.Key(), mapValue)
-		}
+		return normalizeTextMap(value, secret, fieldName)
 	case reflect.String:
-		if value.Type() == reflect.TypeOf(json.Number("")) {
-			return nil
-		}
-		text := value.String()
-		trimmed := strings.TrimSpace(text)
-		if secret {
-			return ValidateSecretTextValue(text, fieldName)
-		}
-		value.SetString(trimmed)
+		return normalizeTextString(value, secret, fieldName)
 	}
+	return nil
+}
+
+func normalizeTextStruct(value reflect.Value, secret bool) error {
+	for index := 0; index < value.NumField(); index++ {
+		field := value.Type().Field(index)
+		fieldValue := value.Field(index)
+		if !fieldValue.CanSet() {
+			continue
+		}
+		name := field.Name
+		if jsonName := strings.Split(field.Tag.Get("json"), ",")[0]; jsonName != "" && jsonName != "-" {
+			name = jsonName
+		}
+		fieldSecret := secret || field.Tag.Get("secret") == "true"
+		if err := normalizeTextValue(fieldValue, fieldSecret, name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func normalizeTextSequence(value reflect.Value, secret bool, fieldName string) error {
+	for index := 0; index < value.Len(); index++ {
+		if err := normalizeTextValue(value.Index(index), secret, fieldName); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func normalizeTextMap(value reflect.Value, secret bool, fieldName string) error {
+	iterator := value.MapRange()
+	for iterator.Next() {
+		mapValue := reflect.New(value.Type().Elem()).Elem()
+		mapValue.Set(iterator.Value())
+		if err := normalizeTextValue(mapValue, secret, fieldName); err != nil {
+			return err
+		}
+		value.SetMapIndex(iterator.Key(), mapValue)
+	}
+	return nil
+}
+
+func normalizeTextString(value reflect.Value, secret bool, fieldName string) error {
+	if value.Type() == reflect.TypeOf(json.Number("")) {
+		return nil
+	}
+	text := value.String()
+	if secret {
+		return ValidateSecretTextValue(text, fieldName)
+	}
+	value.SetString(strings.TrimSpace(text))
 	return nil
 }

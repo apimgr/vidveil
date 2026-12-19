@@ -108,41 +108,55 @@ func (s *EmailService) SendWithTimeout(templateName, to string, vars map[string]
 	if !s.eventEmailEnabled(templateName, vars) {
 		return nil
 	}
-
-	// Get template content
-	template, err := s.getTemplate(templateName)
+	subject, body, err := s.Render(templateName, vars)
 	if err != nil {
 		return err
 	}
+	return s.sendEmailWithReplyToTimeout(to, subject, body, s.appConfig.Server.Notifications.Email.ReplyTo, timeout)
+}
 
-	// Parse template
+// Render returns a named email's localized, variable-expanded subject and body
+// without sending it. Security acknowledgments use this before encrypting the
+// body to a researcher-supplied public key.
+func (s *EmailService) Render(templateName string, vars map[string]string) (string, string, error) {
+	template, err := s.getTemplate(templateName)
+	if err != nil {
+		return "", "", err
+	}
 	subject, body := s.parseTemplate(template)
-	if vars == nil {
-		vars = make(map[string]string)
+	renderVars := make(map[string]string, len(vars))
+	for key, value := range vars {
+		renderVars[key] = value
 	}
-	for key, value := range s.localizedTemplateVars(templateName) {
-		vars[key] = value
-	}
-
-	// Apply variables
-	subject = s.applyVars(subject, vars)
-	body = s.applyVars(body, vars)
-
-	// Apply global variables
 	globalVars := s.getGlobalVars()
+	localizedVars := s.localizedTemplateVars(templateName, renderVars["locale"])
+	translationVars := make(map[string]string, len(globalVars)+len(renderVars))
+	for key, value := range globalVars {
+		translationVars[key] = value
+	}
+	for key, value := range renderVars {
+		translationVars[key] = value
+	}
+	for key, value := range localizedVars {
+		localizedVars[key] = s.applyVars(value, translationVars)
+		renderVars[key] = localizedVars[key]
+	}
+	subject = s.applyVars(subject, renderVars)
+	body = s.applyVars(body, renderVars)
 	if strings.Contains(template, "{app_url}") && strings.TrimSpace(globalVars["app_url"]) == "" {
 		log.Printf("WARN email %s not sent: no public origin is configured or detected", templateName)
-		return fmt.Errorf("email %s requires a public origin, but none is configured or detected", templateName)
+		return "", "", fmt.Errorf("email %s requires a public origin, but none is configured or detected", templateName)
 	}
 	subject = s.applyVars(subject, globalVars)
 	body = s.applyVars(body, globalVars)
-
-	return s.sendEmailWithReplyToTimeout(to, subject, body, s.appConfig.Server.Notifications.Email.ReplyTo, timeout)
+	return subject, body, nil
 }
 
 func (s *EmailService) eventEmailEnabled(templateName string, vars map[string]string) bool {
 	events := s.appConfig.Server.Notifications.Email.Events
 	switch templateName {
+	case "database_error", "database_recovered":
+		return s.appConfig.Server.Notifications.DatabaseError.Enabled
 	case "startup":
 		return events.Startup
 	case "shutdown":
@@ -158,7 +172,10 @@ func (s *EmailService) eventEmailEnabled(templateName string, vars map[string]st
 	case "ssl_renewal_failed":
 		return events.SSLRenewalFailed
 	case "security_alert":
-		if vars["event"] == "IP blocked" {
+		switch vars["event"] {
+		case "Abuse Detection":
+			return true
+		case "IP blocked":
 			return events.IPBlocked
 		}
 		return events.SecurityAlert
@@ -404,10 +421,10 @@ func validTemplateName(name string) bool {
 var knownTemplateVariables = map[string]struct{}{
 	"app_name": {}, "app_url": {}, "fqdn": {}, "onion_url": {}, "onion_address": {}, "i2p_url": {}, "i2p_address": {}, "localized_subject": {}, "localized_body": {},
 	"notification_reply_to": {}, "timestamp": {}, "year": {}, "event": {}, "ip": {}, "details": {}, "filename": {}, "size": {},
-	"error": {}, "certificate_domain": {}, "expires_in": {}, "expiry_date": {}, "valid_until": {}, "next_retry": {}, "task_name": {}, "next_run": {}, "hostname": {},
+	"error": {}, "certificate_domain": {}, "expires_in": {}, "expiry_date": {}, "valid_until": {}, "next_retry": {}, "task_name": {}, "next_run": {}, "hostname": {}, "attempts": {},
 	"version": {}, "mode": {}, "reason": {}, "path": {}, "used_percent": {}, "free": {}, "threshold_percent": {}, "since": {},
 	"current_version": {}, "new_version": {}, "channel": {}, "previous_version": {}, "attempted_version": {}, "failure_stage": {}, "tracking_id": {}, "severity": {}, "component": {},
-	"endpoint": {}, "summary": {}, "report_status_url": {}, "status_subject": {}, "status_message": {}, "status_page_notice": {}, "status": {}, "cve_line": {}, "ack_intro": {}, "status_url": {}, "status_url_label": {}, "tracking_id_label": {}, "status_label": {}, "recovery_cause": {}, "recovery_time": {},
+	"endpoint": {}, "summary": {}, "report_status_url": {}, "status_subject": {}, "status_message": {}, "status_page_notice": {}, "status": {}, "cve_line": {}, "ack_subject": {}, "ack_intro": {}, "status_url": {}, "status_url_label": {}, "tracking_id_label": {}, "status_label": {}, "cause": {}, "recovered_at": {},
 }
 
 var templateVariablePattern = regexp.MustCompile(`\{([a-zA-Z_][a-zA-Z0-9_]*)\}`)
@@ -445,7 +462,7 @@ func (s *EmailService) DryRunTemplates() ([]TemplatePreview, []error) {
 		"ip": "192.168.1.100", "event": "Sample security event", "details": "Sample details", "filename": "backup.tar.gz", "size": "1.2 MB",
 		"certificate_domain": "example.com", "expires_in": "7", "expiry_date": "2030-01-01", "valid_until": "2031-01-01", "task_name": "sample_task",
 		"next_run": "2030-01-02T03:04:05Z", "next_retry": "2030-01-02T03:04:05Z", "hostname": "server.example.com", "version": "1.2.3", "mode": "production", "reason": "signal",
-		"recovery_cause": "self_healing", "recovery_time": "2030-01-02T03:04:05Z", "attempted_version": "1.2.4", "failure_stage": "binary_replace",
+		"cause": "self_healing", "recovered_at": "2030-01-02 03:04", "attempted_version": "1.2.4", "failure_stage": "binary_replace", "attempts": "5",
 		"path": "/var/lib/vidveil", "used_percent": "86", "free": "14 GB", "threshold_percent": "85", "since": "2030-01-01T00:00:00Z",
 		"current_version": "1.2.2", "new_version": "1.2.3", "channel": "stable", "previous_version": "1.2.2", "tracking_id": "sec_0123456789abcdef",
 		"severity": "medium", "component": "API", "endpoint": "/api/v1/search", "summary": "Sample report", "report_status_url": "https://example.com/status",
@@ -497,10 +514,13 @@ func (s *EmailService) parseTemplate(template string) (subject, body string) {
 // applyVars replaces template variables. Header values are rejected at message
 // construction instead of silently changing submitted content.
 func (s *EmailService) applyVars(text string, vars map[string]string) string {
-	for k, v := range vars {
-		text = strings.ReplaceAll(text, "{"+k+"}", v)
-	}
-	return text
+	return templateVariablePattern.ReplaceAllStringFunc(text, func(placeholder string) string {
+		key := strings.TrimSuffix(strings.TrimPrefix(placeholder, "{"), "}")
+		if value, ok := vars[key]; ok {
+			return value
+		}
+		return placeholder
+	})
 }
 
 // getGlobalVars returns global template variables per AI.md PART 17 §Global Variables.
@@ -529,13 +549,27 @@ func (s *EmailService) getGlobalVars() map[string]string {
 	}
 }
 
-func (s *EmailService) localizedTemplateVars(templateName string) map[string]string {
-	if templateName == "security_report_ack" || templateName == "security_report_status" {
+func (s *EmailService) localizedTemplateVars(templateName string, localeOverride ...string) map[string]string {
+	if templateName == "security_report_status" {
 		return nil
 	}
 	locale := strings.TrimSpace(s.appConfig.Server.I18N.DefaultLanguage)
+	if len(localeOverride) > 0 {
+		if info, ok := i18n.LocaleInfoFor(strings.ToLower(strings.TrimSpace(localeOverride[0]))); ok {
+			locale = info.Code
+		}
+	}
 	if _, ok := i18n.LocaleInfoFor(locale); !ok {
 		locale = i18n.DefaultLocale
+	}
+	if templateName == "security_report_ack" {
+		return map[string]string{
+			"ack_subject":        i18n.TranslateFormat(locale, "email.security_report_ack.subject", "app_name", s.getGlobalVars()["app_name"]),
+			"ack_intro":          i18n.Translate(locale, "email.security_report_ack.intro"),
+			"tracking_id_label":  i18n.Translate(locale, "email.security_report_ack.tracking_id"),
+			"status_url_label":   i18n.Translate(locale, "email.security_report_ack.status_url"),
+			"status_page_notice": i18n.Translate(locale, "email.security_report_ack.status_page_notice"),
+		}
 	}
 	return map[string]string{
 		"localized_subject": i18n.Translate(locale, "email.template."+templateName+".subject"),
@@ -543,8 +577,7 @@ func (s *EmailService) localizedTemplateVars(templateName string) map[string]str
 	}
 }
 
-// effectiveEmailConfig returns the email config with SMTP_* env var overrides
-// applied per AI.md PART 17: "SMTP_* env vars override config file settings."
+// effectiveEmailConfig returns persisted email settings and transient discovery.
 func (s *EmailService) effectiveEmailConfig() (host string, port int, username, password, fromAddr, fromName, tlsMode string) {
 	notif := s.appConfig.Server.Notifications.Email
 
@@ -568,7 +601,7 @@ func (s *EmailService) effectiveEmailConfig() (host string, port int, username, 
 		fromName = s.appConfig.Server.Branding.Title
 	}
 
-	// SMTP_* env var overrides (PART 17)
+	// SMTP_* variables seed configuration only on the first run (PART 5/PART 17).
 	host, port, tlsMode, _ = ResolveSMTPSettings(host, port, tlsMode)
 	if host == "" {
 		s.runtimeMu.RLock()
@@ -579,42 +612,15 @@ func (s *EmailService) effectiveEmailConfig() (host string, port int, username, 
 		}
 		s.runtimeMu.RUnlock()
 	}
-	if v := os.Getenv("SMTP_USERNAME"); v != "" {
-		username = v
-	}
-	if v := os.Getenv("SMTP_PASSWORD"); v != "" {
-		password = v
-	}
-	if v := os.Getenv("SMTP_FROM_NAME"); v != "" {
-		fromName = v
-	}
-	if v := os.Getenv("SMTP_FROM_EMAIL"); v != "" {
-		fromAddr = v
-	}
-
 	return
 }
 
-// ResolveSMTPSettings applies environment overrides and the PART 17 defaults.
+// ResolveSMTPSettings validates configured SMTP values and applies defaults.
 func ResolveSMTPSettings(host string, port int, tlsMode string) (string, int, string, []string) {
 	warnings := make([]string, 0)
-	if value := os.Getenv("SMTP_HOST"); value != "" {
-		host = value
-	}
-	if value := os.Getenv("SMTP_PORT"); value != "" {
-		parsed, err := strconv.Atoi(value)
-		if err != nil || parsed < 1 || parsed > 65535 {
-			warnings = append(warnings, "invalid SMTP_PORT; using configured/default port")
-		} else {
-			port = parsed
-		}
-	}
 	if port < 1 || port > 65535 {
 		warnings = append(warnings, "invalid SMTP port; using default 587")
 		port = 587
-	}
-	if value := os.Getenv("SMTP_TLS"); value != "" {
-		tlsMode = value
 	}
 	tlsMode = strings.ToLower(strings.TrimSpace(tlsMode))
 	if tlsMode == "" {
@@ -665,6 +671,29 @@ func (s *EmailService) deliverSMTPWithTimeout(host string, port int, username, p
 	}
 	tlsMode = resolveAutoTLSMode(tlsMode, port)
 	address := net.JoinHostPort(host, strconv.Itoa(port))
+	client, conn, tlsEstablished, err := openSMTPClient(host, address, tlsMode, timeout)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close() }()
+	defer func() { _ = client.Close() }()
+	tlsEstablished, err = establishSMTPEncryption(client, host, tlsMode, tlsEstablished)
+	if err != nil {
+		return err
+	}
+	if username != "" {
+		if !tlsEstablished {
+			_ = client.Quit()
+			return fmt.Errorf("SMTP authentication requires an established TLS connection")
+		}
+		if err := client.Auth(smtp.PlainAuth("", username, password, host)); err != nil {
+			return err
+		}
+	}
+	return sendSMTPMessage(client, from, to, message)
+}
+
+func openSMTPClient(host, address, tlsMode string, timeout time.Duration) (*smtp.Client, net.Conn, bool, error) {
 	dialTimeout := 10 * time.Second
 	if timeout < dialTimeout {
 		dialTimeout = timeout
@@ -678,37 +707,35 @@ func (s *EmailService) deliverSMTPWithTimeout(host string, port int, username, p
 		conn, err = dialer.Dial("tcp", address)
 	}
 	if err != nil {
-		return err
+		return nil, nil, false, err
 	}
-	defer func() { _ = conn.Close() }()
-	tlsEstablished := tlsMode == "tls"
 	if err := conn.SetDeadline(time.Now().Add(timeout)); err != nil {
-		return fmt.Errorf("set SMTP deadline: %w", err)
+		_ = conn.Close()
+		return nil, nil, false, fmt.Errorf("set SMTP deadline: %w", err)
 	}
 	client, err := smtp.NewClient(conn, host)
 	if err != nil {
-		return err
+		_ = conn.Close()
+		return nil, nil, false, err
 	}
-	defer func() { _ = client.Close() }()
+	return client, conn, tlsMode == "tls", nil
+}
+
+func establishSMTPEncryption(client *smtp.Client, host, tlsMode string, established bool) (bool, error) {
 	if tlsMode == "starttls" || tlsMode == "auto-starttls" {
 		if ok, _ := client.Extension("STARTTLS"); !ok && tlsMode == "starttls" {
-			return fmt.Errorf("SMTP server does not offer required STARTTLS")
+			return false, fmt.Errorf("SMTP server does not offer required STARTTLS")
 		} else if ok {
 			if err := client.StartTLS(smtpTLSConfig(host)); err != nil {
-				return err
+				return false, err
 			}
-			tlsEstablished = true
+			established = true
 		}
 	}
-	if username != "" {
-		if !tlsEstablished {
-			_ = client.Quit()
-			return fmt.Errorf("SMTP authentication requires an established TLS connection")
-		}
-		if err := client.Auth(smtp.PlainAuth("", username, password, host)); err != nil {
-			return err
-		}
-	}
+	return established, nil
+}
+
+func sendSMTPMessage(client *smtp.Client, from, to string, message []byte) error {
 	if err := client.Mail(from); err != nil {
 		return err
 	}

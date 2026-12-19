@@ -67,9 +67,3 @@ func TestGetFQDN_LoopbackDomainDoesNotLeak(t *testing.T) {
 		t.Error("GetFQDN must not manufacture localhost")
 	}
 }
-
-func TestIsRunningInContainer_DoesNotPanic(t *testing.T) {
-	// Exercises the /proc/1/comm read path; result is environment-dependent but
-	// the call must be side-effect free and return a bool.
-	_ = isRunningInContainer()
-}

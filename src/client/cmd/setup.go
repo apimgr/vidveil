@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/apimgr/vidveil/src/client/api"
@@ -81,57 +82,66 @@ func (m SetupWizardModel) Init() tea.Cmd {
 func (m SetupWizardModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.KeyMsg:
-		switch msg.String() {
-		case "ctrl+c", "esc":
-			m.isQuitting = true
-			return m, tea.Quit
-
-		case "enter":
-			return m.handleEnterKey()
-
-		case "tab", "shift+tab":
-			if m.state == SetupStateSaveConfig {
-				m.setupOptionFocus = (m.setupOptionFocus + 1) % 2
-			}
-			return m, nil
-
-		case "backspace":
-			return m.handleBackspace()
-
-		case " ":
-			// Toggle the focused setup persistence option.
-			if m.state == SetupStateSaveConfig {
-				if m.setupOptionFocus == 0 {
-					m.saveToConfig = !m.saveToConfig
-				} else {
-					m.setAsDefault = !m.setAsDefault
-				}
-				return m, nil
-			}
-			// Otherwise add space to input
-			return m.handleInput(" ")
-
-		default:
-			if len(msg.Runes) > 0 {
-				return m.handleInput(string(msg.Runes))
-			}
-			if input := msg.String(); len(input) == 1 {
-				return m.handleInput(input)
-			}
-		}
-
+		return m.updateSetupWizardKey(msg)
 	case SetupConnectionTestMsg:
-		if msg.success {
-			m.statusMessage = i18n.TranslateFormat(resolveCLILanguage(), "cli.setup.connected", "version", msg.version)
-			m.errorMessage = ""
-			m.state = SetupStateSaveConfig
-		} else {
-			m.errorMessage = i18n.TranslateFormat(resolveCLILanguage(), "cli.setup.connection_failed", "error", msg.err)
-			m.state = SetupStateServerURL
-		}
-		return m, nil
+		return m.updateSetupConnectionResult(msg)
 	}
 
+	return m, nil
+}
+
+func (m SetupWizardModel) updateSetupWizardKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "ctrl+c", "esc":
+		m.isQuitting = true
+		return m, tea.Quit
+	case "enter":
+		return m.handleEnterKey()
+	case "tab", "shift+tab":
+		if m.state == SetupStateSaveConfig {
+			m.setupOptionFocus = (m.setupOptionFocus + 1) % 2
+		}
+		return m, nil
+	case "backspace":
+		return m.handleBackspace()
+	case " ":
+		return m.toggleSetupOptionOrAddSpace()
+	default:
+		return m.appendSetupWizardKeyInput(msg)
+	}
+}
+
+func (m SetupWizardModel) toggleSetupOptionOrAddSpace() (tea.Model, tea.Cmd) {
+	if m.state != SetupStateSaveConfig {
+		return m.handleInput(" ")
+	}
+	if m.setupOptionFocus == 0 {
+		m.saveToConfig = !m.saveToConfig
+	} else {
+		m.setAsDefault = !m.setAsDefault
+	}
+	return m, nil
+}
+
+func (m SetupWizardModel) appendSetupWizardKeyInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if len(msg.Runes) > 0 {
+		return m.handleInput(string(msg.Runes))
+	}
+	if input := msg.String(); len(input) == 1 {
+		return m.handleInput(input)
+	}
+	return m, nil
+}
+
+func (m SetupWizardModel) updateSetupConnectionResult(msg SetupConnectionTestMsg) (tea.Model, tea.Cmd) {
+	if msg.success {
+		m.statusMessage = i18n.TranslateFormat(resolveCLILanguage(), "cli.setup.connected", "version", msg.version)
+		m.errorMessage = ""
+		m.state = SetupStateSaveConfig
+	} else {
+		m.errorMessage = i18n.TranslateFormat(resolveCLILanguage(), "cli.setup.connection_failed", "error", msg.err)
+		m.state = SetupStateServerURL
+	}
 	return m, nil
 }
 
@@ -201,92 +211,125 @@ func (m SetupWizardModel) View() string {
 	if m.isQuitting {
 		return i18n.Translate(resolveCLILanguage(), "cli.setup.cancelled") + "\n"
 	}
-
-	// Styles
-	titleStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#00BFFF"))
-	inputStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("#FFFFFF"))
-	labelStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("#888888"))
-	errorStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("#FF5555"))
-	successStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("#55FF55"))
-	helpStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("#666666"))
-
+	styles := newSetupWizardStyles()
 	var viewBuilder strings.Builder
+	renderSetupWizardHeader(&viewBuilder, styles.title)
+	m.renderSetupWizardState(&viewBuilder, styles)
+	m.renderSetupWizardMessages(&viewBuilder, styles)
+	renderSetupWizardHelp(&viewBuilder, styles.help)
+	return viewBuilder.String()
+}
 
-	// Header
-	viewBuilder.WriteString("\n")
-	viewBuilder.WriteString(titleStyle.Render("  " + i18n.Translate(resolveCLILanguage(), "cli.setup.title")))
-	viewBuilder.WriteString("\n\n")
+type setupWizardStyles struct {
+	title   lipgloss.Style
+	input   lipgloss.Style
+	label   lipgloss.Style
+	err     lipgloss.Style
+	success lipgloss.Style
+	help    lipgloss.Style
+}
 
-	// Current state content
+func newSetupWizardStyles() setupWizardStyles {
+	return setupWizardStyles{
+		title:   lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#00BFFF")),
+		input:   lipgloss.NewStyle().Foreground(lipgloss.Color("#FFFFFF")),
+		label:   lipgloss.NewStyle().Foreground(lipgloss.Color("#888888")),
+		err:     lipgloss.NewStyle().Foreground(lipgloss.Color("#FF5555")),
+		success: lipgloss.NewStyle().Foreground(lipgloss.Color("#55FF55")),
+		help:    lipgloss.NewStyle().Foreground(lipgloss.Color("#666666")),
+	}
+}
+
+func renderSetupWizardHeader(builder *strings.Builder, style lipgloss.Style) {
+	builder.WriteString("\n")
+	builder.WriteString(style.Render("  " + i18n.Translate(resolveCLILanguage(), "cli.setup.title")))
+	builder.WriteString("\n\n")
+}
+
+func (m SetupWizardModel) renderSetupWizardState(builder *strings.Builder, styles setupWizardStyles) {
 	switch m.state {
 	case SetupStateServerURL:
-		viewBuilder.WriteString(labelStyle.Render("  " + i18n.Translate(resolveCLILanguage(), "cli.setup.no_server") + "\n\n"))
-		viewBuilder.WriteString(labelStyle.Render("  " + i18n.Translate(resolveCLILanguage(), "cli.setup.server_url") + ":\n"))
-		viewBuilder.WriteString(inputStyle.Render(fmt.Sprintf("  [%s_]\n", m.serverURL)))
+		builder.WriteString(styles.label.Render("  " + i18n.Translate(resolveCLILanguage(), "cli.setup.no_server") + "\n\n"))
+		builder.WriteString(styles.label.Render("  " + i18n.Translate(resolveCLILanguage(), "cli.setup.server_url") + ":\n"))
+		builder.WriteString(styles.input.Render(fmt.Sprintf("  [%s_]\n", m.serverURL)))
 
 	case SetupStateTestConnection:
-		viewBuilder.WriteString(labelStyle.Render("  " + i18n.Translate(resolveCLILanguage(), "cli.setup.testing_connection") + "\n"))
+		builder.WriteString(styles.label.Render("  " + i18n.Translate(resolveCLILanguage(), "cli.setup.testing_connection") + "\n"))
 
 	case SetupStateToken:
-		viewBuilder.WriteString(labelStyle.Render("  " + i18n.Translate(resolveCLILanguage(), "cli.setup.api_token_optional") + "\n"))
-		displayToken := strings.Repeat(string(SetupPasswordMaskChar), utf8.RuneCountInString(m.apiToken))
-		if m.apiToken == "" {
-			displayToken = ""
-		}
-		viewBuilder.WriteString(inputStyle.Render(fmt.Sprintf("  [%s_]\n", displayToken)))
+		m.renderSetupTokenState(builder, styles)
 
 	case SetupStateSaveConfig:
-		viewBuilder.WriteString(labelStyle.Render("  " + i18n.Translate(resolveCLILanguage(), "cli.setup.configuration") + ":\n\n"))
-		fmt.Fprintf(&viewBuilder, "    %s: %s\n", i18n.Translate(resolveCLILanguage(), "cli.setup.server"), m.serverURL)
-		if m.apiToken != "" {
-			fmt.Fprintf(&viewBuilder, "    %s:  ********\n", i18n.Translate(resolveCLILanguage(), "cli.setup.token"))
-		} else {
-			fmt.Fprintf(&viewBuilder, "    %s:  %s\n", i18n.Translate(resolveCLILanguage(), "cli.setup.token"), i18n.Translate(resolveCLILanguage(), "cli.setup.none"))
-		}
-		viewBuilder.WriteString("\n")
-		checkbox := "[ ]"
-		if m.saveToConfig {
-			checkbox = "[x]"
-		}
-		fmt.Fprintf(&viewBuilder, "  %s %s\n", checkbox, i18n.Translate(resolveCLILanguage(), "gui.save_configuration"))
-		defaultCheckbox := "[ ]"
-		if m.setAsDefault {
-			defaultCheckbox = "[x]"
-		}
-		fmt.Fprintf(&viewBuilder, "  %s %s\n", defaultCheckbox, i18n.Translate(resolveCLILanguage(), "gui.set_default_server"))
-		viewBuilder.WriteString("\n")
-		viewBuilder.WriteString(labelStyle.Render("  " + i18n.Translate(resolveCLILanguage(), "cli.setup.option_instructions") + "\n"))
+		m.renderSetupSaveConfigState(builder, styles.label)
 
 	case SetupStateComplete:
-		viewBuilder.WriteString(successStyle.Render("  " + i18n.Translate(resolveCLILanguage(), "cli.setup.complete") + "\n\n"))
-		fmt.Fprintf(&viewBuilder, "    %s: %s\n", i18n.Translate(resolveCLILanguage(), "cli.setup.server"), m.serverURL)
-		fmt.Fprintf(&viewBuilder, "    %s: %s\n", i18n.Translate(resolveCLILanguage(), "cli.setup.config"), getCLIConfigFilePath())
-		if m.apiToken != "" {
-			fmt.Fprintf(&viewBuilder, "    %s:  %s\n", i18n.Translate(resolveCLILanguage(), "cli.setup.token_file"), paths.TokenFile())
-		}
+		m.renderSetupCompleteState(builder, styles.success)
 
 	case SetupStateFailed:
-		viewBuilder.WriteString(errorStyle.Render("  " + i18n.Translate(resolveCLILanguage(), "cli.setup.failed") + "\n"))
+		builder.WriteString(styles.err.Render("  " + i18n.Translate(resolveCLILanguage(), "cli.setup.failed") + "\n"))
 	}
+}
 
-	// Error message
+func (m SetupWizardModel) renderSetupTokenState(builder *strings.Builder, styles setupWizardStyles) {
+	builder.WriteString(styles.label.Render("  " + i18n.Translate(resolveCLILanguage(), "cli.setup.api_token_optional") + "\n"))
+	displayToken := strings.Repeat(string(SetupPasswordMaskChar), utf8.RuneCountInString(m.apiToken))
+	if m.apiToken == "" {
+		displayToken = ""
+	}
+	builder.WriteString(styles.input.Render(fmt.Sprintf("  [%s_]\n", displayToken)))
+}
+
+func (m SetupWizardModel) renderSetupSaveConfigState(builder *strings.Builder, labelStyle lipgloss.Style) {
+	builder.WriteString(labelStyle.Render("  " + i18n.Translate(resolveCLILanguage(), "cli.setup.configuration") + ":\n\n"))
+	fmt.Fprintf(builder, "    %s: %s\n", i18n.Translate(resolveCLILanguage(), "cli.setup.server"), m.serverURL)
+	writeSetupTokenSummary(builder, m.apiToken)
+	builder.WriteString("\n")
+	writeSetupOptionCheckbox(builder, m.saveToConfig, "gui.save_configuration")
+	writeSetupOptionCheckbox(builder, m.setAsDefault, "gui.set_default_server")
+	builder.WriteString("\n")
+	builder.WriteString(labelStyle.Render("  " + i18n.Translate(resolveCLILanguage(), "cli.setup.option_instructions") + "\n"))
+}
+
+func writeSetupTokenSummary(builder *strings.Builder, token string) {
+	if token != "" {
+		fmt.Fprintf(builder, "    %s:  ********\n", i18n.Translate(resolveCLILanguage(), "cli.setup.token"))
+		return
+	}
+	fmt.Fprintf(builder, "    %s:  %s\n", i18n.Translate(resolveCLILanguage(), "cli.setup.token"), i18n.Translate(resolveCLILanguage(), "cli.setup.none"))
+}
+
+func writeSetupOptionCheckbox(builder *strings.Builder, checked bool, key string) {
+	checkbox := "[ ]"
+	if checked {
+		checkbox = "[x]"
+	}
+	fmt.Fprintf(builder, "  %s %s\n", checkbox, i18n.Translate(resolveCLILanguage(), key))
+}
+
+func (m SetupWizardModel) renderSetupCompleteState(builder *strings.Builder, style lipgloss.Style) {
+	builder.WriteString(style.Render("  " + i18n.Translate(resolveCLILanguage(), "cli.setup.complete") + "\n\n"))
+	fmt.Fprintf(builder, "    %s: %s\n", i18n.Translate(resolveCLILanguage(), "cli.setup.server"), m.serverURL)
+	fmt.Fprintf(builder, "    %s: %s\n", i18n.Translate(resolveCLILanguage(), "cli.setup.config"), getCLIConfigFilePath())
+	if m.apiToken != "" {
+		fmt.Fprintf(builder, "    %s:  %s\n", i18n.Translate(resolveCLILanguage(), "cli.setup.token_file"), paths.TokenFile())
+	}
+}
+
+func (m SetupWizardModel) renderSetupWizardMessages(builder *strings.Builder, styles setupWizardStyles) {
 	if m.errorMessage != "" {
-		viewBuilder.WriteString("\n")
-		viewBuilder.WriteString(errorStyle.Render(fmt.Sprintf("  %s: %s\n", i18n.Translate(resolveCLILanguage(), "common.error"), m.errorMessage)))
+		builder.WriteString("\n")
+		builder.WriteString(styles.err.Render(fmt.Sprintf("  %s: %s\n", i18n.Translate(resolveCLILanguage(), "common.error"), m.errorMessage)))
 	}
-
-	// Status message
 	if m.statusMessage != "" && m.errorMessage == "" {
-		viewBuilder.WriteString("\n")
-		viewBuilder.WriteString(successStyle.Render(fmt.Sprintf("  %s\n", m.statusMessage)))
+		builder.WriteString("\n")
+		builder.WriteString(styles.success.Render(fmt.Sprintf("  %s\n", m.statusMessage)))
 	}
+}
 
-	// Help text
-	viewBuilder.WriteString("\n")
-	viewBuilder.WriteString(helpStyle.Render("  " + i18n.Translate(resolveCLILanguage(), "cli.setup.navigation_help")))
-	viewBuilder.WriteString("\n")
-
-	return viewBuilder.String()
+func renderSetupWizardHelp(builder *strings.Builder, style lipgloss.Style) {
+	builder.WriteString("\n")
+	builder.WriteString(style.Render("  " + i18n.Translate(resolveCLILanguage(), "cli.setup.navigation_help")))
+	builder.WriteString("\n")
 }
 
 // testServerConnection tests connection to the server
@@ -300,13 +343,14 @@ func testServerConnection(serverURL, token string) tea.Cmd {
 
 func validateSetupServerConnection(serverURL, token string) (string, error) {
 	testClient := api.NewAPIClient(serverURL, token, SetupTestConnectionTimeoutSecs, "v1")
+	testClient.SetRetryPolicy(3, time.Second)
 	testClient.SetLanguage(resolveCLILanguage())
 	discovery, err := testClient.Autodiscover()
 	if err != nil {
 		return "", err
 	}
 	if discovery == nil || !discovery.Ok || !strings.EqualFold(discovery.Name, ProjectName) {
-		return "", fmt.Errorf("server is not a %s server", ProjectName)
+		return "", fmt.Errorf("%s", i18n.TranslateFormat(resolveCLILanguage(), "cli.setup.not_vidveil_server", "project", ProjectName))
 	}
 	healthy, err := testClient.Health()
 	if err != nil {
@@ -389,8 +433,8 @@ func readSetupConfirmation(reader *bufio.Reader, prompt string, defaultYes bool)
 }
 
 func setupConfirmationIsYes(answer, locale string) bool {
-	if answer == "y" || answer == "yes" {
-		return true
+	if parsed, err := config.ParseBool(answer, false); err == nil {
+		return parsed
 	}
 	switch strings.ToLower(locale) {
 	case "de":
@@ -419,7 +463,7 @@ func SaveSetupWizardConfig(serverURL, token string, saveToFile bool, setAsDefaul
 		return fmt.Errorf("%s: %w", i18n.Translate(resolveCLILanguage(), "cli.setup.invalid_server_url_prefix"), err)
 	}
 	if err := verifyCLIServerAddress(serverURL); err != nil {
-		return fmt.Errorf("server is not a valid %s server: %w", ProjectName, err)
+		return fmt.Errorf("%s: %w", i18n.TranslateFormat(resolveCLILanguage(), "cli.setup.not_vidveil_server", "project", ProjectName), err)
 	}
 	if cliConfig != nil {
 		cliConfig.Server.Address = serverURL
@@ -435,42 +479,51 @@ func SaveSetupWizardConfig(serverURL, token string, saveToFile bool, setAsDefaul
 		return fmt.Errorf("%s: %w", i18n.Translate(resolveCLILanguage(), "cli.setup.create_config_dirs_failed"), err)
 	}
 
-	// Save config file
 	configFilePath := getCLIConfigFilePath()
-	writeConfig := func(path string) error {
-		var fileCLIConfig CLIConfig
-		if data, err := os.ReadFile(path); err == nil {
-			if err := config.UnmarshalConfigYAML(data, &fileCLIConfig); err != nil {
-				return fmt.Errorf("%s %s: %w", i18n.Translate(resolveCLILanguage(), "cli.setup.parse_config_failed"), path, err)
-			}
-		} else if !os.IsNotExist(err) {
-			return fmt.Errorf("%s %s: %w", i18n.Translate(resolveCLILanguage(), "cli.setup.read_config_failed"), path, err)
-		}
-		fileCLIConfig.Server.Address = serverURL
-		fileCLIConfig.Auth.Token = token
-		if fileCLIConfig.Server.Timeout == 0 {
-			fileCLIConfig.Server.Timeout = 30
-		}
-		if fileCLIConfig.Output.Format == "" {
-			fileCLIConfig.Output.Format = "table"
-		}
-		if fileCLIConfig.Output.Color == "" {
-			fileCLIConfig.Output.Color = "auto"
-		}
-		return writeCLIConfigFile(fileCLIConfig, path)
-	}
-	if err := writeConfig(configFilePath); err != nil {
+	if err := writeSetupWizardConfig(configFilePath, serverURL, token); err != nil {
 		return err
 	}
-	if len(setAsDefault) > 0 && setAsDefault[0] {
-		defaultConfigPath := paths.ResolveConfigFilePath("")
-		if filepath.Clean(defaultConfigPath) != filepath.Clean(configFilePath) {
-			if err := writeConfig(defaultConfigPath); err != nil {
-				return fmt.Errorf("%s: %w", i18n.Translate(resolveCLILanguage(), "cli.setup.save_default_config_failed"), err)
-			}
-		}
+	if err := saveSetupWizardDefaultConfig(configFilePath, serverURL, token, setAsDefault); err != nil {
+		return err
 	}
 	cliConfigHasSavedServerAddress = true
+	return nil
+}
+
+func writeSetupWizardConfig(path, serverURL, token string) error {
+	var fileCLIConfig CLIConfig
+	if data, err := os.ReadFile(path); err == nil {
+		if err := config.UnmarshalConfigYAML(data, &fileCLIConfig); err != nil {
+			return fmt.Errorf("%s %s: %w", i18n.Translate(resolveCLILanguage(), "cli.setup.parse_config_failed"), path, err)
+		}
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("%s %s: %w", i18n.Translate(resolveCLILanguage(), "cli.setup.read_config_failed"), path, err)
+	}
+	fileCLIConfig.Server.Address = serverURL
+	fileCLIConfig.Auth.Token = token
+	if fileCLIConfig.Server.Timeout == 0 {
+		fileCLIConfig.Server.Timeout = 30
+	}
+	if fileCLIConfig.Output.Format == "" {
+		fileCLIConfig.Output.Format = "table"
+	}
+	if fileCLIConfig.Output.Color == "" {
+		fileCLIConfig.Output.Color = "auto"
+	}
+	return writeCLIConfigFile(fileCLIConfig, path)
+}
+
+func saveSetupWizardDefaultConfig(configFilePath, serverURL, token string, setAsDefault []bool) error {
+	if len(setAsDefault) == 0 || !setAsDefault[0] {
+		return nil
+	}
+	defaultConfigPath := paths.ResolveConfigFilePath("")
+	if filepath.Clean(defaultConfigPath) == filepath.Clean(configFilePath) {
+		return nil
+	}
+	if err := writeSetupWizardConfig(defaultConfigPath, serverURL, token); err != nil {
+		return fmt.Errorf("%s: %w", i18n.Translate(resolveCLILanguage(), "cli.setup.save_default_config_failed"), err)
+	}
 	return nil
 }
 
@@ -481,7 +534,7 @@ func runSetupWizard() error {
 	wizardProgram := tea.NewProgram(CreateSetupWizardModel())
 	finalModel, err := wizardProgram.Run()
 	if err != nil {
-		return err
+		return fmt.Errorf("%s: %w", i18n.Translate(resolveCLILanguage(), "cli.setup.run_failed"), err)
 	}
 
 	model := finalModel.(SetupWizardModel)

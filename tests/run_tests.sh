@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# @@License : WTFPL
+# @@License : MIT
 # Vidveil Integration Tests - Docker basic tier
 # Per AI.md PART 28: Testing & Development
 
 set -eo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_PATH="${BASH_SOURCE[0]}"
+if [[ "${SCRIPT_PATH}" != */* ]]; then SCRIPT_PATH="$(command -v -- "${SCRIPT_PATH}")"; fi
+SCRIPT_DIR="$(cd -- "${SCRIPT_PATH%/*}" && pwd -P)"
 
 if command -v docker >/dev/null 2>&1; then
   echo "Docker detected - running the basic tests..."

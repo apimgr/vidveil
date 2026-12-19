@@ -49,107 +49,124 @@ import (
 func newCSRFMiddleware(cfg config.CSRFConfig, logger *logging.AppLogger, secretManager *secret.Manager) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if strings.HasPrefix(r.URL.Path, "/api/") || isMCPPath(r.URL.Path) || mcpserver.IsInternalDispatch(r.Context()) {
-				next.ServeHTTP(w, r)
-				return
-			}
-		if httputil.IsHeadRequest(r) {
-			next.ServeHTTP(w, r)
-			return
-		}
-			if secretManager == nil {
-				http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.server"), http.StatusInternalServerError)
-				return
-			}
-
-			// Determine whether the Secure flag should be set on the CSRF cookie.
-			secureCookie := csrfSecureFlag(cfg.Secure, r)
-
-			// Read the existing CSRF cookie value (may be empty).
-			existingToken := ""
-			if c, err := r.Cookie(csrfTokenCookieName); err == nil {
-				existingToken = c.Value
-			}
-
-			var csrfSecret []byte
-			tokenValid := existingToken != ""
-			{
-				var err error
-				csrfSecret, err = secretManager.Get(r.Context(), secret.CSRFTokenSecret)
-				if err != nil {
-					http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.server"), http.StatusInternalServerError)
-					return
-				}
-				if tokenValid {
-					ownerToken := csrfOwnerToken(r)
-					tokenValid, err = secretManager.ValidateDerivedWithPrevious(r.Context(), secret.CSRFTokenSecret, func(key []byte) bool {
-						return csrfSignedTokenValid(existingToken, key, ownerToken)
-					})
-					if err != nil {
-						http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.server"), http.StatusInternalServerError)
-						return
-					}
-				}
-			}
-
-			// Validate the token — only when all bypass conditions are absent.
-			if !csrfBypass(cfg, r) {
-				authStart := time.Now()
-				if !tokenValid {
-					authpad.Wait(authStart)
-					csrfDeny(w, r, "token_absent", r.URL.Path, logger)
-					return
-				}
-				// Accept token from header or form field (double-submit pattern).
-				submitted := r.Header.Get(csrfTokenHeaderName)
-				if submitted == "" {
-					// r.FormValue self-dispatches to ParseMultipartForm (multipart
-					// bodies, e.g. the favorites-import form) or ParseForm
-					// (urlencoded bodies) as needed. It must NOT be preceded by an
-					// explicit r.ParseForm() call — that would set r.Form from the
-					// (empty) URL query alone and permanently block the multipart
-					// fallback (FormValue only self-parses when r.Form == nil),
-					// causing every multipart CSRF submission to be rejected.
-					submitted = httputil.FormTextValue(r, csrfTokenCookieName)
-				}
-				// Constant-time comparison per AI.md PART 11 (CSRF tokens are credentials).
-				if !csrfCanonicalToken(submitted) || !csrfCanonicalToken(existingToken) || subtle.ConstantTimeCompare([]byte(submitted), []byte(existingToken)) != 1 {
-					authpad.Wait(authStart)
-					csrfDeny(w, r, "token_mismatch", r.URL.Path, logger)
-					return
-				}
-				authpad.Wait(authStart)
-			}
-
-			// Ensure a CSRF cookie is always present on the response.
-			// Reissue when missing or revoked; otherwise keep the token stable.
-			token := existingToken
-			if !tokenValid && !httputil.IsHeadRequest(r) {
-				token = csrfSignedTokenFrom(rand.Reader, csrfSecret, csrfOwnerToken(r))
-				if token == "" {
-					http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.server"), http.StatusInternalServerError)
-					return
-				}
-				http.SetCookie(w, &http.Cookie{
-					Name:  csrfTokenCookieName,
-					Value: token,
-					Path:  "/",
-					// session-scoped (no persistent CSRF cookies)
-					MaxAge: 0,
-					Secure: secureCookie,
-					// forms must read this value
-					HttpOnly: false,
-					SameSite: http.SameSiteStrictMode,
-				})
-			}
-
-			// Store the token in the request context so templates can embed it.
-			// Uses handler.CSRFTokenKey so the handler package can read it without
-			// creating a circular import (server already imports handler).
-			ctx := context.WithValue(r.Context(), handler.CSRFTokenKey, token)
-			next.ServeHTTP(w, r.WithContext(ctx))
+			serveCSRFRequest(w, r, next, cfg, logger, secretManager)
 		})
 	}
+}
+
+type csrfCookieState struct {
+	existingToken string
+	secret        []byte
+	valid         bool
+	secureCookie  bool
+}
+
+func serveCSRFRequest(w http.ResponseWriter, r *http.Request, next http.Handler, cfg config.CSRFConfig, logger *logging.AppLogger, secretManager *secret.Manager) {
+	if csrfRequestOutsideScope(r) {
+		next.ServeHTTP(w, r)
+		return
+	}
+	if httputil.IsHeadRequest(r) {
+		serveCSRFHeadRequest(w, r, next)
+		return
+	}
+	if secretManager == nil {
+		writeCSRFInternalError(w, r)
+		return
+	}
+	state, err := loadCSRFCookieState(r, cfg, secretManager)
+	if err != nil {
+		writeCSRFInternalError(w, r)
+		return
+	}
+	if !csrfBypass(cfg, r) && !validateCSRFRequest(w, r, logger, state) {
+		return
+	}
+	token, ok := issueCSRFCookie(w, r, state)
+	if !ok {
+		writeCSRFInternalError(w, r)
+		return
+	}
+	ctx := context.WithValue(r.Context(), handler.CSRFTokenKey, token)
+	next.ServeHTTP(w, r.WithContext(ctx))
+}
+
+func csrfRequestOutsideScope(r *http.Request) bool {
+	return strings.HasPrefix(r.URL.Path, "/api/") || isMCPPath(r.URL.Path) || mcpserver.IsInternalDispatch(r.Context())
+}
+
+func serveCSRFHeadRequest(w http.ResponseWriter, r *http.Request, next http.Handler) {
+	// Keep rendered form lengths stable without issuing a credential.
+	ctx := context.WithValue(r.Context(), handler.CSRFTokenKey, strings.Repeat("A", csrfTokenEncodedLen))
+	next.ServeHTTP(w, r.WithContext(ctx))
+}
+
+func writeCSRFInternalError(w http.ResponseWriter, r *http.Request) {
+	http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.server"), http.StatusInternalServerError)
+}
+
+func loadCSRFCookieState(r *http.Request, cfg config.CSRFConfig, secretManager *secret.Manager) (csrfCookieState, error) {
+	state := csrfCookieState{secureCookie: csrfSecureFlag(cfg.Secure, r)}
+	if cookie, err := r.Cookie(csrfTokenCookieName); err == nil {
+		state.existingToken = cookie.Value
+	}
+	state.valid = state.existingToken != ""
+	var err error
+	state.secret, err = secretManager.Get(r.Context(), secret.CSRFTokenSecret)
+	if err != nil || !state.valid {
+		return state, err
+	}
+	ownerToken := csrfOwnerToken(r)
+	state.valid, err = secretManager.ValidateDerivedWithPrevious(r.Context(), secret.CSRFTokenSecret, func(key []byte) bool {
+		return csrfSignedTokenValid(state.existingToken, key, ownerToken)
+	})
+	return state, err
+}
+
+func validateCSRFRequest(w http.ResponseWriter, r *http.Request, logger *logging.AppLogger, state csrfCookieState) bool {
+	authStart := time.Now()
+	if !state.valid {
+		authpad.Wait(authStart)
+		csrfDeny(w, r, "token_absent", r.URL.Path, logger)
+		return false
+	}
+	submitted := r.Header.Get(csrfTokenHeaderName)
+	if submitted == "" {
+		// FormTextValue parses multipart bodies itself; ParseForm first blocks its
+		// multipart fallback when the request query is empty.
+		submitted = httputil.FormTextValue(r, csrfTokenCookieName)
+	}
+	if !csrfTokensMatch(submitted, state.existingToken) {
+		authpad.Wait(authStart)
+		csrfDeny(w, r, "token_mismatch", r.URL.Path, logger)
+		return false
+	}
+	authpad.Wait(authStart)
+	return true
+}
+
+func csrfTokensMatch(submitted, cookie string) bool {
+	return csrfCanonicalToken(submitted) && csrfCanonicalToken(cookie) && subtle.ConstantTimeCompare([]byte(submitted), []byte(cookie)) == 1
+}
+
+func issueCSRFCookie(w http.ResponseWriter, r *http.Request, state csrfCookieState) (string, bool) {
+	if state.valid || httputil.IsHeadRequest(r) {
+		return state.existingToken, true
+	}
+	token := csrfSignedTokenFrom(rand.Reader, state.secret, csrfOwnerToken(r))
+	if token == "" {
+		return "", false
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     csrfTokenCookieName,
+		Value:    token,
+		Path:     "/",
+		MaxAge:   0,
+		Secure:   state.secureCookie,
+		HttpOnly: false,
+		SameSite: http.SameSiteStrictMode,
+	})
+	return token, true
 }
 
 // csrfBypass returns true when CSRF validation should be skipped for this request.
@@ -262,6 +279,7 @@ const (
 	csrfTokenHeaderName = "X-CSRF-Token"
 	csrfTokenBytes      = 64
 	csrfNonceBytes      = 32
+	csrfTokenEncodedLen = 86
 	csrfDomainSeparator = "csrf-v1\x00"
 )
 
@@ -318,13 +336,15 @@ func csrfTokenMAC(key []byte, ownerToken string, nonce []byte) []byte {
 
 // csrfSecureFlag resolves the CSRF cookie Secure flag from the "auto"|"true"|"false" config value.
 func csrfSecureFlag(setting string, r *http.Request) bool {
+	if urlvar.IsI2PRequest(r) {
+		return false
+	}
 	switch strings.ToLower(setting) {
 	case "true":
 		return true
 	case "false":
 		return false
 	default:
-		// "auto": set Secure when the request arrived over HTTPS.
-		return r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https"
+		return urlvar.SecureCookieRequest(r)
 	}
 }

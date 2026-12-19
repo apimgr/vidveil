@@ -40,84 +40,82 @@ func (p *XVideosParser) ItemSelector() string {
 
 // Parse extracts video data from a selection
 func (p *XVideosParser) Parse(s *goquery.Selection) *VideoItem {
-	item := &VideoItem{}
-
-	// Get link
 	link := s.Find("a").First()
 	href := ExtractAttr(link, "href")
 	if href == "" {
 		return nil
 	}
-	item.URL = MakeAbsoluteURL(href, p.BaseURL)
-
-	// Get title
-	titleElem := s.Find("p.title a, a[title]")
-	item.Title = ExtractAttr(titleElem, "title")
-	if item.Title == "" {
-		item.Title = CleanText(titleElem.Text())
-	}
-	if item.Title == "" {
-		item.Title = ExtractAttr(link, "title")
-	}
-	if item.Title == "" {
+	title := xVideosTitle(s, link)
+	if title == "" {
 		return nil
 	}
-
-	// Get thumbnail - XVideos uses data-mzl for lazy-loaded thumbnails
-	img := s.Find("img").First()
-	item.Thumbnail = ExtractAttr(img, "data-mzl", "data-src", "src")
-	if item.Thumbnail != "" {
-		// Filter out blank placeholder GIFs
-		if strings.Contains(item.Thumbnail, "lightbox-blank.gif") {
-			item.Thumbnail = ""
-		} else {
-			item.Thumbnail = MakeAbsoluteURL(item.Thumbnail, "https:")
-		}
-	}
-
-	// Get preview video URL - current search cards use data-pvv for MP4 rollovers.
-	// Keep the older data-preview and data-spvv variants as fallbacks.
-	item.PreviewURL = ExtractAttr(img, "data-preview", "data-pvv", "data-spvv")
-	if item.PreviewURL == "" {
-		// Also try on the containing image element.
-		item.PreviewURL = ExtractAttr(s.Find(".thumb-inside img").First(), "data-preview", "data-pvv", "data-spvv")
-	}
-	if item.PreviewURL != "" {
-		item.PreviewURL = MakeAbsoluteURL(item.PreviewURL, "https:")
-	}
-
-	// Try to extract download URL from data attributes (if available in search results)
-	item.DownloadURL = ExtractAttr(img, "data-video-url", "data-download", "data-src-video")
-	if item.DownloadURL == "" {
-		item.DownloadURL = ExtractAttr(s, "data-video-url", "data-download")
-	}
-	if item.DownloadURL != "" {
-		item.DownloadURL = MakeAbsoluteURL(item.DownloadURL, "https:")
-	}
-
-	// Get duration - use First() to avoid duplication
-	durElem := s.Find(".duration").First()
-	if durElem.Length() == 0 {
-		durElem = s.Find("span.duration").First()
-	}
-	item.Duration, item.DurationSeconds = ParseDuration(CleanText(durElem.Text()))
-
-	// Get views - XVideos has views in metadata section
-	// Format is typically "X.XM Views" or "XXK Views"
-	metaText := CleanText(s.Find(".metadata, .video-data").First().Text())
-	item.Views, item.ViewsCount = extractViewsFromText(metaText)
-
-	// Get quality
-	item.Quality = ExtractQuality(s)
-
-	// Check for premium
-	item.IsPremium = IsPremiumContent(s, item.URL)
-
-	// Extract tags (if available in search results)
-	item.Tags = ExtractTags(s, ".video-metadata a", ".tags a", "a[href*='/tags/']", "a[href*='/c/']")
-
-	// Extract uploader/performer
-	item.Uploader = ExtractUploader(s, ".uploader-tag a", ".uploader a", "a[href*='/models/']", "a[href*='/pornstar/']", "a[href*='/channels/']")
-
+	item := &VideoItem{URL: MakeAbsoluteURL(href, p.BaseURL), Title: title}
+	populateXVideosMedia(item, s)
+	populateXVideosMetadata(item, s)
 	return item
+}
+
+func xVideosTitle(selection, link *goquery.Selection) string {
+	titleElement := selection.Find("p.title a, a[title]")
+	title := ExtractAttr(titleElement, "title")
+	if title == "" {
+		title = CleanText(titleElement.Text())
+	}
+	if title == "" {
+		return ExtractAttr(link, "title")
+	}
+	return title
+}
+
+func populateXVideosMedia(item *VideoItem, selection *goquery.Selection) {
+	image := selection.Find("img").First()
+	item.Thumbnail = xVideosThumbnail(image)
+	item.PreviewURL = xVideosPreview(selection, image)
+	item.DownloadURL = xVideosDownload(selection, image)
+}
+
+func xVideosThumbnail(image *goquery.Selection) string {
+	thumbnail := ExtractAttr(image, "data-mzl", "data-src", "src")
+	if strings.Contains(thumbnail, "lightbox-blank.gif") {
+		return ""
+	}
+	if thumbnail != "" {
+		return MakeAbsoluteURL(thumbnail, "https:")
+	}
+	return ""
+}
+
+func xVideosPreview(selection, image *goquery.Selection) string {
+	preview := ExtractAttr(image, "data-preview", "data-pvv", "data-spvv")
+	if preview == "" {
+		preview = ExtractAttr(selection.Find(".thumb-inside img").First(), "data-preview", "data-pvv", "data-spvv")
+	}
+	if preview != "" {
+		return MakeAbsoluteURL(preview, "https:")
+	}
+	return ""
+}
+
+func xVideosDownload(selection, image *goquery.Selection) string {
+	download := ExtractAttr(image, "data-video-url", "data-download", "data-src-video")
+	if download == "" {
+		download = ExtractAttr(selection, "data-video-url", "data-download")
+	}
+	if download != "" {
+		return MakeAbsoluteURL(download, "https:")
+	}
+	return ""
+}
+
+func populateXVideosMetadata(item *VideoItem, selection *goquery.Selection) {
+	durationElement := selection.Find(".duration").First()
+	if durationElement.Length() == 0 {
+		durationElement = selection.Find("span.duration").First()
+	}
+	item.Duration, item.DurationSeconds = ParseDuration(CleanText(durationElement.Text()))
+	item.Views, item.ViewsCount = extractViewsFromText(CleanText(selection.Find(".metadata, .video-data").First().Text()))
+	item.Quality = ExtractQuality(selection)
+	item.IsPremium = IsPremiumContent(selection, item.URL)
+	item.Tags = ExtractTags(selection, ".video-metadata a", ".tags a", "a[href*='/tags/']", "a[href*='/c/']")
+	item.Uploader = ExtractUploader(selection, ".uploader-tag a", ".uploader a", "a[href*='/models/']", "a[href*='/pornstar/']", "a[href*='/channels/']")
 }

@@ -48,29 +48,10 @@ func handleMaintenanceData(arg, configDir, dataDir string) error {
 
 // exportData writes only one owner's metadata, safe token metadata and favorites.
 func exportData(args []string, configDir, dataDir string) error {
-	ownerPrefix, outPath := "", ""
-	for i := 0; i < len(args); i++ {
-		switch args[i] {
-		case "--owner":
-			if i+1 >= len(args) || ownerPrefix != "" {
-				return fmt.Errorf("--owner requires one token prefix")
-			}
-			ownerPrefix = args[i+1]
-			i++
-		case "--output":
-			if i+1 >= len(args) {
-				return fmt.Errorf("--output requires a file path or -")
-			}
-			outPath = args[i+1]
-			i++
-		default:
-			return fmt.Errorf("unknown data export option %q", args[i])
-		}
+	ownerPrefix, outPath, err := parseDataExportOptions(args)
+	if err != nil {
+		return err
 	}
-	if ownerPrefix == "" {
-		return fmt.Errorf("--owner <prefix> is required")
-	}
-
 	if err := authorizeDataExport(configDir, dataDir, outPath == "-"); err != nil {
 		return err
 	}
@@ -92,45 +73,93 @@ func exportData(args []string, configDir, dataDir string) error {
 		return err
 	}
 
+	payload, err := buildOwnerDataExport(db, ownerID)
+	if err != nil {
+		return err
+	}
+	return writeOwnerDataExport(outPath, ownerID, requestID, configDir, dataDir, payload)
+}
+
+func parseDataExportOptions(args []string) (string, string, error) {
+	ownerPrefix, outPath := "", ""
+	for index := 0; index < len(args); index++ {
+		switch args[index] {
+		case "--owner":
+			if index+1 >= len(args) || ownerPrefix != "" {
+				return "", "", fmt.Errorf("--owner requires one token prefix")
+			}
+			ownerPrefix = args[index+1]
+			index++
+		case "--output":
+			if index+1 >= len(args) {
+				return "", "", fmt.Errorf("--output requires a file path or -")
+			}
+			outPath = args[index+1]
+			index++
+		default:
+			return "", "", fmt.Errorf("unknown data export option %q", args[index])
+		}
+	}
+	if ownerPrefix == "" {
+		return "", "", fmt.Errorf("--owner <prefix> is required")
+	}
+	return ownerPrefix, outPath, nil
+}
+
+func buildOwnerDataExport(db *database.AppDatabase, ownerID string) ([]byte, error) {
 	var createdAt, lastSeenAt int64
 	if err := db.Read(context.Background(), func(ctx context.Context, readDB dbstore.Reader) error {
 		return readDB.QueryRowContext(ctx, `SELECT created_at, last_seen_at FROM owners WHERE id = ?`, ownerID).Scan(&createdAt, &lastSeenAt)
 	}); err != nil {
-		return fmt.Errorf("read owner metadata: %w", err)
+		return nil, fmt.Errorf("read owner metadata: %w", err)
 	}
 	tokens, err := readOwnerTokens(db, ownerID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	favorites, err := readOwnerFavorites(db, ownerID)
 	if err != nil {
-		return err
+		return nil, err
 	}
-
 	export := map[string]any{
-		"format": 1,
-		"owner": map[string]any{
-			"id": ownerID, "created_at": createdAt, "last_seen_at": lastSeenAt,
-		},
+		"format":    1,
+		"owner":     map[string]any{"id": ownerID, "created_at": createdAt, "last_seen_at": lastSeenAt},
 		"tokens":    tokens,
 		"resources": map[string]any{"favorites": favorites},
 	}
-
 	payload, err := json.MarshalIndent(export, "", "  ")
 	if err != nil {
-		return fmt.Errorf("encode export: %w", err)
+		return nil, fmt.Errorf("encode export: %w", err)
 	}
-	payload = append(payload, '\n')
+	return append(payload, '\n'), nil
+}
 
+func writeOwnerDataExport(outPath, ownerID, requestID, configDir, dataDir string, payload []byte) error {
 	if outPath == "-" {
 		if _, err := os.Stdout.Write(payload); err != nil {
 			return fmt.Errorf("write export to stdout: %w", err)
 		}
-		return emitDataAudit(configDir, dataDir, "compliance.data_export_completed", requestID, map[string]interface{}{"owner_id": ownerID, "file_size": len(payload)})
+		return auditOwnerDataExport(configDir, dataDir, requestID, ownerID, len(payload))
 	}
 	if outPath == "" {
 		outPath = fmt.Sprintf("%s-export-%s-%s.json", paths.ProjectName, ownerID, time.Now().Format("20060102"))
 	}
+	if err := writeOwnerDataExportFile(outPath, payload); err != nil {
+		return err
+	}
+	if err := auditOwnerDataExport(configDir, dataDir, requestID, ownerID, len(payload)); err != nil {
+		return err
+	}
+	fmt.Println(terminal.StatusIcon(true) + " Data exported: " + outPath)
+	return nil
+}
+
+func auditOwnerDataExport(configDir, dataDir, requestID, ownerID string, size int) error {
+	return emitDataAudit(configDir, dataDir, "compliance.data_export_completed", requestID,
+		map[string]interface{}{"owner_id": ownerID, "file_size": size})
+}
+
+func writeOwnerDataExportFile(outPath string, payload []byte) error {
 	file, err := os.OpenFile(outPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return fmt.Errorf("write export: %w", err)
@@ -149,10 +178,6 @@ func exportData(args []string, configDir, dataDir string) error {
 		_ = os.Remove(outPath)
 		return fmt.Errorf("close export: %w", err)
 	}
-	if err := emitDataAudit(configDir, dataDir, "compliance.data_export_completed", requestID, map[string]interface{}{"owner_id": ownerID, "file_size": len(payload)}); err != nil {
-		return err
-	}
-	fmt.Println(terminal.StatusIcon(true) + " Data exported: " + outPath)
 	return nil
 }
 
@@ -298,24 +323,9 @@ func exportTableQuery(table string) (string, bool) {
 // deleteData removes the selected owner's resources and tokens in one
 // transaction, then removes its owner identity.
 func deleteData(args []string, configDir, dataDir string) error {
-	ownerPrefix := ""
-	confirmed := false
-	for i := 0; i < len(args); i++ {
-		switch args[i] {
-		case "--owner":
-			if ownerPrefix != "" || i+1 >= len(args) {
-				return fmt.Errorf("--owner requires one token prefix")
-			}
-			ownerPrefix = args[i+1]
-			i++
-		case "--yes":
-			confirmed = true
-		default:
-			return fmt.Errorf("unknown data delete option %q", args[i])
-		}
-	}
-	if ownerPrefix == "" {
-		return fmt.Errorf("--owner <prefix> is required")
+	ownerPrefix, confirmed, err := parseDataDeleteOptions(args)
+	if err != nil {
+		return err
 	}
 	if err := authorizeSensitiveOperation(configDir, dataDir); err != nil {
 		return err
@@ -344,61 +354,7 @@ func deleteData(args []string, configDir, dataDir string) error {
 	if err := emitDataAudit(configDir, dataDir, "compliance.data_deletion_requested", requestID, map[string]interface{}{"owner_id": anonymousID}); err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	deletedCount := 0
-	err = db.Write(ctx, func(tx *sql.Tx) error {
-		rows, err := tx.QueryContext(ctx, `SELECT DISTINCT owner_id FROM api_tokens WHERE owner_id IS NOT NULL AND substr(token_prefix, 1, length(?)) = ?`, ownerPrefix, ownerPrefix)
-		if err != nil {
-			return fmt.Errorf("recheck owner token prefix: %w", err)
-		}
-		matched := ""
-		for rows.Next() {
-			var candidate string
-			if err := rows.Scan(&candidate); err != nil {
-				_ = rows.Close()
-				return fmt.Errorf("read owner prefix match: %w", err)
-			}
-			if matched != "" && matched != candidate {
-				_ = rows.Close()
-				return fmt.Errorf("owner token prefix %q became ambiguous; refusing to delete", ownerPrefix)
-			}
-			matched = candidate
-		}
-		if err := rows.Err(); err != nil {
-			_ = rows.Close()
-			return err
-		}
-		if err := rows.Close(); err != nil {
-			return err
-		}
-		if matched != ownerID {
-			return fmt.Errorf("owner token prefix %q no longer resolves to the confirmed owner", ownerPrefix)
-		}
-		resourceCount, err := deleteOwnerResources(ctx, tx, ownerID)
-		if err != nil {
-			return err
-		}
-		deletedCount = resourceCount
-		tokenRes, err := tx.ExecContext(ctx, "DELETE FROM api_tokens WHERE owner_id = ?", ownerID)
-		if err != nil {
-			return fmt.Errorf("delete owner tokens: %w", err)
-		}
-		tokenCount, err := tokenRes.RowsAffected()
-		if err != nil {
-			return fmt.Errorf("count deleted owner tokens: %w", err)
-		}
-		ownerRes, err := tx.ExecContext(ctx, "DELETE FROM owners WHERE id = ?", ownerID)
-		if err != nil {
-			return fmt.Errorf("delete owner record: %w", err)
-		}
-		ownerCount, err := ownerRes.RowsAffected()
-		if err != nil {
-			return fmt.Errorf("count deleted owner record: %w", err)
-		}
-		deletedCount += int(tokenCount) + int(ownerCount)
-		return nil
-	})
+	deletedCount, err := deleteConfirmedOwnerData(db, ownerID, ownerPrefix)
 	if err != nil {
 		return fmt.Errorf("delete owner data: %w", err)
 	}
@@ -407,6 +363,108 @@ func deleteData(args []string, configDir, dataDir string) error {
 	}
 	fmt.Printf("%s Data deleted: %d item(s) deleted, 0 anonymized\n", terminal.StatusIcon(true), deletedCount)
 	return nil
+}
+
+func parseDataDeleteOptions(args []string) (string, bool, error) {
+	ownerPrefix, confirmed := "", false
+	for index := 0; index < len(args); index++ {
+		switch args[index] {
+		case "--owner":
+			if ownerPrefix != "" || index+1 >= len(args) {
+				return "", false, fmt.Errorf("--owner requires one token prefix")
+			}
+			ownerPrefix = args[index+1]
+			index++
+		case "--yes":
+			confirmed = true
+		default:
+			return "", false, fmt.Errorf("unknown data delete option %q", args[index])
+		}
+	}
+	if ownerPrefix == "" {
+		return "", false, fmt.Errorf("--owner <prefix> is required")
+	}
+	return ownerPrefix, confirmed, nil
+}
+
+func deleteConfirmedOwnerData(db *database.AppDatabase, ownerID, ownerPrefix string) (int, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	deletedCount := 0
+	err := db.Write(ctx, func(tx *sql.Tx) error {
+		if err := verifyOwnerPrefixInTransaction(ctx, tx, ownerID, ownerPrefix); err != nil {
+			return err
+		}
+		resourceCount, err := deleteOwnerResources(ctx, tx, ownerID)
+		if err != nil {
+			return err
+		}
+		deletedCount = resourceCount
+		tokenCount, err := deleteOwnerTokens(ctx, tx, ownerID)
+		if err != nil {
+			return err
+		}
+		ownerCount, err := deleteOwnerRecord(ctx, tx, ownerID)
+		if err != nil {
+			return err
+		}
+		deletedCount += tokenCount + ownerCount
+		return nil
+	})
+	return deletedCount, err
+}
+
+func verifyOwnerPrefixInTransaction(ctx context.Context, tx *sql.Tx, ownerID, ownerPrefix string) error {
+	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT owner_id FROM api_tokens WHERE owner_id IS NOT NULL AND substr(token_prefix, 1, length(?)) = ?`, ownerPrefix, ownerPrefix)
+	if err != nil {
+		return fmt.Errorf("recheck owner token prefix: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	matched := ""
+	for rows.Next() {
+		var candidate string
+		if err := rows.Scan(&candidate); err != nil {
+			return fmt.Errorf("read owner prefix match: %w", err)
+		}
+		if matched != "" && matched != candidate {
+			return fmt.Errorf("owner token prefix %q became ambiguous; refusing to delete", ownerPrefix)
+		}
+		matched = candidate
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if matched != ownerID {
+		return fmt.Errorf("owner token prefix %q no longer resolves to the confirmed owner", ownerPrefix)
+	}
+	return nil
+}
+
+func deleteOwnerTokens(ctx context.Context, tx *sql.Tx, ownerID string) (int, error) {
+	result, err := tx.ExecContext(ctx, "DELETE FROM api_tokens WHERE owner_id = ?", ownerID)
+	if err != nil {
+		return 0, fmt.Errorf("delete owner tokens: %w", err)
+	}
+	count, err := result.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("count deleted owner tokens: %w", err)
+	}
+	return int(count), nil
+}
+
+func deleteOwnerRecord(ctx context.Context, tx *sql.Tx, ownerID string) (int, error) {
+	result, err := tx.ExecContext(ctx, "DELETE FROM owners WHERE id = ?", ownerID)
+	if err != nil {
+		return 0, fmt.Errorf("delete owner record: %w", err)
+	}
+	count, err := result.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("count deleted owner record: %w", err)
+	}
+	return int(count), nil
 }
 
 func deleteOwnerResources(ctx context.Context, tx *sql.Tx, ownerID string) (int, error) {

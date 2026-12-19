@@ -27,109 +27,16 @@ func restoreFilesAtomically(files []restoreFileEntry, roots map[string]string) (
 	if err := validateRestoreRoots(roots); err != nil {
 		return err
 	}
-	cleanupStages := func() error {
-		var cleanupErr error
-		for _, stage := range stages {
-			if stage.staged != "" {
-				if err := os.RemoveAll(stage.staged); err != nil {
-					cleanupErr = errors.Join(cleanupErr, fmt.Errorf("remove staged restore %q: %w", stage.staged, err))
-				}
-			}
-		}
-		return cleanupErr
-	}
 	defer func() {
 		if retErr != nil && !committed {
-			for i := len(order) - 1; i >= 0; i-- {
-				stage := stages[order[i]]
-				if stage == nil || !stage.installed {
-					continue
-				}
-				if err := os.RemoveAll(stage.target); err != nil {
-					retErr = errors.Join(retErr, fmt.Errorf("remove partially restored path %q: %w", stage.target, err))
-					continue
-				}
-				if stage.hadTarget {
-					if err := os.Rename(stage.old, stage.target); err != nil {
-						retErr = errors.Join(retErr, fmt.Errorf("rollback restore of %q: %w", stage.target, err))
-						continue
-					}
-					stage.old = ""
-				}
-				stage.installed = false
-			}
+			retErr = errors.Join(retErr, rollbackRestoreStages(stages, order))
 		}
-		retErr = errors.Join(retErr, cleanupStages())
+		retErr = errors.Join(retErr, cleanupStagedRestoreDirs(stages))
 	}()
 
 	for _, file := range files {
-		rootName := ""
-		relative := ""
-		for _, name := range order {
-			prefix := name + "/"
-			if strings.HasPrefix(file.name, prefix) {
-				rootName = name
-				relative = strings.TrimPrefix(file.name, prefix)
-				break
-			}
-		}
-		if rootName == "" {
-			continue
-		}
-		stageName := rootName
-		if rootName == "ssl" && pathWithin(roots["config"], roots["ssl"]) && !sameRestorePath(roots["config"], roots["ssl"]) {
-			stageName = "config"
-			sslRelative, err := filepath.Rel(roots["config"], roots["ssl"])
-			if err != nil {
-				return fmt.Errorf("resolve SSL restore location: %w", err)
-			}
-			relative = filepath.Join(sslRelative, filepath.FromSlash(relative))
-		}
-		stage := stages[stageName]
-		if stage == nil {
-			target := roots[stageName]
-			parent := filepath.Dir(target)
-			if err := os.MkdirAll(parent, 0755); err != nil {
-				return fmt.Errorf("create restore parent %q: %w", parent, err)
-			}
-			stageDir, err := os.MkdirTemp(parent, ".vidveil-restore-stage-")
-			if err != nil {
-				return fmt.Errorf("create staging directory for %s: %w", stageName, err)
-			}
-			stage = &restoreRootStage{target: target, staged: stageDir}
-			stages[stageName] = stage
-		}
-
-		targetPath, err := resolveRestoreTarget(stage.staged, relative)
-		if err != nil {
-			return fmt.Errorf("refusing to stage %q: %w", file.name, err)
-		}
-		if file.isDir {
-			if relative == "" {
-				if err := os.Chmod(targetPath, 0700); err != nil {
-					return fmt.Errorf("set staged root permissions: %w", err)
-				}
-				continue
-			}
-			if err := os.MkdirAll(targetPath, 0700); err != nil {
-				return fmt.Errorf("create staged directory: %w", err)
-			}
-			continue
-		}
-		if err := os.MkdirAll(filepath.Dir(targetPath), 0700); err != nil {
-			return fmt.Errorf("create staged parent: %w", err)
-		}
-		if err := ensureRestorePathHasNoSymlinks(stage.staged, targetPath); err != nil {
-			return fmt.Errorf("refusing to stage %q: %w", file.name, err)
-		}
-		if file.contentPath == "" {
-			if err := os.WriteFile(targetPath, file.content, 0600); err != nil {
-				return fmt.Errorf("write staged file %q: %w", file.name, err)
-			}
-			continue
-		}
-		if err := copyRestoreFile(file.contentPath, targetPath, 0600); err != nil {
-			return fmt.Errorf("write staged file %q: %w", file.name, err)
+		if err := stageRestoreFile(file, roots, order, stages); err != nil {
+			return err
 		}
 	}
 
@@ -138,53 +45,192 @@ func restoreFilesAtomically(files []restoreFileEntry, roots map[string]string) (
 		if stage == nil {
 			continue
 		}
-		if err := ensureRestorePathHasNoSymlinks(filepath.Dir(stage.target), stage.target); err != nil {
-			return fmt.Errorf("unsafe restore destination %q: %w", stage.target, err)
-		}
-		info, err := os.Lstat(stage.target)
-		if err == nil {
-			if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-				return fmt.Errorf("restore destination %q is not a real directory", stage.target)
-			}
-			oldDir, err := os.MkdirTemp(filepath.Dir(stage.target), ".vidveil-restore-old-")
-			if err != nil {
-				return fmt.Errorf("prepare rollback for %q: %w", stage.target, err)
-			}
-			if err := os.Remove(oldDir); err != nil {
-				return fmt.Errorf("prepare rollback path: %w", err)
-			}
-			if err := os.Rename(stage.target, oldDir); err != nil {
-				return fmt.Errorf("move current restore destination: %w", err)
-			}
-			stage.old = oldDir
-			stage.hadTarget = true
-		} else if !os.IsNotExist(err) {
-			return fmt.Errorf("inspect restore destination %q: %w", stage.target, err)
-		}
-		if err := os.Rename(stage.staged, stage.target); err != nil {
-			if stage.hadTarget {
-				if rollbackErr := os.Rename(stage.old, stage.target); rollbackErr != nil {
-					return errors.Join(fmt.Errorf("install restored %s: %w", name, err), fmt.Errorf("restore previous %s: %w", name, rollbackErr))
-				}
-				stage.old = ""
-			}
-			return fmt.Errorf("install restored %s: %w", name, err)
-		}
-		stage.staged = ""
-		stage.installed = true
-		if err := applyRestoredPermissions(stage.target, projectpath.IsPrivilegedMode()); err != nil {
-			return fmt.Errorf("set restored %s permissions: %w", name, err)
-		}
-		if name == "ssl" {
-			if err := restorePrivateSSLFiles(stage.target, files); err != nil {
-				return fmt.Errorf("set private SSL file permissions: %w", err)
-			}
+		if err := installRestoreStage(name, stage, files); err != nil {
+			return err
 		}
 	}
 	committed = true
 
-	for i := len(order) - 1; i >= 0; i-- {
-		stage := stages[order[i]]
+	return removeReplacedRestoreDirs(stages, order)
+}
+
+func stageRestoreFile(file restoreFileEntry, roots map[string]string, order []string, stages map[string]*restoreRootStage) error {
+	stageName, relative, ok, err := restoreFileStagePath(file.name, roots, order)
+	if err != nil || !ok {
+		return err
+	}
+	stage := stages[stageName]
+	if stage == nil {
+		stage, err = createRestoreStage(stageName, roots[stageName])
+		if err != nil {
+			return err
+		}
+		stages[stageName] = stage
+	}
+	return writeRestoreStageEntry(stage, file, relative)
+}
+
+func restoreFileStagePath(name string, roots map[string]string, order []string) (string, string, bool, error) {
+	stageName := ""
+	relative := ""
+	for _, nameRoot := range order {
+		prefix := nameRoot + "/"
+		if strings.HasPrefix(name, prefix) {
+			stageName = nameRoot
+			relative = strings.TrimPrefix(name, prefix)
+			break
+		}
+	}
+	if stageName == "" {
+		return "", "", false, nil
+	}
+	if stageName != "ssl" || !pathWithin(roots["config"], roots["ssl"]) || sameRestorePath(roots["config"], roots["ssl"]) {
+		return stageName, relative, true, nil
+	}
+	sslRelative, err := filepath.Rel(roots["config"], roots["ssl"])
+	if err != nil {
+		return "", "", false, fmt.Errorf("resolve SSL restore location: %w", err)
+	}
+	return "config", filepath.Join(sslRelative, filepath.FromSlash(relative)), true, nil
+}
+
+func createRestoreStage(name, target string) (*restoreRootStage, error) {
+	parent := filepath.Dir(target)
+	if err := os.MkdirAll(parent, 0755); err != nil {
+		return nil, fmt.Errorf("create restore parent %q: %w", parent, err)
+	}
+	stageDir, err := os.MkdirTemp(parent, ".vidveil-restore-stage-")
+	if err != nil {
+		return nil, fmt.Errorf("create staging directory for %s: %w", name, err)
+	}
+	return &restoreRootStage{target: target, staged: stageDir}, nil
+}
+
+func writeRestoreStageEntry(stage *restoreRootStage, file restoreFileEntry, relative string) error {
+	targetPath, err := resolveRestoreTarget(stage.staged, relative)
+	if err != nil {
+		return fmt.Errorf("refusing to stage %q: %w", file.name, err)
+	}
+	if file.isDir {
+		if relative == "" {
+			if err := os.Chmod(targetPath, 0700); err != nil {
+				return fmt.Errorf("set staged root permissions: %w", err)
+			}
+			return nil
+		}
+		if err := os.MkdirAll(targetPath, 0700); err != nil {
+			return fmt.Errorf("create staged directory: %w", err)
+		}
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(targetPath), 0700); err != nil {
+		return fmt.Errorf("create staged parent: %w", err)
+	}
+	if err := ensureRestorePathHasNoSymlinks(stage.staged, targetPath); err != nil {
+		return fmt.Errorf("refusing to stage %q: %w", file.name, err)
+	}
+	if file.contentPath == "" {
+		if err := os.WriteFile(targetPath, file.content, 0600); err != nil {
+			return fmt.Errorf("write staged file %q: %w", file.name, err)
+		}
+		return nil
+	}
+	if err := copyRestoreFile(file.contentPath, targetPath, 0600); err != nil {
+		return fmt.Errorf("write staged file %q: %w", file.name, err)
+	}
+	return nil
+}
+
+func installRestoreStage(name string, stage *restoreRootStage, files []restoreFileEntry) error {
+	if err := ensureRestorePathHasNoSymlinks(filepath.Dir(stage.target), stage.target); err != nil {
+		return fmt.Errorf("unsafe restore destination %q: %w", stage.target, err)
+	}
+	info, err := os.Lstat(stage.target)
+	if err == nil {
+		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("restore destination %q is not a real directory", stage.target)
+		}
+		oldDir, err := os.MkdirTemp(filepath.Dir(stage.target), ".vidveil-restore-old-")
+		if err != nil {
+			return fmt.Errorf("prepare rollback for %q: %w", stage.target, err)
+		}
+		if err := os.Remove(oldDir); err != nil {
+			return fmt.Errorf("prepare rollback path: %w", err)
+		}
+		if err := os.Rename(stage.target, oldDir); err != nil {
+			return fmt.Errorf("move current restore destination: %w", err)
+		}
+		stage.old = oldDir
+		stage.hadTarget = true
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("inspect restore destination %q: %w", stage.target, err)
+	}
+	if err := os.Rename(stage.staged, stage.target); err != nil {
+		if stage.hadTarget {
+			if rollbackErr := os.Rename(stage.old, stage.target); rollbackErr != nil {
+				return errors.Join(fmt.Errorf("install restored %s: %w", name, err), fmt.Errorf("restore previous %s: %w", name, rollbackErr))
+			}
+			stage.old = ""
+		}
+		return fmt.Errorf("install restored %s: %w", name, err)
+	}
+	stage.staged = ""
+	stage.installed = true
+	if err := applyRestoredPermissions(stage.target, projectpath.IsPrivilegedMode()); err != nil {
+		return fmt.Errorf("set restored %s permissions: %w", name, err)
+	}
+	if name == "config" {
+		if err := restoreExternalSSLKeyPermissions(stage.target, files); err != nil {
+			return fmt.Errorf("set restored external SSL key permissions: %w", err)
+		}
+	}
+	if name == "ssl" {
+		if err := restorePrivateSSLFiles(stage.target, files); err != nil {
+			return fmt.Errorf("set private SSL file permissions: %w", err)
+		}
+	}
+	return nil
+}
+
+func rollbackRestoreStages(stages map[string]*restoreRootStage, order []string) error {
+	var rollbackErr error
+	for index := len(order) - 1; index >= 0; index-- {
+		stage := stages[order[index]]
+		if stage == nil || !stage.installed {
+			continue
+		}
+		if err := os.RemoveAll(stage.target); err != nil {
+			rollbackErr = errors.Join(rollbackErr, fmt.Errorf("remove partially restored path %q: %w", stage.target, err))
+			continue
+		}
+		if stage.hadTarget {
+			if err := os.Rename(stage.old, stage.target); err != nil {
+				rollbackErr = errors.Join(rollbackErr, fmt.Errorf("rollback restore of %q: %w", stage.target, err))
+				continue
+			}
+			stage.old = ""
+		}
+		stage.installed = false
+	}
+	return rollbackErr
+}
+
+func cleanupStagedRestoreDirs(stages map[string]*restoreRootStage) error {
+	var cleanupErr error
+	for _, stage := range stages {
+		if stage.staged == "" {
+			continue
+		}
+		if err := os.RemoveAll(stage.staged); err != nil {
+			cleanupErr = errors.Join(cleanupErr, fmt.Errorf("remove staged restore %q: %w", stage.staged, err))
+		}
+	}
+	return cleanupErr
+}
+
+func removeReplacedRestoreDirs(stages map[string]*restoreRootStage, order []string) error {
+	for index := len(order) - 1; index >= 0; index-- {
+		stage := stages[order[index]]
 		if stage == nil || !stage.installed || !stage.hadTarget {
 			continue
 		}
@@ -192,6 +238,32 @@ func restoreFilesAtomically(files []restoreFileEntry, roots map[string]string) (
 			return fmt.Errorf("remove replaced restore data %q: %w", stage.old, err)
 		}
 		stage.old = ""
+	}
+	return nil
+}
+
+func restoreExternalSSLKeyPermissions(configRoot string, files []restoreFileEntry) error {
+	for _, file := range files {
+		if file.isDir || file.name != "config/ssl/external-key.pem" {
+			continue
+		}
+		path, err := resolveRestoreTarget(configRoot, "ssl/external-key.pem")
+		if err != nil {
+			return fmt.Errorf("resolve external SSL key: %w", err)
+		}
+		if err := ensureRestorePathHasNoSymlinks(configRoot, path); err != nil {
+			return fmt.Errorf("refuse external SSL key: %w", err)
+		}
+		info, err := os.Lstat(path)
+		if err != nil {
+			return fmt.Errorf("inspect external SSL key: %w", err)
+		}
+		if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("external SSL key is not a regular file")
+		}
+		if err := os.Chmod(path, 0600); err != nil {
+			return fmt.Errorf("secure external SSL key: %w", err)
+		}
 	}
 	return nil
 }

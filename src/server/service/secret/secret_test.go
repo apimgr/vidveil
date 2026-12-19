@@ -7,10 +7,11 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
-	"github.com/apimgr/vidveil/src/common/dbstore"
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/apimgr/vidveil/src/common/dbstore"
 
 	_ "modernc.org/sqlite"
 )
@@ -28,12 +29,9 @@ func setupTestDB(t *testing.T) (*sql.DB, func()) {
 
 	// Create app_secrets table
 	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS app_secrets (
-		key TEXT PRIMARY KEY,
+		name TEXT PRIMARY KEY,
 		value TEXT NOT NULL,
-		created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-		rotated_at DATETIME,
-		expires_at DATETIME,
-		previous_value TEXT
+		updated_at TEXT NOT NULL
 	)`)
 	if err != nil {
 		t.Fatalf("create table: %v", err)
@@ -49,6 +47,16 @@ func setupTestDB(t *testing.T) (*sql.DB, func()) {
 }
 
 type rawDBTestStore struct{ db *sql.DB }
+
+type countedSecretStore struct {
+	Store
+	writes int
+}
+
+func (s *countedSecretStore) Write(ctx context.Context, fn func(*sql.Tx) error) error {
+	s.writes++
+	return s.Store.Write(ctx, fn)
+}
 
 type secretTestReader struct{ db *sql.DB }
 type secretTestRow struct{ row *sql.Row }
@@ -97,11 +105,15 @@ func TestEnsureSecrets_CreatesAll(t *testing.T) {
 	db, cleanup := setupTestDB(t)
 	defer cleanup()
 
-	m := NewManager(testStore(db))
+	store := &countedSecretStore{Store: testStore(db)}
+	m := NewManager(store)
 	ctx := context.Background()
 
 	if err := m.EnsureSecrets(ctx); err != nil {
 		t.Fatalf("EnsureSecrets: %v", err)
+	}
+	if store.writes != 1 {
+		t.Fatalf("EnsureSecrets used %d write transactions, want 1", store.writes)
 	}
 
 	// Verify all secrets exist
@@ -240,6 +252,35 @@ func TestRotateImmediatelyInvalidatesPrevious(t *testing.T) {
 	}
 }
 
+func TestRetireExpiredPreviousSecrets(t *testing.T) {
+	db, cleanup := setupTestDB(t)
+	defer cleanup()
+	manager := NewManager(testStore(db))
+	ctx := context.Background()
+	if err := manager.EnsureSecrets(ctx); err != nil {
+		t.Fatalf("EnsureSecrets: %v", err)
+	}
+	for _, key := range []SecretKey{InstallationSecret, CookieSigningKey} {
+		if err := manager.Rotate(ctx, key); err != nil {
+			t.Fatalf("Rotate %s: %v", key, err)
+		}
+		if _, err := db.Exec(`UPDATE app_secrets SET value = ? WHERE name = ?`, time.Now().Add(-time.Hour).UTC().Format(time.RFC3339Nano), string(key)+"_previous_until"); err != nil {
+			t.Fatalf("expire previous %s: %v", key, err)
+		}
+	}
+	retired, err := RetireExpiredPreviousSecrets(ctx, testStore(db), time.Now().UTC())
+	if err != nil || retired != 2 {
+		t.Fatalf("RetireExpiredPreviousSecrets() = %d, %v; want 2, nil", retired, err)
+	}
+	var remaining int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM app_secrets WHERE name LIKE '%_previous%'`).Scan(&remaining); err != nil {
+		t.Fatal("count previous rotation rows:", err)
+	}
+	if remaining != 0 {
+		t.Fatalf("previous rotation rows remaining = %d, want 0", remaining)
+	}
+}
+
 func TestRotateIfDue(t *testing.T) {
 	db, cleanup := setupTestDB(t)
 	defer cleanup()
@@ -248,7 +289,7 @@ func TestRotateIfDue(t *testing.T) {
 	if err := m.EnsureSecrets(ctx); err != nil {
 		t.Fatalf("EnsureSecrets: %v", err)
 	}
-	if _, err := db.Exec(`UPDATE app_secrets SET created_at = ? WHERE key = ?`, time.Now().Add(-181*24*time.Hour), string(CSRFTokenSecret)); err != nil {
+	if _, err := db.Exec(`UPDATE app_secrets SET updated_at = ? WHERE name = ?`, time.Now().Add(-181*24*time.Hour).UTC().Format(time.RFC3339Nano), string(CSRFTokenSecret)); err != nil {
 		t.Fatalf("age CSRF secret: %v", err)
 	}
 	rotated, err := m.RotateIfDue(ctx, CSRFTokenSecret, 180*24*time.Hour)

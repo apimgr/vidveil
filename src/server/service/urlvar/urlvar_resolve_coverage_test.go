@@ -7,6 +7,7 @@ package urlvar
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/apimgr/vidveil/src/config"
@@ -56,7 +57,8 @@ func TestResolvePathPrefix(t *testing.T) {
 		t.Errorf("config BaseURL: got %q want /base", got)
 	}
 
-	// Default branch: no headers, no BaseURL, no BASEURL env.
+	// Default branch ignores undeclared BASEURL environment input.
+	t.Setenv("BASEURL", "/environment-prefix")
 	r2 := newResolver(t)
 	r2.appCfg.Server.BaseURL = ""
 	if got := r2.resolvePathPrefix(trustedReq(http.MethodGet, "/")); got != "/" {
@@ -112,11 +114,12 @@ func TestResolveFQDN(t *testing.T) {
 		t.Errorf("x-original-host: got %q want orig.example.com", got)
 	}
 
-	// The request Host is used after proxy headers when it passes validation.
+	// A loopback request Host is own for origin checks but never becomes an FQDN.
 	r4 := newResolver(t)
 	req4 := httptest.NewRequest(http.MethodGet, "/", nil)
 	req4.RemoteAddr = "8.8.8.8:1234" // not trusted
-	if got := r4.resolveFQDN(req4); got != "example.com" {
-		t.Errorf("request Host fallback = %q, want example.com", got)
+	req4.Host = "localhost"
+	if got := r4.resolveFQDN(req4); strings.EqualFold(got, "localhost") {
+		t.Errorf("request Host fallback = %q, must not emit localhost as an FQDN", got)
 	}
 }

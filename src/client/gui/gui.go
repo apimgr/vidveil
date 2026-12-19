@@ -14,8 +14,7 @@ package gui
 
 import (
 	"log"
-	"strconv"
-	"strings"
+	"time"
 
 	"github.com/apimgr/vidveil/src/client/api"
 	"github.com/gogpu/gg"
@@ -38,10 +37,16 @@ type GUIConfig struct {
 	Token            string
 	APIVersion       string
 	Timeout          int
+	Retry            int
+	RetryDelay       time.Duration
 	Version          string
 	BinaryName       string
 	Language         string
 	FirstRun         bool
+	CacheDirectory   string
+	CacheEnabled     bool
+	CacheTTL         time.Duration
+	CacheMaxBytes    int64
 	SaveLogin        func(serverURL, token string) error
 	SaveServer       func(serverURL, token string) error
 	SaveOwnerToken   func(token string) error
@@ -73,19 +78,46 @@ func Launch(cfg *GUIConfig) error {
 	gogpuApp := gogpu.NewApp(gogpu.DefaultConfig().
 		WithTitle(title).
 		WithSize(800, 600))
+	dpi := 96 * gogpuApp.ScaleFactor()
+	initialLayout := calculateGUILayout(800, 600, dpi)
+	gogpuApp.SetMinSize(initialLayout.MinWidth, initialLayout.MinHeight)
 
 	m3 := buildMaterial3Theme()
 
 	uiApp := app.New(
+		app.WithTheme(m3.AsTheme()),
 		app.WithWindowProvider(gogpuApp),
 		app.WithPlatformProvider(gogpuApp),
 		app.WithEventSource(gogpuApp.EventSource()),
 	)
+	session := configureGUISession(cfg, uiApp, m3)
+	var canvas *ggcanvas.Canvas
+	gogpuApp.OnDraw(func(dc *gogpu.Context) {
+		if session.updateResponsiveLayout(dc.FramebufferWidth(), dc.FramebufferHeight(), 96*gogpuApp.ScaleFactor()) {
+			uiApp.SetRoot(session.buildCurrentScreen())
+		}
+		drawGUIFrame(dc, &canvas, gogpuApp, uiApp)
+	})
+	return gogpuApp.Run()
+}
+
+func configureGUISession(cfg *GUIConfig, uiApp *app.App, m3 *material3.Theme) *guiSession {
 	if cfg.Language == "" {
 		cfg.Language = i18n.DefaultLocale
 	}
-	session := &guiSession{cfg: cfg, app: uiApp, theme: m3, api: api.NewAPIClient(cfg.ServerURL, cfg.Token, cfg.Timeout, cfg.APIVersion)}
+	session := &guiSession{
+		cfg:                    cfg,
+		app:                    uiApp,
+		theme:                  m3,
+		api:                    api.NewAPIClient(cfg.ServerURL, cfg.Token, cfg.Timeout, cfg.APIVersion),
+		layout:                 calculateGUILayout(800, 600, 96),
+		responsiveLayoutLoaded: true,
+	}
+	session.api.SetRetryPolicy(cfg.Retry, cfg.RetryDelay)
 	session.api.SetLanguage(cfg.Language)
+	if cfg.CacheEnabled {
+		session.api.SetResponseCache(cfg.CacheDirectory, cfg.CacheTTL, cfg.CacheMaxBytes)
+	}
 	session.api.SetOwnerTokenSaver(cfg.SaveOwnerToken)
 	if cfg.FirstRun {
 		session.screen = "setup"
@@ -94,75 +126,69 @@ func Launch(cfg *GUIConfig) error {
 	} else {
 		uiApp.SetRoot(session.buildMainWindow())
 	}
-
-	var canvas *ggcanvas.Canvas
-	gogpuApp.OnDraw(func(dc *gogpu.Context) {
-		w, h := dc.Width(), dc.Height()
-		if w <= 0 || h <= 0 {
-			return
-		}
-		if canvas == nil {
-			provider := gogpuApp.GPUContextProvider()
-			if provider == nil {
-				return
-			}
-			var err error
-			canvas, err = ggcanvas.New(provider, w, h)
-			if err != nil {
-				log.Printf("ggcanvas: %v", err)
-				return
-			}
-		}
-		uiApp.Frame()
-		cw, ch := canvas.Size()
-		if cw != w || ch != h {
-			if err := canvas.Resize(w, h); err != nil {
-				log.Printf("resize: %v", err)
-			}
-			cw, ch = w, h
-		}
-		// dc.SurfaceView() returns the concrete *wgpu.TextureView; ggcanvas
-		// wants the gpucontext-opaque handle, which the RenderTarget adapter
-		// provides directly (see gogpu.ContextRenderTarget.SurfaceView).
-		sv := dc.RenderTarget().SurfaceView()
-		sw, sh := dc.SurfaceSize()
-		canvas.Draw(func(cc *gg.Context) {
-			cc.SetRGBA(0.94, 0.94, 0.94, 1)
-			cc.DrawRectangle(0, 0, float64(cw), float64(ch))
-			cc.Fill()
-			uiApp.Window().DrawTo(render.NewCanvas(cc, cw, ch))
-		})
-		if err := canvas.RenderDirect(sv, sw, sh); err != nil {
-			log.Printf("render: %v", err)
-		}
-	})
-
-	return gogpuApp.Run()
+	return session
 }
 
-// buildMaterial3Theme resolves gogpu/ui's Material 3 theme from the
-// project's own OS light/dark detection (gogpu/ui has none) and seeds it
-// from the project's canonical ColorPalette — never a literal hex value
-// invented here (see Color Palette rule; CLI/TUI/GUI Theming, PART 32/16).
+func drawGUIFrame(dc *gogpu.Context, canvas **ggcanvas.Canvas, gogpuApp *gogpu.App, uiApp *app.App) {
+	width, height := dc.Width(), dc.Height()
+	if width <= 0 || height <= 0 || !ensureGUICanvas(canvas, gogpuApp, width, height) {
+		return
+	}
+	uiApp.Frame()
+	canvasWidth, canvasHeight := resizeGUICanvas(*canvas, width, height)
+	// dc.SurfaceView() returns the concrete *wgpu.TextureView; ggcanvas
+	// wants the gpucontext-opaque handle, which the RenderTarget adapter
+	// provides directly (see gogpu.ContextRenderTarget.SurfaceView).
+	surfaceView := dc.RenderTarget().SurfaceView()
+	surfaceWidth, surfaceHeight := dc.SurfaceSize()
+	(*canvas).Draw(func(cc *gg.Context) {
+		background := uiApp.Theme().Colors.Background
+		red, green, blue, alpha := background.RGBA8()
+		cc.SetRGBA(float64(red)/255, float64(green)/255, float64(blue)/255, float64(alpha)/255)
+		cc.DrawRectangle(0, 0, float64(canvasWidth), float64(canvasHeight))
+		cc.Fill()
+		uiApp.Window().DrawTo(render.NewCanvas(cc, canvasWidth, canvasHeight))
+	})
+	if err := (*canvas).RenderDirect(surfaceView, surfaceWidth, surfaceHeight); err != nil {
+		log.Printf("render: %v", err)
+	}
+}
+
+func ensureGUICanvas(canvas **ggcanvas.Canvas, gogpuApp *gogpu.App, width, height int) bool {
+	if *canvas != nil {
+		return true
+	}
+	provider := gogpuApp.GPUContextProvider()
+	if provider == nil {
+		return false
+	}
+	var err error
+	*canvas, err = ggcanvas.New(provider, width, height)
+	if err != nil {
+		log.Printf("ggcanvas: %v", err)
+		return false
+	}
+	return true
+}
+
+func resizeGUICanvas(canvas *ggcanvas.Canvas, width, height int) (int, int) {
+	canvasWidth, canvasHeight := canvas.Size()
+	if canvasWidth == width && canvasHeight == height {
+		return canvasWidth, canvasHeight
+	}
+	if err := canvas.Resize(width, height); err != nil {
+		log.Printf("resize: %v", err)
+	}
+	return width, height
+}
+
+// buildMaterial3Theme selects the toolkit's standard Material 3 seed using the
+// system light/dark preference; native GUI colors do not use the app palette.
 func buildMaterial3Theme() *material3.Theme {
-	name := theme.GetColorPaletteName("auto")
-	palette := theme.GetColorPalette(name)
-	seed := hexToWidgetColor(palette.Primary)
-	if name == "dark" {
+	const material3DefaultSeed uint32 = 0x6750A4
+	seed := widget.Hex(material3DefaultSeed)
+	if theme.DetectSystemDark() {
 		return material3.NewDark(seed)
 	}
 	return material3.New(seed)
-}
-
-// hexToWidgetColor converts a "#rrggbb" ColorPalette string into the color
-// value gogpu/ui's widget package expects, falling back to opaque black on
-// a malformed value (should never happen — palette values are compile-time
-// constants in src/common/theme).
-func hexToWidgetColor(hex string) widget.Color {
-	h := strings.TrimPrefix(hex, "#")
-	v, err := strconv.ParseUint(h, 16, 32)
-	if err != nil {
-		return widget.Hex(0x000000)
-	}
-	return widget.Hex(uint32(v))
 }

@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -48,6 +49,32 @@ func nvdTestClient(server *httptest.Server) *http.Client {
 
 func nvdTestRecord(id string) string {
 	return fmt.Sprintf(`{"id":%q,"published":"2024-01-01T00:00:00Z","lastModified":"2024-01-02T00:00:00Z","descriptions":[{"lang":"en","value":"test vulnerability"}],"metrics":{"cvssMetricV31":[{"cvssData":{"baseScore":7.5}}]},"references":[{"url":"https://example.test/%s"}],"configurations":[{"nodes":[{"cpeMatch":[{"criteria":"cpe:2.3:a:example:product:*:*:*:*:*:*:*:*"}]}]}]}`, id, id)
+}
+
+func TestParseNVDRecordAcceptsTimestampWithoutZone(t *testing.T) {
+	record := nvdTestRecord("CVE-2024-0001")
+	record = strings.ReplaceAll(record, `"2024-01-01T00:00:00Z"`, `"2024-01-01T00:00:00.000"`)
+	record = strings.ReplaceAll(record, `"2024-01-02T00:00:00Z"`, `"2024-01-02T00:00:00.000"`)
+	item, err := parseNVDRecord(json.RawMessage(record))
+	if err != nil {
+		t.Fatalf("parseNVDRecord() error = %v", err)
+	}
+	if item.Published.Location() != time.UTC || item.Modified.Location() != time.UTC {
+		t.Fatalf("parsed timestamps are not UTC: published=%s modified=%s", item.Published.Location(), item.Modified.Location())
+	}
+}
+
+func TestParseNVDRecordAcceptsTimestampOffset(t *testing.T) {
+	record := nvdTestRecord("CVE-2024-0001")
+	record = strings.ReplaceAll(record, `"2024-01-01T00:00:00Z"`, `"2024-01-01T01:00:00+01:00"`)
+	item, err := parseNVDRecord(json.RawMessage(record))
+	if err != nil {
+		t.Fatalf("parseNVDRecord() error = %v", err)
+	}
+	want := time.Date(2024, time.January, 1, 0, 0, 0, 0, time.UTC)
+	if !item.Published.Equal(want) {
+		t.Fatalf("Published = %s, want %s", item.Published, want)
+	}
 }
 
 func writeNVDTestFile(t *testing.T, svc *CVEService, records ...string) []byte {
@@ -117,6 +144,30 @@ func TestNVDUpdatePaginatesAndStoresRawCVEObjects(t *testing.T) {
 	}
 	if !svc.LastUpdate().After(time.Now().Add(-time.Minute)) {
 		t.Fatalf("successful update marker is missing or stale: %s", svc.LastUpdate())
+	}
+}
+
+func TestNVDUpdateSkipsInvalidRecordsWhenPageHasValidRecords(t *testing.T) {
+	valid := nvdTestRecord("CVE-2024-0001")
+	invalid := strings.ReplaceAll(nvdTestRecord("CVE-2024-0002"), "2024-01-01T00:00:00Z", "invalid")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"resultsPerPage":2000,"startIndex":0,"totalResults":2,"vulnerabilities":[{"cve":%s},{"cve":%s}]}`, valid, invalid)
+	}))
+	defer server.Close()
+
+	cfg := config.DefaultAppConfig()
+	svc := newCVEServiceForTest(t, cfg)
+	svc.httpClient = nvdTestClient(server)
+	svc.requestInterval = time.Nanosecond
+	if err := svc.Update(context.Background()); err != nil {
+		t.Fatalf("Update() error = %v", err)
+	}
+	if _, ok := svc.GetCVE("CVE-2024-0001"); !ok {
+		t.Fatal("valid record was not loaded")
+	}
+	if _, ok := svc.GetCVE("CVE-2024-0002"); ok {
+		t.Fatal("invalid record was stored")
 	}
 }
 

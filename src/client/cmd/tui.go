@@ -14,6 +14,8 @@ import (
 
 	"github.com/apimgr/vidveil/src/client/api"
 	"github.com/apimgr/vidveil/src/client/browser"
+	clienttui "github.com/apimgr/vidveil/src/client/tui"
+	"github.com/apimgr/vidveil/src/common/display"
 	"github.com/apimgr/vidveil/src/common/i18n"
 	"github.com/apimgr/vidveil/src/common/terminal"
 	"github.com/apimgr/vidveil/src/common/theme"
@@ -26,9 +28,6 @@ import (
 const (
 	TUIDefaultMaxResults   = 10
 	TUIReservedSpaceForUI  = 10
-	TUIMinDisplayResults   = 3
-	TUITruncationPadding   = 10
-	TUIMinTruncationWidth  = 30
 	TUIDefaultTheme        = "dark"
 	TUICommandSearch       = "search"
 	TUICommandHealth       = "health"
@@ -49,7 +48,7 @@ func tuiTranslate(locale, key string) string {
 	return i18n.Translate(locale, "tui."+key)
 }
 
-func tuiErrorMessage(err error) string {
+func tuiErrorMessage(language string, err error) string {
 	if err == nil {
 		return ""
 	}
@@ -64,7 +63,7 @@ func tuiErrorMessage(err error) string {
 				return response.Message
 			}
 		}
-		return fmt.Sprintf("server returned %d", statusError.StatusCode)
+		return i18n.TranslateFormat(language, "cli.error.server_status", "status", statusError.StatusCode)
 	}
 	return err.Error()
 }
@@ -86,62 +85,10 @@ type TUIStyles struct {
 	Border   lipgloss.Style
 }
 
-// TUILayoutConfig provides TUI-specific layout settings based on SizeMode
-// Per AI.md PART 32: Responsive Layout
-// Per AI.md PART 1: Type names MUST be specific
-type TUILayoutConfig struct {
-	ShowBorders    bool
-	ShowHeader     bool
-	ShowFooter     bool
-	ShowSidebar    bool
-	SidebarWidth   int
-	MaxColumns     int
-	TruncateAt     int
-	UseAbbrev      bool
-	VerticalScroll bool
-}
-
-// createTUIStylesFromPalette creates TUIStyles from theme.ColorPalette
-// Per AI.md PART 32: TUI Styles from Palette
-// Per AI.md PART 1: Function names MUST reveal intent
-func createTUIStylesFromPalette(palette theme.ColorPalette) TUIStyles {
-	return TUIStyles{
-		Base: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(palette.Foreground)).
-			Background(lipgloss.Color(palette.Background)),
-		Title: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(palette.Primary)).
-			Bold(true).
-			Padding(0, 1),
-		Input: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(palette.Foreground)).
-			Background(lipgloss.Color(palette.Surface)).
-			Padding(0, 1),
-		Result: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(palette.Foreground)),
-		Selected: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(palette.Info)).
-			Bold(true),
-		Help: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(palette.Muted)),
-		Status: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(palette.Success)),
-		Error: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(palette.Error)),
-		Warning: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(palette.Warning)),
-		Muted: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(palette.Muted)),
-		Border: lipgloss.NewStyle().
-			BorderForeground(lipgloss.Color(palette.Border)),
-	}
-}
+type TUILayoutConfig = clienttui.LayoutConfig
 
 // createTUIStylesFromTerminalPalette creates TUIStyles from the ANSI-mapped
-// theme.TerminalPalette — see AI.md PART 16 "CLI/TUI Color Mapping". This is
-// the REQUIRED baseline for CLI/TUI output; createTUIStylesFromPalette
-// (literal hex) is an opt-in enhancement only, used when the terminal
-// reports true-color support.
+// theme.TerminalPalette — see AI.md PART 16 "CLI/TUI Color Mapping".
 func createTUIStylesFromTerminalPalette(palette theme.TerminalPalette) TUIStyles {
 	return TUIStyles{
 		Base: lipgloss.NewStyle().
@@ -177,86 +124,7 @@ func createTUIStylesFromTerminalPalette(palette theme.TerminalPalette) TUIStyles
 // Per AI.md PART 32: Responsive Layout
 // Per AI.md PART 1: Function names MUST reveal intent
 func getTUILayoutConfig(sizeMode terminal.SizeMode) TUILayoutConfig {
-	configs := map[terminal.SizeMode]TUILayoutConfig{
-		terminal.SizeModeMicro: {
-			ShowBorders:    false,
-			ShowHeader:     false,
-			ShowFooter:     false,
-			ShowSidebar:    false,
-			MaxColumns:     2,
-			TruncateAt:     30,
-			UseAbbrev:      true,
-			VerticalScroll: true,
-		},
-		terminal.SizeModeMinimal: {
-			ShowBorders:    false,
-			ShowHeader:     true,
-			ShowFooter:     true,
-			ShowSidebar:    false,
-			MaxColumns:     3,
-			TruncateAt:     40,
-			UseAbbrev:      true,
-			VerticalScroll: true,
-		},
-		terminal.SizeModeCompact: {
-			ShowBorders:    true,
-			ShowHeader:     true,
-			ShowFooter:     true,
-			ShowSidebar:    false,
-			MaxColumns:     4,
-			TruncateAt:     60,
-			UseAbbrev:      false,
-			VerticalScroll: true,
-		},
-		terminal.SizeModeStandard: {
-			ShowBorders:    true,
-			ShowHeader:     true,
-			ShowFooter:     true,
-			ShowSidebar:    false,
-			MaxColumns:     6,
-			TruncateAt:     80,
-			UseAbbrev:      false,
-			VerticalScroll: true,
-		},
-		terminal.SizeModeWide: {
-			ShowBorders:    true,
-			ShowHeader:     true,
-			ShowFooter:     true,
-			ShowSidebar:    true,
-			SidebarWidth:   30,
-			MaxColumns:     8,
-			TruncateAt:     120,
-			UseAbbrev:      false,
-			VerticalScroll: true,
-		},
-		terminal.SizeModeUltrawide: {
-			ShowBorders:    true,
-			ShowHeader:     true,
-			ShowFooter:     true,
-			ShowSidebar:    true,
-			SidebarWidth:   40,
-			MaxColumns:     12,
-			TruncateAt:     200,
-			UseAbbrev:      false,
-			VerticalScroll: false,
-		},
-		terminal.SizeModeMassive: {
-			ShowBorders:  true,
-			ShowHeader:   true,
-			ShowFooter:   true,
-			ShowSidebar:  true,
-			SidebarWidth: 50,
-			MaxColumns:   20,
-			// No truncation
-			TruncateAt:     0,
-			UseAbbrev:      false,
-			VerticalScroll: false,
-		},
-	}
-	if config, ok := configs[sizeMode]; ok {
-		return config
-	}
-	return configs[terminal.SizeModeStandard]
+	return clienttui.GetLayoutConfig(sizeMode)
 }
 
 // Global TUI styles - initialized on startup
@@ -269,6 +137,7 @@ type TUIModel struct {
 	language          string
 	activeView        string
 	menuIndex         int
+	menuScroll        int
 	viewRows          []string
 	viewScroll        int
 	loginServerURL    string
@@ -336,19 +205,13 @@ type TUIViewDoneMsg struct {
 // createInitialTUIModel creates the initial TUI model
 // Per AI.md PART 1: Function names MUST reveal intent - "initialModel" is ambiguous
 func createInitialTUIModel() TUIModel {
-	// Initialize styles from theme palette
-	// Per AI.md PART 16 "CLI/TUI Color Mapping": ANSI TerminalPalette is the
-	// required baseline; literal hex ColorPalette is an opt-in enhancement
-	// only for terminals that report true-color support.
+	// Initialize styles from the ANSI palette required by AI.md PART 32.
 	themeMode := TUIDefaultTheme
 	if cliConfig != nil && cliConfig.TUI.Theme != "" {
 		themeMode = cliConfig.TUI.Theme
 	}
-	if theme.SupportsTrueColor() {
-		tuiStyles = createTUIStylesFromPalette(theme.GetColorPalette(themeMode))
-	} else {
-		tuiStyles = createTUIStylesFromTerminalPalette(theme.GetTerminalPalette(themeMode))
-	}
+	themeMode = theme.ResolveTerminalTheme(themeMode)
+	tuiStyles = createTUIStylesFromTerminalPalette(theme.GetTerminalPalette(themeMode))
 
 	// Get initial terminal size and layout config
 	termSize := terminal.GetTerminalSize()
@@ -386,262 +249,321 @@ func (m TUIModel) Init() tea.Cmd {
 func (m TUIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.KeyMsg:
-		if msg.String() == "?" {
-			if m.activeView == TUICommandSearch {
-				m.showShortcutsHelp = !m.showShortcutsHelp
-			} else {
-				m.showHelp = !m.showHelp
-			}
-			return m, nil
-		}
-		if msg.String() == "esc" && m.showHelp {
-			m.showHelp = false
-			return m, nil
-		}
-		if msg.String() == "esc" && m.showShortcutsHelp {
-			m.showShortcutsHelp = false
-			return m, nil
-		}
-		if m.activeView != "menu" && m.activeView != TUICommandProbe && m.activeView != TUICommandLogin && m.activeView != TUICommandAPI && (msg.String() == "ctrl+c" || (msg.String() == "q" && m.activeView != TUICommandSearch)) {
-			m.isQuitting = true
-			return m, tea.Quit
-		}
-		if m.activeView == "menu" {
-			switch msg.String() {
-			case "ctrl+c", "q":
-				m.isQuitting = true
-				return m, tea.Quit
-			case "up", "k":
-				if m.menuIndex > 0 {
-					m.menuIndex--
-				}
-			case "down", "j":
-				if m.menuIndex < len(tuiCommandOrder)-1 {
-					m.menuIndex++
-				}
-			case "enter":
-				m.activeView = tuiCommandOrder[m.menuIndex]
-				m.viewRows = nil
-				m.lastError = nil
-				m.statusMessage = ""
-				if m.activeView == TUICommandSetup {
-					m.setupRequested = true
-					return m, tea.Quit
-				}
-				if m.activeView == TUICommandEngines || m.activeView == TUICommandBangs || m.activeView == TUICommandHealth || m.activeView == TUICommandFavorites || m.activeView == TUICommandUpdate {
-					m.viewLoading = true
-					return m, loadTUIView(m.activeView, m.language)
-				}
-			}
-			return m, nil
-		}
-		if msg.String() == "esc" && m.activeView == TUICommandSearch {
-			if m.showShortcutsHelp {
-				m.showShortcutsHelp = false
-				return m, nil
-			}
-			if m.searchQuery != "" || len(m.searchResults) > 0 {
-				m.searchQuery = ""
-				m.searchResults = nil
-				m.lastError = nil
-				m.statusMessage = ""
-				m.openedURL = ""
-				return m, nil
-			}
-		}
-		if msg.String() == "esc" {
-			m.activeView = "menu"
-			m.viewLoading = false
-			m.lastError = nil
-			m.statusMessage = ""
-			return m, nil
-		}
-		if m.activeView != TUICommandSearch {
-			return m.updateCommandViewKey(msg)
-		}
-		switch msg.String() {
-		case "ctrl+c", "q":
-			if m.searchQuery == "" || len(m.searchResults) > 0 {
-				m.isQuitting = true
-				return m, tea.Quit
-			}
-			// Clear query if not empty
-			m.searchQuery = ""
-			m.searchResults = nil
-			return m, nil
-
-		case "enter":
-			if m.searchQuery != "" && !m.isLoading && len(m.searchResults) == 0 {
-				// No results yet, perform search
-				m.isLoading = true
-				m.statusMessage = ""
-				page, _ := strconv.Atoi(m.searchPage)
-				limit, _ := strconv.Atoi(m.searchLimit)
-				var engines []string
-				if strings.TrimSpace(m.searchEngines) != "" {
-					engines = strings.Split(m.searchEngines, ",")
-				}
-				return m, executeTUISearchWithOptions(m.searchQuery, page, limit, engines)
-			}
-			if len(m.searchResults) > 0 && m.selectedIndex < len(m.searchResults) {
-				// Open selected result in browser
-				selectedURL := m.searchResults[m.selectedIndex].URL
-				if browser.CanOpenBrowser() {
-					if err := browser.OpenURL(selectedURL); err != nil {
-						m.lastError = err
-					} else {
-						m.openedURL = selectedURL
-						m.statusMessage = tuiTranslate(m.language, "opened_browser")
-					}
-				} else {
-					// Can't open browser, show URL
-					m.statusMessage = i18n.TranslateFormat(m.language, "tui.url", "url", selectedURL)
-				}
-				return m, nil
-			}
-
-		case "up", "k":
-			if m.selectedIndex > 0 {
-				m.selectedIndex--
-			}
-			ensureTUISearchSelectionVisible(&m)
-
-		case "down", "j":
-			if m.selectedIndex < len(m.searchResults)-1 {
-				m.selectedIndex++
-			}
-			ensureTUISearchSelectionVisible(&m)
-
-		case "backspace":
-			switch m.searchField {
-			case 0:
-				if len(m.searchQuery) > 0 {
-					m.searchQuery = m.searchQuery[:len(m.searchQuery)-1]
-				}
-			case 1:
-				if len(m.searchPage) > 0 {
-					m.searchPage = m.searchPage[:len(m.searchPage)-1]
-				}
-			case 2:
-				if len(m.searchLimit) > 0 {
-					m.searchLimit = m.searchLimit[:len(m.searchLimit)-1]
-				}
-			case 3:
-				if len(m.searchEngines) > 0 {
-					m.searchEngines = m.searchEngines[:len(m.searchEngines)-1]
-				}
-			}
-		case "tab":
-			m.searchField = (m.searchField + 1) % 4
-		case "g":
-			if len(m.searchResults) > 0 {
-				m.selectedIndex = 0
-				m.searchScroll = 0
-			}
-		case "G":
-			if len(m.searchResults) > 0 {
-				m.selectedIndex = len(m.searchResults) - 1
-				ensureTUISearchSelectionVisible(&m)
-			}
-		case "home":
-			m.selectedIndex = 0
-			m.searchScroll = 0
-		case "end":
-			m.selectedIndex = len(m.searchResults) - 1
-			ensureTUISearchSelectionVisible(&m)
-		case "pageup":
-			m.selectedIndex -= 10
-			if m.selectedIndex < 0 {
-				m.selectedIndex = 0
-			}
-			ensureTUISearchSelectionVisible(&m)
-		case "pagedown":
-			m.selectedIndex += 10
-			if m.selectedIndex >= len(m.searchResults) {
-				m.selectedIndex = len(m.searchResults) - 1
-			}
-			ensureTUISearchSelectionVisible(&m)
-		case "esc":
-			if m.showShortcutsHelp {
-				m.showShortcutsHelp = false
-				return m, nil
-			}
-			m.searchQuery = ""
-			m.searchResults = nil
-			m.lastError = nil
-			m.statusMessage = ""
-			m.openedURL = ""
-		case "/":
-			// New search - clear results and focus on query
-			m.searchResults = nil
-			m.selectedIndex = 0
-			m.searchField = 0
-			m.statusMessage = ""
-			m.openedURL = ""
-			return m, nil
-		case "?":
-			m.showShortcutsHelp = !m.showShortcutsHelp
-			return m, nil
-		case "o":
-			// Open current result without navigating
-			if len(m.searchResults) > 0 && m.selectedIndex < len(m.searchResults) {
-				selectedURL := m.searchResults[m.selectedIndex].URL
-				if browser.CanOpenBrowser() {
-					if err := browser.OpenURL(selectedURL); err != nil {
-						m.lastError = err
-					} else {
-						m.statusMessage = tuiTranslate(m.language, "opened_browser")
-					}
-				}
-			}
-			return m, nil
-		default:
-			if len(msg.String()) == 1 {
-				switch m.searchField {
-				case 0:
-					m.searchQuery += msg.String()
-				case 1:
-					if msg.String() >= "0" && msg.String() <= "9" {
-						m.searchPage += msg.String()
-					}
-				case 2:
-					if msg.String() >= "0" && msg.String() <= "9" {
-						m.searchLimit += msg.String()
-					}
-				case 3:
-					m.searchEngines += msg.String()
-				}
-			}
-		}
-
+		return m.updateTUIKey(msg)
 	case tea.WindowSizeMsg:
-		// Per AI.md PART 32: Window Resize Handling
-		m.terminalWidth = msg.Width
-		m.terminalHeight = msg.Height
-
-		// Recalculate size mode and layout config
-		m.sizeMode = terminal.GetSizeMode(msg.Width, msg.Height)
-		m.layoutConfig = getTUILayoutConfig(m.sizeMode)
-		ensureTUISearchSelectionVisible(&m)
-
+		return m.updateTUIWindowSize(msg)
+	case tea.MouseMsg:
+		return m.updateTUIMouse(msg)
 	case TUISearchDoneMsg:
-		m.isLoading = false
-		m.searchResults = msg.results
-		m.lastError = msg.err
-		m.selectedIndex = 0
+		m.isLoading, m.searchResults, m.lastError, m.selectedIndex = false, msg.results, msg.err, 0
 	case TUIViewDoneMsg:
 		if msg.view != m.activeView {
 			return m, nil
 		}
-		m.viewLoading = false
-		m.viewRows = msg.rows
-		m.lastError = msg.err
+		m.viewLoading, m.viewRows, m.lastError = false, msg.rows, msg.err
 		if msg.err == nil {
 			m.statusMessage = tuiTranslate(m.language, "completed")
 		}
 	}
-
 	return m, nil
+}
+
+func (m TUIModel) updateTUIWindowSize(msg tea.WindowSizeMsg) (tea.Model, tea.Cmd) {
+	m.terminalWidth, m.terminalHeight = msg.Width, msg.Height
+	m.sizeMode = terminal.GetSizeMode(msg.Width, msg.Height)
+	m.layoutConfig = getTUILayoutConfig(m.sizeMode)
+	ensureTUISearchSelectionVisible(&m)
+	ensureTUIMenuSelectionVisible(&m)
+	return m, nil
+}
+
+func (m TUIModel) updateTUIKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if model, cmd, handled := m.updateTUIHelpKey(msg.String()); handled {
+		return model, cmd
+	}
+	if model, cmd, handled := m.updateTUIQuitKey(msg.String()); handled {
+		return model, cmd
+	}
+	if m.activeView == "menu" {
+		return m.updateTUIMenuKey(msg.String())
+	}
+	if model, cmd, handled := m.updateTUIEscapeKey(msg.String()); handled {
+		return model, cmd
+	}
+	if m.activeView != TUICommandSearch {
+		return m.updateCommandViewKey(msg)
+	}
+	return m.updateSearchKey(msg)
+}
+
+func (m TUIModel) updateTUIHelpKey(key string) (tea.Model, tea.Cmd, bool) {
+	if key == "?" {
+		if m.activeView == TUICommandSearch {
+			m.showShortcutsHelp = !m.showShortcutsHelp
+		} else {
+			m.showHelp = !m.showHelp
+		}
+		return m, nil, true
+	}
+	if key == "esc" && m.showHelp {
+		m.showHelp = false
+		return m, nil, true
+	}
+	if key == "esc" && m.showShortcutsHelp {
+		m.showShortcutsHelp = false
+		return m, nil, true
+	}
+	return m, nil, false
+}
+
+func (m TUIModel) updateTUIQuitKey(key string) (tea.Model, tea.Cmd, bool) {
+	if m.activeView == "menu" {
+		return m, nil, false
+	}
+	if m.activeView == TUICommandProbe || m.activeView == TUICommandLogin || m.activeView == TUICommandAPI {
+		return m, nil, false
+	}
+	quit := key == "ctrl+c" || (key == "q" && m.activeView != TUICommandSearch)
+	if !quit {
+		return m, nil, false
+	}
+	m.isQuitting = true
+	return m, tea.Quit, true
+}
+
+func (m TUIModel) updateTUIMenuKey(key string) (tea.Model, tea.Cmd) {
+	columns := tuiMenuColumns(m)
+	switch key {
+	case "ctrl+c", "q":
+		m.isQuitting = true
+		return m, tea.Quit
+	case "up", "k":
+		m.menuIndex = moveTUISelection(m.menuIndex, -columns, len(tuiCommandOrder))
+	case "down", "j":
+		m.menuIndex = moveTUISelection(m.menuIndex, columns, len(tuiCommandOrder))
+	case "left", "h":
+		if m.menuIndex%columns > 0 {
+			m.menuIndex = moveTUISelection(m.menuIndex, -1, len(tuiCommandOrder))
+		}
+	case "right", "l":
+		if m.menuIndex%columns < columns-1 {
+			m.menuIndex = moveTUISelection(m.menuIndex, 1, len(tuiCommandOrder))
+		}
+	case "g":
+		m.menuIndex = 0
+	case "G":
+		m.menuIndex = len(tuiCommandOrder) - 1
+	case "enter":
+		return m.enterTUICommandView()
+	}
+	ensureTUIMenuSelectionVisible(&m)
+	return m, nil
+}
+
+func (m TUIModel) enterTUICommandView() (tea.Model, tea.Cmd) {
+	m.activeView = tuiCommandOrder[m.menuIndex]
+	m.viewRows, m.lastError, m.statusMessage = nil, nil, ""
+	if m.activeView == TUICommandSetup {
+		m.setupRequested = true
+		return m, tea.Quit
+	}
+	if tuiViewLoadsOnEnter(m.activeView) {
+		m.viewLoading = true
+		return m, loadTUIView(m.activeView, m.language)
+	}
+	return m, nil
+}
+
+func tuiViewLoadsOnEnter(view string) bool {
+	switch view {
+	case TUICommandEngines, TUICommandBangs, TUICommandHealth, TUICommandFavorites, TUICommandUpdate:
+		return true
+	default:
+		return false
+	}
+}
+
+func (m TUIModel) updateTUIEscapeKey(key string) (tea.Model, tea.Cmd, bool) {
+	if key != "esc" {
+		return m, nil, false
+	}
+	if m.activeView == TUICommandSearch && (m.searchQuery != "" || len(m.searchResults) > 0) {
+		m.searchQuery, m.searchResults = "", nil
+		m.lastError, m.statusMessage, m.openedURL = nil, "", ""
+		return m, nil, true
+	}
+	m.activeView = "menu"
+	m.viewLoading, m.lastError, m.statusMessage = false, nil, ""
+	return m, nil, true
+}
+
+func (m TUIModel) updateSearchKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	key := msg.String()
+	switch key {
+	case "ctrl+c", "q":
+		return m.updateSearchQuitKey()
+	case "enter":
+		return m.updateSearchEnterKey()
+	case "up", "down", "home", "end", "pageup", "pagedown":
+		return m.updateSearchNavigationKey(key), nil
+	case "k", "j", "h", "l", "g", "G":
+		if len(m.searchResults) > 0 {
+			return m.updateSearchNavigationKey(key), nil
+		}
+		return m.updateSearchCharacter(key), nil
+	case "backspace", "tab":
+		return m.updateSearchInputKey(key), nil
+	case "/":
+		m.searchResults, m.selectedIndex, m.searchField = nil, 0, 0
+		m.statusMessage, m.openedURL = "", ""
+		return m, nil
+	case "o":
+		return m.openSelectedSearchResult(false), nil
+	default:
+		return m.updateSearchCharacter(msg.String()), nil
+	}
+}
+
+func (m TUIModel) updateSearchQuitKey() (tea.Model, tea.Cmd) {
+	if m.searchQuery == "" || len(m.searchResults) > 0 {
+		m.isQuitting = true
+		return m, tea.Quit
+	}
+	m.searchQuery, m.searchResults = "", nil
+	return m, nil
+}
+
+func (m TUIModel) updateSearchEnterKey() (tea.Model, tea.Cmd) {
+	if m.searchQuery != "" && !m.isLoading && len(m.searchResults) == 0 {
+		page, _ := strconv.Atoi(m.searchPage)
+		limit, _ := strconv.Atoi(m.searchLimit)
+		var engines []string
+		if strings.TrimSpace(m.searchEngines) != "" {
+			engines = strings.Split(m.searchEngines, ",")
+		}
+		m.isLoading, m.statusMessage = true, ""
+		return m, executeTUISearchWithOptions(m.searchQuery, page, limit, engines)
+	}
+	if len(m.searchResults) > 0 && m.selectedIndex < len(m.searchResults) {
+		return m.openSelectedSearchResult(true), nil
+	}
+	return m, nil
+}
+
+func (m TUIModel) openSelectedSearchResult(showURLWhenUnavailable bool) TUIModel {
+	if len(m.searchResults) == 0 || m.selectedIndex >= len(m.searchResults) {
+		return m
+	}
+	selectedURL := m.searchResults[m.selectedIndex].URL
+	if !browser.CanOpenBrowser() {
+		if showURLWhenUnavailable {
+			m.statusMessage = i18n.TranslateFormat(m.language, "tui.url", "url", selectedURL)
+		}
+		return m
+	}
+	if err := browser.OpenURL(selectedURL); err != nil {
+		m.lastError = err
+		return m
+	}
+	if showURLWhenUnavailable {
+		m.openedURL = selectedURL
+	}
+	m.statusMessage = tuiTranslate(m.language, "opened_browser")
+	return m
+}
+
+func (m TUIModel) updateSearchNavigationKey(key string) TUIModel {
+	columns, _ := tuiSearchGridDimensions(m.layoutConfig, m.terminalWidth)
+	switch key {
+	case "up", "k":
+		m.selectedIndex = moveTUISelection(m.selectedIndex, -columns, len(m.searchResults))
+	case "down", "j":
+		m.selectedIndex = moveTUISelection(m.selectedIndex, columns, len(m.searchResults))
+	case "left", "h":
+		if m.selectedIndex%columns > 0 {
+			m.selectedIndex = moveTUISelection(m.selectedIndex, -1, len(m.searchResults))
+		}
+	case "right", "l":
+		if m.selectedIndex%columns < columns-1 {
+			m.selectedIndex = moveTUISelection(m.selectedIndex, 1, len(m.searchResults))
+		}
+	case "g":
+		if len(m.searchResults) > 0 {
+			m.selectedIndex, m.searchScroll = 0, 0
+		}
+	case "G":
+		if len(m.searchResults) > 0 {
+			m.selectedIndex = len(m.searchResults) - 1
+		}
+	case "home":
+		m.selectedIndex, m.searchScroll = 0, 0
+	case "end":
+		m.selectedIndex = len(m.searchResults) - 1
+	case "pageup":
+		m.selectedIndex -= 10
+		if m.selectedIndex < 0 {
+			m.selectedIndex = 0
+		}
+	case "pagedown":
+		m.selectedIndex += 10
+		if m.selectedIndex >= len(m.searchResults) {
+			m.selectedIndex = len(m.searchResults) - 1
+		}
+	}
+	if key != "g" && key != "home" && (key != "G" || len(m.searchResults) > 0) {
+		ensureTUISearchSelectionVisible(&m)
+	}
+	return m
+}
+
+func (m TUIModel) updateSearchInputKey(key string) TUIModel {
+	if key == "tab" {
+		m.searchField = (m.searchField + 1) % 4
+		return m
+	}
+	switch m.searchField {
+	case 0:
+		m.searchQuery = removeLastSearchCharacter(m.searchQuery)
+	case 1:
+		m.searchPage = removeLastSearchCharacter(m.searchPage)
+	case 2:
+		m.searchLimit = removeLastSearchCharacter(m.searchLimit)
+	case 3:
+		m.searchEngines = removeLastSearchCharacter(m.searchEngines)
+	}
+	return m
+}
+
+func removeLastSearchCharacter(value string) string {
+	if len(value) == 0 {
+		return value
+	}
+	return value[:len(value)-1]
+}
+
+func (m TUIModel) updateSearchCharacter(character string) TUIModel {
+	if len(character) != 1 {
+		return m
+	}
+	switch m.searchField {
+	case 0:
+		m.searchQuery += character
+	case 1:
+		if isSearchDigit(character) {
+			m.searchPage += character
+		}
+	case 2:
+		if isSearchDigit(character) {
+			m.searchLimit += character
+		}
+	case 3:
+		m.searchEngines += character
+	}
+	return m
+}
+
+func isSearchDigit(value string) bool {
+	return value >= "0" && value <= "9"
 }
 
 // View implements tea.Model
@@ -650,257 +572,518 @@ func (m TUIModel) View() string {
 	if m.isQuitting {
 		return ""
 	}
-
-	var viewBuilder strings.Builder
-	layout := m.layoutConfig
 	if m.activeView == "menu" {
-		viewBuilder.WriteString(tuiStyles.Title.Render("VidVeil — "+tuiTranslate(m.language, "main_menu")) + "\n\n")
-		for index, command := range tuiCommandOrder {
-			line := command
-			if index == m.menuIndex {
-				line = "> " + line
-			} else {
-				line = "  " + line
-			}
-			viewBuilder.WriteString(line + "\n")
-		}
-		viewBuilder.WriteString("\n" + tuiTranslate(m.language, "menu_help"))
-		if m.showHelp {
-			viewBuilder.WriteString("\n" + tuiTranslate(m.language, "menu_help_detail"))
-		}
-		return viewBuilder.String()
+		return m.viewMenu()
 	}
-	viewTitle := tuiTranslate(m.language, "screen."+m.activeView)
-	viewBuilder.WriteString(tuiStyles.Title.Render("VidVeil — "+viewTitle) + "\n\n")
-	if m.activeView != TUICommandSearch {
-		if m.viewLoading {
-			viewBuilder.WriteString(tuiStyles.Status.Render(tuiTranslate(m.language, "loading")) + "\n")
-		}
-		if m.lastError != nil {
-			viewBuilder.WriteString(tuiStyles.Error.Render(tuiErrorMessage(m.lastError)) + "\n")
-		}
-		for rowIndex, row := range m.viewRows {
-			if rowIndex < m.viewScroll {
-				continue
-			}
-			if m.terminalHeight > 0 && rowIndex >= m.viewScroll+m.terminalHeight-TUIReservedSpaceForUI {
-				break
-			}
-			if m.activeView == TUICommandEngines && m.engineFilter == "enabled" && !strings.Contains(row, "enabled=true") {
-				continue
-			}
-			if m.activeView == TUICommandEngines && m.engineFilter == "disabled" && !strings.Contains(row, "enabled=false") {
-				continue
-			}
-			if m.activeView == TUICommandBangs && m.bangFilter != "" && !strings.Contains(strings.ToLower(row), strings.ToLower(m.bangFilter)) {
-				continue
-			}
-			viewBuilder.WriteString(row + "\n")
-		}
-		switch m.activeView {
-		case TUICommandProbe:
-			verbose := tuiTranslate(m.language, "off")
-			if m.probeVerbose {
-				verbose = tuiTranslate(m.language, "on")
-			}
-			viewBuilder.WriteString(tuiTranslate(m.language, "engines") + ": " + m.probeEngines + "\n" + tuiTranslate(m.language, "query") + ": " + m.probeQuery + "\n" + tuiTranslate(m.language, "verbose") + ": " + verbose + "\n" + tuiTranslate(m.language, "probe_instructions"))
-		case TUICommandLogin:
-			serverPrefix, tokenPrefix := "  ", "  "
-			if m.loginField == 0 {
-				serverPrefix = "> "
-			} else {
-				tokenPrefix = "> "
-			}
-			viewBuilder.WriteString(serverPrefix + tuiTranslate(m.language, "server_url") + ": " + m.loginServerURL + "\n")
-			viewBuilder.WriteString(tokenPrefix + tuiTranslate(m.language, "api_token") + ": " + strings.Repeat("•", len(m.loginToken)) + "\n" + tuiTranslate(m.language, "login_instructions"))
-		case TUICommandHealth:
-			viewBuilder.WriteString(tuiTranslate(m.language, "health_instructions"))
-		case TUICommandFavorites:
-			viewBuilder.WriteString(tuiTranslate(m.language, "favorites_instructions") + "\n")
-			switch m.utilityMode {
-			case "add":
-				labels := []string{"favorite_url", "favorite_title", "favorite_thumbnail", "favorite_source"}
-				for index, label := range labels {
-					prefix := "  "
-					value := m.utilityValues[index]
-					if index == m.utilityField {
-						prefix = "> "
-						value += "_"
-					}
-					viewBuilder.WriteString(prefix + tuiTranslate(m.language, label) + ": " + value + "\n")
-				}
-			case "remove":
-				viewBuilder.WriteString(tuiTranslate(m.language, "favorite_id") + ": " + m.utilityValues[0] + "_\n")
-			}
-		case TUICommandAPI:
-			apiFields := []struct{ label, value string }{
-				{tuiTranslate(m.language, "api_method"), m.apiMethod},
-				{tuiTranslate(m.language, "api_path"), m.apiPath},
-				{tuiTranslate(m.language, "api_body"), m.apiBody},
-				{tuiTranslate(m.language, "api_token_file"), m.apiTokenFile},
-				{tuiTranslate(m.language, "api_output_file"), m.apiOutputFile},
-			}
-			for index, field := range apiFields {
-				prefix := "  "
-				value := field.value
-				if index == m.apiField {
-					prefix = "> "
-					value += "_"
-				}
-				viewBuilder.WriteString(prefix + field.label + ": " + value + "\n")
-			}
-			viewBuilder.WriteString(tuiTranslate(m.language, "api_instructions"))
-		case TUICommandUpdate:
-			viewBuilder.WriteString(tuiTranslate(m.language, "update_instructions"))
-		case TUICommandSetup:
-			viewBuilder.WriteString(tuiTranslate(m.language, "setup_instructions"))
-		default:
-			if m.activeView == TUICommandEngines {
-				viewBuilder.WriteString(tuiTranslate(m.language, "engines_instructions") + "\n")
-			}
-			if m.activeView == TUICommandBangs {
-				viewBuilder.WriteString(tuiTranslate(m.language, "filter") + ": " + m.bangFilter + " · " + tuiTranslate(m.language, "filter_instructions") + "\n")
-			}
-			if m.statusMessage != "" {
-				viewBuilder.WriteString(tuiStyles.Status.Render(m.statusMessage) + "\n")
-			}
-		}
-		viewBuilder.WriteString("\n" + tuiTranslate(m.language, "view_footer"))
-		if m.showHelp {
-			viewBuilder.WriteString("\n" + tuiTranslate(m.language, "view_help_detail"))
-		}
-		return viewBuilder.String()
+	if m.activeView == TUICommandSearch {
+		return m.viewSearch()
 	}
+	return m.viewCommand()
+}
 
+func (m TUIModel) viewMenu() string {
+	var builder strings.Builder
+	if m.layoutConfig.ShowHeader {
+		builder.WriteString(tuiStyles.Title.Render("VidVeil "+tuiSymbol("-", "—")+" "+tuiTranslate(m.language, "main_menu")) + "\n\n")
+	}
+	commands := make([]string, len(tuiCommandOrder))
+	copy(commands, tuiCommandOrder)
+	layout := m.layoutConfig
+	layout.ShowSidebar = false
+	columns := tuiMenuColumns(m)
+	start := m.menuScroll * columns
+	if start > len(commands) {
+		start = len(commands)
+	}
+	end := start + tuiMenuVisibleRows(m)*columns
+	if end > len(commands) {
+		end = len(commands)
+	}
+	selected := m.menuIndex - start
+	for _, line := range renderTUILayoutItems(commands[start:end], selected, layout, m.terminalWidth, m.sizeMode) {
+		builder.WriteString(line + "\n")
+	}
+	if m.layoutConfig.ShowFooter {
+		builder.WriteString("\n" + tuiTranslate(m.language, "menu_help"))
+		if m.showHelp {
+			builder.WriteString("\n" + tuiTranslate(m.language, "menu_help_detail"))
+		}
+	} else if m.sizeMode == terminal.SizeModeMicro {
+		builder.WriteString("\n" + tuiTranslate(m.language, "micro_help"))
+		if m.showHelp {
+			builder.WriteString("\n" + tuiTranslate(m.language, "micro_help_detail"))
+		}
+	}
+	return builder.String()
+}
+
+func tuiMenuVisibleRows(model TUIModel) int {
+	if model.terminalHeight < 1 {
+		return len(tuiCommandOrder)
+	}
+	rows := model.terminalHeight
+	if model.layoutConfig.ShowHeader {
+		rows -= 2
+	}
+	if model.layoutConfig.ShowFooter {
+		rows -= 2
+	} else if model.sizeMode == terminal.SizeModeMicro {
+		rows--
+	}
+	rows--
+	if rows < 1 {
+		return 1
+	}
+	return rows
+}
+
+func ensureTUIMenuSelectionVisible(model *TUIModel) {
+	if model == nil || model.activeView != "menu" {
+		return
+	}
+	columns := tuiMenuColumns(*model)
+	visibleRows := tuiMenuVisibleRows(*model)
+	selectedRow := model.menuIndex / columns
+	if selectedRow < model.menuScroll {
+		model.menuScroll = selectedRow
+	}
+	if selectedRow >= model.menuScroll+visibleRows {
+		model.menuScroll = selectedRow - visibleRows + 1
+	}
+	maxScroll := (len(tuiCommandOrder)-1)/columns - visibleRows + 1
+	if maxScroll < 0 {
+		maxScroll = 0
+	}
+	if model.menuScroll > maxScroll {
+		model.menuScroll = maxScroll
+	}
+}
+
+func tuiMenuColumns(model TUIModel) int {
+	layout := model.layoutConfig
+	layout.ShowSidebar = false
+	columns, _ := tuiSearchGridDimensions(layout, model.terminalWidth)
+	return max(columns, 1)
+}
+
+func moveTUISelection(index, offset, count int) int {
+	candidate := index + offset
+	if candidate < 0 || candidate >= count {
+		return index
+	}
+	return candidate
+}
+
+func (m TUIModel) viewCommand() string {
+	var builder strings.Builder
+	title := tuiTranslate(m.language, "screen."+m.activeView)
+	if m.layoutConfig.ShowHeader {
+		builder.WriteString(tuiStyles.Title.Render("VidVeil "+tuiSymbol("-", "—")+" "+title) + "\n\n")
+	}
+	m.appendCommandStatus(&builder)
+	m.appendCommandRows(&builder)
+	m.appendCommandDetails(&builder)
+	if m.layoutConfig.ShowFooter {
+		builder.WriteString("\n" + tuiTranslate(m.language, "view_footer"))
+		if m.showHelp {
+			builder.WriteString("\n" + tuiTranslate(m.language, "view_help_detail"))
+		}
+	}
+	return builder.String()
+}
+
+func (m TUIModel) appendCommandStatus(builder *strings.Builder) {
+	if m.viewLoading {
+		builder.WriteString(tuiStyles.Status.Render(tuiTranslate(m.language, "loading")) + "\n")
+	}
+	if m.lastError != nil {
+		builder.WriteString(tuiStyles.Error.Render(tuiErrorMessage(m.language, m.lastError)) + "\n")
+	}
+}
+
+func (m TUIModel) appendCommandRows(builder *strings.Builder) {
+	rows := make([]string, 0, len(m.viewRows))
+	for index, row := range m.viewRows {
+		if index < m.viewScroll {
+			continue
+		}
+		if m.layoutConfig.VerticalScroll && m.terminalHeight > 0 && index >= m.viewScroll+m.terminalHeight-TUIReservedSpaceForUI {
+			break
+		}
+		if m.skipCommandViewRow(row) {
+			continue
+		}
+		rows = append(rows, row)
+	}
+	layout := m.layoutConfig
+	layout.ShowSidebar = false
+	for _, row := range renderTUILayoutItems(rows, -1, layout, m.terminalWidth, m.sizeMode) {
+		builder.WriteString(row + "\n")
+	}
+}
+
+func (m TUIModel) skipCommandViewRow(row string) bool {
+	if m.activeView == TUICommandEngines && m.engineFilter == "enabled" && !strings.Contains(row, "enabled=true") {
+		return true
+	}
+	if m.activeView == TUICommandEngines && m.engineFilter == "disabled" && !strings.Contains(row, "enabled=false") {
+		return true
+	}
+	return m.activeView == TUICommandBangs && m.bangFilter != "" && !strings.Contains(strings.ToLower(row), strings.ToLower(m.bangFilter))
+}
+
+func (m TUIModel) appendCommandDetails(builder *strings.Builder) {
+	switch m.activeView {
+	case TUICommandProbe:
+		m.appendProbeDetails(builder)
+	case TUICommandLogin:
+		m.appendLoginDetails(builder)
+	case TUICommandHealth:
+		builder.WriteString(tuiTranslate(m.language, "health_instructions"))
+	case TUICommandFavorites:
+		m.appendFavoritesDetails(builder)
+	case TUICommandAPI:
+		m.appendAPIDetails(builder)
+	case TUICommandUpdate:
+		builder.WriteString(tuiTranslate(m.language, "update_instructions"))
+	case TUICommandSetup:
+		builder.WriteString(tuiTranslate(m.language, "setup_instructions"))
+	default:
+		m.appendListViewDetails(builder)
+	}
+}
+
+func (m TUIModel) appendProbeDetails(builder *strings.Builder) {
+	verbose := tuiTranslate(m.language, "off")
+	if m.probeVerbose {
+		verbose = tuiTranslate(m.language, "on")
+	}
+	builder.WriteString(tuiTranslate(m.language, "engines") + ": " + m.probeEngines + "\n" + tuiTranslate(m.language, "query") + ": " + m.probeQuery + "\n" + tuiTranslate(m.language, "verbose") + ": " + verbose + "\n" + tuiTranslate(m.language, "probe_instructions"))
+}
+
+func (m TUIModel) appendLoginDetails(builder *strings.Builder) {
+	serverPrefix, tokenPrefix := "  ", "  "
+	if m.loginField == 0 {
+		serverPrefix = "> "
+	} else {
+		tokenPrefix = "> "
+	}
+	builder.WriteString(serverPrefix + tuiTranslate(m.language, "server_url") + ": " + m.loginServerURL + "\n")
+	builder.WriteString(tokenPrefix + tuiTranslate(m.language, "api_token") + ": " + strings.Repeat(tuiSymbol("*", "•"), len(m.loginToken)) + "\n" + tuiTranslate(m.language, "login_instructions"))
+}
+
+func (m TUIModel) appendFavoritesDetails(builder *strings.Builder) {
+	builder.WriteString(tuiTranslate(m.language, "favorites_instructions") + "\n")
+	switch m.utilityMode {
+	case "add":
+		m.appendFavoriteAddFields(builder)
+	case "remove":
+		builder.WriteString(tuiTranslate(m.language, "favorite_id") + ": " + m.utilityValues[0] + "_\n")
+	}
+}
+
+func (m TUIModel) appendFavoriteAddFields(builder *strings.Builder) {
+	labels := []string{"favorite_url", "favorite_title", "favorite_thumbnail", "favorite_source"}
+	for index, label := range labels {
+		prefix, value := "  ", m.utilityValues[index]
+		if index == m.utilityField {
+			prefix, value = "> ", value+"_"
+		}
+		builder.WriteString(prefix + tuiTranslate(m.language, label) + ": " + value + "\n")
+	}
+}
+
+func (m TUIModel) appendAPIDetails(builder *strings.Builder) {
+	apiFields := []struct{ label, value string }{
+		{tuiTranslate(m.language, "api_method"), m.apiMethod},
+		{tuiTranslate(m.language, "api_path"), m.apiPath},
+		{tuiTranslate(m.language, "api_body"), m.apiBody},
+		{tuiTranslate(m.language, "api_token_file"), m.apiTokenFile},
+		{tuiTranslate(m.language, "api_output_file"), m.apiOutputFile},
+	}
+	for index, field := range apiFields {
+		prefix, value := "  ", field.value
+		if index == m.apiField {
+			prefix, value = "> ", value+"_"
+		}
+		builder.WriteString(prefix + field.label + ": " + value + "\n")
+	}
+	builder.WriteString(tuiTranslate(m.language, "api_instructions"))
+}
+
+func (m TUIModel) appendListViewDetails(builder *strings.Builder) {
+	if m.activeView == TUICommandEngines {
+		builder.WriteString(tuiTranslate(m.language, "engines_instructions") + "\n")
+	}
+	if m.activeView == TUICommandBangs {
+		builder.WriteString(tuiTranslate(m.language, "filter") + ": " + m.bangFilter + " " + tuiSymbol("/", "·") + " " + tuiTranslate(m.language, "filter_instructions") + "\n")
+	}
+	if m.statusMessage != "" {
+		builder.WriteString(tuiStyles.Status.Render(m.statusMessage) + "\n")
+	}
+}
+
+func (m TUIModel) viewSearch() string {
+	if m.sizeMode == terminal.SizeModeMicro {
+		return m.viewMicroSearch()
+	}
+	var builder strings.Builder
 	for _, line := range cliStartupBannerLines() {
-		viewBuilder.WriteString(tuiStyles.Title.Render(line) + "\n")
+		builder.WriteString(tuiStyles.Title.Render(line) + "\n")
 	}
-	viewBuilder.WriteByte('\n')
+	builder.WriteByte('\n')
+	m.appendSearchFields(&builder)
+	m.appendSearchStatus(&builder)
+	m.appendSearchHelp(&builder)
+	m.appendSearchResults(&builder)
+	m.appendSearchFooter(&builder)
+	return builder.String()
+}
 
-	// Search input
-	searchFields := []struct{ label, value string }{
-		{tuiTranslate(m.language, "query"), m.searchQuery}, {tuiTranslate(m.language, "page"), m.searchPage}, {tuiTranslate(m.language, "limit"), m.searchLimit}, {tuiTranslate(m.language, "engines"), m.searchEngines},
+func (m TUIModel) viewMicroSearch() string {
+	width := m.terminalWidth
+	if width < 1 {
+		width = 1
 	}
-	for index, field := range searchFields {
-		prefix := "  "
-		if m.searchField == index {
-			prefix = "> "
-		}
-		value := field.value
-		if m.searchField == index {
-			value += "_"
-		}
-		viewBuilder.WriteString(prefix + field.label + ": " + tuiStyles.Input.Render(value) + "\n")
-	}
-	viewBuilder.WriteString(tuiTranslate(m.language, "search_instructions") + "\n\n")
-
-	// Status
+	var builder strings.Builder
+	builder.WriteString(truncateTUIText("VidVeil", width) + "\n")
+	builder.WriteString(truncateTUIText("> "+m.searchQuery+"_", width) + "\n")
 	if m.isLoading {
-		viewBuilder.WriteString(tuiStyles.Status.Render(tuiTranslate(m.language, "searching")) + "\n\n")
+		builder.WriteString(truncateTUIText(tuiTranslate(m.language, "searching"), width) + "\n")
 	} else if m.lastError != nil {
-		viewBuilder.WriteString(tuiStyles.Error.Render(tuiTranslate(m.language, "error_prefix")+": "+tuiErrorMessage(m.lastError)) + "\n\n")
-	} else if m.statusMessage != "" {
-		viewBuilder.WriteString(tuiStyles.Status.Render(m.statusMessage) + "\n\n")
+		builder.WriteString(truncateTUIText(tuiErrorMessage(m.language, m.lastError), width) + "\n")
+	} else if len(m.searchResults) > 0 {
+		selected := m.selectedIndex
+		if selected < 0 || selected >= len(m.searchResults) {
+			selected = 0
+		}
+		result := m.searchResults[selected]
+		builder.WriteString(truncateTUIText(fmt.Sprintf("%d/%d %s", selected+1, len(m.searchResults), result.Title), width) + "\n")
 	}
-
+	help := tuiTranslate(m.language, "footer_empty_short")
 	if m.showShortcutsHelp {
-		helpLines := []string{
-			tuiTranslate(m.language, "shortcuts"),
-			"  enter  " + tuiTranslate(m.language, "shortcut_search_open"),
-			"  /      " + tuiTranslate(m.language, "shortcut_new_search"),
-			"  j/k    " + tuiTranslate(m.language, "shortcut_navigate"),
-			"  o      " + tuiTranslate(m.language, "shortcut_browser"),
-			"  esc    " + tuiTranslate(m.language, "shortcut_escape"),
-			"  q      " + tuiTranslate(m.language, "shortcut_quit"),
-			"  ?      " + tuiTranslate(m.language, "shortcut_toggle_help"),
-		}
-		viewBuilder.WriteString(tuiStyles.Help.Render(strings.Join(helpLines, "\n")) + "\n\n")
+		help = tuiTranslate(m.language, "footer_results_short")
 	}
+	builder.WriteString(truncateTUIText(help, width))
+	return builder.String()
+}
 
-	// Results
+func truncateTUIText(value string, maxWidth int) string {
+	if maxWidth <= 0 {
+		return ""
+	}
+	if lipgloss.Width(value) <= maxWidth {
+		return value
+	}
+	if maxWidth <= 3 {
+		return strings.Repeat(".", maxWidth)
+	}
+	var builder strings.Builder
+	width := 0
+	for _, character := range value {
+		characterWidth := lipgloss.Width(string(character))
+		if width+characterWidth > maxWidth-3 {
+			break
+		}
+		builder.WriteRune(character)
+		width += characterWidth
+	}
+	return builder.String() + "..."
+}
+
+func (m TUIModel) appendSearchFields(builder *strings.Builder) {
+	fields := []struct{ label, value string }{
+		{tuiTranslate(m.language, "query"), m.searchQuery}, {tuiTranslate(m.language, "page"), m.searchPage},
+		{tuiTranslate(m.language, "limit"), m.searchLimit}, {tuiTranslate(m.language, "engines"), m.searchEngines},
+	}
+	for index, field := range fields {
+		prefix, value := "  ", field.value
+		if m.searchField == index {
+			prefix, value = "> ", value+"_"
+		}
+		builder.WriteString(prefix + field.label + ": " + tuiStyles.Input.Render(value) + "\n")
+	}
+	builder.WriteString(tuiTranslate(m.language, "search_instructions") + "\n\n")
+}
+
+func (m TUIModel) appendSearchStatus(builder *strings.Builder) {
+	if m.isLoading {
+		builder.WriteString(tuiStyles.Status.Render(tuiTranslate(m.language, "searching")) + "\n\n")
+	} else if m.lastError != nil {
+		builder.WriteString(tuiStyles.Error.Render(tuiTranslate(m.language, "error_prefix")+": "+tuiErrorMessage(m.language, m.lastError)) + "\n\n")
+	} else if m.statusMessage != "" {
+		builder.WriteString(tuiStyles.Status.Render(m.statusMessage) + "\n\n")
+	}
+}
+
+func (m TUIModel) appendSearchHelp(builder *strings.Builder) {
+	if !m.showShortcutsHelp {
+		return
+	}
+	helpLines := []string{
+		tuiTranslate(m.language, "shortcuts"),
+		"  enter  " + tuiTranslate(m.language, "shortcut_search_open"),
+		"  /      " + tuiTranslate(m.language, "shortcut_new_search"),
+		"  j/k    " + tuiTranslate(m.language, "shortcut_navigate"),
+		"  o      " + tuiTranslate(m.language, "shortcut_browser"),
+		"  esc    " + tuiTranslate(m.language, "shortcut_escape"),
+		"  q      " + tuiTranslate(m.language, "shortcut_quit"),
+		"  ?      " + tuiTranslate(m.language, "shortcut_toggle_help"),
+	}
+	builder.WriteString(tuiStyles.Help.Render(strings.Join(helpLines, "\n")) + "\n\n")
+}
+
+func (m TUIModel) appendSearchResults(builder *strings.Builder) {
+	if len(m.searchResults) == 0 {
+		return
+	}
+	layout := m.layoutConfig
+	fmt.Fprintf(builder, "%s\n", i18n.TranslateFormat(m.language, "tui.results", "count", len(m.searchResults)))
+	if layout.ShowBorders {
+		builder.WriteString(strings.Repeat("-", 50) + "\n")
+	}
+	maxResults := m.searchResultDisplayLimit()
+	if m.searchScroll > 0 {
+		builder.WriteString(tuiStyles.Muted.Render(i18n.TranslateFormat(m.language, "tui.results_above", "count", m.searchScroll) + "\n"))
+	}
+	end := m.searchScroll + maxResults
+	if end > len(m.searchResults) {
+		end = len(m.searchResults)
+	}
+	m.appendSearchResultRows(builder, m.searchScroll, end, layout.TruncateAt)
+	if end < len(m.searchResults) {
+		builder.WriteString(tuiStyles.Muted.Render(i18n.TranslateFormat(m.language, "tui.results_below", "count", len(m.searchResults)-end) + "\n"))
+	}
+	builder.WriteString("\n")
+}
+
+func (m TUIModel) searchResultDisplayLimit() int {
+	if !m.layoutConfig.VerticalScroll {
+		return len(m.searchResults)
+	}
+	maxResults := TUIDefaultMaxResults
+	if m.terminalHeight <= 0 {
+		return maxResults
+	}
+	maxResults = m.terminalHeight - TUIReservedSpaceForUI
+	if maxResults < 1 {
+		maxResults = 1
+	}
+	if maxResults > len(m.searchResults) {
+		maxResults = len(m.searchResults)
+	}
+	return maxResults
+}
+
+func (m TUIModel) appendSearchResultRows(builder *strings.Builder, start, end, configuredWidth int) {
+	columns, mainWidth := tuiSearchGridDimensions(m.layoutConfig, m.terminalWidth)
+	cellWidth := mainWidth / columns
+	if configuredWidth > 0 && cellWidth > configuredWidth {
+		cellWidth = configuredWidth
+	}
+	if cellWidth < 1 {
+		cellWidth = 1
+	}
+	rows := m.searchResultRows(start, end, columns, cellWidth)
+	sidebar := m.searchSidebarLines()
+	for rowIndex, row := range rows {
+		var line strings.Builder
+		for column, cell := range row {
+			line.WriteString(cell)
+			if column < len(row)-1 {
+				padding := cellWidth - lipgloss.Width(cell)
+				if padding < 1 {
+					padding = 1
+				}
+				line.WriteString(strings.Repeat(" ", padding+2))
+			}
+		}
+		if m.layoutConfig.ShowSidebar && rowIndex < len(sidebar) {
+			line.WriteString("  |  " + truncateTUIText(sidebar[rowIndex], m.layoutConfig.SidebarWidth))
+		}
+		builder.WriteString(line.String() + "\n")
+	}
+	appendRemainingSearchSidebar(builder, rows, sidebar, m.layoutConfig, mainWidth)
+}
+
+func (m TUIModel) searchResultRows(start, end, columns, cellWidth int) [][]string {
+	rows := make([][]string, 0, (end-start+columns-1)/columns)
+	for index := start; index < end; {
+		row := make([]string, 0, columns)
+		for column := 0; column < columns && index < end; column++ {
+			result := m.searchResults[index]
+			line := fmt.Sprintf("%s [%s] - %s", result.Title, result.Duration, result.Engine)
+			prefix := "  "
+			style := tuiStyles.Result
+			if index == m.selectedIndex {
+				prefix = "> "
+				style = tuiStyles.Selected
+			}
+			if m.layoutConfig.TileLayout {
+				line = fmt.Sprintf("[%d] %s", index+1, line)
+			}
+			row = append(row, style.Render(truncateTUIText(prefix+line, cellWidth)))
+			index++
+		}
+		rows = append(rows, row)
+	}
+	return rows
+}
+
+func appendRemainingSearchSidebar(builder *strings.Builder, rows [][]string, sidebar []string, layout TUILayoutConfig, mainWidth int) {
+	if !layout.ShowSidebar {
+		return
+	}
+	for rowIndex := len(rows); rowIndex < len(sidebar); rowIndex++ {
+		builder.WriteString(strings.Repeat(" ", mainWidth) + "  |  " + truncateTUIText(sidebar[rowIndex], layout.SidebarWidth) + "\n")
+	}
+	if len(rows) == 0 {
+		for _, sidebarLine := range sidebar {
+			builder.WriteString("  |  " + truncateTUIText(sidebarLine, layout.SidebarWidth) + "\n")
+		}
+	}
+}
+
+func (m TUIModel) searchSidebarLines() []string {
+	if !m.layoutConfig.ShowSidebar {
+		return nil
+	}
+	if len(m.searchResults) == 0 || m.selectedIndex < 0 || m.selectedIndex >= len(m.searchResults) {
+		return []string{i18n.TranslateFormat(m.language, "tui.results", "count", 0)}
+	}
+	result := m.searchResults[m.selectedIndex]
+	return []string{
+		i18n.TranslateFormat(m.language, "tui.results", "count", 1),
+		result.Title,
+		result.Engine + " " + tuiSymbol("/", "·") + " " + result.Duration,
+		i18n.TranslateFormat(m.language, "tui.url", "url", result.URL),
+	}
+}
+
+func (m TUIModel) appendSearchFooter(builder *strings.Builder) {
+	if !m.layoutConfig.ShowFooter {
+		return
+	}
+	key := "footer_empty"
 	if len(m.searchResults) > 0 {
-		fmt.Fprintf(&viewBuilder, "%s\n", i18n.TranslateFormat(m.language, "tui.results", "count", len(m.searchResults)))
-		if layout.ShowBorders {
-			viewBuilder.WriteString(strings.Repeat("-", 50) + "\n")
-		}
-
-		// Determine how many results to show based on terminal height
-		// Per AI.md PART 1: No magic numbers - use named constants
-		maxResults := TUIDefaultMaxResults
-		if m.terminalHeight > 0 {
-			maxResults = m.terminalHeight - TUIReservedSpaceForUI
-			if maxResults < TUIMinDisplayResults {
-				maxResults = TUIMinDisplayResults
-			}
-			if maxResults > len(m.searchResults) {
-				maxResults = len(m.searchResults)
-			}
-		}
-
-		if m.searchScroll > 0 {
-			viewBuilder.WriteString(tuiStyles.Muted.Render(i18n.TranslateFormat(m.language, "tui.results_above", "count", m.searchScroll) + "\n"))
-		}
-		end := m.searchScroll + maxResults
-		if end > len(m.searchResults) {
-			end = len(m.searchResults)
-		}
-		for i := m.searchScroll; i < end; i++ {
-			result := m.searchResults[i]
-
-			// Truncate based on layout config
-			// Per AI.md PART 1: No magic numbers - use named constants
-			truncateAt := layout.TruncateAt
-			if truncateAt == 0 || truncateAt > m.terminalWidth-TUITruncationPadding {
-				truncateAt = m.terminalWidth - TUITruncationPadding
-			}
-			if truncateAt < TUIMinTruncationWidth {
-				truncateAt = TUIMinTruncationWidth
-			}
-
-			line := fmt.Sprintf("  %s [%s] - %s", result.Title, result.Duration, result.Engine)
-			if len(line) > truncateAt {
-				line = line[:truncateAt-3] + "..."
-			}
-
-			if i == m.selectedIndex {
-				viewBuilder.WriteString(tuiStyles.Selected.Render("> "+line) + "\n")
-			} else {
-				viewBuilder.WriteString(tuiStyles.Result.Render("  "+line) + "\n")
-			}
-		}
-		if end < len(m.searchResults) {
-			viewBuilder.WriteString(tuiStyles.Muted.Render(i18n.TranslateFormat(m.language, "tui.results_below", "count", len(m.searchResults)-end) + "\n"))
-		}
-		viewBuilder.WriteString("\n")
+		key = "footer_results"
 	}
-
-	// Help - show based on layout config
-	if layout.ShowFooter {
-		var helpText string
-		if len(m.searchResults) > 0 {
-			helpText = tuiTranslate(m.language, "footer_results")
-			if layout.UseAbbrev {
-				helpText = tuiTranslate(m.language, "footer_results_short")
-			}
-		} else {
-			helpText = tuiTranslate(m.language, "footer_empty")
-			if layout.UseAbbrev {
-				helpText = tuiTranslate(m.language, "footer_empty_short")
-			}
-		}
-		viewBuilder.WriteString(tuiStyles.Help.Render(helpText))
+	if m.layoutConfig.UseAbbrev {
+		key += "_short"
 	}
-
-	return viewBuilder.String()
+	builder.WriteString(tuiStyles.Help.Render(tuiTranslate(m.language, key)))
 }
 
 func visibleTUISearchResultCount(model TUIModel) int {
+	if !model.layoutConfig.VerticalScroll {
+		return len(model.searchResults)
+	}
 	if model.terminalHeight <= 0 {
 		return TUIDefaultMaxResults
 	}
 	visible := model.terminalHeight - TUIReservedSpaceForUI
-	if visible < TUIMinDisplayResults {
-		visible = TUIMinDisplayResults
+	if visible < 1 {
+		visible = 1
 	}
 	if visible > len(model.searchResults) {
 		visible = len(model.searchResults)
@@ -935,417 +1118,563 @@ func ensureTUISearchSelectionVisible(model *TUIModel) {
 func (m TUIModel) updateCommandViewKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch m.activeView {
 	case TUICommandEngines, TUICommandBangs:
-		if msg.String() == "q" || msg.String() == "ctrl+c" {
-			m.isQuitting = true
-			return m, tea.Quit
-		}
-		if msg.String() == "r" && !m.viewLoading {
-			m.viewLoading = true
-			return m, loadTUIView(m.activeView, m.language)
-		}
-		visibleRows := m.terminalHeight - TUIReservedSpaceForUI
-		if visibleRows < 1 {
-			visibleRows = 1
-		}
-		switch msg.String() {
-		case "up", "k":
-			if m.viewScroll > 0 {
-				m.viewScroll--
-			}
-			return m, nil
-		case "down", "j":
-			maxScroll := len(m.viewRows) - visibleRows
-			if maxScroll < 0 {
-				maxScroll = 0
-			}
-			if m.viewScroll < maxScroll {
-				m.viewScroll++
-			}
-			return m, nil
-		case "pageup":
-			m.viewScroll -= visibleRows
-			if m.viewScroll < 0 {
-				m.viewScroll = 0
-			}
-			return m, nil
-		case "pagedown":
-			m.viewScroll += visibleRows
-			maxScroll := len(m.viewRows) - visibleRows
-			if maxScroll < 0 {
-				maxScroll = 0
-			}
-			if m.viewScroll > maxScroll {
-				m.viewScroll = maxScroll
-			}
-			return m, nil
-		}
-		if m.activeView == TUICommandEngines {
-			switch msg.String() {
-			case "e":
-				m.engineFilter = "enabled"
-			case "d":
-				m.engineFilter = "disabled"
-			case "a":
-				m.engineFilter = "all"
-			}
-		} else {
-			switch msg.String() {
-			case "backspace":
-				if len(m.bangFilter) > 0 {
-					m.bangFilter = m.bangFilter[:len(m.bangFilter)-1]
-				}
-			case "enter":
-				m.bangFilter = ""
-			default:
-				if len(msg.String()) == 1 {
-					m.bangFilter += msg.String()
-				}
-			}
-		}
+		return m.updateListViewKey(msg)
 	case TUICommandProbe:
-		switch msg.String() {
-		case "tab":
-			m.loginField = (m.loginField + 1) % 2
-		case "enter":
-			m.viewLoading = true
-			return m, runTUIProbe(m.probeEngines, m.probeQuery, m.probeVerbose, m.language)
-		case "v":
-			m.probeVerbose = !m.probeVerbose
-		case "backspace":
-			if m.loginField == 0 && len(m.probeEngines) > 0 {
-				m.probeEngines = m.probeEngines[:len(m.probeEngines)-1]
-			}
-			if m.loginField == 1 && len(m.probeQuery) > 0 {
-				m.probeQuery = m.probeQuery[:len(m.probeQuery)-1]
-			}
-		default:
-			if len(msg.String()) == 1 {
-				if m.loginField == 0 {
-					m.probeEngines += msg.String()
-				} else {
-					m.probeQuery += msg.String()
-				}
-			}
-		}
+		return m.updateProbeViewKey(msg)
 	case TUICommandLogin:
-		switch msg.String() {
-		case "tab":
-			m.loginField = (m.loginField + 1) % 2
-		case "enter":
-			if strings.TrimSpace(m.loginServerURL) == "" || strings.TrimSpace(m.loginToken) == "" {
-				m.lastError = fmt.Errorf("%s", tuiTranslate(m.language, "error.login_required"))
-				return m, nil
-			}
-			if err := saveCLILogin(m.loginServerURL, m.loginToken); err != nil {
-				m.lastError = err
-			} else {
-				if cliConfig == nil {
-					cliConfig = &CLIConfig{}
-				}
-				cliConfig.Server.Address = m.loginServerURL
-				cliConfig.Server.Token = m.loginToken
-				initAPIClient()
-				m.loginToken = ""
-				m.statusMessage = tuiTranslate(m.language, "login_saved")
-			}
-		case "backspace":
-			if m.loginField == 0 && len(m.loginServerURL) > 0 {
-				m.loginServerURL = m.loginServerURL[:len(m.loginServerURL)-1]
-			}
-			if m.loginField == 1 && len(m.loginToken) > 0 {
-				m.loginToken = m.loginToken[:len(m.loginToken)-1]
-			}
-		default:
-			if len(msg.String()) == 1 {
-				if m.loginField == 0 {
-					m.loginServerURL += msg.String()
-				} else {
-					m.loginToken += msg.String()
-				}
-			}
-		}
+		return m.updateLoginViewKey(msg)
 	case TUICommandAPI:
-		switch msg.String() {
-		case "tab":
-			m.apiField = (m.apiField + 1) % 5
-		case "ctrl+s":
-			if apiClient == nil {
-				m.lastError = fmt.Errorf("%s", tuiTranslate(m.language, "error.server_unconfigured"))
-				return m, nil
-			}
-			m.viewLoading = true
-			return m, runTUIAPIRequest(m.apiMethod, m.apiPath, m.apiBody, m.apiTokenFile, m.apiOutputFile, m.language)
-		case "backspace":
-			if m.apiField == 0 && len(m.apiMethod) > 0 {
-				m.apiMethod = m.apiMethod[:len(m.apiMethod)-1]
-			}
-			if m.apiField == 1 && len(m.apiPath) > 0 {
-				m.apiPath = m.apiPath[:len(m.apiPath)-1]
-			}
-			if m.apiField == 2 && len(m.apiBody) > 0 {
-				m.apiBody = m.apiBody[:len(m.apiBody)-1]
-			}
-			if m.apiField == 3 && len(m.apiTokenFile) > 0 {
-				m.apiTokenFile = m.apiTokenFile[:len(m.apiTokenFile)-1]
-			}
-			if m.apiField == 4 && len(m.apiOutputFile) > 0 {
-				m.apiOutputFile = m.apiOutputFile[:len(m.apiOutputFile)-1]
-			}
-		case "enter":
-			switch m.apiField {
-			case 0:
-				m.apiMethod = strings.ToUpper(strings.TrimSpace(m.apiMethod))
-			case 1:
-				m.apiPath = strings.TrimSpace(m.apiPath)
-			}
-		default:
-			if len(msg.String()) == 1 {
-				switch m.apiField {
-				case 0:
-					m.apiMethod += strings.ToUpper(msg.String())
-				case 1:
-					m.apiPath += msg.String()
-				case 2:
-					m.apiBody += msg.String()
-				case 3:
-					m.apiTokenFile += msg.String()
-				case 4:
-					m.apiOutputFile += msg.String()
-				}
-			}
-		}
+		return m.updateAPIViewKey(msg)
 	case TUICommandHealth:
-		if msg.String() == "r" {
-			m.viewLoading = true
-			return m, loadTUIView(m.activeView, m.language)
-		}
+		return m.updateHealthViewKey(msg)
 	case TUICommandUpdate:
-		switch msg.String() {
-		case "c":
-			m.viewLoading = true
-			return m, loadTUIView(m.activeView, m.language)
-		case "y":
-			if err := RunCLIUpdateCommand([]string{"yes"}); err != nil {
-				m.lastError = err
-			} else {
-				m.statusMessage = tuiTranslate(m.language, "update_started")
-			}
-		}
+		return m.updateUpdateViewKey(msg)
 	case TUICommandFavorites:
-		if m.statusMessage == tuiTranslate(m.language, "favorites_clear_confirm") && msg.String() != "y" {
-			m.statusMessage = ""
+		return m.updateFavoritesViewKey(msg)
+	default:
+		return m, nil
+	}
+}
+
+func (m TUIModel) updateListViewKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	key := msg.String()
+	if key == "q" || key == "ctrl+c" {
+		m.isQuitting = true
+		return m, tea.Quit
+	}
+	if key == "r" && !m.viewLoading {
+		m.viewLoading = true
+		return m, loadTUIView(m.activeView, m.language)
+	}
+	visibleRows := m.terminalHeight - TUIReservedSpaceForUI
+	if visibleRows < 1 {
+		visibleRows = 1
+	}
+	if model, handled := m.updateListScrollKey(key, visibleRows); handled {
+		return model, nil
+	}
+	if m.activeView == TUICommandEngines {
+		m.updateEngineFilterKey(key)
+	} else {
+		m.updateBangFilterKey(key)
+	}
+	return m, nil
+}
+
+func (m TUIModel) updateListScrollKey(key string, visibleRows int) (TUIModel, bool) {
+	maxScroll := len(m.viewRows) - visibleRows
+	if maxScroll < 0 {
+		maxScroll = 0
+	}
+	switch key {
+	case "up", "k":
+		if m.viewScroll > 0 {
+			m.viewScroll--
+		}
+	case "down", "j":
+		if m.viewScroll < maxScroll {
+			m.viewScroll++
+		}
+	case "pageup":
+		m.viewScroll -= visibleRows
+		if m.viewScroll < 0 {
+			m.viewScroll = 0
+		}
+	case "pagedown":
+		m.viewScroll += visibleRows
+		if m.viewScroll > maxScroll {
+			m.viewScroll = maxScroll
+		}
+	default:
+		return m, false
+	}
+	return m, true
+}
+
+func (m *TUIModel) updateEngineFilterKey(key string) {
+	switch key {
+	case "e":
+		m.engineFilter = "enabled"
+	case "d":
+		m.engineFilter = "disabled"
+	case "a":
+		m.engineFilter = "all"
+	}
+}
+
+func (m *TUIModel) updateBangFilterKey(key string) {
+	switch key {
+	case "backspace":
+		if len(m.bangFilter) > 0 {
+			m.bangFilter = m.bangFilter[:len(m.bangFilter)-1]
+		}
+	case "enter":
+		m.bangFilter = ""
+	default:
+		if len(key) == 1 {
+			m.bangFilter += key
+		}
+	}
+}
+
+func (m TUIModel) updateProbeViewKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	key := msg.String()
+	switch key {
+	case "tab":
+		m.loginField = (m.loginField + 1) % 2
+	case "enter":
+		m.viewLoading = true
+		return m, runTUIProbe(m.probeEngines, m.probeQuery, m.probeVerbose, m.language)
+	case "v":
+		m.probeVerbose = !m.probeVerbose
+	case "backspace":
+		m.eraseProbeField()
+	default:
+		m.appendProbeCharacter(key)
+	}
+	return m, nil
+}
+
+func (m *TUIModel) eraseProbeField() {
+	if m.loginField == 0 {
+		m.probeEngines = removeLastSearchCharacter(m.probeEngines)
+	} else {
+		m.probeQuery = removeLastSearchCharacter(m.probeQuery)
+	}
+}
+
+func (m *TUIModel) appendProbeCharacter(key string) {
+	if len(key) != 1 {
+		return
+	}
+	if m.loginField == 0 {
+		m.probeEngines += key
+	} else {
+		m.probeQuery += key
+	}
+}
+
+func (m TUIModel) updateLoginViewKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	key := msg.String()
+	switch key {
+	case "tab":
+		m.loginField = (m.loginField + 1) % 2
+	case "enter":
+		return m.saveTUILogin()
+	case "backspace":
+		m.eraseLoginField()
+	default:
+		m.appendLoginCharacter(key)
+	}
+	return m, nil
+}
+
+func (m TUIModel) saveTUILogin() (tea.Model, tea.Cmd) {
+	if strings.TrimSpace(m.loginServerURL) == "" || strings.TrimSpace(m.loginToken) == "" {
+		m.lastError = fmt.Errorf("%s", tuiTranslate(m.language, "error.login_required"))
+		return m, nil
+	}
+	if err := saveCLILogin(m.loginServerURL, m.loginToken); err != nil {
+		m.lastError = err
+		return m, nil
+	}
+	if cliConfig == nil {
+		cliConfig = &CLIConfig{}
+	}
+	cliConfig.Server.Address, cliConfig.Server.Token = m.loginServerURL, m.loginToken
+	initAPIClient()
+	m.loginToken = ""
+	m.statusMessage = tuiTranslate(m.language, "login_saved")
+	return m, nil
+}
+
+func (m *TUIModel) eraseLoginField() {
+	if m.loginField == 0 {
+		m.loginServerURL = removeLastSearchCharacter(m.loginServerURL)
+	} else {
+		m.loginToken = removeLastSearchCharacter(m.loginToken)
+	}
+}
+
+func (m *TUIModel) appendLoginCharacter(key string) {
+	if len(key) != 1 {
+		return
+	}
+	if m.loginField == 0 {
+		m.loginServerURL += key
+	} else {
+		m.loginToken += key
+	}
+}
+
+func (m TUIModel) updateAPIViewKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	key := msg.String()
+	switch key {
+	case "tab":
+		m.apiField = (m.apiField + 1) % 5
+	case "ctrl+s":
+		if apiClient == nil {
+			m.lastError = fmt.Errorf("%s", tuiTranslate(m.language, "error.server_unconfigured"))
 			return m, nil
 		}
-		if m.utilityMode == "add" || m.utilityMode == "remove" {
-			switch msg.String() {
-			case "tab":
-				fieldCount := 1
-				if m.utilityMode == "add" {
-					fieldCount = 4
-				}
-				m.utilityField = (m.utilityField + 1) % fieldCount
-			case "ctrl+s":
-				if apiClient == nil {
-					m.lastError = fmt.Errorf("%s", tuiTranslate(m.language, "error.server_unconfigured"))
-					break
-				}
-				if m.utilityMode == "add" {
-					err := apiClient.AddFavorite(api.Favorite{URL: strings.TrimSpace(m.utilityValues[0]), Title: strings.TrimSpace(m.utilityValues[1]), Thumbnail: strings.TrimSpace(m.utilityValues[2]), Source: strings.TrimSpace(m.utilityValues[3])})
-					if err != nil {
-						m.lastError = err
-					} else {
-						m.utilityMode = ""
-						m.utilityValues = [4]string{}
-						m.statusMessage = tuiTranslate(m.language, "favorite_added")
-						return m, loadTUIView(m.activeView, m.language)
-					}
-				} else {
-					id, err := strconv.ParseInt(strings.TrimSpace(m.utilityValues[0]), 10, 64)
-					if err != nil || id <= 0 {
-						m.lastError = fmt.Errorf("%s", tuiTranslate(m.language, "error.favorite_id_invalid"))
-						break
-					}
-					if err := apiClient.RemoveFavorite(id); err != nil {
-						m.lastError = err
-					} else {
-						m.utilityMode = ""
-						m.utilityValues = [4]string{}
-						m.statusMessage = tuiTranslate(m.language, "favorite_removed")
-						return m, loadTUIView(m.activeView, m.language)
-					}
-				}
-			case "backspace":
-				if len(m.utilityValues[m.utilityField]) > 0 {
-					m.utilityValues[m.utilityField] = m.utilityValues[m.utilityField][:len(m.utilityValues[m.utilityField])-1]
-				}
-			default:
-				if len(msg.String()) == 1 {
-					m.utilityValues[m.utilityField] += msg.String()
-				}
-			}
+		m.viewLoading = true
+		return m, runTUIAPIRequest(m.apiMethod, m.apiPath, m.apiBody, m.apiTokenFile, m.apiOutputFile, m.language)
+	case "backspace":
+		m.eraseAPIField()
+	case "enter":
+		m.normalizeAPIFocusedField()
+	default:
+		m.appendAPICharacter(key)
+	}
+	return m, nil
+}
+
+func (m *TUIModel) eraseAPIField() {
+	switch m.apiField {
+	case 0:
+		m.apiMethod = removeLastSearchCharacter(m.apiMethod)
+	case 1:
+		m.apiPath = removeLastSearchCharacter(m.apiPath)
+	case 2:
+		m.apiBody = removeLastSearchCharacter(m.apiBody)
+	case 3:
+		m.apiTokenFile = removeLastSearchCharacter(m.apiTokenFile)
+	case 4:
+		m.apiOutputFile = removeLastSearchCharacter(m.apiOutputFile)
+	}
+}
+
+func (m *TUIModel) normalizeAPIFocusedField() {
+	switch m.apiField {
+	case 0:
+		m.apiMethod = strings.ToUpper(strings.TrimSpace(m.apiMethod))
+	case 1:
+		m.apiPath = strings.TrimSpace(m.apiPath)
+	}
+}
+
+func (m *TUIModel) appendAPICharacter(key string) {
+	if len(key) != 1 {
+		return
+	}
+	switch m.apiField {
+	case 0:
+		m.apiMethod += strings.ToUpper(key)
+	case 1:
+		m.apiPath += key
+	case 2:
+		m.apiBody += key
+	case 3:
+		m.apiTokenFile += key
+	case 4:
+		m.apiOutputFile += key
+	}
+}
+
+func (m TUIModel) updateHealthViewKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if msg.String() != "r" {
+		return m, nil
+	}
+	m.viewLoading = true
+	return m, loadTUIView(m.activeView, m.language)
+}
+
+func (m TUIModel) updateUpdateViewKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "c":
+		m.viewLoading = true
+		return m, loadTUIView(m.activeView, m.language)
+	case "y":
+		if err := RunCLIUpdateCommand([]string{"yes"}); err != nil {
+			m.lastError = err
 		} else {
-			switch msg.String() {
-			case "a":
-				m.utilityMode = "add"
-				m.utilityField = 0
-				m.utilityValues = [4]string{}
-			case "r":
-				m.utilityMode = "remove"
-				m.utilityField = 0
-				m.utilityValues = [4]string{}
-			case "l":
-				return m, loadTUIView(m.activeView, m.language)
-			case "c":
-				m.statusMessage = tuiTranslate(m.language, "favorites_clear_confirm")
-			case "y":
-				if m.statusMessage == tuiTranslate(m.language, "favorites_clear_confirm") {
-					if apiClient == nil {
-						m.lastError = fmt.Errorf("%s", tuiTranslate(m.language, "error.server_unconfigured"))
-						break
-					}
-					if err := apiClient.ClearFavorites(); err != nil {
-						m.lastError = err
-					} else {
-						m.statusMessage = tuiTranslate(m.language, "favorites_cleared")
-						return m, loadTUIView(m.activeView, m.language)
-					}
-				}
-			}
+			m.statusMessage = tuiTranslate(m.language, "update_started")
 		}
 	}
 	return m, nil
 }
 
-func loadTUIView(view, language string) tea.Cmd {
-	return func() tea.Msg {
-		var rows []string
-		switch view {
-		case TUICommandHealth:
-			if apiClient == nil {
-				return TUIViewDoneMsg{view: view, err: fmt.Errorf("%s", tuiTranslate(language, "error.server_unconfigured"))}
-			}
-			healthy, err := apiClient.Health()
-			if err != nil {
-				return TUIViewDoneMsg{view: view, err: err}
-			}
-			if !healthy {
-				return TUIViewDoneMsg{view: view, err: fmt.Errorf("%s", tuiTranslate(language, "error.health_failed"))}
-			}
-			return TUIViewDoneMsg{view: view, rows: []string{tuiTranslate(language, "health_healthy")}}
-		case TUICommandFavorites:
-			if apiClient == nil {
-				return TUIViewDoneMsg{view: view, err: fmt.Errorf("%s", tuiTranslate(language, "error.server_unconfigured"))}
-			}
-			favorites, err := apiClient.ListFavorites()
-			if err != nil {
-				return TUIViewDoneMsg{view: view, err: err}
-			}
-			for _, favorite := range favorites {
-				rows = append(rows, i18n.TranslateFormat(language, "tui.favorite_row", "id", favorite.ID, "title", favorite.Title, "url", favorite.URL))
-			}
-			return TUIViewDoneMsg{view: view, rows: rows}
-		case TUICommandUpdate:
-			info, err := CheckCLIUpdate()
-			if err != nil {
-				return TUIViewDoneMsg{view: view, err: err}
-			}
-			if info == nil || !info.UpdateAvailable {
-				return TUIViewDoneMsg{view: view, rows: []string{tuiTranslate(language, "update_current")}}
-			}
-			return TUIViewDoneMsg{view: view, rows: []string{i18n.TranslateFormat(language, "tui.update_available", "version", info.LatestVersion)}}
-		case TUICommandEngines:
-			data, err := FetchEnginesList()
-			if err != nil {
-				return TUIViewDoneMsg{view: view, err: err}
-			}
-			for _, item := range data.Engines {
-				rows = append(rows, i18n.TranslateFormat(language, "tui.engine_summary", "display_name", item.DisplayName, "tier", item.Tier, "enabled", item.Enabled, "available", item.Available, "capabilities", item.Capabilities))
-			}
-		case TUICommandBangs:
-			data, err := fetchBangsList()
-			if err != nil {
-				return TUIViewDoneMsg{view: view, err: err}
-			}
-			for _, item := range data.Bangs {
-				rows = append(rows, i18n.TranslateFormat(language, "tui.bang_summary", "bang", item.Bang, "display_name", item.DisplayName, "engine", item.EngineName))
-			}
-		}
-		return TUIViewDoneMsg{view: view, rows: rows}
+func (m TUIModel) updateFavoritesViewKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	key := msg.String()
+	if m.statusMessage == tuiTranslate(m.language, "favorites_clear_confirm") && key != "y" {
+		m.statusMessage = ""
+		return m, nil
 	}
+	if m.utilityMode == "add" || m.utilityMode == "remove" {
+		return m.updateFavoriteFormKey(key)
+	}
+	return m.updateFavoriteListKey(key)
+}
+
+func (m TUIModel) updateFavoriteFormKey(key string) (tea.Model, tea.Cmd) {
+	switch key {
+	case "tab":
+		fieldCount := 1
+		if m.utilityMode == "add" {
+			fieldCount = 4
+		}
+		m.utilityField = (m.utilityField + 1) % fieldCount
+	case "ctrl+s":
+		if apiClient == nil {
+			m.lastError = fmt.Errorf("%s", tuiTranslate(m.language, "error.server_unconfigured"))
+			return m, nil
+		}
+		if m.utilityMode == "add" {
+			return m.saveTUIFavorite()
+		}
+		return m.removeTUIFavorite()
+	case "backspace":
+		if len(m.utilityValues[m.utilityField]) > 0 {
+			m.utilityValues[m.utilityField] = m.utilityValues[m.utilityField][:len(m.utilityValues[m.utilityField])-1]
+		}
+	default:
+		if len(key) == 1 {
+			m.utilityValues[m.utilityField] += key
+		}
+	}
+	return m, nil
+}
+
+func (m TUIModel) saveTUIFavorite() (tea.Model, tea.Cmd) {
+	favorite := api.Favorite{URL: strings.TrimSpace(m.utilityValues[0]), Title: strings.TrimSpace(m.utilityValues[1]), Thumbnail: strings.TrimSpace(m.utilityValues[2]), Source: strings.TrimSpace(m.utilityValues[3])}
+	if err := apiClient.AddFavorite(favorite); err != nil {
+		m.lastError = err
+		return m, nil
+	}
+	m.utilityMode, m.utilityValues = "", [4]string{}
+	m.statusMessage = tuiTranslate(m.language, "favorite_added")
+	return m, loadTUIView(m.activeView, m.language)
+}
+
+func (m TUIModel) removeTUIFavorite() (tea.Model, tea.Cmd) {
+	id, err := strconv.ParseInt(strings.TrimSpace(m.utilityValues[0]), 10, 64)
+	if err != nil || id <= 0 {
+		m.lastError = fmt.Errorf("%s", tuiTranslate(m.language, "error.favorite_id_invalid"))
+		return m, nil
+	}
+	if err := apiClient.RemoveFavorite(id); err != nil {
+		m.lastError = err
+		return m, nil
+	}
+	m.utilityMode, m.utilityValues = "", [4]string{}
+	m.statusMessage = tuiTranslate(m.language, "favorite_removed")
+	return m, loadTUIView(m.activeView, m.language)
+}
+
+func (m TUIModel) updateFavoriteListKey(key string) (tea.Model, tea.Cmd) {
+	switch key {
+	case "a":
+		m.utilityMode, m.utilityField, m.utilityValues = "add", 0, [4]string{}
+	case "r":
+		m.utilityMode, m.utilityField, m.utilityValues = "remove", 0, [4]string{}
+	case "l":
+		return m, loadTUIView(m.activeView, m.language)
+	case "c":
+		m.statusMessage = tuiTranslate(m.language, "favorites_clear_confirm")
+	case "y":
+		return m.clearTUIFavorites()
+	}
+	return m, nil
+}
+
+func (m TUIModel) clearTUIFavorites() (tea.Model, tea.Cmd) {
+	if m.statusMessage != tuiTranslate(m.language, "favorites_clear_confirm") {
+		return m, nil
+	}
+	if apiClient == nil {
+		m.lastError = fmt.Errorf("%s", tuiTranslate(m.language, "error.server_unconfigured"))
+		return m, nil
+	}
+	if err := apiClient.ClearFavorites(); err != nil {
+		m.lastError = err
+		return m, nil
+	}
+	m.statusMessage = tuiTranslate(m.language, "favorites_cleared")
+	return m, loadTUIView(m.activeView, m.language)
+}
+
+func loadTUIView(view, language string) tea.Cmd {
+	return func() tea.Msg { return loadTUIViewResult(view, language) }
+}
+
+func loadTUIViewResult(view, language string) TUIViewDoneMsg {
+	switch view {
+	case TUICommandHealth:
+		return loadTUIHealthView(view, language)
+	case TUICommandFavorites:
+		return loadTUIFavoritesView(view, language)
+	case TUICommandUpdate:
+		return loadTUIUpdateView(view, language)
+	case TUICommandEngines:
+		return loadTUIEnginesView(view, language)
+	case TUICommandBangs:
+		return loadTUIBangsView(view, language)
+	default:
+		return TUIViewDoneMsg{view: view}
+	}
+}
+
+func loadTUIHealthView(view, language string) TUIViewDoneMsg {
+	if apiClient == nil {
+		return TUIViewDoneMsg{view: view, err: fmt.Errorf("%s", tuiTranslate(language, "error.server_unconfigured"))}
+	}
+	healthy, err := apiClient.Health()
+	if err != nil {
+		return TUIViewDoneMsg{view: view, err: err}
+	}
+	if !healthy {
+		return TUIViewDoneMsg{view: view, err: fmt.Errorf("%s", tuiTranslate(language, "error.health_failed"))}
+	}
+	return TUIViewDoneMsg{view: view, rows: []string{tuiTranslate(language, "health_healthy")}}
+}
+
+func loadTUIFavoritesView(view, language string) TUIViewDoneMsg {
+	if apiClient == nil {
+		return TUIViewDoneMsg{view: view, err: fmt.Errorf("%s", tuiTranslate(language, "error.server_unconfigured"))}
+	}
+	favorites, err := apiClient.ListFavorites()
+	if err != nil {
+		return TUIViewDoneMsg{view: view, err: err}
+	}
+	rows := make([]string, 0, len(favorites))
+	for _, favorite := range favorites {
+		rows = append(rows, i18n.TranslateFormat(language, "tui.favorite_row", "id", favorite.ID, "title", favorite.Title, "url", favorite.URL))
+	}
+	return TUIViewDoneMsg{view: view, rows: rows}
+}
+
+func loadTUIUpdateView(view, language string) TUIViewDoneMsg {
+	info, err := CheckCLIUpdate()
+	if err != nil {
+		return TUIViewDoneMsg{view: view, err: err}
+	}
+	if info == nil || !info.UpdateAvailable {
+		return TUIViewDoneMsg{view: view, rows: []string{tuiTranslate(language, "update_current")}}
+	}
+	row := i18n.TranslateFormat(language, "tui.update_available", "version", info.LatestVersion)
+	return TUIViewDoneMsg{view: view, rows: []string{row}}
+}
+
+func loadTUIEnginesView(view, language string) TUIViewDoneMsg {
+	data, err := FetchEnginesList()
+	if err != nil {
+		return TUIViewDoneMsg{view: view, err: err}
+	}
+	rows := make([]string, 0, len(data.Engines))
+	for _, item := range data.Engines {
+		rows = append(rows, i18n.TranslateFormat(language, "tui.engine_summary", "display_name", item.DisplayName, "tier", item.Tier, "enabled", item.Enabled, "available", item.Available, "capabilities", item.Capabilities))
+	}
+	return TUIViewDoneMsg{view: view, rows: rows}
+}
+
+func loadTUIBangsView(view, language string) TUIViewDoneMsg {
+	data, err := fetchBangsList()
+	if err != nil {
+		return TUIViewDoneMsg{view: view, err: err}
+	}
+	rows := make([]string, 0, len(data.Bangs))
+	for _, item := range data.Bangs {
+		rows = append(rows, i18n.TranslateFormat(language, "tui.bang_summary", "bang", item.Bang, "display_name", item.DisplayName, "engine", item.EngineName))
+	}
+	return TUIViewDoneMsg{view: view, rows: rows}
 }
 
 func runTUIAPIRequest(method, apiPath, requestBody, tokenFilePath, binaryOutputPath, language string) tea.Cmd {
 	return func() tea.Msg {
-		if apiClient == nil {
-			return TUIViewDoneMsg{view: TUICommandAPI, err: fmt.Errorf("%s", tuiTranslate(language, "error.server_unconfigured"))}
-		}
-		method = strings.ToUpper(strings.TrimSpace(method))
-		if !supportsAPIRequestBody(method) && strings.TrimSpace(requestBody) != "" {
-			return TUIViewDoneMsg{view: TUICommandAPI, err: fmt.Errorf("%s", tuiTranslate(language, "api_body_not_supported"))}
-		}
-		if strings.TrimSpace(requestBody) != "" && !json.Valid([]byte(requestBody)) {
-			return TUIViewDoneMsg{view: TUICommandAPI, err: fmt.Errorf("%s", tuiTranslate(language, "api_body_invalid"))}
-		}
-		var bodyReader io.Reader
-		if strings.TrimSpace(requestBody) != "" {
-			bodyReader = bytes.NewBufferString(requestBody)
-		}
-		response, err := apiClient.DoAPIRequest(method, strings.TrimSpace(apiPath), bodyReader)
-		if err != nil {
-			return TUIViewDoneMsg{view: TUICommandAPI, err: err}
-		}
-		defer func() { _ = response.Body.Close() }()
-		if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
-			responseBytes, readErr := io.ReadAll(io.LimitReader(response.Body, TUIAPIResponseMaxBytes+1))
-			if readErr != nil {
-				return TUIViewDoneMsg{view: TUICommandAPI, err: fmt.Errorf("reading API error response: %w", readErr)}
-			}
-			if strings.Contains(strings.ToLower(response.Header.Get("Content-Type")), "application/json") {
-				if redacted, redactErr := redactAPITokenFields(responseBytes); redactErr == nil {
-					responseBytes = redacted
-				} else {
-					responseBytes = nil
-				}
-			} else {
-				responseBytes = nil
-			}
-			return TUIViewDoneMsg{view: TUICommandAPI, err: &api.StatusError{StatusCode: response.StatusCode, Body: string(responseBytes)}}
-		}
-		if response.StatusCode == http.StatusNoContent || method == http.MethodHead {
-			return TUIViewDoneMsg{view: TUICommandAPI, rows: []string{i18n.TranslateFormat(language, "tui.api_status", "status", response.StatusCode)}}
-		}
-		if !strings.Contains(strings.ToLower(response.Header.Get("Content-Type")), "application/json") {
-			if err := api.PersistBinaryResponse(strings.TrimSpace(binaryOutputPath), response.Body); err != nil {
-				return TUIViewDoneMsg{view: TUICommandAPI, err: err}
-			}
-			return TUIViewDoneMsg{view: TUICommandAPI, rows: []string{
-				i18n.TranslateFormat(language, "tui.api_status", "status", response.StatusCode),
-				i18n.TranslateFormat(language, "tui.api_binary_saved", "path", strings.TrimSpace(binaryOutputPath)),
-			}}
-		}
-		responseBytes, err := io.ReadAll(io.LimitReader(response.Body, TUIAPIResponseMaxBytes+1))
-		if err != nil {
-			return TUIViewDoneMsg{view: TUICommandAPI, err: fmt.Errorf("reading API response: %w", err)}
-		}
-		if len(responseBytes) > TUIAPIResponseMaxBytes {
-			return TUIViewDoneMsg{view: TUICommandAPI, err: fmt.Errorf("%s", tuiTranslate(language, "api_response_too_large"))}
-		}
-		if err := apiClient.CaptureIssuedOwnerToken(responseBytes); err != nil {
-			return TUIViewDoneMsg{view: TUICommandAPI, err: err}
-		}
-		if err := api.SaveIssuedLinkedToken(responseBytes, strings.TrimSpace(tokenFilePath)); err != nil {
-			return TUIViewDoneMsg{view: TUICommandAPI, err: err}
-		}
-		redacted, err := redactAPITokenFields(responseBytes)
-		if err != nil {
-			return TUIViewDoneMsg{view: TUICommandAPI, err: fmt.Errorf("redacting API response: %w", err)}
-		}
-		var indented bytes.Buffer
-		if err := json.Indent(&indented, redacted, "", "  "); err != nil {
-			return TUIViewDoneMsg{view: TUICommandAPI, err: fmt.Errorf("formatting API response: %w", err)}
-		}
-		return TUIViewDoneMsg{view: TUICommandAPI, rows: strings.Split(indented.String(), "\n")}
+		return executeTUIAPIRequest(method, apiPath, requestBody, tokenFilePath, binaryOutputPath, language)
 	}
+}
+
+func executeTUIAPIRequest(method, apiPath, requestBody, tokenFilePath, binaryOutputPath, language string) tea.Msg {
+	if apiClient == nil {
+		return TUIViewDoneMsg{view: TUICommandAPI, err: fmt.Errorf("%s", tuiTranslate(language, "error.server_unconfigured"))}
+	}
+	method = strings.ToUpper(strings.TrimSpace(method))
+	if !supportsAPIRequestBody(method) && strings.TrimSpace(requestBody) != "" {
+		return TUIViewDoneMsg{view: TUICommandAPI, err: fmt.Errorf("%s", tuiTranslate(language, "api_body_not_supported"))}
+	}
+	if strings.TrimSpace(requestBody) != "" && !json.Valid([]byte(requestBody)) {
+		return TUIViewDoneMsg{view: TUICommandAPI, err: fmt.Errorf("%s", tuiTranslate(language, "api_body_invalid"))}
+	}
+	var bodyReader io.Reader
+	if strings.TrimSpace(requestBody) != "" {
+		bodyReader = bytes.NewBufferString(requestBody)
+	}
+	response, err := apiClient.DoAPIRequest(method, strings.TrimSpace(apiPath), bodyReader)
+	if err != nil {
+		return TUIViewDoneMsg{view: TUICommandAPI, err: err}
+	}
+	defer func() { _ = response.Body.Close() }()
+	return completeTUIAPIResponse(response, method, tokenFilePath, binaryOutputPath, language)
+}
+
+func completeTUIAPIResponse(response *http.Response, method, tokenFilePath, binaryOutputPath, language string) TUIViewDoneMsg {
+	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
+		return tuiAPIErrorResponse(response, language)
+	}
+	if response.StatusCode == http.StatusNoContent || method == http.MethodHead {
+		row := i18n.TranslateFormat(language, "tui.api_status", "status", response.StatusCode)
+		return TUIViewDoneMsg{view: TUICommandAPI, rows: []string{row}}
+	}
+	if !strings.Contains(strings.ToLower(response.Header.Get("Content-Type")), "application/json") {
+		return persistTUIBinaryResponse(response, binaryOutputPath, language)
+	}
+	return renderTUIAPIJSONResponse(response, tokenFilePath, language)
+}
+
+func tuiAPIErrorResponse(response *http.Response, language string) TUIViewDoneMsg {
+	responseBytes, err := io.ReadAll(io.LimitReader(response.Body, TUIAPIResponseMaxBytes+1))
+	if err != nil {
+		return TUIViewDoneMsg{view: TUICommandAPI, err: fmt.Errorf("%s: %w", i18n.Translate(language, "cli.api.error_response_read"), err)}
+	}
+	if strings.Contains(strings.ToLower(response.Header.Get("Content-Type")), "application/json") {
+		if redacted, redactErr := redactAPITokenFields(responseBytes); redactErr == nil {
+			responseBytes = redacted
+		} else {
+			responseBytes = nil
+		}
+	} else {
+		responseBytes = nil
+	}
+	err = &api.StatusError{StatusCode: response.StatusCode, Body: string(responseBytes)}
+	return TUIViewDoneMsg{view: TUICommandAPI, err: err}
+}
+
+func persistTUIBinaryResponse(response *http.Response, outputPath, language string) TUIViewDoneMsg {
+	outputPath = strings.TrimSpace(outputPath)
+	if err := api.PersistBinaryResponse(outputPath, response.Body); err != nil {
+		return TUIViewDoneMsg{view: TUICommandAPI, err: err}
+	}
+	rows := []string{
+		i18n.TranslateFormat(language, "tui.api_status", "status", response.StatusCode),
+		i18n.TranslateFormat(language, "tui.api_binary_saved", "path", outputPath),
+	}
+	return TUIViewDoneMsg{view: TUICommandAPI, rows: rows}
+}
+
+func renderTUIAPIJSONResponse(response *http.Response, tokenFilePath, language string) TUIViewDoneMsg {
+	responseBytes, err := io.ReadAll(io.LimitReader(response.Body, TUIAPIResponseMaxBytes+1))
+	if err != nil {
+		return TUIViewDoneMsg{view: TUICommandAPI, err: fmt.Errorf("%s: %w", i18n.Translate(language, "cli.api.response_read"), err)}
+	}
+	if len(responseBytes) > TUIAPIResponseMaxBytes {
+		return TUIViewDoneMsg{view: TUICommandAPI, err: fmt.Errorf("%s", tuiTranslate(language, "api_response_too_large"))}
+	}
+	if err := apiClient.CaptureIssuedOwnerToken(responseBytes); err != nil {
+		return TUIViewDoneMsg{view: TUICommandAPI, err: err}
+	}
+	if err := api.SaveIssuedLinkedToken(responseBytes, strings.TrimSpace(tokenFilePath)); err != nil {
+		return TUIViewDoneMsg{view: TUICommandAPI, err: err}
+	}
+	redacted, err := redactAPITokenFields(responseBytes)
+	if err != nil {
+		return TUIViewDoneMsg{view: TUICommandAPI, err: fmt.Errorf("%s: %w", i18n.Translate(language, "cli.api.response_redact"), err)}
+	}
+	var indented bytes.Buffer
+	if err := json.Indent(&indented, redacted, "", "  "); err != nil {
+		return TUIViewDoneMsg{view: TUICommandAPI, err: fmt.Errorf("%s: %w", i18n.Translate(language, "cli.api.response_format"), err)}
+	}
+	return TUIViewDoneMsg{view: TUICommandAPI, rows: strings.Split(indented.String(), "\n")}
 }
 
 func runTUIProbe(engineList, query string, verbose bool, language string) tea.Cmd {
@@ -1409,7 +1738,11 @@ func executeTUISearchWithOptions(searchQuery string, page, limit int, engines []
 // Per AI.md PART 1: Function names MUST reveal intent - "runTUI" is ambiguous
 func runInteractiveTUI() error {
 	for {
-		tuiProgram := tea.NewProgram(createInitialTUIModel(), tea.WithAltScreen())
+		options := []tea.ProgramOption{tea.WithAltScreen()}
+		if tuiMouseSupported() {
+			options = append(options, tea.WithMouseCellMotion())
+		}
+		tuiProgram := tea.NewProgram(createInitialTUIModel(), options...)
 		finalModel, err := tuiProgram.Run()
 		if err != nil {
 			return err
@@ -1429,4 +1762,129 @@ func runInteractiveTUI() error {
 		}
 		initAPIClient()
 	}
+}
+
+func tuiMouseSupported() bool {
+	if cliConfig != nil && !cliConfig.TUI.Mouse {
+		return false
+	}
+	environment := display.DetectDisplayEnv()
+	return environment.IsTerminal && !environment.IsDumbTerminal() && environment.TerminalType != ""
+}
+
+func tuiUnicodeSupported() bool {
+	if cliConfig != nil && !cliConfig.TUI.Unicode {
+		return false
+	}
+	environment := display.DetectDisplayEnv()
+	return environment.IsTerminal && !environment.IsDumbTerminal() && cliConsoleSupportsUnicode()
+}
+
+func tuiSymbol(ascii, unicode string) string {
+	if tuiUnicodeSupported() {
+		return unicode
+	}
+	return ascii
+}
+
+func (m TUIModel) updateTUIMouse(event tea.MouseMsg) (tea.Model, tea.Cmd) {
+	if isTUIMouseVerticalWheel(event) {
+		return m.updateTUIMouseWheel(event)
+	}
+	return m.updateTUIMouseClick(event)
+}
+
+func isTUIMouseVerticalWheel(event tea.MouseMsg) bool {
+	return event.Button == tea.MouseButtonWheelUp || event.Button == tea.MouseButtonWheelDown
+}
+
+func (m TUIModel) updateTUIMouseWheel(event tea.MouseMsg) (tea.Model, tea.Cmd) {
+	direction := 1
+	if event.Button == tea.MouseButtonWheelUp {
+		direction = -1
+	}
+	switch m.activeView {
+	case "menu":
+		m.scrollTUIMenuSelection(direction)
+	case TUICommandSearch:
+		m.scrollTUISearchSelection(direction)
+	default:
+		m.scrollTUIView(direction)
+	}
+	return m, nil
+}
+
+func (m *TUIModel) scrollTUIMenuSelection(direction int) {
+	layout := m.layoutConfig
+	layout.ShowSidebar = false
+	columns, _ := tuiSearchGridDimensions(layout, m.terminalWidth)
+	m.menuIndex += direction * columns
+	if m.menuIndex < 0 {
+		m.menuIndex = 0
+	}
+	if m.menuIndex >= len(tuiCommandOrder) {
+		m.menuIndex = len(tuiCommandOrder) - 1
+	}
+	ensureTUIMenuSelectionVisible(m)
+}
+
+func (m *TUIModel) scrollTUISearchSelection(direction int) {
+	if len(m.searchResults) == 0 {
+		return
+	}
+	m.selectedIndex += direction
+	if m.selectedIndex < 0 {
+		m.selectedIndex = 0
+	}
+	if m.selectedIndex >= len(m.searchResults) {
+		m.selectedIndex = len(m.searchResults) - 1
+	}
+	ensureTUISearchSelectionVisible(m)
+}
+
+func (m *TUIModel) scrollTUIView(direction int) {
+	visibleRows := m.terminalHeight - TUIReservedSpaceForUI
+	if visibleRows < 1 {
+		visibleRows = 1
+	}
+	m.viewScroll += direction
+	maxScroll := len(m.viewRows) - visibleRows
+	if maxScroll < 0 {
+		maxScroll = 0
+	}
+	if m.viewScroll < 0 {
+		m.viewScroll = 0
+	}
+	if m.viewScroll > maxScroll {
+		m.viewScroll = maxScroll
+	}
+}
+
+func (m TUIModel) updateTUIMouseClick(event tea.MouseMsg) (tea.Model, tea.Cmd) {
+	if event.Button != tea.MouseButtonLeft || event.Action != tea.MouseActionPress || m.activeView != "menu" {
+		return m, nil
+	}
+	layout := m.layoutConfig
+	layout.ShowSidebar = false
+	columns, mainWidth := tuiSearchGridDimensions(layout, m.terminalWidth)
+	cellWidth := mainWidth / columns
+	if cellWidth < 1 {
+		cellWidth = 1
+	}
+	headerRows := 0
+	if layout.ShowHeader {
+		headerRows = 2
+	}
+	row := event.Y - headerRows + m.menuScroll
+	column := event.X / cellWidth
+	if row < 0 || column < 0 || column >= columns {
+		return m, nil
+	}
+	index := row*columns + column
+	if index < 0 || index >= len(tuiCommandOrder) {
+		return m, nil
+	}
+	m.menuIndex = index
+	ensureTUIMenuSelectionVisible(&m)
+	return m.enterTUICommandView()
 }

@@ -8,6 +8,12 @@ import (
 	"testing"
 )
 
+func libSQLTestConfig(t *testing.T, cfg DatabaseConfig) DatabaseConfig {
+	t.Helper()
+	cfg.Cache = ReadCacheConfig{Path: privateReadCachePath(t)}
+	return cfg
+}
+
 // ── openLibSQL ────────────────────────────────────────────────────────────────
 
 func TestNewAppDatabase_LibSQL_EmptyURL_ReturnsError(t *testing.T) {
@@ -19,10 +25,10 @@ func TestNewAppDatabase_LibSQL_EmptyURL_ReturnsError(t *testing.T) {
 }
 
 func TestNewAppDatabase_LibSQL_Opens(t *testing.T) {
-	cfg := DatabaseConfig{
+	cfg := libSQLTestConfig(t, DatabaseConfig{
 		Driver: DriverLibSQL,
 		URL:    "libsql://example.turso.io",
-	}
+	})
 	db, err := NewAppDatabase(cfg)
 	if err != nil {
 		t.Fatalf("NewAppDatabase libsql: unexpected error: %v", err)
@@ -34,10 +40,10 @@ func TestNewAppDatabase_LibSQL_Opens(t *testing.T) {
 }
 
 func TestNewAppDatabase_LibSQL_TursoAlias(t *testing.T) {
-	cfg := DatabaseConfig{
+	cfg := libSQLTestConfig(t, DatabaseConfig{
 		Driver: "turso",
 		URL:    "libsql://example.turso.io",
-	}
+	})
 	db, err := NewAppDatabase(cfg)
 	if err != nil {
 		t.Fatalf("NewAppDatabase turso alias: %v", err)
@@ -50,11 +56,11 @@ func TestNewAppDatabase_LibSQL_TursoAlias(t *testing.T) {
 
 func TestNewAppDatabase_LibSQL_WithToken_Opens(t *testing.T) {
 	// Token is appended as ?authToken= when the URL has no query string
-	cfg := DatabaseConfig{
+	cfg := libSQLTestConfig(t, DatabaseConfig{
 		Driver: DriverLibSQL,
 		URL:    "libsql://example.turso.io",
 		Token:  "test-token",
-	}
+	})
 	db, err := NewAppDatabase(cfg)
 	if err != nil {
 		t.Fatalf("NewAppDatabase libsql with token: %v", err)
@@ -64,11 +70,11 @@ func TestNewAppDatabase_LibSQL_WithToken_Opens(t *testing.T) {
 
 func TestNewAppDatabase_LibSQL_TokenWithExistingQuery_Opens(t *testing.T) {
 	// Token is appended as &authToken= when the URL already has a query string
-	cfg := DatabaseConfig{
+	cfg := libSQLTestConfig(t, DatabaseConfig{
 		Driver: DriverLibSQL,
 		URL:    "libsql://example.turso.io?tls=1",
 		Token:  "test-token",
-	}
+	})
 	db, err := NewAppDatabase(cfg)
 	if err != nil {
 		t.Fatalf("NewAppDatabase libsql token with query: %v", err)
@@ -78,16 +84,26 @@ func TestNewAppDatabase_LibSQL_TokenWithExistingQuery_Opens(t *testing.T) {
 
 func TestNewAppDatabase_LibSQL_TokenAlreadyInURL_Opens(t *testing.T) {
 	// Token is NOT re-appended when authToken= is already present in the URL
-	cfg := DatabaseConfig{
+	cfg := libSQLTestConfig(t, DatabaseConfig{
 		Driver: DriverLibSQL,
 		URL:    "libsql://example.turso.io?authToken=existing",
 		Token:  "ignored-token",
-	}
+	})
 	db, err := NewAppDatabase(cfg)
 	if err != nil {
 		t.Fatalf("NewAppDatabase libsql token in URL: %v", err)
 	}
 	defer func() { _ = db.Close() }()
+}
+
+func TestNormalizeLibSQLURLMovesTokenAndRemovesEveryQueryOption(t *testing.T) {
+	url, token, err := normalizeLibSQLURL("libsql://database.turso.io?authToken=url-token&tls=1&unknown=secret", "separate-token")
+	if err != nil {
+		t.Fatalf("normalizeLibSQLURL(): %v", err)
+	}
+	if url != "libsql://database.turso.io" || token != "url-token" {
+		t.Fatalf("normalized libSQL URL=%q token=%q", url, token)
+	}
 }
 
 func TestNewAppDatabase_UnknownDriver_ReturnsError(t *testing.T) {

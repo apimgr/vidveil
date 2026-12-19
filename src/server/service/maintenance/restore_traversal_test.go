@@ -185,7 +185,7 @@ func TestLoadRestoreArchiveRejectsTraversal(t *testing.T) {
 
 func TestLoadRestoreArchiveRejectsSpecialIgnoredEntries(t *testing.T) {
 	for _, test := range []struct {
-		name string
+		name     string
 		typeflag byte
 	}{
 		{name: "symbolic link", typeflag: tar.TypeSymlink},

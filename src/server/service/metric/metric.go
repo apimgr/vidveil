@@ -22,16 +22,16 @@ import (
 	"sync"
 	"time"
 
-	"github.com/go-chi/chi/v5"
-	"github.com/prometheus/client_golang/prometheus"
-	"github.com/prometheus/client_golang/prometheus/promauto"
-	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/apimgr/vidveil/src/common/authpad"
 	"github.com/apimgr/vidveil/src/common/dbstore"
 	"github.com/apimgr/vidveil/src/common/i18n"
 	"github.com/apimgr/vidveil/src/common/outsan"
 	"github.com/apimgr/vidveil/src/config"
 	"github.com/apimgr/vidveil/src/server/service/logging"
+	"github.com/go-chi/chi/v5"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promauto"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 	gocpu "github.com/shirou/gopsutil/v4/cpu"
 	godisk "github.com/shirou/gopsutil/v4/disk"
 	gomem "github.com/shirou/gopsutil/v4/mem"
@@ -50,6 +50,16 @@ func requestMetricPath(r *http.Request) string {
 		return routePatternParameter.ReplaceAllString(pattern, ":id")
 	}
 	return "/:unmatched"
+}
+
+func normalizeHTTPMethod(method string) string {
+	switch method {
+	case http.MethodGet, http.MethodPost, http.MethodPut, http.MethodDelete,
+		http.MethodPatch, http.MethodOptions, http.MethodHead:
+		return method
+	default:
+		return "OTHER"
+	}
 }
 
 func ConfigureHTTPBuckets(duration, size []float64) error {
@@ -681,64 +691,78 @@ func serviceFromRequest(r *http.Request) string {
 // The SAME handler is mounted at every alias route — callers never redirect.
 func ServiceHandler(appConfig *config.AppConfig, logger *logging.AppLogger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if appConfig == nil || !appConfig.Server.Metrics.Enabled {
-			http.NotFound(w, r)
+		serveConfiguredMetrics(w, r, appConfig, logger)
+	}
+}
+
+func serveConfiguredMetrics(w http.ResponseWriter, r *http.Request, appConfig *config.AppConfig, logger *logging.AppLogger) {
+	if appConfig == nil || !appConfig.Server.Metrics.Enabled {
+		http.NotFound(w, r)
+		return
+	}
+	service := serviceFromRequest(r)
+	token, ok := metricsServiceToken(appConfig.Server.Metrics, service)
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	if !appConfig.Server.Metrics.Auth.AllowUnauthenticated {
+		response, authorized := authorizeMetricsService(w, r, token)
+		w = response
+		defer response.Finish()
+		if !authorized {
 			return
 		}
-		cfg := appConfig.Server.Metrics
+	}
+	serveMetricsService(w, r, service, logger)
+}
 
-		service := serviceFromRequest(r)
+func metricsServiceToken(cfg config.MetricsConfig, service string) (string, bool) {
+	switch service {
+	case "prometheus":
+		return cfg.Auth.Tokens.Prometheus, true
+	case "grafana":
+		return cfg.Auth.Tokens.Grafana, true
+	case "loki":
+		return cfg.Auth.Tokens.Loki, true
+	default:
+		return "", false
+	}
+}
 
-		var token string
-		switch service {
-		case "prometheus":
-			token = cfg.Auth.Tokens.Prometheus
-		case "grafana":
-			token = cfg.Auth.Tokens.Grafana
-		case "loki":
-			token = cfg.Auth.Tokens.Loki
-		default:
-			http.NotFound(w, r)
-			return
-		}
+func authorizeMetricsService(w http.ResponseWriter, r *http.Request, token string) (*authpad.ResponseWriter, bool) {
+	start := time.Now()
+	response := authpad.WrapResponse(w, start)
+	deny := func() {
+		authpad.Wait(start)
+		response.WriteHeader(http.StatusForbidden)
+	}
+	if token == "" {
+		RecordAuthAttempt(r, "metrics_token", "failure")
+		deny()
+		return response, false
+	}
+	header := r.Header.Get("Authorization")
+	expected := "Bearer " + token
+	providedHash := sha256.Sum256([]byte(header))
+	expectedHash := sha256.Sum256([]byte(expected))
+	if subtle.ConstantTimeCompare(providedHash[:], expectedHash[:]) != 1 {
+		RecordAuthAttempt(r, "metrics_token", "failure")
+		deny()
+		return response, false
+	}
+	RecordAuthAttempt(r, "metrics_token", "success")
+	return response, true
+}
 
-		if !cfg.Auth.AllowUnauthenticated {
-			start := time.Now()
-			response := authpad.WrapResponse(w, start)
-			w = response
-			defer response.Finish()
-			deny := func() {
-				authpad.Wait(start)
-				w.WriteHeader(http.StatusForbidden)
-			}
-			// Empty token = that service disabled per AI.md PART 20.
-			if token == "" {
-				RecordAuthAttempt(r, "metrics_token", "failure")
-				deny()
-				return
-			}
-			// Header only — query-string tokens are forbidden (they leak into
-			// access logs and reverse-proxy logs).
-			header := r.Header.Get("Authorization")
-			expected := "Bearer " + token
-			providedHash := sha256.Sum256([]byte(header))
-			expectedHash := sha256.Sum256([]byte(expected))
-			if subtle.ConstantTimeCompare(providedHash[:], expectedHash[:]) != 1 {
-				RecordAuthAttempt(r, "metrics_token", "failure")
-				deny()
-				return
-			}
-			RecordAuthAttempt(r, "metrics_token", "success")
-		}
-
-		switch service {
-		case "prometheus":
-			promhttp.Handler().ServeHTTP(w, r)
-		case "grafana":
-			serveGrafanaDashboard(w, r)
-		case "loki":
-			serveLokiDeliveryStatus(w, r, logger)
-		}
+func serveMetricsService(w http.ResponseWriter, r *http.Request, service string, logger *logging.AppLogger) {
+	switch service {
+	case "prometheus":
+		promhttp.Handler().ServeHTTP(w, r)
+	case "grafana":
+		serveGrafanaDashboard(w, r)
+	case "loki":
+		serveLokiDeliveryStatus(w, r, logger)
 	}
 }
 
@@ -807,80 +831,28 @@ type grafanaGridPos struct {
 	Y int `json:"y"`
 }
 
+type grafanaPanelSpec struct {
+	title string
+	expr  string
+}
+
 // buildGrafanaDashboard assembles the panel set, one per metrics category
 // (App, HTTP, Database, Cache, Scheduler, System, Business) per AI.md PART 20.
 func buildGrafanaDashboard() map[string]interface{} {
-	type panelSpec struct {
-		title string
-		expr  string
-	}
-	specs := []panelSpec{
-		{"Application Info", "vidveil_app_info"},
-		{"Application Uptime", "vidveil_app_uptime_seconds"},
-		{"Application Start Time", "vidveil_app_start_timestamp"},
-		{"HTTP Requests Total", "rate(vidveil_http_requests_total[5m])"},
-		{"HTTP Request Duration", "histogram_quantile(0.95, rate(vidveil_http_request_duration_seconds_bucket[5m]))"},
-		{"HTTP Request Bytes", "rate(vidveil_http_request_size_bytes_sum[5m])"},
-		{"HTTP Response Bytes", "rate(vidveil_http_response_size_bytes_sum[5m])"},
-		{"Active HTTP Requests", "vidveil_http_active_requests"},
-		{"Database Queries Total", "rate(vidveil_db_queries_total[5m])"},
-		{"Database Query Duration", "histogram_quantile(0.95, rate(vidveil_db_query_duration_seconds_bucket[5m]))"},
-		{"Database Errors Total", "rate(vidveil_db_errors_total[5m])"},
-		{"Database Connections Open", "vidveil_db_connections_open"},
-		{"Database Connections In Use", "vidveil_db_connections_in_use"},
-		{"Database Write Wait", "histogram_quantile(0.95, rate(vidveil_db_write_wait_seconds_bucket[5m]))"},
-		{"Database Busy Retries", "rate(vidveil_db_busy_total[5m])"},
-		{"Cache Hit Ratio", "rate(vidveil_cache_hits_total[5m]) / (rate(vidveil_cache_hits_total[5m]) + rate(vidveil_cache_misses_total[5m]))"},
-		{"Cache Size", "vidveil_cache_size"},
-		{"Cache Bytes", "vidveil_cache_bytes"},
-		{"Cache Evictions", "rate(vidveil_cache_evictions_total[5m])"},
-		{"Scheduler Tasks Total", "rate(vidveil_scheduler_tasks_total[5m])"},
-		{"Scheduler Task Duration", "histogram_quantile(0.95, rate(vidveil_scheduler_task_duration_seconds_bucket[5m]))"},
-		{"Scheduler Tasks Running", "vidveil_scheduler_tasks_running"},
-		{"Scheduler Last Run", "vidveil_scheduler_last_run_timestamp"},
-		{"System CPU Usage", "vidveil_system_cpu_usage_percent"},
-		{"System Memory Usage", "vidveil_system_memory_usage_percent"},
-		{"System Memory Used", "vidveil_system_memory_used_bytes"},
-		{"System Memory Total", "vidveil_system_memory_total_bytes"},
-		{"System Disk Usage", "vidveil_system_disk_usage_percent"},
-		{"System Disk Used", "vidveil_system_disk_used_bytes"},
-		{"System Disk Total", "vidveil_system_disk_total_bytes"},
-		{"Go Goroutines", "vidveil_go_goroutines"},
-		{"Go Heap Allocation", "vidveil_go_mem_alloc_bytes"},
-		{"Go Runtime Memory", "vidveil_go_mem_sys_bytes"},
-		{"Go GC Runs", "rate(vidveil_go_gc_runs_total[5m])"},
-		{"Go GC Pause Time", "rate(vidveil_go_gc_pause_total_seconds[5m])"},
-		{"Authentication Attempts", "rate(vidveil_auth_attempts_total[5m])"},
-		{"Active Owner Tokens", "vidveil_owner_tokens_active"},
-		{"Rate Limited Requests", "rate(vidveil_ratelimit_requests_total{status=\"limited\"}[5m])"},
-		{"Rate Limit Blocks", "rate(vidveil_ratelimit_blocked_total[5m])"},
-		{"Blocked Contact Submissions", "rate(vidveil_contact_blocked_total[5m])"},
-		{"Tor State", "vidveil_tor_running"},
-		{"Tor Enabled", "vidveil_tor_enabled"},
-		{"Tor Circuit Established", "vidveil_tor_circuit_established"},
-		{"Tor Requests", "rate(vidveil_tor_requests_total[5m])"},
-		{"Search Queries Total", "rate(vidveil_search_queries_total[5m])"},
-		{"Search Duration", "histogram_quantile(0.95, rate(vidveil_search_duration_seconds_bucket[5m]))"},
-		{"Search Results (p95)", "histogram_quantile(0.95, rate(vidveil_search_results_bucket[5m]))"},
-		{"Engine Requests", "rate(vidveil_engine_requests_total[5m])"},
-		{"Engine Errors", "rate(vidveil_engine_errors_total[5m])"},
-		{"Engine Response Time", "histogram_quantile(0.95, rate(vidveil_engine_response_time_seconds_bucket[5m]))"},
-	}
-
+	specs := grafanaPanelSpecs()
 	panels := make([]grafanaPanel, 0, len(specs))
-	for i, s := range specs {
+	for i, spec := range specs {
 		panels = append(panels, grafanaPanel{
 			ID:         i + 1,
-			Title:      s.title,
-			Type:       grafanaPanelType(s.title),
+			Title:      spec.title,
+			Type:       grafanaPanelType(spec.title),
 			Datasource: map[string]string{"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
 			Targets: []grafanaTarget{
-				{Expr: s.expr, LegendFormat: s.title, RefID: "A"},
+				{Expr: spec.expr, LegendFormat: spec.title, RefID: "A"},
 			},
 			GridPos: grafanaGridPos{H: 8, W: 12, X: (i % 2) * 12, Y: (i / 2) * 8},
 		})
 	}
-
 	return map[string]interface{}{
 		"__inputs": []map[string]interface{}{
 			{
@@ -905,6 +877,84 @@ func buildGrafanaDashboard() map[string]interface{} {
 			"from": "now-6h",
 			"to":   "now",
 		},
+	}
+}
+
+func grafanaPanelSpecs() []grafanaPanelSpec {
+	specs := append(grafanaApplicationPanelSpecs(), grafanaHTTPDatabasePanelSpecs()...)
+	specs = append(specs, grafanaCacheSchedulerPanelSpecs()...)
+	specs = append(specs, grafanaSystemBusinessPanelSpecs()...)
+	return specs
+}
+
+func grafanaApplicationPanelSpecs() []grafanaPanelSpec {
+	return []grafanaPanelSpec{
+		{"Application Info", "vidveil_app_info"},
+		{"Application Uptime", "vidveil_app_uptime_seconds"},
+		{"Application Start Time", "vidveil_app_start_timestamp"},
+	}
+}
+
+func grafanaHTTPDatabasePanelSpecs() []grafanaPanelSpec {
+	return []grafanaPanelSpec{
+		{"HTTP Requests Total", "rate(vidveil_http_requests_total[5m])"},
+		{"HTTP Request Duration", "histogram_quantile(0.95, rate(vidveil_http_request_duration_seconds_bucket[5m]))"},
+		{"HTTP Request Bytes", "rate(vidveil_http_request_size_bytes_sum[5m])"},
+		{"HTTP Response Bytes", "rate(vidveil_http_response_size_bytes_sum[5m])"},
+		{"Active HTTP Requests", "vidveil_http_active_requests"},
+		{"Database Queries Total", "rate(vidveil_db_queries_total[5m])"},
+		{"Database Query Duration", "histogram_quantile(0.95, rate(vidveil_db_query_duration_seconds_bucket[5m]))"},
+		{"Database Errors Total", "rate(vidveil_db_errors_total[5m])"},
+		{"Database Connections Open", "vidveil_db_connections_open"},
+		{"Database Connections In Use", "vidveil_db_connections_in_use"},
+		{"Database Write Wait", "histogram_quantile(0.95, rate(vidveil_db_write_wait_seconds_bucket[5m]))"},
+		{"Database Busy Retries", "rate(vidveil_db_busy_total[5m])"},
+	}
+}
+
+func grafanaCacheSchedulerPanelSpecs() []grafanaPanelSpec {
+	return []grafanaPanelSpec{
+		{"Cache Hit Ratio", "rate(vidveil_cache_hits_total[5m]) / (rate(vidveil_cache_hits_total[5m]) + rate(vidveil_cache_misses_total[5m]))"},
+		{"Cache Size", "vidveil_cache_size"},
+		{"Cache Bytes", "vidveil_cache_bytes"},
+		{"Cache Evictions", "rate(vidveil_cache_evictions_total[5m])"},
+		{"Scheduler Tasks Total", "rate(vidveil_scheduler_tasks_total[5m])"},
+		{"Scheduler Task Duration", "histogram_quantile(0.95, rate(vidveil_scheduler_task_duration_seconds_bucket[5m]))"},
+		{"Scheduler Tasks Running", "vidveil_scheduler_tasks_running"},
+		{"Scheduler Last Run", "vidveil_scheduler_last_run_timestamp"},
+	}
+}
+
+func grafanaSystemBusinessPanelSpecs() []grafanaPanelSpec {
+	return []grafanaPanelSpec{
+		{"System CPU Usage", "vidveil_system_cpu_usage_percent"},
+		{"System Memory Usage", "vidveil_system_memory_usage_percent"},
+		{"System Memory Used", "vidveil_system_memory_used_bytes"},
+		{"System Memory Total", "vidveil_system_memory_total_bytes"},
+		{"System Disk Usage", "vidveil_system_disk_usage_percent"},
+		{"System Disk Used", "vidveil_system_disk_used_bytes"},
+		{"System Disk Total", "vidveil_system_disk_total_bytes"},
+		{"Go Goroutines", "vidveil_go_goroutines"},
+		{"Go Heap Allocation", "vidveil_go_mem_alloc_bytes"},
+		{"Go Runtime Memory", "vidveil_go_mem_sys_bytes"},
+		{"Go GC Runs", "rate(vidveil_go_gc_runs_total[5m])"},
+		{"Go GC Pause Time", "rate(vidveil_go_gc_pause_total_seconds[5m])"},
+		{"Authentication Attempts", "rate(vidveil_auth_attempts_total[5m])"},
+		{"Active Owner Tokens", "vidveil_owner_tokens_active"},
+		{"Remote Log Events Dropped", "rate(vidveil_remote_log_dropped_events_total[5m])"},
+		{"Rate Limited Requests", "rate(vidveil_ratelimit_requests_total{status=\"limited\"}[5m])"},
+		{"Rate Limit Blocks", "rate(vidveil_ratelimit_blocked_total[5m])"},
+		{"Blocked Contact Submissions", "rate(vidveil_contact_blocked_total[5m])"},
+		{"Tor State", "vidveil_tor_running"},
+		{"Tor Enabled", "vidveil_tor_enabled"},
+		{"Tor Circuit Established", "vidveil_tor_circuit_established"},
+		{"Tor Requests", "rate(vidveil_tor_requests_total[5m])"},
+		{"Search Queries Total", "rate(vidveil_search_queries_total[5m])"},
+		{"Search Duration", "histogram_quantile(0.95, rate(vidveil_search_duration_seconds_bucket[5m]))"},
+		{"Search Results (p95)", "histogram_quantile(0.95, rate(vidveil_search_results_bucket[5m]))"},
+		{"Engine Requests", "rate(vidveil_engine_requests_total[5m])"},
+		{"Engine Errors", "rate(vidveil_engine_errors_total[5m])"},
+		{"Engine Response Time", "histogram_quantile(0.95, rate(vidveil_engine_response_time_seconds_bucket[5m]))"},
 	}
 }
 
@@ -1042,7 +1092,7 @@ func InstrumentMiddleware(next http.Handler) http.Handler {
 			if !completed && !sw.wroteHeader {
 				sw.status = http.StatusInternalServerError
 			}
-			method := r.Method
+			method := normalizeHTTPMethod(r.Method)
 			path := requestMetricPath(r)
 			status := strconv.Itoa(sw.status)
 			HTTPRequestsTotal.WithLabelValues(method, path, status).Inc()

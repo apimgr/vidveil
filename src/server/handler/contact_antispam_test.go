@@ -11,6 +11,22 @@ import (
 	"time"
 )
 
+func TestContactBooleanValueUsesSharedFlexibleParser(t *testing.T) {
+	for _, test := range []struct {
+		value string
+		want  bool
+	}{
+		{value: "oui", want: true},
+		{value: "affirmative", want: true},
+		{value: "nein", want: false},
+		{value: "maybe", want: false},
+	} {
+		if got := contactBoolValue(test.value); got != test.want {
+			t.Errorf("contactBoolValue(%q) = %t, want %t", test.value, got, test.want)
+		}
+	}
+}
+
 func TestContactFormTokenRejectsForgery(t *testing.T) {
 	h, _ := newSecurityTestHandler(t)
 	h.appConfig.Server.Pages.Contact.Antispam.MinFillSeconds = 0
@@ -152,6 +168,72 @@ func TestContactShapeRejectsHeaderInjection(t *testing.T) {
 	if got := h.contactShapeError(r, false); got != "shape" {
 		t.Fatalf("shape error = %q, want shape", got)
 	}
+}
+
+func TestContactShapeSeparatesAPIAndBrowserOnlyFields(t *testing.T) {
+	h := NewServerHandler(nil)
+	base := url.Values{
+		"name": {"Alice"}, "email": {"alice@example.test"}, "subject": {"hello"},
+		"message": {"world"}, "type": {"privacy"}, "request_kind": {"access"},
+		"form_token": {"token"}, "captcha_id": {"challenge"}, "captcha_answer": {"42"},
+	}
+
+	apiRequest := httptest.NewRequest(http.MethodPost, "/api/v1/server/contact", strings.NewReader(""))
+	apiRequest.Form = cloneContactForm(base)
+	if got := h.contactShapeError(apiRequest, false); got != "" {
+		t.Fatalf("valid API contact shape error = %q", got)
+	}
+	for _, field := range []string{"csrf_token", "g-recaptcha-response", "h-captcha-response", "website", "security_id"} {
+		apiRequest := httptest.NewRequest(http.MethodPost, "/api/v1/server/contact", strings.NewReader(""))
+		apiRequest.Form = cloneContactForm(base)
+		apiRequest.Form.Set(field, "unexpected")
+		if field == "security_id" {
+			apiRequest.PostForm = url.Values{"security_id": {"unexpected"}}
+		}
+		if got := h.contactShapeError(apiRequest, false); got != "shape" {
+			t.Errorf("API field %q shape error = %q, want shape", field, got)
+		}
+	}
+
+	webRequest := httpRequestForContact()
+	webRequest.Form = cloneContactForm(base)
+	webRequest.Form.Set("csrf_token", "csrf")
+	webRequest.Form.Set("website", "")
+	webRequest.Form.Set("g-recaptcha-response", "provider-proof")
+	if got := h.contactShapeError(webRequest, false); got != "" {
+		t.Errorf("valid browser contact shape error = %q", got)
+	}
+}
+
+func TestSecurityContactShapeUsesSecurityFieldsWithoutGenericTypeOrMessage(t *testing.T) {
+	h := NewServerHandler(nil)
+	base := url.Values{
+		"name": {"Researcher"}, "email": {"researcher@example.test"}, "security_id": {"valid"},
+		"component": {"API"}, "severity": {"high"}, "summary": {"Report title"},
+		"steps": {"Reproduction steps"}, "impact": {"Impact"},
+		"credit_preference": {"anonymous"}, "disclosure_agreement": {"true"},
+	}
+	request := httptest.NewRequest(http.MethodPost, "/server/contact?security_id=valid", strings.NewReader(""))
+	request.Form = cloneContactForm(base)
+	if got := h.contactShapeError(request, true); got != "" {
+		t.Fatalf("valid security report shape error = %q", got)
+	}
+	for _, field := range []string{"type", "subject", "message"} {
+		request := httptest.NewRequest(http.MethodPost, "/server/contact?security_id=valid", strings.NewReader(""))
+		request.Form = cloneContactForm(base)
+		request.Form.Set(field, "unexpected")
+		if got := h.contactShapeError(request, true); got != "shape" {
+			t.Errorf("security form field %q shape error = %q, want shape", field, got)
+		}
+	}
+}
+
+func cloneContactForm(values url.Values) url.Values {
+	cloned := make(url.Values, len(values))
+	for key, entries := range values {
+		cloned[key] = append([]string(nil), entries...)
+	}
+	return cloned
 }
 
 func TestContactAbuseStateMapsRemainBounded(t *testing.T) {

@@ -15,6 +15,7 @@
             <h1 class="page-title">{{ t "prefs.title" }}</h1>
             <p class="page-lead">{{ t "help.preferences_storage" }}</p>
         </header>
+        {{if .ConsentRequiredNotice}}<div class="alert alert-info" role="status" aria-live="polite">{{ t "prefs.consent_required" }} <a href="#consent-heading">{{ t "privacy.cookie_preferences" }}</a></div>{{end}}
         {{/* The native form is the source of preference writes and works without JavaScript. */}}
         <form id="preferences-form" method="post" action="{{ path "/server/preferences" }}" data-managed="true" data-return-to="{{.ReturnTo}}"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
             {{if .ReturnTo}}<input type="hidden" name="redirect" value="{{.ReturnTo}}">{{end}}
@@ -222,15 +223,21 @@
             </section>
 
             <div class="form-actions">
-                <button type="submit" class="primary" id="preferences-save-btn">{{ t "prefs.save" }}</button>
-                <a class="btn-secondary" href="{{.CancelURL}}">{{ t "action.cancel" }}</a>
-                <button type="button" popovertarget="reset-preferences-popover">{{ t "prefs.reset" }}</button>
+                <a class="btn btn-secondary" href="{{.CancelURL}}">{{ t "action.cancel" }}</a>
+                <button type="submit" class="btn btn-primary" id="preferences-save-btn">{{ t "prefs.save" }}</button>
+            </div>
+            <div class="preferences-reset-action">
+                <button type="button" class="btn btn-ghost" popovertarget="reset-preferences-popover">{{ t "prefs.reset" }}</button>
             </div>
             <div id="reset-preferences-popover" popover class="preferences-reset-popover">
-                <h2>{{ t "prefs.reset_confirm_title" }}</h2>
-                <p>{{ t "prefs.reset_confirm_body" }}</p>
-                <button type="button" popovertarget="reset-preferences-popover" popovertargetaction="hide">{{ t "action.cancel" }}</button>
-                <button type="submit" name="action" value="reset" class="btn-danger">{{ t "prefs.reset_confirm_action" }}</button>
+                <section class="section-card" aria-labelledby="reset-preferences-heading">
+                    <h2 class="section-card-title" id="reset-preferences-heading">{{ t "prefs.reset_confirm_title" }}</h2>
+                    <p>{{ t "prefs.reset_confirm_body" }}</p>
+                    <div class="form-actions">
+                        <button type="button" class="btn btn-secondary" popovertarget="reset-preferences-popover" popovertargetaction="hide">{{ t "action.cancel" }}</button>
+                        <button type="submit" name="action" value="reset" class="btn btn-danger">{{ t "prefs.reset_confirm_action" }}</button>
+                    </div>
+                </section>
             </div>
         </form>
         <section class="section-card" aria-labelledby="more-preferences-heading">

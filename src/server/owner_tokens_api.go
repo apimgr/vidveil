@@ -33,6 +33,13 @@ import (
 
 const ownerTokenRevealCookie = "vidveil_token_view"
 
+func (s *Server) setTokenRevocationClearSiteData(w http.ResponseWriter, logout bool) {
+	if s.appConfig == nil || !s.appConfig.Web.Headers.ClearSiteDataOnTokenRevocation {
+		return
+	}
+	w.Header().Set("Clear-Site-Data", httputil.ClearSiteDataHeader(logout && s.appConfig.Web.Headers.ClearSiteDataExecutionContexts))
+}
+
 func (s *Server) ownerTokenPrincipal(w http.ResponseWriter, r *http.Request, actionSensitive ...bool) (apitoken.Principal, bool) {
 	w.Header().Set("Cache-Control", "no-store")
 	path := r.URL.Path
@@ -125,9 +132,9 @@ func (s *Server) ownerTokenCookieMiddleware(next http.Handler) http.Handler {
 					principal, authErr = s.tokenManager.Authenticate(r.Context(), cookie.Value)
 				}
 				if authErr == nil && principal.Kind == "primary" {
-					s.setOwnerTokenCookie(w, cookie.Value)
+					s.setOwnerTokenCookie(w, r, cookie.Value)
 				} else {
-					http.SetCookie(w, &http.Cookie{Name: ownerTokenCookieName, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: true, SameSite: http.SameSiteStrictMode})
+					http.SetCookie(w, &http.Cookie{Name: ownerTokenCookieName, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: !urlvar.IsI2PRequest(r), SameSite: http.SameSiteStrictMode})
 				}
 			}
 		}
@@ -152,7 +159,7 @@ func (s *Server) ownerTokenWebPrincipal(w http.ResponseWriter, r *http.Request, 
 		if sensitive && !s.allowStrictTokenAction(w, "ip:"+urlvar.ResolveClientIP(r)) {
 			return apitoken.Principal{}, false
 		}
-		http.SetCookie(w, &http.Cookie{Name: apitoken.OwnerCookieName, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: true, SameSite: http.SameSiteStrictMode})
+		http.SetCookie(w, &http.Cookie{Name: apitoken.OwnerCookieName, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: !urlvar.IsI2PRequest(r), SameSite: http.SameSiteStrictMode})
 		http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.forbidden"), http.StatusForbidden)
 		return apitoken.Principal{}, false
 	}
@@ -163,12 +170,12 @@ func (s *Server) ownerTokenWebPrincipal(w http.ResponseWriter, r *http.Request, 
 	return principal, true
 }
 
-func (s *Server) setOwnerTokenCookie(w http.ResponseWriter, raw string) {
+func (s *Server) setOwnerTokenCookie(w http.ResponseWriter, r *http.Request, raw string) {
 	maxAge := 365 * 24 * 60 * 60
 	if s.appConfig != nil {
 		maxAge = apitoken.CookieMaxAge(s.appConfig.Server.Tokens.CookieMaxAge)
 	}
-	http.SetCookie(w, &http.Cookie{Name: apitoken.OwnerCookieName, Value: raw, Path: "/", MaxAge: maxAge, HttpOnly: true, Secure: true, SameSite: http.SameSiteStrictMode})
+	http.SetCookie(w, &http.Cookie{Name: apitoken.OwnerCookieName, Value: raw, Path: "/", MaxAge: maxAge, HttpOnly: true, Secure: !urlvar.IsI2PRequest(r), SameSite: http.SameSiteStrictMode})
 }
 
 func (s *Server) redirectOwnerTokenReveal(w http.ResponseWriter, r *http.Request, id string, primary bool, notice string) {
@@ -212,7 +219,8 @@ func (s *Server) redirectOwnerTokenRevealTo(w http.ResponseWriter, r *http.Reque
 			fragment = "#token-" + id
 		}
 	}
-	target := urlvar.BuildPageURL(r, targetPath)
+	pathPrefix := strings.TrimRight(urlvar.GetPathPrefix(r), "/")
+	target := pathPrefix + targetPath
 	if notice != "" {
 		target += "?notice=" + url.QueryEscape(notice)
 	}
@@ -294,7 +302,7 @@ func (s *Server) validateOwnerTokenRevealCookie(ctx context.Context, value, targ
 
 func (s *Server) ownerTokenWebForget(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	http.SetCookie(w, &http.Cookie{Name: apitoken.OwnerCookieName, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: true, SameSite: http.SameSiteStrictMode})
+	http.SetCookie(w, &http.Cookie{Name: apitoken.OwnerCookieName, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: !urlvar.IsI2PRequest(r), SameSite: http.SameSiteStrictMode})
 	http.Redirect(w, r, urlvar.BuildPageURL(r, "/server/preferences/tokens")+"#primary", http.StatusSeeOther)
 }
 
@@ -321,7 +329,7 @@ func (s *Server) ownerTokenWebRotatePrimary(w http.ResponseWriter, r *http.Reque
 		s.ownerTokenOperationError(w, r, err)
 		return
 	}
-	s.setOwnerTokenCookie(w, issued.Token)
+	s.setOwnerTokenCookie(w, r, issued.Token)
 	s.auditOwnerToken("token.rotated", principal.OwnerID, issued.Prefix, r)
 	s.redirectOwnerTokenReveal(w, r, "", true, "token-rotated")
 }
@@ -350,8 +358,8 @@ func (s *Server) ownerTokenWebRevokePrimary(w http.ResponseWriter, r *http.Reque
 			"tokens": counts.Tokens, "resources": counts.Resources, "source": "web",
 		})
 	}
-	http.SetCookie(w, &http.Cookie{Name: apitoken.OwnerCookieName, Value: "", Path: "/", MaxAge: 0, HttpOnly: true, Secure: true, SameSite: http.SameSiteStrictMode})
-	w.Header().Set("Clear-Site-Data", `"storage"`)
+	http.SetCookie(w, &http.Cookie{Name: apitoken.OwnerCookieName, Value: "", Path: "/", MaxAge: 0, HttpOnly: true, Secure: !urlvar.IsI2PRequest(r), SameSite: http.SameSiteStrictMode})
+	s.setTokenRevocationClearSiteData(w, true)
 	http.Redirect(w, r, urlvar.BuildPageURL(r, "/server/preferences/tokens"), http.StatusSeeOther)
 }
 
@@ -387,7 +395,7 @@ func (s *Server) ownerTokenWebLinkedID(w http.ResponseWriter, r *http.Request, s
 	if !ok {
 		return apitoken.Principal{}, "", false
 	}
-	id := httputil.PathTextValue(chi.URLParam(r, "id"))
+	id := httputil.PathTextValue(chi.URLParam(r, "token_id"))
 	parsed, err := uuid.Parse(id)
 	if err != nil || parsed.Version() != 7 {
 		http.NotFound(w, r)
@@ -475,6 +483,7 @@ func (s *Server) ownerTokenWebRevokeLinked(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	s.auditOwnerToken("token.revoked", principal.OwnerID, prefix, r)
+	s.setTokenRevocationClearSiteData(w, false)
 	http.Redirect(w, r, urlvar.BuildPageURL(r, "/server/preferences/tokens")+"?notice=token-revoked#token-"+id, http.StatusSeeOther)
 }
 
@@ -487,20 +496,11 @@ func (s *Server) ownerTokenRestore(w http.ResponseWriter, r *http.Request) {
 	if !s.allowStrictTokenAction(w, "ip:"+urlvar.ResolveClientIP(r)) {
 		return
 	}
-	if err := r.ParseForm(); err != nil {
-		handler.SendLocalizedError(w, r, "BAD_REQUEST", "error.invalid_input")
+	targetToken, currentToken, ok := s.ownerTokenRestoreForm(w, r)
+	if !ok {
 		return
 	}
-	targetToken := strings.TrimSpace(httputil.FormTextValue(r, "token"))
-	currentToken := ""
-	if cookie, err := r.Cookie(ownerTokenCookieName); err == nil {
-		currentToken = cookie.Value
-	}
-	maxLinked := 25
-	if s.appConfig != nil {
-		maxLinked = s.appConfig.Server.Tokens.MaxLinked
-	}
-	result, err := s.tokenManager.Restore(r.Context(), targetToken, currentToken, maxLinked)
+	result, err := s.restoreOwnerToken(r, targetToken, currentToken)
 	var limitErr *apitoken.RestoreLinkedTokenLimitError
 	limitExceeded := errors.As(err, &limitErr)
 	status := "failure"
@@ -509,20 +509,59 @@ func (s *Server) ownerTokenRestore(w http.ResponseWriter, r *http.Request) {
 	}
 	svcmetrics.RecordAuthAttempt(r, "owner_token", status)
 	if limitExceeded {
-		query := url.Values{
-			"notice": {"restore-limit"},
-			"count":  {strconv.Itoa(limitErr.Count)},
-			"limit":  {strconv.Itoa(limitErr.Limit)},
-		}
-		location := urlvar.BuildPageURL(r, "/server/preferences/tokens?"+query.Encode()+"#primary")
-		http.Redirect(w, r, location, http.StatusSeeOther)
+		s.redirectOwnerTokenRestoreLimit(w, r, limitErr)
 		return
 	}
-	if err != nil || result.Primary.Kind != "primary" {
-		handler.SendLocalizedError(w, r, "FORBIDDEN", "error.forbidden")
+	if !s.ownerTokenRestoreSucceeded(w, r, result, err) {
 		return
 	}
-	s.setOwnerTokenCookie(w, targetToken)
+	s.finishOwnerTokenRestore(w, r, targetToken, result)
+}
+
+func (s *Server) ownerTokenRestoreForm(w http.ResponseWriter, r *http.Request) (string, string, bool) {
+	if err := r.ParseForm(); err != nil {
+		handler.SendLocalizedError(w, r, "BAD_REQUEST", "error.invalid_input")
+		return "", "", false
+	}
+	targetToken := strings.TrimSpace(httputil.FormTextValue(r, "token"))
+	currentToken := ""
+	if cookie, err := r.Cookie(ownerTokenCookieName); err == nil {
+		currentToken = cookie.Value
+	}
+	return targetToken, currentToken, true
+}
+
+func (s *Server) restoreOwnerToken(r *http.Request, targetToken, currentToken string) (apitoken.RestoreResult, error) {
+	maxLinked := 25
+	if s.appConfig != nil {
+		maxLinked = s.appConfig.Server.Tokens.MaxLinked
+	}
+	return s.tokenManager.Restore(r.Context(), targetToken, currentToken, maxLinked)
+}
+
+func (s *Server) redirectOwnerTokenRestoreLimit(w http.ResponseWriter, r *http.Request, limitErr *apitoken.RestoreLinkedTokenLimitError) {
+	query := url.Values{
+		"notice": {"restore-limit"},
+		"count":  {strconv.Itoa(limitErr.Count)},
+		"limit":  {strconv.Itoa(limitErr.Limit)},
+	}
+	location := urlvar.BuildPageURL(r, "/server/preferences/tokens?"+query.Encode()+"#primary")
+	http.Redirect(w, r, location, http.StatusSeeOther)
+}
+
+func (s *Server) ownerTokenRestoreSucceeded(w http.ResponseWriter, r *http.Request, result apitoken.RestoreResult, err error) bool {
+	if err == nil && result.Primary.Kind == "primary" {
+		return true
+	}
+	if handler.SendDatabaseWriteError(w, r, err) {
+		return false
+	}
+	handler.SendLocalizedError(w, r, "FORBIDDEN", "error.forbidden")
+	return false
+}
+
+func (s *Server) finishOwnerTokenRestore(w http.ResponseWriter, r *http.Request, targetToken string, result apitoken.RestoreResult) {
+	s.setOwnerTokenCookie(w, r, targetToken)
 	s.auditOwnerToken("token.restored", result.Primary.OwnerID, result.Primary.Prefix, r)
 	location := urlvar.BuildPageURL(r, "/server/preferences/tokens") + "#primary"
 	if result.Merged {
@@ -566,10 +605,13 @@ func (s *Server) ownerTokenWebIssuePrimary(w http.ResponseWriter, r *http.Reques
 	}
 	issued, err := s.tokenManager.IssuePrimary(r.Context())
 	if err != nil {
+		if handler.SendDatabaseWriteError(w, r, err) {
+			return
+		}
 		handler.SendLocalizedError(w, r, "SERVER_ERROR", "error.server")
 		return
 	}
-	s.setOwnerTokenCookie(w, issued.Token)
+	s.setOwnerTokenCookie(w, r, issued.Token)
 	if s.logger != nil {
 		s.logger.Audit("token.created", issued.OwnerID, "owner", urlvar.ResolveClientIP(r), "success", map[string]interface{}{
 			"owner_id": issued.OwnerID, "token_prefix": issued.Prefix, "source": "issue",
@@ -681,6 +723,9 @@ func (s *Server) ownerTokensAPIIssuePrimary(w http.ResponseWriter, r *http.Reque
 	}
 	issued, err := s.tokenManager.IssuePrimary(r.Context())
 	if err != nil {
+		if handler.SendDatabaseWriteError(w, r, err) {
+			return
+		}
 		handler.SendLocalizedError(w, r, "SERVER_ERROR", "error.server")
 		return
 	}
@@ -698,46 +743,8 @@ func (s *Server) ownerTokensAPICreate(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var input struct {
-		Name      string `json:"name"`
-		Scope     string `json:"scope"`
-		Expires   string `json:"expires"`
-		ExpiresOn string `json:"expires_on"`
-	}
-	decoder := json.NewDecoder(io.LimitReader(r.Body, 8<<10))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&input); err != nil {
-		handler.SendLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
-		return
-	}
-	if err := decoder.Decode(&struct{}{}); err != io.EOF {
-		handler.SendLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
-		return
-	}
-	if err := httputil.NormalizeTextFields(&input); err != nil {
-		handler.SendLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
-		return
-	}
-	if len(strings.TrimSpace(input.Name)) < 1 || len(strings.TrimSpace(input.Name)) > 64 {
-		handler.SendLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
-		return
-	}
-	if input.Expires != "" && input.ExpiresOn != "" {
-		handler.SendLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
-		return
-	}
-	expires, err := parseOwnerTokenExpiry(input.Expires)
-	if input.ExpiresOn != "" {
-		expires, err = parseOwnerTokenDate(input.ExpiresOn)
-	}
+	input, expires, err := decodeOwnerTokenCreate(r)
 	if err != nil {
-		handler.SendLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
-		return
-	}
-	if input.Scope == "" {
-		input.Scope = "read-write"
-	}
-	if input.Scope != "read" && input.Scope != "read-write" {
 		handler.SendLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
 		return
 	}
@@ -756,6 +763,46 @@ func (s *Server) ownerTokensAPICreate(w http.ResponseWriter, r *http.Request) {
 	result := ownerTokenJSON(issued.TokenID, strings.TrimSpace(input.Name), "linked", input.Scope, issued.Prefix, issued.Token[len(issued.Token)-4:], createdAt, sql.NullInt64{}, expiresAt, "active")
 	result["linked_token"] = issued.Token
 	handler.SendOK(w, result)
+}
+
+type ownerTokenCreateInput struct {
+	Name      string `json:"name"`
+	Scope     string `json:"scope"`
+	Expires   string `json:"expires"`
+	ExpiresOn string `json:"expires_on"`
+}
+
+func decodeOwnerTokenCreate(r *http.Request) (ownerTokenCreateInput, *int64, error) {
+	var input ownerTokenCreateInput
+	decoder := json.NewDecoder(io.LimitReader(r.Body, 8<<10))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&input); err != nil {
+		return input, nil, err
+	}
+	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+		return input, nil, fmt.Errorf("unexpected trailing owner-token creation data")
+	}
+	if err := httputil.NormalizeTextFields(&input); err != nil {
+		return input, nil, err
+	}
+	input.Name = strings.TrimSpace(input.Name)
+	if len(input.Name) < 1 || len(input.Name) > 64 || (input.Expires != "" && input.ExpiresOn != "") {
+		return input, nil, fmt.Errorf("invalid owner-token name or expiry")
+	}
+	if input.Scope == "" {
+		input.Scope = "read-write"
+	}
+	if input.Scope != "read" && input.Scope != "read-write" {
+		return input, nil, fmt.Errorf("invalid owner-token scope")
+	}
+	expires, err := parseOwnerTokenExpiry(input.Expires)
+	if input.ExpiresOn != "" {
+		expires, err = parseOwnerTokenDate(input.ExpiresOn)
+	}
+	if err != nil {
+		return input, nil, err
+	}
+	return input, expires, nil
 }
 
 func (s *Server) ownerTokensAPIRevealPrimary(w http.ResponseWriter, r *http.Request) {
@@ -819,6 +866,7 @@ func (s *Server) ownerTokensAPIRevokePrimary(w http.ResponseWriter, r *http.Requ
 			"tokens": counts.Tokens, "resources": counts.Resources, "source": "api",
 		})
 	}
+	s.setTokenRevocationClearSiteData(w, true)
 	handler.SendOK(w, map[string]int64{"tokens": counts.Tokens, "resources": counts.Resources})
 }
 
@@ -867,26 +915,8 @@ func (s *Server) ownerTokensAPIUpdateLinked(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
-	var input struct {
-		Name      *string `json:"name"`
-		Expires   *string `json:"expires"`
-		ExpiresOn *string `json:"expires_on"`
-	}
-	decoder := json.NewDecoder(io.LimitReader(r.Body, 8<<10))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&input); err != nil {
-		handler.SendLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
-		return
-	}
-	if err := decoder.Decode(&struct{}{}); err != io.EOF {
-		handler.SendLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
-		return
-	}
-	if err := httputil.NormalizeTextFields(&input); err != nil {
-		handler.SendLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
-		return
-	}
-	if input.Expires != nil && input.ExpiresOn != nil {
+	input, err := decodeOwnerTokenUpdate(r)
+	if err != nil {
 		handler.SendLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
 		return
 	}
@@ -895,32 +925,7 @@ func (s *Server) ownerTokensAPIUpdateLinked(w http.ResponseWriter, r *http.Reque
 		s.ownerTokenOperationError(w, r, err)
 		return
 	}
-	name := current["name"].(string)
-	if input.Name != nil {
-		name = *input.Name
-	}
-	if len(strings.TrimSpace(name)) < 1 || len(strings.TrimSpace(name)) > 64 {
-		handler.SendLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
-		return
-	}
-	var expires *int64
-	if input.Expires != nil || input.ExpiresOn != nil {
-		value := ""
-		if input.Expires != nil {
-			value = *input.Expires
-			expires, err = parseOwnerTokenExpiry(value)
-		} else {
-			expires, err = parseOwnerTokenDate(*input.ExpiresOn)
-		}
-	} else if currentExpiry, ok := current["expires_at"].(string); ok {
-		parsed, parseErr := time.Parse(time.RFC3339, currentExpiry)
-		if parseErr != nil {
-			err = parseErr
-		} else {
-			value := parsed.Unix()
-			expires = &value
-		}
-	}
+	name, expires, err := resolveOwnerTokenUpdate(input, current)
 	if err != nil {
 		handler.SendLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
 		return
@@ -935,6 +940,59 @@ func (s *Server) ownerTokensAPIUpdateLinked(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	handler.SendOK(w, result)
+}
+
+type ownerTokenUpdateInput struct {
+	Name      *string `json:"name"`
+	Expires   *string `json:"expires"`
+	ExpiresOn *string `json:"expires_on"`
+}
+
+func decodeOwnerTokenUpdate(r *http.Request) (*ownerTokenUpdateInput, error) {
+	input := &ownerTokenUpdateInput{}
+	decoder := json.NewDecoder(io.LimitReader(r.Body, 8<<10))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(input); err != nil {
+		return nil, err
+	}
+	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+		return nil, fmt.Errorf("unexpected trailing owner-token update data")
+	}
+	if err := httputil.NormalizeTextFields(input); err != nil {
+		return nil, err
+	}
+	if input.Expires != nil && input.ExpiresOn != nil {
+		return nil, fmt.Errorf("expires and expires_on cannot be combined")
+	}
+	return input, nil
+}
+
+func resolveOwnerTokenUpdate(input *ownerTokenUpdateInput, current map[string]interface{}) (string, *int64, error) {
+	name := current["name"].(string)
+	if input.Name != nil {
+		name = *input.Name
+	}
+	if len(strings.TrimSpace(name)) < 1 || len(strings.TrimSpace(name)) > 64 {
+		return "", nil, fmt.Errorf("token name must be 1 to 64 characters")
+	}
+	var expires *int64
+	if input.Expires != nil {
+		parsed, err := parseOwnerTokenExpiry(*input.Expires)
+		return name, parsed, err
+	}
+	if input.ExpiresOn != nil {
+		parsed, err := parseOwnerTokenDate(*input.ExpiresOn)
+		return name, parsed, err
+	}
+	if currentExpiry, ok := current["expires_at"].(string); ok {
+		parsed, err := time.Parse(time.RFC3339, currentExpiry)
+		if err != nil {
+			return "", nil, err
+		}
+		value := parsed.Unix()
+		expires = &value
+	}
+	return name, expires, nil
 }
 
 func (s *Server) ownerTokensAPIRevokeLinked(w http.ResponseWriter, r *http.Request) {
@@ -956,6 +1014,7 @@ func (s *Server) ownerTokensAPIRevokeLinked(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	s.auditOwnerToken("token.revoked", principal.OwnerID, prefix, r)
+	s.setTokenRevocationClearSiteData(w, false)
 	handler.SendOK(w, map[string]string{"id": id, "status": "revoked"})
 }
 
@@ -964,7 +1023,7 @@ func (s *Server) ownerTokenRequestID(w http.ResponseWriter, r *http.Request, act
 	if !ok {
 		return apitoken.Principal{}, "", false
 	}
-	id := httputil.PathTextValue(chi.URLParam(r, "id"))
+	id := httputil.PathTextValue(chi.URLParam(r, "token_id"))
 	parsed, err := uuid.Parse(id)
 	if err != nil || parsed.Version() != 7 {
 		handler.SendLocalizedError(w, r, "NOT_FOUND", "error.not_found")
@@ -974,6 +1033,9 @@ func (s *Server) ownerTokenRequestID(w http.ResponseWriter, r *http.Request, act
 }
 
 func (s *Server) ownerTokenOperationError(w http.ResponseWriter, r *http.Request, err error) {
+	if handler.SendDatabaseWriteError(w, r, err) {
+		return
+	}
 	switch {
 	case errors.Is(err, apitoken.ErrManagementForbidden):
 		handler.SendLocalizedError(w, r, "FORBIDDEN", "error.forbidden")

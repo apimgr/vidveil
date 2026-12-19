@@ -26,8 +26,11 @@ import (
 	"sync"
 	"time"
 
+	"github.com/go-acme/lego/v4/lego"
+	"golang.org/x/crypto/acme"
 	"golang.org/x/crypto/acme/autocert"
 
+	"github.com/apimgr/vidveil/src/common/dbstore"
 	"github.com/apimgr/vidveil/src/config"
 	"github.com/apimgr/vidveil/src/server/service/database"
 )
@@ -36,7 +39,7 @@ import (
 type SSLManager struct {
 	appConfig *config.AppConfig
 	db        *database.AppDatabase
-	// certPath is the base SSL directory ({config_dir}/ssl or CertPath override)
+	// certPath is the internal directory used for legacy flat certificates.
 	certPath string
 	// configDir is the config root used to build spec-compliant subdirectory paths
 	configDir string
@@ -73,17 +76,33 @@ func (m *SSLManager) dnsConfigFingerprint() (string, error) {
 
 func syncDNSConfigStateTx(ctx context.Context, tx *sql.Tx, fingerprint string) error {
 	var old string
-	err := tx.QueryRowContext(ctx, "SELECT value FROM app_secrets WHERE key = ?", "dns_config_fingerprint").Scan(&old)
+	err := tx.QueryRowContext(ctx, "SELECT value FROM app_secrets WHERE name = ?", "dns_config_fingerprint").Scan(&old)
 	if err != nil && err != sql.ErrNoRows {
 		return err
 	}
 	if old != "" && old != fingerprint {
-		if _, err := tx.ExecContext(ctx, "DELETE FROM app_secrets WHERE key = ?", "dns_validated_at"); err != nil {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM app_secrets WHERE name = ?", "dns_validated_at"); err != nil {
 			return err
 		}
 	}
-	_, err = tx.ExecContext(ctx, "INSERT INTO app_secrets (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", "dns_config_fingerprint", fingerprint)
-	return err
+	return writeDNSSecretRow(ctx, tx, "dns_config_fingerprint", fingerprint)
+}
+
+func writeDNSSecretRow(ctx context.Context, tx *sql.Tx, name, value string) error {
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	var count int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM app_secrets WHERE name = ?`, name).Scan(&count); err != nil {
+		return err
+	}
+	if count > 0 {
+		_, err := tx.ExecContext(ctx, `UPDATE app_secrets SET value = ?, updated_at = ? WHERE name = ?`, value, now, name)
+		return err
+	}
+	legacyKey, err := dbstore.ApplicationSecretsUseLegacyKey(ctx, tx)
+	if err != nil {
+		return fmt.Errorf("inspect application-secret columns: %w", err)
+	}
+	return dbstore.InsertApplicationSecretRow(ctx, tx, legacyKey, name, value, now, false)
 }
 
 func (m *SSLManager) syncDNSConfigState() error {
@@ -115,8 +134,7 @@ func (m *SSLManager) recordDNSValidation() error {
 		if err := syncDNSConfigStateTx(ctx, tx, fingerprint); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, "INSERT INTO app_secrets (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", "dns_validated_at", time.Now().UTC().Format(time.RFC3339))
-		return err
+		return writeDNSSecretRow(ctx, tx, "dns_validated_at", time.Now().UTC().Format(time.RFC3339))
 	})
 }
 
@@ -141,7 +159,7 @@ func NewSSLManager(appConfig *config.AppConfig, configDir string) *SSLManager {
 		configDir = paths.Config
 	}
 
-	certPath := appConfig.Server.SSL.CertPath
+	certPath := appConfig.Server.SSL.CertDir
 	if certPath == "" {
 		// Per AI.md PART 15: cert base dir is {config_dir}/ssl/
 		certPath = filepath.Join(configDir, "ssl")
@@ -162,7 +180,7 @@ func NewSSLManager(appConfig *config.AppConfig, configDir string) *SSLManager {
 //  3. {config_dir}/ssl/letsencrypt/{fqdn}/  (app-managed, auto-renews at 30 days)
 //  4. {config_dir}/ssl/local/{fqdn}/   (user-managed, no auto-renewal)
 func (m *SSLManager) Initialize() error {
-	if !m.appConfig.Server.SSL.Enabled {
+	if !config.HasHTTPSListener(m.appConfig) {
 		return nil
 	}
 	if m.appConfig.Server.SSL.LetsEncrypt.Enabled {
@@ -174,75 +192,120 @@ func (m *SSLManager) Initialize() error {
 		// Validation logs the failure; existing certificates can still be loaded.
 		_ = m.ValidateDNSProvider()
 	}
-
+	if m.loadManualCertificate() {
+		return nil
+	}
 	fqdn := m.appConfig.Server.Host
-
-	if fqdn != "" {
-		// Priority 1: /etc/letsencrypt/live/domain/ (literal "domain" directory)
-		p1 := "/etc/letsencrypt/live/domain"
-		if certExists(p1, "fullchain.pem", "privkey.pem") {
-			if err := m.loadCertificate(
-				filepath.Join(p1, "fullchain.pem"),
-				filepath.Join(p1, "privkey.pem"),
-			); err == nil {
-				m.systemCert = true
-				return nil
-			}
-		}
-
-		// Priority 2: /etc/letsencrypt/live/{fqdn}/
-		p2 := filepath.Join("/etc/letsencrypt/live", fqdn)
-		if certExists(p2, "fullchain.pem", "privkey.pem") {
-			if err := m.loadCertificate(
-				filepath.Join(p2, "fullchain.pem"),
-				filepath.Join(p2, "privkey.pem"),
-			); err == nil {
-				m.systemCert = true
-				return nil
-			}
-		}
-
-		// Priority 3: {config_dir}/ssl/letsencrypt/{fqdn}/ (app manages, auto-renews)
-		p3 := filepath.Join(m.configDir, "ssl", "letsencrypt", fqdn)
-		if certExists(p3, "fullchain.pem", "privkey.pem") {
-			if err := m.loadCertificate(
-				filepath.Join(p3, "fullchain.pem"),
-				filepath.Join(p3, "privkey.pem"),
-			); err == nil {
-				return nil
-			}
-		}
-
-		// Priority 4: {config_dir}/ssl/local/{fqdn}/ (user manages, no auto-renewal)
-		p4 := filepath.Join(m.configDir, "ssl", "local", fqdn)
-		if certExists(p4, "cert.pem", "key.pem") {
-			if err := m.loadCertificate(
-				filepath.Join(p4, "cert.pem"),
-				filepath.Join(p4, "key.pem"),
-			); err == nil {
-				m.userCert = true
-				return nil
-			}
+	if m.loadSystemCertificate(fqdn) || m.loadLocalCertificate(fqdn) {
+		return nil
+	}
+	if m.appConfig.Server.SSL.LetsEncrypt.Enabled && fqdn != "" && !strings.EqualFold(m.appConfig.Server.SSL.LetsEncrypt.Challenge, "dns-01") {
+		domains := m.certificateDomains(fqdn)
+		if len(domains) > 0 {
+			return m.RequestCertificate(domains[0])
 		}
 	}
+	if m.loadManagedCertificate(fqdn) || m.loadLegacyCertificate() {
+		return nil
+	}
+	if m.appConfig.Server.SSL.LetsEncrypt.Enabled && fqdn != "" {
+		domains := m.certificateDomains(fqdn)
+		if len(domains) > 0 {
+			return m.RequestCertificate(domains[0])
+		}
+	}
+	return m.noCertificateError(fqdn)
+}
 
-	// Fallback for no-FQDN or when none of the 4 paths have a cert:
-	// check legacy flat path (used by self-signed certs generated on previous runs)
+func (m *SSLManager) loadManualCertificate() bool {
+	manualCert := strings.TrimSpace(m.appConfig.Server.SSL.Cert)
+	manualKey := strings.TrimSpace(m.appConfig.Server.SSL.Key)
+	if manualCert == "" && manualKey != "" {
+		log.Printf("WARN: ssl.key is ignored because ssl.cert is empty")
+	}
+	if manualCert == "" {
+		return false
+	}
+	keyPath := manualKey
+	if keyPath == "" {
+		keyPath = manualCert
+	}
+	if err := m.loadCertificate(manualCert, keyPath); err == nil {
+		m.userCert = true
+		return true
+	}
+	log.Printf("WARN: configured manual TLS certificate pair could not be loaded; automatic certificate discovery will be used")
+	return false
+}
+
+func (m *SSLManager) loadSystemCertificate(fqdn string) bool {
+	if fqdn == "" {
+		return false
+	}
+	paths := []string{"/etc/letsencrypt/live/domain", filepath.Join("/etc/letsencrypt/live", fqdn)}
+	for _, dir := range paths {
+		if !certExists(dir, "fullchain.pem", "privkey.pem") {
+			continue
+		}
+		if err := m.loadCertificate(filepath.Join(dir, "fullchain.pem"), filepath.Join(dir, "privkey.pem")); err != nil {
+			continue
+		}
+		m.systemCert = true
+		return true
+	}
+	return false
+}
+
+func (m *SSLManager) loadManagedCertificate(fqdn string) bool {
+	if fqdn == "" {
+		return false
+	}
+	domains := append([]string{fqdn}, m.certificateDomains(fqdn)...)
+	seen := make(map[string]struct{}, len(domains))
+	for _, domain := range domains {
+		if _, found := seen[domain]; found {
+			continue
+		}
+		seen[domain] = struct{}{}
+		dir := filepath.Join(m.configDir, "ssl", "letsencrypt", domain)
+		if m.loadCertificateFromDirectory(dir, "fullchain.pem", "privkey.pem") {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *SSLManager) loadLocalCertificate(fqdn string) bool {
+	if fqdn == "" {
+		return false
+	}
+	dir := filepath.Join(m.configDir, "ssl", "local", fqdn)
+	if !m.loadCertificateFromDirectory(dir, "cert.pem", "key.pem") {
+		return false
+	}
+	m.userCert = true
+	return true
+}
+
+func (m *SSLManager) loadCertificateFromDirectory(dir, certName, keyName string) bool {
+	if !certExists(dir, certName, keyName) {
+		return false
+	}
+	if err := m.loadCertificate(filepath.Join(dir, certName), filepath.Join(dir, keyName)); err != nil {
+		return false
+	}
+	return true
+}
+
+func (m *SSLManager) loadLegacyCertificate() bool {
 	legacyCert := filepath.Join(m.certPath, "cert.pem")
 	legacyKey := filepath.Join(m.certPath, "key.pem")
-	if certExists(m.certPath, "cert.pem", "key.pem") {
-		if err := m.loadCertificate(legacyCert, legacyKey); err == nil {
-			return nil
-		}
-	}
+	return certExists(m.certPath, "cert.pem", "key.pem") && m.loadCertificate(legacyCert, legacyKey) == nil
+}
 
-	// No existing certificate was found. HTTPS never falls back to a
-	// self-signed certificate because browsers would reject that response.
-	if m.appConfig.Server.SSL.LetsEncrypt.Enabled && fqdn != "" {
-		if config.IsValidSSLHost(fqdn) {
-			return m.RequestCertificate(fqdn)
-		}
-	}
+func (m *SSLManager) noCertificateError(fqdn string) error {
+	legacyCert := filepath.Join(m.certPath, "cert.pem")
+	legacyKey := filepath.Join(m.certPath, "key.pem")
 	paths := []string{
 		"/etc/letsencrypt/live/domain/fullchain.pem and /etc/letsencrypt/live/domain/privkey.pem",
 	}
@@ -317,21 +380,30 @@ func certificateCommonNameMatches(commonName, hostname string) bool {
 
 // generateSelfSigned generates a self-signed certificate
 func (m *SSLManager) generateSelfSigned() error {
-	privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		return fmt.Errorf("failed to generate private key: %w", err)
-	}
-
-	serialNumber, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
-	if err != nil {
-		return fmt.Errorf("failed to generate serial number: %w", err)
-	}
-
 	domain := m.appConfig.Server.Host
 	if domain == "" {
 		domain, _ = os.Hostname()
 	}
+	certDER, keyBytes, err := createSelfSignedCertificate(domain)
+	if err != nil {
+		return err
+	}
+	certFile, keyFile, err := writeSelfSignedCertificate(m.certPath, certDER, keyBytes)
+	if err != nil {
+		return err
+	}
+	return m.loadCertificate(certFile, keyFile)
+}
 
+func createSelfSignedCertificate(domain string) ([]byte, []byte, error) {
+	privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to generate private key: %w", err)
+	}
+	serialNumber, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to generate serial number: %w", err)
+	}
 	template := x509.Certificate{
 		SerialNumber: serialNumber,
 		Subject: pkix.Name{
@@ -349,50 +421,52 @@ func (m *SSLManager) generateSelfSigned() error {
 
 	certDER, err := x509.CreateCertificate(rand.Reader, &template, &template, &privateKey.PublicKey, privateKey)
 	if err != nil {
-		return fmt.Errorf("failed to create certificate: %w", err)
-	}
-
-	// Save certificate
-	certFile := filepath.Join(m.certPath, "cert.pem")
-	certOut, err := os.Create(certFile)
-	if err != nil {
-		return fmt.Errorf("failed to create cert file: %w", err)
-	}
-	if err := pem.Encode(certOut, &pem.Block{Type: "CERTIFICATE", Bytes: certDER}); err != nil {
-		_ = certOut.Close()
-		return fmt.Errorf("write certificate: %w", err)
-	}
-	if err := certOut.Close(); err != nil {
-		return fmt.Errorf("close certificate: %w", err)
-	}
-
-	// Save private key
-	keyFile := filepath.Join(m.certPath, "key.pem")
-	keyOut, err := os.OpenFile(keyFile, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600)
-	if err != nil {
-		return fmt.Errorf("failed to create key file: %w", err)
+		return nil, nil, fmt.Errorf("failed to create certificate: %w", err)
 	}
 	keyBytes, err := x509.MarshalECPrivateKey(privateKey)
 	if err != nil {
-		return fmt.Errorf("failed to marshal private key: %w", err)
+		return nil, nil, fmt.Errorf("failed to marshal private key: %w", err)
+	}
+	return certDER, keyBytes, nil
+}
+
+func writeSelfSignedCertificate(certPath string, certDER, keyBytes []byte) (string, string, error) {
+	certFile := filepath.Join(certPath, "cert.pem")
+	certOut, err := os.Create(certFile)
+	if err != nil {
+		return "", "", fmt.Errorf("failed to create cert file: %w", err)
+	}
+	if err := pem.Encode(certOut, &pem.Block{Type: "CERTIFICATE", Bytes: certDER}); err != nil {
+		_ = certOut.Close()
+		return "", "", fmt.Errorf("write certificate: %w", err)
+	}
+	if err := certOut.Close(); err != nil {
+		return "", "", fmt.Errorf("close certificate: %w", err)
+	}
+
+	keyFile := filepath.Join(certPath, "key.pem")
+	keyOut, err := os.OpenFile(keyFile, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600)
+	if err != nil {
+		return "", "", fmt.Errorf("failed to create key file: %w", err)
 	}
 	if err := pem.Encode(keyOut, &pem.Block{Type: "EC PRIVATE KEY", Bytes: keyBytes}); err != nil {
 		_ = keyOut.Close()
-		return fmt.Errorf("write private key: %w", err)
+		return "", "", fmt.Errorf("write private key: %w", err)
 	}
 	if err := keyOut.Close(); err != nil {
-		return fmt.Errorf("close private key: %w", err)
+		return "", "", fmt.Errorf("close private key: %w", err)
 	}
-
-	return m.loadCertificate(certFile, keyFile)
+	return certFile, keyFile, nil
 }
 
 // RequestCertificate requests a certificate from Let's Encrypt
 // Supports HTTP-01, TLS-ALPN-01, and DNS-01 challenges per AI.md PART 15
 func (m *SSLManager) RequestCertificate(domain string) error {
-	if !config.IsValidSSLHost(domain) {
-		return fmt.Errorf("invalid domain for SSL: %s", domain)
+	domains := m.certificateDomains(domain)
+	if len(domains) == 0 {
+		return fmt.Errorf("no valid certificate domain is configured")
 	}
+	domain = domains[0]
 
 	challenge := strings.ToLower(m.appConfig.Server.SSL.LetsEncrypt.Challenge)
 	if challenge == "dns-01" {
@@ -417,23 +491,53 @@ func (m *SSLManager) RequestCertificate(domain string) error {
 	}
 }
 
+func (m *SSLManager) certificateDomains(fallback string) []string {
+	configured := m.appConfig.Server.SSL.LetsEncrypt.Domains
+	if len(configured) == 0 {
+		configured = []string{fallback}
+	}
+	domains := make([]string, 0, len(configured))
+	seen := make(map[string]struct{}, len(configured))
+	for _, candidate := range configured {
+		candidate = strings.TrimSpace(strings.ToLower(candidate))
+		if !config.IsValidSSLHost(candidate) {
+			continue
+		}
+		if _, exists := seen[candidate]; exists {
+			continue
+		}
+		seen[candidate] = struct{}{}
+		domains = append(domains, candidate)
+	}
+	return domains
+}
+
+func (m *SSLManager) autocertClient() *acme.Client {
+	if m.appConfig.Server.SSL.LetsEncrypt.Staging {
+		return &acme.Client{DirectoryURL: lego.LEDirectoryStaging}
+	}
+	return nil
+}
+
+func (m *SSLManager) acmeAccountEmail() string {
+	if email := strings.TrimSpace(m.appConfig.Server.SSL.LetsEncrypt.Email); email != "" {
+		return email
+	}
+	return strings.TrimSpace(m.appConfig.Server.Contact.Admin.Email)
+}
+
 // requestHTTP01 requests a certificate using HTTP-01 challenge via autocert
 func (m *SSLManager) requestHTTP01(domain string) error {
 	// HTTP-01 challenge requires port 80 to be accessible
 	log.Printf("INFO: requesting Let's Encrypt certificate for %s using HTTP-01 challenge", domain)
 
-	// Get email for Let's Encrypt registration
-	email := m.appConfig.Server.SSL.LetsEncrypt.Email
-	if email == "" {
-		email = "admin@" + domain
-	}
-
 	// Create autocert manager for HTTP-01 challenge
 	m.autocertMgr = &autocert.Manager{
 		Prompt:     autocert.AcceptTOS,
-		Cache:      newManagedACMECache(m.configDir, domain),
-		HostPolicy: autocert.HostWhitelist(domain),
-		Email:      email,
+		Cache:      newManagedACMECache(m.configDir, m.certificateDomains(domain)...),
+		HostPolicy: autocert.HostWhitelist(m.certificateDomains(domain)...),
+		Email:      m.acmeAccountEmail(),
+		Client:     m.autocertClient(),
 	}
 	m.useAutocert = true
 
@@ -447,19 +551,14 @@ func (m *SSLManager) requestHTTP01(domain string) error {
 func (m *SSLManager) requestTLSALPN01(domain string) error {
 	log.Printf("INFO: requesting Let's Encrypt certificate for %s using TLS-ALPN-01 challenge", domain)
 
-	// Get email for Let's Encrypt registration
-	email := m.appConfig.Server.SSL.LetsEncrypt.Email
-	if email == "" {
-		email = "admin@" + domain
-	}
-
 	// TLS-ALPN-01 is the default challenge type in autocert
 	// It works by responding to the challenge on the TLS port directly
 	m.autocertMgr = &autocert.Manager{
 		Prompt:     autocert.AcceptTOS,
-		Cache:      newManagedACMECache(m.configDir, domain),
-		HostPolicy: autocert.HostWhitelist(domain),
-		Email:      email,
+		Cache:      newManagedACMECache(m.configDir, m.certificateDomains(domain)...),
+		HostPolicy: autocert.HostWhitelist(m.certificateDomains(domain)...),
+		Email:      m.acmeAccountEmail(),
+		Client:     m.autocertClient(),
 	}
 	m.useAutocert = true
 
@@ -484,12 +583,14 @@ func (m *SSLManager) GetCertificate(hello *tls.ClientHelloInfo) (*tls.Certificat
 func (m *SSLManager) GetTLSConfig() *tls.Config {
 	// If using autocert, use its TLS config
 	if m.useAutocert && m.autocertMgr != nil {
-		return m.autocertMgr.TLSConfig()
+		cfg := m.autocertMgr.TLSConfig()
+		cfg.MinVersion = minTLSVersion(m.appConfig.Server.SSL.MinVersion)
+		return cfg
 	}
 
 	return &tls.Config{
 		GetCertificate: m.GetCertificate,
-		MinVersion:     tls.VersionTLS12,
+		MinVersion:     minTLSVersion(m.appConfig.Server.SSL.MinVersion),
 		CipherSuites: []uint16{
 			tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
 			tls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
@@ -497,6 +598,13 @@ func (m *SSLManager) GetTLSConfig() *tls.Config {
 			tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
 		},
 	}
+}
+
+func minTLSVersion(configured string) uint16 {
+	if configured == "TLS1.3" {
+		return tls.VersionTLS13
+	}
+	return tls.VersionTLS12
 }
 
 // GetHTTPHandler returns the HTTP handler for ACME challenges
@@ -556,6 +664,9 @@ func (m *SSLManager) GetCertInfo() (*CertInfo, error) {
 // Per AI.md PART 15: only {config_dir}/ssl/letsencrypt/{fqdn}/ certs are auto-renewed.
 // System certs (/etc/letsencrypt/live/**) and user certs (ssl/local/**) are never renewed by the app.
 func (m *SSLManager) NeedsRenewal() bool {
+	if !config.HasHTTPSListener(m.appConfig) {
+		return false
+	}
 	// System certs and user-managed certs are never renewed by the app
 	if m.systemCert || m.userCert {
 		return false
@@ -570,7 +681,7 @@ func (m *SSLManager) NeedsRenewal() bool {
 
 // RenewCertificate renews the certificate if needed
 func (m *SSLManager) RenewCertificate(ctx context.Context) error {
-	if !m.appConfig.Server.SSL.Enabled {
+	if !config.HasHTTPSListener(m.appConfig) {
 		return nil
 	}
 

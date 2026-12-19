@@ -24,6 +24,7 @@ func main() {
 		fmt.Fprintf(os.Stderr, "%s: configuration failed: %v\n", filepath.Base(os.Args[0]), err)
 		os.Exit(78)
 	}
+	applyBuildMode(&cfg)
 	cfg.Version = Version
 	cfg.CommitID = CommitID
 	cfg.BuildEpoch = BuildEpoch

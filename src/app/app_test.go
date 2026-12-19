@@ -25,11 +25,142 @@ import (
 	pathpkg "github.com/apimgr/vidveil/src/paths"
 	"github.com/apimgr/vidveil/src/server/service/database"
 	"github.com/apimgr/vidveil/src/server/service/logging"
+	"github.com/apimgr/vidveil/src/server/service/maintenance"
 	"github.com/apimgr/vidveil/src/server/service/pgp"
 	"github.com/apimgr/vidveil/src/server/service/scheduler"
 	"github.com/apimgr/vidveil/src/server/service/system"
 	_ "modernc.org/sqlite"
 )
+
+func TestInitializeSSLServiceFailsStartupWithoutHTTPSCertificate(t *testing.T) {
+	cfg := config.DefaultAppConfig()
+	cfg.Server.Port = "443"
+	cfg.Server.SSL.Enabled = false
+
+	if _, err := initializeSSLService(cfg, &config.AppPaths{Config: t.TempDir()}, nil); err == nil {
+		t.Fatal("initializeSSLService() succeeded without a certificate for HTTPS-only mode")
+	}
+}
+
+func TestRemoteDatabaseFallbackDoesNotRequireMaintenance(t *testing.T) {
+	if databaseRequiresMaintenance(false, true) {
+		t.Fatal("complete remote mirror fallback should start degraded without maintenance")
+	}
+	if databaseProbeRequiresMaintenance(errors.New("remote unavailable"), true) {
+		t.Fatal("remote probe failure should not trigger maintenance while the mirror is serving")
+	}
+	if !databaseRequiresMaintenance(false, false) {
+		t.Fatal("missing complete mirror should require maintenance")
+	}
+	if !databaseProbeRequiresMaintenance(errors.New("database unavailable"), false) {
+		t.Fatal("remote probe failure without fallback should require maintenance")
+	}
+}
+
+func TestRejectedDatabaseURLStartsInMaintenance(t *testing.T) {
+	appConfig := config.DefaultAppConfig()
+	appConfig.Server.Database.Driver = "invalid"
+	configDir := t.TempDir()
+	dataDir := t.TempDir()
+
+	manager, store, ready, err := prepareStartupDatabase(appConfig, "", configDir, dataDir)
+	if err != nil {
+		t.Fatalf("prepareStartupDatabase() error = %v", err)
+	}
+	t.Cleanup(func() {
+		if closeErr := manager.Close(); closeErr != nil {
+			t.Errorf("database manager close error = %v", closeErr)
+		}
+	})
+	if ready {
+		t.Fatal("rejected database URL marked the database ready")
+	}
+	if store == nil {
+		t.Fatal("rejected database URL did not retain a recovery manager")
+	}
+	if !databaseRequiresMaintenance(ready, store.RemoteFallbackActive(context.Background())) {
+		t.Fatal("rejected database URL did not require database maintenance")
+	}
+}
+
+func TestDatabaseSchemaInitializationFailureIsLoggedAtErrorLevel(t *testing.T) {
+	appConfig := config.DefaultAppConfig()
+	serverLog := filepath.Join(t.TempDir(), "server.log")
+	appConfig.Server.Logs.Server.Enabled = true
+	appConfig.Server.Logs.Server.Filename = serverLog
+	logger, err := logging.NewAppLogger(appConfig)
+	if err != nil {
+		t.Fatalf("NewAppLogger(): %v", err)
+	}
+	defer logger.Close()
+
+	logDatabaseSchemaInitializationFailure(logger, errors.New(`execute database statement "ALTER TABLE owners ADD COLUMN display_name TEXT": no such table: owners`))
+
+	contents, err := os.ReadFile(serverLog)
+	if err != nil {
+		t.Fatalf("read server log: %v", err)
+	}
+	logText := string(contents)
+	if !strings.Contains(logText, "[ERROR] database schema initialization failed; starting in maintenance mode") {
+		t.Fatalf("server log omitted the error-level maintenance diagnostic: %s", logText)
+	}
+	for _, expected := range []string{"ALTER TABLE owners ADD COLUMN display_name TEXT", "no such table: owners"} {
+		if !strings.Contains(logText, expected) {
+			t.Errorf("server log omitted schema diagnostic %q: %s", expected, logText)
+		}
+	}
+	if got := strings.Count(logText, "database schema initialization failed"); got != 1 {
+		t.Errorf("schema initialization diagnostic count = %d, want 1: %s", got, logText)
+	}
+}
+
+func TestDatabaseFallbackPreservesOperatorMaintenance(t *testing.T) {
+	if isDatabaseRecoveryMaintenance(true, &maintenance.MaintenanceStatus{Reason: "operator"}) {
+		t.Fatal("operator-requested maintenance was classified as stale database recovery")
+	}
+	if isDatabaseRecoveryMaintenance(false, &maintenance.MaintenanceStatus{Reason: "database_connection"}) {
+		t.Fatal("inactive maintenance status was classified as active recovery")
+	}
+	for _, reason := range []string{"database_connection", "file_write"} {
+		if !isDatabaseRecoveryMaintenance(true, &maintenance.MaintenanceStatus{Reason: reason}) {
+			t.Fatalf("%q maintenance reason was not classified as database recovery", reason)
+		}
+	}
+}
+
+func TestExitDatabaseMaintenanceAuditsWhenRecoveryEmailIsDisabled(t *testing.T) {
+	configDir := t.TempDir()
+	dataDir := t.TempDir()
+	auditPath := filepath.Join(t.TempDir(), "audit.log")
+	appConfig := config.DefaultAppConfig()
+	appConfig.Server.Maintenance.Notify.OnExit = false
+	appConfig.Server.Logs.Audit.Enabled = true
+	appConfig.Server.Logs.Audit.Filename = auditPath
+	logger, err := logging.NewAppLogger(appConfig)
+	if err != nil {
+		t.Fatalf("NewAppLogger() error = %v", err)
+	}
+	t.Cleanup(logger.Close)
+
+	manager := maintenance.NewMaintenanceManager(configDir, dataDir, "test")
+	state := &databaseHealthMonitorState{}
+	deps := databaseHealthMonitorDeps{appConfig: appConfig, manager: manager, logger: logger}
+	enterDatabaseMaintenance(state, deps, errors.New("database unavailable"), nil, time.Minute)
+	exitDatabaseMaintenance(state, deps)
+
+	if state.inMaintenance {
+		t.Fatal("maintenance state remained enabled after successful exit")
+	}
+	contents, err := os.ReadFile(auditPath)
+	if err != nil {
+		t.Fatalf("read audit log: %v", err)
+	}
+	for _, expected := range []string{`"event":"server.maintenance_entered"`, `"event":"server.maintenance_exited"`, `"duration":`} {
+		if !strings.Contains(string(contents), expected) {
+			t.Errorf("maintenance transition audit record omitted %q: %s", expected, contents)
+		}
+	}
+}
 
 func TestApplySchedulerConfig(t *testing.T) {
 	appConfig := config.DefaultAppConfig()
@@ -99,6 +230,59 @@ func TestApplyOutputEnvironmentOverridesConfig(t *testing.T) {
 	}
 	if cfg.Output.Emoji == nil || *cfg.Output.Emoji {
 		t.Fatal("VIDVEIL_OUTPUT_EMOJI did not override output.emoji")
+	}
+}
+
+func TestApplyOutputEnvironmentDoesNotOverrideColorFlag(t *testing.T) {
+	t.Setenv("VIDVEIL_OUTPUT_COLOR", "off")
+	color := true
+	cfg := config.ServerConfig{Output: config.OutputConfig{Color: &color}}
+	cfg.Runtime.Color = "on"
+
+	applyOutputEnvironment(&cfg)
+
+	if cfg.Output.Color == nil || !*cfg.Output.Color {
+		t.Fatal("VIDVEIL_OUTPUT_COLOR overrode the higher-priority --color flag")
+	}
+}
+
+func TestApplyOutputEnvironmentAutoFlagShadowsEnvironment(t *testing.T) {
+	t.Setenv("VIDVEIL_OUTPUT_COLOR", "off")
+	cfg := config.ServerConfig{}
+	cfg.Runtime.Color = "auto"
+
+	applyOutputEnvironment(&cfg)
+
+	if cfg.Output.Color != nil {
+		t.Fatalf("--color=auto left an explicit environment color setting: %t", *cfg.Output.Color)
+	}
+}
+
+func TestApplyOutputEnvironmentWarnsAndKeepsConfigOnInvalidValue(t *testing.T) {
+	cfg := config.DefaultAppConfig()
+	color, emoji := false, true
+	cfg.Output.Color, cfg.Output.Emoji = &color, &emoji
+	t.Setenv("VIDVEIL_OUTPUT_COLOR", "invalid")
+	t.Setenv("VIDVEIL_OUTPUT_EMOJI", "")
+
+	warning := captureStderr(func() { applyOutputEnvironment(cfg) })
+	if !strings.Contains(warning, "VIDVEIL_OUTPUT_COLOR") || !strings.Contains(warning, "output.color") {
+		t.Fatalf("invalid output override warning = %q; want source and config key", warning)
+	}
+	if cfg.Output.Color == nil || *cfg.Output.Color {
+		t.Fatal("invalid VIDVEIL_OUTPUT_COLOR replaced the configured output.color value")
+	}
+}
+
+func TestApplyOutputEnvironmentAutoRestoresAutomaticMode(t *testing.T) {
+	cfg := config.DefaultAppConfig()
+	color := false
+	cfg.Output.Color = &color
+	t.Setenv("VIDVEIL_OUTPUT_COLOR", "auto")
+
+	applyOutputEnvironment(cfg)
+	if cfg.Output.Color != nil {
+		t.Fatalf("VIDVEIL_OUTPUT_COLOR=auto set explicit output.color=%t", *cfg.Output.Color)
 	}
 }
 
@@ -314,7 +498,7 @@ func TestRunServesAndShutsDownWithContext(t *testing.T) {
 	root := t.TempDir()
 	configDir := filepath.Join(root, "config")
 	dataDir := filepath.Join(root, "data")
-	for _, key := range []string{"CONFIG_DIR", "DATA_DIR", "CACHE_DIR", "LOG_DIR", "BACKUP_DIR", "BASEURL", "LANG"} {
+	for _, key := range []string{"CONFIG_DIR", "DATA_DIR", "CACHE_DIR", "LOG_DIR", "BACKUP_DIR", "LANG"} {
 		t.Setenv(key, "")
 	}
 	cfg, err := config.Load([]string{"--config", configDir, "--data", dataDir, "--address", "127.0.0.1", "--port", "0"})
@@ -433,9 +617,9 @@ func TestLoadInstallationSecret(t *testing.T) {
 	}
 }
 
-// TestPgpGenerateCore_NoSecurityContact verifies generation is refused when no
-// security contact email is configured.
-func TestPgpGenerateCore_NoSecurityContact(t *testing.T) {
+// TestPgpGenerateConfigUsesDefaultSecurityContact verifies an empty override
+// falls back to the RFC 2142 security contact from the built-in defaults.
+func TestPgpGenerateConfigUsesDefaultSecurityContact(t *testing.T) {
 	base := t.TempDir()
 	cfgDir := base + "/config"
 	dataDir := base + "/data"
@@ -450,17 +634,17 @@ func TestPgpGenerateCore_NoSecurityContact(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadAppConfig: %v", err)
 	}
+	wantEmail := cfg.Server.Contact.Security.Email
 	cfg.Server.Contact.Security.Email = ""
 	if err := config.SaveAppConfig(cfg, cfgPath); err != nil {
 		t.Fatalf("SaveAppConfig: %v", err)
 	}
-
-	_, _, _, _, err = pgpGenerateCore(cfgDir, dataDir)
-	if err == nil {
-		t.Fatal("expected error when no security contact configured")
+	loaded, _, err := config.LoadAppConfig(cfgDir, dataDir)
+	if err != nil {
+		t.Fatalf("LoadAppConfig after empty contact override: %v", err)
 	}
-	if !strings.Contains(err.Error(), "security contact") {
-		t.Errorf("unexpected error: %v", err)
+	if loaded.Server.Contact.Security.Email != wantEmail {
+		t.Errorf("empty security contact override = %q, want fallback %q", loaded.Server.Contact.Security.Email, wantEmail)
 	}
 }
 
@@ -720,9 +904,9 @@ func TestHasDueKeyserverRetry(t *testing.T) {
 	}
 }
 
-// TestPgpPublishCore_NoKeyservers verifies publish is a no-op (empty result, no
-// error) when no keyservers are configured.
-func TestPgpPublishCore_NoKeyservers(t *testing.T) {
+// TestPgpPublishCore_EmptyKeyserverOverrideUsesDefaults verifies an empty list
+// follows the built-in keyserver defaults rather than disabling publishing.
+func TestPgpPublishCore_EmptyKeyserverOverrideUsesDefaults(t *testing.T) {
 	base := t.TempDir()
 	cfgDir := base + "/config"
 	dataDir := base + "/data"
@@ -747,12 +931,19 @@ func TestPgpPublishCore_NoKeyservers(t *testing.T) {
 		t.Fatalf("pgpGenerateCore: %v", err)
 	}
 
-	res, err := pgpPublishCore(cfgDir, dataDir)
+	var gotKeyservers []string
+	res, err := pgpPublishCoreWithPublisher(cfgDir, dataDir, func(_ context.Context, _ []byte, _ string, keyservers []string, previous []pgp.KeyserverState) ([]pgp.KeyserverState, []pgp.KeyserverState, error) {
+		gotKeyservers = append([]string(nil), keyservers...)
+		return previous, nil, nil
+	})
 	if err != nil {
 		t.Fatalf("pgpPublishCore: %v", err)
 	}
-	if len(res.published) != 0 {
-		t.Fatalf("expected nothing published, got %+v", res.published)
+	if len(gotKeyservers) != 1 || gotKeyservers[0] != "keys.openpgp.org" {
+		t.Fatalf("empty keyserver override resolved to %v, want built-in keyserver defaults", gotKeyservers)
+	}
+	if res.attempted != len(gotKeyservers) {
+		t.Fatalf("attempted = %d, want %d", res.attempted, len(gotKeyservers))
 	}
 }
 
@@ -1038,15 +1229,14 @@ func TestPrintBashCompletions_ContainsCompleteCommand(t *testing.T) {
 	}
 }
 
-func TestPrintBashCompletions_ContainsHelpFlag(t *testing.T) {
+func TestPrintBashCompletionsQueriesServerCandidates(t *testing.T) {
 	out := captureStdout(func() { printBashCompletions("vidveil") })
-	if !strings.Contains(out, "--help") {
-		t.Error("printBashCompletions: output does not contain '--help' flag")
+	if !strings.Contains(out, "--shell complete") {
+		t.Error("printBashCompletions: output does not query server completion candidates")
 	}
 }
 
 func TestMaintenanceCompletionsListSupportedCommands(t *testing.T) {
-	commands := []string{"backup", "restore", "update", "mode", "setup", "pgp", "security", "secret", "token", "data", "compliance", "scheduler", "email", "tor"}
 	completions := []struct {
 		name string
 		fn   func(string)
@@ -1059,10 +1249,8 @@ func TestMaintenanceCompletionsListSupportedCommands(t *testing.T) {
 	for _, completion := range completions {
 		t.Run(completion.name, func(t *testing.T) {
 			output := captureStdout(func() { completion.fn("vidveil") })
-			for _, command := range commands {
-				if !strings.Contains(output, command) {
-					t.Errorf("%s completions omit maintenance command %q", completion.name, command)
-				}
+			if !strings.Contains(output, "--shell complete") {
+				t.Errorf("%s completions do not query server candidates", completion.name)
 			}
 		})
 	}
@@ -1084,10 +1272,10 @@ func TestPrintZshCompletions_ContainsCompdef(t *testing.T) {
 	}
 }
 
-func TestPrintZshCompletions_ContainsArguments(t *testing.T) {
+func TestPrintZshCompletionsUsesDescribe(t *testing.T) {
 	out := captureStdout(func() { printZshCompletions("vidveil") })
-	if !strings.Contains(out, "_arguments") {
-		t.Error("printZshCompletions: output does not contain '_arguments'")
+	if !strings.Contains(out, "_describe") {
+		t.Error("printZshCompletions: output does not describe server candidates")
 	}
 }
 
@@ -1107,10 +1295,10 @@ func TestPrintFishCompletions_ContainsCompleteDirective(t *testing.T) {
 	}
 }
 
-func TestPrintFishCompletions_ContainsVersionFlag(t *testing.T) {
+func TestPrintFishCompletionsQueriesServerCandidates(t *testing.T) {
 	out := captureStdout(func() { printFishCompletions("vidveil") })
-	if !strings.Contains(out, "version") {
-		t.Error("printFishCompletions: output does not contain 'version' flag")
+	if !strings.Contains(out, "--shell complete") {
+		t.Error("printFishCompletions: output does not query server completion candidates")
 	}
 }
 
@@ -1596,7 +1784,7 @@ func initializeAppSecretsForBackupTest(t *testing.T, dataDir string) {
 		t.Fatalf("initialize backup test database: %v", err)
 	}
 	if err := schema.GetAppDatabase().Write(context.Background(), func(tx *sql.Tx) error {
-		_, err := tx.Exec(`INSERT INTO app_secrets (key, value) VALUES ('installation_secret', 'dGVzdCBzZWNyZXQ=')`)
+		_, err := tx.Exec(`INSERT INTO app_secrets (name, value, updated_at) VALUES ('installation_secret', 'dGVzdCBzZWNyZXQ=', CURRENT_TIMESTAMP)`)
 		return err
 	}); err != nil {
 		_ = schema.Close()
@@ -2091,17 +2279,30 @@ func TestPeekServerStartupConfigReadsDaemonize(t *testing.T) {
 
 func TestPeekServerStartupSettingsReadsPIDAndAuditFields(t *testing.T) {
 	configPath := filepath.Join(t.TempDir(), "server.yml")
-	data := []byte("server:\n  pidfile: false\n  logs:\n    audit:\n      group: audit-readers\n      filename: compliance.log\n")
+	data := []byte("server:\n  pid: false\nlog:\n  audit:\n    group: audit-readers\n    file: compliance.log\n")
 	if err := os.WriteFile(configPath, data, 0600); err != nil {
 		t.Fatal(err)
 	}
 
-	settings := config.PeekServerStartupSettings(configPath)
+	settings := config.PeekServerStartupSettings(configPath, true)
 	if !settings.PIDFileSet || settings.PIDFile {
 		t.Fatalf("PID file peek = (%t, %t), want (set=true, enabled=false)", settings.PIDFile, settings.PIDFileSet)
 	}
 	if settings.AuditGroup != "audit-readers" || settings.AuditFilename != "compliance.log" {
 		t.Fatalf("audit peek = (%q, %q), want (audit-readers, compliance.log)", settings.AuditGroup, settings.AuditFilename)
+	}
+}
+
+func TestPeekServerStartupSettingsDoesNotReadAuditFieldsInUserMode(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "server.yml")
+	data := []byte("server:\n  port: 8080\nlog:\n  audit:\n    group: audit-readers\n    file: compliance.log\n")
+	if err := os.WriteFile(configPath, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	settings := config.PeekServerStartupSettings(configPath, false)
+	if settings.Port != "8080" || settings.AuditGroup != "" || settings.AuditFilename != "" {
+		t.Fatalf("user-mode peek = %+v, want bind setting only", settings)
 	}
 }
 

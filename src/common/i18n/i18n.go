@@ -71,26 +71,6 @@ func DetectLocale(r *http.Request) string {
 	return GlobalTranslator().GetLocale(r)
 }
 
-// LocaleJSONHandler serves an embedded locale catalog for frontend scripts.
-func LocaleJSONHandler() http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		locale := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/locales/"), ".json")
-		if _, supported := LocaleInfoFor(locale); !supported {
-			http.NotFound(w, r)
-			return
-		}
-		data, err := localesFS.ReadFile("locales/" + locale + ".json")
-		if err != nil {
-			http.NotFound(w, r)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		w.Header().Set("Cache-Control", "public, max-age=3600")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(data)
-	})
-}
-
 // Translator handles translations per AI.md PART 30
 type Translator struct {
 	// translations: locale -> key -> translation
@@ -149,13 +129,44 @@ func (t *Translator) loadEmbeddedTranslations() {
 
 // loadDefaultTranslations loads default English translations
 func (t *Translator) loadDefaultTranslations() {
-	t.translations["en"] = map[string]string{
-		// Common
+	t.translations["en"] = defaultEnglishTranslations()
+}
+
+func defaultEnglishTranslations() map[string]string {
+	translations := make(map[string]string)
+	for _, group := range []map[string]string{
+		defaultEnglishCommonTranslations(),
+		defaultEnglishNavigationTranslations(),
+		defaultEnglishSearchTranslations(),
+		defaultEnglishFiltersTranslations(),
+		defaultEnglishAgeVerificationTranslations(),
+		defaultEnglishPreferencesTranslations(),
+		defaultEnglishAboutTranslations(),
+		defaultEnglishPrivacyTranslations(),
+		defaultEnglishAdminTranslations(),
+		defaultEnglishCommonActionsTranslations(),
+		defaultEnglishStatusTranslations(),
+		defaultEnglishErrorsTranslations(),
+		defaultEnglishTimeTranslations(),
+		defaultEnglishFooterTranslations(),
+	} {
+		for key, value := range group {
+			translations[key] = value
+		}
+	}
+	return translations
+}
+
+func defaultEnglishCommonTranslations() map[string]string {
+	return map[string]string{
 		"app.name":        "Vidveil",
 		"app.tagline":     "Privacy-respecting adult video meta search",
 		"app.description": "Search across multiple adult video sites without tracking",
+	}
+}
 
-		// Navigation
+func defaultEnglishNavigationTranslations() map[string]string {
+	return map[string]string{
 		"nav.home":        "Home",
 		"nav.search":      "Search",
 		"nav.preferences": "Preferences",
@@ -165,8 +176,11 @@ func (t *Translator) loadDefaultTranslations() {
 		"nav.favorites":   "Favorites",
 		"nav.help":        "Help",
 		"nav.menu":        "Menu",
+	}
+}
 
-		// Search
+func defaultEnglishSearchTranslations() map[string]string {
+	return map[string]string{
 		"search.placeholder":        "Search for videos...",
 		"search.button":             "Search",
 		"search.no_results":         "No results found",
@@ -186,8 +200,11 @@ func (t *Translator) loadDefaultTranslations() {
 		"search.loading_more":       "Loading more...",
 		"search.connecting":         "Connecting...",
 		"search.load_more_results":  "Load More Results",
+	}
+}
 
-		// Filters
+func defaultEnglishFiltersTranslations() map[string]string {
+	return map[string]string{
 		"filter.duration":    "Duration:",
 		"filter.any":         "Any",
 		"filter.under_10":    "Under 10 min",
@@ -199,16 +216,22 @@ func (t *Translator) loadDefaultTranslations() {
 		"filter.shortest":    "Shortest",
 		"filter.most_viewed": "Most Viewed",
 		"filter.apply":       "Apply Filters",
+	}
+}
 
-		// Age verification
+func defaultEnglishAgeVerificationTranslations() map[string]string {
+	return map[string]string{
 		"age.title":    "Age Verification Required",
 		"age.question": "Are you 18 years of age or older?",
 		"age.yes":      "Yes, I am 18 or older",
 		"age.no":       "No, I am under 18",
 		"age.warning":  "This website contains adult content. You must be 18 years or older to enter.",
 		"age.remember": "Remember my choice for 30 days",
+	}
+}
 
-		// Preferences
+func defaultEnglishPreferencesTranslations() map[string]string {
+	return map[string]string{
 		"prefs.title":                "Preferences",
 		"prefs.theme":                "Theme",
 		"prefs.theme.dark":           "Dark",
@@ -222,19 +245,28 @@ func (t *Translator) loadDefaultTranslations() {
 		"prefs.reset_confirm_title":  "Forget me?",
 		"prefs.reset_confirm_body":   "This erases ALL cookies and local data for this site. It cannot be undone.",
 		"prefs.reset_confirm_action": "Erase everything",
+	}
+}
 
-		// About
+func defaultEnglishAboutTranslations() map[string]string {
+	return map[string]string{
 		"about.title":       "About Vidveil",
 		"about.description": "Vidveil is a privacy-respecting adult video meta search engine.",
 		"about.features":    "Features",
 		"about.source":      "Source Code",
 		"about.license":     "License",
+	}
+}
 
-		// Privacy
+func defaultEnglishPrivacyTranslations() map[string]string {
+	return map[string]string{
 		"privacy.title":   "Privacy Policy",
 		"privacy.summary": "We do not track you. We do not store your searches. We do not use cookies for tracking.",
+	}
+}
 
-		// Admin
+func defaultEnglishAdminTranslations() map[string]string {
+	return map[string]string{
 		"admin.login":           "Login",
 		"admin.logout":          "Logout",
 		"admin.username":        "Username",
@@ -248,8 +280,11 @@ func (t *Translator) loadDefaultTranslations() {
 		"admin.backup":          "Backup",
 		"admin.invalid_creds":   "Invalid username or password",
 		"admin.session_expired": "Session expired, please login again",
+	}
+}
 
-		// Common actions
+func defaultEnglishCommonActionsTranslations() map[string]string {
+	return map[string]string{
 		"action.save":    "Save",
 		"action.cancel":  "Cancel",
 		"action.delete":  "Delete",
@@ -263,8 +298,11 @@ func (t *Translator) loadDefaultTranslations() {
 		"action.refresh": "Refresh",
 		"action.copy":    "Copy",
 		"action.copied":  "Copied!",
+	}
+}
 
-		// Status
+func defaultEnglishStatusTranslations() map[string]string {
+	return map[string]string{
 		"status.enabled":   "Enabled",
 		"status.disabled":  "Disabled",
 		"status.online":    "Online",
@@ -275,8 +313,11 @@ func (t *Translator) loadDefaultTranslations() {
 		"status.error":     "Error",
 		"status.success":   "Success",
 		"status.warning":   "Warning",
+	}
+}
 
-		// Errors
+func defaultEnglishErrorsTranslations() map[string]string {
+	return map[string]string{
 		"error.generic":       "An error occurred",
 		"error.not_found":     "Page not found",
 		"error.server":        "Server error",
@@ -286,16 +327,22 @@ func (t *Translator) loadDefaultTranslations() {
 		"error.invalid_input": "Invalid input",
 		"error.go_home":       "Go Home",
 		"error.go_back":       "Go Back",
+	}
+}
 
-		// Time
+func defaultEnglishTimeTranslations() map[string]string {
+	return map[string]string{
 		"time.now":      "Just now",
 		"time.minutes":  "{count} minutes ago",
 		"time.hours":    "{count} hours ago",
 		"time.days":     "{count} days ago",
 		"time.duration": "Duration",
 		"time.views":    "views",
+	}
+}
 
-		// Footer
+func defaultEnglishFooterTranslations() map[string]string {
+	return map[string]string{
 		"footer.copyright": "All rights reserved",
 		"footer.powered":   "Powered by Vidveil",
 	}
@@ -614,6 +661,7 @@ func (t *Translator) MiddlewareWithSecureAndConsent(isSecure func(*http.Request)
 							Path:  "/",
 							// 1 year retention
 							MaxAge:   365 * 24 * 60 * 60,
+							HttpOnly: true,
 							SameSite: http.SameSiteLaxMode,
 							Secure:   isSecure != nil && isSecure(r),
 						})

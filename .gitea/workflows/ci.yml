@@ -73,6 +73,9 @@ jobs:
           if [ -n "$RUN_DIR" ] && [ -d "$RUN_DIR" ]; then
             rm -r -- "$RUN_DIR"
           fi
+          if [ -n "$PROJECT_TMP_DIR" ] && [ -d "$PROJECT_TMP_DIR/go/release" ]; then
+            rm -r -- "$PROJECT_TMP_DIR/go/release"
+          fi
 
   secret-scan:
     runs-on: ubuntu-26.04
@@ -91,8 +94,8 @@ jobs:
           elif [ "${{ gitea.event_name }}" = "pull_request" ]; then
             BASE="${{ gitea.event.pull_request.base.sha }}"; HEAD="${{ gitea.event.pull_request.head.sha }}"
           fi
-          echo "base=$BASE" >> "$GITHUB_OUTPUT"
-          echo "head=$HEAD" >> "$GITHUB_OUTPUT"
+          echo "base=$BASE" >> "$GITEA_OUTPUT"
+          echo "head=$HEAD" >> "$GITEA_OUTPUT"
       - name: Scan for secrets (truffleHog)
         uses: trufflesecurity/trufflehog@b2b0a92070f206ab7b5a1105d82a7f2f48d92341  # v3.99.0
         with:
@@ -111,6 +114,12 @@ jobs:
           bad=$(grep -RnE '^[[:space:]]*uses:' .github/ .gitea/ .forgejo/ 2>/dev/null | grep -vE '@[0-9a-f]{40}([[:space:]]|$)' || true)
           if [ -n "$bad" ]; then
             echo "::error::unpinned actions found:"
+            echo "$bad"
+            exit 1
+          fi
+          bad=$(grep -RnE '\$\{\{[[:space:]]*secrets\.OFFICIAL_SITE[[:space:]]*\}\}' .github/workflows .gitea/workflows .forgejo/workflows 2>/dev/null | grep -vE ':[0-9]+:[[:space:]]+SECRET_OFFICIAL_SITE:' || true)
+          if [ -n "$bad" ]; then
+            echo "::error::OFFICIAL_SITE secrets must use a step-level environment variable:"
             echo "$bad"
             exit 1
           fi
@@ -171,6 +180,9 @@ jobs:
           if [ -n "$RUN_DIR" ] && [ -d "$RUN_DIR" ]; then
             rm -r -- "$RUN_DIR"
           fi
+          if [ -n "$PROJECT_TMP_DIR" ] && [ -d "$PROJECT_TMP_DIR/go/release" ]; then
+            rm -r -- "$PROJECT_TMP_DIR/go/release"
+          fi
 
   build:
     if: gitea.event_name != 'schedule'
@@ -213,6 +225,9 @@ jobs:
         run: |
           if [ -n "$RUN_DIR" ] && [ -d "$RUN_DIR" ]; then
             rm -r -- "$RUN_DIR"
+          fi
+          if [ -n "$PROJECT_TMP_DIR" ] && [ -d "$PROJECT_TMP_DIR/go/release" ]; then
+            rm -r -- "$PROJECT_TMP_DIR/go/release"
           fi
 
   vuln-scan:

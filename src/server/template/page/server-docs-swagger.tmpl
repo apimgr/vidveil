@@ -10,17 +10,29 @@
     </header>
     <section class="section-card" aria-labelledby="swagger-ui-heading">
         <h2 class="section-card-title" id="swagger-ui-heading">{{ t "help.swagger_link" }}</h2>
-        <div id="swagger-ui" data-spec-url="{{.DocsEndpointURL}}" aria-label="{{ t "help.swagger_link" }}"></div>
+        {{if .TextBrowser}}
+        <ul class="list-plain">
+            {{range .OpenAPIOperations}}
+            <li><code>{{.Method}} {{.Path}}</code> — {{.Summary}}</li>
+            {{else}}
+            <li><a href="{{.DocsEndpointURL}}">{{ t "help.swagger_link" }}</a></li>
+            {{end}}
+        </ul>
+        {{else}}
+        <div id="swagger-ui" data-spec-url="{{.DocsEndpointURL}}" data-accessible-label="{{ t "help.api_documentation" }}" aria-label="{{ t "help.swagger_link" }}"></div>
+        {{end}}
     </section>
-    <noscript>
+    {{if not .TextBrowser}}<noscript>
         <section class="section-card" aria-labelledby="swagger-nojs-heading">
             <h2 class="section-card-title" id="swagger-nojs-heading">{{ t "help.swagger_link" }}</h2>
             <p>{{ t "docs.javascript_required" }}</p>
             <p><a href="{{.DocsEndpointURL}}">{{ t "help.swagger_link" }}</a></p>
         </section>
-    </noscript>
+    </noscript>{{end}}
 </div>
+{{if not .TextBrowser}}
 <script src="{{ asset "/static/vendor/swagger-ui/swagger-ui-bundle.js" }}" defer></script>
 <script src="{{ asset "/static/vendor/swagger-ui/swagger-ui-standalone-preset.js" }}" defer></script>
 <script src="{{ asset "/static/js/docs-swagger.js" }}" defer></script>
+{{end}}
 {{end}}

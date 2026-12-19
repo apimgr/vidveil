@@ -57,7 +57,7 @@ func TestRestoreWritesAppSecretsIntoRestoredSQLiteDatabase(t *testing.T) {
 	defer func() { _ = db.Close() }()
 	var value string
 	if err := db.Read(context.Background(), func(ctx context.Context, reader dbstore.Reader) error {
-		return reader.QueryRowContext(ctx, `SELECT value FROM app_secrets WHERE key = 'installation_secret'`).Scan(&value)
+		return reader.QueryRowContext(ctx, `SELECT value FROM app_secrets WHERE name = 'installation_secret'`).Scan(&value)
 	}); err != nil {
 		t.Fatalf("read restored installation secret: %v", err)
 	}
@@ -86,10 +86,10 @@ func TestWriteApplicationSecretsPreservesExistingRowsWhenOnlyIfEmpty(t *testing.
 	}
 	defer func() { _ = db.Close() }()
 	if err := db.Write(context.Background(), func(tx *sql.Tx) error {
-		if _, err := tx.Exec(`CREATE TABLE app_secrets (key TEXT PRIMARY KEY, value TEXT NOT NULL, created_at DATETIME DEFAULT CURRENT_TIMESTAMP)`); err != nil {
+		if _, err := tx.Exec(`CREATE TABLE app_secrets (name TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL)`); err != nil {
 			return err
 		}
-		_, err := tx.Exec(`INSERT INTO app_secrets (key, value) VALUES ('installation_secret', 'live-secret')`)
+		_, err := tx.Exec(`INSERT INTO app_secrets (name, value, updated_at) VALUES ('installation_secret', 'live-secret', CURRENT_TIMESTAMP)`)
 		return err
 	}); err != nil {
 		t.Fatalf("initialize app_secrets: %v", err)
@@ -107,7 +107,7 @@ func TestWriteApplicationSecretsPreservesExistingRowsWhenOnlyIfEmpty(t *testing.
 	}
 	var liveSecret string
 	if err := db.Read(context.Background(), func(ctx context.Context, reader dbstore.Reader) error {
-		return reader.QueryRowContext(ctx, `SELECT value FROM app_secrets WHERE key = 'installation_secret'`).Scan(&liveSecret)
+		return reader.QueryRowContext(ctx, `SELECT value FROM app_secrets WHERE name = 'installation_secret'`).Scan(&liveSecret)
 	}); err != nil {
 		t.Fatalf("read live installation secret: %v", err)
 	}
@@ -220,7 +220,7 @@ func TestRemoteDatabaseIsEmptyRequiresNoApplicationSecretsOrData(t *testing.T) {
 		t.Fatal("schema-only database with the reserved system owner was not considered empty")
 	}
 	if err := manager.GetAppDatabase().Write(context.Background(), func(tx *sql.Tx) error {
-		_, err := tx.Exec(`INSERT INTO app_secrets (key, value) VALUES ('installation_secret', 'generated-live-secret')`)
+		_, err := tx.Exec(`INSERT INTO app_secrets (name, value, updated_at) VALUES ('installation_secret', 'generated-live-secret', CURRENT_TIMESTAMP)`)
 		return err
 	}); err != nil {
 		t.Fatalf("write generated application secret: %v", err)

@@ -22,8 +22,8 @@ func TestFormTextValuesTrimWhitespace(t *testing.T) {
 
 func TestNormalizeTextFieldsTrimsNestedText(t *testing.T) {
 	type requestModel struct {
-		Name string            `json:"name"`
-		Tags []string          `json:"tags"`
+		Name  string            `json:"name"`
+		Tags  []string          `json:"tags"`
 		Prefs map[string]string `json:"prefs"`
 	}
 	input := requestModel{
@@ -40,7 +40,7 @@ func TestNormalizeTextFieldsTrimsNestedText(t *testing.T) {
 
 func TestNormalizeTextFieldsTrimsInterfaceValues(t *testing.T) {
 	input := map[string]any{
-		"name": "  Alice  ",
+		"name":   "  Alice  ",
 		"nested": map[string]any{"label": " example "},
 	}
 	if err := NormalizeTextFields(&input); err != nil {

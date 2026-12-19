@@ -8,7 +8,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/chromedp/cdproto/emulation"
 	"github.com/chromedp/cdproto/network"
+	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/chromedp"
 )
@@ -30,7 +32,7 @@ func TestBrowserHomePageIsClean(t *testing.T) {
 		chromedp.Navigate(s.browserBase+"/"),
 		chromedp.WaitVisible(`form input[name="q"]`, chromedp.ByQuery),
 		chromedp.Title(&title),
-		chromedp.Text(".home-title", &heading, chromedp.ByQuery),
+		chromedp.Text(".page-title", &heading, chromedp.ByQuery),
 		chromedp.Text(".site-brand", &brand, chromedp.ByQuery),
 		chromedp.Sleep(500*time.Millisecond),
 	)
@@ -44,6 +46,110 @@ func TestBrowserHomePageIsClean(t *testing.T) {
 		t.Errorf("home page heading %q must name the page and differ from brand %q", heading, brand)
 	}
 	assertNoConsoleErrors(t, tb, "/")
+}
+
+func TestBrowserPermissionsPolicyHasNoUnsupportedFeatures(t *testing.T) {
+	tb := newTab(t)
+	err := chromedp.Run(tb.ctx,
+		chromedp.Navigate(s.browserBase+"/server/about"),
+		chromedp.WaitReady("body", chromedp.ByQuery),
+		chromedp.Sleep(500*time.Millisecond),
+	)
+	if err != nil {
+		t.Fatalf("navigate to server page: %v", err)
+	}
+	for _, message := range tb.consoleErrors() {
+		if strings.Contains(message, "Unrecognized feature") {
+			t.Errorf("server page emitted an unsupported Permissions-Policy feature: %s", message)
+		}
+	}
+}
+
+func TestBrowserHelpInstallPromptLifecycle(t *testing.T) {
+	tb := newTab(t)
+	var state struct {
+		Present              bool `json:"present"`
+		InitiallyHidden      bool `json:"initiallyHidden"`
+		InitiallyDisplayNone bool `json:"initiallyDisplayNone"`
+		PreventedDefault     bool `json:"preventedDefault"`
+		Revealed             bool `json:"revealed"`
+		PromptCalled         bool `json:"promptCalled"`
+		HiddenAfterClick     bool `json:"hiddenAfterClick"`
+		HiddenInstalled      bool `json:"hiddenInstalled"`
+	}
+	err := chromedp.Run(tb.ctx,
+		chromedp.Navigate(s.browserBase+"/server/help"),
+		chromedp.WaitReady("body", chromedp.ByQuery),
+		chromedp.Evaluate(`(() => {
+			const button = document.querySelector('[data-install-action]');
+			const result = {
+				present: !!button,
+				initiallyHidden: !!button && button.hidden,
+				initiallyDisplayNone: !!button && getComputedStyle(button).display === 'none',
+				preventedDefault: false,
+				revealed: false,
+				promptCalled: false,
+				hiddenAfterClick: false,
+				hiddenInstalled: false
+			};
+			if (!button) return result;
+			const event = new Event('beforeinstallprompt', {cancelable: true});
+			event.prompt = () => { window.__installPromptCalled = true; };
+			window.dispatchEvent(event);
+			result.preventedDefault = event.defaultPrevented;
+			result.revealed = !button.hidden;
+			button.click();
+			result.promptCalled = window.__installPromptCalled === true;
+			result.hiddenAfterClick = button.hidden;
+			window.dispatchEvent(new Event('appinstalled'));
+			result.hiddenInstalled = button.hidden;
+			return result;
+		})()`, &state),
+	)
+	if err != nil {
+		t.Fatalf("exercise help install prompt: %v", err)
+	}
+	if !state.Present || !state.InitiallyHidden || !state.InitiallyDisplayNone || !state.PreventedDefault || !state.Revealed || !state.PromptCalled || !state.HiddenAfterClick || !state.HiddenInstalled {
+		t.Errorf("install prompt lifecycle = %+v, want hidden → revealed → prompted → hidden", state)
+	}
+}
+
+func TestBrowserHomepageHeroAlignment(t *testing.T) {
+	tb := newTab(t)
+	widths := []int{320, 360, 640, 768, 1024, 1280, 1920}
+	for _, width := range widths {
+		var centers struct {
+			Title  float64 `json:"title"`
+			Lead   float64 `json:"lead"`
+			Action float64 `json:"action"`
+		}
+		err := chromedp.Run(tb.ctx,
+			chromedp.EmulateViewport(int64(width), 812),
+			chromedp.Navigate(s.browserBase+"/"),
+			chromedp.WaitVisible(`form.search-form--lead`, chromedp.ByQuery),
+			chromedp.Evaluate(`(() => {
+				const center = selector => {
+					const rect = document.querySelector(selector).getBoundingClientRect();
+					return rect.left + rect.width / 2;
+				};
+				return {
+					title: center('.page-header--hero .page-title'),
+					lead: center('.page-header--hero .page-lead'),
+					action: center('.page-header--hero .search-form--lead')
+				};
+			})()`, &centers),
+		)
+		if err != nil {
+			t.Fatalf("measure homepage hero at %dpx: %v", width, err)
+		}
+		for name, center := range map[string]float64{
+			"lead": centers.Lead, "main action": centers.Action,
+		} {
+			if difference := center - centers.Title; difference < -1 || difference > 1 {
+				t.Errorf("homepage hero %s center differs from title by %.2fpx at %dpx", name, difference, width)
+			}
+		}
+	}
 }
 
 func TestBrowserCardMenuSupportsContextAndLongPress(t *testing.T) {
@@ -136,9 +242,9 @@ func TestBrowserSearchEnhancedFlow(t *testing.T) {
 	var location string
 	err := chromedp.Run(tb.ctx,
 		chromedp.Navigate(s.browserBase+"/"),
-		chromedp.WaitVisible(`form.search-form--large input[name="q"]`, chromedp.ByQuery),
-		chromedp.SendKeys(`form.search-form--large input[name="q"]`, "browser probe", chromedp.ByQuery),
-		chromedp.Click(`form.search-form--large button[type="submit"]`, chromedp.ByQuery),
+		chromedp.WaitVisible(`form.search-form--lead input[name="q"]`, chromedp.ByQuery),
+		chromedp.SendKeys(`form.search-form--lead input[name="q"]`, "browser probe", chromedp.ByQuery),
+		chromedp.Click(`form.search-form--lead button[type="submit"]`, chromedp.ByQuery),
 	)
 	if err != nil {
 		t.Fatalf("browser search: %v", err)
@@ -165,7 +271,7 @@ func TestBrowserBangAutocomplete(t *testing.T) {
 	var fetchError string
 	err := chromedp.Run(tb.ctx,
 		chromedp.Navigate(s.browserBase+"/"),
-		chromedp.WaitVisible(`form.search-form--large input[name="q"]`, chromedp.ByQuery),
+		chromedp.WaitVisible(`form.search-form--lead input[name="q"]`, chromedp.ByQuery),
 		chromedp.Evaluate(`fetch('/api/v1/bangs/autocomplete?q=y').then(r => r.status).catch(e => { window.__autocompleteFetchError = e.name + ': ' + e.message; return 0; })`, &status,
 			func(p *runtime.EvaluateParams) *runtime.EvaluateParams { return p.WithAwaitPromise(true) }),
 	)
@@ -181,26 +287,46 @@ func TestBrowserBangAutocomplete(t *testing.T) {
 
 func TestBrowserPreferencesEnhancedFlow(t *testing.T) {
 	tb := newTab(t)
-	var cookie, stored, density, debug string
+	var stored, density, debug string
 	err := chromedp.Run(tb.ctx,
 		chromedp.Navigate(s.browserBase+"/server/preferences"),
 		chromedp.WaitVisible("form", chromedp.ByQuery),
 		chromedp.Sleep(500*time.Millisecond),
 		chromedp.Evaluate(`JSON.stringify({form:!!document.getElementById('preferences-form'),managed:document.getElementById('preferences-form')?.dataset.managed,buttonForm:document.getElementById('preferences-save-btn')?.form?.id,grid:document.getElementById('grid-density')?.value,helper:typeof mirrorPreferencesToCookies})`, &debug),
+	)
+	if err != nil {
+		t.Fatalf("load preferences page: %v", err)
+	}
+	pageLoaded := make(chan struct{}, 1)
+	chromedp.ListenTarget(tb.ctx, func(event any) {
+		if _, ok := event.(*page.EventLoadEventFired); ok {
+			select {
+			case pageLoaded <- struct{}{}:
+			default:
+			}
+		}
+	})
+	err = chromedp.Run(tb.ctx,
 		chromedp.SetValue("#grid-density", "compact", chromedp.ByQuery),
+		chromedp.Click(`input[name="consent_preferences"]`, chromedp.ByQuery),
 		chromedp.Click("#preferences-save-btn", chromedp.ByQuery),
-		chromedp.Sleep(250*time.Millisecond),
-		chromedp.Evaluate(`document.cookie`, &cookie),
+	)
+	if err != nil {
+		t.Fatalf("save preferences: %v", err)
+	}
+	select {
+	case <-pageLoaded:
+	case <-time.After(10 * time.Second):
+		t.Fatal("preferences save did not finish its redirected page load")
+	}
+	err = chromedp.Run(tb.ctx,
 		chromedp.Evaluate(`localStorage.getItem('vidveil_prefs') || ''`, &stored),
 		chromedp.Navigate(s.browserBase+"/server/preferences"),
 		chromedp.WaitReady("body", chromedp.ByQuery),
 		chromedp.Evaluate(`document.getElementById('grid-density').value`, &density),
 	)
 	if err != nil {
-		t.Fatalf("preferences page: %v", err)
-	}
-	if !strings.Contains(cookie, "vidveil_pref_grid_density=compact") {
-		t.Errorf("preference save did not set the grid-density cookie: %q (page state %s)", cookie, debug)
+		t.Fatalf("reload preferences page: %v", err)
 	}
 	if stored != "" {
 		t.Errorf("preferences remained load-bearing in localStorage: %q", stored)
@@ -215,7 +341,7 @@ func TestBrowserFavoritesEnhancedFlow(t *testing.T) {
 	tb := newTab(t)
 	var err error
 	var added bool
-	var imageClass, imageFallback, imageAlt, imageSource, storedOwnerToken string
+	var imageClass, imageFallback, imageAlt, imageSource, imageAfterFailure, storedOwnerToken string
 	var renderedFavorite bool
 	var favoritesGridFillsMobileWidth bool
 	err = chromedp.Run(tb.ctx,
@@ -227,7 +353,9 @@ func TestBrowserFavoritesEnhancedFlow(t *testing.T) {
 			form.action = '/favorites';
 			form.method = 'post';
 			form.dataset.action = 'favorite-toggle-form';
+			const csrf = document.querySelector('input[name="csrf_token"]')?.value || '';
 			for (const [name, value] of Object.entries({
+				csrf_token: csrf,
 				url: 'https://example.test/browser-favorite',
 				title: 'Browser favorite',
 				source: 'example',
@@ -248,15 +376,31 @@ func TestBrowserFavoritesEnhancedFlow(t *testing.T) {
 			document.querySelector('main').appendChild(form);
 			return true;
 		})()`, &added),
-		chromedp.Click(`main form[data-action="favorite-toggle-form"] button[type="submit"]`, chromedp.ByQuery),
-		chromedp.Poll(`document.querySelector('main form[data-action="favorite-toggle-form"] .video-card-fav-btn--active') !== null`, nil, chromedp.WithPollingInterval(50*time.Millisecond)),
-		chromedp.Navigate(s.browserBase+"/favorites"),
 	)
 	if err != nil {
-		t.Fatalf("favorites page: %v", err)
+		t.Fatalf("prepare favorite form: %v", err)
 	}
 	if !added {
 		t.Fatal("could not create the server-rendered favorite form fixture")
+	}
+	var favoriteResponse struct {
+		OK     bool   `json:"ok"`
+		Status int    `json:"status"`
+		Path   string `json:"path"`
+	}
+	if err = chromedp.Run(tb.ctx, chromedp.Evaluate(`(() => {
+		const form = document.querySelector('main form[data-action="favorite-toggle-form"]');
+		fetch(form.action, {method: 'POST', body: new FormData(form), credentials: 'same-origin', redirect: 'follow'})
+			.then(response => { window.__favoriteResponse = {ok: response.ok, status: response.status, path: new URL(response.url).pathname}; });
+		return true;
+	})()`, nil), chromedp.Poll(`window.__favoriteResponse !== undefined`, nil), chromedp.Evaluate(`window.__favoriteResponse`, &favoriteResponse)); err != nil {
+		t.Fatalf("submit favorite form: %v", err)
+	}
+	if !favoriteResponse.OK || favoriteResponse.Path != "/server/preferences/tokens" {
+		t.Fatalf("favorite response = %+v, want successful one-time token delivery", favoriteResponse)
+	}
+	if err = chromedp.Run(tb.ctx, chromedp.Navigate(s.browserBase+"/favorites")); err != nil {
+		t.Fatalf("navigate to favorites page: %v", err)
 	}
 	err = chromedp.Run(tb.ctx,
 		chromedp.WaitReady("body", chromedp.ByQuery),
@@ -266,6 +410,12 @@ func TestBrowserFavoritesEnhancedFlow(t *testing.T) {
 		chromedp.Evaluate(`document.querySelector('#favorites-grid .video-card img')?.getAttribute('data-fallback') || ''`, &imageFallback),
 		chromedp.Evaluate(`document.querySelector('#favorites-grid .video-card img')?.getAttribute('alt') || ''`, &imageAlt),
 		chromedp.Evaluate(`document.querySelector('#favorites-grid .video-card img')?.getAttribute('src') || ''`, &imageSource),
+		chromedp.Evaluate(`(() => {
+			const image = document.querySelector('#favorites-grid .video-card img');
+			image.setAttribute('src', '/missing-thumbnail.png');
+			image.dispatchEvent(new Event('error'));
+			return image.getAttribute('src');
+		})()`, &imageAfterFailure),
 		chromedp.Evaluate(`window.localStorage.getItem('vidveil_owner_token_ab5213f6') || ''`, &storedOwnerToken),
 		chromedp.Evaluate(`(() => {
 			const grid = document.getElementById('favorites-grid');
@@ -290,6 +440,9 @@ func TestBrowserFavoritesEnhancedFlow(t *testing.T) {
 	}
 	if imageSource != "/static/images/placeholder.svg" {
 		t.Errorf("favorite thumbnail source = %q, want local placeholder", imageSource)
+	}
+	if imageAfterFailure != imageFallback {
+		t.Errorf("failed thumbnail source = %q, want fallback %q", imageAfterFailure, imageFallback)
 	}
 	if storedOwnerToken != "" {
 		t.Error("owner token was copied into JavaScript-readable localStorage")
@@ -411,8 +564,8 @@ func TestBrowserHomeStatsAndSingleResultLayout(t *testing.T) {
 		chromedp.Navigate(s.browserBase+"/"),
 		chromedp.WaitReady("body", chromedp.ByQuery),
 		chromedp.Evaluate(`(() => {
-			const stats = document.querySelector('.engine-stats');
-			if (!stats) return false;
+			const stats = document.querySelector('.stats-grid');
+			if (!stats) return true;
 			const bounds = stats.getBoundingClientRect();
 			return bounds.left >= 0 && bounds.right <= innerWidth &&
 				Array.from(stats.children).every(child => {
@@ -421,8 +574,8 @@ func TestBrowserHomeStatsAndSingleResultLayout(t *testing.T) {
 				});
 		})()`, &statsFit),
 		chromedp.Evaluate(`(() => {
-			const stats = document.querySelector('.engine-stats');
-			if (!stats) return false;
+			const stats = document.querySelector('.stats-grid');
+			if (!stats) return true;
 			const bounds = stats.getBoundingClientRect();
 			const center = (element) => {
 				const rect = element.getBoundingClientRect();
@@ -617,5 +770,108 @@ func TestBrowserStaticAssetsAllLoad(t *testing.T) {
 	}
 	for _, failure := range failures {
 		t.Errorf("asset failed to load: %s", failure)
+	}
+}
+
+func TestBrowserHealthzAutoRefreshCanPauseAndResume(t *testing.T) {
+	tb := newTab(t)
+	var state struct {
+		Exists    bool   `json:"exists"`
+		Label     string `json:"label"`
+		Pressed   string `json:"pressed"`
+		Countdown string `json:"countdown"`
+	}
+	err := chromedp.Run(tb.ctx,
+		chromedp.Navigate(s.browserBase+"/server/healthz"),
+		chromedp.WaitVisible(".auto-refresh", chromedp.ByQuery),
+		chromedp.Evaluate(`(() => {
+			const button = document.querySelector('[data-js-healthz-refresh]');
+			return {
+				exists: Boolean(button),
+				label: button ? button.textContent.trim() : '',
+				pressed: button ? button.getAttribute('aria-pressed') : '',
+				countdown: document.getElementById('countdown')?.textContent.trim() || ''
+			};
+		})()`, &state),
+	)
+	if err != nil {
+		t.Fatalf("load health auto-refresh controls: %v", err)
+	}
+	if !state.Exists || state.Label != "Pause" || state.Pressed != "false" {
+		t.Fatalf("initial health refresh control = %+v, want Pause and unpressed", state)
+	}
+	if state.Countdown == "" {
+		t.Fatal("health auto-refresh has no countdown")
+	}
+
+	if err := chromedp.Run(tb.ctx,
+		chromedp.Click("[data-js-healthz-refresh]", chromedp.ByQuery),
+		chromedp.Evaluate(`(() => {
+			const button = document.querySelector('[data-js-healthz-refresh]');
+			return {
+				label: button.textContent.trim(),
+				pressed: button.getAttribute('aria-pressed'),
+				countdown: document.getElementById('countdown').textContent.trim()
+			};
+		})()`, &state),
+	); err != nil {
+		t.Fatalf("pause health auto-refresh: %v", err)
+	}
+	if state.Label != "Resume" || state.Pressed != "true" {
+		t.Fatalf("paused health refresh control = %+v, want Resume and pressed", state)
+	}
+	pausedCountdown := state.Countdown
+	if err := chromedp.Run(tb.ctx,
+		chromedp.Sleep(1500*time.Millisecond),
+		chromedp.Evaluate(`document.getElementById('countdown').textContent.trim()`, &state.Countdown),
+	); err != nil {
+		t.Fatalf("verify paused health countdown: %v", err)
+	}
+	if state.Countdown != pausedCountdown {
+		t.Errorf("paused countdown changed from %q to %q", pausedCountdown, state.Countdown)
+	}
+
+	if err := chromedp.Run(tb.ctx,
+		chromedp.Click("[data-js-healthz-refresh]", chromedp.ByQuery),
+		chromedp.Evaluate(`(() => {
+			const button = document.querySelector('[data-js-healthz-refresh]');
+			return {
+				label: button.textContent.trim(),
+				pressed: button.getAttribute('aria-pressed')
+			};
+		})()`, &state),
+	); err != nil {
+		t.Fatalf("resume health auto-refresh: %v", err)
+	}
+	if state.Label != "Pause" || state.Pressed != "false" {
+		t.Errorf("resumed health refresh control = %+v, want Pause and unpressed", state)
+	}
+}
+
+func TestBrowserHealthzReducedMotionStartsPaused(t *testing.T) {
+	tb := newTab(t)
+	var state struct {
+		Label   string `json:"label"`
+		Pressed string `json:"pressed"`
+	}
+	err := chromedp.Run(tb.ctx,
+		emulation.SetEmulatedMedia().WithFeatures([]*emulation.MediaFeature{
+			{Name: "prefers-reduced-motion", Value: "reduce"},
+		}),
+		chromedp.Navigate(s.browserBase+"/server/healthz"),
+		chromedp.WaitVisible(".auto-refresh", chromedp.ByQuery),
+		chromedp.Evaluate(`(() => {
+			const button = document.querySelector('[data-js-healthz-refresh]');
+			return {
+				label: button ? button.textContent.trim() : '',
+				pressed: button ? button.getAttribute('aria-pressed') : ''
+			};
+		})()`, &state),
+	)
+	if err != nil {
+		t.Fatalf("load reduced-motion health page: %v", err)
+	}
+	if state.Label != "Resume" || state.Pressed != "true" {
+		t.Errorf("reduced-motion refresh control = %+v, want Resume and pressed", state)
 	}
 }

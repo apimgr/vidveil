@@ -172,10 +172,10 @@ func decodeObject(raw json.RawMessage) (map[string]any, error) {
 }
 
 // CaptureResponse invokes an existing JSON API handler with the original
-// request and returns its response body for the GraphQL JSONResult scalar.
+// request and returns its response body for a typed GraphQL resolver.
 func CaptureResponse(handler http.HandlerFunc, request *http.Request) (string, error) {
 	if handler == nil || request == nil {
-		return "", resolverError{code: "SERVICE_UNAVAILABLE", message: "Read operation is unavailable"}
+		return "", resolverError{code: "SERVICE_UNAVAILABLE", status: http.StatusServiceUnavailable, message: "Read operation is unavailable"}
 	}
 	clone := request.Clone(request.Context())
 	clone.Header = request.Header.Clone()
@@ -196,9 +196,27 @@ func CaptureResponse(handler http.HandlerFunc, request *http.Request) (string, e
 		if message == "" {
 			message = "Read operation failed"
 		}
-		return "", resolverError{code: code, message: message}
+		return "", resolverError{code: code, status: response.Code, message: message}
 	}
 	return strings.TrimSpace(response.Body.String()), nil
+}
+
+// CaptureHealthResponse preserves valid health payloads when REST uses a
+// non-2xx status to report an unhealthy, degraded, or maintenance state.
+func CaptureHealthResponse(handler http.HandlerFunc, request *http.Request) (string, error) {
+	if handler == nil || request == nil {
+		return "", resolverError{code: "SERVICE_UNAVAILABLE", status: http.StatusServiceUnavailable, message: "Health operation is unavailable"}
+	}
+	clone := request.Clone(request.Context())
+	clone.Header = request.Header.Clone()
+	clone.Header.Set("Accept", "application/json")
+	response := httptest.NewRecorder()
+	handler(response, clone)
+	body := strings.TrimSpace(response.Body.String())
+	if !json.Valid([]byte(body)) {
+		return "", resolverError{code: http.StatusText(response.Code), status: response.Code, message: "Health response is not valid JSON"}
+	}
+	return body, nil
 }
 
 // CaptureJSONPost adapts an existing read-only POST endpoint to a GraphQL
@@ -206,7 +224,7 @@ func CaptureResponse(handler http.HandlerFunc, request *http.Request) (string, e
 func CaptureJSONPost(handler http.HandlerFunc, request *http.Request, payload any) (string, error) {
 	body, err := json.Marshal(payload)
 	if err != nil {
-		return "", resolverError{code: "BAD_REQUEST", message: "Invalid query payload"}
+		return "", resolverError{code: "BAD_REQUEST", status: http.StatusBadRequest, message: "Invalid query payload"}
 	}
 	clone := request.Clone(request.Context())
 	clone.Method = http.MethodPost

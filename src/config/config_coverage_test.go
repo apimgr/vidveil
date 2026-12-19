@@ -147,7 +147,6 @@ func TestIsValidHostSpecTable(t *testing.T) {
 	}
 }
 
-
 func TestFirstPublicInterfaceIPHonorsInterfacePriorityAndExclusions(t *testing.T) {
 	addresses := []detectedInterfaceAddress{
 		{name: "docker0", up: true, ip: net.ParseIP("8.8.8.10")},
@@ -304,6 +303,73 @@ func TestValidateConfig_NonJSONAuditFormat(t *testing.T) {
 	validateConfig(cfg)
 	if cfg.Server.Logs.Audit.Format != "json" {
 		t.Errorf("validateConfig: audit format should be forced to 'json', got %q", cfg.Server.Logs.Audit.Format)
+	}
+}
+
+func TestValidateLogCustomTypeIsAccessOnly(t *testing.T) {
+	newConfig := func() *AppConfig {
+		cfg := DefaultAppConfig()
+		cfg.Server.Logs.Access.Format = "custom"
+		cfg.Server.Logs.Access.Custom = "{method} {path}"
+		cfg.Server.Logs.Debug.Format = "custom"
+		cfg.Server.Logs.Server.Format = "custom"
+		cfg.Server.Logs.Error.Format = "custom"
+		cfg.Server.Logs.Audit.Format = "custom"
+		cfg.Server.Logs.Security.Format = "custom"
+		cfg.Server.Logs.Auth.Format = "custom"
+		cfg.Server.Logs.App.Format = "custom"
+		return cfg
+	}
+	cfg := newConfig()
+	warnings, err := captureConfigWarnings(t, func() {
+		validateConfig(cfg)
+		validateConfig(newConfig())
+	})
+	if err != nil {
+		t.Fatalf("capture log format warnings: %v", err)
+	}
+	if cfg.Server.Logs.Access.Format != "custom" {
+		t.Errorf("access format = %q, want custom", cfg.Server.Logs.Access.Format)
+	}
+	for _, test := range []struct {
+		kind   string
+		format string
+	}{
+		{kind: "debug", format: "text"},
+		{kind: "server", format: "text"},
+		{kind: "error", format: "text"},
+		{kind: "audit", format: "json"},
+		{kind: "security", format: "fail2ban"},
+		{kind: "auth", format: "syslog"},
+		{kind: "app", format: "logfmt"},
+	} {
+		if got := logFormatForKind(cfg.Server.Logs, test.kind); got != test.format {
+			t.Errorf("%s format = %q, want default %q", test.kind, got, test.format)
+		}
+		if got := strings.Count(warnings, "log."+test.kind+".type:"); got != 1 {
+			t.Errorf("%s custom warning count = %d, want 1; warnings: %s", test.kind, got, warnings)
+		}
+	}
+}
+
+func logFormatForKind(logs LogsConfig, kind string) string {
+	switch kind {
+	case "debug":
+		return logs.Debug.Format
+	case "server":
+		return logs.Server.Format
+	case "error":
+		return logs.Error.Format
+	case "audit":
+		return logs.Audit.Format
+	case "security":
+		return logs.Security.Format
+	case "auth":
+		return logs.Auth.Format
+	case "app":
+		return logs.App.Format
+	default:
+		return ""
 	}
 }
 

@@ -5,12 +5,14 @@ package cmd
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"strings"
 	"text/tabwriter"
 
 	"github.com/apimgr/vidveil/src/client/api"
+	"github.com/spf13/pflag"
 )
 
 // Probe field stats key constants
@@ -50,51 +52,62 @@ type EngineProbeResult struct {
 // RunProbeCommand runs the probe command per IDEA.md
 // Per AI.md PART 1: Function names MUST reveal intent
 func RunProbeCommand(args []string) error {
+	resetProbeOptions()
+	showHelp, err := parseProbeOptions(args)
+	if err != nil {
+		return err
+	}
+	if showHelp {
+		return nil
+	}
+	if !probeAllEngines && probeEngineFilter == "" {
+		return NewExitError(ExitUsage, fmt.Errorf("%s", translateCLIMessage("probe.require_selection")))
+	}
+	engineNames, err := selectedProbeEngines()
+	if err != nil {
+		return fmt.Errorf("%s: %w", translateCLIMessage("probe.engine_list_failed"), err)
+	}
+	return outputProbeResults(probeEngines(engineNames))
+}
+
+func resetProbeOptions() {
 	// Reset flags for each call
 	probeAllEngines = false
 	probeEngineFilter = ""
 	probeTestQuery = ProbeDefaultTestQuery
 	probeVerboseMode = cliConfig != nil && cliConfig.Output.Verbose
+}
 
-	// Parse probe-specific flags
-	// Per AI.md: Short flags only for -h (help) and -v (version)
-	for i := 0; i < len(args); i++ {
-		flagName, _, _ := parseCLILongFlagArgument(args[i])
-
-		switch flagName {
-		case "--all":
-			probeAllEngines = true
-		case "--engines":
-			flagValue, nextIndex, hasFlagValue := readCLILongFlagValue(args, i)
-			if hasFlagValue {
-				probeEngineFilter = flagValue
-				i = nextIndex
-			}
-		case "--query":
-			flagValue, nextIndex, hasFlagValue := readCLILongFlagValue(args, i)
-			if hasFlagValue {
-				probeTestQuery = flagValue
-				i = nextIndex
-			}
-		case "--verbose":
-			probeVerboseMode = true
-		case "--help", "-h":
-			printProbeCommandHelp()
-			return nil
-		}
+func parseProbeOptions(args []string) (bool, error) {
+	flags := pflag.NewFlagSet("probe", pflag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	allEngines := flags.Bool("all", false, translateCLIMessage("completion.flag.all"))
+	engineFilter := flags.String("engines", "", translateCLIMessage("completion.flag.probe_engines"))
+	testQuery := flags.String("query", ProbeDefaultTestQuery, translateCLIMessage("completion.flag.query"))
+	helpRequested := flags.BoolP("help", "h", false, translateCLIMessage("completion.flag.help"))
+	if err := flags.Parse(args); err != nil {
+		return false, NewExitError(ExitUsage, fmt.Errorf("%s", translateCLIMessage("error.probe.flags_invalid")))
 	}
-
-	if !probeAllEngines && probeEngineFilter == "" {
-		return NewExitError(ExitUsage, fmt.Errorf("specify --all to probe all engines or --engines=name to probe specific engines"))
+	if *helpRequested {
+		printProbeCommandHelp()
+		return true, nil
 	}
+	if flags.NArg() != 0 {
+		return false, NewExitError(ExitUsage, fmt.Errorf("%s", translateCLIMessage("probe.unexpected_argument", "argument", flags.Arg(0))))
+	}
+	probeAllEngines = *allEngines
+	probeEngineFilter = *engineFilter
+	probeTestQuery = *testQuery
+	return false, nil
+}
 
-	// Get list of engines to probe
+func selectedProbeEngines() ([]string, error) {
 	var engineNames []string
 	if probeAllEngines {
 		// Fetch engine list from server
 		engines, err := fetchEngineList()
 		if err != nil {
-			return fmt.Errorf("failed to fetch engine list: %w", err)
+			return nil, err
 		}
 		engineNames = engines
 	} else {
@@ -104,23 +117,26 @@ func RunProbeCommand(args []string) error {
 		}
 	}
 
-	fmt.Printf("Probing %d engine(s) with query: %q\n\n", len(engineNames), probeTestQuery)
+	return engineNames, nil
+}
 
-	// Probe each engine
+func probeEngines(engineNames []string) []EngineProbeResult {
+	fmt.Println(translateCLIMessage("probe.running", "count", len(engineNames), "query", probeTestQuery) + "\n")
 	results := make([]EngineProbeResult, 0, len(engineNames))
 	for _, name := range engineNames {
 		result := probeEngineByName(name, probeTestQuery)
 		results = append(results, result)
 	}
 
-	// Output results
+	return results
+}
+
+func outputProbeResults(results []EngineProbeResult) error {
 	switch cliConfig.Output.Format {
 	case "json":
 		return OutputProbeResultsAsJSON(results)
-	case "yaml":
-		return OutputProbeResultsAsYAML(results)
-	case "csv":
-		return OutputProbeResultsAsCSV(results)
+	case "plain":
+		return OutputProbeResultsAsPlain(results)
 	default:
 		return OutputProbeResultsAsTable(results)
 	}
@@ -206,23 +222,7 @@ func probeEngineByName(name, query string) EngineProbeResult {
 // Per AI.md PART 1: Function names MUST reveal intent
 // Per AI.md: Short flags only for -h (help)
 func printProbeCommandHelp() {
-	fmt.Printf(`Probe engine availability, capabilities, and response times
-
-Usage:
-  %s probe [flags]
-
-Flags:
-      --all              Probe all available engines
-      --engines string   Comma-separated list of engines to probe
-      --query string     Test query to use (default: "test")
-      --verbose          Show capabilities and field statistics
-  -h, --help             Show help
-
-Examples:
-  %s probe --all
-  %s probe --engines pornhub
-  %s probe --engines pornhub,xvideos --query "amateur"
-`, BinaryName, BinaryName, BinaryName, BinaryName)
+	fmt.Println(translateCLIMessage("help.probe", "binary", BinaryName))
 }
 
 // OutputProbeResultsAsJSON outputs probe results as JSON
@@ -230,47 +230,15 @@ func OutputProbeResultsAsJSON(results []EngineProbeResult) error {
 	return OutputDataAsJSON(results)
 }
 
-// OutputProbeResultsAsYAML outputs probe results as YAML
-func OutputProbeResultsAsYAML(results []EngineProbeResult) error {
-	return OutputDataAsYAML(results)
-}
-
-// OutputProbeResultsAsCSV outputs probe results as CSV
-func OutputProbeResultsAsCSV(results []EngineProbeResult) error {
-	csvRows := make([][]string, 0, len(results))
+func OutputProbeResultsAsPlain(results []EngineProbeResult) error {
 	for _, result := range results {
-		capabilitiesJSON := ""
-		if len(result.Capabilities) > 0 {
-			if data, err := json.Marshal(result.Capabilities); err == nil {
-				capabilitiesJSON = string(data)
-			}
+		status := translateCLIMessage("probe.unavailable")
+		if result.Available {
+			status = translateCLIMessage("probe.available")
 		}
-
-		fieldStatsJSON := ""
-		if len(result.FieldStats) > 0 {
-			if data, err := json.Marshal(result.FieldStats); err == nil {
-				fieldStatsJSON = string(data)
-			}
-		}
-
-		csvRows = append(csvRows, []string{
-			result.Name,
-			result.DisplayName,
-			fmt.Sprintf("%d", result.Tier),
-			fmt.Sprintf("%t", result.Available),
-			fmt.Sprintf("%t", result.Enabled),
-			fmt.Sprintf("%d", result.ResponseTimeMS),
-			fmt.Sprintf("%d", result.ResultCount),
-			result.Error,
-			capabilitiesJSON,
-			fieldStatsJSON,
-		})
+		fmt.Printf("%s: %s\n", result.Name, status)
 	}
-
-	return outputDataAsCSV(
-		[]string{"name", "display_name", "tier", "available", "enabled", "response_time_ms", "result_count", "error", "capabilities", "field_stats"},
-		csvRows,
-	)
+	return nil
 }
 
 // OutputProbeResultsAsTable outputs probe results as a table
@@ -278,18 +246,22 @@ func OutputProbeResultsAsTable(results []EngineProbeResult) error {
 	tableWriter := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 
 	// Header
-	if _, err := fmt.Fprintf(tableWriter, "ENGINE\tTIER\tSTATUS\tRESULTS\tTIME\tPREVIEW\tDOWNLOAD\n"); err != nil {
-		return fmt.Errorf("write probe table header: %w", err)
+	if _, err := fmt.Fprintf(tableWriter, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+		translateCLIMessage("probe.header.engine"), translateCLIMessage("probe.header.tier"),
+		translateCLIMessage("probe.header.status"), translateCLIMessage("probe.header.results"),
+		translateCLIMessage("probe.header.time"), translateCLIMessage("probe.header.preview"),
+		translateCLIMessage("probe.header.download")); err != nil {
+		return fmt.Errorf("%s: %w", translateCLIMessage("error.operation_failed"), err)
 	}
 	if _, err := fmt.Fprintf(tableWriter, "------\t----\t------\t-------\t----\t-------\t--------\n"); err != nil {
-		return fmt.Errorf("write probe table separator: %w", err)
+		return fmt.Errorf("%s: %w", translateCLIMessage("error.operation_failed"), err)
 	}
 
 	available := 0
 	for _, r := range results {
-		status := "OK"
+		status := translateCLIMessage("probe.status.ok")
 		if !r.Available {
-			status = "FAIL"
+			status = translateCLIMessage("probe.status.fail")
 		} else {
 			available++
 		}
@@ -298,24 +270,24 @@ func OutputProbeResultsAsTable(results []EngineProbeResult) error {
 		download := "-"
 		if r.Capabilities != nil {
 			if hp, ok := r.Capabilities["has_preview"].(bool); ok && hp {
-				preview = "YES"
+				preview = translateCLIMessage("probe.yes")
 			}
 			if hd, ok := r.Capabilities["has_download"].(bool); ok && hd {
-				download = "YES"
+				download = translateCLIMessage("probe.yes")
 			}
 		}
 
 		if _, err := fmt.Fprintf(tableWriter, "%s\t%d\t%s\t%d\t%dms\t%s\t%s\n",
 			r.DisplayName, r.Tier, status, r.ResultCount, r.ResponseTimeMS, preview, download); err != nil {
-			return fmt.Errorf("write probe table row: %w", err)
+			return fmt.Errorf("%s: %w", translateCLIMessage("error.operation_failed"), err)
 		}
 	}
 
 	if err := tableWriter.Flush(); err != nil {
-		return fmt.Errorf("flush probe table: %w", err)
+		return fmt.Errorf("%s: %w", translateCLIMessage("error.operation_failed"), err)
 	}
 
-	fmt.Printf("\nProbed %d engines: %d available, %d failed\n", len(results), available, len(results)-available)
+	fmt.Println("\n" + translateCLIMessage("probe.summary", "total", len(results), "available", available, "failed", len(results)-available))
 	if probeVerboseMode {
 		outputVerboseProbeDetails(results)
 	}
@@ -323,25 +295,25 @@ func OutputProbeResultsAsTable(results []EngineProbeResult) error {
 }
 
 func outputVerboseProbeDetails(results []EngineProbeResult) {
-	fmt.Println("\nVerbose details:")
+	fmt.Println("\n" + translateCLIMessage("probe.verbose"))
 
 	for _, result := range results {
 		fmt.Printf("\n- %s (%s)\n", result.DisplayName, result.Name)
-		fmt.Printf("  Response time: %dms\n", result.ResponseTimeMS)
+		fmt.Println("  " + translateCLIMessage("probe.response_time", "time", result.ResponseTimeMS))
 
 		if result.Error != "" {
-			fmt.Printf("  Error: %s\n", result.Error)
+			fmt.Println("  " + translateCLIMessage("probe.error", "error", result.Error))
 		}
 
 		if len(result.FieldStats) > 0 {
 			if fieldStatsJSON, err := json.Marshal(result.FieldStats); err == nil {
-				fmt.Printf("  Field stats: %s\n", fieldStatsJSON)
+				fmt.Println("  " + translateCLIMessage("probe.field_stats", "stats", fieldStatsJSON))
 			}
 		}
 
 		if len(result.Capabilities) > 0 {
 			if capabilitiesJSON, err := json.Marshal(result.Capabilities); err == nil {
-				fmt.Printf("  Capabilities: %s\n", capabilitiesJSON)
+				fmt.Println("  " + translateCLIMessage("probe.capabilities", "capabilities", capabilitiesJSON))
 			}
 		}
 	}

@@ -1,14 +1,18 @@
 package pgp
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
+	"github.com/ProtonMail/go-crypto/openpgp"
 	"github.com/apimgr/vidveil/src/common/dbstore"
 	"github.com/apimgr/vidveil/src/server/service/database"
 )
@@ -49,11 +53,46 @@ func RecoverStagedRotation(configDir string, db *database.AppDatabase) error {
 	return nil
 }
 
+// AdoptKeypairMetadata recovers metadata when key files were written before a
+// prior process stopped or when an installation predates the metadata table.
+func AdoptKeypairMetadata(configDir string, db *database.AppDatabase) error {
+	meta, err := GetKeypairMeta(db)
+	if err != nil || meta != nil {
+		return err
+	}
+	armored, err := LoadPublicKey(configDir)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read PGP public key for metadata adoption: %w", err)
+	}
+	ring, err := openpgp.ReadArmoredKeyRing(bytes.NewReader(armored))
+	if err != nil || len(ring) == 0 {
+		return fmt.Errorf("read PGP public key for metadata adoption: invalid key")
+	}
+	entity := ring[0]
+	created := entity.PrimaryKey.CreationTime.UTC()
+	var expires time.Time
+	if identity := entity.PrimaryIdentity(); identity != nil && identity.SelfSignature != nil && identity.SelfSignature.KeyLifetimeSecs != nil {
+		expires = created.Add(time.Duration(*identity.SelfSignature.KeyLifetimeSecs) * time.Second)
+	}
+	if expires.IsZero() {
+		return fmt.Errorf("read PGP public key for metadata adoption: key expiry is unavailable")
+	}
+	kp := &Keypair{
+		Fingerprint: strings.ToUpper(hex.EncodeToString(entity.PrimaryKey.Fingerprint)),
+		CreatedAt:   created,
+		ExpiresAt:   expires,
+	}
+	return SaveKeypairMeta(db, kp)
+}
+
 // storeQueryTimeout bounds every keypair-metadata query so a stalled DB cannot
 // hang a caller (backend-rules: never run a DB query without a context timeout).
 const storeQueryTimeout = 5 * time.Second
 
-// KeypairMeta is the on-disk-independent metadata persisted in pgp_keypair.
+// KeypairMeta is the on-disk-independent metadata persisted in security_pgp_key_metadata.
 type KeypairMeta struct {
 	Fingerprint         string
 	CreatedAt           time.Time
@@ -81,12 +120,12 @@ func SaveKeypairMeta(db *database.AppDatabase, kp *Keypair) error {
 	ctx, cancel := context.WithTimeout(context.Background(), storeQueryTimeout)
 	defer cancel()
 	return db.Write(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM pgp_keypair`); err != nil {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM security_pgp_key_metadata WHERE id = 1`); err != nil {
 			return fmt.Errorf("clear keypair meta: %w", err)
 		}
 		_, err := tx.ExecContext(ctx,
-			`INSERT INTO pgp_keypair (fingerprint, created_at, expires_at, keyservers_published, revoked)
-		 VALUES (?, ?, ?, '[]', 0)`,
+			`INSERT INTO security_pgp_key_metadata (id, fingerprint, created_at, expires_at, keyservers_published, revoked)
+		 VALUES (1, ?, ?, ?, '[]', FALSE)`,
 			kp.Fingerprint, kp.CreatedAt.UTC(), kp.ExpiresAt.UTC(),
 		)
 		if err != nil {
@@ -104,8 +143,7 @@ func SetLastRotated(db *database.AppDatabase, t time.Time) error {
 	defer cancel()
 	return db.Write(ctx, func(tx *sql.Tx) error {
 		res, err := tx.ExecContext(ctx,
-			`UPDATE pgp_keypair SET last_rotated_at = ?
-		 WHERE id = (SELECT id FROM pgp_keypair ORDER BY id DESC LIMIT 1)`,
+			`UPDATE security_pgp_key_metadata SET last_rotated_at = ? WHERE id = 1`,
 			t.UTC(),
 		)
 		if err != nil {
@@ -130,8 +168,7 @@ func MarkRevoked(db *database.AppDatabase) error {
 	defer cancel()
 	return db.Write(ctx, func(tx *sql.Tx) error {
 		res, err := tx.ExecContext(ctx,
-			`UPDATE pgp_keypair SET revoked = 1
-		 WHERE id = (SELECT id FROM pgp_keypair ORDER BY id DESC LIMIT 1)`,
+			`UPDATE security_pgp_key_metadata SET revoked = TRUE WHERE id = 1`,
 		)
 		if err != nil {
 			return fmt.Errorf("mark keypair revoked: %w", err)
@@ -153,13 +190,14 @@ func GetKeypairMeta(db *database.AppDatabase) (*KeypairMeta, error) {
 	defer cancel()
 	var m KeypairMeta
 	var rotated sql.NullTime
+	var expires sql.NullTime
 	var published string
-	var revokedInt int
+	var revoked bool
 	err := db.Read(ctx, func(readCtx context.Context, readDB dbstore.Reader) error {
 		return readDB.QueryRowContext(readCtx,
 			`SELECT fingerprint, created_at, expires_at, last_rotated_at, keyservers_published, revoked
-		 FROM pgp_keypair ORDER BY id DESC LIMIT 1`,
-		).Scan(&m.Fingerprint, &m.CreatedAt, &m.ExpiresAt, &rotated, &published, &revokedInt)
+		 FROM security_pgp_key_metadata WHERE id = 1`,
+		).Scan(&m.Fingerprint, &m.CreatedAt, &expires, &rotated, &published, &revoked)
 	})
 	if err == sql.ErrNoRows {
 		return nil, nil
@@ -170,7 +208,10 @@ func GetKeypairMeta(db *database.AppDatabase) (*KeypairMeta, error) {
 	if rotated.Valid {
 		m.LastRotatedAt = &rotated.Time
 	}
-	m.Revoked = revokedInt != 0
+	if expires.Valid {
+		m.ExpiresAt = expires.Time
+	}
+	m.Revoked = revoked
 	if published != "" {
 		if err := json.Unmarshal([]byte(published), &m.KeyserversPublished); err != nil {
 			return nil, fmt.Errorf("decode keyservers_published: %w", err)

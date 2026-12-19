@@ -26,6 +26,8 @@ type ReportDecision struct {
 	ResetAt time.Time
 }
 
+var errAuthFailureBudgetReached = errors.New("authentication failure budget reached")
+
 // WindowStore atomically records requests and evaluates weighted fixed windows.
 type WindowStore interface {
 	Check(context.Context, string, string, time.Time, int, time.Duration, int, time.Duration) (WindowDecision, error)
@@ -144,6 +146,47 @@ func (s *DatabaseWindowStore) RecordClass(ctx context.Context, identity, class s
 		_, err := incrementCounter(ctx, tx, rateLimitKey(s.keySecret, identity, class), now, window)
 		return err
 	})
+}
+
+// RecordAuthFailureBudget atomically records a failed authentication only when
+// every applicable weighted-window budget remains within its configured limit.
+func (s *DatabaseWindowStore) RecordAuthFailureBudget(ctx context.Context, ip, prefix string, hasPrefix bool, now time.Time, window time.Duration, ipLimit, prefixLimit, globalLimit int) (time.Duration, bool, error) {
+	if s == nil || s.db == nil {
+		return 0, false, fmt.Errorf("rate-limit database is unavailable")
+	}
+	var retry time.Duration
+	err := s.db.Write(ctx, func(tx *sql.Tx) error {
+		checks := []struct {
+			identity string
+			class    string
+			limit    int
+		}{
+			{ip, "auth_failure", ipLimit},
+			{"auth-failure-global", "auth_failure_global", globalLimit},
+		}
+		if hasPrefix {
+			checks = append(checks, struct {
+				identity string
+				class    string
+				limit    int
+			}{"auth-prefix:" + prefix, "auth_failure_prefix", prefixLimit})
+		}
+		for _, check := range checks {
+			state, err := incrementCounter(ctx, tx, rateLimitKey(s.keySecret, check.identity, check.class), now, window)
+			if err != nil {
+				return err
+			}
+			if weightedCount(state, now, window) > float64(check.limit) {
+				retry = resetAt(state, now, check.limit, window).Sub(now)
+				return errAuthFailureBudgetReached
+			}
+		}
+		return nil
+	})
+	if errors.Is(err, errAuthFailureBudgetReached) {
+		return retry, true, nil
+	}
+	return 0, false, err
 }
 
 func (s *DatabaseWindowStore) loadCounter(ctx context.Context, key string) (CounterState, error) {
@@ -341,6 +384,49 @@ func (s *MemoryWindowStore) RecordClass(_ context.Context, identity, class strin
 	s.states[key] = updateCounter(s.states[key], now, window)
 	s.prune(now.Add(-48 * time.Hour))
 	return nil
+}
+
+func (s *MemoryWindowStore) RecordAuthFailureBudget(_ context.Context, ip, prefix string, hasPrefix bool, now time.Time, window time.Duration, ipLimit, prefixLimit, globalLimit int) (time.Duration, bool, error) {
+	if s == nil {
+		return 0, false, fmt.Errorf("rate-limit memory store is unavailable")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	checks := []struct {
+		identity string
+		class    string
+		limit    int
+	}{
+		{ip, "auth_failure", ipLimit},
+		{"auth-failure-global", "auth_failure_global", globalLimit},
+	}
+	if hasPrefix {
+		checks = append(checks, struct {
+			identity string
+			class    string
+			limit    int
+		}{"auth-prefix:" + prefix, "auth_failure_prefix", prefixLimit})
+	}
+	states := make([]struct {
+		key   string
+		state CounterState
+	}, 0, len(checks))
+	for _, check := range checks {
+		key := rateLimitKey(s.keySecret, check.identity, check.class)
+		state := updateCounter(s.states[key], now, window)
+		if weightedCount(state, now, window) > float64(check.limit) {
+			return resetAt(state, now, check.limit, window).Sub(now), true, nil
+		}
+		states = append(states, struct {
+			key   string
+			state CounterState
+		}{key, state})
+	}
+	for _, item := range states {
+		s.states[item.key] = item.state
+	}
+	s.prune(now.Add(-48 * time.Hour))
+	return 0, false, nil
 }
 
 func (s *MemoryWindowStore) SeedCounter(key string, state CounterState) {

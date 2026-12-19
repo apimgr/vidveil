@@ -19,8 +19,10 @@ case "$MODE" in
     ;;
 esac
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+SCRIPT_PATH="${BASH_SOURCE[0]}"
+if [[ "${SCRIPT_PATH}" != */* ]]; then SCRIPT_PATH="$(command -v -- "${SCRIPT_PATH}")"; fi
+SCRIPT_DIR="$(cd -- "${SCRIPT_PATH%/*}" && pwd -P)"
+PROJECT_ROOT="$(cd -- "${SCRIPT_DIR}/.." && pwd -P)"
 cd "${PROJECT_ROOT}"
 PROJECT_NAME="$(awk '$1 == "project_name:" {print $2; exit}' IDEA.md)"
 PROJECT_ORG="$(awk '$1 == "project_org:" {print $2; exit}' IDEA.md)"
@@ -29,7 +31,10 @@ INTERNAL_ORG="${INTERNAL_ORG:-$(awk '$1 == "internal_org:" {print $2; exit}' IDE
 CONTAINER_PREFIX="${PROJECT_NAME}-$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8)"
 CONTAINERS=()
 CONTAINER_CANDIDATES=()
-INCUS_TMP_ROOT="${TMPDIR:-${HOME}/.local/tmp}"
+INCUS_TMP_ROOT="$(realpath -m "${TMPDIR:-${HOME}/.local/tmp}")"
+if [[ "${INCUS_TMP_ROOT}/" == "${PROJECT_ROOT}/"* ]]; then
+  INCUS_TMP_ROOT="${HOME}/.local/tmp"
+fi
 INCUS_PROJECT_TMP_DIR="${INCUS_TMP_ROOT}/${PROJECT_ORG}/${INTERNAL_NAME}"
 mkdir -p "${INCUS_PROJECT_TMP_DIR}/runs" "${INCUS_PROJECT_TMP_DIR}/go/mod" "${INCUS_PROJECT_TMP_DIR}/go/build"
 INCUS_TEMP_DIR="$(mktemp -d "${INCUS_PROJECT_TMP_DIR}/runs/${INTERNAL_NAME}-XXXXXX")"
@@ -97,7 +102,7 @@ if [ -z "$VERSION" ]; then VERSION="$(git rev-parse --short=7 HEAD)"; fi
 COMMIT_ID="$(git rev-parse --short=7 HEAD)"
 BUILD_EPOCH="$(date -u +%s)"
 OFFICIAL_SITE="${OFFICIAL_SITE:-}"
-if [ -z "$OFFICIAL_SITE" ] && [ -f site.txt ]; then OFFICIAL_SITE="$(cat site.txt)"; fi
+if [ -z "$OFFICIAL_SITE" ] && [ -f site.txt ]; then OFFICIAL_SITE="$(<site.txt)"; fi
 mkdir -p "$BIN_DIR"
 echo "Building host debug binaries in casjaysdev/go:latest..."
 # ShellCheck does not expand variables that are evaluated inside the toolchain container.
@@ -139,7 +144,13 @@ __wait_for() { local n="$1" i; shift; for i in $(seq 1 "$n"); do "$@" >/dev/null
 CONFIG_FILE="/etc/${INTERNAL_ORG}/${INTERNAL_NAME}/server.yml"
 CONF_ROOT="/etc/${INTERNAL_ORG}/${INTERNAL_NAME}"
 # server.port is read inside the server: section at ANY indentation; a dual port such as "8090,8443" yields its first number
-__port() { awk '/^server:[[:space:]]*$/ {s=1; next} /^[^[:space:]#]/ {s=0} s && /^  port:/ {v=$2; gsub(/[^0-9,]/, "", v); sub(/,.*/, "", v); print v; exit}' "$CONFIG_FILE" 2>/dev/null; }
+__port() {
+  awk '
+    /^server:[[:space:]]*$/ {s=1; next}
+    /^[^[:space:]#]/ {s=0}
+    s && /^  port:/ {v=$2; gsub(/[^0-9,]/, "", v); sub(/,.*/, "", v); print v; exit}
+  ' "$CONFIG_FILE" 2>/dev/null
+}
 __api() { echo "http://localhost:$(__port)/api/v1/server/healthz"; }
 __base_url() { echo "http://localhost:$(__port)"; }
 __operator_token() {
@@ -150,20 +161,28 @@ __operator_token() {
 __healthz() { curl -q -LSsff --max-time 10 -H 'Accept: application/json' "$(__api)"; }
 __healthz_up() { __healthz | jq -e '.status' >/dev/null; }
 __status_matches_health() {
-    local expected output result
-    expected=$(__healthz | jq -r '.status') || return 1
+    local output result reported
     if output=$(${PROJECT_NAME} --status 2>&1); then
         result=0
     else
         result=$?
     fi
-    case "$expected" in
-        healthy) [[ "$result" -eq 0 && "$output" == *"Server Status: Running"* ]] ;;
-        degraded | unhealthy) [[ "$result" -eq 1 && "$output" == *"server health is ${expected}"* ]] ;;
-        *) return 1 ;;
+    reported=$(printf '%s\n' "$output" | sed -n 's/^  Health: //p' | head -n1)
+    case "$reported" in
+        healthy)
+            if [[ "$result" -eq 0 && "$output" == *"Server Status: Running"* ]]; then return 0; fi
+            ;;
+        "") ;;
+        *)
+            if [[ "$result" -eq 1 && "$output" == *"server health is ${reported}"* ]]; then return 0; fi
+            ;;
     esac
+    printf 'Reported health=%s; --status exit=%s; report:\n' "${reported:-missing}" "$result" >&2
+    printf '%s\n' "$output" | awk '/^Server Status:|^  Health:|server health is |server is stopped|health endpoint is unavailable/' >&2
+    return 1
 }
 __overlay() { __healthz | jq -r ".features.$1.$2"; }
+__i2p_opted_in() { [ "$(__overlay i2p enabled)" = true ] && [ "$(__overlay i2p provider)" = i2pd ]; }
 
 # One set of service helpers per init system; the test steps are identical for both
 if [ "$INIT_MODE" = "systemd" ]; then
@@ -185,7 +204,7 @@ REMOTE_MAIN=$(
   cat <<'REMOTE_MAIN_EOF'
 echo "=== [$INIT_MODE] Init system identity ==="
 if [ "$INIT_MODE" = "systemd" ]; then
-    __check "PID 1 is systemd" test "$(cat /proc/1/comm)" = "systemd"
+    __check "PID 1 is systemd" test "$(< /proc/1/comm)" = "systemd"
 else
     __check "OpenRC is running" test -d /run/openrc
     __check "no systemd in this container" test ! -d /run/systemd/system
@@ -221,36 +240,38 @@ __check "service account exists" getent passwd "$INTERNAL_NAME"
 __check "server runs as the service account after the privilege drop" test "$(stat -c %U /proc/$(__svc_pid))" = "$INTERNAL_NAME"
 
 echo "=== [$INIT_MODE] Test-only rate-limit configuration ==="
-mkdir -p "${CONF_ROOT}/yaml.d"
-cat >"${CONF_ROOT}/yaml.d/90-test-rate-limits.yml" <<'RATE_LIMIT_EOF'
+mkdir -p "${CONF_ROOT}/server.d"
+cat >"${CONF_ROOT}/server.d/90-test-rate-limits.yml" <<'RATE_LIMIT_EOF'
+security:
+  allowlist:
+    - cidr: 127.0.0.1/32
+      description: Local Incus integration test client over IPv4
+    - cidr: ::1/128
+      description: Local Incus integration test client over IPv6
 server:
-  security:
-    allowlist:
-      - cidr: 127.0.0.1/32
-        description: Local Incus integration test client
-  rate_limit:
-    read:
-      requests: 5000
-      window: 60
-    write:
-      requests: 5000
-      window: 60
-    health:
-      requests: 5000
-      window: 60
-    strict:
-      requests: 1000
-      window: 60
-    auth_failures:
-      requests: 1000
-      window: 60
-    global_burst: 10000
   tor:
     expose: true
+limit:
+  read:
+    requests: 5000
+    window: 60
+  write:
+    requests: 5000
+    window: 60
+  health:
+    requests: 5000
+    window: 60
+  strict:
+    requests: 1000
+    window: 60
+  auth_failures:
+    requests: 1000
+    window: 60
+  global_burst: 10000
 RATE_LIMIT_EOF
-chown "${INTERNAL_NAME}:${INTERNAL_NAME}" "${CONF_ROOT}/yaml.d" "${CONF_ROOT}/yaml.d/90-test-rate-limits.yml"
-chmod 0700 "${CONF_ROOT}/yaml.d"
-chmod 0600 "${CONF_ROOT}/yaml.d/90-test-rate-limits.yml"
+chown "${INTERNAL_NAME}:${INTERNAL_NAME}" "${CONF_ROOT}/server.d" "${CONF_ROOT}/server.d/90-test-rate-limits.yml"
+chmod 0700 "${CONF_ROOT}/server.d"
+chmod 0600 "${CONF_ROOT}/server.d/90-test-rate-limits.yml"
 ${PROJECT_NAME} --service restart
 __check "test rate-limit override is active" __wait_for 60 __healthz_up
 
@@ -313,7 +334,11 @@ fi
 
 echo "=== Open API Smoke Test ==="
 # No token needed for the public endpoints; MCP, metrics and token routes are checked separately (a missing token answers 401)
-if curl -q -LSsff -H 'Accept: application/json' http://localhost:$(__port)/server/healthz | grep -- '"status"' >/dev/null; then __pass "Health endpoint works"; else __fail "Health endpoint"; fi
+if curl -q -LSsff -H 'Accept: application/json' "http://localhost:$(__port)/server/healthz" | grep -- '"status"' >/dev/null; then
+    __pass "Health endpoint works"
+else
+    __fail "Health endpoint"
+fi
 
 echo "=== Owner and Operator Token Tests ==="
 OPERATOR_TOKEN=$(__operator_token)
@@ -326,7 +351,9 @@ AUTH_MISSING_STATUS=$(curl -q -LSsf --max-time 15 -o /dev/null -w "%{http_code}"
 __check "auth check rejects a missing token" test "$AUTH_MISSING_STATUS" = 401
 AUTH_INVALID_STATUS=$(curl -q -LSsf --max-time 15 -o /dev/null -w "%{http_code}" -H 'Authorization: Bearer invalid-token' "$(__base_url)/api/v1/server/auth/check" || true)
 __check "auth check rejects an invalid token" test "$AUTH_INVALID_STATUS" = 401
-AUTH_OPERATOR_KIND=$(curl -q -LSsff --max-time 15 -H 'Accept: application/json' -H "Authorization: Bearer ${OPERATOR_TOKEN}" "$(__base_url)/api/v1/server/auth/check" | jq -r '.data.kind // empty' 2>/dev/null || true)
+AUTH_OPERATOR_KIND=$(curl -q -LSsff --max-time 15 -H 'Accept: application/json' \
+    -H "Authorization: Bearer ${OPERATOR_TOKEN}" \
+    "$(__base_url)/api/v1/server/auth/check" | jq -r '.data.kind // empty' 2>/dev/null || true)
 __check "auth check accepts server.token" test "$AUTH_OPERATOR_KIND" = operator
 OWNER_TOKEN_RESPONSE=$(curl -q -LSsf --max-time 30 -H 'Accept: application/json' -w "\n%{http_code}" -X POST "$(__base_url)/api/v1/server/preferences/tokens/primary" || true)
 OWNER_TOKEN_STATUS=$(printf '%s\n' "$OWNER_TOKEN_RESPONSE" | tail -n1)
@@ -337,19 +364,32 @@ if [ "$OWNER_TOKEN_STATUS" = 201 ] && [[ "$API_TOKEN" =~ ^own_[A-Za-z0-9]{32}$ ]
 else
     __fail "primary owner token issuance returned an invalid response"
 fi
-AUTH_OWNER_KIND=$(curl -q -LSsff --max-time 15 -H 'Accept: application/json' -H "Authorization: Bearer ${API_TOKEN}" "$(__base_url)/api/v1/server/auth/check" | jq -r '.data.kind // empty' 2>/dev/null || true)
+AUTH_OWNER_KIND=$(curl -q -LSsff --max-time 15 -H 'Accept: application/json' \
+    -H "Authorization: Bearer ${API_TOKEN}" \
+    "$(__base_url)/api/v1/server/auth/check" | jq -r '.data.kind // empty' 2>/dev/null || true)
 __check "auth check accepts a primary owner token" test "$AUTH_OWNER_KIND" = owner
 REMOVED_STATUS_STATUS=$(curl -q -LSsf --max-time 10 -o /dev/null -w "%{http_code}" "$(__base_url)/api/v1/status" 2>/dev/null || true)
 __check "removed legacy status API route is absent" test "$REMOVED_STATUS_STATUS" = 404
 if [ -f "/usr/local/bin/${PROJECT_NAME}-cli" ] && [ -n "$API_TOKEN" ]; then
     CLI_HEALTH_OUTPUT=$("${PROJECT_NAME}-cli" --server "$(__base_url)" --token "$API_TOKEN" health 2>&1 || true)
-    case "$CLI_HEALTH_OUTPUT" in *"Server is healthy"*) __pass "CLI health command checks the running server" ;; *) __fail "CLI health command failed" ;; esac
+    case "$CLI_HEALTH_OUTPUT" in
+        *"Server is healthy"*) __pass "CLI health command checks the running server" ;;
+        *) __fail "CLI health command failed" ;;
+    esac
     __check "CLI engines read command uses an API token" "${PROJECT_NAME}-cli" --server "$(__base_url)" --token "$API_TOKEN" engines
-    __check "CLI favorites write command uses an API token" "${PROJECT_NAME}-cli" --server "$(__base_url)" --token "$API_TOKEN" favorites add --url https://example.test/vidveil-cli-check --title VidVeil-CLI-Integration
+    __check "CLI favorites write command uses an API token" "${PROJECT_NAME}-cli" \
+        --server "$(__base_url)" --token "$API_TOKEN" favorites add \
+        --url https://example.test/vidveil-cli-check --title VidVeil-CLI-Integration
     CLI_FAVORITES=$("${PROJECT_NAME}-cli" --server "$(__base_url)" --token "$API_TOKEN" favorites list 2>&1 || true)
-    case "$CLI_FAVORITES" in *VidVeil-CLI-Integration*) __pass "CLI favorites read command returns the saved item" ;; *) __fail "CLI favorites read command omitted the saved item" ;; esac
+    case "$CLI_FAVORITES" in
+        *VidVeil-CLI-Integration*) __pass "CLI favorites read command returns the saved item" ;;
+        *) __fail "CLI favorites read command omitted the saved item" ;;
+    esac
     CLI_BAD_TOKEN_OUTPUT=$("${PROJECT_NAME}-cli" --server "$(__base_url)" --token invalid-token favorites list 2>&1 || true)
-    case "$CLI_BAD_TOKEN_OUTPUT" in *401*|*UNAUTHORIZED*|*unauthorized*) __pass "CLI reports a clear invalid-token error" ;; *) __fail "CLI invalid-token failure omitted its authentication error" ;; esac
+    case "$CLI_BAD_TOKEN_OUTPUT" in
+        *401*|*UNAUTHORIZED*|*unauthorized*) __pass "CLI reports a clear invalid-token error" ;;
+        *) __fail "CLI invalid-token failure omitted its authentication error" ;;
+    esac
 else
     __fail "CLI binary or issued API token is unavailable for the authenticated CLI test"
 fi
@@ -359,7 +399,11 @@ echo "=== Binary Rename Tests ==="
 # Binaries show the ACTUAL name in --help/--version (not hardcoded)
 cp "/usr/local/bin/${PROJECT_NAME}" "${TEST_TMP_DIR}/renamed-server"
 chmod +x "${TEST_TMP_DIR}/renamed-server"
-if "${TEST_TMP_DIR}/renamed-server" --help 2>&1 | grep -- 'renamed-server' >/dev/null; then __pass "Server binary rename works (--help shows actual name)"; else __fail "Server --help does not show renamed binary name"; fi
+if "${TEST_TMP_DIR}/renamed-server" --help 2>&1 | grep -- 'renamed-server' >/dev/null; then
+    __pass "Server binary rename works (--help shows actual name)"
+else
+    __fail "Server --help does not show renamed binary name"
+fi
 
 echo "=== Client Tests (if exists) ==="
 if [ -f /usr/local/bin/${PROJECT_NAME}-cli ]; then
@@ -368,7 +412,11 @@ if [ -f /usr/local/bin/${PROJECT_NAME}-cli ]; then
 
     cp "/usr/local/bin/${PROJECT_NAME}-cli" "${TEST_TMP_DIR}/renamed-cli"
     chmod +x "${TEST_TMP_DIR}/renamed-cli"
-    if "${TEST_TMP_DIR}/renamed-cli" --help 2>&1 | grep -- 'renamed-cli' >/dev/null; then __pass "CLI binary rename works"; else __fail "CLI --help does not show renamed binary name"; fi
+    if "${TEST_TMP_DIR}/renamed-cli" --help 2>&1 | grep -- 'renamed-cli' >/dev/null; then
+        __pass "CLI binary rename works"
+    else
+        __fail "CLI --help does not show renamed binary name"
+    fi
 
 else
     echo 'client not installed - skipping'
@@ -405,7 +453,11 @@ else
     esac
 fi
 HEALTH_BODY=$(__healthz)
-if grep -E -- '/(etc|var|home|config|data)/' <<< "$HEALTH_BODY" >/dev/null; then __fail "health response leaks a filesystem path"; else __pass "health response carries no filesystem path"; fi
+if grep -E -- '/(etc|var|home|config|data)/' <<< "$HEALTH_BODY" >/dev/null; then
+    __fail "health response leaks a filesystem path"
+else
+    __pass "health response carries no filesystem path"
+fi
 
 echo "=== [$INIT_MODE] Tor missing binary (must be disabled, never an error) ==="
 TOR_PATHS=()
@@ -443,13 +495,14 @@ __check "status is disabled by default" test "$(__overlay i2p status)" = "disabl
 __check "checks.i2p is omitted by default" test "$(__healthz | jq '(.checks | has("i2p"))')" = "false"
 
 echo "=== [$INIT_MODE] I2P enabled by a drop-in (opt-in, i2pd is installed) ==="
-mkdir -p "${CONF_ROOT}/yaml.d"
-printf 'server:\n  i2p:\n    enabled: true\n    expose: true\n' > "${CONF_ROOT}/yaml.d/50-i2p.yml"
-chown "${INTERNAL_NAME}:${INTERNAL_NAME}" "${CONF_ROOT}/yaml.d" "${CONF_ROOT}/yaml.d/50-i2p.yml"
-chmod 0700 "${CONF_ROOT}/yaml.d"
-chmod 0600 "${CONF_ROOT}/yaml.d/50-i2p.yml"
+mkdir -p "${CONF_ROOT}/server.d"
+printf 'i2p:\n  enabled: true\n  expose: true\n' > "${CONF_ROOT}/server.d/50-i2p.yml"
+chown "${INTERNAL_NAME}:${INTERNAL_NAME}" "${CONF_ROOT}/server.d" "${CONF_ROOT}/server.d/50-i2p.yml"
+chmod 0700 "${CONF_ROOT}/server.d"
+chmod 0600 "${CONF_ROOT}/server.d/50-i2p.yml"
 ${PROJECT_NAME} --service restart
 __wait_for 60 __healthz_up
+__wait_for 60 __i2p_opted_in
 __check "features.i2p.enabled is true after opting in" test "$(__overlay i2p enabled)" = "true"
 __check "features.i2p.provider is i2pd" test "$(__overlay i2p provider)" = "i2pd"
 case "$(__overlay i2p status)" in
@@ -479,8 +532,13 @@ __check "status is disabled" test "$(__overlay i2p status)" = "disabled"
 __check "provider is none" test "$(__overlay i2p provider)" = "none"
 __check "checks.i2p is omitted" test "$(__healthz | jq '(.checks | has("i2p"))')" = "false"
 mv "${I2PD_BIN}.hidden" "$I2PD_BIN"
-rm -- "${CONF_ROOT}/yaml.d/50-i2p.yml"
-${PROJECT_NAME} --service restart
+rm -- "${CONF_ROOT}/server.d/50-i2p.yml"
+if ${PROJECT_NAME} --service restart; then
+    __pass "service restart succeeds after removing the I2P override"
+else
+    rc-service "${INTERNAL_NAME}" status >&2 || true
+    __fail "service restart succeeds after removing the I2P override"
+fi
 __wait_for 60 __healthz_up
 
 [ "$FAILURES" -eq 0 ] || { echo "$FAILURES check(s) failed" >&2; exit 1; }

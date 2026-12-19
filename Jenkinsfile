@@ -43,12 +43,15 @@ pipeline {
             agent { label 'amd64' }
             steps {
                 script {
-                    if ((env.TAG_NAME ?: '') ==~ /^\d{14}-beta$/) {
+                    if ((env.TAG_NAME ?: '') ==~ /^(\d{14}|[vV]?\d+\.\d+\.\d+)-beta$/) {
                         env.BUILD_TYPE = 'beta'
-                        env.VERSION = env.TAG_NAME
+                        env.VERSION = env.TAG_NAME.replaceFirst('^[vV]', '')
                     } else if (env.TAG_NAME) {
+                        if (!(env.TAG_NAME ==~ /^[vV]?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/)) {
+                            error('Stable release tags must use MAJOR.MINOR.PATCH with an optional leading v or V and no leading zeroes.')
+                        }
                         env.BUILD_TYPE = 'release'
-                        env.VERSION = env.TAG_NAME.replaceFirst('^v', '')
+                        env.VERSION = env.TAG_NAME.replaceFirst('^[vV]', '')
                     } else if (env.BRANCH_NAME == 'main') {
                         // Devel identity is the commit being built, not a timestamp
                         env.BUILD_TYPE = 'devel'
@@ -60,7 +63,12 @@ pipeline {
                     env.COMMIT_ID = sh(script: 'git rev-parse --short=7 HEAD', returnStdout: true).trim()
                     env.BUILD_EPOCH = sh(script: 'date -u +%s', returnStdout: true).trim()
                     env.BUILD_DATE = sh(script: "date -u -d @${env.BUILD_EPOCH} +\"%Y-%m-%dT%H:%M:%SZ\"", returnStdout: true).trim()
-                    env.OFFICIAL_SITE = sh(script: '[ -f site.txt ] && cat site.txt || echo "${OFFICIAL_SITE:-}"', returnStdout: true).trim()
+                    def siteOutput = sh(script: 'if [ -f site.txt ]; then head -n 1 site.txt; else printf "%s" "${OFFICIAL_SITE:-}"; fi', returnStdout: true)
+                    def officialSite = siteOutput.replaceFirst(/[\r\n]+$/, '')
+                    if (officialSite && !(officialSite ==~ /^https?:\/\/[A-Za-z0-9._~:\/?#@!&()*+,;=%-]+$/)) {
+                        error('OFFICIAL_SITE must be an http(s) URL containing only URL characters.')
+                    }
+                    env.OFFICIAL_SITE = officialSite
                     env.LDFLAGS = "-s -w -X 'main.Version=${env.VERSION}' -X 'main.CommitID=${env.COMMIT_ID}' -X 'main.BuildEpoch=${env.BUILD_EPOCH}' -X 'main.OfficialSite=${env.OFFICIAL_SITE}'"
                     env.HAS_CLI = sh(script: '[ -d src/client ] && echo true || echo false', returnStdout: true).trim()
                     env.PROJECT_TMP_DIR = sh(script: 'printf "%s" "${TMPDIR:-$HOME/.local/tmp}/${PROJECT_ORG}/${INTERNAL_NAME}"', returnStdout: true).trim()
@@ -538,7 +546,7 @@ pipeline {
                         def binary = "${PROJECT_NAME}-cli-gui-${target.os}-${target.arch}${target.ext}"
                         sh """
                             docker run --rm \
-                                --name "${PROJECT_NAME}-gui-${target.os}-${target.arch}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
+                                --name "${PROJECT_NAME}-gui-${target.os}-${target.arch}-\$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v ${WORKSPACE}:/app \
                                 -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
                                 -v ${GO_CACHE}:${GO_CACHE} \
@@ -559,6 +567,22 @@ pipeline {
             }
         }
 
+        stage('Lint') {
+            agent { label 'amd64' }
+            steps {
+                sh '''
+                    docker run --rm \
+                        -v ${WORKSPACE}:/app \
+                        -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
+                        -v ${GO_BUILD}:/usr/local/share/go/cache \
+                        -w /app \
+                        -e CGO_ENABLED=0 \
+                        casjaysdev/go:latest \
+                        sh -c 'go vet ./... && staticcheck ./...'
+                '''
+            }
+        }
+
         stage('Test') {
             agent { label 'amd64' }
             steps {
@@ -576,7 +600,7 @@ pipeline {
                                 -e TMPDIR=${RUN_DIR} \
                         -w /app \
                         casjaysdev/go:latest \
-                        sh -c 'TMPDIR="$RUN_DIR" go test -v -cover ./...'
+                        sh -c 'mkdir -p "$RUN_DIR/coverage/data" && TMPDIR="$RUN_DIR" go test -v -cover ./... -args -test.gocoverdir="$RUN_DIR/coverage/data" && go tool covdata textfmt -i="$RUN_DIR/coverage/data" -o="$RUN_DIR/coverage/coverage.out" && PCT=$(go tool cover -func="$RUN_DIR/coverage/coverage.out" | awk "/^total:/ {gsub(\"%\",\"\",\$3); print int(\$3)}") && [ "$PCT" -ge 60 ] || { echo "coverage $PCT% < 60%"; exit 1; }'
                 '''
             }
         }
@@ -596,9 +620,16 @@ pipeline {
                             def previousCommit = env.GIT_PREVIOUS_COMMIT
                             def newBranchBuild = !env.CHANGE_ID && (!previousCommit || previousCommit ==~ /0+/)
                             def fullHistory = timerBuild || manualBuild || newBranchBuild
-                            def scanArgs = fullHistory
-                                ? 'git file://. --results=verified'
-                                : 'git file://. --since-commit HEAD~1 --results=verified,unknown'
+                            def scanArgs
+                            if (fullHistory) {
+                                scanArgs = 'git file://. --results=verified'
+                            } else if (env.CHANGE_ID && env.CHANGE_TARGET) {
+                                sh "git fetch --no-tags origin '${env.CHANGE_TARGET}'"
+                                def mergeBase = sh(script: "git merge-base 'origin/${env.CHANGE_TARGET}' HEAD", returnStdout: true).trim()
+                                scanArgs = "git file://. --since-commit ${mergeBase} --results=verified,unknown"
+                            } else {
+                                scanArgs = 'git file://. --since-commit HEAD~1 --results=verified,unknown'
+                            }
                             sh """
                             docker run --rm \
                                 -v '${env.WORKSPACE}:/repo' \
@@ -615,6 +646,18 @@ pipeline {
                         sh '''
                             bad=$(grep -RnE '^[[:space:]]*uses:' .github/ .gitea/ .forgejo/ 2>/dev/null | grep -vE '@[0-9a-f]{40}([[:space:]]|$)' || true)
                             if [ -n "$bad" ]; then echo "unpinned actions found:"; echo "$bad"; exit 1; fi
+                            bad=$(awk '
+                                function check(s, r) {
+                                    if (match(s, /([A-Za-z0-9.-]+\.[A-Za-z0-9.-]+\/[A-Za-z0-9._:@/-]+|casjaysdev\/[A-Za-z0-9._:@/-]+)/)) {
+                                        r = substr(s, RSTART, RLENGTH)
+                                        if (r != "casjaysdev/go:latest" && r !~ /@sha256:[0-9a-f]+$/) print FNR ": " r
+                                    }
+                                }
+                                /docker run/ { command = $0; active = 1; if ($0 !~ /\\[[:space:]]*$/) { check(command); active = 0 }; next }
+                                active { command = command " " $0; if ($0 !~ /\\[[:space:]]*$/) { check(command); active = 0 } }
+                                /docker\.image\(/ || /agent.*docker/ || /image[[:space:]]+[\042\047]/ { check($0) }
+                            ' Jenkinsfile)
+                            if [ -n "$bad" ]; then echo "unpinned Jenkins images found:"; echo "$bad"; exit 1; fi
                         '''
                     }
                 }
@@ -711,7 +754,7 @@ pipeline {
                 '''
                 sh '''
                     cd ${RELDIR}
-                    FILES="$(ls -1 | LC_ALL=C sort | grep -Ev '^(sha256|sha512)\.txt$')"
+                    FILES="$(ls -1 | LC_ALL=C sort | grep -Ev '^(sha256|sha512)[.]txt$')"
                     sha256sum $FILES > sha256.txt
                     sha512sum $FILES > sha512.txt
                 '''
@@ -777,7 +820,7 @@ pipeline {
                 '''
                 sh '''
                     cd ${RELDIR}
-                    FILES="$(ls -1 | LC_ALL=C sort | grep -Ev '^(sha256|sha512)\.txt$')"
+                    FILES="$(ls -1 | LC_ALL=C sort | grep -Ev '^(sha256|sha512)[.]txt$')"
                     sha256sum $FILES > sha256.txt
                     sha512sum $FILES > sha512.txt
                 '''
@@ -847,7 +890,7 @@ pipeline {
                 '''
                 sh '''
                     cd ${RELDIR}
-                    FILES="$(ls -1 | LC_ALL=C sort | grep -Ev '^(sha256|sha512)\.txt$')"
+                    FILES="$(ls -1 | LC_ALL=C sort | grep -Ev '^(sha256|sha512)[.]txt$')"
                     sha256sum $FILES > sha256.txt
                     sha512sum $FILES > sha512.txt
                 '''
@@ -941,7 +984,6 @@ pipeline {
             when {
                 beforeAgent true
                 branch 'main'
-                expression { !isScheduledBuildAtUtcHour(3) }
             }
             steps {
                 script {
@@ -1007,6 +1049,7 @@ pipeline {
     post {
         always {
             sh 'if [ -n "${RUN_DIR}" ] && [ -d "${RUN_DIR}" ]; then rm -r -- "${RUN_DIR}"; fi'
+            sh 'if [ -n "${PROJECT_TMP_DIR}" ] && [ -d "${PROJECT_TMP_DIR}/go/release" ]; then rm -r -- "${PROJECT_TMP_DIR}/go/release"; fi'
             cleanWs()
         }
     }

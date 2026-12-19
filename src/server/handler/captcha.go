@@ -44,19 +44,32 @@ func (h *ServerHandler) newSimpleCaptcha(r *http.Request) (string, string) {
 	if _, err := rand.Read(token[:]); err != nil {
 		return "", ""
 	}
-	a, err := rand.Int(rand.Reader, big.NewInt(20))
-	if err != nil {
+	id := hex.EncodeToString(token[:])
+	if httputil.IsHeadRequest(r) {
+		// HEAD describes the response size without persisting a usable challenge.
+		return id, "10 + 10 = ?"
+	}
+	question, answerHash, ok := newSimpleCaptchaQuestion()
+	if !ok || !h.storeSimpleCaptcha(r, id, answerHash) {
 		return "", ""
 	}
-	b, err := rand.Int(rand.Reader, big.NewInt(20))
+	return id, question
+}
+
+func newSimpleCaptchaQuestion() (string, [32]byte, bool) {
+	a, err := rand.Int(rand.Reader, big.NewInt(90))
 	if err != nil {
-		return "", ""
+		return "", [32]byte{}, false
 	}
-	left, right := int(a.Int64())+1, int(b.Int64())+1
+	b, err := rand.Int(rand.Reader, big.NewInt(90))
+	if err != nil {
+		return "", [32]byte{}, false
+	}
+	left, right := int(a.Int64())+10, int(b.Int64())+10
 	operator := "+"
 	choice, err := rand.Int(rand.Reader, big.NewInt(2))
 	if err != nil {
-		return "", ""
+		return "", [32]byte{}, false
 	}
 	if choice.Int64() == 1 {
 		operator = "-"
@@ -64,12 +77,16 @@ func (h *ServerHandler) newSimpleCaptcha(r *http.Request) (string, string) {
 			left, right = right, left
 		}
 	}
-	id := hex.EncodeToString(token[:])
 	answerValue := left + right
 	if operator == "-" {
 		answerValue = left - right
 	}
 	answer := sha256.Sum256([]byte(strconv.Itoa(answerValue)))
+	question := strconv.Itoa(left) + " " + operator + " " + strconv.Itoa(right) + " = ?"
+	return question, answer, true
+}
+
+func (h *ServerHandler) storeSimpleCaptcha(r *http.Request, id string, answer [32]byte) bool {
 	now := time.Now()
 	if h.db != nil {
 		if err := h.db.Write(r.Context(), func(tx *sql.Tx) error {
@@ -79,9 +96,9 @@ func (h *ServerHandler) newSimpleCaptcha(r *http.Request) (string, string) {
 			_, err := tx.ExecContext(r.Context(), `INSERT INTO captcha_challenges (id, answer_hash, expires_at) VALUES (?, ?, ?)`, id, hex.EncodeToString(answer[:]), now.Add(10*time.Minute))
 			return err
 		}); err != nil {
-			return "", ""
+			return false
 		}
-		return id, strconv.Itoa(left) + " " + operator + " " + strconv.Itoa(right) + " = ?"
+		return true
 	}
 	h.captchaMu.Lock()
 	if h.captchaAnswers == nil {
@@ -92,16 +109,13 @@ func (h *ServerHandler) newSimpleCaptcha(r *http.Request) (string, string) {
 			delete(h.captchaAnswers, key)
 		}
 	}
-	if len(h.captchaAnswers) < 10000 {
-		h.captchaAnswers[id] = captchaChallenge{answerHash: answer, expires: now.Add(10 * time.Minute)}
-	} else {
-		id = ""
+	if len(h.captchaAnswers) >= 10000 {
+		h.captchaMu.Unlock()
+		return false
 	}
+	h.captchaAnswers[id] = captchaChallenge{answerHash: answer, expires: now.Add(10 * time.Minute)}
 	h.captchaMu.Unlock()
-	if id == "" {
-		return "", ""
-	}
-	return id, strconv.Itoa(left) + " " + operator + " " + strconv.Itoa(right) + " = ?"
+	return true
 }
 
 func (h *ServerHandler) verifyCaptcha(r *http.Request) bool {
@@ -138,8 +152,25 @@ func (h *ServerHandler) verifyCaptcha(r *http.Request) bool {
 
 func (h *ServerHandler) verifySimpleCaptcha(r *http.Request) bool {
 	now := time.Now()
+	if !h.allowSimpleCaptchaAttempt(r, now) {
+		return false
+	}
+	id := httputil.FormTextValue(r, "captcha_id")
+	challenge, ok := h.consumeSimpleCaptcha(id)
+	answer := strings.TrimSpace(httputil.FormTextValue(r, "captcha_answer"))
+	if h.db != nil {
+		return h.verifyStoredSimpleCaptcha(r, id, answer)
+	}
+	if !ok || now.After(challenge.expires) {
+		return false
+	}
+	return simpleCaptchaAnswerMatches(challenge.answerHash[:], answer)
+}
+
+func (h *ServerHandler) allowSimpleCaptchaAttempt(r *http.Request, now time.Time) bool {
 	clientIP := urlvar.ResolveClientIP(r)
 	h.captchaMu.Lock()
+	defer h.captchaMu.Unlock()
 	if h.captchaAttempts == nil {
 		h.captchaAttempts = make(map[string]captchaRateWindow)
 	}
@@ -154,52 +185,47 @@ func (h *ServerHandler) verifySimpleCaptcha(r *http.Request) bool {
 	}
 	window.count++
 	h.captchaAttempts[clientIP] = window
-	if window.count > 10 {
-		h.captchaMu.Unlock()
-		return false
-	}
-	id := httputil.FormTextValue(r, "captcha_id")
+	return window.count <= 10
+}
+
+func (h *ServerHandler) consumeSimpleCaptcha(id string) (captchaChallenge, bool) {
+	h.captchaMu.Lock()
+	defer h.captchaMu.Unlock()
 	challenge, ok := h.captchaAnswers[id]
 	delete(h.captchaAnswers, id)
-	h.captchaMu.Unlock()
-	if h.db != nil {
-		var hash string
-		var expires time.Time
-		err := h.db.Write(r.Context(), func(tx *sql.Tx) error {
-			if err := tx.QueryRowContext(r.Context(), `SELECT answer_hash, expires_at FROM captcha_challenges WHERE id = ?`, id).Scan(&hash, &expires); err != nil {
-				return err
-			}
-			result, err := tx.ExecContext(r.Context(), `DELETE FROM captcha_challenges WHERE id = ?`, id)
-			if err != nil {
-				return err
-			}
-			rows, err := result.RowsAffected()
-			if err != nil {
-				return err
-			}
-			if rows != 1 {
-				return sql.ErrNoRows
-			}
-			return nil
-		})
+	return challenge, ok
+}
+
+func (h *ServerHandler) verifyStoredSimpleCaptcha(r *http.Request, id, answer string) bool {
+	var hash string
+	var expires time.Time
+	err := h.db.Write(r.Context(), func(tx *sql.Tx) error {
+		if err := tx.QueryRowContext(r.Context(), `SELECT answer_hash, expires_at FROM captcha_challenges WHERE id = ?`, id).Scan(&hash, &expires); err != nil {
+			return err
+		}
+		result, err := tx.ExecContext(r.Context(), `DELETE FROM captcha_challenges WHERE id = ?`, id)
 		if err != nil {
-			return false
+			return err
 		}
-		if time.Now().After(expires) {
-			return false
+		rows, err := result.RowsAffected()
+		if err != nil {
+			return err
 		}
-		stored, decodeErr := hex.DecodeString(hash)
-		if decodeErr != nil || len(stored) != sha256.Size {
-			return false
+		if rows != 1 {
+			return sql.ErrNoRows
 		}
-		supplied := sha256.Sum256([]byte(strings.TrimSpace(httputil.FormTextValue(r, "captcha_answer"))))
-		return subtle.ConstantTimeCompare(stored, supplied[:]) == 1
-	}
-	if !ok || now.After(challenge.expires) {
+		return nil
+	})
+	if err != nil || time.Now().After(expires) {
 		return false
 	}
-	supplied := sha256.Sum256([]byte(strings.TrimSpace(httputil.FormTextValue(r, "captcha_answer"))))
-	return subtle.ConstantTimeCompare(challenge.answerHash[:], supplied[:]) == 1
+	stored, err := hex.DecodeString(hash)
+	return err == nil && len(stored) == sha256.Size && simpleCaptchaAnswerMatches(stored, answer)
+}
+
+func simpleCaptchaAnswerMatches(expected []byte, answer string) bool {
+	supplied := sha256.Sum256([]byte(answer))
+	return subtle.ConstantTimeCompare(expected, supplied[:]) == 1
 }
 
 func (h *ServerHandler) verifyRemoteCaptcha(r *http.Request, endpoint, responseField string, includeRemoteIP bool) bool {

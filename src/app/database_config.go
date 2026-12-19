@@ -33,9 +33,18 @@ func configuredDatabaseConfig(appConfig *config.AppConfig, configDir, dataDir st
 	appPaths := config.GetAppPaths(configDir, dataDir)
 	databaseURL := appConfig.Server.Database.URL
 	databaseConfig := database.DatabaseConfig{
-		Driver: database.Driver(appConfig.Server.Database.Driver),
-		URL:    databaseURL,
-		Token:  appConfig.Server.Database.Token,
+		Driver:   database.Driver(appConfig.Server.Database.Driver),
+		URL:      databaseURL,
+		Token:    appConfig.Server.Database.Token,
+		Host:     appConfig.Server.Database.Host,
+		Port:     appConfig.Server.Database.Port,
+		Name:     appConfig.Server.Database.Name,
+		Username: appConfig.Server.Database.Username,
+		Password: appConfig.Server.Database.Password,
+		SSLMode:  appConfig.Server.Database.SSLMode,
+		SSLCA:    appConfig.Server.Database.SSLCA,
+		SSLCert:  appConfig.Server.Database.SSLCert,
+		SSLKey:   appConfig.Server.Database.SSLKey,
 		Pool: database.PoolConfig{
 			MaxOpen:     appConfig.Server.Database.Pool.MaxOpen,
 			MaxIdle:     appConfig.Server.Database.Pool.MaxIdle,
@@ -43,11 +52,10 @@ func configuredDatabaseConfig(appConfig *config.AppConfig, configDir, dataDir st
 			MaxIdleTime: appConfig.Server.Database.Pool.MaxIdleTime,
 		},
 		Cache: database.ReadCacheConfig{
-			Enabled:      appConfig.Server.Database.Cache.Enabled,
-			Path:         config.SQLiteCachePath(appConfig.Server.Database.Cache.Path, appPaths.Data),
-			SyncInterval: parseCacheDuration(appConfig.Server.Database.Cache.SyncInterval, 30*time.Second),
-			OfflineMode:  appConfig.Server.Database.Cache.OfflineMode != nil && *appConfig.Server.Database.Cache.OfflineMode,
-			MaxAge:       parseCacheDuration(appConfig.Server.Database.Cache.MaxAge, time.Hour),
+			Path:          config.SQLiteCachePath(appConfig.Server.Database.Cache.Path, appPaths.Data),
+			SyncInterval:  parseCacheDuration(appConfig.Server.Database.Cache.SyncInterval, 30*time.Second),
+			MaxAge:        parseCacheDuration(appConfig.Server.Database.Cache.MaxAge, time.Hour),
+			EncryptionKey: appConfig.Server.Security.EncryptionKey,
 		},
 	}
 	driver := strings.ToLower(strings.TrimSpace(appConfig.Server.Database.Driver))

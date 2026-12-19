@@ -52,11 +52,8 @@ func TestFeatureConstantValues(t *testing.T) {
 }
 
 func TestContextKeyConstants_NonEmpty(t *testing.T) {
-	if UserIPContextKey == "" {
-		t.Error("UserIPContextKey must not be empty")
-	}
-	if ForwardIPContextKey == "" {
-		t.Error("ForwardIPContextKey must not be empty")
+	if ShowAIContextKey == "" {
+		t.Error("ShowAIContextKey must not be empty")
 	}
 }
 

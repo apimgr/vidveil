@@ -47,7 +47,7 @@
                       "properties": {
                         "api": {
                           "additionalProperties": {
-                            "type": "object"
+                            "type": "string"
                           },
                           "type": "object"
                         },
@@ -56,6 +56,18 @@
                         },
                         "cli_versions": {
                           "additionalProperties": {
+                            "properties": {
+                              "sha256": {
+                                "type": "string"
+                              },
+                              "version": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "version",
+                              "sha256"
+                            ],
                             "type": "object"
                           },
                           "type": "object"
@@ -338,8 +350,27 @@
           "content": {
             "application/json": {
               "schema": {
-                "properties": {},
-                "required": null,
+                "properties": {
+                  "id": {
+                    "type": "object"
+                  },
+                  "jsonrpc": {
+                    "type": "string"
+                  },
+                  "method": {
+                    "type": "string"
+                  },
+                  "params": {
+                    "items": {
+                      "type": "integer"
+                    },
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "jsonrpc",
+                  "method"
+                ],
                 "type": "object"
               }
             }
@@ -425,7 +456,7 @@
     },
     "/api/v1": {
       "get": {
-        "operationId": "getAPIRoot",
+        "operationId": "getApiRoot",
         "responses": {
           "200": {
             "content": {
@@ -436,7 +467,7 @@
                       "properties": {
                         "api": {
                           "additionalProperties": {
-                            "type": "object"
+                            "type": "string"
                           },
                           "type": "object"
                         },
@@ -445,6 +476,18 @@
                         },
                         "cli_versions": {
                           "additionalProperties": {
+                            "properties": {
+                              "sha256": {
+                                "type": "string"
+                              },
+                              "version": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "version",
+                              "sha256"
+                            ],
                             "type": "object"
                           },
                           "type": "object"
@@ -577,23 +620,58 @@
               "application/json": {
                 "schema": {
                   "properties": {
-                    "ok": {
-                      "type": "boolean"
-                    },
-                    "replace": {
-                      "type": "string"
-                    },
-                    "suggestions": {
+                    "data": {
+                      "properties": {
+                        "replace": {
+                          "type": "string"
+                        },
+                        "suggestions": {
+                          "items": {
+                            "properties": {
+                              "bang": {
+                                "type": "string"
+                              },
+                              "display_name": {
+                                "type": "string"
+                              },
+                              "engine_name": {
+                                "type": "string"
+                              },
+                              "short_code": {
+                                "type": "string"
+                              },
+                              "term": {
+                                "type": "string"
+                              },
+                              "type": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "term",
+                              "type"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "type": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "suggestions",
+                        "type"
+                      ],
                       "type": "object"
                     },
-                    "type": {
-                      "type": "string"
+                    "ok": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
                     "ok",
-                    "suggestions",
-                    "type"
+                    "data"
                   ],
                   "type": "object"
                 }
@@ -609,6 +687,17 @@
     "/api/v1/cli/binaries/{filename}": {
       "get": {
         "operationId": "downloadCLIBinary",
+        "parameters": [
+          {
+            "description": "Path parameter.",
+            "in": "path",
+            "name": "filename",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -930,7 +1019,7 @@
           "required": true
         },
         "responses": {
-          "200": {
+          "201": {
             "content": {
               "application/json": {
                 "schema": {
@@ -1401,7 +1490,7 @@
         "operationId": "searchVideos",
         "parameters": [
           {
-            "description": "Search query (supports bang syntax: !ph, !xv, etc.)",
+            "description": "Search query; supports bang syntax such as !ph and !xv.",
             "in": "query",
             "name": "q",
             "required": true,
@@ -1410,9 +1499,117 @@
             }
           },
           {
-            "description": "Page number (default: 1)",
+            "description": "Page number (default: 1).",
             "in": "query",
             "name": "page",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Comma-separated or repeated engine names; overrides the browser's engine selection.",
+            "in": "query",
+            "name": "engines",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Include AI-generated results (0 or 1); otherwise use the saved preference.",
+            "in": "query",
+            "name": "show_ai",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Put previewable results first (0 or 1); otherwise use the saved preference.",
+            "in": "query",
+            "name": "preview_first",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Result ordering: duration-desc, duration-asc, views, quality, or empty for relevance.",
+            "in": "query",
+            "name": "sort",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Minimum quality preset: 4k, 1080, or 720.",
+            "in": "query",
+            "name": "quality",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Minimum video height in pixels; positive integer, otherwise use the saved preference (default: 360).",
+            "in": "query",
+            "name": "min_quality",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Duration preset: short (under 10 minutes), medium (10–30 minutes), or long (30 minutes or more).",
+            "in": "query",
+            "name": "duration",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Minimum duration in seconds; positive integer, otherwise use the saved preference (default: 600).",
+            "in": "query",
+            "name": "min_duration",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Opaque search-session identifier used to keep paginated requests in the same session.",
+            "in": "query",
+            "name": "session",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Set to 1 to bypass the result cache.",
+            "in": "query",
+            "name": "nocache",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Set to human to add localized presentation values under data.display.",
+            "in": "query",
+            "name": "display",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Prior result count used by browser SSE presentation; ignored by direct clients.",
+            "in": "query",
+            "name": "display_offset",
             "required": false,
             "schema": {
               "type": "integer"
@@ -1605,6 +1802,104 @@
           }
         },
         "summary": "Search videos",
+        "x-listed": true
+      }
+    },
+    "/api/v1/search.atom": {
+      "get": {
+        "description": "Search results as Atom 1.0 feed",
+        "operationId": "getSearchAtomFeed",
+        "parameters": [
+          {
+            "description": "Search query",
+            "in": "query",
+            "name": "q",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Page number (default: 1).",
+            "in": "query",
+            "name": "page",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Comma-separated or repeated engine names.",
+            "in": "query",
+            "name": "engines",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/atom+xml": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Search results as Atom 1.0 feed"
+          }
+        },
+        "summary": "Get search results as Atom",
+        "x-listed": true
+      }
+    },
+    "/api/v1/search.rss": {
+      "get": {
+        "description": "Search results as RSS 2.0 feed",
+        "operationId": "getSearchRSSFeed",
+        "parameters": [
+          {
+            "description": "Search query",
+            "in": "query",
+            "name": "q",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Page number (default: 1).",
+            "in": "query",
+            "name": "page",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Comma-separated or repeated engine names.",
+            "in": "query",
+            "name": "engines",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/rss+xml": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Search results as RSS 2.0 feed"
+          }
+        },
+        "summary": "Get search results as RSS",
         "x-listed": true
       }
     },
@@ -1836,7 +2131,7 @@
     },
     "/api/v1/server/about": {
       "get": {
-        "description": "Return the public server name, version, and description.",
+        "description": "Return the localized About source content with its title and format.",
         "operationId": "getServerAbout",
         "responses": {
           "200": {
@@ -1844,52 +2139,27 @@
               "application/json": {
                 "schema": {
                   "properties": {
-                    "data": {
-                      "properties": {
-                        "description": {
-                          "type": "string"
-                        },
-                        "features": {
-                          "items": {
-                            "type": "string"
-                          },
-                          "type": "array"
-                        },
-                        "links": {
-                          "additionalProperties": {
-                            "type": "string"
-                          },
-                          "type": "object"
-                        },
-                        "name": {
-                          "type": "string"
-                        },
-                        "tagline": {
-                          "type": "string"
-                        },
-                        "version": {
-                          "type": "string"
-                        }
-                      },
-                      "required": [
-                        "name",
-                        "tagline",
-                        "description",
-                        "version",
-                        "features",
-                        "links"
-                      ],
-                      "type": "object"
-                    },
-                    "message": {
+                    "content": {
+                      "description": "Localized About source content after placeholder substitution",
                       "type": "string"
                     },
-                    "ok": {
-                      "type": "boolean"
+                    "format": {
+                      "enum": [
+                        "markdown",
+                        "html",
+                        "text"
+                      ],
+                      "type": "string"
+                    },
+                    "title": {
+                      "description": "Application title",
+                      "type": "string"
                     }
                   },
                   "required": [
-                    "ok"
+                    "title",
+                    "content",
+                    "format"
                   ],
                   "type": "object"
                 }
@@ -1937,10 +2207,7 @@
                 }
               }
             },
-            "description": "Token is valid; response data contains the token kind"
-          },
-          "401": {
-            "description": "Bearer token is missing or invalid"
+            "description": "Successful response"
           }
         },
         "security": [
@@ -1956,6 +2223,17 @@
       "get": {
         "description": "Return the public contact form fields and captcha descriptor without exposing recipients.",
         "operationId": "getServerContactForm",
+        "parameters": [
+          {
+            "description": "Current security-report mode identifier.",
+            "in": "query",
+            "name": "security_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -2015,74 +2293,363 @@
         "x-listed": true
       },
       "post": {
-        "description": "Submit a message to the server contact form; exactly one configured or built-in CAPTCHA response is required.",
+        "description": "Submit the report in two steps: the submit step returns a review token without delivery; the confirm step repeats the fields with review_token and confirmed=true before delivery.",
         "operationId": "submitServerContact",
+        "parameters": [
+          {
+            "description": "Current security-report mode identifier.",
+            "in": "query",
+            "name": "security_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/x-www-form-urlencoded": {
               "schema": {
+                "description": "Submit an abuse, DMCA, privacy, or security report. The initial submit step requires exactly one CAPTCHA proof (captcha_response, or captcha_id with captcha_answer), the current form_token, and no website honeypot field. It returns a review_token without delivery. The confirm step repeats the report fields with review_token and confirmed=true and does not repeat CAPTCHA. Security reports require security_id as a query parameter and use summary as the review subject; their request body has no type, subject, or message field.",
                 "oneOf": [
                   {
+                    "additionalProperties": false,
+                    "properties": {
+                      "captcha_answer": {
+                        "description": "Answer to the single-use simple CAPTCHA challenge; pair with captcha_id.",
+                        "type": "string"
+                      },
+                      "captcha_id": {
+                        "description": "Single-use simple CAPTCHA challenge id; pair with captcha_answer.",
+                        "type": "string"
+                      },
+                      "captcha_response": {
+                        "description": "Provider CAPTCHA proof; accepted on the submit step only.",
+                        "type": "string"
+                      },
+                      "confirmed": {
+                        "type": "string"
+                      },
+                      "email": {
+                        "format": "email",
+                        "type": "string"
+                      },
+                      "form_token": {
+                        "maxLength": 128,
+                        "type": "string"
+                      },
+                      "message": {
+                        "type": "string"
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "reason": {
+                        "enum": [
+                          "illegal_content",
+                          "terms_violation",
+                          "harassment",
+                          "malware_phishing",
+                          "other"
+                        ],
+                        "type": "string"
+                      },
+                      "reported_url": {
+                        "type": "string"
+                      },
+                      "review_token": {
+                        "maxLength": 300,
+                        "type": "string"
+                      },
+                      "step": {
+                        "enum": [
+                          "submit",
+                          "confirm",
+                          "edit"
+                        ],
+                        "maxLength": 10,
+                        "type": "string"
+                      },
+                      "subject": {
+                        "type": "string"
+                      },
+                      "type": {
+                        "enum": [
+                          "abuse"
+                        ],
+                        "type": "string"
+                      }
+                    },
                     "required": [
-                      "captcha_id",
-                      "captcha_answer"
-                    ]
+                      "name",
+                      "email",
+                      "subject",
+                      "message",
+                      "type",
+                      "form_token",
+                      "reported_url",
+                      "reason"
+                    ],
+                    "type": "object"
                   },
                   {
+                    "additionalProperties": false,
+                    "properties": {
+                      "accuracy": {
+                        "type": "string"
+                      },
+                      "captcha_answer": {
+                        "description": "Answer to the single-use simple CAPTCHA challenge; pair with captcha_id.",
+                        "type": "string"
+                      },
+                      "captcha_id": {
+                        "description": "Single-use simple CAPTCHA challenge id; pair with captcha_answer.",
+                        "type": "string"
+                      },
+                      "captcha_response": {
+                        "description": "Provider CAPTCHA proof; accepted on the submit step only.",
+                        "type": "string"
+                      },
+                      "confirmed": {
+                        "type": "string"
+                      },
+                      "copyrighted_work": {
+                        "type": "string"
+                      },
+                      "email": {
+                        "format": "email",
+                        "type": "string"
+                      },
+                      "form_token": {
+                        "maxLength": 128,
+                        "type": "string"
+                      },
+                      "good_faith": {
+                        "type": "string"
+                      },
+                      "message": {
+                        "type": "string"
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "reported_url": {
+                        "type": "string"
+                      },
+                      "review_token": {
+                        "maxLength": 300,
+                        "type": "string"
+                      },
+                      "signature": {
+                        "type": "string"
+                      },
+                      "step": {
+                        "enum": [
+                          "submit",
+                          "confirm",
+                          "edit"
+                        ],
+                        "maxLength": 10,
+                        "type": "string"
+                      },
+                      "subject": {
+                        "type": "string"
+                      },
+                      "type": {
+                        "enum": [
+                          "dmca"
+                        ],
+                        "type": "string"
+                      }
+                    },
                     "required": [
-                      "g-recaptcha-response"
-                    ]
+                      "name",
+                      "email",
+                      "subject",
+                      "message",
+                      "type",
+                      "form_token",
+                      "reported_url",
+                      "copyrighted_work",
+                      "good_faith",
+                      "accuracy",
+                      "signature"
+                    ],
+                    "type": "object"
                   },
                   {
+                    "additionalProperties": false,
+                    "properties": {
+                      "captcha_answer": {
+                        "description": "Answer to the single-use simple CAPTCHA challenge; pair with captcha_id.",
+                        "type": "string"
+                      },
+                      "captcha_id": {
+                        "description": "Single-use simple CAPTCHA challenge id; pair with captcha_answer.",
+                        "type": "string"
+                      },
+                      "captcha_response": {
+                        "description": "Provider CAPTCHA proof; accepted on the submit step only.",
+                        "type": "string"
+                      },
+                      "confirmed": {
+                        "type": "string"
+                      },
+                      "email": {
+                        "format": "email",
+                        "type": "string"
+                      },
+                      "form_token": {
+                        "maxLength": 128,
+                        "type": "string"
+                      },
+                      "message": {
+                        "type": "string"
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "request_kind": {
+                        "enum": [
+                          "access",
+                          "export",
+                          "deletion",
+                          "correction",
+                          "opt_out",
+                          "other"
+                        ],
+                        "type": "string"
+                      },
+                      "review_token": {
+                        "maxLength": 300,
+                        "type": "string"
+                      },
+                      "step": {
+                        "enum": [
+                          "submit",
+                          "confirm",
+                          "edit"
+                        ],
+                        "maxLength": 10,
+                        "type": "string"
+                      },
+                      "subject": {
+                        "type": "string"
+                      },
+                      "type": {
+                        "enum": [
+                          "privacy"
+                        ],
+                        "type": "string"
+                      }
+                    },
                     "required": [
-                      "h-captcha-response"
-                    ]
+                      "name",
+                      "email",
+                      "subject",
+                      "message",
+                      "type",
+                      "form_token",
+                      "request_kind"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "captcha_answer": {
+                        "description": "Answer to the single-use simple CAPTCHA challenge; pair with captcha_id.",
+                        "type": "string"
+                      },
+                      "captcha_id": {
+                        "description": "Single-use simple CAPTCHA challenge id; pair with captcha_answer.",
+                        "type": "string"
+                      },
+                      "captcha_response": {
+                        "description": "Provider CAPTCHA proof; accepted on the submit step only.",
+                        "type": "string"
+                      },
+                      "component": {
+                        "type": "string"
+                      },
+                      "confirmed": {
+                        "type": "string"
+                      },
+                      "credit_handle": {
+                        "type": "string"
+                      },
+                      "credit_preference": {
+                        "type": "string"
+                      },
+                      "cve_requested": {
+                        "type": "string"
+                      },
+                      "disclosure_agreement": {
+                        "type": "string"
+                      },
+                      "disclosure_days": {
+                        "type": "integer"
+                      },
+                      "email": {
+                        "format": "email",
+                        "type": "string"
+                      },
+                      "endpoint": {
+                        "type": "string"
+                      },
+                      "form_token": {
+                        "maxLength": 128,
+                        "type": "string"
+                      },
+                      "impact": {
+                        "type": "string"
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "researcher_gpg": {
+                        "type": "string"
+                      },
+                      "review_token": {
+                        "maxLength": 300,
+                        "type": "string"
+                      },
+                      "severity": {
+                        "type": "string"
+                      },
+                      "step": {
+                        "enum": [
+                          "submit",
+                          "confirm",
+                          "edit"
+                        ],
+                        "maxLength": 10,
+                        "type": "string"
+                      },
+                      "steps": {
+                        "type": "string"
+                      },
+                      "suggested_fix": {
+                        "type": "string"
+                      },
+                      "summary": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "name",
+                      "email",
+                      "component",
+                      "severity",
+                      "summary",
+                      "steps",
+                      "impact",
+                      "credit_preference",
+                      "disclosure_agreement",
+                      "form_token"
+                    ],
+                    "type": "object"
                   }
-                ],
-                "properties": {
-                  "captcha_answer": {
-                    "description": "Answer to the simple captcha challenge",
-                    "type": "string"
-                  },
-                  "captcha_id": {
-                    "description": "Single-use captcha challenge id",
-                    "type": "string"
-                  },
-                  "email": {
-                    "description": "Reply address",
-                    "format": "email",
-                    "maxLength": 254,
-                    "type": "string"
-                  },
-                  "g-recaptcha-response": {
-                    "description": "Required when the configured provider is reCAPTCHA",
-                    "type": "string"
-                  },
-                  "h-captcha-response": {
-                    "description": "Required when the configured provider is hCaptcha",
-                    "type": "string"
-                  },
-                  "message": {
-                    "description": "Message body",
-                    "maxLength": 5000,
-                    "type": "string"
-                  },
-                  "name": {
-                    "description": "Sender name",
-                    "maxLength": 100,
-                    "type": "string"
-                  },
-                  "subject": {
-                    "description": "Message subject",
-                    "maxLength": 200,
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "name",
-                  "email",
-                  "subject",
-                  "message"
                 ],
                 "type": "object"
               }
@@ -2138,29 +2705,21 @@
               "application/json": {
                 "schema": {
                   "properties": {
-                    "data": {
-                      "properties": {
-                        "email": {
-                          "type": "string"
-                        },
-                        "name": {
-                          "type": "string"
-                        },
-                        "privacy_url": {
-                          "type": "string"
-                        }
-                      },
-                      "type": "object"
-                    },
-                    "message": {
+                    "email": {
                       "type": "string"
                     },
-                    "ok": {
-                      "type": "boolean"
+                    "name": {
+                      "type": "string"
+                    },
+                    "privacy_url": {
+                      "nullable": true,
+                      "type": "string"
                     }
                   },
                   "required": [
-                    "ok"
+                    "name",
+                    "email",
+                    "privacy_url"
                   ],
                   "type": "object"
                 }
@@ -2570,9 +3129,60 @@
                 "schema": {
                   "properties": {
                     "data": {
-                      "additionalProperties": {
-                        "type": "object"
+                      "properties": {
+                        "aliases": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "auth": {
+                          "properties": {
+                            "scheme": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "scheme"
+                          ],
+                          "type": "object"
+                        },
+                        "enabled": {
+                          "type": "boolean"
+                        },
+                        "project": {
+                          "type": "string"
+                        },
+                        "tools": {
+                          "items": {
+                            "properties": {
+                              "description": {
+                                "type": "string"
+                              },
+                              "name": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "name",
+                              "description"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "url": {
+                          "type": "string"
+                        }
                       },
+                      "required": [
+                        "enabled",
+                        "url",
+                        "aliases",
+                        "auth",
+                        "tools",
+                        "project"
+                      ],
                       "type": "object"
                     },
                     "message": {
@@ -2604,8 +3214,27 @@
           "content": {
             "application/json": {
               "schema": {
-                "properties": {},
-                "required": null,
+                "properties": {
+                  "id": {
+                    "type": "object"
+                  },
+                  "jsonrpc": {
+                    "type": "string"
+                  },
+                  "method": {
+                    "type": "string"
+                  },
+                  "params": {
+                    "items": {
+                      "type": "integer"
+                    },
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "jsonrpc",
+                  "method"
+                ],
                 "type": "object"
               }
             }
@@ -3162,7 +3791,7 @@
           "required": true
         },
         "responses": {
-          "200": {
+          "201": {
             "content": {
               "application/json": {
                 "schema": {
@@ -3285,55 +3914,6 @@
         "description": "Create a new anonymous owner and return its primary token once. No bearer token is required; a valid existing token receives 409.",
         "operationId": "issuePrimaryOwnerToken",
         "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "data": {
-                      "properties": {
-                        "id": {
-                          "type": "string"
-                        },
-                        "name": {
-                          "type": "string"
-                        },
-                        "owner_token": {
-                          "type": "string"
-                        },
-                        "prefix": {
-                          "type": "string"
-                        },
-                        "revoked": {
-                          "nullable": true,
-                          "type": "boolean"
-                        },
-                        "token": {
-                          "type": "string"
-                        },
-                        "updated": {
-                          "nullable": true,
-                          "type": "boolean"
-                        }
-                      },
-                      "type": "object"
-                    },
-                    "message": {
-                      "type": "string"
-                    },
-                    "ok": {
-                      "type": "boolean"
-                    }
-                  },
-                  "required": [
-                    "ok"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Successful response"
-          },
           "201": {
             "content": {
               "application/json": {
@@ -3497,7 +4077,7 @@
         "x-listed": true
       }
     },
-    "/api/v1/server/preferences/tokens/{id}": {
+    "/api/v1/server/preferences/tokens/{token_id}": {
       "delete": {
         "description": "Permanently revoke a linked token.",
         "operationId": "revokeLinkedToken",
@@ -3505,7 +4085,7 @@
           {
             "description": "Linked token ID",
             "in": "path",
-            "name": "id",
+            "name": "token_id",
             "required": true,
             "schema": {
               "type": "string"
@@ -3558,7 +4138,7 @@
           {
             "description": "Linked token ID",
             "in": "path",
-            "name": "id",
+            "name": "token_id",
             "required": true,
             "schema": {
               "type": "string"
@@ -3637,7 +4217,7 @@
         "x-listed": true
       }
     },
-    "/api/v1/server/preferences/tokens/{id}/reveal": {
+    "/api/v1/server/preferences/tokens/{token_id}/reveal": {
       "post": {
         "description": "Decrypt and return the linked token for this explicit reveal action.",
         "operationId": "revealLinkedToken",
@@ -3645,7 +4225,7 @@
           {
             "description": "Linked token ID",
             "in": "path",
-            "name": "id",
+            "name": "token_id",
             "required": true,
             "schema": {
               "type": "string"
@@ -3712,7 +4292,7 @@
         "x-listed": true
       }
     },
-    "/api/v1/server/preferences/tokens/{id}/rotate": {
+    "/api/v1/server/preferences/tokens/{token_id}/rotate": {
       "post": {
         "description": "Replace a linked token in place.",
         "operationId": "rotateLinkedToken",
@@ -3720,7 +4300,7 @@
           {
             "description": "Linked token ID",
             "in": "path",
-            "name": "id",
+            "name": "token_id",
             "required": true,
             "schema": {
               "type": "string"
@@ -3951,15 +4531,7 @@
           "required": true
         },
         "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {},
-                  "type": "object"
-                }
-              }
-            },
+          "204": {
             "description": "Successful response"
           }
         },
@@ -4160,7 +4732,7 @@
     },
     "/api/v1/server/terms": {
       "get": {
-        "description": "Return the server terms of service.",
+        "description": "Return the localized terms source content with its title and format.",
         "operationId": "getServerTerms",
         "responses": {
           "200": {
@@ -4168,41 +4740,27 @@
               "application/json": {
                 "schema": {
                   "properties": {
-                    "data": {
-                      "properties": {
-                        "last_updated": {
-                          "type": "string"
-                        },
-                        "sections": {
-                          "items": {
-                            "type": "string"
-                          },
-                          "type": "array"
-                        },
-                        "summary": {
-                          "type": "string"
-                        },
-                        "terms_version": {
-                          "type": "string"
-                        }
-                      },
-                      "required": [
-                        "terms_version",
-                        "last_updated",
-                        "summary",
-                        "sections"
-                      ],
-                      "type": "object"
-                    },
-                    "message": {
+                    "content": {
+                      "description": "Localized terms source content after placeholder substitution",
                       "type": "string"
                     },
-                    "ok": {
-                      "type": "boolean"
+                    "format": {
+                      "enum": [
+                        "markdown",
+                        "html",
+                        "text"
+                      ],
+                      "type": "string"
+                    },
+                    "title": {
+                      "description": "Localized terms page title",
+                      "type": "string"
                     }
                   },
                   "required": [
-                    "ok"
+                    "title",
+                    "content",
+                    "format"
                   ],
                   "type": "object"
                 }
@@ -4269,28 +4827,36 @@
               "application/json": {
                 "schema": {
                   "properties": {
-                    "build_date": {
-                      "type": "string"
-                    },
-                    "commit": {
-                      "type": "string"
-                    },
-                    "official_site": {
-                      "type": "string"
+                    "data": {
+                      "properties": {
+                        "build_date": {
+                          "type": "string"
+                        },
+                        "commit": {
+                          "type": "string"
+                        },
+                        "official_site": {
+                          "type": "string"
+                        },
+                        "version": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "version",
+                        "commit",
+                        "build_date",
+                        "official_site"
+                      ],
+                      "type": "object"
                     },
                     "ok": {
                       "type": "boolean"
-                    },
-                    "version": {
-                      "type": "string"
                     }
                   },
                   "required": [
                     "ok",
-                    "version",
-                    "commit",
-                    "build_date",
-                    "official_site"
+                    "data"
                   ],
                   "type": "object"
                 }
@@ -4311,8 +4877,27 @@
           "content": {
             "application/json": {
               "schema": {
-                "properties": {},
-                "required": null,
+                "properties": {
+                  "id": {
+                    "type": "object"
+                  },
+                  "jsonrpc": {
+                    "type": "string"
+                  },
+                  "method": {
+                    "type": "string"
+                  },
+                  "params": {
+                    "items": {
+                      "type": "integer"
+                    },
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "jsonrpc",
+                  "method"
+                ],
                 "type": "object"
               }
             }
@@ -4371,64 +4956,6 @@
         ],
         "summary": "Use the Model Context Protocol endpoint",
         "x-listed": true
-      }
-    },
-    "/search.atom": {
-      "get": {
-        "description": "Search results as Atom 1.0 feed",
-        "parameters": [
-          {
-            "description": "Search query",
-            "in": "query",
-            "name": "q",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/atom+xml": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            },
-            "description": "Atom feed"
-          }
-        },
-        "summary": "Atom feed"
-      }
-    },
-    "/search.rss": {
-      "get": {
-        "description": "Search results as RSS 2.0 feed",
-        "parameters": [
-          {
-            "description": "Search query",
-            "in": "query",
-            "name": "q",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/rss+xml": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            },
-            "description": "RSS feed"
-          }
-        },
-        "summary": "RSS feed"
       }
     }
   },

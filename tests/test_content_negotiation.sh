@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# @@License : WTFPL
+# @@License : MIT
 # Vidveil Content Negotiation Tests
 # Per AI.md PART 28: Every route tested with ALL applicable Accept headers
 # Usage: BASE_URL=http://localhost:8080 EXEC_PREFIX="docker exec container" ./tests/test_content_negotiation.sh
 
-set -euo pipefail
+set -eo pipefail
 
 BASE_URL="${BASE_URL:-http://localhost:8080}"
 # EXEC_PREFIX: prefix before curl for remote exec (e.g. "docker exec vidveil-test" or "incus exec instance --")
@@ -19,24 +19,24 @@ TESTS_RUN=0
 TESTS_PASSED=0
 TESTS_FAILED=0
 
-pass() {
+__pass() {
   echo -e "  ${GREEN}+${NC} $1"
   TESTS_PASSED=$((TESTS_PASSED + 1))
   TESTS_RUN=$((TESTS_RUN + 1))
 }
 
-fail() {
+__fail() {
   echo -e "  ${RED}x${NC} $1"
   TESTS_FAILED=$((TESTS_FAILED + 1))
   TESTS_RUN=$((TESTS_RUN + 1))
 }
 
-info() {
+__info() {
   echo -e "${BLUE}>${NC} $1"
 }
 
 # Run curl with optional exec prefix
-run_curl() {
+__run_curl() {
   if [ -n "$EXEC_PREFIX" ]; then
     $EXEC_PREFIX curl "$@" 2>/dev/null
   else
@@ -47,7 +47,7 @@ run_curl() {
 # Test an endpoint returns 2xx with a given Accept header
 # mode: "" (default) or "browser" (send a browser User-Agent). cookie is an
 # optional Cookie header for routes protected by age verification.
-test_accept() {
+__test_accept() {
   local description="$1"
   local accept="$2"
   local url="${BASE_URL}$3"
@@ -62,25 +62,25 @@ test_accept() {
   if [ -n "$cookie" ]; then
     curl_args+=(-b "$cookie")
   fi
-  response=$(run_curl "${curl_args[@]}" "${url}" || true)
+  response=$(__run_curl "${curl_args[@]}" "${url}" || true)
   status="${response%%$'\t'*}"
   content_type="${response#*$'\t'}"
   case "$status" in
     2[0-9][0-9] | 3[0-9][0-9])
       expected_type="${accept%%,*}"
       case "${content_type%%;*}" in
-        "${expected_type}") pass "${description} [Accept: ${accept}] → ${status} (${content_type})" ;;
-        *) fail "${description} [Accept: ${accept}] → ${status} (Content-Type ${content_type}, expected ${expected_type})" ;;
+        "${expected_type}") __pass "${description} [Accept: ${accept}] → ${status} (${content_type})" ;;
+        *) __fail "${description} [Accept: ${accept}] → ${status} (Content-Type ${content_type}, expected ${expected_type})" ;;
       esac
       ;;
     *)
-      fail "${description} [Accept: ${accept}] → ${status} (expected 2xx)"
+      __fail "${description} [Accept: ${accept}] → ${status} (expected 2xx)"
       ;;
   esac
 }
 
 # Test an expected error response still honors the requested representation.
-test_error_accept() {
+__test_error_accept() {
   local description="$1"
   local accept="$2"
   local method="$3"
@@ -93,7 +93,7 @@ test_error_accept() {
   if [ -n "${body}" ]; then
     curl_args+=(-H 'Content-Type: application/json' --data-binary "${body}")
   fi
-  response=$(run_curl "${curl_args[@]}" "${BASE_URL}${path}" || true)
+  response=$(__run_curl "${curl_args[@]}" "${BASE_URL}${path}" || true)
   status="${response%%$'\t'*}"
   content_type="${response#*$'\t'}"
   expected_type="${accept%%,*}"
@@ -102,32 +102,32 @@ test_error_accept() {
     *) status_matches=false ;;
   esac
   if [ "${status_matches}" = true ] && [ "${content_type%%;*}" = "${expected_type}" ]; then
-    pass "${description} [Accept: ${accept}] → ${status} (${content_type})"
+    __pass "${description} [Accept: ${accept}] → ${status} (${content_type})"
   else
-    fail "${description} [Accept: ${accept}] → ${status} (${content_type}); expected ${expected_status} and ${expected_type}"
+    __fail "${description} [Accept: ${accept}] → ${status} (${content_type}); expected ${expected_status} and ${expected_type}"
   fi
 }
 
 # Test a .txt URL returns 2xx
-test_txt() {
+__test_txt() {
   local description="$1"
   local path="$2"
 
   local status
-  status=$(run_curl -q -LSsf -o /dev/null -w "%{http_code}" "${BASE_URL}${path}" || true)
+  status=$(__run_curl -q -LSsf -o /dev/null -w "%{http_code}" "${BASE_URL}${path}" || true)
   case "$status" in
     2[0-9][0-9] | 3[0-9][0-9])
-      pass "${description} → ${status}"
+      __pass "${description} → ${status}"
       ;;
     *)
-      fail "${description} → ${status} (expected 2xx)"
+      __fail "${description} → ${status} (expected 2xx)"
       ;;
   esac
 }
 
 # Test that response body contains a pattern
-# mode and cookie: see test_accept() above.
-test_body() {
+# mode and cookie: see __test_accept() above.
+__test_body() {
   local description="$1"
   local accept="$2"
   local path="$3"
@@ -143,11 +143,11 @@ test_body() {
   if [ -n "$cookie" ]; then
     curl_args+=(-b "$cookie")
   fi
-  body=$(run_curl "${curl_args[@]}" "${BASE_URL}${path}" || echo "")
+  body=$(__run_curl "${curl_args[@]}" "${BASE_URL}${path}" || echo "")
   if grep -qi -- "$pattern" <<<"$body"; then
-    pass "${description} [Accept: ${accept}] body matches '${pattern}'"
+    __pass "${description} [Accept: ${accept}] body matches '${pattern}'"
   else
-    fail "${description} [Accept: ${accept}] body does not match '${pattern}' (got: ${body:0:100})"
+    __fail "${description} [Accept: ${accept}] body does not match '${pattern}' (got: ${body:0:100})"
   fi
 }
 
@@ -159,98 +159,98 @@ echo
 # ---------------------------------------------------------------------------
 # SECTION 1: Frontend routes — text/html + text/plain required per PART 28
 # ---------------------------------------------------------------------------
-info "Frontend routes — text/html and text/plain"
+__info "Frontend routes — text/html and text/plain"
 
-test_body "/" "text/html" "/" "<!DOCTYPE html\|<html" "browser" "age_verified=1"
-test_accept "/" "text/plain" "/" "" "age_verified=1"
-test_body "/" "application/json" "/" '"ok"' "" "age_verified=1"
-test_body "/search" "text/html" "/search?q=test" "<!DOCTYPE html\|<html" "browser" "age_verified=1"
-test_accept "/search" "text/plain" "/search?q=test" "" "age_verified=1"
-test_accept "/server/preferences" "text/html" "/server/preferences" "browser" "age_verified=1"
-test_accept "/server/preferences" "text/plain" "/server/preferences" "" "age_verified=1"
-test_accept "/favorites" "text/html" "/favorites" "browser" "age_verified=1"
-test_accept "/favorites" "text/plain" "/favorites" "" "age_verified=1"
-test_body "/favorites" "application/json" "/favorites" '"ok"' "" "age_verified=1"
-test_accept "/age-verify" "text/html" "/age-verify"
-test_accept "/age-verify" "text/plain" "/age-verify"
-test_accept "/server/about" "text/html" "/server/about" "browser"
-test_accept "/server/about" "text/plain" "/server/about"
-test_accept "/server/privacy" "text/html" "/server/privacy" "browser"
-test_accept "/server/privacy" "text/plain" "/server/privacy"
-test_accept "/server/contact" "text/html" "/server/contact" "browser"
-test_accept "/server/contact" "text/plain" "/server/contact"
-test_accept "/server/help" "text/html" "/server/help" "browser"
-test_accept "/server/help" "text/plain" "/server/help"
-test_accept "/server/help/mcp" "text/html" "/server/help/mcp" "browser"
-test_accept "/server/help/mcp" "text/plain" "/server/help/mcp"
-test_accept "/server/preferences/tokens" "text/html" "/server/preferences/tokens" "browser"
-test_accept "/server/preferences/tokens" "text/plain" "/server/preferences/tokens"
-test_accept "/server/terms" "text/html" "/server/terms" "browser"
-test_accept "/server/terms" "text/plain" "/server/terms"
-test_accept "/server/dpo" "text/html" "/server/dpo" "browser"
-test_accept "/server/dpo" "text/plain" "/server/dpo"
-test_accept "/server/security" "text/html" "/server/security" "browser"
-test_accept "/server/security" "text/plain" "/server/security"
-test_accept "/server/security/policy" "text/html" "/server/security/policy" "browser"
-test_accept "/server/security/policy" "text/plain" "/server/security/policy"
-test_accept "/server/docs/swagger" "text/html" "/server/docs/swagger" "browser"
-test_accept "/server/docs/swagger" "text/plain" "/server/docs/swagger"
-test_accept "/server/docs/graphql" "text/html" "/server/docs/graphql" "browser"
-test_accept "/server/docs/graphql" "text/plain" "/server/docs/graphql"
+__test_body "/" "text/html" "/" "<!DOCTYPE html\|<html" "browser" "age_verified=1"
+__test_accept "/" "text/plain" "/" "" "age_verified=1"
+__test_body "/" "application/json" "/" '"ok"' "" "age_verified=1"
+__test_body "/search" "text/html" "/search?q=test" "<!DOCTYPE html\|<html" "browser" "age_verified=1"
+__test_accept "/search" "text/plain" "/search?q=test" "" "age_verified=1"
+__test_accept "/server/preferences" "text/html" "/server/preferences" "browser" "age_verified=1"
+__test_accept "/server/preferences" "text/plain" "/server/preferences" "" "age_verified=1"
+__test_accept "/favorites" "text/html" "/favorites" "browser" "age_verified=1"
+__test_accept "/favorites" "text/plain" "/favorites" "" "age_verified=1"
+__test_body "/favorites" "application/json" "/favorites" '"ok"' "" "age_verified=1"
+__test_accept "/age-verify" "text/html" "/age-verify"
+__test_accept "/age-verify" "text/plain" "/age-verify"
+__test_accept "/server/about" "text/html" "/server/about" "browser"
+__test_accept "/server/about" "text/plain" "/server/about"
+__test_accept "/server/privacy" "text/html" "/server/privacy" "browser"
+__test_accept "/server/privacy" "text/plain" "/server/privacy"
+__test_accept "/server/contact" "text/html" "/server/contact" "browser"
+__test_accept "/server/contact" "text/plain" "/server/contact"
+__test_accept "/server/help" "text/html" "/server/help" "browser"
+__test_accept "/server/help" "text/plain" "/server/help"
+__test_accept "/server/help/mcp" "text/html" "/server/help/mcp" "browser"
+__test_accept "/server/help/mcp" "text/plain" "/server/help/mcp"
+__test_accept "/server/preferences/tokens" "text/html" "/server/preferences/tokens" "browser"
+__test_accept "/server/preferences/tokens" "text/plain" "/server/preferences/tokens"
+__test_accept "/server/terms" "text/html" "/server/terms" "browser"
+__test_accept "/server/terms" "text/plain" "/server/terms"
+__test_accept "/server/dpo" "text/html" "/server/dpo" "browser"
+__test_accept "/server/dpo" "text/plain" "/server/dpo"
+__test_accept "/server/security" "text/html" "/server/security" "browser"
+__test_accept "/server/security" "text/plain" "/server/security"
+__test_accept "/server/security/policy" "text/html" "/server/security/policy" "browser"
+__test_accept "/server/security/policy" "text/plain" "/server/security/policy"
+__test_accept "/server/docs/swagger" "text/html" "/server/docs/swagger" "browser"
+__test_accept "/server/docs/swagger" "text/plain" "/server/docs/swagger"
+__test_accept "/server/docs/graphql" "text/html" "/server/docs/graphql" "browser"
+__test_accept "/server/docs/graphql" "text/plain" "/server/docs/graphql"
 echo
 
 # ---------------------------------------------------------------------------
 # SECTION 2: API routes — application/json + text/plain required per PART 28
 # ---------------------------------------------------------------------------
-info "API routes — application/json and text/plain"
+__info "API routes — application/json and text/plain"
 
-test_body "/api/v1/engines" "application/json" "/api/v1/engines" '"ok"'
-test_accept "/api/v1/engines" "text/plain" "/api/v1/engines"
-test_accept "/api/v1/homepage" "application/json" "/api/v1/homepage"
-test_accept "/api/v1/homepage" "text/plain" "/api/v1/homepage"
-test_accept "/api/v1/engines/health" "application/json" "/api/v1/engines/health"
-test_accept "/api/v1/engines/health" "text/plain" "/api/v1/engines/health"
-test_body "/api/v1/bangs" "application/json" "/api/v1/bangs" '"ok"'
-test_accept "/api/v1/bangs" "text/plain" "/api/v1/bangs"
-test_body "/api/v1/bangs/autocomplete" "application/json" "/api/v1/bangs/autocomplete?q=!p" '"ok"'
-test_accept "/api/v1/bangs/autocomplete" "text/plain" "/api/v1/bangs/autocomplete?q=!p"
-test_body "/api/v1/stats" "application/json" "/api/v1/stats" '"ok"'
-test_accept "/api/v1/stats" "text/plain" "/api/v1/stats"
-test_body "/api/v1/version" "application/json" "/api/v1/version" '"version"\|"ok"'
-test_accept "/api/v1/version" "text/plain" "/api/v1/version"
-test_error_accept "Search missing query" "application/json" "GET" "/api/v1/search" "400"
-test_error_accept "Search missing query" "text/plain" "GET" "/api/v1/search" "400"
-test_error_accept "Batch search rejects an empty batch" "application/json" "POST" "/api/v1/search/batch" "400" '{"queries":[]}'
-test_error_accept "Batch search rejects an empty batch" "text/plain" "POST" "/api/v1/search/batch" "400" '{"queries":[]}'
-test_error_accept "Engine detail rejects an unknown engine" "application/json" "GET" "/api/v1/engines/vidveil-test-missing" "404"
-test_error_accept "Engine detail rejects an unknown engine" "text/plain" "GET" "/api/v1/engines/vidveil-test-missing" "404"
-test_error_accept "Thumbnail proxy rejects a missing URL" "application/json" "GET" "/api/v1/proxy/thumbnails" "400"
-test_error_accept "Thumbnail proxy error honors text representation" "text/plain" "GET" "/api/v1/proxy/thumbnails" "400"
-test_error_accept "Video proxy rejects a missing URL" "application/json" "GET" "/api/v1/proxy/videos" "400"
-test_error_accept "Video proxy error honors text representation" "text/plain" "GET" "/api/v1/proxy/videos" "400"
-test_error_accept "CLI download rejects an invalid filename" "application/json" "GET" "/api/v1/cli/binaries/invalid" "404"
-test_error_accept "CLI download error honors text representation" "text/plain" "GET" "/api/v1/cli/binaries/invalid" "404"
-test_error_accept "Favorites list requires an owner token" "application/json" "GET" "/api/v1/favorites" "401"
-test_error_accept "Favorites list requires an owner token" "text/plain" "GET" "/api/v1/favorites" "401"
-test_error_accept "Favorites import requires an owner token" "application/json" "POST" "/api/v1/favorites/import" "401"
-test_error_accept "Favorites import requires an owner token" "text/plain" "POST" "/api/v1/favorites/import" "401"
-test_body "/api/v1/server/healthz" "application/json" "/api/v1/server/healthz" '"status"\|"ok"'
-test_accept "/api/v1/server/healthz" "text/plain" "/api/v1/server/healthz"
-test_body "/api/v1/server/about" "application/json" "/api/v1/server/about" '"ok"'
-test_accept "/api/v1/server/about" "text/plain" "/api/v1/server/about"
-test_body "/api/v1/server/privacy" "application/json" "/api/v1/server/privacy" '"ok"'
-test_accept "/api/v1/server/privacy" "text/plain" "/api/v1/server/privacy"
-test_body "/api/v1/server/help" "application/json" "/api/v1/server/help" '"ok"'
-test_accept "/api/v1/server/help" "text/plain" "/api/v1/server/help"
-test_body "/api/v1/server/help/mcp" "application/json" "/api/v1/server/help/mcp" '"ok"'
-test_accept "/api/v1/server/help/mcp" "text/plain" "/api/v1/server/help/mcp"
-test_body "/api/healthz" "application/json" "/api/healthz" '"status"\|"ok"'
-test_accept "/api/healthz" "text/plain" "/api/healthz"
-test_body "/server/healthz" "application/json" "/server/healthz" '"status"\|"ok"'
-test_accept "/server/healthz" "text/plain" "/server/healthz"
-test_accept "/server/healthz" "text/html" "/server/healthz" "browser"
-test_body "/api/autodiscover" "application/json" "/api/autodiscover" '"data"'
-test_accept "/api/autodiscover" "text/plain" "/api/autodiscover"
+__test_body "/api/v1/engines" "application/json" "/api/v1/engines" '"ok"'
+__test_accept "/api/v1/engines" "text/plain" "/api/v1/engines"
+__test_accept "/api/v1/homepage" "application/json" "/api/v1/homepage"
+__test_accept "/api/v1/homepage" "text/plain" "/api/v1/homepage"
+__test_accept "/api/v1/engines/health" "application/json" "/api/v1/engines/health"
+__test_accept "/api/v1/engines/health" "text/plain" "/api/v1/engines/health"
+__test_body "/api/v1/bangs" "application/json" "/api/v1/bangs" '"ok"'
+__test_accept "/api/v1/bangs" "text/plain" "/api/v1/bangs"
+__test_body "/api/v1/bangs/autocomplete" "application/json" "/api/v1/bangs/autocomplete?q=!p" '"ok"'
+__test_accept "/api/v1/bangs/autocomplete" "text/plain" "/api/v1/bangs/autocomplete?q=!p"
+__test_body "/api/v1/stats" "application/json" "/api/v1/stats" '"ok"'
+__test_accept "/api/v1/stats" "text/plain" "/api/v1/stats"
+__test_body "/api/v1/version" "application/json" "/api/v1/version" '"version"\|"ok"'
+__test_accept "/api/v1/version" "text/plain" "/api/v1/version"
+__test_error_accept "Search missing query" "application/json" "GET" "/api/v1/search" "400"
+__test_error_accept "Search missing query" "text/plain" "GET" "/api/v1/search" "400"
+__test_error_accept "Batch search rejects an empty batch" "application/json" "POST" "/api/v1/search/batch" "400" '{"queries":[]}'
+__test_error_accept "Batch search rejects an empty batch" "text/plain" "POST" "/api/v1/search/batch" "400" '{"queries":[]}'
+__test_error_accept "Engine detail rejects an unknown engine" "application/json" "GET" "/api/v1/engines/vidveil-test-missing" "404"
+__test_error_accept "Engine detail rejects an unknown engine" "text/plain" "GET" "/api/v1/engines/vidveil-test-missing" "404"
+__test_error_accept "Thumbnail proxy rejects a missing URL" "application/json" "GET" "/api/v1/proxy/thumbnails" "400"
+__test_error_accept "Thumbnail proxy error honors text representation" "text/plain" "GET" "/api/v1/proxy/thumbnails" "400"
+__test_error_accept "Video proxy rejects a missing URL" "application/json" "GET" "/api/v1/proxy/videos" "400"
+__test_error_accept "Video proxy error honors text representation" "text/plain" "GET" "/api/v1/proxy/videos" "400"
+__test_error_accept "CLI download rejects an invalid filename" "application/json" "GET" "/api/v1/cli/binaries/invalid" "404"
+__test_error_accept "CLI download error honors text representation" "text/plain" "GET" "/api/v1/cli/binaries/invalid" "404"
+__test_error_accept "Favorites list requires an owner token" "application/json" "GET" "/api/v1/favorites" "401"
+__test_error_accept "Favorites list requires an owner token" "text/plain" "GET" "/api/v1/favorites" "401"
+__test_error_accept "Favorites import requires an owner token" "application/json" "POST" "/api/v1/favorites/import" "401"
+__test_error_accept "Favorites import requires an owner token" "text/plain" "POST" "/api/v1/favorites/import" "401"
+__test_body "/api/v1/server/healthz" "application/json" "/api/v1/server/healthz" '"status"\|"ok"'
+__test_accept "/api/v1/server/healthz" "text/plain" "/api/v1/server/healthz"
+__test_body "/api/v1/server/about" "application/json" "/api/v1/server/about" '"ok"'
+__test_accept "/api/v1/server/about" "text/plain" "/api/v1/server/about"
+__test_body "/api/v1/server/privacy" "application/json" "/api/v1/server/privacy" '"ok"'
+__test_accept "/api/v1/server/privacy" "text/plain" "/api/v1/server/privacy"
+__test_body "/api/v1/server/help" "application/json" "/api/v1/server/help" '"ok"'
+__test_accept "/api/v1/server/help" "text/plain" "/api/v1/server/help"
+__test_body "/api/v1/server/help/mcp" "application/json" "/api/v1/server/help/mcp" '"ok"'
+__test_accept "/api/v1/server/help/mcp" "text/plain" "/api/v1/server/help/mcp"
+__test_body "/api/healthz" "application/json" "/api/healthz" '"status"\|"ok"'
+__test_accept "/api/healthz" "text/plain" "/api/healthz"
+__test_body "/server/healthz" "application/json" "/server/healthz" '"status"\|"ok"'
+__test_accept "/server/healthz" "text/plain" "/server/healthz"
+__test_accept "/server/healthz" "text/html" "/server/healthz" "browser"
+__test_body "/api/autodiscover" "application/json" "/api/autodiscover" '"data"'
+__test_accept "/api/autodiscover" "text/plain" "/api/autodiscover"
 
 # Route-registry read operations with a stable, local response. The search
 # endpoints are excluded here because they invoke external video providers;
@@ -271,8 +271,8 @@ public_api_reads=(
   "/api/v1/server/preferences/sync/import?theme=dark&lang=en"
 )
 for route in "${public_api_reads[@]}"; do
-  test_accept "${route}" "application/json" "${route}"
-  test_accept "${route}" "text/plain" "${route}"
+  __test_accept "${route}" "application/json" "${route}"
+  __test_accept "${route}" "text/plain" "${route}"
 done
 
 # These routes are explicitly non-text or conditional in the route registry:
@@ -280,10 +280,10 @@ done
 # are configuration-gated; proxy and CLI routes stream binary data. Check the
 # auth gate for the read-only token routes here; their authorized lifecycle is
 # covered by the browser/API owner-token E2E scenarios.
-test_error_accept "Server auth check requires a bearer token" "application/json" "GET" "/api/v1/server/auth/check" "401"
-test_error_accept "Server auth check requires a bearer token" "text/plain" "GET" "/api/v1/server/auth/check" "401"
-test_error_accept "Owner token list requires a bearer token" "application/json" "GET" "/api/v1/server/preferences/tokens" "401"
-test_error_accept "Owner token list requires a bearer token" "text/plain" "GET" "/api/v1/server/preferences/tokens" "401"
+__test_error_accept "Server auth check requires a bearer token" "application/json" "GET" "/api/v1/server/auth/check" "401"
+__test_error_accept "Server auth check requires a bearer token" "text/plain" "GET" "/api/v1/server/auth/check" "401"
+__test_error_accept "Owner token list requires a bearer token" "application/json" "GET" "/api/v1/server/preferences/tokens" "401"
+__test_error_accept "Owner token list requires a bearer token" "text/plain" "GET" "/api/v1/server/preferences/tokens" "401"
 
 # Every owner-authenticated mutation is checked at the auth boundary. The
 # request intentionally has no credential, so no state can be changed.
@@ -303,70 +303,70 @@ owner_routes=(
 for route in "${owner_routes[@]}"; do
   method="${route%%|*}"
   path="${route#*|}"
-  test_error_accept "Owner route ${method} ${path} requires a bearer token" "application/json" "${method}" "${path}" "401|429"
-  test_error_accept "Owner route ${method} ${path} requires a bearer token" "text/plain" "${method}" "${path}" "401|429"
+  __test_error_accept "Owner route ${method} ${path} requires a bearer token" "application/json" "${method}" "${path}" "401|429"
+  __test_error_accept "Owner route ${method} ${path} requires a bearer token" "text/plain" "${method}" "${path}" "401|429"
 done
 
 # Stable validation failures exercise public write routes without sending
 # email, creating reports, or persisting preferences.
-test_error_accept "Contact submission rejects an empty form" "application/json" "POST" "/api/v1/server/contact" "400"
-test_error_accept "Contact submission rejects an empty form" "text/plain" "POST" "/api/v1/server/contact" "400"
-test_error_accept "Preferences reject an empty update" "application/json" "POST" "/api/v1/server/preferences" "400" '{}'
-test_error_accept "Preferences reject an empty update" "text/plain" "POST" "/api/v1/server/preferences" "400" '{}'
+__test_error_accept "Contact submission rejects an empty form" "application/json" "POST" "/api/v1/server/contact" "400"
+__test_error_accept "Contact submission rejects an empty form" "text/plain" "POST" "/api/v1/server/contact" "400"
+__test_error_accept "Preferences reject an empty update" "application/json" "POST" "/api/v1/server/preferences" "400" '{}'
+__test_error_accept "Preferences reject an empty update" "text/plain" "POST" "/api/v1/server/preferences" "400" '{}'
 
-test_accept "OpenAPI document" "application/json" "/api/v1/server/swagger"
-test_accept "GraphQL GET query" "application/json" "/api/v1/server/graphql?query=%7B%20health%20%7B%20status%20%7D%20%7D"
+__test_accept "OpenAPI document" "application/json" "/api/v1/server/swagger"
+__test_accept "GraphQL GET query" "application/json" "/api/v1/server/graphql?query=%7B%20health%20%7B%20status%20%7D%20%7D"
 
 echo
 
 # ---------------------------------------------------------------------------
 # SECTION 3: .txt endpoints — plain text required per PART 28
 # ---------------------------------------------------------------------------
-info ".txt endpoints and well-known files"
+__info ".txt endpoints and well-known files"
 
-test_txt "robots.txt" "/robots.txt"
-test_txt "humans.txt" "/humans.txt"
-test_txt "security.txt" "/.well-known/security.txt"
+__test_txt "robots.txt" "/robots.txt"
+__test_txt "humans.txt" "/humans.txt"
+__test_txt "security.txt" "/.well-known/security.txt"
 # pgp-key.asc returns 404 until a PGP keypair is generated (per AI.md PART 11)
-PGP_STATUS=$(run_curl -q -LSs -o /dev/null -w "%{http_code}" "${BASE_URL}/.well-known/pgp-key.asc" || true)
+PGP_STATUS=$(__run_curl -q -LSs -o /dev/null -w "%{http_code}" "${BASE_URL}/.well-known/pgp-key.asc" || true)
 if [ "$PGP_STATUS" = "200" ] || [ "$PGP_STATUS" = "404" ]; then
-  pass ".well-known/pgp-key.asc (HTTP ${PGP_STATUS})"
+  __pass ".well-known/pgp-key.asc (HTTP ${PGP_STATUS})"
 else
-  fail ".well-known/pgp-key.asc (expected 200 or 404, got ${PGP_STATUS})"
+  __fail ".well-known/pgp-key.asc (expected 200 or 404, got ${PGP_STATUS})"
 fi
 
 # Only the AI.md-allowlisted .well-known files are served — everything else
 # (including change-password and vidveil.json) must 404 (PART 14 allowlist).
-CHANGEPW_STATUS=$(run_curl -q -LSs -o /dev/null -w "%{http_code}" "${BASE_URL}/.well-known/change-password" || true)
+CHANGEPW_STATUS=$(__run_curl -q -LSs -o /dev/null -w "%{http_code}" "${BASE_URL}/.well-known/change-password" || true)
 if [ "$CHANGEPW_STATUS" = "404" ]; then
-  pass ".well-known/change-password not allowlisted (HTTP 404)"
+  __pass ".well-known/change-password not allowlisted (HTTP 404)"
 else
-  fail ".well-known/change-password (expected 404, got ${CHANGEPW_STATUS})"
+  __fail ".well-known/change-password (expected 404, got ${CHANGEPW_STATUS})"
 fi
 
-VIDVEILJSON_STATUS=$(run_curl -q -LSs -o /dev/null -w "%{http_code}" "${BASE_URL}/.well-known/vidveil.json" || true)
+VIDVEILJSON_STATUS=$(__run_curl -q -LSs -o /dev/null -w "%{http_code}" "${BASE_URL}/.well-known/vidveil.json" || true)
 if [ "$VIDVEILJSON_STATUS" = "404" ]; then
-  pass ".well-known/vidveil.json not allowlisted (HTTP 404)"
+  __pass ".well-known/vidveil.json not allowlisted (HTTP 404)"
 else
-  fail ".well-known/vidveil.json (expected 404, got ${VIDVEILJSON_STATUS})"
+  __fail ".well-known/vidveil.json (expected 404, got ${VIDVEILJSON_STATUS})"
 fi
-test_txt "/server/healthz.txt" "/server/healthz.txt"
-test_txt "/server/healthz.json" "/server/healthz.json"
-test_txt "/api/v1/engines.txt" "/api/v1/engines.txt"
-test_txt "/api/v1/bangs.txt" "/api/v1/bangs.txt"
-test_txt "/api/v1/stats.txt" "/api/v1/stats.txt"
-test_txt "/api/v1/search.txt" "/api/v1/search.txt?q=test"
-test_txt "/manifest.json" "/manifest.json"
-test_txt "/sw.js" "/sw.js"
-test_txt "/sitemap.xml" "/sitemap.xml"
+__test_txt "/server/healthz.txt" "/server/healthz.txt"
+__test_txt "/server/healthz.json" "/server/healthz.json"
+__test_txt "/api/v1/engines.txt" "/api/v1/engines.txt"
+__test_txt "/api/v1/bangs.txt" "/api/v1/bangs.txt"
+__test_txt "/api/v1/stats.txt" "/api/v1/stats.txt"
+__test_txt "/api/v1/search.txt" "/api/v1/search.txt?q=test"
+__test_txt "/manifest.json" "/manifest.json"
+__test_txt "/sw.js" "/sw.js"
+__test_txt "/sitemap.xml" "/sitemap.xml"
 
-REPORT_STATUS=$(run_curl -q -LSs -o /dev/null -w "%{http_code}" \
+REPORT_STATUS=$(__run_curl -q -LSs -o /dev/null -w "%{http_code}" \
   -H 'Content-Type: application/reports+json' --data-binary '[]' \
   "${BASE_URL}/api/v1/server/reports/default" || true)
 if [ "${REPORT_STATUS}" = "204" ]; then
-  pass "Browser report intake accepts a JSON report (HTTP 204)"
+  __pass "Browser report intake accepts a JSON report (HTTP 204)"
 else
-  fail "Browser report intake (expected HTTP 204, got ${REPORT_STATUS})"
+  __fail "Browser report intake (expected HTTP 204, got ${REPORT_STATUS})"
 fi
 
 echo

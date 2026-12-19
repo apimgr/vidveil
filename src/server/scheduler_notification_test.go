@@ -17,7 +17,7 @@ import (
 
 func TestScheduledBackupFailureUsesDedicatedAdminNotification(t *testing.T) {
 	received := make(chan notify.Payload, 1)
-	webhook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	webhook := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() { _ = r.Body.Close() }()
 		var payload notify.Payload
 		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
@@ -32,9 +32,11 @@ func TestScheduledBackupFailureUsesDedicatedAdminNotification(t *testing.T) {
 
 	cfg := config.DefaultAppConfig()
 	cfg.Server.Contact.Admin.Webhooks = map[string]string{"generic": webhook.URL}
+	dispatcher := notify.NewDispatcher(&cfg.Server.Contact, paths.ProjectName, version.GetVersion(), cfg.GetPublicURL())
+	dispatcher.SetHTTPClient(webhook.Client())
 	s := &Server{
 		appConfig:        cfg,
-		notifyDispatcher: notify.NewDispatcher(&cfg.Server.Contact, paths.ProjectName, version.GetVersion(), cfg.GetPublicURL()),
+		notifyDispatcher: dispatcher,
 	}
 	task := scheduler.ScheduledTask{ID: "backup_daily", Name: "Daily Backup", NextRun: time.Now().Add(time.Hour)}
 	history := scheduler.TaskHistory{Result: "failed", Error: "disk full"}

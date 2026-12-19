@@ -78,7 +78,6 @@ type mockSrvTorChecker struct{}
 func (m *mockSrvTorChecker) IsEnabled() bool                   { return false }
 func (m *mockSrvTorChecker) IsRunning() bool                   { return false }
 func (m *mockSrvTorChecker) IsStarting() bool                  { return false }
-func (m *mockSrvTorChecker) AllowUserIPForward() bool          { return false }
 func (m *mockSrvTorChecker) UseNetworkEnabled() bool           { return false }
 func (m *mockSrvTorChecker) OutboundEnabled() bool             { return false }
 func (m *mockSrvTorChecker) GetInfo() map[string]interface{}   { return nil }

@@ -3,6 +3,7 @@ package handler
 
 import (
 	"crypto/tls"
+	"encoding/xml"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -17,8 +18,10 @@ func TestPublicFeedFormatsAndConditionalRequests(t *testing.T) {
 	cfg.Server.SEO.Feed.MaxItems = 5
 	h := &SearchHandler{appConfig: cfg, recentSearches: []recentSearch{{Query: `privacy & safety`, At: time.Date(2026, 11, 14, 12, 0, 0, 0, time.UTC)}}}
 	request := publicFeedRequest(http.MethodGet, "/feed.xml")
+	generatedBefore := time.Now().UTC().Add(-time.Second)
 	response := httptest.NewRecorder()
 	h.PublicFeed(response, request, true)
+	generatedAfter := time.Now().UTC().Add(time.Second)
 	if response.Code != http.StatusOK {
 		t.Fatalf("Atom status = %d, want 200", response.Code)
 	}
@@ -30,9 +33,19 @@ func TestPublicFeedFormatsAndConditionalRequests(t *testing.T) {
 	if response.Header().Get("Cache-Control") != "public, max-age=300" || response.Header().Get("ETag") == "" || response.Header().Get("Last-Modified") == "" {
 		t.Fatalf("missing feed cache validators: %#v", response.Header())
 	}
+	var atom struct {
+		Updated string `xml:"updated"`
+	}
+	if err := xml.Unmarshal(response.Body.Bytes(), &atom); err != nil {
+		t.Fatalf("parse Atom feed: %v", err)
+	}
+	generatedAt, err := time.Parse(time.RFC3339, atom.Updated)
+	if err != nil || generatedAt.Before(generatedBefore) || generatedAt.After(generatedAfter) {
+		t.Fatalf("Atom feed updated = %q, want response generation time between %s and %s", atom.Updated, generatedBefore, generatedAfter)
+	}
 
 	conditional := publicFeedRequest(http.MethodGet, "/feed.xml")
-	conditional.Header.Set("If-None-Match", response.Header().Get("ETag"))
+	conditional.Header.Set("If-Modified-Since", response.Header().Get("Last-Modified"))
 	notModified := httptest.NewRecorder()
 	h.PublicFeed(notModified, conditional, true)
 	if notModified.Code != http.StatusNotModified || notModified.Body.Len() != 0 {
@@ -54,6 +67,9 @@ func TestPublicFeedEmptyIsValid(t *testing.T) {
 		h.PublicFeed(response, publicFeedRequest(http.MethodGet, "/feed.xml"), atom)
 		if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "<?xml") {
 			t.Fatalf("empty feed atom=%t: status=%d body=%q", atom, response.Code, response.Body.String())
+		}
+		if !atom && strings.Contains(response.Body.String(), "<lastBuildDate>") {
+			t.Fatalf("empty RSS feed must omit lastBuildDate: %s", response.Body.String())
 		}
 	}
 }

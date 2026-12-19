@@ -11,7 +11,7 @@
     <section class="section-card" aria-labelledby="dpo-contact-heading">
         <h2 class="section-card-title" id="dpo-contact-heading">{{ t "privacy.questions" }}</h2>
         {{ if .DPOEmail }}
-        <p><a href="mailto:{{ .DPOEmail }}">{{ .DPOEmail }}</a></p>
+        <p><a class="long-string" href="mailto:{{ .DPOEmail }}">{{ .DPOEmail }}</a></p>
         {{ else }}
         <p>{{ t "dpo.no_email" }}</p>
         {{ end }}

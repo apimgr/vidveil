@@ -3,7 +3,6 @@
 package engine
 
 import (
-	"context"
 	"fmt"
 	"net/http"
 	"testing"
@@ -508,42 +507,6 @@ func TestFeatureConstants(t *testing.T) {
 			t.Errorf("Feature constant %v is duplicated", f)
 		}
 		seen[f] = true
-	}
-}
-
-// Context key tests: WithUserIP / GetUserIPFromContext
-
-func TestWithUserIP_ForwardEnabled(t *testing.T) {
-	ctx := context.Background()
-	ctx = WithUserIP(ctx, "1.2.3.4", true)
-	ip, ok := GetUserIPFromContext(ctx)
-	if !ok {
-		t.Error("GetUserIPFromContext: expected ok=true when forwardEnabled=true")
-	}
-	if ip != "1.2.3.4" {
-		t.Errorf("GetUserIPFromContext: got %q, want %q", ip, "1.2.3.4")
-	}
-}
-
-func TestWithUserIP_ForwardDisabled(t *testing.T) {
-	ctx := context.Background()
-	ctx = WithUserIP(ctx, "1.2.3.4", false)
-	ip, ok := GetUserIPFromContext(ctx)
-	if ok {
-		t.Error("GetUserIPFromContext: expected ok=false when forwardEnabled=false")
-	}
-	if ip != "" {
-		t.Errorf("GetUserIPFromContext: got %q, want empty when forwarding disabled", ip)
-	}
-}
-
-func TestGetUserIPFromContext_EmptyContext(t *testing.T) {
-	ip, ok := GetUserIPFromContext(context.Background())
-	if ok {
-		t.Error("GetUserIPFromContext: expected ok=false on empty context")
-	}
-	if ip != "" {
-		t.Errorf("GetUserIPFromContext: got %q, want empty on empty context", ip)
 	}
 }
 

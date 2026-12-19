@@ -94,121 +94,168 @@ func RunCLIUpdateCommand(args []string) error {
 	case "yes", "":
 		return runCLIUpdateApply()
 	case "branch":
-		return NewExitError(ExitUsage, fmt.Errorf("update channels are selected by the server and cannot be set by the CLI"))
+		return NewExitError(ExitUsage, fmt.Errorf("%s", translateCLIMessage("update.channel_managed")))
 	default:
-		fmt.Fprintf(os.Stderr, "unknown update command: %s\n", cmd)
+		fmt.Fprintln(os.Stderr, translateCLIMessage("update.unknown_command", "command", cmd))
 		printCLIUpdateHelp()
-		return NewExitError(ExitUsage, fmt.Errorf("unknown update command: %s", cmd))
+		return NewExitError(ExitUsage, fmt.Errorf("%s", translateCLIMessage("update.unknown_command", "command", cmd)))
 	}
 }
 
 // printCLIUpdateHelp prints --update help and exits successfully per AI.md PART 8.
 func printCLIUpdateHelp() {
-	fmt.Printf(`Update Commands:
-  %s --update              Check and perform in-place update with re-exec
-  %s --update yes          Same as --update (default)
-  %s --update check        Check for updates without installing
-`, BinaryName, BinaryName, BinaryName)
+	fmt.Println(translateCLIMessage("help.update", "binary", BinaryName))
 }
 
 func runCLIUpdateCheck() error {
-	fmt.Println("Checking for updates...")
-	fmt.Printf("Current version: %s\n", Version)
+	fmt.Println(translateCLIMessage("update.checking"))
+	fmt.Println(translateCLIMessage("update.current_version", "version", Version))
 
 	info, err := CheckCLIUpdate()
 	if err != nil {
-		if strings.Contains(err.Error(), "404") {
-			fmt.Println("Already up to date (no newer release found)")
-			return nil
-		}
-		fmt.Fprintf(os.Stderr, "Update check failed: %v\n", err)
-		return err
+		return fmt.Errorf("%s: %w", translateCLIMessage("update.check_failed"), err)
 	}
 
-	fmt.Printf("Latest version:  %s\n", info.LatestVersion)
+	fmt.Println(translateCLIMessage("update.latest_version", "version", info.LatestVersion))
 	if info.UpdateAvailable {
-		fmt.Println()
-		fmt.Println("Update available.")
-		fmt.Printf("   Release: %s\n", info.ReleaseURL)
-		fmt.Printf("\n   Run '%s --update yes' to download and install\n", BinaryName)
+		fmt.Println(translateCLIMessage("update.available_plain"))
+		fmt.Println(translateCLIMessage("update.release", "url", info.ReleaseURL))
+		fmt.Println(translateCLIMessage("update.install_hint", "binary", BinaryName))
 	} else {
-		fmt.Println("Already up to date")
+		fmt.Println(cliUpdateAvailabilityMessage(info))
 	}
 	return nil
 }
 
 func runCLIUpdateApply() error {
-	fmt.Println("Checking for updates...")
-	fmt.Printf("Current version: %s\n", Version)
-
-	info, err := CheckCLIUpdate()
-	if err != nil {
-		if strings.Contains(err.Error(), "404") {
-			fmt.Println("Already up to date")
-			return nil
-		}
-		fmt.Fprintf(os.Stderr, "Update check failed: %v\n", err)
+	fmt.Println(translateCLIMessage("update.checking"))
+	fmt.Println(translateCLIMessage("update.current_version", "version", Version))
+	info, err := checkCLIUpdateForApply()
+	if err != nil || info == nil || !info.UpdateAvailable {
 		return err
 	}
-
-	fmt.Printf("Latest version:  %s\n", info.LatestVersion)
-	if !info.UpdateAvailable {
-		fmt.Println("Already up to date")
-		return nil
-	}
 	if info.DownloadURL == "" {
-		return fmt.Errorf("no download asset for %s/%s", runtime.GOOS, runtime.GOARCH)
+		return fmt.Errorf("%s", translateCLIMessage("update.no_asset", "os", runtime.GOOS, "arch", runtime.GOARCH))
 	}
+	return downloadAndInstallCLIUpdate(info)
+}
 
-	fmt.Println()
-	fmt.Println("Downloading update...")
-	token := ""
-	if cliConfig != nil {
-		token = cliConfig.Server.Token
-	}
-	if envToken := getCLIAuthTokenFromEnv(); envToken != "" {
-		token = envToken
-	}
-	tmpPath, err := downloadCLIBinary(info.DownloadURL, token)
+func checkCLIUpdateForApply() (*CLIUpdateInfo, error) {
+	info, err := CheckCLIUpdate()
 	if err != nil {
-		return fmt.Errorf("download failed: %w", err)
+		return nil, fmt.Errorf("%s: %w", translateCLIMessage("update.check_failed"), err)
+	}
+	fmt.Println(translateCLIMessage("update.latest_version", "version", info.LatestVersion))
+	if !info.UpdateAvailable {
+		fmt.Println(cliUpdateAvailabilityMessage(info))
+	}
+	return info, nil
+}
+
+func cliUpdateAvailabilityMessage(info *CLIUpdateInfo) string {
+	if info == nil || info.DownloadURL == "" {
+		return translateCLIMessage("update.none_available")
+	}
+	return translateCLIMessage("update.current")
+}
+
+func downloadAndInstallCLIUpdate(info *CLIUpdateInfo) error {
+	fmt.Println()
+	fmt.Println(translateCLIMessage("update.downloading"))
+	tmpPath, err := downloadCLIBinary(info.DownloadURL, cliUpdateToken())
+	if err != nil {
+		return fmt.Errorf("%s: %w", translateCLIMessage("update.download_failed"), err)
 	}
 	defer func() {
 		if err := removeCLIUpdateTemp(tmpPath); err != nil {
-			fmt.Fprintf(os.Stderr, "warning: clean up update temporary file: %v\n", err)
+			fmt.Fprintln(os.Stderr, translateCLIMessage("update.cleanup_warning", "error", err))
 		}
 	}()
+	return installDownloadedCLIUpdate(info, tmpPath)
+}
 
-	fmt.Println("Verifying SHA-256 checksum...")
+func installDownloadedCLIUpdate(info *CLIUpdateInfo, tmpPath string) error {
+	fmt.Println(translateCLIMessage("update.verifying"))
 	if err := verifyCLIBinaryChecksum(tmpPath, info.Checksum); err != nil {
 		logCLIUpdateAudit("cli.update_checksum_invalid", fmt.Sprintf("current_version=%s new_version=%s os_arch=%s", info.CurrentVersion, info.LatestVersion, runtime.GOOS+"-"+runtime.GOARCH))
-		return fmt.Errorf("checksum verification failed: %w", err)
+		return fmt.Errorf("%s: %w", translateCLIMessage("update.checksum_failed"), err)
 	}
-
 	execPath, err := os.Executable()
 	if err != nil {
-		return fmt.Errorf("resolving executable path: %w", err)
+		return fmt.Errorf("%s: %w", translateCLIMessage("update.operation_failed"), err)
 	}
-
-	if err := os.Setenv(cliUpdateOldVersionEnv, info.CurrentVersion); err != nil {
-		return fmt.Errorf("recording update version: %w", err)
+	stagedPath, err := stageCLIBinary(execPath, tmpPath)
+	if err != nil {
+		return reportCLIUpdateReplacementFailure(execPath, err)
 	}
-	if err := replaceCLIBinary(execPath, tmpPath); err != nil {
-		_ = os.Unsetenv(cliUpdateOldVersionEnv)
-		if isCLIBinaryPermissionError(err) {
-			fmt.Fprintf(os.Stderr, "you do not have permission to update %s; ask your admin or move the binary to a writable path\n", execPath)
-			return err
+	defer func() {
+		if err := os.Remove(stagedPath); err != nil && !os.IsNotExist(err) {
+			fmt.Fprintln(os.Stderr, translateCLIMessage("update.cleanup_warning", "error", err))
 		}
-		return fmt.Errorf("installing update: %w", err)
+	}()
+	if err := os.Setenv(cliUpdateOldVersionEnv, info.CurrentVersion); err != nil {
+		return fmt.Errorf("%s: %w", translateCLIMessage("update.operation_failed"), err)
 	}
-
-	fmt.Println("Update installed; re-executing...")
+	if err := replaceCLIBinary(execPath, stagedPath); err != nil {
+		return reportCLIUpdateReplacementFailure(execPath, err)
+	}
+	fmt.Println(translateCLIMessage("update.installed"))
 	if err := restartCLI(execPath); err != nil {
 		_ = os.Unsetenv(cliUpdateOldVersionEnv)
-		fmt.Fprintf(os.Stderr, "re-exec failed; please rerun the command manually: %v\n", err)
-		return err
+		return fmt.Errorf("%s: %w", translateCLIMessage("update.restart_failed"), err)
 	}
 	return nil
+}
+
+func stageCLIBinary(execPath, verifiedPath string) (string, error) {
+	installed, err := os.Stat(execPath)
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", translateCLIMessage("update.operation_failed"), err)
+	}
+	source, err := os.Open(verifiedPath)
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", translateCLIMessage("update.operation_failed"), err)
+	}
+	defer func() { _ = source.Close() }()
+
+	stagedPath := filepath.Join(filepath.Dir(execPath), "."+filepath.Base(execPath)+".new")
+	staged, err := os.OpenFile(stagedPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", translateCLIMessage("update.operation_failed"), err)
+	}
+	cleanup := func(cause error) (string, error) {
+		closeErr := staged.Close()
+		removeErr := os.Remove(stagedPath)
+		if os.IsNotExist(removeErr) {
+			removeErr = nil
+		}
+		return "", errors.Join(cause, closeErr, removeErr)
+	}
+	if _, err := io.Copy(staged, source); err != nil {
+		return cleanup(fmt.Errorf("%s: %w", translateCLIMessage("update.operation_failed"), err))
+	}
+	if err := staged.Sync(); err != nil {
+		return cleanup(fmt.Errorf("%s: %w", translateCLIMessage("update.operation_failed"), err))
+	}
+	if err := staged.Chmod(installed.Mode().Perm()); err != nil {
+		return cleanup(fmt.Errorf("%s: %w", translateCLIMessage("update.operation_failed"), err))
+	}
+	if err := staged.Close(); err != nil {
+		removeErr := os.Remove(stagedPath)
+		if os.IsNotExist(removeErr) {
+			removeErr = nil
+		}
+		return "", errors.Join(fmt.Errorf("%s: %w", translateCLIMessage("update.operation_failed"), err), removeErr)
+	}
+	return stagedPath, nil
+}
+
+func reportCLIUpdateReplacementFailure(execPath string, err error) error {
+	_ = os.Unsetenv(cliUpdateOldVersionEnv)
+	if isCLIBinaryPermissionError(err) {
+		return fmt.Errorf("%s", translateCLIMessage("update.permission", "path", execPath))
+	}
+	return fmt.Errorf("%s: %w", translateCLIMessage("update.operation_failed"), err)
 }
 
 func isCLIBinaryPermissionError(err error) bool {
@@ -237,12 +284,12 @@ func logCLIUpdateAudit(event, fields string) {
 }
 
 func runCLIUpdateBranch(branch string) error {
-	return fmt.Errorf("update channels are selected by the server and cannot be set by the CLI")
+	return fmt.Errorf("%s", translateCLIMessage("update.channel_managed"))
 }
 
 // SetCLIUpdateBranch rejects client-side channel configuration.
 func SetCLIUpdateBranch(branch string) error {
-	return fmt.Errorf("update channels are selected by the server and cannot be set by the CLI: %q", branch)
+	return fmt.Errorf("%s", translateCLIMessage("update.channel_managed"))
 }
 
 // GetCLIUpdateBranch returns the configured update channel (defaulting to stable).
@@ -252,68 +299,80 @@ func GetCLIUpdateBranch() string {
 
 // CheckCLIUpdate reads release metadata from the configured server's autodiscover API.
 func CheckCLIUpdate() (*CLIUpdateInfo, error) {
-	client := apiClient
-	if client == nil {
-		serverAddress := ""
-		if cliConfig != nil {
-			serverAddress = cliConfig.Server.Address
-		}
-		if serverAddress == "" {
-			serverAddress = getCLIServerAddressFromEnv()
-		}
-		if serverAddress == "" {
-			return nil, fmt.Errorf("server is not configured; set --server or cli.yml server.primary")
-		}
-		token := ""
-		if cliConfig != nil {
-			token = cliConfig.Server.Token
-		}
-		if envToken := getCLIAuthTokenFromEnv(); envToken != "" {
-			token = envToken
-		}
-		client = api.NewAPIClient(serverAddress, token, 30, "v1")
+	client, err := configuredCLIUpdateClient()
+	if err != nil {
+		return nil, err
 	}
+	return discoverCLIUpdateInfo(client)
+}
+
+func configuredCLIUpdateClient() (*api.APIClient, error) {
+	if apiClient != nil {
+		return apiClient, nil
+	}
+	candidates, err := cliServerAddressCandidates()
+	if err != nil {
+		return nil, err
+	}
+	for _, candidate := range candidates {
+		if err := verifyCLIServerAddress(candidate.address); err != nil {
+			if candidate.explicit {
+				return nil, fmt.Errorf("%s: %w", translateCLIMessage("update.server_discovery_failed", "source", candidate.source, "address", candidate.address), err)
+			}
+			continue
+		}
+		client := api.NewAPIClient(candidate.address, cliUpdateToken(), 30, "v1")
+		client.SetLanguage(resolveCLILanguage())
+		if cliConfig != nil {
+			client.SetRetryPolicy(cliConfig.Server.Retry, time.Duration(cliConfig.Server.RetryDelay)*time.Second)
+		}
+		return client, nil
+	}
+	return nil, fmt.Errorf("%s", translateCLIMessage("update.server_missing"))
+}
+
+func cliUpdateToken() string {
+	token := ""
+	if cliConfig != nil {
+		token = cliConfig.Server.Token
+	}
+	if envToken := getCLIAuthTokenFromEnv(); envToken != "" {
+		token = envToken
+	}
+	return token
+}
+
+func discoverCLIUpdateInfo(client *api.APIClient) (*CLIUpdateInfo, error) {
 	discovery, err := client.Autodiscover()
 	if err != nil {
-		return nil, fmt.Errorf("discovering CLI update: %w", err)
+		return nil, fmt.Errorf("%s: %w", translateCLIMessage("update.discovery_failed"), err)
 	}
 	platform := runtime.GOOS + "-" + runtime.GOARCH
 	versionInfo, ok := discovery.CLIVersions[platform]
+	currentVersion := strings.TrimPrefix(Version, "v")
 	if len(discovery.CLIVersions) == 0 {
-		currentVersion := strings.TrimPrefix(Version, "v")
 		baseURL := strings.TrimRight(client.GetBaseURL(), "/")
-		return &CLIUpdateInfo{
-			CurrentVersion:  currentVersion,
-			LatestVersion:   currentVersion,
-			UpdateAvailable: false,
-			ReleaseURL:      baseURL,
-		}, nil
+		return &CLIUpdateInfo{CurrentVersion: currentVersion, LatestVersion: currentVersion, UpdateAvailable: false, ReleaseURL: baseURL}, nil
 	}
 	if !ok || versionInfo.Version == "" {
-		currentVersion := strings.TrimPrefix(Version, "v")
 		return &CLIUpdateInfo{CurrentVersion: currentVersion, LatestVersion: currentVersion}, nil
 	}
-	currentVersion := strings.TrimPrefix(Version, "v")
 	latestVersion := strings.TrimPrefix(versionInfo.Version, "v")
 	filename := paths.InternalName() + "-cli-" + platform
 	if runtime.GOOS == "windows" {
 		filename += ".exe"
 	}
-	baseURL := strings.TrimRight(client.GetBaseURL(), "/")
-	info := &CLIUpdateInfo{
+	return &CLIUpdateInfo{
 		CurrentVersion:  currentVersion,
 		LatestVersion:   latestVersion,
 		UpdateAvailable: compareCLIVersions(latestVersion, currentVersion) > 0,
-		ReleaseURL:      baseURL,
+		ReleaseURL:      strings.TrimRight(client.GetBaseURL(), "/"),
 		DownloadURL:     client.GetAPIBaseURL() + "/cli/binaries/" + url.PathEscape(filename),
 		AssetName:       filename,
 		Checksum:        strings.ToLower(versionInfo.SHA256),
-	}
-	return info, nil
+	}, nil
 }
 
-// cliMinimumVersionError blocks normal CLI requests when a server requires a
-// newer client. An empty minimum means the server has not configured a floor.
 func cliMinimumVersionError(currentVersion, minimumVersion string) error {
 	minimumVersion = strings.TrimPrefix(strings.TrimSpace(minimumVersion), "v")
 	if minimumVersion == "" {
@@ -329,7 +388,7 @@ func cliMinimumVersionError(currentVersion, minimumVersion string) error {
 			return nil
 		}
 	}
-	return fmt.Errorf("this CLI is too old; the server requires %s — run '%s --update yes' to upgrade", minimumVersion, BinaryName)
+	return fmt.Errorf("%s", translateCLIMessage("update.too_old", "version", minimumVersion, "binary", BinaryName))
 }
 
 // shouldAutoUpdateCLI decides whether a newer version is installed silently.
@@ -344,19 +403,14 @@ func shouldInstallCLIUpdate(updateAvailable, autoUpdateEnabled, explicitConsent,
 // promptForCLIUpdate asks an interactive user whether to install an available
 // update before the requested CLI operation proceeds.
 func promptForCLIUpdate(reader io.Reader, writer io.Writer) (bool, error) {
-	if _, err := fmt.Fprintf(writer, "A CLI update is available. Install it now? [y/N] "); err != nil {
+	if _, err := fmt.Fprint(writer, translateCLIMessage("update.prompt")); err != nil {
 		return false, err
 	}
 	answer, err := bufio.NewReader(reader).ReadString('\n')
 	if err != nil && !errors.Is(err, io.EOF) {
-		return false, fmt.Errorf("reading update confirmation: %w", err)
+		return false, fmt.Errorf("%s: %w", translateCLIMessage("update.confirm_read"), err)
 	}
-	switch strings.ToLower(strings.TrimSpace(answer)) {
-	case "y", "yes":
-		return true, nil
-	default:
-		return false, nil
-	}
+	return setupConfirmationIsYes(strings.ToLower(strings.TrimSpace(answer)), resolveCLILanguage()), nil
 }
 
 // checkCLIUpdateBeforeRequests checks the server's update policy before the
@@ -368,7 +422,7 @@ func checkCLIUpdateBeforeRequests(interactive bool) error {
 	}
 	discovery, err := apiClient.Autodiscover()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "warning: CLI update check failed: %v\n", err)
+		fmt.Fprintln(os.Stderr, translateCLIMessage("update.check_warning", "error", err))
 		return nil
 	}
 	if err := cliMinimumVersionError(Version, discovery.CLIMinVersion); err != nil {
@@ -397,7 +451,7 @@ func checkCLIUpdateBeforeRequests(interactive bool) error {
 	if install {
 		return runCLIUpdateApply()
 	}
-	fmt.Fprintf(os.Stderr, "CLI update %s is available; run '%s --update yes' to install it\n", latestVersion, BinaryName)
+	fmt.Fprintln(os.Stderr, translateCLIMessage("update.available_notice", "version", latestVersion, "binary", BinaryName))
 	return nil
 }
 
@@ -419,22 +473,22 @@ func fetchLatestCLIStableReleaseContext(ctx context.Context) (*CLIGitHubRelease,
 	apiURL := fmt.Sprintf("https://api.github.com/repos/%s/%s/releases/latest", paths.GitHubOrg(), paths.GitHubRepo())
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)
 	if err != nil {
-		return nil, fmt.Errorf("creating latest release request: %w", err)
+		return nil, fmt.Errorf("%s: %w", translateCLIMessage("update.operation_failed"), err)
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("fetching latest release: %w", err)
+		return nil, fmt.Errorf("%s: %w", translateCLIMessage("update.operation_failed"), err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode == http.StatusNotFound {
 		return nil, nil
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("GitHub API returned status %d", resp.StatusCode)
+		return nil, fmt.Errorf("%s", translateCLIMessage("update.http_status", "status", resp.StatusCode))
 	}
 	var release CLIGitHubRelease
 	if err := json.NewDecoder(resp.Body).Decode(&release); err != nil {
-		return nil, fmt.Errorf("parsing release: %w", err)
+		return nil, fmt.Errorf("%s: %w", translateCLIMessage("update.operation_failed"), err)
 	}
 	return &release, nil
 }
@@ -449,22 +503,22 @@ func fetchAllCLIReleasesContext(ctx context.Context) ([]CLIGitHubRelease, error)
 	apiURL := fmt.Sprintf("https://api.github.com/repos/%s/%s/releases?per_page=50", paths.GitHubOrg(), paths.GitHubRepo())
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)
 	if err != nil {
-		return nil, fmt.Errorf("creating release list request: %w", err)
+		return nil, fmt.Errorf("%s: %w", translateCLIMessage("update.operation_failed"), err)
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("fetching releases: %w", err)
+		return nil, fmt.Errorf("%s: %w", translateCLIMessage("update.operation_failed"), err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode == http.StatusNotFound {
 		return nil, nil
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("GitHub API returned status %d", resp.StatusCode)
+		return nil, fmt.Errorf("%s", translateCLIMessage("update.http_status", "status", resp.StatusCode))
 	}
 	var releases []CLIGitHubRelease
 	if err := json.NewDecoder(resp.Body).Decode(&releases); err != nil {
-		return nil, fmt.Errorf("parsing releases: %w", err)
+		return nil, fmt.Errorf("%s: %w", translateCLIMessage("update.operation_failed"), err)
 	}
 	return releases, nil
 }
@@ -539,7 +593,7 @@ func downloadCLIBinary(downloadURL string, tokenValues ...string) (string, error
 func downloadCLIBinaryContext(ctx context.Context, downloadURL string, tokenValues ...string) (string, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, downloadURL, nil)
 	if err != nil {
-		return "", fmt.Errorf("creating download request: %w", err)
+		return "", fmt.Errorf("%s: %w", translateCLIMessage("update.operation_failed"), err)
 	}
 	request.Header.Set("Accept", "application/octet-stream")
 	request.Header.Set("User-Agent", paths.InternalName()+"-cli/"+Version)
@@ -548,34 +602,34 @@ func downloadCLIBinaryContext(ctx context.Context, downloadURL string, tokenValu
 	}
 	resp, err := http.DefaultClient.Do(request)
 	if err != nil {
-		return "", fmt.Errorf("downloading binary: %w", err)
+		return "", fmt.Errorf("%s: %w", translateCLIMessage("update.operation_failed"), err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("download status %d", resp.StatusCode)
+		return "", fmt.Errorf("%s", translateCLIMessage("update.http_status", "status", resp.StatusCode))
 	}
 
 	tmpDir, err := projecttemp.NewProjectRunDir("cli-update")
 	if err != nil {
-		return "", fmt.Errorf("creating temp dir: %w", err)
+		return "", fmt.Errorf("%s: %w", translateCLIMessage("update.operation_failed"), err)
 	}
 	tmpPath := filepath.Join(tmpDir, "cli.update.tmp")
 	tmpFile, err := os.OpenFile(tmpPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		if cleanupErr := removeCLIUpdateTemp(tmpPath); cleanupErr != nil {
-			err = errors.Join(err, fmt.Errorf("remove temp directory: %w", cleanupErr))
+			err = errors.Join(err, fmt.Errorf("%s: %w", translateCLIMessage("update.operation_failed"), cleanupErr))
 		}
-		return "", fmt.Errorf("creating temp file: %w", err)
+		return "", fmt.Errorf("%s: %w", translateCLIMessage("update.operation_failed"), err)
 	}
 	if _, err := io.Copy(tmpFile, resp.Body); err != nil {
 		closeErr := tmpFile.Close()
-		return "", fmt.Errorf("writing temp file: %w", errors.Join(err, closeErr, removeCLIUpdateTemp(tmpPath)))
+		return "", fmt.Errorf("%s: %w", translateCLIMessage("update.operation_failed"), errors.Join(err, closeErr, removeCLIUpdateTemp(tmpPath)))
 	}
 	if err := tmpFile.Close(); err != nil {
-		return "", fmt.Errorf("closing temp file: %w", errors.Join(err, removeCLIUpdateTemp(tmpPath)))
+		return "", fmt.Errorf("%s: %w", translateCLIMessage("update.operation_failed"), errors.Join(err, removeCLIUpdateTemp(tmpPath)))
 	}
 	if err := os.Chmod(tmpPath, 0755); err != nil {
-		return "", fmt.Errorf("chmod temp file: %w", errors.Join(err, removeCLIUpdateTemp(tmpPath)))
+		return "", fmt.Errorf("%s: %w", translateCLIMessage("update.operation_failed"), errors.Join(err, removeCLIUpdateTemp(tmpPath)))
 	}
 	return tmpPath, nil
 }
@@ -584,13 +638,13 @@ func downloadCLIBinaryContext(ctx context.Context, downloadURL string, tokenValu
 func removeCLIUpdateTemp(tmpPath string) error {
 	var cleanupErr error
 	if err := os.Remove(tmpPath); err != nil && !os.IsNotExist(err) {
-		cleanupErr = errors.Join(cleanupErr, fmt.Errorf("remove temporary file: %w", err))
+		cleanupErr = errors.Join(cleanupErr, fmt.Errorf("%s: %w", translateCLIMessage("update.operation_failed"), err))
 	}
 	if err := os.Remove(filepath.Join(filepath.Dir(tmpPath), ".owner.pid")); err != nil && !os.IsNotExist(err) {
-		cleanupErr = errors.Join(cleanupErr, fmt.Errorf("remove temporary owner marker: %w", err))
+		cleanupErr = errors.Join(cleanupErr, fmt.Errorf("%s: %w", translateCLIMessage("update.operation_failed"), err))
 	}
 	if err := os.Remove(filepath.Dir(tmpPath)); err != nil && !os.IsNotExist(err) {
-		cleanupErr = errors.Join(cleanupErr, fmt.Errorf("remove temporary directory: %w", err))
+		cleanupErr = errors.Join(cleanupErr, fmt.Errorf("%s: %w", translateCLIMessage("update.operation_failed"), err))
 	}
 	return cleanupErr
 }
@@ -604,21 +658,21 @@ func verifyCLIChecksum(binaryPath, checksumURL, assetName string) error {
 func verifyCLIChecksumContext(ctx context.Context, binaryPath, checksumURL, assetName string) error {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, checksumURL, nil)
 	if err != nil {
-		return fmt.Errorf("creating checksum request: %w", err)
+		return fmt.Errorf("%s: %w", translateCLIMessage("update.operation_failed"), err)
 	}
 	resp, err := http.DefaultClient.Do(request)
 	if err != nil {
-		return fmt.Errorf("downloading checksum: %w", err)
+		return fmt.Errorf("%s: %w", translateCLIMessage("update.operation_failed"), err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("checksum download status %d", resp.StatusCode)
+		return fmt.Errorf("%s", translateCLIMessage("update.http_status", "status", resp.StatusCode))
 	}
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return fmt.Errorf("reading checksum: %w", err)
+		return fmt.Errorf("%s: %w", translateCLIMessage("update.operation_failed"), err)
 	}
-	// checksums.txt has one "{sha256}  {filename}" line per asset
+	// sha256.txt has one "{sha256}  {filename}" line per asset
 	var expected string
 	for _, line := range strings.Split(string(body), "\n") {
 		fields := strings.Fields(line)
@@ -628,41 +682,41 @@ func verifyCLIChecksumContext(ctx context.Context, binaryPath, checksumURL, asse
 		}
 	}
 	if expected == "" {
-		return fmt.Errorf("no checksum entry for %s in checksums.txt", assetName)
+		return fmt.Errorf("%s", translateCLIMessage("update.checksum.no_entry", "asset", assetName))
 	}
 
 	binaryFile, err := os.Open(binaryPath)
 	if err != nil {
-		return fmt.Errorf("opening downloaded binary: %w", err)
+		return fmt.Errorf("%s: %w", translateCLIMessage("update.operation_failed"), err)
 	}
 	defer func() { _ = binaryFile.Close() }()
 	hasher := sha256.New()
 	if _, err := io.Copy(hasher, binaryFile); err != nil {
-		return fmt.Errorf("hashing downloaded binary: %w", err)
+		return fmt.Errorf("%s: %w", translateCLIMessage("update.operation_failed"), err)
 	}
 	actual := hex.EncodeToString(hasher.Sum(nil))
 	if actual != expected {
-		return fmt.Errorf("sha-256 mismatch (expected %s, got %s)", expected, actual)
+		return fmt.Errorf("%s", translateCLIMessage("update.checksum.mismatch", "expected", expected, "actual", actual))
 	}
 	return nil
 }
 
 func verifyCLIBinaryChecksum(binaryPath, expected string) error {
 	if len(expected) != sha256.Size*2 {
-		return fmt.Errorf("invalid expected SHA-256 checksum")
+		return fmt.Errorf("%s", translateCLIMessage("update.checksum.invalid"))
 	}
 	binaryFile, err := os.Open(binaryPath)
 	if err != nil {
-		return fmt.Errorf("opening downloaded binary: %w", err)
+		return fmt.Errorf("%s: %w", translateCLIMessage("update.operation_failed"), err)
 	}
 	defer func() { _ = binaryFile.Close() }()
 	hasher := sha256.New()
 	if _, err := io.Copy(hasher, binaryFile); err != nil {
-		return fmt.Errorf("hashing downloaded binary: %w", err)
+		return fmt.Errorf("%s: %w", translateCLIMessage("update.operation_failed"), err)
 	}
 	actual := hex.EncodeToString(hasher.Sum(nil))
 	if !strings.EqualFold(actual, expected) {
-		return fmt.Errorf("sha-256 mismatch (expected %s, got %s)", expected, actual)
+		return fmt.Errorf("%s", translateCLIMessage("update.checksum.mismatch", "expected", expected, "actual", actual))
 	}
 	return nil
 }

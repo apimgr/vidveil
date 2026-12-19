@@ -63,6 +63,17 @@ type Manager struct {
 	decryptionFailureLogger func(table, rowID string)
 }
 
+type storedOwnerToken struct {
+	id                               string
+	owner, kind, scope, hash, prefix string
+	revoked, expires, used           sql.NullInt64
+}
+
+type tokenHashRewrite struct {
+	id    string
+	value string
+}
+
 func (m *Manager) currentEncryptionKey() string {
 	m.encryptionKeyMu.RLock()
 	defer m.encryptionKeyMu.RUnlock()
@@ -328,95 +339,144 @@ func (m *Manager) Restore(ctx context.Context, raw, currentRaw string, maxLinked
 		previousKey = ""
 	}
 	err = m.db.Write(ctx, func(tx *sql.Tx) error {
-		if err := m.verifyPrimaryToken(ctx, tx, primary, strings.TrimSpace(raw), key, previousKey); err != nil {
-			return err
-		}
-		if err := m.verifyPrimaryToken(ctx, tx, current, strings.TrimSpace(currentRaw), key, previousKey); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE api_tokens SET token_prefix = token_prefix WHERE 0`); err != nil {
-			return err
-		}
-		if err := secreport.ValidateCurrentEncryptionKey(ctx, tx, key); err != nil {
-			return err
-		}
-		var targetLinked, sourceLinked int
-		now := time.Now().Unix()
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM api_tokens WHERE owner_id = ? AND kind = 'linked' AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)`, primary.OwnerID, now).Scan(&targetLinked); err != nil {
-			return fmt.Errorf("count target linked tokens for restore: %w", err)
-		}
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM api_tokens WHERE owner_id = ? AND kind = 'linked' AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)`, current.OwnerID, now).Scan(&sourceLinked); err != nil {
-			return fmt.Errorf("count source linked tokens for restore: %w", err)
-		}
-		activeCount := targetLinked + sourceLinked + 1
-		if activeCount > maxLinked {
-			return &RestoreLinkedTokenLimitError{Count: activeCount, Limit: maxLinked}
-		}
-
-		usedNames, err := linkedTokenNames(ctx, tx, primary.OwnerID)
-		if err != nil {
-			return err
-		}
-		type linkedName struct{ id, name string }
-		rows, err := tx.QueryContext(ctx, `SELECT `+m.idColumn+`, COALESCE(name, '') FROM api_tokens WHERE owner_id = ? AND kind = 'linked' ORDER BY created_at, `+m.idColumn, current.OwnerID)
-		if err != nil {
-			return fmt.Errorf("list source linked tokens for restore: %w", err)
-		}
-		var linked []linkedName
-		for rows.Next() {
-			var item linkedName
-			if err := rows.Scan(&item.id, &item.name); err != nil {
-				_ = rows.Close()
-				return fmt.Errorf("scan source linked token for restore: %w", err)
-			}
-			linked = append(linked, item)
-		}
-		if err := rows.Err(); err != nil {
-			_ = rows.Close()
-			return fmt.Errorf("read source linked tokens for restore: %w", err)
-		}
-		if err := rows.Close(); err != nil {
-			return fmt.Errorf("close source linked tokens for restore: %w", err)
-		}
-		for _, item := range linked {
-			name := mergedTokenName(item.name, usedNames)
-			if _, err := tx.ExecContext(ctx, `UPDATE api_tokens SET owner_id = ?, name = ? WHERE `+m.idColumn+` = ? AND owner_id = ? AND kind = 'linked'`, primary.OwnerID, name, item.id, current.OwnerID); err != nil {
-				return fmt.Errorf("move linked token during restore: %w", err)
-			}
-		}
-		primaryName := mergedTokenName("Linked from this browser ("+time.Now().UTC().Format("2006-01-02")+")", usedNames)
-		primaryQuery := `UPDATE api_tokens SET owner_id = ?, kind = 'linked', name = ?, scope = 'read-write', expires_at = NULL WHERE ` + m.idColumn + ` = ? AND owner_id = ? AND kind = 'primary' AND revoked_at IS NULL`
-		primaryResult, err := tx.ExecContext(ctx, primaryQuery, primary.OwnerID, primaryName, current.TokenID, current.OwnerID)
-		if err != nil {
-			return fmt.Errorf("link previous primary token during restore: %w", err)
-		}
-		primaryMoved, err := primaryResult.RowsAffected()
-		if err != nil || primaryMoved != 1 {
-			return ErrInvalidToken
-		}
-
-		if _, err := tx.ExecContext(ctx, `DELETE FROM favorites WHERE owner_id = ? AND id NOT IN (SELECT MIN(id) FROM favorites WHERE owner_id = ? GROUP BY url)`, current.OwnerID, current.OwnerID); err != nil {
-			return fmt.Errorf("deduplicate source favorites during restore: %w", err)
-		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM favorites WHERE owner_id = ? AND url IN (SELECT url FROM favorites WHERE owner_id = ?)`, current.OwnerID, primary.OwnerID); err != nil {
-			return fmt.Errorf("merge duplicate favorites during restore: %w", err)
-		}
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM favorites WHERE owner_id = ?`, current.OwnerID).Scan(&result.MovedResources); err != nil {
-			return fmt.Errorf("count moved favorites during restore: %w", err)
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE favorites SET owner_id = ?, visitor_id = ? WHERE owner_id = ?`, primary.OwnerID, primary.OwnerID, current.OwnerID); err != nil {
-			return fmt.Errorf("move favorites during restore: %w", err)
-		}
-		result.MovedLinkedTokens = int64(len(linked) + 1)
-		if _, err := tx.ExecContext(ctx, `DELETE FROM owners WHERE id = ?`, current.OwnerID); err != nil {
-			return fmt.Errorf("remove previous owner after restore: %w", err)
-		}
-		return nil
+		return m.mergeRestoreOwners(ctx, tx, primary, current, strings.TrimSpace(raw), strings.TrimSpace(currentRaw), key, previousKey, maxLinked, &result)
 	})
 	if err != nil {
 		return RestoreResult{}, err
 	}
 	return result, nil
+}
+
+type restoreLinkedToken struct {
+	id   string
+	name string
+}
+
+func (m *Manager) mergeRestoreOwners(ctx context.Context, tx *sql.Tx, primary, current Principal, raw, currentRaw, key, previousKey string, maxLinked int, result *RestoreResult) error {
+	if err := m.verifyPrimaryToken(ctx, tx, primary, raw, key, previousKey); err != nil {
+		return err
+	}
+	if err := m.verifyPrimaryToken(ctx, tx, current, currentRaw, key, previousKey); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE api_tokens SET token_prefix = token_prefix WHERE 0`); err != nil {
+		return err
+	}
+	if err := secreport.ValidateCurrentEncryptionKey(ctx, tx, key); err != nil {
+		return err
+	}
+	if err := enforceRestoreLinkedTokenLimit(ctx, tx, primary.OwnerID, current.OwnerID, maxLinked); err != nil {
+		return err
+	}
+	usedNames, err := linkedTokenNames(ctx, tx, primary.OwnerID)
+	if err != nil {
+		return err
+	}
+	moved, err := m.moveRestoreLinkedTokens(ctx, tx, primary.OwnerID, current.OwnerID, usedNames)
+	if err != nil {
+		return err
+	}
+	if err := m.moveRestorePrimaryToken(ctx, tx, primary.OwnerID, current, usedNames); err != nil {
+		return err
+	}
+	resources, err := moveRestoreFavorites(ctx, tx, primary.OwnerID, current.OwnerID)
+	if err != nil {
+		return err
+	}
+	result.MovedLinkedTokens = int64(moved + 1)
+	result.MovedResources = resources
+	_, err = tx.ExecContext(ctx, `DELETE FROM owners WHERE id = ?`, current.OwnerID)
+	if err != nil {
+		return fmt.Errorf("remove previous owner after restore: %w", err)
+	}
+	return nil
+}
+
+func enforceRestoreLinkedTokenLimit(ctx context.Context, tx *sql.Tx, targetOwner, sourceOwner string, limit int) error {
+	var targetCount, sourceCount int
+	now := time.Now().Unix()
+	query := `SELECT COUNT(*) FROM api_tokens WHERE owner_id = ? AND kind = 'linked' AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)`
+	if err := tx.QueryRowContext(ctx, query, targetOwner, now).Scan(&targetCount); err != nil {
+		return fmt.Errorf("count target linked tokens for restore: %w", err)
+	}
+	if err := tx.QueryRowContext(ctx, query, sourceOwner, now).Scan(&sourceCount); err != nil {
+		return fmt.Errorf("count source linked tokens for restore: %w", err)
+	}
+	activeCount := targetCount + sourceCount + 1
+	if activeCount > limit {
+		return &RestoreLinkedTokenLimitError{Count: activeCount, Limit: limit}
+	}
+	return nil
+}
+
+func (m *Manager) moveRestoreLinkedTokens(ctx context.Context, tx *sql.Tx, targetOwner, sourceOwner string, usedNames map[string]struct{}) (int, error) {
+	linked, err := listRestoreLinkedTokens(ctx, tx, m.idColumn, sourceOwner)
+	if err != nil {
+		return 0, err
+	}
+	for _, item := range linked {
+		name := mergedTokenName(item.name, usedNames)
+		query := `UPDATE api_tokens SET owner_id = ?, name = ? WHERE ` + m.idColumn + ` = ? AND owner_id = ? AND kind = 'linked'`
+		if _, err := tx.ExecContext(ctx, query, targetOwner, name, item.id, sourceOwner); err != nil {
+			return 0, fmt.Errorf("move linked token during restore: %w", err)
+		}
+	}
+	return len(linked), nil
+}
+
+func listRestoreLinkedTokens(ctx context.Context, tx *sql.Tx, idColumn, ownerID string) ([]restoreLinkedToken, error) {
+	query := `SELECT ` + idColumn + `, COALESCE(name, '') FROM api_tokens WHERE owner_id = ? AND kind = 'linked' ORDER BY created_at, ` + idColumn
+	rows, err := tx.QueryContext(ctx, query, ownerID)
+	if err != nil {
+		return nil, fmt.Errorf("list source linked tokens for restore: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var linked []restoreLinkedToken
+	for rows.Next() {
+		var item restoreLinkedToken
+		if err := rows.Scan(&item.id, &item.name); err != nil {
+			return nil, fmt.Errorf("scan source linked token for restore: %w", err)
+		}
+		linked = append(linked, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read source linked tokens for restore: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, fmt.Errorf("close source linked tokens for restore: %w", err)
+	}
+	return linked, nil
+}
+
+func (m *Manager) moveRestorePrimaryToken(ctx context.Context, tx *sql.Tx, targetOwner string, current Principal, usedNames map[string]struct{}) error {
+	name := mergedTokenName("Linked from this browser ("+time.Now().UTC().Format("2006-01-02")+")", usedNames)
+	query := `UPDATE api_tokens SET owner_id = ?, kind = 'linked', name = ?, scope = 'read-write', expires_at = NULL WHERE ` + m.idColumn + ` = ? AND owner_id = ? AND kind = 'primary' AND revoked_at IS NULL`
+	result, err := tx.ExecContext(ctx, query, targetOwner, name, current.TokenID, current.OwnerID)
+	if err != nil {
+		return fmt.Errorf("link previous primary token during restore: %w", err)
+	}
+	moved, err := result.RowsAffected()
+	if err != nil || moved != 1 {
+		return ErrInvalidToken
+	}
+	return nil
+}
+
+func moveRestoreFavorites(ctx context.Context, tx *sql.Tx, targetOwner, sourceOwner string) (int64, error) {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM favorites WHERE owner_id = ? AND id NOT IN (SELECT MIN(id) FROM favorites WHERE owner_id = ? GROUP BY url)`, sourceOwner, sourceOwner); err != nil {
+		return 0, fmt.Errorf("deduplicate source favorites during restore: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM favorites WHERE owner_id = ? AND url IN (SELECT url FROM favorites WHERE owner_id = ?)`, sourceOwner, targetOwner); err != nil {
+		return 0, fmt.Errorf("merge duplicate favorites during restore: %w", err)
+	}
+	var moved int64
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM favorites WHERE owner_id = ?`, sourceOwner).Scan(&moved); err != nil {
+		return 0, fmt.Errorf("count moved favorites during restore: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE favorites SET owner_id = ?, visitor_id = ? WHERE owner_id = ?`, targetOwner, targetOwner, sourceOwner); err != nil {
+		return 0, fmt.Errorf("move favorites during restore: %w", err)
+	}
+	return moved, nil
 }
 
 func (m *Manager) verifyPrimaryToken(ctx context.Context, tx *sql.Tx, principal Principal, raw, currentKey, previousKey string) error {
@@ -492,15 +552,27 @@ func (m *Manager) authenticate(ctx context.Context, raw string, updateLastUsed, 
 	want := HashToken(raw)
 	query := fmt.Sprintf(`SELECT %s, owner_id, kind, scope, token_hash, token_prefix, revoked_at, expires_at, last_used_at
 		FROM api_tokens ORDER BY %s`, m.idColumn, m.idColumn)
-	type tokenRow struct {
-		id                               string
-		owner, kind, scope, hash, prefix string
-		revoked, expires, used           sql.NullInt64
+	items, err := m.readStoredOwnerTokens(ctx, query)
+	if err != nil {
+		return Principal{}, err
 	}
-	var found *tokenRow
-	type hashRewrite struct{ id, value string }
-	var rewrites []hashRewrite
-	var items []tokenRow
+	currentKey := m.currentEncryptionKey()
+	found, rewrites, err := m.matchStoredOwnerToken(ctx, items, currentKey, want)
+	if err != nil {
+		return Principal{}, err
+	}
+	now := time.Now().Unix()
+	if found == nil || found.owner == "system" || found.revoked.Valid || (found.expires.Valid && found.expires.Int64 <= now) {
+		return Principal{}, ErrInvalidToken
+	}
+	if err := m.updateAuthenticatedOwnerToken(ctx, *found, rewrites, currentKey, now, updateLastUsed, allowRewrap); err != nil {
+		return Principal{}, err
+	}
+	return Principal{OwnerID: found.owner, TokenID: found.id, Kind: found.kind, Scope: found.scope, Prefix: found.prefix}, nil
+}
+
+func (m *Manager) readStoredOwnerTokens(ctx context.Context, query string) ([]storedOwnerToken, error) {
+	var items []storedOwnerToken
 	err := m.db.Read(ctx, func(readCtx context.Context, readDB dbstore.Reader) error {
 		rows, err := readDB.QueryContext(readCtx, query)
 		if err != nil {
@@ -508,7 +580,7 @@ func (m *Manager) authenticate(ctx context.Context, raw string, updateLastUsed, 
 		}
 		defer func() { _ = rows.Close() }()
 		for rows.Next() {
-			var item tokenRow
+			var item storedOwnerToken
 			if err := rows.Scan(&item.id, &item.owner, &item.kind, &item.scope, &item.hash, &item.prefix, &item.revoked, &item.expires, &item.used); err != nil {
 				return fmt.Errorf("scan owner token: %w", err)
 			}
@@ -516,16 +588,18 @@ func (m *Manager) authenticate(ctx context.Context, raw string, updateLastUsed, 
 		}
 		return rows.Err()
 	})
-	if err != nil {
-		return Principal{}, err
-	}
-	currentKey := m.currentEncryptionKey()
+	return items, err
+}
+
+func (m *Manager) matchStoredOwnerToken(ctx context.Context, items []storedOwnerToken, currentKey, expectedHash string) (*storedOwnerToken, []tokenHashRewrite, error) {
+	var found *storedOwnerToken
+	var rewrites []tokenHashRewrite
 	for _, item := range items {
 		storedHash, usedPrevious, err := DecryptHashWithPrevious(currentKey, "", item.hash)
 		if err != nil {
 			previous, valid, previousErr := secret.LoadPreviousEncryptionKey(ctx, m.db, currentKey, time.Now().UTC())
 			if previousErr != nil {
-				return Principal{}, previousErr
+				return nil, nil, previousErr
 			}
 			if valid {
 				storedHash, usedPrevious, err = DecryptHashWithPrevious(currentKey, previous, item.hash)
@@ -533,50 +607,63 @@ func (m *Manager) authenticate(ctx context.Context, raw string, updateLastUsed, 
 		}
 		if err != nil {
 			m.logDecryptionFailure("api_tokens", item.id)
-			return Principal{}, fmt.Errorf("validate stored owner token %s: %w", item.id, err)
+			return nil, nil, fmt.Errorf("validate stored owner token %s: %w", item.id, err)
 		}
 		if usedPrevious {
-			rewrites = append(rewrites, hashRewrite{id: item.id, value: storedHash})
+			rewrites = append(rewrites, tokenHashRewrite{id: item.id, value: storedHash})
 		}
-		if subtle.ConstantTimeCompare([]byte(storedHash), []byte(want)) == 1 {
-			copy := item
-			found = &copy
+		if subtle.ConstantTimeCompare([]byte(storedHash), []byte(expectedHash)) == 1 {
+			matched := item
+			found = &matched
 		}
 	}
-	now := time.Now().Unix()
-	if found == nil || found.owner == "system" || found.revoked.Valid || (found.expires.Valid && found.expires.Int64 <= now) {
-		return Principal{}, ErrInvalidToken
+	return found, rewrites, nil
+}
+
+func (m *Manager) updateAuthenticatedOwnerToken(ctx context.Context, found storedOwnerToken, rewrites []tokenHashRewrite, currentKey string, now int64, updateLastUsed, allowRewrap bool) error {
+	shouldRewrap := allowRewrap && len(rewrites) > 0
+	shouldUpdateUse := updateLastUsed && (!found.used.Valid || found.used.Int64 <= now-60)
+	if !shouldRewrap && !shouldUpdateUse {
+		return nil
 	}
-	if allowRewrap && len(rewrites) > 0 || updateLastUsed && (!found.used.Valid || found.used.Int64 <= now-60) {
-		err := m.db.Write(ctx, func(tx *sql.Tx) error {
-			if _, err := tx.ExecContext(ctx, `UPDATE api_tokens SET token_prefix = token_prefix WHERE 0`); err != nil {
+	return m.db.Write(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `UPDATE api_tokens SET token_prefix = token_prefix WHERE 0`); err != nil {
+			return err
+		}
+		if err := secreport.ValidateCurrentEncryptionKey(ctx, tx, currentKey); err != nil {
+			return err
+		}
+		if shouldRewrap {
+			if err := rewrapOwnerTokenHashes(ctx, tx, m.idColumn, rewrites); err != nil {
 				return err
 			}
-			if err := secreport.ValidateCurrentEncryptionKey(ctx, tx, currentKey); err != nil {
+		}
+		if shouldUpdateUse {
+			if err := updateOwnerTokenUse(ctx, tx, m.idColumn, found, now); err != nil {
 				return err
 			}
-			if allowRewrap {
-				for _, rewrite := range rewrites {
-					if _, err := tx.ExecContext(ctx, `UPDATE api_tokens SET token_hash = ? WHERE `+m.idColumn+` = ?`, rewrite.value, rewrite.id); err != nil {
-						return fmt.Errorf("rewrite owner-token digest %s with current key: %w", rewrite.id, err)
-					}
-				}
-			}
-			if updateLastUsed && (!found.used.Valid || found.used.Int64 <= now-60) {
-				if _, err := tx.ExecContext(ctx, `UPDATE api_tokens SET last_used_at = ? WHERE `+m.idColumn+` = ?`, now, found.id); err != nil {
-					return fmt.Errorf("update token use time: %w", err)
-				}
-				if _, err := tx.ExecContext(ctx, `UPDATE owners SET last_seen_at = ? WHERE id = ?`, now, found.owner); err != nil {
-					return fmt.Errorf("update owner use time: %w", err)
-				}
-			}
-			return nil
-		})
-		if err != nil {
-			return Principal{}, err
+		}
+		return nil
+	})
+}
+
+func rewrapOwnerTokenHashes(ctx context.Context, tx *sql.Tx, idColumn string, rewrites []tokenHashRewrite) error {
+	for _, rewrite := range rewrites {
+		if _, err := tx.ExecContext(ctx, `UPDATE api_tokens SET token_hash = ? WHERE `+idColumn+` = ?`, rewrite.value, rewrite.id); err != nil {
+			return fmt.Errorf("rewrite owner-token digest %s with current key: %w", rewrite.id, err)
 		}
 	}
-	return Principal{OwnerID: found.owner, TokenID: found.id, Kind: found.kind, Scope: found.scope, Prefix: found.prefix}, nil
+	return nil
+}
+
+func updateOwnerTokenUse(ctx context.Context, tx *sql.Tx, idColumn string, found storedOwnerToken, now int64) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE api_tokens SET last_used_at = ? WHERE `+idColumn+` = ?`, now, found.id); err != nil {
+		return fmt.Errorf("update token use time: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE owners SET last_seen_at = ? WHERE id = ?`, now, found.owner); err != nil {
+		return fmt.Errorf("update owner use time: %w", err)
+	}
+	return nil
 }
 
 // CreateLinked issues a revocable owner-scoped token after validating primary authority.
@@ -586,18 +673,9 @@ func (m *Manager) CreateLinked(ctx context.Context, primary Principal, name stri
 
 // CreateLinkedWithScope issues a linked token with a validated resource scope.
 func (m *Manager) CreateLinkedWithScope(ctx context.Context, primary Principal, name, scope string, expiresAt *int64, maxLinked int) (IssuedToken, error) {
-	name = strings.TrimSpace(name)
-	if primary.Kind != "primary" || primary.OwnerID == "" {
-		return IssuedToken{}, ErrManagementForbidden
-	}
-	if len(name) < 1 || len(name) > 64 {
-		return IssuedToken{}, fmt.Errorf("token name must be 1 to 64 characters")
-	}
-	if scope != "read" && scope != "read-write" {
-		return IssuedToken{}, fmt.Errorf("linked-token scope must be read or read-write")
-	}
-	if maxLinked < 1 {
-		return IssuedToken{}, fmt.Errorf("linked-token limit must be positive")
+	name, err := validateLinkedTokenRequest(primary, name, scope, maxLinked)
+	if err != nil {
+		return IssuedToken{}, err
 	}
 	key := m.currentEncryptionKey()
 	token, err := generateOwnerToken()
@@ -612,6 +690,44 @@ func (m *Manager) CreateLinkedWithScope(ctx context.Context, primary Principal, 
 	if err != nil {
 		return IssuedToken{}, fmt.Errorf("generate linked token id: %w", err)
 	}
+	record := linkedTokenRecord{
+		ID: tokenID.String(), Name: name, Scope: scope,
+		Hash: hash, Prefix: token[:12], LastFour: token[len(token)-4:],
+		Encrypted: copy, ExpiresAt: expiresAt, EncryptionKey: key,
+	}
+	if err := m.storeLinkedToken(ctx, primary, record, maxLinked); err != nil {
+		if err == ErrDuplicateTokenName {
+			return IssuedToken{}, ErrDuplicateTokenName
+		}
+		return IssuedToken{}, fmt.Errorf("commit linked-token creation: %w", err)
+	}
+	return IssuedToken{OwnerID: primary.OwnerID, TokenID: record.ID, Token: token, Prefix: record.Prefix}, nil
+}
+
+type linkedTokenRecord struct {
+	ID, Name, Scope, Hash, Prefix, LastFour, Encrypted string
+	EncryptionKey                                      string
+	ExpiresAt                                          *int64
+}
+
+func validateLinkedTokenRequest(primary Principal, name, scope string, maxLinked int) (string, error) {
+	name = strings.TrimSpace(name)
+	if primary.Kind != "primary" || primary.OwnerID == "" {
+		return "", ErrManagementForbidden
+	}
+	if len(name) < 1 || len(name) > 64 {
+		return "", fmt.Errorf("token name must be 1 to 64 characters")
+	}
+	if scope != "read" && scope != "read-write" {
+		return "", fmt.Errorf("linked-token scope must be read or read-write")
+	}
+	if maxLinked < 1 {
+		return "", fmt.Errorf("linked-token limit must be positive")
+	}
+	return name, nil
+}
+
+func (m *Manager) storeLinkedToken(ctx context.Context, primary Principal, record linkedTokenRecord, maxLinked int) error {
 	columns := fmt.Sprintf(`%s, owner_id, kind, name, scope, token_hash, token_prefix, token_last4, token_enc, expires_at`, m.idColumn)
 	values := `?, ?, 'linked', ?, ?, ?, ?, ?, ?, ?`
 	if m.legacyResourceColumns {
@@ -619,11 +735,11 @@ func (m *Manager) CreateLinkedWithScope(ctx context.Context, primary Principal, 
 		values += `, 'owner', ?`
 	}
 	query := fmt.Sprintf(`INSERT INTO api_tokens (%s) VALUES (%s)`, columns, values)
-	err = m.db.Write(ctx, func(tx *sql.Tx) error {
+	err := m.db.Write(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `UPDATE api_tokens SET token_prefix = token_prefix WHERE 0`); err != nil {
 			return err
 		}
-		if err := secreport.ValidateCurrentEncryptionKey(ctx, tx, key); err != nil {
+		if err := secreport.ValidateCurrentEncryptionKey(ctx, tx, record.EncryptionKey); err != nil {
 			return err
 		}
 		if err := m.verifyPrimary(ctx, txRowQueryer{tx: tx}, primary); err != nil {
@@ -637,13 +753,13 @@ func (m *Manager) CreateLinkedWithScope(ctx context.Context, primary Principal, 
 			return ErrLinkedTokenLimit
 		}
 		var duplicate int
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM api_tokens WHERE owner_id = ? AND kind = 'linked' AND lower(name) = lower(?)`, primary.OwnerID, name).Scan(&duplicate); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM api_tokens WHERE owner_id = ? AND kind = 'linked' AND lower(name) = lower(?)`, primary.OwnerID, record.Name).Scan(&duplicate); err != nil {
 			return fmt.Errorf("check linked-token name: %w", err)
 		}
 		if duplicate > 0 {
 			return ErrDuplicateTokenName
 		}
-		args := []any{tokenID.String(), primary.OwnerID, name, scope, hash, token[:12], token[len(token)-4:], copy, expiresAt}
+		args := []any{record.ID, primary.OwnerID, record.Name, record.Scope, record.Hash, record.Prefix, record.LastFour, record.Encrypted, record.ExpiresAt}
 		if m.legacyResourceColumns {
 			args = append(args, primary.OwnerID)
 		}
@@ -652,13 +768,7 @@ func (m *Manager) CreateLinkedWithScope(ctx context.Context, primary Principal, 
 		}
 		return nil
 	})
-	if err != nil {
-		if err == ErrDuplicateTokenName {
-			return IssuedToken{}, ErrDuplicateTokenName
-		}
-		return IssuedToken{}, fmt.Errorf("commit linked-token creation: %w", err)
-	}
-	return IssuedToken{OwnerID: primary.OwnerID, TokenID: tokenID.String(), Token: token, Prefix: token[:12]}, nil
+	return err
 }
 
 // Reveal returns a token only after primary-owner authorization.
@@ -830,39 +940,7 @@ func (m *Manager) PurgeIdleOwners(ctx context.Context, idleDays int) (int64, err
 	const batchSize = 250
 	var removed int64
 	for {
-		var ownersRemoved, rowsRemoved int64
-		err := m.db.Write(ctx, func(tx *sql.Tx) error {
-			ownersRemoved, rowsRemoved = 0, 0
-			tokens, err := tx.ExecContext(ctx, `DELETE FROM api_tokens WHERE `+m.idColumn+` IN (
-				SELECT t.`+m.idColumn+` FROM api_tokens t JOIN owners o ON o.id = t.owner_id
-				WHERE o.id <> 'system' AND o.last_seen_at <= ?
-				AND NOT EXISTS (SELECT 1 FROM favorites f WHERE f.owner_id = o.id)
-				LIMIT ?
-			)`, cutoff, batchSize)
-			if err != nil {
-				return fmt.Errorf("delete idle owner tokens: %w", err)
-			}
-			tokenRows, err := tokens.RowsAffected()
-			if err != nil {
-				return fmt.Errorf("count deleted idle owner tokens: %w", err)
-			}
-			owners, err := tx.ExecContext(ctx, `DELETE FROM owners WHERE id IN (
-				SELECT o.id FROM owners o
-				WHERE o.id <> 'system' AND o.last_seen_at <= ?
-				AND NOT EXISTS (SELECT 1 FROM favorites f WHERE f.owner_id = o.id)
-				AND NOT EXISTS (SELECT 1 FROM api_tokens t WHERE t.owner_id = o.id)
-				LIMIT ?
-			)`, cutoff, batchSize)
-			if err != nil {
-				return fmt.Errorf("delete idle owners: %w", err)
-			}
-			ownersRemoved, err = owners.RowsAffected()
-			if err != nil {
-				return fmt.Errorf("count purged idle owners: %w", err)
-			}
-			rowsRemoved = tokenRows + ownersRemoved
-			return nil
-		})
+		ownersRemoved, rowsRemoved, err := m.purgeIdleOwnerBatch(ctx, cutoff, batchSize)
 		if err != nil {
 			return 0, fmt.Errorf("purge idle owners: %w", err)
 		}
@@ -874,6 +952,42 @@ func (m *Manager) PurgeIdleOwners(ctx context.Context, idleDays int) (int64, err
 			return 0, fmt.Errorf("purge idle owners: %w", err)
 		}
 	}
+}
+
+func (m *Manager) purgeIdleOwnerBatch(ctx context.Context, cutoff int64, batchSize int) (int64, int64, error) {
+	var ownersRemoved, rowsRemoved int64
+	err := m.db.Write(ctx, func(tx *sql.Tx) error {
+		tokens, err := tx.ExecContext(ctx, `DELETE FROM api_tokens WHERE `+m.idColumn+` IN (
+			SELECT t.`+m.idColumn+` FROM api_tokens t JOIN owners o ON o.id = t.owner_id
+			WHERE o.id <> 'system' AND o.last_seen_at <= ?
+			AND NOT EXISTS (SELECT 1 FROM favorites f WHERE f.owner_id = o.id)
+			LIMIT ?
+		)`, cutoff, batchSize)
+		if err != nil {
+			return fmt.Errorf("delete idle owner tokens: %w", err)
+		}
+		tokenRows, err := tokens.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("count deleted idle owner tokens: %w", err)
+		}
+		owners, err := tx.ExecContext(ctx, `DELETE FROM owners WHERE id IN (
+			SELECT o.id FROM owners o
+			WHERE o.id <> 'system' AND o.last_seen_at <= ?
+			AND NOT EXISTS (SELECT 1 FROM favorites f WHERE f.owner_id = o.id)
+			AND NOT EXISTS (SELECT 1 FROM api_tokens t WHERE t.owner_id = o.id)
+			LIMIT ?
+		)`, cutoff, batchSize)
+		if err != nil {
+			return fmt.Errorf("delete idle owners: %w", err)
+		}
+		ownersRemoved, err = owners.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("count purged idle owners: %w", err)
+		}
+		rowsRemoved = tokenRows + ownersRemoved
+		return nil
+	})
+	return ownersRemoved, rowsRemoved, err
 }
 
 func yieldPurgeBatch(ctx context.Context) error {
@@ -925,65 +1039,89 @@ func (m *Manager) RevokePrimary(ctx context.Context, primary Principal, confirma
 		return counts, ErrManagementForbidden
 	}
 	err := m.db.Write(ctx, func(tx *sql.Tx) error {
-		if err := m.verifyPrimary(ctx, txRowQueryer{tx: tx}, primary); err != nil {
+		if err := m.confirmPrimaryRevocation(ctx, tx, primary, confirmation); err != nil {
 			return err
 		}
-		var last4 string
-		if err := tx.QueryRowContext(ctx, `SELECT token_last4 FROM api_tokens WHERE `+m.idColumn+` = ? AND owner_id = ? AND kind = 'primary' AND revoked_at IS NULL`, primary.TokenID, primary.OwnerID).Scan(&last4); err != nil {
-			if err == sql.ErrNoRows {
-				return ErrInvalidToken
-			}
-			return fmt.Errorf("read primary-token confirmation: %w", err)
-		}
-		if len(confirmation) != len(last4) || subtle.ConstantTimeCompare([]byte(confirmation), []byte(last4)) != 1 {
-			return ErrInvalidConfirmation
-		}
-		counts.Prefix = primary.Prefix
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM api_tokens WHERE owner_id = ?`, primary.OwnerID).Scan(&counts.Tokens); err != nil {
-			return fmt.Errorf("count owner tokens: %w", err)
-		}
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM favorites WHERE owner_id = ?`, primary.OwnerID).Scan(&counts.Resources); err != nil {
-			return fmt.Errorf("count owner favorites: %w", err)
-		}
-		deletedResources, err := tx.ExecContext(ctx, `DELETE FROM favorites WHERE owner_id = ?`, primary.OwnerID)
+		deletionCounts, err := countOwnerDeletion(ctx, tx, primary)
 		if err != nil {
-			return fmt.Errorf("delete owner favorites: %w", err)
+			return err
 		}
-		deletedResourceCount, err := deletedResources.RowsAffected()
-		if err != nil {
-			return fmt.Errorf("count deleted owner favorites: %w", err)
-		}
-		if deletedResourceCount != counts.Resources {
-			return fmt.Errorf("owner favorite count changed during revocation")
-		}
-		deletedTokens, err := tx.ExecContext(ctx, `DELETE FROM api_tokens WHERE owner_id = ?`, primary.OwnerID)
-		if err != nil {
-			return fmt.Errorf("delete owner tokens: %w", err)
-		}
-		deletedTokenCount, err := deletedTokens.RowsAffected()
-		if err != nil {
-			return fmt.Errorf("count deleted owner tokens: %w", err)
-		}
-		if deletedTokenCount != counts.Tokens {
-			return fmt.Errorf("owner token count changed during revocation")
-		}
-		deletedOwner, err := tx.ExecContext(ctx, `DELETE FROM owners WHERE id = ?`, primary.OwnerID)
-		if err != nil {
-			return fmt.Errorf("delete owner: %w", err)
-		}
-		ownerCount, err := deletedOwner.RowsAffected()
-		if err != nil {
-			return fmt.Errorf("verify owner deletion: %w", err)
-		}
-		if ownerCount != 1 {
-			return ErrInvalidToken
-		}
-		return nil
+		counts = deletionCounts
+		return deleteOwnerData(ctx, tx, primary, counts)
 	})
 	if err != nil {
 		return OwnerDeletionCounts{}, err
 	}
 	return counts, nil
+}
+
+func (m *Manager) confirmPrimaryRevocation(ctx context.Context, tx *sql.Tx, primary Principal, confirmation string) error {
+	if err := m.verifyPrimary(ctx, txRowQueryer{tx: tx}, primary); err != nil {
+		return err
+	}
+	var last4 string
+	query := `SELECT token_last4 FROM api_tokens WHERE ` + m.idColumn + ` = ? AND owner_id = ? AND kind = 'primary' AND revoked_at IS NULL`
+	if err := tx.QueryRowContext(ctx, query, primary.TokenID, primary.OwnerID).Scan(&last4); err != nil {
+		if err == sql.ErrNoRows {
+			return ErrInvalidToken
+		}
+		return fmt.Errorf("read primary-token confirmation: %w", err)
+	}
+	if len(confirmation) != len(last4) || subtle.ConstantTimeCompare([]byte(confirmation), []byte(last4)) != 1 {
+		return ErrInvalidConfirmation
+	}
+	return nil
+}
+
+func countOwnerDeletion(ctx context.Context, tx *sql.Tx, primary Principal) (OwnerDeletionCounts, error) {
+	counts := OwnerDeletionCounts{Prefix: primary.Prefix}
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM api_tokens WHERE owner_id = ?`, primary.OwnerID).Scan(&counts.Tokens); err != nil {
+		return OwnerDeletionCounts{}, fmt.Errorf("count owner tokens: %w", err)
+	}
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM favorites WHERE owner_id = ?`, primary.OwnerID).Scan(&counts.Resources); err != nil {
+		return OwnerDeletionCounts{}, fmt.Errorf("count owner favorites: %w", err)
+	}
+	return counts, nil
+}
+
+func deleteOwnerData(ctx context.Context, tx *sql.Tx, primary Principal, counts OwnerDeletionCounts) error {
+	if err := deleteOwnerRows(ctx, tx, `DELETE FROM favorites WHERE owner_id = ?`, primary.OwnerID, counts.Resources, "owner favorites"); err != nil {
+		return err
+	}
+	if err := deleteOwnerRows(ctx, tx, `DELETE FROM api_tokens WHERE owner_id = ?`, primary.OwnerID, counts.Tokens, "owner tokens"); err != nil {
+		return err
+	}
+	return deleteOwnerRow(ctx, tx, `DELETE FROM owners WHERE id = ?`, primary.OwnerID)
+}
+
+func deleteOwnerRows(ctx context.Context, tx *sql.Tx, query, ownerID string, expected int64, label string) error {
+	result, err := tx.ExecContext(ctx, query, ownerID)
+	if err != nil {
+		return fmt.Errorf("delete %s: %w", label, err)
+	}
+	deleted, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("count deleted %s: %w", label, err)
+	}
+	if deleted != expected {
+		return fmt.Errorf("%s count changed during revocation", label)
+	}
+	return nil
+}
+
+func deleteOwnerRow(ctx context.Context, tx *sql.Tx, query, ownerID string) error {
+	result, err := tx.ExecContext(ctx, query, ownerID)
+	if err != nil {
+		return fmt.Errorf("delete owner: %w", err)
+	}
+	deleted, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("verify owner deletion: %w", err)
+	}
+	if deleted != 1 {
+		return ErrInvalidToken
+	}
+	return nil
 }
 
 // UpdateLinked changes a linked token's name and expiry without changing its credential.

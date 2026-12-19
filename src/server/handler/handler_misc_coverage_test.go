@@ -12,13 +12,16 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/apimgr/vidveil/src/config"
+	"github.com/apimgr/vidveil/src/server/service/database"
 	"github.com/apimgr/vidveil/src/server/service/engine"
 	"github.com/apimgr/vidveil/src/server/service/metric"
+	"github.com/apimgr/vidveil/src/server/service/pgp"
 )
 
 // setEmptyTemplatesFS installs a non-nil but empty embed.FS so that tests exercise
@@ -43,6 +46,34 @@ func newMiscTestHandler(t *testing.T) *SearchHandler {
 	handler.SetDataDir(t.TempDir())
 	handler.SetScheduler(fakeScheduler{fresh: true})
 	return handler
+}
+
+func installActivePGPFixture(t *testing.T, h *SearchHandler) {
+	t.Helper()
+	dir := t.TempDir()
+	h.SetConfigDir(dir)
+	if err := os.MkdirAll(filepath.Join(dir, "security"), 0o700); err != nil {
+		t.Fatalf("create security key directory: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "security", pgp.PublicKeyFile), []byte("-----BEGIN PGP PUBLIC KEY BLOCK-----\nfakekey\n-----END PGP PUBLIC KEY BLOCK-----\n"), 0o600); err != nil {
+		t.Fatalf("write public key fixture: %v", err)
+	}
+	schema, err := database.NewSchemaManager(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("create schema manager: %v", err)
+	}
+	if err := schema.EnsureSchema(); err != nil {
+		t.Fatalf("create schema: %v", err)
+	}
+	t.Cleanup(func() { _ = schema.Close() })
+	h.SetDatabase(schema.GetAppDatabase())
+	if err := pgp.SaveKeypairMeta(schema.GetAppDatabase(), &pgp.Keypair{
+		Fingerprint: "0123456789ABCDEF0123456789ABCDEF01234567",
+		CreatedAt:   time.Now().UTC(),
+		ExpiresAt:   time.Now().Add(time.Hour).UTC(),
+	}); err != nil {
+		t.Fatalf("save key metadata: %v", err)
+	}
 }
 
 func TestSearchPageContextFitsServiceWorkerNavigationTimeout(t *testing.T) {
@@ -1190,18 +1221,8 @@ func TestPGPKeyAsc_NoFile_Returns404(t *testing.T) {
 
 // PGPKeyAsc returns 200 with pgp-keys content type when the key file exists.
 func TestPGPKeyAsc_FileExists_Returns200(t *testing.T) {
-	tmp := t.TempDir()
-	secDir := tmp + "/security"
-	if err := os.MkdirAll(secDir, 0755); err != nil {
-		t.Fatalf("mkdir security: %v", err)
-	}
-	keyData := []byte("-----BEGIN PGP PUBLIC KEY BLOCK-----\nfakekey\n-----END PGP PUBLIC KEY BLOCK-----\n")
-	if err := os.WriteFile(secDir+"/pgp.pub.asc", keyData, 0644); err != nil {
-		t.Fatalf("write pgp.pub.asc: %v", err)
-	}
-
 	h := newMiscTestHandler(t)
-	h.configDir = tmp
+	installActivePGPFixture(t, h)
 	rr := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/.well-known/pgp-key.asc", nil)
 
@@ -1367,22 +1388,25 @@ func TestFavoritesPage_AcceptHTML_HitsDefault(t *testing.T) {
 	}
 }
 
-// ── SecurityTxt — PGP key URL ─────────────────────────────────────────────────
+// ── SecurityTxt — PGP key advertisement ──────────────────────────────────────
 
-// SecurityTxt with PGPKeyURL set includes the Encryption field (lines 1587–1588).
-func TestSecurityTxt_WithPGPKeyURL_IncludesEncryptionField(t *testing.T) {
+func TestSecurityTxt_AdvertisesDynamicPGPKeyWhenPairExists(t *testing.T) {
+	t.Setenv("DOMAIN", "example.com")
 	h := newMiscTestHandler(t)
-	h.appConfig.Web.Security.PGPKeyURL = "https://example.com/pgp-key.asc"
+	h.appConfig.Web.Security.PublishPGPKey = false
+	h.appConfig.Web.Security.PGPKeyURL = "https://stale.example/old-key.asc"
+	installActivePGPFixture(t, h)
 
 	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/.well-known/security.txt", nil)
+	req := httptest.NewRequest(http.MethodGet, "https://example.com/.well-known/security.txt", nil)
+	req.Host = "example.com"
 
 	h.SecurityTxt(rr, req)
 
 	if rr.Code != http.StatusOK {
 		t.Errorf("SecurityTxt PGP URL: status=%d want 200", rr.Code)
 	}
-	if !strings.Contains(rr.Body.String(), "Encryption:") {
+	if !strings.Contains(rr.Body.String(), "Encryption: https://example.com/.well-known/pgp-key.asc") || strings.Contains(rr.Body.String(), "stale.example") {
 		t.Errorf("SecurityTxt PGP URL: body missing Encryption field: %s", rr.Body.String())
 	}
 }

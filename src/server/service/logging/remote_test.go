@@ -3,6 +3,7 @@ package logging
 
 import (
 	"bufio"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -17,6 +18,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -111,6 +113,80 @@ func TestSendLokiBatchUsesConfiguredHeadersAndNanosecondTimestamps(t *testing.T)
 	}
 	if _, exists := labels["path"]; exists {
 		t.Error("Loki stream included a high-cardinality path label")
+	}
+}
+
+func TestLokiPushAddressPolicyPinsSchemeToAddressClass(t *testing.T) {
+	private := netip.MustParseAddr("10.20.30.40")
+	public := netip.MustParseAddr("1.1.1.1")
+	linkLocal := netip.MustParseAddr("169.254.10.20")
+	tests := []struct {
+		name      string
+		addresses []netip.Addr
+		scheme    string
+		wantErr   bool
+	}{
+		{name: "private HTTP sink", addresses: []netip.Addr{private}, scheme: "http"},
+		{name: "loopback HTTP sink", addresses: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, scheme: "http"},
+		{name: "public HTTPS sink", addresses: []netip.Addr{public}, scheme: "https"},
+		{name: "private HTTPS sink", addresses: []netip.Addr{private}, scheme: "https", wantErr: true},
+		{name: "public HTTP sink", addresses: []netip.Addr{public}, scheme: "http", wantErr: true},
+		{name: "link-local HTTP sink", addresses: []netip.Addr{linkLocal}, scheme: "http", wantErr: true},
+		{name: "mixed public and private DNS", addresses: []netip.Addr{public, private}, scheme: "https", wantErr: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			err := validateLokiPushAddresses(test.addresses, test.scheme)
+			if (err != nil) != test.wantErr {
+				t.Fatalf("validateLokiPushAddresses() error = %v, wantErr %v", err, test.wantErr)
+			}
+		})
+	}
+}
+
+func TestSendLokiBatchPinsDNSAndDoesNotForwardCredentialsOnRedirect(t *testing.T) {
+	redirectHit := false
+	redirectTarget := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		redirectHit = true
+		if got := r.Header.Get("Authorization"); got != "" {
+			t.Errorf("redirect target received Authorization header %q", got)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer redirectTarget.Close()
+
+	authorization := make(chan string, 1)
+	first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		authorization <- r.Header.Get("Authorization")
+		http.Redirect(w, r, redirectTarget.URL+"/loki/api/v1/push", http.StatusTemporaryRedirect)
+	}))
+	defer first.Close()
+	parsed, err := url.Parse(first.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, port, err := net.SplitHostPort(parsed.Host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed.Host = net.JoinHostPort("loki.example", port)
+	parsed.Path = "/loki/api/v1/push"
+	cfg := config.RemoteLokiConfig{
+		PushURL: parsed.String(), Auth: config.RemoteLokiAuth{Type: "bearer", BearerToken: "must-not-leak"},
+		Labels: map[string]string{"service": "vidveil"},
+	}
+	lookup := func(context.Context, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+	}
+	err = sendLokiBatchWithResolver(cfg, []remoteLogEvent{{timestamp: time.Now(), level: "info", category: "server", message: "ready"}}, lookup)
+	if err == nil {
+		t.Fatal("sendLokiBatchWithResolver() succeeded for a redirect response")
+	}
+	if got := <-authorization; got != "Bearer must-not-leak" {
+		t.Errorf("initial Loki request Authorization = %q, want configured bearer credential", got)
+	}
+	if redirectHit {
+		t.Error("Loki push followed a redirect to a second host")
 	}
 }
 

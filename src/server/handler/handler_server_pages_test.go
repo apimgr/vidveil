@@ -4,6 +4,7 @@
 package handler
 
 import (
+	"encoding/json"
 	"html/template"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/apimgr/vidveil/src/common/apiroute"
 	"github.com/apimgr/vidveil/src/common/i18n"
 	"github.com/apimgr/vidveil/src/config"
 	"github.com/apimgr/vidveil/src/notify"
@@ -90,6 +92,32 @@ func TestServerHandler_AboutPage_Returns200(t *testing.T) {
 	if !strings.Contains(rr.Body.String(), `class="policy-link" href="/server/privacy#cookie-preferences" data-js-cookie-preferences`) {
 		t.Error("AboutPage omitted the configured Manage Preferences link from the consent banner")
 	}
+	for _, key := range []string{"about.feature_favorites", "about.feature_owner_tokens", "about.feature_offline", "about.feature_content_safeguards", "about.feature_i2p", "about.feature_geo_desc"} {
+		if translated := i18n.Translate("en", key); translated == key || !strings.Contains(rr.Body.String(), translated) {
+			t.Errorf("AboutPage omitted IDEA.md feature %q", key)
+		}
+	}
+	if docsLabel := i18n.Translate("en", "about.link_docs"); !strings.Contains(rr.Body.String(), `href="https://vidveil.readthedocs.io/"`) || !strings.Contains(rr.Body.String(), docsLabel) {
+		t.Error("AboutPage omitted its documentation link")
+	}
+	if strings.Contains(rr.Body.String(), "content-ID policies") || !strings.Contains(rr.Body.String(), "no durable public content records") {
+		t.Error("AboutPage GeoIP summary contradicts the IDEA.md content-restriction scope")
+	}
+}
+
+func TestServerHandler_AboutPage_JSONMatchesAPIResponse(t *testing.T) {
+	h := newServerHandler(t)
+	frontendRequest := httptest.NewRequest(http.MethodGet, "/server/about", nil)
+	frontendRequest.Header.Set("Accept", "application/json")
+	frontendResponse := httptest.NewRecorder()
+	h.AboutPage(frontendResponse, frontendRequest)
+	apiRequest := httptest.NewRequest(http.MethodGet, "/api/v1/server/about", nil)
+	apiRequest.Header.Set("Accept", "application/json")
+	apiResponse := httptest.NewRecorder()
+	h.APIAbout(apiResponse, apiRequest)
+	if frontendResponse.Code != http.StatusOK || frontendResponse.Header().Get("Content-Type") != apiResponse.Header().Get("Content-Type") || frontendResponse.Body.String() != apiResponse.Body.String() {
+		t.Errorf("About JSON response differs from paired API: frontend status=%d type=%q body=%s; API status=%d type=%q body=%s", frontendResponse.Code, frontendResponse.Header().Get("Content-Type"), frontendResponse.Body.String(), apiResponse.Code, apiResponse.Header().Get("Content-Type"), apiResponse.Body.String())
+	}
 }
 
 func TestServerHandler_TextPlainPagesSetConvertedContentLength(t *testing.T) {
@@ -142,6 +170,22 @@ func TestServerHandler_AboutPage_PreservesConfiguredBaseURL(t *testing.T) {
 	}
 }
 
+func TestServerHandler_AboutPageSubstitutesOperatorVariables(t *testing.T) {
+	setRealTemplatesFS(t)
+	cfg := config.DefaultAppConfig()
+	cfg.Server.Branding.Content.About.Format = "md"
+	cfg.Server.Branding.Content.About.Body.Values = map[string]string{"en": "Project {project_name}, version {project_version}, year {current_year}."}
+	h := NewServerHandler(cfg)
+	req := httptest.NewRequest(http.MethodGet, "/server/about", nil)
+	req.Header.Set("User-Agent", "Mozilla/5.0")
+	response := httptest.NewRecorder()
+	h.AboutPage(response, req)
+	body := response.Body.String()
+	if response.Code != http.StatusOK || !strings.Contains(body, "Project vidveil, version ") || !strings.Contains(body, strconv.Itoa(time.Now().Year())) || strings.Contains(body, "{project_") || strings.Contains(body, "{current_year}") {
+		t.Errorf("About operator placeholders were not substituted: status=%d body=%s", response.Code, body)
+	}
+}
+
 func TestServerHandler_AboutPage_TextBrowserUsesNoJSTemplate(t *testing.T) {
 	setRealTemplatesFS(t)
 	h := newServerHandler(t)
@@ -152,8 +196,40 @@ func TestServerHandler_AboutPage_TextBrowserUsesNoJSTemplate(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("AboutPage text browser: status=%d body=%s", response.Code, response.Body.String())
 	}
-	if !strings.Contains(response.Body.String(), `href="/server/privacy"`) || strings.Contains(response.Body.String(), "/static/js/app.js") {
-		t.Errorf("text-browser server page must retain navigation without JavaScript: %s", response.Body.String())
+	if !strings.Contains(response.Body.String(), `href="/server/privacy"`) || !strings.Contains(response.Body.String(), "/static/js/app.js") {
+		t.Errorf("text-browser server page must retain navigation and the optional shared script: %s", response.Body.String())
+	}
+}
+
+func TestServerHandler_DocumentationPages_TextBrowserUsesServerFallbacks(t *testing.T) {
+	setRealTemplatesFS(t)
+	h := newServerHandler(t)
+
+	swaggerRequest := httptest.NewRequest(http.MethodGet, "/server/docs/swagger", nil)
+	swaggerRequest.Header.Set("User-Agent", "Lynx/2.9.0")
+	swaggerResponse := httptest.NewRecorder()
+	h.SwaggerDocsPage(swaggerResponse, swaggerRequest)
+	if swaggerResponse.Code != http.StatusOK {
+		t.Fatalf("SwaggerDocsPage text browser: status=%d body=%s", swaggerResponse.Code, swaggerResponse.Body.String())
+	}
+	if !strings.Contains(swaggerResponse.Body.String(), "GET /api/v1/server/healthz") ||
+		strings.Contains(swaggerResponse.Body.String(), "/static/vendor/swagger-ui/swagger-ui-bundle.js") ||
+		strings.Contains(swaggerResponse.Body.String(), "/static/js/docs-swagger.js") {
+		t.Errorf("SwaggerDocsPage text browser must show operations without tool scripts: %s", swaggerResponse.Body.String())
+	}
+
+	graphqlRequest := httptest.NewRequest(http.MethodGet, "/server/docs/graphql", nil)
+	graphqlRequest.Header.Set("User-Agent", "Lynx/2.9.0")
+	graphqlResponse := httptest.NewRecorder()
+	h.GraphQLDocsPage(graphqlResponse, graphqlRequest)
+	if graphqlResponse.Code != http.StatusOK {
+		t.Fatalf("GraphQLDocsPage text browser: status=%d body=%s", graphqlResponse.Code, graphqlResponse.Body.String())
+	}
+	if !strings.Contains(graphqlResponse.Body.String(), `<form method="get" action="/api/v1/server/graphql">`) ||
+		!strings.Contains(graphqlResponse.Body.String(), `<textarea class="textarea" id="graphql-query" name="query" required>`) ||
+		strings.Contains(graphqlResponse.Body.String(), "/static/vendor/graphiql/react.production.min.js") ||
+		strings.Contains(graphqlResponse.Body.String(), "/static/js/docs-graphql.js") {
+		t.Errorf("GraphQLDocsPage text browser must show a query form without tool scripts: %s", graphqlResponse.Body.String())
 	}
 }
 
@@ -191,6 +267,9 @@ func TestServerHandler_ServerPagesRenderWithoutJavaScript(t *testing.T) {
 		{name: "security", path: "/server/security", h: h.SecurityPage},
 		{name: "security policy", path: "/server/security/policy", h: h.SecurityPolicyPage},
 		{name: "security thanks", path: "/server/security/thanks", h: h.SecurityThanksPage},
+		{name: "age verification", path: "/age-verify", h: func(w http.ResponseWriter, r *http.Request) {
+			(&SearchHandler{appConfig: h.appConfig}).AgeVerifyPage(w, r)
+		}},
 	}
 	cardSections := regexp.MustCompile(`(?s)<section\b[^>]*class="[^"]*\bsection-card\b[^"]*"[^>]*>(.*?)</section>`)
 	cardHeadings := regexp.MustCompile(`<h2\b([^>]*)>`)
@@ -205,11 +284,14 @@ func TestServerHandler_ServerPagesRenderWithoutJavaScript(t *testing.T) {
 				t.Fatalf("status = %d, want %d: %s", response.Code, http.StatusOK, response.Body.String())
 			}
 			body := response.Body.String()
-			if !strings.Contains(body, `href="#main-content"`) || !strings.Contains(body, `href="#navigation"`) || strings.Contains(body, "/static/js/app.js") {
-				t.Errorf("text-browser page is missing skip links or loaded JavaScript: %s", body)
+			if !strings.Contains(body, `href="#main-content"`) || !strings.Contains(body, `href="#navigation"`) || strings.Count(body, "/static/js/app.js") != 1 {
+				t.Errorf("text-browser page is missing skip links or the one shared app.js script: %s", body)
 			}
 			if !strings.Contains(body, `name="description"`) || !strings.Contains(body, `rel="canonical"`) {
 				t.Errorf("text-browser page is missing the standard SEO metadata: %s", body)
+			}
+			if page.name == "age verification" && !strings.Contains(body, `content="noindex,nofollow"`) {
+				t.Errorf("age verification page must remain noindex,nofollow: %s", body)
 			}
 			for _, card := range cardSections.FindAllStringSubmatch(body, -1) {
 				for _, heading := range cardHeadings.FindAllStringSubmatch(card[1], -1) {
@@ -219,6 +301,27 @@ func TestServerHandler_ServerPagesRenderWithoutJavaScript(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestAgeVerifyPage_UsesSEOHead(t *testing.T) {
+	setRealTemplatesFS(t)
+	h := &SearchHandler{appConfig: config.DefaultAppConfig()}
+	request := httptest.NewRequest(http.MethodGet, "/age-verify", nil)
+	request.Header.Set("User-Agent", "Mozilla/5.0")
+	response := httptest.NewRecorder()
+	h.AgeVerifyPage(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("AgeVerifyPage status = %d, want %d: %s", response.Code, http.StatusOK, response.Body.String())
+	}
+	for _, marker := range []string{
+		`name="description"`, `rel="canonical"`, `property="og:title"`,
+		`property="og:description"`, `property="og:url"`, `name="twitter:card"`,
+		`name="twitter:title"`, `name="twitter:description"`, `content="noindex,nofollow"`,
+	} {
+		if !strings.Contains(response.Body.String(), marker) {
+			t.Errorf("age verification page is missing SEO metadata %q: %s", marker, response.Body.String())
+		}
 	}
 }
 
@@ -249,14 +352,14 @@ func TestHealthz_TextBrowserGetsNoJSTemplate(t *testing.T) {
 	body := response.Body.String()
 	for _, match := range regexp.MustCompile(`<script\b([^>]*)>`).FindAllStringSubmatch(body, -1) {
 		attrs := strings.ToLower(match[1])
-		if !strings.Contains(attrs, `type="application/ld+json"`) && !strings.Contains(attrs, `type="application/json"`) {
+		if !strings.Contains(attrs, `type="application/ld+json"`) && !strings.Contains(attrs, `type="application/json"`) && !strings.Contains(attrs, `src="/static/js/app.js`) {
 			t.Errorf("healthz text-browser response contains executable script tag %q", match[0])
 		}
 	}
 	if response.Code != http.StatusOK || !strings.Contains(body, "System Health") || !strings.Contains(body, `href="#main-content"`) || !strings.Contains(body, `href="#navigation"`) {
 		t.Fatalf("healthz text-browser response: status=%d body=%s", response.Code, body)
 	}
-	for _, expected := range []string{"📦 Vidveil", `class="status-banner status-ok"`, "Server Statistics", `class="text-muted health-checked"`} {
+	for _, expected := range []string{"📦 vidveil", `class="status-banner status-ok"`, "Server Statistics", `class="text-muted health-checked"`} {
 		if !strings.Contains(body, expected) {
 			t.Errorf("healthz text-browser response is missing %q", expected)
 		}
@@ -304,13 +407,53 @@ func TestRenderResponse_TextBrowserPagesUseStandaloneNoJSTemplates(t *testing.T)
 			if response.Code != http.StatusOK {
 				t.Fatalf("text-browser %s status = %d, want %d; body = %s", page, response.Code, http.StatusOK, response.Body.String())
 			}
+			for _, marker := range []string{
+				`name="description"`, `rel="canonical"`, `property="og:title"`,
+				`property="og:description"`, `property="og:url"`, `name="twitter:card"`,
+				`name="twitter:title"`, `name="twitter:description"`,
+			} {
+				if !strings.Contains(response.Body.String(), marker) {
+					t.Errorf("text-browser %s is missing SEO metadata %q", page, marker)
+				}
+			}
 			for _, match := range regexp.MustCompile(`(?is)<script\b([^>]*)>`).FindAllStringSubmatch(response.Body.String(), -1) {
 				attributes := strings.ToLower(match[1])
-				if !strings.Contains(attributes, `type="application/json"`) && !strings.Contains(attributes, `type="application/ld+json"`) {
+				if !strings.Contains(attributes, `type="application/json"`) && !strings.Contains(attributes, `type="application/ld+json"`) && !strings.Contains(attributes, `src="/static/js/app.js`) {
 					t.Errorf("text-browser %s rendered an executable script element: %s", page, match[0])
 				}
 			}
+			structuredData := regexp.MustCompile(`(?s)<script type="application/ld\+json">(.*?)</script>`).FindStringSubmatch(response.Body.String())
+			if len(structuredData) != 2 {
+				t.Fatalf("text-browser %s is missing its structured SEO data", page)
+			}
+			var schema map[string]interface{}
+			if err := json.Unmarshal([]byte(structuredData[1]), &schema); err != nil {
+				t.Fatalf("text-browser %s structured SEO data is invalid JSON: %v", page, err)
+			}
+			if schema["@context"] != "https://schema.org" || schema["@type"] != "WebSite" || schema["name"] != "Test page" {
+				t.Errorf("text-browser %s structured SEO data = %#v", page, schema)
+			}
 		})
+	}
+}
+
+func TestNoJSServerPageStructuredDataEscapesContent(t *testing.T) {
+	setRealTemplatesFS(t)
+	h := &SearchHandler{appConfig: config.DefaultAppConfig()}
+	request := httptest.NewRequest(http.MethodGet, "/about", nil)
+	request.Header.Set("User-Agent", "Lynx/2.8.9rel.1")
+	response := httptest.NewRecorder()
+	injection := `</script><script>alert(1)</script>`
+	h.renderResponse(response, request, "about", map[string]interface{}{
+		"Title":               injection,
+		"BrandingDescription": injection,
+	})
+	body := response.Body.String()
+	if response.Code != http.StatusOK || !strings.Contains(body, `type="application/ld+json"`) {
+		t.Fatalf("no-JS structured data response: status=%d body=%s", response.Code, body)
+	}
+	if strings.Contains(body, injection) {
+		t.Fatalf("no-JS structured data rendered unescaped content: %s", body)
 	}
 }
 
@@ -476,13 +619,37 @@ func TestServerHandler_PrivacyPage_Returns200(t *testing.T) {
 	if !strings.Contains(rr.Body.String(), `<article class="privacy-policy">`) {
 		t.Errorf("PrivacyPage: expected the policy content to use the semantic article wrapper; body=%s", rr.Body.String())
 	}
+	if strings.Contains(rr.Body.String(), "hide selected content IDs") || !strings.Contains(rr.Body.String(), "no durable public content records") {
+		t.Error("PrivacyPage GeoIP disclosure contradicts the IDEA.md content-restriction scope")
+	}
+	if !strings.Contains(rr.Body.String(), i18n.Translate("en", "privacy.summary_not_sold_desc")) || strings.Contains(rr.Body.String(), `id="ccpa-opt-out"`) {
+		t.Error("PrivacyPage omitted the no-sale CCPA notice or exposed an opt-out control while data sales are disabled")
+	}
+	h.appConfig.Server.Privacy.Data.Sold = true
+	soldRequest := httptest.NewRequest(http.MethodGet, "/server/privacy", nil)
+	soldRequest.Header.Set("Accept", "text/html")
+	soldResponse := httptest.NewRecorder()
+	h.PrivacyPage(soldResponse, soldRequest)
+	if !strings.Contains(soldResponse.Body.String(), `id="ccpa-opt-out"`) || strings.Contains(soldResponse.Body.String(), `id="privacy-ccpa-notice"`) {
+		t.Error("PrivacyPage did not show only the CCPA opt-out control when data sales are enabled")
+	}
 	textBrowser := httptest.NewRequest(http.MethodGet, "/server/privacy", nil)
 	textBrowser.Header.Set("Accept", "text/html")
 	textBrowser.Header.Set("User-Agent", "Lynx/2.9.0")
 	noJS := httptest.NewRecorder()
 	h.PrivacyPage(noJS, textBrowser)
-	if noJS.Code != http.StatusOK || !strings.Contains(noJS.Body.String(), `<article class="privacy-policy">`) || strings.Contains(noJS.Body.String(), "/static/js/app.js") {
+	if noJS.Code != http.StatusOK || !strings.Contains(noJS.Body.String(), `<article class="privacy-policy">`) || strings.Count(noJS.Body.String(), "/static/js/app.js") != 1 {
 		t.Errorf("PrivacyPage text-browser variant does not preserve the complete no-JS policy page: status=%d body=%s", noJS.Code, noJS.Body.String())
+	}
+	for _, locale := range []string{"en", "ar", "de", "es", "fr", "it", "ja", "zh"} {
+		localizedRequest := httptest.NewRequest(http.MethodGet, "/server/privacy?lang="+locale, nil)
+		localizedRequest.Header.Set("Accept", "text/html")
+		localized := httptest.NewRecorder()
+		h.PrivacyPage(localized, localizedRequest)
+		want := i18n.Translate(locale, "privacy.geo_restriction_body")
+		if localized.Code != http.StatusOK || !strings.Contains(localized.Body.String(), want) {
+			t.Errorf("PrivacyPage %s GeoIP disclosure missing: status=%d", locale, localized.Code)
+		}
 	}
 }
 
@@ -509,7 +676,7 @@ func TestConsentSubmitAcceptsOnlyDocumentedChoices(t *testing.T) {
 	h := newServerHandler(t)
 	request := httptest.NewRequest(http.MethodPost, "/server/consent", strings.NewReader("choice=accept"))
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	request.Header.Set("Referer", "https://example.test/search?q=video")
+	request.Header.Set("Referer", "https://example.test/search?q=video&consent_required=1")
 	response := httptest.NewRecorder()
 	h.ConsentSubmit(response, request)
 	if response.Code != http.StatusSeeOther || response.Header().Get("Location") != "/search?q=video" {
@@ -540,6 +707,44 @@ func TestConsentSubmitSaveUsesGranularFieldNames(t *testing.T) {
 	cookies := response.Result().Cookies()
 	if len(cookies) == 0 || !strings.Contains(cookies[0].Value, "%22preferences%22%3Atrue") || !strings.Contains(cookies[0].Value, "%22analytics%22%3Afalse") {
 		t.Fatalf("save consent cookie = %#v, want preferences on and analytics off", cookies)
+	}
+}
+
+func TestConsentWithdrawalClearsBrowserCacheAndStorageWhenEnabled(t *testing.T) {
+	request := httptest.NewRequest(http.MethodPost, "/server/consent", strings.NewReader("choice=decline"))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	request.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.QueryEscape(`{"essential":true,"preferences":true,"analytics":true}`)})
+	request.AddCookie(&http.Cookie{Name: "theme", Value: "light"})
+	request.AddCookie(&http.Cookie{Name: "lang", Value: "fr"})
+	request.AddCookie(&http.Cookie{Name: "vidveil_pref_results_per_page", Value: "50"})
+	response := httptest.NewRecorder()
+	NewServerHandler(config.DefaultAppConfig()).ConsentSubmit(response, request)
+	if got := response.Header().Get("Clear-Site-Data"); got != `"cache", "storage"` {
+		t.Fatalf("consent withdrawal Clear-Site-Data = %q, want cache and storage", got)
+	}
+	expired := map[string]bool{}
+	for _, cookie := range response.Result().Cookies() {
+		if cookie.MaxAge < 0 {
+			expired[cookie.Name] = true
+		}
+	}
+	for _, name := range []string{"theme", "lang", "vidveil_pref_results_per_page"} {
+		if !expired[name] {
+			t.Errorf("withdrawal did not expire %s preference cookie", name)
+		}
+	}
+}
+
+func TestConsentWithdrawalCanDisableClearSiteData(t *testing.T) {
+	cfg := config.DefaultAppConfig()
+	cfg.Web.Headers.ClearSiteDataOnConsentWithdrawal = false
+	request := httptest.NewRequest(http.MethodPost, "/server/consent", strings.NewReader("choice=decline"))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	request.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.QueryEscape(`{"essential":true,"preferences":true,"analytics":true}`)})
+	response := httptest.NewRecorder()
+	NewServerHandler(cfg).ConsentSubmit(response, request)
+	if got := response.Header().Get("Clear-Site-Data"); got != "" {
+		t.Fatalf("disabled consent withdrawal Clear-Site-Data = %q, want empty", got)
 	}
 }
 
@@ -592,6 +797,18 @@ func TestSimpleCaptchaIsSingleUse(t *testing.T) {
 	second.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	if h.verifyCaptcha(second) {
 		t.Fatal("captcha challenge was accepted more than once")
+	}
+}
+
+func TestSimpleCaptchaHeadDoesNotPersistChallenge(t *testing.T) {
+	h := newServerHandler(t)
+	request := httptest.NewRequest(http.MethodHead, "/server/contact", nil)
+	id, question := h.newSimpleCaptcha(request)
+	if len(id) != 32 || question != "10 + 10 = ?" {
+		t.Fatalf("HEAD challenge metadata = (%q, %q), want a 32-character id and fixed-size question", id, question)
+	}
+	if len(h.captchaAnswers) != 0 {
+		t.Fatalf("HEAD persisted %d in-memory CAPTCHA challenges", len(h.captchaAnswers))
 	}
 }
 
@@ -678,6 +895,60 @@ func TestServerHandler_ContactPage_RendersTypeSpecificForms(t *testing.T) {
 	}
 }
 
+func TestServerHandler_ContactChooserRendersRequiredInformationSections(t *testing.T) {
+	setRealTemplatesFS(t)
+	h := newServerHandler(t)
+	h.appConfig.Server.Contact.Abuse.Email = ""
+	h.appConfig.Server.Contact.General.Email = ""
+	h.appConfig.Server.Contact.Admin.Email = "admin-private@example.invalid"
+
+	renderChooser := func() string {
+		t.Helper()
+		response := httptest.NewRecorder()
+		request := httptest.NewRequest(http.MethodGet, "/server/contact", nil)
+		request.Header.Set("User-Agent", "Mozilla/5.0")
+		h.ContactPage(response, request)
+		if response.Code != http.StatusOK {
+			t.Fatalf("contact chooser status=%d body=%s", response.Code, response.Body.String())
+		}
+		return response.Body.String()
+	}
+
+	body := renderChooser()
+	if got := strings.Count(body, `class="section-card"`); got != 3 {
+		t.Fatalf("contact chooser has %d section cards, want the chooser and exactly two informational cards", got)
+	}
+	for _, expected := range []string{
+		`id="contact-security-issues-title">Security Issues</h2>`,
+		`href="/server/security">security policy</a>`,
+		`id="contact-abuse-title">Abuse Reports</h2>`,
+		"To report abusive content or a terms violation, choose Report abuse above.",
+		"To send a DMCA notice, choose Send a DMCA notice.",
+	} {
+		if !strings.Contains(body, expected) {
+			t.Errorf("contact chooser missing required content %q", expected)
+		}
+	}
+	if strings.Contains(body, "admin-private@example.invalid") || strings.Contains(body, " or email ") {
+		t.Error("contact chooser exposed a private admin email or showed an email clause without a public address")
+	}
+
+	h.appConfig.Server.Contact.General.Email = "reports@example.invalid"
+	body = renderChooser()
+	if !strings.Contains(body, `href="mailto:reports@example.invalid">reports@example.invalid</a>`) {
+		t.Error("contact chooser did not fall back to the configured general address")
+	}
+	if strings.Contains(body, "admin-private@example.invalid") {
+		t.Error("contact chooser exposed the private admin address")
+	}
+
+	h.appConfig.Server.Contact.Abuse.Email = "abuse@example.invalid"
+	body = renderChooser()
+	if !strings.Contains(body, `href="mailto:abuse@example.invalid">abuse@example.invalid</a>`) || strings.Contains(body, `mailto:reports@example.invalid`) {
+		t.Error("contact chooser did not prefer the configured abuse address")
+	}
+}
+
 func contactProse(body string) string {
 	start := strings.Index(body, `<section class="section-card" aria-labelledby="contact-card-title">`)
 	if start < 0 {
@@ -726,7 +997,7 @@ func TestServerHandler_ContactSubmit_DispatchesGeneral(t *testing.T) {
 	setRealTemplatesFS(t)
 
 	received := make(chan struct{}, 1)
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		select {
 		case received <- struct{}{}:
 		default:
@@ -742,7 +1013,9 @@ func TestServerHandler_ContactSubmit_DispatchesGeneral(t *testing.T) {
 	contact := &config.ContactConfig{
 		General: config.ContactRoleConfig{Webhooks: map[string]string{"generic": ts.URL}},
 	}
-	h.SetNotifyDispatcher(notify.NewDispatcher(contact, "vidveil", "1.0.0", ts.URL))
+	dispatcher := notify.NewDispatcher(contact, "vidveil", "1.0.0", ts.URL)
+	dispatcher.SetHTTPClient(ts.Client())
+	h.SetNotifyDispatcher(dispatcher)
 
 	form := url.Values{"name": {"Alice"}, "email": {"alice@example.test"}, "subject": {"hello"}, "message": {"world"}, "type": {"privacy"}, "request_kind": {"export"}}
 	rr := submitAndConfirmHTMLContact(t, h, "/server/contact", form)
@@ -842,6 +1115,37 @@ func TestServerHandler_HelpPage_Returns200(t *testing.T) {
 	}
 }
 
+func TestHelpPageDocumentedEndpointsExistInAPIRegistry(t *testing.T) {
+	setRealTemplatesFS(t)
+	h := newServerHandler(t)
+	request := httptest.NewRequest(http.MethodGet, "/server/help", nil)
+	request.Header.Set("User-Agent", "Mozilla/5.0")
+	response := httptest.NewRecorder()
+	h.HelpPage(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("HelpPage status = %d, want %d", response.Code, http.StatusOK)
+	}
+	endpoints := regexp.MustCompile(`<tr><td><code>(GET|POST) ([^<]+)</code></td>`).FindAllStringSubmatch(response.Body.String(), -1)
+	if len(endpoints) == 0 {
+		t.Fatal("HelpPage contains no API endpoint examples")
+	}
+	for _, endpoint := range endpoints {
+		method := endpoint[1]
+		path := strings.SplitN(endpoint[2], "?", 2)[0]
+		found := false
+		for _, definition := range apiroute.Definitions() {
+			registeredPath := strings.Replace(definition.Path, "/api/{api_version}", h.appConfig.APIBasePath(), 1)
+			if definition.Method == method && registeredPath == path {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("HelpPage documents unregistered endpoint %s %s", method, path)
+		}
+	}
+}
+
 func TestServerHandler_HelpPage_ShowsPublishedTorAndI2PAccess(t *testing.T) {
 	setRealTemplatesFS(t)
 	h := newServerHandler(t)
@@ -894,23 +1198,145 @@ func TestServerHandler_TermsPage_Returns200(t *testing.T) {
 	}
 }
 
-// APITerms JSON path returns the terms document with sections.
-func TestAPITerms_JSON_ReturnsSections(t *testing.T) {
+func TestServerHandler_TermsPage_JSONMatchesAPIResponse(t *testing.T) {
 	h := newServerHandler(t)
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/server/terms", nil)
-	rr := httptest.NewRecorder()
-	h.APITerms(rr, req)
-	if rr.Code != http.StatusOK {
-		t.Errorf("APITerms JSON: status=%d want 200", rr.Code)
-	}
-	body := rr.Body.String()
-	if !strings.Contains(body, "terms_version") || !strings.Contains(body, "acceptable_use") {
-		t.Errorf("APITerms JSON: body missing expected fields: %s", body)
+	frontendRequest := httptest.NewRequest(http.MethodGet, "/server/terms", nil)
+	frontendRequest.Header.Set("Accept", "application/json")
+	frontendResponse := httptest.NewRecorder()
+	h.TermsPage(frontendResponse, frontendRequest)
+	apiRequest := httptest.NewRequest(http.MethodGet, "/api/v1/server/terms", nil)
+	apiRequest.Header.Set("Accept", "application/json")
+	apiResponse := httptest.NewRecorder()
+	h.APITerms(apiResponse, apiRequest)
+	if frontendResponse.Code != http.StatusOK || frontendResponse.Header().Get("Content-Type") != apiResponse.Header().Get("Content-Type") || frontendResponse.Body.String() != apiResponse.Body.String() {
+		t.Errorf("Terms JSON response differs from paired API: frontend status=%d type=%q body=%s; API status=%d type=%q body=%s", frontendResponse.Code, frontendResponse.Header().Get("Content-Type"), frontendResponse.Body.String(), apiResponse.Code, apiResponse.Header().Get("Content-Type"), apiResponse.Body.String())
 	}
 }
 
-// APITerms text/plain path returns plain text with terms fields.
-func TestAPITerms_TextPlain_ReturnsText(t *testing.T) {
+func TestServerHandler_PublicPagesNegotiateJSON(t *testing.T) {
+	h := newServerHandler(t)
+	pages := []struct {
+		name string
+		path string
+		h    http.HandlerFunc
+	}{
+		{name: "privacy", path: "/server/privacy", h: h.PrivacyPage},
+		{name: "dpo", path: "/server/dpo", h: h.DPOPage},
+		{name: "contact", path: "/server/contact", h: h.ContactPage},
+		{name: "help", path: "/server/help", h: h.HelpPage},
+		{name: "mcp help", path: "/server/help/mcp", h: h.HelpMCPPage},
+		{name: "security", path: "/server/security", h: h.SecurityPage},
+		{name: "security policy", path: "/server/security/policy", h: h.SecurityPolicyPage},
+		{name: "security thanks", path: "/server/security/thanks", h: h.SecurityThanksPage},
+	}
+	for _, page := range pages {
+		t.Run(page.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, page.path, nil)
+			req.Header.Set("Accept", "application/json")
+			response := httptest.NewRecorder()
+			page.h(response, req)
+			if response.Code != http.StatusOK || !strings.Contains(response.Header().Get("Content-Type"), "application/json") {
+				t.Fatalf("page JSON negotiation: status=%d type=%q body=%s", response.Code, response.Header().Get("Content-Type"), response.Body.String())
+			}
+			var envelope map[string]json.RawMessage
+			if err := json.Unmarshal(response.Body.Bytes(), &envelope); err != nil {
+				t.Fatalf("page returned non-JSON content: %v", err)
+			}
+			if string(envelope["ok"]) != "true" || len(envelope["data"]) == 0 {
+				t.Errorf("page returned invalid API envelope: %s", response.Body.String())
+			}
+		})
+	}
+}
+
+func TestServerHandler_DocumentPagesNegotiateTheirAPIs(t *testing.T) {
+	h := newServerHandler(t)
+	req := httptest.NewRequest(http.MethodGet, "/server/docs/swagger", nil)
+	req.Header.Set("Accept", "application/json")
+	response := httptest.NewRecorder()
+	h.SwaggerDocsPage(response, req)
+	if response.Code != http.StatusOK || !strings.Contains(response.Header().Get("Content-Type"), "application/json") || !strings.Contains(response.Body.String(), "openapi") {
+		t.Fatalf("Swagger JSON page response: status=%d type=%q body=%s", response.Code, response.Header().Get("Content-Type"), response.Body.String())
+	}
+	h.SetGraphQLAPIHandler(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":{"health":{}}}`))
+	})
+	graphqlRequest := httptest.NewRequest(http.MethodGet, "/server/docs/graphql?query=%7Bhealth%7Bstatus%7D%7D", nil)
+	graphqlRequest.Header.Set("Accept", "application/json")
+	graphqlResponse := httptest.NewRecorder()
+	h.GraphQLDocsPage(graphqlResponse, graphqlRequest)
+	if graphqlResponse.Code != http.StatusOK || graphqlResponse.Body.String() != `{"data":{"health":{}}}` {
+		t.Errorf("GraphQL JSON page response: status=%d body=%s", graphqlResponse.Code, graphqlResponse.Body.String())
+	}
+}
+
+func TestPagesWithoutJSONRepresentationsReturn406(t *testing.T) {
+	searchHandler := newRenderTestHandler()
+	ownerRequest := httptest.NewRequest(http.MethodGet, "/server/preferences/tokens", nil)
+	ownerRequest.Header.Set("Accept", "application/json")
+	ownerResponse := httptest.NewRecorder()
+	searchHandler.OwnerTokensPage(ownerResponse, ownerRequest)
+	if ownerResponse.Code != http.StatusNotAcceptable || ownerResponse.Body.Len() != 0 {
+		t.Errorf("owner-token page JSON response: status=%d body=%s", ownerResponse.Code, ownerResponse.Body.String())
+	}
+
+	serverHandler := newServerHandler(t)
+	statusRequest := httptest.NewRequest(http.MethodGet, "/server/security/report/track-id?token=token", nil)
+	statusRequest.Header.Set("Accept", "application/json")
+	statusResponse := httptest.NewRecorder()
+	serverHandler.SecurityReportStatusPage(statusResponse, statusRequest)
+	if statusResponse.Code != http.StatusNotAcceptable || statusResponse.Body.Len() != 0 {
+		t.Errorf("security-report status JSON response: status=%d body=%s", statusResponse.Code, statusResponse.Body.String())
+	}
+}
+
+func TestAPITermsReturnsIDEABasedMarkdown(t *testing.T) {
+	h := newServerHandler(t)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/server/terms", nil)
+	req.Header.Set("Accept", "application/json")
+	rr := httptest.NewRecorder()
+	h.APITerms(rr, req)
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Header().Get("Content-Type"), "application/json") {
+		t.Fatalf("APITerms: status=%d type=%q body=%s", rr.Code, rr.Header().Get("Content-Type"), rr.Body.String())
+	}
+	var response struct {
+		Data map[string]string `json:"data"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	if response.Data["title"] != i18n.Translate(i18n.DefaultLocale, "terms.title") || response.Data["format"] != "markdown" {
+		t.Fatalf("APITerms data=%v; want localized title and markdown format", response.Data)
+	}
+	for _, expected := range []string{"# ", "Eligibility", "Acceptable Use", "/server/security"} {
+		if !strings.Contains(response.Data["content"], expected) {
+			t.Errorf("APITerms content missing %q: %s", expected, response.Data["content"])
+		}
+	}
+}
+
+func TestAPITermsUsesConfiguredLocalizedSource(t *testing.T) {
+	cfg := config.DefaultAppConfig()
+	cfg.Server.Branding.Content.Terms.Format = "txt"
+	cfg.Server.Branding.Content.Terms.Body.Values = map[string]string{"en": "{project_name} terms"}
+	h := NewServerHandler(cfg)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/server/terms", nil)
+	req.Header.Set("Accept", "application/json")
+	rr := httptest.NewRecorder()
+	h.APITerms(rr, req)
+	var response struct {
+		Data map[string]string `json:"data"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	if response.Data["format"] != "text" || response.Data["content"] != "vidveil terms" {
+		t.Errorf("APITerms configured source=%v", response.Data)
+	}
+}
+
+func TestAPITermsTextPlainReturnsSourceContent(t *testing.T) {
 	h := newServerHandler(t)
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/server/terms", nil)
 	req.Header.Set("Accept", "text/plain")
@@ -922,34 +1348,81 @@ func TestAPITerms_TextPlain_ReturnsText(t *testing.T) {
 	if !strings.Contains(rr.Header().Get("Content-Type"), "text/plain") {
 		t.Errorf("APITerms text: Content-Type=%q want text/plain", rr.Header().Get("Content-Type"))
 	}
-	if !strings.Contains(rr.Body.String(), "terms_version:") {
-		t.Errorf("APITerms text: body missing 'terms_version:': %s", rr.Body.String())
+	if !strings.HasPrefix(rr.Body.String(), "# ") || !strings.Contains(rr.Body.String(), "Acceptable Use") {
+		t.Errorf("APITerms text: body missing terms source content: %s", rr.Body.String())
 	}
 }
 
-// APIAbout text/plain path returns plain text with name and version.
-func TestAPIAbout_TextPlain_ReturnsText(t *testing.T) {
+func TestAPIAboutReturnsIDEABasedMarkdown(t *testing.T) {
 	h := newServerHandler(t)
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/server/about", nil)
-	req.Header.Set("Accept", "text/plain")
+	req.Header.Set("Accept", "application/json")
 	rr := httptest.NewRecorder()
 	h.APIAbout(rr, req)
-	if rr.Code != http.StatusOK {
-		t.Errorf("APIAbout text: status=%d want 200", rr.Code)
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Header().Get("Content-Type"), "application/json") {
+		t.Fatalf("APIAbout: status=%d type=%q body=%s", rr.Code, rr.Header().Get("Content-Type"), rr.Body.String())
 	}
-	if !strings.Contains(rr.Header().Get("Content-Type"), "text/plain") {
-		t.Errorf("APIAbout text: Content-Type=%q want text/plain", rr.Header().Get("Content-Type"))
+	var response struct {
+		Data map[string]string `json:"data"`
 	}
-	if !strings.Contains(rr.Body.String(), "name:") {
-		t.Errorf("APIAbout text: body missing 'name:': %s", rr.Body.String())
+	if err := json.Unmarshal(rr.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	if response.Data["title"] != "vidveil" || response.Data["format"] != "markdown" {
+		t.Fatalf("APIAbout data=%v; want title and default markdown format", response.Data)
+	}
+	for _, expected := range []string{"privacy-respecting meta search engine", "visitor's browser", "AI-generated content", "https://github.com/apimgr/vidveil"} {
+		if !strings.Contains(response.Data["content"], expected) {
+			t.Errorf("APIAbout content missing %q: %s", expected, response.Data["content"])
+		}
+	}
+}
+
+func TestAPIAboutUsesLocalizedOperatorContentAndFormat(t *testing.T) {
+	cfg := config.DefaultAppConfig()
+	cfg.Server.Branding.Content.About.Format = "html"
+	cfg.Server.Branding.Content.About.Body.Values = map[string]string{"en": "<p>{project_name} {project_version}</p>"}
+	h := NewServerHandler(cfg)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/server/about", nil)
+	req.Header.Set("Accept", "application/json")
+	rr := httptest.NewRecorder()
+	h.APIAbout(rr, req)
+	var response struct {
+		Data map[string]string `json:"data"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	if response.Data["format"] != "html" || !strings.Contains(response.Data["content"], "vidveil ") || strings.Contains(response.Data["content"], "{project_") {
+		t.Errorf("APIAbout operator content=%v", response.Data)
+	}
+}
+
+func TestAPIAboutPlainTextNegotiation(t *testing.T) {
+	h := newServerHandler(t)
+	for _, path := range []string{"/api/v1/server/about", "/api/v1/server/about.txt"} {
+		t.Run(path, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, path, nil)
+			if !strings.HasSuffix(path, ".txt") {
+				req.Header.Set("Accept", "text/plain")
+			} else {
+				req.Header.Set("Accept", "application/json")
+			}
+			rr := httptest.NewRecorder()
+			h.APIAbout(rr, req)
+			if rr.Code != http.StatusOK || !strings.Contains(rr.Header().Get("Content-Type"), "text/plain") || !strings.HasPrefix(rr.Body.String(), "# VidVeil") {
+				t.Errorf("APIAbout plain text: status=%d type=%q body=%s", rr.Code, rr.Header().Get("Content-Type"), rr.Body.String())
+			}
+		})
 	}
 }
 
 func TestAPIDPO_ReturnsConfiguredContactAndPrivacyURL(t *testing.T) {
+	t.Setenv("DOMAIN", "dpo.example.com")
 	cfg := config.DefaultAppConfig()
 	cfg.Server.Contact.DPO = config.DPOContactConfig{Name: "Privacy Officer", Email: "dpo@example.invalid"}
 	h := NewServerHandler(cfg)
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/server/dpo", nil)
+	req := httptest.NewRequest(http.MethodGet, "https://dpo.example.com/api/v1/server/dpo", nil)
 	req.Header.Set("Accept", "application/json")
 	rr := httptest.NewRecorder()
 	h.APIDPO(rr, req)
@@ -958,7 +1431,8 @@ func TestAPIDPO_ReturnsConfiguredContactAndPrivacyURL(t *testing.T) {
 	}
 }
 
-func TestAPIDPOWithoutContactReturnsEmptyFieldsAndAbsolutePrivacyURL(t *testing.T) {
+func TestAPIDPOWithoutContactReturnsEmptyFieldsAndNullPrivacyURLWhenUnresolved(t *testing.T) {
+	t.Setenv("DOMAIN", "")
 	cfg := config.DefaultAppConfig()
 	cfg.Server.Contact.DPO = config.DPOContactConfig{Name: " ", Email: " "}
 	cfg.Server.Contact.General.Email = ""
@@ -967,7 +1441,7 @@ func TestAPIDPOWithoutContactReturnsEmptyFieldsAndAbsolutePrivacyURL(t *testing.
 	req.Header.Set("Accept", "application/json")
 	rr := httptest.NewRecorder()
 	h.APIDPO(rr, req)
-	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"name": ""`) || !strings.Contains(rr.Body.String(), `"email": ""`) || !strings.Contains(rr.Body.String(), `"privacy_url": "http`) || !strings.Contains(rr.Body.String(), "/server/privacy") {
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"name": ""`) || !strings.Contains(rr.Body.String(), `"email": ""`) || !strings.Contains(rr.Body.String(), `"privacy_url": null`) {
 		t.Errorf("APIDPO without contact: status=%d body=%s", rr.Code, rr.Body.String())
 	}
 }
@@ -987,6 +1461,37 @@ func TestAPIPrivacy_TextPlain_ReturnsText(t *testing.T) {
 	}
 	if !strings.Contains(rr.Body.String(), "policy_version:") {
 		t.Errorf("APIPrivacy text: body missing 'policy_version:': %s", rr.Body.String())
+	}
+}
+
+func TestAPIPrivacyIncludesSanitizedOperatorExtension(t *testing.T) {
+	cfg := config.DefaultAppConfig()
+	cfg.Server.Branding.Content.Privacy = config.BrandingPageContent{
+		Format: "html",
+		Body: config.LocalizedContentBody{Values: map[string]string{
+			"en": "<p>English privacy extension</p>",
+			"fr": "<p>French privacy extension</p><script>alert(1)</script>",
+		}},
+	}
+	h := NewServerHandler(cfg)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/server/privacy", nil)
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Accept-Language", "fr")
+	rr := httptest.NewRecorder()
+	h.APIPrivacy(rr, req)
+	var response struct {
+		Data struct {
+			Extension string `json:"extension"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &response); err != nil {
+		t.Fatalf("APIPrivacy returned invalid JSON: %v", err)
+	}
+	if !strings.Contains(response.Data.Extension, "French privacy extension") {
+		t.Errorf("APIPrivacy extension = %q, want configured content", response.Data.Extension)
+	}
+	if strings.Contains(strings.ToLower(response.Data.Extension), "<script") {
+		t.Errorf("APIPrivacy extension contains an unsanitized script element: %q", response.Data.Extension)
 	}
 }
 

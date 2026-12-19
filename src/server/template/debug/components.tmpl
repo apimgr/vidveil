@@ -190,8 +190,15 @@
 
     <section aria-labelledby="modal-gallery">
       <h2 id="modal-gallery">Modal and popover</h2>
-      <dialog open aria-labelledby="gallery-modal-title" aria-modal="true"><header class="modal-header"><h3 class="modal-title" id="gallery-modal-title">Open modal</h3><form method="dialog"><button class="modal-close" aria-label="Close">×</button></form></header><div class="modal-body"><p>Open state, focusable controls, and dialog content.</p><button class="btn btn-primary">Primary action</button></div><footer class="modal-footer"><form method="dialog"><button class="btn btn-secondary">Cancel</button></form></footer></dialog>
-      <details open class="modal" data-state="closing"><summary>Closing state</summary><div class="modal-body">The native dialog close transition is represented here for visual review.</div></details>
+      <a class="btn btn-secondary" href="#gallery-modal" data-modal-open="gallery-modal">Open modal</a>
+      <dialog id="gallery-modal" class="modal modal-dialog" role="dialog" aria-modal="true" aria-labelledby="gallery-modal-title">
+        <a class="modal-fallback-backdrop" href="#" tabindex="-1" aria-hidden="true"></a>
+        <div class="modal-content">
+          <header class="modal-header"><h3 class="modal-title" id="gallery-modal-title">Open modal</h3><a class="modal-fallback-close" href="#" aria-label="Close">×</a><form method="dialog" class="modal-native-close"><button class="modal-close" aria-label="Close">×</button></form></header>
+          <div class="modal-body"><p>Open state, focusable controls, and dialog content.</p><button class="btn btn-primary">Primary action</button></div>
+          <footer class="modal-footer"><a class="btn btn-secondary modal-fallback-close" href="#">Cancel</a><form method="dialog" class="modal-native-close"><button class="btn btn-secondary">Cancel</button></form></footer>
+        </div>
+      </dialog>
       <button class="btn btn-secondary" popovertarget="gallery-popover">Open popover</button>
       <div id="gallery-popover" class="modal" popover><div class="modal-body">Native popover, opened by the button above.</div></div>
     </section>

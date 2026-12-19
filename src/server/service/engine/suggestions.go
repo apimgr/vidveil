@@ -1330,6 +1330,10 @@ type SuggestionCategory struct {
 
 // GetCategorizedSuggestions returns suggestions organized by category
 func GetCategorizedSuggestions() []SuggestionCategory {
+	return append(append(categorizedCoreSuggestions(), categorizedScenarioSuggestions()...), categorizedSpecialtySuggestions()...)
+}
+
+func categorizedCoreSuggestions() []SuggestionCategory {
 	return []SuggestionCategory{
 		{
 			Name:        "popular",
@@ -1356,6 +1360,11 @@ func GetCategorizedSuggestions() []SuggestionCategory {
 			DisplayName: "Age",
 			Terms:       []string{"teen", "milf", "mature", "college", "granny", "young", "barely legal"},
 		},
+	}
+}
+
+func categorizedScenarioSuggestions() []SuggestionCategory {
+	return []SuggestionCategory{
 		{
 			Name:        "scenario",
 			DisplayName: "Scenario",
@@ -1371,6 +1380,11 @@ func GetCategorizedSuggestions() []SuggestionCategory {
 			DisplayName: "Fetish",
 			Terms:       []string{"bdsm", "feet", "bondage", "femdom", "latex", "cosplay", "stockings", "tattoo"},
 		},
+	}
+}
+
+func categorizedSpecialtySuggestions() []SuggestionCategory {
+	return []SuggestionCategory{
 		{
 			Name:        "roleplay",
 			DisplayName: "Role Play",
@@ -1414,48 +1428,35 @@ func AutocompleteCombined(prefix string, maxResults int) []CombinedSuggestion {
 		return nil
 	}
 
-	var suggestions []CombinedSuggestion
+	return mergeCombinedSuggestions(prefix, maxResults)
+}
 
-	// Get search term suggestions
-	termSuggestions := AutocompleteSuggestions(prefix, maxResults)
-	for _, ts := range termSuggestions {
-		suggestions = append(suggestions, CombinedSuggestion{
-			Term:  ts.Term,
-			Type:  "search",
-			Score: ts.Score,
-		})
+func mergeCombinedSuggestions(prefix string, maxResults int) []CombinedSuggestion {
+	suggestions := make([]CombinedSuggestion, 0, maxResults*2)
+	for _, term := range AutocompleteSuggestions(prefix, maxResults) {
+		suggestions = append(suggestions, CombinedSuggestion{Term: term.Term, Type: "search", Score: term.Score})
 	}
-
-	// Get performer suggestions (check if looks like a name - has capital or space)
-	performerSuggestions := AutocompletePerformers(prefix, maxResults/2)
-	for _, ps := range performerSuggestions {
-		suggestions = append(suggestions, CombinedSuggestion{
-			Term: ps.Name,
-			Type: "performer",
-			// Slight boost for performers
-			Score: ps.Score + 10,
-		})
+	for _, performer := range AutocompletePerformers(prefix, maxResults/2) {
+		suggestions = append(suggestions, CombinedSuggestion{Term: performer.Name, Type: "performer", Score: performer.Score + 10})
 	}
+	sort.Slice(suggestions, func(i, j int) bool { return suggestions[i].Score > suggestions[j].Score })
+	return uniqueCombinedSuggestions(suggestions, maxResults)
+}
 
-	// Sort by score
-	sort.Slice(suggestions, func(i, j int) bool {
-		return suggestions[i].Score > suggestions[j].Score
-	})
-
-	// Limit and deduplicate
+func uniqueCombinedSuggestions(suggestions []CombinedSuggestion, maxResults int) []CombinedSuggestion {
 	seen := make(map[string]bool)
-	var unique []CombinedSuggestion
-	for _, s := range suggestions {
-		key := strings.ToLower(s.Term)
-		if !seen[key] {
-			seen[key] = true
-			unique = append(unique, s)
-			if len(unique) >= maxResults {
-				break
-			}
+	unique := make([]CombinedSuggestion, 0, min(len(suggestions), maxResults))
+	for _, suggestion := range suggestions {
+		key := strings.ToLower(suggestion.Term)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		unique = append(unique, suggestion)
+		if len(unique) >= maxResults {
+			break
 		}
 	}
-
 	return unique
 }
 
@@ -1472,78 +1473,75 @@ func GetRelatedSearches(query string, maxResults int) []string {
 		return nil
 	}
 
-	// First, get smart related terms from taxonomy
 	smartRelated := GenerateSmartRelated(query, maxResults/2)
+	matched := matchRelatedSuggestionTerms(query, queryWords, smartRelated)
+	return combineRelatedTerms(smartRelated, matched, maxResults)
+}
 
-	// Then supplement with word-matching from suggestion list
-	allTerms := getAllSuggestions()
-	type scoredTerm struct {
-		term  string
-		score int
-	}
+type scoredRelatedTerm struct {
+	term  string
+	score int
+}
 
-	var wordMatched []scoredTerm
-	seenTerms := make(map[string]bool)
-
-	// Mark smart related as seen to avoid duplicates
+func matchRelatedSuggestionTerms(query string, queryWords, smartRelated []string) []scoredRelatedTerm {
+	seen := make(map[string]bool, len(smartRelated)+1)
 	for _, term := range smartRelated {
-		seenTerms[strings.ToLower(term)] = true
+		seen[strings.ToLower(term)] = true
 	}
-	seenTerms[query] = true
-
-	for _, term := range allTerms {
-		termLower := strings.ToLower(term)
-
-		// Skip if already seen
-		if seenTerms[termLower] {
+	seen[query] = true
+	var matched []scoredRelatedTerm
+	for _, term := range getAllSuggestions() {
+		key := strings.ToLower(term)
+		if seen[key] {
 			continue
 		}
-
-		score := 0
-		termWords := strings.Fields(termLower)
-
-		// Score based on shared words
-		for _, qw := range queryWords {
-			if len(qw) < 3 {
-				continue
-			}
-			for _, tw := range termWords {
-				if tw == qw {
-					score += 20
-				} else if strings.HasPrefix(tw, qw) || strings.HasPrefix(qw, tw) {
-					score += 10
-				} else if strings.Contains(tw, qw) || strings.Contains(qw, tw) {
-					score += 5
-				}
-			}
-		}
-
-		// Substring match bonus
-		if strings.Contains(termLower, query) || strings.Contains(query, termLower) {
-			score += 15
-		}
-
-		if score > 0 {
-			seenTerms[termLower] = true
-			wordMatched = append(wordMatched, scoredTerm{term: term, score: score})
+		if score := relatedTermScore(query, queryWords, key); score > 0 {
+			seen[key] = true
+			matched = append(matched, scoredRelatedTerm{term: term, score: score})
 		}
 	}
+	sort.Slice(matched, func(i, j int) bool { return matched[i].score > matched[j].score })
+	return matched
+}
 
-	// Sort word-matched by score
-	sort.Slice(wordMatched, func(i, j int) bool {
-		return wordMatched[i].score > wordMatched[j].score
-	})
+func relatedTermScore(query string, queryWords []string, term string) int {
+	score := 0
+	termWords := strings.Fields(term)
+	for _, queryWord := range queryWords {
+		if len(queryWord) < 3 {
+			continue
+		}
+		for _, termWord := range termWords {
+			score += sharedWordScore(queryWord, termWord)
+		}
+	}
+	if strings.Contains(term, query) || strings.Contains(query, term) {
+		score += 15
+	}
+	return score
+}
 
-	// Combine: smart related first, then word-matched
+func sharedWordScore(queryWord, termWord string) int {
+	switch {
+	case termWord == queryWord:
+		return 20
+	case strings.HasPrefix(termWord, queryWord) || strings.HasPrefix(queryWord, termWord):
+		return 10
+	case strings.Contains(termWord, queryWord) || strings.Contains(queryWord, termWord):
+		return 5
+	default:
+		return 0
+	}
+}
+
+func combineRelatedTerms(smart []string, matched []scoredRelatedTerm, maxResults int) []string {
 	result := make([]string, 0, maxResults)
-	result = append(result, smartRelated...)
-
-	for _, st := range wordMatched {
+	result = append(result, smart...)
+	for _, term := range matched {
 		if len(result) >= maxResults {
 			break
 		}
-		result = append(result, st.term)
+		result = append(result, term.term)
 	}
-
 	return result
 }

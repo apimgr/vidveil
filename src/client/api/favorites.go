@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/apimgr/vidveil/src/client/paths"
+	"github.com/apimgr/vidveil/src/common/i18n"
 )
 
 // Favorite is a private item saved by the authenticated anonymous owner.
@@ -39,7 +40,7 @@ func (c *APIClient) ListFavorites() ([]Favorite, error) {
 		return nil, err
 	}
 	if !response.OK {
-		return nil, fmt.Errorf("server could not list favorites")
+		return nil, fmt.Errorf("%s", i18n.Translate(c.language, "cli.favorite.list_failed"))
 	}
 	return response.Data.Favorites, nil
 }
@@ -59,7 +60,7 @@ func (c *APIClient) AddFavorite(favorite Favorite) error {
 		return err
 	}
 	if !response.OK {
-		return fmt.Errorf("server could not add favorite")
+		return fmt.Errorf("%s", i18n.Translate(c.language, "cli.favorite.add_failed"))
 	}
 	return nil
 }
@@ -73,7 +74,7 @@ func (c *APIClient) RemoveFavorite(id int64) error {
 		return err
 	}
 	if !response.OK {
-		return fmt.Errorf("server could not remove favorite")
+		return fmt.Errorf("%s", i18n.Translate(c.language, "cli.favorite.remove_failed"))
 	}
 	return nil
 }
@@ -87,32 +88,48 @@ func (c *APIClient) ClearFavorites() error {
 		return err
 	}
 	if !response.OK {
-		return fmt.Errorf("server could not clear favorites")
+		return fmt.Errorf("%s", i18n.Translate(c.language, "cli.favorite.clear_failed"))
 	}
 	return nil
 }
 
 func (c *APIClient) request(method, endpoint string, payload, result interface{}) error {
+	req, err := c.newFavoriteAPIRequest(method, endpoint, payload)
+	if err != nil {
+		return err
+	}
+	resp, err := c.doRequest(req)
+	if err != nil {
+		return localizeAPIError(c.language, &ConnectionError{BaseURL: c.baseURL, Err: err})
+	}
+	defer func() { _ = resp.Body.Close() }()
+	responseBody, err := readFavoriteAPIResponse(resp, c.language)
+	if err != nil {
+		return localizeAPIError(c.language, err)
+	}
+	return c.decodeFavoriteAPIResponse(responseBody, result)
+}
+
+func (c *APIClient) newFavoriteAPIRequest(method, endpoint string, payload interface{}) (*http.Request, error) {
 	if endpoint == "" || !strings.HasPrefix(endpoint, "/") || strings.HasPrefix(endpoint, "//") || strings.Contains(endpoint, "..") {
-		return fmt.Errorf("invalid API endpoint")
+		return nil, fmt.Errorf("%s", i18n.Translate(c.language, "cli.api.endpoint_invalid"))
 	}
 	switch method {
 	case http.MethodGet, http.MethodPost, http.MethodDelete:
 	default:
-		return fmt.Errorf("unsupported API method %q", method)
+		return nil, fmt.Errorf("%s", i18n.TranslateFormat(c.language, "cli.api.method_unsupported", "method", method))
 	}
 	var body io.Reader
 	if payload != nil {
 		encoded, err := json.Marshal(payload)
 		if err != nil {
-			return fmt.Errorf("encoding API request: %w", err)
+			return nil, fmt.Errorf("%s: %w", i18n.Translate(c.language, "cli.api.request_encode"), err)
 		}
 		body = bytes.NewReader(encoded)
 	}
-	requestURL := c.GetAPIBaseURL() + endpoint
-	req, err := http.NewRequest(method, requestURL, body)
+	req, err := http.NewRequest(method, c.GetAPIBaseURL()+endpoint, body)
 	if err != nil {
-		return fmt.Errorf("creating API request: %w", err)
+		return nil, fmt.Errorf("%s: %w", i18n.Translate(c.language, "cli.api.request_create"), err)
 	}
 	c.applyCommonHeaders(req)
 	req.Header.Set("Accept", "application/json")
@@ -122,25 +139,29 @@ func (c *APIClient) request(method, endpoint string, payload, result interface{}
 	if token := c.Token(); token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return &ConnectionError{BaseURL: c.baseURL, Err: err}
-	}
-	defer func() { _ = resp.Body.Close() }()
+	return req, nil
+}
+
+func readFavoriteAPIResponse(resp *http.Response, language string) ([]byte, error) {
 	responseBody, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return fmt.Errorf("reading API response: %w", err)
+		return nil, fmt.Errorf("%s: %w", i18n.Translate(language, "cli.api.response_read"), err)
 	}
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return &StatusError{StatusCode: resp.StatusCode, Body: string(responseBody)}
+		return nil, &StatusError{StatusCode: resp.StatusCode, Body: string(responseBody)}
 	}
+	return responseBody, nil
+}
+
+func (c *APIClient) decodeFavoriteAPIResponse(responseBody []byte, result interface{}) error {
 	if err := c.CaptureIssuedOwnerToken(responseBody); err != nil {
 		return err
 	}
-	if result != nil && len(responseBody) > 0 {
-		if err := json.Unmarshal(responseBody, result); err != nil {
-			return fmt.Errorf("decoding API response: %w", err)
-		}
+	if result == nil || len(responseBody) == 0 {
+		return nil
+	}
+	if err := json.Unmarshal(responseBody, result); err != nil {
+		return fmt.Errorf("%s: %w", i18n.Translate(c.language, "cli.api.response_decode"), err)
 	}
 	return nil
 }

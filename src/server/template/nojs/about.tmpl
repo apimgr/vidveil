@@ -12,26 +12,31 @@
     {{template "public/header" .}}
     <main class="site-main about" id="main-content" role="main">
         <h1 class="page-title">{{ t "about.title" }}</h1>
-        <section>
-            <h2>{{ t "about.what_is" }}</h2>
+        <section class="section-card" aria-labelledby="about-what-is">
+            <h2 id="about-what-is">{{ t "about.what_is" }}</h2>
             <p>{{ t "about.description" }}</p>
         </section>
-        <section>
-            <h2>{{ t "about.features" }}</h2>
+        <section class="section-card" aria-labelledby="about-features">
+            <h2 id="about-features">{{ t "about.features" }}</h2>
             <ul>
-                <li>{{ t "about.feature_engines" }}</li>
-                <li>{{ t "about.feature_tor" }}</li>
-                <li>{{ t "about.feature_privacy" }}</li>
-                <li>{{ t "about.feature_parallel" }}</li>
-                <li>{{ t "about.feature_thumbnails" }}</li>
-                <li>{{ t "about.feature_config" }}</li>
-                <li>{{ t "about.feature_themes" }}</li>
-                <li>{{ t "about.feature_api" }}</li>
-                <li>{{ t "about.feature_selfhost" }}</li>
+                <li><strong>{{ t "about.feature_privacy_label" }}</strong> — {{ t "about.feature_privacy_desc" }}</li>
+                <li><strong>{{ t "about.feature_multi_engine" }}</strong> — {{ t "about.feature_multi_engine_desc" }}</li>
+                <li><strong>{{ t "about.feature_streaming" }}</strong> — {{ t "about.feature_streaming_desc" }}</li>
+                <li><strong>{{ t "about.feature_thumbnail_proxy" }}</strong> — {{ t "about.feature_thumbnail_proxy_desc" }}</li>
+                <li><strong>{{ t "about.feature_preview" }}</strong> — {{ t "about.feature_preview_desc" }}</li>
+                <li><strong>{{ t "about.feature_favorites" }}</strong> — {{ t "about.feature_favorites_desc" }}</li>
+                <li><strong>{{ t "about.feature_owner_tokens" }}</strong> — {{ t "about.feature_owner_tokens_desc" }}</li>
+                <li><strong>{{ t "about.feature_offline" }}</strong> — {{ t "about.feature_offline_desc" }}</li>
+                <li><strong>{{ t "about.feature_client_prefs" }}</strong> — {{ t "about.feature_client_prefs_desc" }}</li>
+                <li><strong>{{ t "about.feature_content_safeguards" }}</strong> — {{ t "about.feature_content_safeguards_desc" }}</li>
+                <li><strong>{{ t "about.feature_tor_label" }}</strong> — {{ t "about.feature_tor_desc" }}</li>
+                <li><strong>{{ t "about.feature_i2p" }}</strong> — {{ t "about.feature_i2p_desc" }}</li>
+                <li><strong>{{ t "about.feature_geo" }}</strong> — {{ t "about.feature_geo_desc" }}</li>
+                <li><strong>{{ t "about.feature_binary" }}</strong> — {{ t "about.feature_binary_desc" }}</li>
             </ul>
         </section>
-        <section>
-            <h2>{{ t "about.api" }}</h2>
+        <section class="section-card" aria-labelledby="about-api">
+            <h2 id="about-api">{{ t "about.api" }}</h2>
             <p>{{ t "about.api_desc" }}</p>
             <div class="api-endpoints">
                 <code>GET {{.APIBase}}/search?q={query}&amp;page={page}</code>
@@ -41,17 +46,22 @@
             </div>
             <p><a href="{{ path "/server/docs/swagger" }}">{{ t "about.api_docs" }}</a></p>
         </section>
-        <section>
-            <h2>{{ t "about.selfhost" }}</h2>
+        <section class="section-card" aria-labelledby="about-selfhost">
+            <h2 id="about-selfhost">{{ t "about.selfhost" }}</h2>
             <p>{{ t "about.selfhost_desc" }}</p>
             <pre><code># Direct run
-./vidveil --port 64893
+./vidveil
 
 # Docker
-docker run -p 64580:80 ghcr.io/apimgr/vidveil</code></pre>
+docker run -d \
+  --name vidveil \
+  -p 172.17.0.1:64580:80 \
+  -v ./volumes/config:/config:z \
+  -v ./volumes/data:/data:z \
+  ghcr.io/apimgr/vidveil:latest</code></pre>
         </section>
-        <section>
-            <h2>{{ t "about.legal" }}</h2>
+        <section class="section-card" aria-labelledby="about-legal">
+            <h2 id="about-legal">{{ t "about.legal" }}</h2>
             <p>{{ t "about.legal_desc" }}</p>
             <p>{{ t "about.age_requirement" }}</p>
         </section>

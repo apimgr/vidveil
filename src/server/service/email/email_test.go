@@ -110,6 +110,23 @@ func TestBuildEmailMessageRejectsHeaderInjection(t *testing.T) {
 	}
 }
 
+func TestRenderExpandsVariablesInsideLocalizedTemplateBody(t *testing.T) {
+	service := newTestEmailService(t)
+	_, body, err := service.Render("security_alert", map[string]string{
+		"event":   "IP blocked",
+		"ip":      "198.51.100.0/24",
+		"details": "scraper network",
+	})
+	if err != nil {
+		t.Fatal("render localized security alert:", err)
+	}
+	for _, want := range []string{"IP blocked", "198.51.100.0/24", "scraper network"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("rendered security alert omitted %q: %q", want, body)
+		}
+	}
+}
+
 func TestApplyVarsPreservesNewlinesForHeaderValidation(t *testing.T) {
 	svc := newTestEmailService(t)
 	value := "safe\r\nBcc: attacker@example.net"
@@ -137,6 +154,7 @@ func TestSMTPTLSVerificationSkipsOnlyPrivateIPLiterals(t *testing.T) {
 		{host: "fe80::1", skips: true},
 		{host: "203.0.113.1", skips: false},
 		{host: "smtp.example.com", skips: false},
+		{host: "localhost", skips: false},
 	} {
 		t.Run(test.host, func(t *testing.T) {
 			if got := smtpTLSConfig(test.host).InsecureSkipVerify; got != test.skips {
@@ -144,6 +162,22 @@ func TestSMTPTLSVerificationSkipsOnlyPrivateIPLiterals(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSMTPHostnameResolvingToLoopbackStillVerifiesCertificates(t *testing.T) {
+	addresses, err := net.LookupIP("localhost")
+	if err != nil {
+		t.Fatalf("resolve localhost test fixture: %v", err)
+	}
+	for _, address := range addresses {
+		if address.IsLoopback() {
+			if smtpTLSConfig("localhost").InsecureSkipVerify {
+				t.Fatal("hostname resolving to a private address disabled certificate verification")
+			}
+			return
+		}
+	}
+	t.Fatal("localhost test fixture did not resolve to a loopback address")
 }
 
 func TestAutoTLSModeUsesImplicitTLSOnlyOn465(t *testing.T) {
@@ -233,6 +267,48 @@ func TestAutoTLSHandshakeStartsPlainAndUpgradesOnlyWhenOffered(t *testing.T) {
 				t.Fatalf("server observation = %q, want plain EHLO", result)
 			}
 		})
+	}
+}
+
+func TestAutoTLSOnPort465StartsWithTLSRecord(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:465")
+	if err != nil {
+		t.Skipf("cannot bind SMTP test port 465: %v", err)
+	}
+	defer func() { _ = listener.Close() }()
+	type firstRecord struct {
+		byte byte
+		err  error
+	}
+	firstByte := make(chan firstRecord, 1)
+	go func() {
+		conn, acceptErr := listener.Accept()
+		if acceptErr != nil {
+			firstByte <- firstRecord{err: acceptErr}
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+		var record [1]byte
+		if _, readErr := io.ReadFull(conn, record[:]); readErr == nil {
+			firstByte <- firstRecord{byte: record[0]}
+		} else {
+			firstByte <- firstRecord{err: readErr}
+		}
+	}()
+	if testSMTPConnectionMode("127.0.0.1", 465, "auto") {
+		t.Fatal("TLS handshake unexpectedly succeeded against a one-byte test server")
+	}
+	select {
+	case got := <-firstByte:
+		if got.err != nil {
+			t.Fatalf("read first SMTP byte: %v", got.err)
+		}
+		if got.byte != 0x16 {
+			t.Fatalf("first byte = 0x%02x, want TLS handshake record 0x16", got.byte)
+		}
+	case <-time.After(4 * time.Second):
+		t.Fatal("timed out waiting for the SMTP TLS record")
 	}
 }
 
@@ -383,18 +459,25 @@ func TestParseTemplate_MultilineBody(t *testing.T) {
 
 func TestSecurityReportResearcherAcknowledgmentContainsOnlyTrackingIDAndStatusURL(t *testing.T) {
 	svc := newTestEmailService(t)
-	template, err := svc.getTemplate("security_report_ack")
-	if err != nil {
-		t.Fatalf("get acknowledgment template: %v", err)
-	}
-	_, body := svc.parseTemplate(template)
-	body = svc.applyVars(body, map[string]string{
-		"tracking_id": "sec_0123456789abcdef",
-		"status_url":  "https://example.com/server/security/report/sec_0123456789abcdef?token=secret",
-		"ack_intro":   "Received.", "status_url_label": "Status URL:", "tracking_id_label": "Tracking ID:",
+	svc.appConfig.Server.I18N.DefaultLanguage = "en"
+	const trackingID = "sec_0123456789abcdef"
+	const statusURL = "https://example.com/server/security/report/sec_0123456789abcdef?token=secret"
+	subject, body, err := svc.Render("security_report_ack", map[string]string{
+		"tracking_id": trackingID,
+		"status_url":  statusURL,
+		"locale":      "es",
 	})
-	if !strings.Contains(body, "Tracking ID: sec_0123456789abcdef") || !strings.Contains(body, "Status URL: https://example.com/server/security/report/sec_0123456789abcdef?token=secret") {
+	if err != nil {
+		t.Fatalf("render acknowledgment template: %v", err)
+	}
+	if !strings.Contains(subject, "Informe de seguridad recibido") {
+		t.Fatalf("acknowledgment subject is not localized: %q", subject)
+	}
+	if !strings.Contains(body, "ID de seguimiento: "+trackingID) || !strings.Contains(body, "URL del estado: "+statusURL) {
 		t.Fatalf("acknowledgment body does not include only the tracking link: %q", body)
+	}
+	if strings.Contains(body, "{tracking_id}") || strings.Contains(body, "{status_url}") {
+		t.Fatalf("acknowledgment contains unresolved placeholders: %q", body)
 	}
 	if strings.Contains(body, "report body") || strings.Contains(body, "secret report") {
 		t.Fatalf("acknowledgment leaked report content: %q", body)

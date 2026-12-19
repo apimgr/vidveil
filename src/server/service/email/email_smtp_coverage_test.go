@@ -29,12 +29,13 @@ func TestOperatorEventEmailDefaultsAndOverrides(t *testing.T) {
 	service := NewEmailService(appConfig)
 	service.SetTransportAvailable(true)
 	for name, want := range map[string]bool{
-		"backup_complete": false,
-		"backup_failed": true,
-		"startup": false,
-		"shutdown": false,
-		"security_alert": true,
-		"scheduler_error": true,
+		"backup_complete":  false,
+		"backup_failed":    true,
+		"ssl_renewed":      false,
+		"startup":          false,
+		"shutdown":         false,
+		"security_alert":   true,
+		"scheduler_error":  true,
 		"update_available": false,
 		"update_installed": true,
 	} {
@@ -42,15 +43,22 @@ func TestOperatorEventEmailDefaultsAndOverrides(t *testing.T) {
 			t.Errorf("eventEmailEnabled(%q) = %t, want %t", name, got, want)
 		}
 	}
-	if !service.eventEmailEnabled("security_alert", map[string]string{"event": "Request flood detected"}) {
-		t.Fatal("automated request-flood alert ignored the default-on security_alert switch")
+	if !service.eventEmailEnabled("security_alert", map[string]string{"event": "Security issue"}) {
+		t.Fatal("generic security alert ignored the default-on security_alert switch")
 	}
 	if err := service.Send("backup_complete", "admin@example.test", nil); err != nil {
 		t.Fatalf("disabled backup_complete email attempted delivery: %v", err)
 	}
 	appConfig.Server.Notifications.Email.Events.SecurityAlert = false
+	if !service.eventEmailEnabled("security_alert", map[string]string{"event": "Abuse Detection"}) {
+		t.Fatal("automatic abuse-detection email was suppressed by the security_alert switch")
+	}
 	if service.eventEmailEnabled("security_alert", map[string]string{"event": "IP blocked"}) {
 		t.Fatal("IP-block email ignored the default-off ip_blocked switch")
+	}
+	appConfig.Server.Notifications.Email.Events.SSLRenewed = true
+	if !service.eventEmailEnabled("ssl_renewed", nil) {
+		t.Fatal("SSL-renewed email did not honor explicit enablement")
 	}
 	appConfig.Server.Notifications.Email.Events.IPBlocked = true
 	if !service.eventEmailEnabled("security_alert", map[string]string{"event": "IP blocked"}) {

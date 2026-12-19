@@ -11,6 +11,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/tls"
+	"crypto/x509"
 	"fmt"
 	"log"
 	"os"
@@ -53,75 +54,29 @@ func (m *SSLManager) requestDNS01(domain string) error {
 	if providerType == "" {
 		return fmt.Errorf("DNS-01: dns_provider must be set in server.yml (e.g. cloudflare, route53, digitalocean)")
 	}
-
-	email := m.appConfig.Server.SSL.LetsEncrypt.Email
-	if email == "" {
-		email = "admin@" + domain
-	}
-
 	creds := m.appConfig.Server.SSL.LetsEncrypt.DNSCredentials
-
-	// Generate account key for ACME registration
-	accountKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	client, user, err := prepareDNS01Account(m.acmeAccountEmail(), m.appConfig.Server.SSL.LetsEncrypt.Staging)
 	if err != nil {
-		return fmt.Errorf("DNS-01: failed to generate account key: %w", err)
+		return err
 	}
-
-	user := &legoUser{email: email, key: accountKey}
-
-	cfg := lego.NewConfig(user)
-	cfg.Certificate.KeyType = certcrypto.RSA2048
-
-	client, err := lego.NewClient(cfg)
-	if err != nil {
-		return fmt.Errorf("DNS-01: failed to create lego client: %w", err)
-	}
-
-	// Build DNS provider from type and credentials
 	provider, err := buildDNSProvider(providerType, creds)
 	if err != nil {
 		return fmt.Errorf("DNS-01: %w", err)
 	}
-
-	if err := client.Challenge.SetDNS01Provider(provider,
-		dns01.AddRecursiveNameservers([]string{"8.8.8.8:53", "1.1.1.1:53"}),
-	); err != nil {
+	if err := configureDNS01Provider(client, provider); err != nil {
 		return fmt.Errorf("DNS-01: failed to set provider: %w", err)
 	}
-
-	// Register ACME account
-	reg, err := client.Registration.Register(registration.RegisterOptions{TermsOfServiceAgreed: true})
+	if err := registerDNS01Account(client, user); err != nil {
+		return err
+	}
+	domains := m.certificateDomains(domain)
+	tlsCert, leaf, keyPair, err := obtainDNS01Certificate(client, domains)
 	if err != nil {
-		return fmt.Errorf("DNS-01: ACME registration failed: %w", err)
+		return err
 	}
-	user.registration = reg
-
-	// Request certificate
-	request := certificate.ObtainRequest{
-		Domains: []string{domain},
-		Bundle:  true,
+	if err := persistDNS01Certificate(m.configDir, domains, keyPair); err != nil {
+		return err
 	}
-	certs, err := client.Certificate.Obtain(request)
-	if err != nil {
-		return fmt.Errorf("DNS-01: certificate obtain failed: %w", err)
-	}
-
-	tlsCert, err := tls.X509KeyPair(certs.Certificate, certs.PrivateKey)
-	if err != nil {
-		return fmt.Errorf("DNS-01: failed to parse certificate: %w", err)
-	}
-	leaf, err := validateCertificate(&tlsCert, domain)
-	if err != nil {
-		return fmt.Errorf("DNS-01: invalid issued certificate: %w", err)
-	}
-	// Managed certificates use the same staged pair replacement and rollback
-	// behavior as autocert so a failed renewal cannot leave mismatched files.
-	cache := newManagedACMECache(m.configDir, domain)
-	cacheValue := append(append([]byte(nil), certs.PrivateKey...), certs.Certificate...)
-	if err := cache.Put(context.Background(), domain, cacheValue); err != nil {
-		return fmt.Errorf("DNS-01: failed to persist managed certificate pair: %w", err)
-	}
-
 	m.mu.Lock()
 	m.certificate = &tlsCert
 	m.mu.Unlock()
@@ -132,6 +87,70 @@ func (m *SSLManager) requestDNS01(domain string) error {
 	log.Printf("INFO: DNS-01 certificate obtained for %s (expires %s)",
 		domain, leaf.NotAfter.Format(time.RFC1123))
 
+	return nil
+}
+
+func prepareDNS01Account(email string, staging bool) (*lego.Client, *legoUser, error) {
+	accountKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, nil, fmt.Errorf("DNS-01: failed to generate account key: %w", err)
+	}
+	user := &legoUser{email: email, key: accountKey}
+	cfg := lego.NewConfig(user)
+	cfg.Certificate.KeyType = certcrypto.RSA2048
+	if staging {
+		cfg.CADirURL = lego.LEDirectoryStaging
+	}
+	client, err := lego.NewClient(cfg)
+	if err != nil {
+		return nil, nil, fmt.Errorf("DNS-01: failed to create lego client: %w", err)
+	}
+	return client, user, nil
+}
+
+func configureDNS01Provider(client *lego.Client, provider challenge.Provider) error {
+	return client.Challenge.SetDNS01Provider(provider,
+		dns01.AddRecursiveNameservers([]string{"8.8.8.8:53", "1.1.1.1:53"}),
+	)
+}
+
+func registerDNS01Account(client *lego.Client, user *legoUser) error {
+	registrationResource, err := client.Registration.Register(registration.RegisterOptions{TermsOfServiceAgreed: true})
+	if err != nil {
+		return fmt.Errorf("DNS-01: ACME registration failed: %w", err)
+	}
+	user.registration = registrationResource
+	return nil
+}
+
+func obtainDNS01Certificate(client *lego.Client, domains []string) (tls.Certificate, *x509.Certificate, []byte, error) {
+	request := certificate.ObtainRequest{Domains: domains, Bundle: true}
+	certificates, err := client.Certificate.Obtain(request)
+	if err != nil {
+		return tls.Certificate{}, nil, nil, fmt.Errorf("DNS-01: certificate obtain failed: %w", err)
+	}
+	tlsCertificate, err := tls.X509KeyPair(certificates.Certificate, certificates.PrivateKey)
+	if err != nil {
+		return tls.Certificate{}, nil, nil, fmt.Errorf("DNS-01: failed to parse certificate: %w", err)
+	}
+	var leaf *x509.Certificate
+	for _, domain := range domains {
+		leaf, err = validateCertificate(&tlsCertificate, domain)
+		if err != nil {
+			return tls.Certificate{}, nil, nil, fmt.Errorf("DNS-01: invalid issued certificate: %w", err)
+		}
+	}
+	keyPair := append(append([]byte(nil), certificates.PrivateKey...), certificates.Certificate...)
+	return tlsCertificate, leaf, keyPair, nil
+}
+
+func persistDNS01Certificate(configDir string, domains []string, keyPair []byte) error {
+	cache := newManagedACMECache(configDir, domains...)
+	for _, domain := range domains {
+		if err := cache.Put(context.Background(), domain, keyPair); err != nil {
+			return fmt.Errorf("DNS-01: failed to persist managed certificate pair for %s: %w", domain, err)
+		}
+	}
 	return nil
 }
 

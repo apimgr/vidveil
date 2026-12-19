@@ -129,8 +129,8 @@ func TestHTTPRedirectHandler_RedirectsToHTTPS(t *testing.T) {
 	rr := httptest.NewRecorder()
 	h.ServeHTTP(rr, req)
 
-	if rr.Code != http.StatusMovedPermanently {
-		t.Fatalf("expected 301, got %d", rr.Code)
+	if rr.Code != http.StatusPermanentRedirect {
+		t.Fatalf("expected 308, got %d", rr.Code)
 	}
 	loc := rr.Header().Get("Location")
 	if loc != "https://example.com/search?q=x" {
@@ -154,6 +154,35 @@ func TestHTTPRedirectHandler_CustomHTTPSPort(t *testing.T) {
 	}
 }
 
+func TestHTTPRedirectHandler_PreservesNonGetMethodWithPermanentRedirect(t *testing.T) {
+	t.Setenv("DOMAIN", "example.com")
+	s := newTestServer(t)
+	h := s.httpRedirectHandler("8443")
+	req := httptest.NewRequest(http.MethodPost, "http://example.com/search?q=x", strings.NewReader("request-body"))
+	req.Host = "example.com"
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusPermanentRedirect {
+		t.Fatalf("POST redirect status = %d, want 308", rr.Code)
+	}
+	if got := rr.Header().Get("Location"); got != "https://example.com:8443/search?q=x" {
+		t.Fatalf("POST redirect location = %q", got)
+	}
+}
+
+func TestHTTPRedirectHandlerServesLoopbackHealthWithoutRedirect(t *testing.T) {
+	t.Setenv("DOMAIN", "example.com")
+	s := newTestServer(t)
+	h := s.httpRedirectHandler("443")
+	req := httptest.NewRequest(http.MethodGet, "http://example.com/server/healthz", nil)
+	req.RemoteAddr = "127.0.0.1:12345"
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code == http.StatusPermanentRedirect {
+		t.Fatalf("loopback health request redirected to %q", rr.Header().Get("Location"))
+	}
+}
+
 func TestHTTPRedirectHandler_DoesNotRedirectTor(t *testing.T) {
 	s := newTestServer(t)
 	s.appConfig.Server.Tor.OnionAddress = "vidveil-example.onion"
@@ -163,8 +192,21 @@ func TestHTTPRedirectHandler_DoesNotRedirectTor(t *testing.T) {
 	rr := httptest.NewRecorder()
 	h.ServeHTTP(rr, req)
 
-	if rr.Code == http.StatusMovedPermanently {
+	if rr.Code == http.StatusPermanentRedirect {
 		t.Fatalf("Tor request redirected to HTTPS: %q", rr.Header().Get("Location"))
+	}
+}
+
+func TestHTTPRedirectHandler_DoesNotRedirectI2P(t *testing.T) {
+	s := newTestServer(t)
+	s.appConfig.Server.I2P.Enabled = true
+	s.appConfig.Server.I2P.Address = "vidveil-example.b32.i2p"
+	h := s.httpRedirectHandler("443")
+	req := httptest.NewRequest("GET", "http://vidveil-example.b32.i2p/", nil)
+	response := httptest.NewRecorder()
+	h.ServeHTTP(response, req)
+	if response.Code == http.StatusPermanentRedirect {
+		t.Fatalf("I2P request redirected to HTTPS: %q", response.Header().Get("Location"))
 	}
 }
 
@@ -237,7 +279,7 @@ func TestHTTPRedirectServerHandlerRoutesTorThroughSingleLimit(t *testing.T) {
 	}
 }
 
-func TestServeHTTPRedirectOn_ServesRedirect(t *testing.T) {
+func TestServeHTTPRedirectOnKeepsLoopbackRequestsOnHTTP(t *testing.T) {
 	s := newTestServer(t)
 	s.SetSSLManager(&fakeTLSProvider{})
 
@@ -267,8 +309,8 @@ func TestServeHTTPRedirectOn_ServesRedirect(t *testing.T) {
 		_ = ln.Close()
 		t.Fatalf("HTTP GET failed: %v", err)
 	}
-	if resp.StatusCode != http.StatusMovedPermanently {
-		t.Fatalf("expected 301 from redirect server, got %d", resp.StatusCode)
+	if resp.StatusCode == http.StatusPermanentRedirect {
+		t.Fatalf("loopback request redirected to %q", resp.Header.Get("Location"))
 	}
 	_ = resp.Body.Close()
 	_ = ln.Close()

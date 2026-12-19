@@ -51,6 +51,7 @@ func TestProxyHostAllowlistIncludesEveryRegisteredEngine(t *testing.T) {
 }
 
 func TestProxyThumbnailPreservesPercentEscapesFromQuery(t *testing.T) {
+	usePublicProxyDNS(t)
 	h := &SearchHandler{appConfig: createTestConfig()}
 	thumbURL := "https://xvideos.com/thumb%20one.jpg?token=a%2Fb"
 	sum := sha256.Sum256([]byte(thumbURL))
@@ -295,6 +296,7 @@ func TestIsPrivateHost_PublicIP_False(t *testing.T) {
 }
 
 func TestIsPrivateHost_PublicDomain_False(t *testing.T) {
+	usePublicProxyDNS(t)
 	if isPrivateHost("example.com") {
 		t.Error("isPrivateHost(example.com): expected false")
 	}

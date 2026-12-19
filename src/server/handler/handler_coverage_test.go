@@ -499,14 +499,14 @@ func TestGetClientIP_XForwardedForSingle(t *testing.T) {
 	}
 }
 
-// TestGetClientIP_XForwardedForChain verifies the first IP in a chain is
-// returned when the immediate peer is a trusted proxy.
+// TestGetClientIP_XForwardedForChain trusts the nearest untrusted hop when the
+// immediate peer is a trusted proxy (AI.md PART 12 "Client IP Detection").
 func TestGetClientIP_XForwardedForChain(t *testing.T) {
 	req := httptest.NewRequest("GET", "/", nil)
 	req.RemoteAddr = "127.0.0.1:12345"
 	req.Header.Set("X-Forwarded-For", "1.2.3.4, 5.6.7.8")
-	if got := getClientIP(req); got != "1.2.3.4" {
-		t.Errorf("getClientIP XFF chain = %q, want %q", got, "1.2.3.4")
+	if got := getClientIP(req); got != "5.6.7.8" {
+		t.Errorf("getClientIP XFF chain = %q, want %q", got, "5.6.7.8")
 	}
 }
 
@@ -571,7 +571,7 @@ func TestNewServerHandler_NilConfig(t *testing.T) {
 	}
 }
 
-// TestAPIAbout_StatusOK verifies APIAbout returns 200 with ok:true and a name field.
+// TestAPIAbout_StatusOK verifies APIAbout returns 200 with the public About contract.
 func TestAPIAbout_StatusOK(t *testing.T) {
 	cfg := createTestConfig()
 	h := NewServerHandler(cfg)
@@ -593,8 +593,8 @@ func TestAPIAbout_StatusOK(t *testing.T) {
 	if !ok {
 		t.Fatal("APIAbout should return a data object")
 	}
-	if data["name"] == nil {
-		t.Error("APIAbout data should contain a name field")
+	if data["title"] == nil || data["content"] == nil || data["format"] != "markdown" {
+		t.Error("APIAbout data should contain title, content, and markdown format")
 	}
 }
 
@@ -653,6 +653,24 @@ func TestAPIContact_GetFormDescription(t *testing.T) {
 		if !strings.Contains(rr.Body.String(), field) {
 			t.Errorf("APIContact GET response missing %q: %s", field, rr.Body.String())
 		}
+	}
+}
+
+func TestAPIContact_HeadFormDescription(t *testing.T) {
+	cfg := createTestConfig()
+	cfg.Server.Pages.Contact.Enabled = true
+	h := NewServerHandler(cfg)
+	req := httptest.NewRequest(http.MethodHead, "/api/v1/server/contact", nil)
+	rr := httptest.NewRecorder()
+	h.APIContact(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("APIContact HEAD status = %d, want %d; body=%s", rr.Code, http.StatusOK, rr.Body.String())
+	}
+	if !strings.Contains(rr.Body.String(), contactFormTokenPlaceholder()) {
+		t.Errorf("APIContact HEAD descriptor omitted its non-issuance token placeholder: %s", rr.Body.String())
+	}
+	if got := rr.Header().Get("Cache-Control"); got != "no-store" {
+		t.Errorf("APIContact HEAD Cache-Control = %q, want no-store", got)
 	}
 }
 
@@ -793,22 +811,6 @@ func TestGetProxyClient_NilTorSvc(t *testing.T) {
 	}
 }
 
-// ── getUserIPForwardPreference nil torSvc ─────────────────────────────────────
-
-// TestGetUserIPForwardPreference_NilTorSvc verifies that false/"" is returned
-// when torSvc is nil.
-func TestGetUserIPForwardPreference_NilTorSvc(t *testing.T) {
-	h := &SearchHandler{appConfig: createTestConfig()}
-	req := httptest.NewRequest("GET", "/", nil)
-	ok, ip := h.getUserIPForwardPreference(req)
-	if ok {
-		t.Error("getUserIPForwardPreference() nil tor should return false")
-	}
-	if ip != "" {
-		t.Errorf("getUserIPForwardPreference() nil tor IP = %q, want empty", ip)
-	}
-}
-
 func TestGetAPIResponseFormat_TxtExtension(t *testing.T) {
 	req := httptest.NewRequest("GET", "/api/v1/search.txt?q=x", nil)
 	if got := getAPIResponseFormat(req); got != "text" {
@@ -878,12 +880,12 @@ func TestGetAPIResponseFormat_CurlUA(t *testing.T) {
 	}
 }
 
-// TestGetAPIResponseFormat_EmptyUA verifies empty User-Agent returns "text".
+// TestGetAPIResponseFormat_EmptyUA verifies empty User-Agent uses the JSON default.
 func TestGetAPIResponseFormat_EmptyUA(t *testing.T) {
 	req := httptest.NewRequest("GET", "/api/v1/search", nil)
 	req.Header.Set("User-Agent", "")
-	if got := getAPIResponseFormat(req); got != "text" {
-		t.Errorf("getAPIResponseFormat empty UA = %q, want text", got)
+	if got := getAPIResponseFormat(req); got != "json" {
+		t.Errorf("getAPIResponseFormat empty UA = %q, want json", got)
 	}
 }
 
@@ -1055,8 +1057,9 @@ func TestAPIVersion_Returns200WithOk(t *testing.T) {
 	if resp["ok"] != true {
 		t.Errorf("APIVersion ok = %v, want true", resp["ok"])
 	}
-	if resp["version"] == nil {
-		t.Error("APIVersion response missing 'version' field")
+	data, ok := resp["data"].(map[string]interface{})
+	if !ok || data["version"] == nil {
+		t.Error("APIVersion response missing data.version")
 	}
 }
 

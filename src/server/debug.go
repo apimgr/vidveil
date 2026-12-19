@@ -12,12 +12,16 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/apimgr/vidveil/src/common/httputil"
 	"github.com/apimgr/vidveil/src/common/i18n"
+	"github.com/apimgr/vidveil/src/common/servertiming"
 	"github.com/apimgr/vidveil/src/config"
 	"github.com/apimgr/vidveil/src/mode"
 	"github.com/apimgr/vidveil/src/server/handler"
+	"github.com/apimgr/vidveil/src/server/service/cache"
+	"github.com/apimgr/vidveil/src/server/service/database"
 	"github.com/apimgr/vidveil/src/server/service/urlvar"
 	"github.com/go-chi/chi/v5"
 )
@@ -29,37 +33,80 @@ func (s *Server) registerDebugRoutes(r chi.Router) {
 	}
 
 	r.Route("/debug", func(r chi.Router) {
-		r.Use(s.requireOperatorToken)
+		r.Group(func(r chi.Router) {
+			r.Use(s.debugPprofMiddleware)
+			r.Use(s.requireOperatorToken)
+			r.HandleFunc("/pprof/", pprof.Index)
+			r.HandleFunc("/pprof/cmdline", s.handleDebugCmdline)
+			r.HandleFunc("/pprof/profile", pprof.Profile)
+			r.HandleFunc("/pprof/symbol", pprof.Symbol)
+			r.HandleFunc("/pprof/trace", pprof.Trace)
+			r.Handle("/pprof/heap", pprof.Handler("heap"))
+			r.Handle("/pprof/goroutine", pprof.Handler("goroutine"))
+			r.Handle("/pprof/allocs", pprof.Handler("allocs"))
+			r.Handle("/pprof/block", pprof.Handler("block"))
+			r.Handle("/pprof/mutex", pprof.Handler("mutex"))
+			r.Handle("/pprof/threadcreate", pprof.Handler("threadcreate"))
+		})
 
-		// pprof endpoints
-		r.HandleFunc("/pprof/", pprof.Index)
-		r.HandleFunc("/pprof/cmdline", s.handleDebugCmdline)
-		r.HandleFunc("/pprof/profile", pprof.Profile)
-		r.HandleFunc("/pprof/symbol", pprof.Symbol)
-		r.HandleFunc("/pprof/trace", pprof.Trace)
-		r.Handle("/pprof/heap", pprof.Handler("heap"))
-		r.Handle("/pprof/goroutine", pprof.Handler("goroutine"))
-		r.Handle("/pprof/allocs", pprof.Handler("allocs"))
-		r.Handle("/pprof/block", pprof.Handler("block"))
-		r.Handle("/pprof/mutex", pprof.Handler("mutex"))
-		r.Handle("/pprof/threadcreate", pprof.Handler("threadcreate"))
-
-		// expvar
-		r.HandleFunc("/vars", s.handleDebugVars)
+		r.Group(func(r chi.Router) {
+			r.Use(s.debugRuntimeMiddleware)
+			r.Use(s.requireOperatorToken)
+			r.HandleFunc("/vars", s.handleDebugVars)
+		})
 
 		// Custom debug endpoints
-		r.Get("/config", s.handleDebugConfig)
-		r.Get("/routes", s.handleDebugRoutes)
-		r.Get("/cache", s.handleDebugCache)
-		r.Get("/db", s.handleDebugDB)
-		r.Get("/scheduler", s.handleDebugScheduler)
-		r.Get("/memory", s.handleDebugMemory)
-		r.Get("/goroutines", s.handleDebugGoroutines)
-		r.Get("/error500", s.handleDebugError500)
-		r.Get("/components", s.handleDebugComponents)
-		r.Get("/engines", s.handleDebugEngines)
-		r.Get("/engine/{name}", s.handleDebugEngine)
+		r.Group(func(r chi.Router) {
+			r.Use(s.requireOperatorToken)
+			r.Get("/config", s.handleDebugConfig)
+			r.Get("/routes", s.handleDebugRoutes)
+			r.Get("/cache", s.handleDebugCache)
+			r.Get("/db", s.handleDebugDB)
+			r.Get("/scheduler", s.handleDebugScheduler)
+			r.Get("/memory", s.handleDebugMemory)
+			r.Get("/goroutines", s.handleDebugGoroutines)
+			r.Get("/error500", s.handleDebugError500)
+			r.Get("/components", s.handleDebugComponents)
+			r.Get("/engines", s.handleDebugEngines)
+			r.Get("/engine/{name}", s.handleDebugEngine)
+		})
 	})
+}
+
+func (s *Server) debugPprofMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.appConfig != nil && !s.appConfig.Debug.Pprof {
+			http.NotFound(w, r)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) debugRuntimeMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.appConfig != nil && !s.appConfig.Debug.RuntimeEndpoints {
+			http.NotFound(w, r)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// ApplyDebugSettings updates process-wide runtime profiling according to the
+// configured debug opt-in and can be called after a successful config reload.
+func (s *Server) ApplyDebugSettings() {
+	if s == nil || s.appConfig == nil || !mode.IsDebugEnabled() {
+		runtime.SetBlockProfileRate(0)
+		runtime.SetMutexProfileFraction(0)
+		cache.SetDebugLogging(false)
+		database.SetDebugQueryLogging(false)
+		return
+	}
+	runtime.SetBlockProfileRate(s.appConfig.Debug.BlockProfileRate)
+	runtime.SetMutexProfileFraction(s.appConfig.Debug.MutexProfileFraction)
+	database.SetDebugQueryLogging(s.appConfig.Debug.LogQueries)
+	cache.SetDebugLogging(s.appConfig.Debug.LogCache)
 }
 
 func (s *Server) handleDebugCmdline(w http.ResponseWriter, r *http.Request) {
@@ -157,7 +204,10 @@ func (s *Server) handleDebugComponents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if err := tmpl.ExecuteTemplate(w, "components", view); err != nil {
+	started := time.Now()
+	err = tmpl.ExecuteTemplate(w, "components", view)
+	servertiming.AddRender(r.Context(), time.Since(started))
+	if err != nil {
 		return
 	}
 }
@@ -207,7 +257,7 @@ func (s *Server) handleDebugRoutes(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDebugCache(w http.ResponseWriter, r *http.Request) {
-	// Search results use the configurable API-response cache per AI.md PART 12.
+	// Search results use the configurable project cache TTL per AI.md PART 12.
 	stats := map[string]interface{}{
 		"type":   s.appConfig.Server.Cache.Type,
 		"status": "active",

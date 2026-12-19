@@ -24,16 +24,13 @@ func attachTestApplicationSecrets(t *testing.T, manager *MaintenanceManager) {
 	}
 	if err := db.Write(context.Background(), func(tx *sql.Tx) error {
 		if _, err := tx.Exec(`CREATE TABLE app_secrets (
-			key TEXT PRIMARY KEY,
+			name TEXT PRIMARY KEY,
 			value TEXT NOT NULL,
-			created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-			rotated_at DATETIME,
-			expires_at DATETIME,
-			previous_value TEXT
+			updated_at TEXT NOT NULL
 		)`); err != nil {
 			return err
 		}
-		_, err := tx.Exec(`INSERT INTO app_secrets (key, value) VALUES ('installation_secret', ?)`, base64.StdEncoding.EncodeToString([]byte("test installation secret with enough entropy")))
+		_, err := tx.Exec(`INSERT INTO app_secrets (name, value, updated_at) VALUES ('installation_secret', ?, CURRENT_TIMESTAMP)`, base64.StdEncoding.EncodeToString([]byte("test installation secret with enough entropy")))
 		return err
 	}); err != nil {
 		_ = db.Close()

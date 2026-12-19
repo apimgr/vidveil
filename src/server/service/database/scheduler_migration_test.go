@@ -101,13 +101,16 @@ func TestEnsureSchemaCreatesPersistentServerState(t *testing.T) {
 	}
 }
 
-func TestEnsureSchemaCreatesWeightedRateLimitsAndDropsRawCounters(t *testing.T) {
+func TestEnsureSchemaCreatesWeightedRateLimitsAndPreservesLegacyCounters(t *testing.T) {
 	manager, err := NewSchemaManager(filepath.Join(t.TempDir(), "server.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = manager.Close() }()
 	if _, err := manager.db.Exec(`CREATE TABLE rate_limit_counters (identity TEXT, class TEXT, occurred_at INTEGER)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.db.Exec(`INSERT INTO rate_limit_counters (identity, class, occurred_at) VALUES ('legacy', 'search', 1)`); err != nil {
 		t.Fatal(err)
 	}
 	if err := manager.EnsureSchema(); err != nil {
@@ -126,7 +129,14 @@ func TestEnsureSchemaCreatesWeightedRateLimitsAndDropsRawCounters(t *testing.T) 
 	if err := manager.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'rate_limit_counters'`).Scan(&legacyTables); err != nil {
 		t.Fatal(err)
 	}
-	if legacyTables != 0 {
-		t.Fatal("legacy raw identity counter table remains after migration")
+	if legacyTables != 1 {
+		t.Fatalf("legacy raw identity counter table count = %d, want 1", legacyTables)
+	}
+	var preserved int
+	if err := manager.db.QueryRow(`SELECT COUNT(*) FROM rate_limit_counters WHERE identity = 'legacy'`).Scan(&preserved); err != nil {
+		t.Fatal(err)
+	}
+	if preserved != 1 {
+		t.Fatalf("legacy raw identity counter rows = %d, want 1", preserved)
 	}
 }

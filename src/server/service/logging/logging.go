@@ -24,6 +24,7 @@ import (
 	"github.com/apimgr/vidveil/src/common/version"
 	"github.com/apimgr/vidveil/src/config"
 	"github.com/apimgr/vidveil/src/server/service/urlvar"
+	chiMiddleware "github.com/go-chi/chi/v5/middleware"
 )
 
 // RotationInterval represents time-based rotation intervals
@@ -264,8 +265,15 @@ func (rf *RotatingFile) rotate() error {
 			return fmt.Errorf("close log before rotation: %w", err)
 		}
 	}
+	rotatedPath := rf.rotatedFilePath()
+	if err := rf.renameCurrentLog(rotatedPath); err != nil {
+		return err
+	}
+	rf.scheduleRotatedLogCleanup(rotatedPath)
+	return rf.openCurrentLog()
+}
 
-	// Generate rotated filename with timestamp
+func (rf *RotatingFile) rotatedFilePath() string {
 	timestamp := time.Now().UTC().Format("20060102-150405")
 	if filepath.Base(rf.path) == "audit.log" {
 		timestamp = time.Now().UTC().Format("2006-01-02")
@@ -274,18 +282,20 @@ func (rf *RotatingFile) rotate() error {
 	if _, err := os.Stat(rotatedPath); err == nil {
 		rotatedPath += "-" + time.Now().UTC().Format("150405")
 	}
+	return rotatedPath
+}
 
-	// Rename current log to rotated name
+func (rf *RotatingFile) renameCurrentLog(rotatedPath string) error {
 	if err := os.Rename(rf.path, rotatedPath); err != nil {
-		// If rename fails, try to reopen original; keep the old handle on failure
-		// rather than storing a nil *os.File that later writes would panic on.
 		if f, openErr := os.OpenFile(rf.path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, rf.fileMode); openErr == nil {
 			rf.file = f
 		}
 		return err
 	}
+	return nil
+}
 
-	// Compress if enabled
+func (rf *RotatingFile) scheduleRotatedLogCleanup(rotatedPath string) {
 	if rf.compress {
 		go func() {
 			rf.compressFile(rotatedPath)
@@ -299,8 +309,9 @@ func (rf *RotatingFile) rotate() error {
 	} else if rf.keepCount > 0 || rf.keepDuration > 0 {
 		go rf.cleanupOldFiles()
 	}
+}
 
-	// Open new file
+func (rf *RotatingFile) openCurrentLog() error {
 	f, err := os.OpenFile(rf.path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, rf.fileMode)
 	if err != nil {
 		return err
@@ -854,6 +865,7 @@ type AppLogger struct {
 	// output name → format ("text", "logfmt", "json")
 	outputFormats       map[string]string
 	appConfig           *config.AppConfig
+	accessCustomWarn    sync.Once
 	auditPrevious       string
 	auditPath           string
 	auditAnchor         string
@@ -876,95 +888,9 @@ func NewAppLogger(appConfig *config.AppConfig) (*AppLogger, error) {
 		outputFormats: make(map[string]string),
 		appConfig:     appConfig,
 	}
-
-	// Parse log level
-	switch appConfig.Server.Logs.Level {
-	case "debug":
-		l.level = LevelDebug
-	case "info":
-		l.level = LevelInfo
-	case "warn":
-		l.level = LevelWarn
-	case "error":
-		l.level = LevelError
-	default:
-		l.level = LevelInfo
-	}
-
-	// Setup debug log — text format per PART 11
-	if appConfig.Server.Logs.Debug.Enabled && appConfig.Server.Logs.Debug.Filename != "" {
-		keep := appConfig.Server.Logs.Debug.Keep
-		if err := l.addFileOutput("debug", appConfig.Server.Logs.Debug.Filename, appConfig.Server.Logs.Debug.Rotate, "text", keep); err != nil {
-			return nil, fmt.Errorf("failed to open debug log: %w", err)
-		}
-	}
-
-	// Setup access log — apache combined format per PART 11
-	if appConfig.Server.Logs.Access.Enabled && appConfig.Server.Logs.Access.Filename != "" {
-		keep := appConfig.Server.Logs.Access.Keep
-		accessFmt := appConfig.Server.Logs.Access.Format
-		if accessFmt == "" {
-			accessFmt = "apache_combined"
-		}
-		if err := l.addFileOutput("access", appConfig.Server.Logs.Access.Filename, appConfig.Server.Logs.Access.Rotate, accessFmt, keep); err != nil {
-			return nil, fmt.Errorf("failed to open access log: %w", err)
-		}
-	}
-
-	// Setup server log — text format per PART 11
-	if appConfig.Server.Logs.Server.Enabled && appConfig.Server.Logs.Server.Filename != "" {
-		keep := appConfig.Server.Logs.Server.Keep
-		if err := l.addFileOutput("server", appConfig.Server.Logs.Server.Filename, appConfig.Server.Logs.Server.Rotate, "text", keep); err != nil {
-			return nil, fmt.Errorf("failed to open server log: %w", err)
-		}
-	}
-
-	// Setup error log — text format per PART 11
-	if appConfig.Server.Logs.Error.Enabled && appConfig.Server.Logs.Error.Filename != "" {
-		keep := appConfig.Server.Logs.Error.Keep
-		if err := l.addFileOutput("error", appConfig.Server.Logs.Error.Filename, appConfig.Server.Logs.Error.Rotate, "text", keep); err != nil {
-			return nil, fmt.Errorf("failed to open error log: %w", err)
-		}
-	}
-
-	// Setup audit log — JSON Lines format per PART 11
-	if appConfig.Server.Logs.Audit.Enabled && appConfig.Server.Logs.Audit.Filename != "" {
-		keep := appConfig.Server.Logs.Audit.Keep
-		if err := l.addFileOutput("audit", appConfig.Server.Logs.Audit.Filename, appConfig.Server.Logs.Audit.Rotate, "json", keep); err != nil {
-			return nil, fmt.Errorf("failed to open audit log: %w", err)
-		}
-		l.initializeAuditChain()
-		if l.auditGenesis {
-			l.Info("audit.log chain initialized at genesis", nil)
-		}
-	}
-
-	// Setup security log — fail2ban format by default per PART 11 (Security() writes directly)
-	if appConfig.Server.Logs.Security.Enabled && appConfig.Server.Logs.Security.Filename != "" {
-		keep := appConfig.Server.Logs.Security.Keep
-		secFmt := appConfig.Server.Logs.Security.Format
-		if secFmt == "" {
-			secFmt = "fail2ban"
-		}
-		if err := l.addFileOutput("security", appConfig.Server.Logs.Security.Filename, appConfig.Server.Logs.Security.Rotate, secFmt, keep); err != nil {
-			return nil, fmt.Errorf("failed to open security log: %w", err)
-		}
-	}
-
-	// Setup auth log — syslog RFC 3164 format per PART 11
-	if appConfig.Server.Logs.Auth.Enabled && appConfig.Server.Logs.Auth.Filename != "" {
-		keep := appConfig.Server.Logs.Auth.Keep
-		if err := l.addFileOutput("auth", appConfig.Server.Logs.Auth.Filename, appConfig.Server.Logs.Auth.Rotate, "syslog", keep); err != nil {
-			return nil, fmt.Errorf("failed to open auth log: %w", err)
-		}
-	}
-
-	// Setup app/project log — logfmt format per PART 11
-	if appConfig.Server.Logs.App.Enabled && appConfig.Server.Logs.App.Filename != "" {
-		keep := appConfig.Server.Logs.App.Keep
-		if err := l.addFileOutput("app", appConfig.Server.Logs.App.Filename, appConfig.Server.Logs.App.Rotate, "logfmt", keep); err != nil {
-			return nil, fmt.Errorf("failed to open app log: %w", err)
-		}
+	l.level = configuredLogLevel(appConfig)
+	if err := l.configureFileOutputs(appConfig); err != nil {
+		return nil, err
 	}
 	if err := l.startRemoteSinks(); err != nil {
 		l.Close()
@@ -974,11 +900,86 @@ func NewAppLogger(appConfig *config.AppConfig) (*AppLogger, error) {
 	return l, nil
 }
 
+func configuredLogLevel(appConfig *config.AppConfig) Level {
+	level := appConfig.Server.Logs.Level
+	if level == "" {
+		if appConfig.Server.Mode == "development" || appConfig.Server.Mode == "debug" {
+			level = "debug"
+		} else {
+			level = "info"
+		}
+	}
+	switch level {
+	case "debug":
+		return LevelDebug
+	case "warn":
+		return LevelWarn
+	case "error":
+		return LevelError
+	default:
+		return LevelInfo
+	}
+}
+
+func (l *AppLogger) configureFileOutputs(appConfig *config.AppConfig) error {
+	logs := appConfig.Server.Logs
+	outputs := []struct {
+		name, filename, rotate, format, keep string
+		enabled, compress                    bool
+	}{
+		{"debug", logs.Debug.Filename, logs.Debug.Rotate, "text", logs.Debug.Keep, logs.Debug.Enabled, logs.Compress},
+		{"access", logs.Access.Filename, logs.Access.Rotate, defaultLogFormat(logs.Access.Format, "apache_combined"), logs.Access.Keep, logs.Access.Enabled, logs.Compress},
+		{"server", logs.Server.Filename, logs.Server.Rotate, "text", logs.Server.Keep, logs.Server.Enabled, logs.Compress},
+		{"error", logs.Error.Filename, logs.Error.Rotate, "text", logs.Error.Keep, logs.Error.Enabled, logs.Compress},
+		{"security", logs.Security.Filename, logs.Security.Rotate, defaultLogFormat(logs.Security.Format, "fail2ban"), logs.Security.Keep, logs.Security.Enabled, logs.Compress},
+		{"auth", logs.Auth.Filename, logs.Auth.Rotate, "syslog", logs.Auth.Keep, logs.Auth.Enabled, logs.Compress},
+		{"app", logs.App.Filename, logs.App.Rotate, "logfmt", logs.App.Keep, logs.App.Enabled, logs.Compress},
+	}
+	for _, output := range outputs {
+		if err := l.addConfiguredOutput(output.name, output.filename, output.rotate, output.format, output.keep, output.compress, output.enabled); err != nil {
+			return err
+		}
+	}
+	return l.configureAuditOutput(appConfig)
+}
+
+func (l *AppLogger) addConfiguredOutput(name, filename, rotate, format, keep string, compress, enabled bool) error {
+	if !enabled || filename == "" {
+		return nil
+	}
+	if err := l.addFileOutput(name, filename, rotate, format, keep, compress); err != nil {
+		return fmt.Errorf("failed to open %s log: %w", name, err)
+	}
+	return nil
+}
+
+func (l *AppLogger) configureAuditOutput(appConfig *config.AppConfig) error {
+	audit := appConfig.Server.Logs.Audit
+	if err := l.addConfiguredOutput("audit", audit.Filename, audit.Rotate, "json", audit.Keep, auditLogCompression(appConfig.Server.Logs.Compress, audit.Compress), audit.Enabled); err != nil {
+		return err
+	}
+	if audit.Enabled && audit.Filename != "" {
+		l.initializeAuditChain()
+		if l.auditGenesis {
+			l.Info("audit.log chain initialized at genesis", nil)
+		}
+	}
+	return nil
+}
+
+func defaultLogFormat(format, fallback string) string {
+	if format != "" {
+		return format
+	}
+	return fallback
+}
+
 // addFileOutput adds a rotating file output per PART 11.
 // format controls how log() writes to this output ("text", "logfmt", "json").
-func (l *AppLogger) addFileOutput(name, path, rotate, format, keep string) error {
+func (l *AppLogger) addFileOutput(name, path, rotate, format, keep string, compress bool) error {
 	// Parse rotation config from string like "weekly,50MB" or "daily" or "100MB"
 	rotCfg := parseRotationString(rotate)
+	rotCfg.Compress = compress
 	rotCfg.Keep, rotCfg.KeepFor, rotCfg.KeepForever = parseKeepRetention(keep)
 
 	// Audit entries are private by default. System-mode group access is
@@ -1019,6 +1020,17 @@ func (l *AppLogger) addFileOutput(name, path, rotate, format, keep string) error
 		l.outputFormats[name] = format
 	}
 	return nil
+}
+
+func auditLogCompression(global bool, override string) bool {
+	switch override {
+	case "true":
+		return true
+	case "false":
+		return false
+	default:
+		return global
+	}
 }
 
 func (l *AppLogger) SetAuditFileMode(mode os.FileMode) error {
@@ -1216,6 +1228,15 @@ func (l *AppLogger) log(level Level, output string, message string, fields map[s
 	}
 
 	format := l.outputFormats[output]
+	line, ok := formatLogLine(format, level, ts, message, fields)
+	if !ok {
+		return
+	}
+	l.enqueueRemote(level, output, message, fields, now)
+	_, _ = w.Write([]byte(stripLogControl(line) + "\n"))
+}
+
+func formatLogLine(format string, level Level, ts, message string, fields map[string]interface{}) (string, bool) {
 	var line string
 	switch format {
 	case "logfmt":
@@ -1244,7 +1265,7 @@ func (l *AppLogger) log(level Level, output string, message string, fields map[s
 		}
 		data, err := json.Marshal(entry)
 		if err != nil {
-			return
+			return "", false
 		}
 		line = string(data)
 	default:
@@ -1263,9 +1284,7 @@ func (l *AppLogger) log(level Level, output string, message string, fields map[s
 		}
 		line = sb.String()
 	}
-
-	l.enqueueRemote(level, output, message, fields, now)
-	_, _ = w.Write([]byte(stripLogControl(line) + "\n"))
+	return line, true
 }
 
 // Debug logs a debug message
@@ -1292,8 +1311,8 @@ func (l *AppLogger) Error(message string, fields map[string]interface{}) {
 
 // apacheLog formats an access log line in Apache Combined Log Format per AI.md PART 11.
 // Format: %h %l %u %t "%r" %>s %b "%{Referer}i" "%{User-agent}i"
-// Example: 127.0.0.1 - - [10/Oct/2024:13:55:36 -0700] "GET /health HTTP/1.1" 200 2326 "-" "curl/7.64.1"
-func apacheLog(remoteAddr, method, path, proto, referer, userAgent string, status, size int) string {
+// Example: 127.0.0.1 - - [10/Oct/2024:13:55:36 -0700] "GET /health HTTP/1.1" 200 2326 "-" "curl/7.64.1" "request-id"
+func apacheLog(remoteAddr, method, path, proto, referer, userAgent string, status, size int, requestIDs ...string) string {
 	ts := time.Now().Format("02/Jan/2006:15:04:05 -0700")
 	if referer == "" {
 		referer = "-"
@@ -1304,63 +1323,55 @@ func apacheLog(remoteAddr, method, path, proto, referer, userAgent string, statu
 	if proto == "" {
 		proto = "HTTP/1.1"
 	}
-	return fmt.Sprintf("%s - - [%s] \"%s %s %s\" %d %d \"%s\" \"%s\"",
-		remoteAddr, ts, method, path, proto, status, size, referer, userAgent)
+	return fmt.Sprintf("%s - - [%s] \"%s %s %s\" %d %d \"%s\" \"%s\" %q",
+		remoteAddr, ts, method, path, proto, status, size, referer, userAgent, firstRequestID(requestIDs))
 }
 
 // nginxLog formats an access log line in Nginx Common Log Format per AI.md PART 11.
 // Format: %h %l %u %t "%r" %>s %b
-func nginxLog(remoteAddr, method, path, proto string, status, size int) string {
+func nginxLog(remoteAddr, method, path, proto string, status, size int, requestIDs ...string) string {
 	ts := time.Now().Format("02/Jan/2006:15:04:05 -0700")
 	if proto == "" {
 		proto = "HTTP/1.1"
 	}
-	return fmt.Sprintf("%s - - [%s] \"%s %s %s\" %d %d",
-		remoteAddr, ts, method, path, proto, status, size)
+	return fmt.Sprintf("%s - - [%s] \"%s %s %s\" %d %d %q",
+		remoteAddr, ts, method, path, proto, status, size, firstRequestID(requestIDs))
+}
+
+func firstRequestID(requestIDs []string) string {
+	if len(requestIDs) == 0 {
+		return ""
+	}
+	return requestIDs[0]
+}
+
+// AccessLogDetails contains request values used by PART 11 custom access formats.
+type AccessLogDetails struct {
+	Time       string
+	Date       string
+	Datetime   string
+	Query      string
+	Latency    string
+	LatencyMS  string
+	FQDN       string
+	TLSVersion string
+	Country    string
+	ASN        string
 }
 
 // Access logs an HTTP access log entry per AI.md PART 11.
-// Format is determined by the configured access log format (apache, nginx, json).
+// Format is determined by the configured access log format (apache, nginx, json, custom).
 // Default: apache (Apache Combined Log Format).
-func (l *AppLogger) Access(method, path, proto, remoteAddr, referer, userAgent string, status, size int) {
+func (l *AppLogger) Access(method, path, proto, remoteAddr, referer, userAgent string, status, size int, requestIDs ...string) {
+	l.AccessWithDetails(method, path, proto, remoteAddr, referer, userAgent, status, size, firstRequestID(requestIDs), AccessLogDetails{})
+}
+
+// AccessWithDetails writes one access entry with the request metadata used by custom formats.
+func (l *AppLogger) AccessWithDetails(method, path, proto, remoteAddr, referer, userAgent string, status, size int, requestID string, details AccessLogDetails) {
 	_, localOutputEnabled := l.outputs["access"]
 	referer = outsan.RedactURL(referer)
-
-	// Determine format from config
-	format := "apache"
-	if l.appConfig != nil {
-		format = strings.ToLower(l.appConfig.Server.Logs.Access.Format)
-	}
-
-	var line string
-	switch format {
-	case "nginx":
-		line = nginxLog(remoteAddr, method, path, proto, status, size)
-	case "json":
-		entry := LogEntry{
-			Timestamp: time.Now().UTC().Format(time.RFC3339),
-			Level:     "INFO",
-			Message:   "HTTP request",
-			Fields: map[string]interface{}{
-				"ip":     remoteAddr,
-				"method": method,
-				"path":   path,
-				"status": status,
-				"size":   size,
-				"ua":     userAgent,
-			},
-		}
-		data, err := json.Marshal(entry)
-		if err != nil {
-			return
-		}
-		line = string(data)
-	default:
-		// apache (default) per AI.md PART 11
-		line = apacheLog(remoteAddr, method, path, proto, referer, userAgent, status, size)
-	}
-
-	l.enqueueRemote(LevelInfo, "access", "HTTP request", map[string]interface{}{"method": method, "path": path, "status": status, "size": size}, time.Now())
+	line := l.accessLogLine(method, path, proto, remoteAddr, referer, userAgent, status, size, requestID, details)
+	l.enqueueRemote(LevelInfo, "access", "HTTP request", map[string]interface{}{"method": method, "path": path, "status": status, "size": size, "request_id": requestID}, time.Now())
 	if localOutputEnabled {
 		l.mu.Lock()
 		w := l.outputs["access"]
@@ -1368,6 +1379,90 @@ func (l *AppLogger) Access(method, path, proto, remoteAddr, referer, userAgent s
 		_, _ = w.Write([]byte("\n"))
 		l.mu.Unlock()
 	}
+}
+
+func (l *AppLogger) accessLogLine(method, path, proto, remoteAddr, referer, userAgent string, status, size int, requestID string, details AccessLogDetails) string {
+	format := "apache"
+	if l.appConfig != nil {
+		format = strings.ToLower(l.appConfig.Server.Logs.Access.Format)
+	}
+	switch format {
+	case "nginx":
+		return nginxLog(remoteAddr, method, path, proto, status, size, requestID)
+	case "json":
+		return jsonAccessLogLine(remoteAddr, method, path, status, size, userAgent, requestID)
+	case "custom":
+		return l.customAccessLogLine(method, path, proto, remoteAddr, referer, userAgent, status, size, requestID, details)
+	default:
+		return apacheLog(remoteAddr, method, path, proto, referer, userAgent, status, size, requestID)
+	}
+}
+
+func jsonAccessLogLine(remoteAddr, method, path string, status, size int, userAgent, requestID string) string {
+	entry := LogEntry{
+		Timestamp: time.Now().UTC().Format(time.RFC3339),
+		Level:     "INFO",
+		Message:   "HTTP request",
+		Fields: map[string]interface{}{
+			"ip":         remoteAddr,
+			"method":     method,
+			"path":       path,
+			"status":     status,
+			"size":       size,
+			"ua":         userAgent,
+			"request_id": requestID,
+		},
+	}
+	data, err := json.Marshal(entry)
+	if err != nil {
+		return ""
+	}
+	return string(data)
+}
+
+func (l *AppLogger) customAccessLogLine(method, path, proto, remoteAddr, referer, userAgent string, status, size int, requestID string, details AccessLogDetails) string {
+	custom := ""
+	if l.appConfig != nil {
+		custom = l.appConfig.Server.Logs.Access.Custom
+		if custom == "" {
+			custom = l.appConfig.Server.Logs.Defaults.Custom
+		}
+	}
+	if strings.TrimSpace(custom) == "" {
+		l.accessCustomWarn.Do(func() {
+			l.Warn("Custom log format is empty; using the default access format", map[string]interface{}{"kind": "access"})
+		})
+		return apacheLog(remoteAddr, method, path, proto, referer, userAgent, status, size, requestID)
+	}
+	return replaceAccessLogFields(custom, method, path, proto, remoteAddr, referer, userAgent, status, size, requestID, details)
+}
+
+func replaceAccessLogFields(custom, method, path, proto, remoteAddr, referer, userAgent string, status, size int, requestID string, details AccessLogDetails) string {
+	line := strings.NewReplacer(
+		"{time}", details.Time,
+		"{date}", details.Date,
+		"{datetime}", details.Datetime,
+		"{remote_ip}", remoteAddr,
+		"{method}", method,
+		"{path}", path,
+		"{query}", details.Query,
+		"{status}", strconv.Itoa(status),
+		"{bytes}", strconv.Itoa(size),
+		"{latency}", details.Latency,
+		"{latency_ms}", details.LatencyMS,
+		"{user_agent}", userAgent,
+		"{referer}", referer,
+		"{request_id}", requestID,
+		"{protocol}", proto,
+		"{fqdn}", details.FQDN,
+		"{tls_version}", details.TLSVersion,
+		"{country}", details.Country,
+		"{asn}", details.ASN,
+	).Replace(custom)
+	if !strings.Contains(custom, "{request_id}") {
+		line += " request_id=" + requestID
+	}
+	return line
 }
 
 // Audit logs an audit event in PART 11-compliant JSON Lines format.
@@ -1387,6 +1482,24 @@ func (l *AppLogger) Audit(event, actorID, actorType, actorIP, result string, det
 	if l.auditPrevious == "" {
 		l.auditPrevious = zeroAuditHash
 	}
+	entry, data, err := l.prepareAuditEntry(event, actorID, actorType, actorIP, result, details)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "audit.log entry preparation failed: %v\n", err)
+		l.mu.Unlock()
+		return
+	}
+	if err := l.appendAuditEntry(w, data); err != nil {
+		fmt.Fprintf(os.Stderr, "audit.log append failed: %v\n", err)
+		l.mu.Unlock()
+		return
+	}
+	l.enqueueRemote(LevelInfo, "audit", "audit event: "+event, map[string]interface{}{"event": event, "result": entry.Result, "actor_type": entry.Actor.Type, "actor_id": entry.Actor.ID, "details": entry.Details}, time.Now())
+	mirror := l.auditMirror
+	l.mu.Unlock()
+	l.finishAuditEntry(entry, event, mirror)
+}
+
+func (l *AppLogger) prepareAuditEntry(event, actorID, actorType, actorIP, result string, details map[string]interface{}) (AuditEntry, []byte, error) {
 	if details == nil {
 		details = make(map[string]interface{})
 	} else {
@@ -1398,9 +1511,7 @@ func (l *AppLogger) Audit(event, actorID, actorType, actorIP, result string, det
 	}
 	entryID, err := generateAuditID()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "audit.log ID generation failed: %v\n", err)
-		l.mu.Unlock()
-		return
+		return AuditEntry{}, nil, fmt.Errorf("generate audit ID: %w", err)
 	}
 	details["audit_id"] = entryID
 	actorType, actorID, actorIP = normalizeAuditActor(actorType, actorID, actorIP)
@@ -1428,10 +1539,12 @@ func (l *AppLogger) Audit(event, actorID, actorType, actorIP, result string, det
 
 	data, err := json.Marshal(entry)
 	if err != nil {
-		l.mu.Unlock()
-		return
+		return AuditEntry{}, nil, fmt.Errorf("marshal audit entry: %w", err)
 	}
+	return entry, data, nil
+}
 
+func (l *AppLogger) appendAuditEntry(w io.Writer, data []byte) error {
 	line := append(data, '\n')
 	n, writeErr := w.Write(line)
 	if writeErr == nil && n == len(line) {
@@ -1442,14 +1555,10 @@ func (l *AppLogger) Audit(event, actorID, actorType, actorIP, result string, det
 	} else if writeErr == nil {
 		writeErr = io.ErrShortWrite
 	}
-	if writeErr != nil {
-		fmt.Fprintf(os.Stderr, "audit.log append failed: %v\n", writeErr)
-		l.mu.Unlock()
-		return
-	}
-	l.enqueueRemote(LevelInfo, "audit", "audit event: "+event, map[string]interface{}{"event": event, "result": result, "actor_type": actorType, "actor_id": actorID, "details": entry.Details}, time.Now())
-	mirror := l.auditMirror
-	l.mu.Unlock()
+	return writeErr
+}
+
+func (l *AppLogger) finishAuditEntry(entry AuditEntry, event string, mirror func(AuditEntry) error) {
 	if mirror != nil && event != "audit.mirror_failed" {
 		if err := mirror(entry); err != nil {
 			l.Audit("audit.mirror_failed", "", "system", "", "failure", map[string]interface{}{"failed_audit_id": entry.ID, "error": err.Error()})
@@ -1557,50 +1666,46 @@ func (l *AppLogger) Auth(user, remoteAddr, result, reason string) {
 func (l *AppLogger) Security(event, remoteAddr string, details map[string]interface{}) {
 	w, ok := l.outputs["security"]
 	if !ok {
-		// Fall back to server log so the event is never silently dropped.
-		// The output name must be one that actually exists — "security" is
-		// absent by definition here, and log() silently returns for an
-		// unknown output, which dropped the event entirely.
-		fields := map[string]interface{}{"remote_addr": MaskIP(remoteAddr)}
-		for k, v := range SanitizeLogFields(details) {
-			fields[k] = v
-		}
-		l.log(LevelWarn, "server", "security: "+event, fields)
-		l.log(LevelWarn, "app", "security: "+event, fields)
+		l.logSecurityFallback(event, remoteAddr, details)
 		return
 	}
 
-	format := "fail2ban"
-	if l.appConfig != nil {
-		format = l.appConfig.Server.Logs.Security.Format
-		if format == "" {
-			format = "fail2ban"
-		}
-	}
-
+	format := l.securityLogFormat()
 	maskedIP := MaskIP(remoteAddr)
-	ts := time.Now().Format("2006-01-02T15:04:05-07:00")
+	line := l.securityLogLine(format, event, maskedIP, details, time.Now())
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	_, _ = w.Write([]byte(stripLogControl(line) + "\n"))
+	l.enqueueRemote(LevelWarn, "security", "security event: "+event, map[string]interface{}{"event": event, "remote_addr": maskedIP, "details": details}, time.Now())
+}
 
-	var line string
+func (l *AppLogger) securityLogLine(format, event, maskedIP string, details map[string]interface{}, at time.Time) string {
+	timestamp := at.Format("2006-01-02T15:04:05-07:00")
 	switch format {
 	case "fail2ban":
 		// "YYYY-MM-DDTHH:MM:SS±HH:MM [security] <event description> from <ip>"
-		line = fmt.Sprintf("%s [security] %s from %s", ts, event, maskedIP)
+		return fmt.Sprintf("%s [security] %s from %s", timestamp, event, maskedIP)
 	case "syslog":
-		host, _ := os.Hostname()
-		line = fmt.Sprintf("%s %s vidveil[%d]: security: event=%s ip=%s",
-			ts, host, os.Getpid(), event, maskedIP)
+		syslog := config.DefaultAppConfig().Server.Logs.Remote.Syslog
+		if l.appConfig != nil {
+			syslog = l.appConfig.Server.Logs.Remote.Syslog
+		}
+		return formatRFC5424(syslog, remoteLogEvent{
+			timestamp: at, level: "warn", category: "security",
+			message: "security event: " + event,
+			fields:  map[string]interface{}{"event": event, "remote_addr": maskedIP, "details": SanitizeLogFields(details)},
+		})
 	case "json":
 		entry := map[string]interface{}{
-			"time":    ts,
+			"time":    timestamp,
 			"event":   event,
 			"ip":      maskedIP,
 			"details": SanitizeLogFields(details),
 		}
 		b, _ := json.Marshal(entry)
-		line = string(b)
+		return string(b)
 	case "text":
-		line = fmt.Sprintf("%s [WARN] security event=%s ip=%s", ts, event, maskedIP)
+		return fmt.Sprintf("%s [WARN] security event=%s ip=%s", timestamp, event, maskedIP)
 	case "cef":
 		// Common Event Format per AI.md PART 11: "CEF:0|Vendor|Product|Version|
 		// SignatureID|Name|Severity|extensions" for SIEM tools (ArcSight, Splunk).
@@ -1608,16 +1713,27 @@ func (l *AppLogger) Security(event, remoteAddr string, details map[string]interf
 		// legal in CEF. Header fields (signature, name) are escaped with "\|" so
 		// an event name can never forge a header boundary.
 		ext := cefExtensions(maskedIP, details)
-		line = fmt.Sprintf("CEF:0|vidveil|vidveil|%s|%s|%s|5|%s",
+		return fmt.Sprintf("CEF:0|vidveil|vidveil|%s|%s|%s|5|%s",
 			cefVersion(), cefHeaderEscape(event), cefHeaderEscape(event), ext)
 	default:
-		line = fmt.Sprintf("%s [security] %s from %s", ts, event, maskedIP)
+		return fmt.Sprintf("%s [security] %s from %s", timestamp, event, maskedIP)
 	}
+}
 
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	_, _ = w.Write([]byte(stripLogControl(line) + "\n"))
-	l.enqueueRemote(LevelWarn, "security", "security event: "+event, map[string]interface{}{"event": event, "remote_addr": maskedIP, "details": details}, time.Now())
+func (l *AppLogger) securityLogFormat() string {
+	if l.appConfig != nil && l.appConfig.Server.Logs.Security.Format != "" {
+		return l.appConfig.Server.Logs.Security.Format
+	}
+	return "fail2ban"
+}
+
+func (l *AppLogger) logSecurityFallback(event, remoteAddr string, details map[string]interface{}) {
+	fields := map[string]interface{}{"remote_addr": MaskIP(remoteAddr)}
+	for key, value := range SanitizeLogFields(details) {
+		fields[key] = value
+	}
+	l.log(LevelWarn, "server", "security: "+event, fields)
+	l.log(LevelWarn, "app", "security: "+event, fields)
 }
 
 // AccessLogMiddleware creates middleware for access logging
@@ -1702,6 +1818,7 @@ func (m *AccessLogMiddleware) Handler(next http.Handler) http.Handler {
 			r.UserAgent(),
 			wrapped.status,
 			wrapped.size,
+			chiMiddleware.GetReqID(r.Context()),
 		)
 	})
 }

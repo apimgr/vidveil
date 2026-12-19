@@ -50,7 +50,7 @@
         <h2 class="section-card-title" id="privacy-browser-storage">{{ t "privacy.browser_only" }}</h2>
         <p>{{ t "privacy.browser_only_intro" }}</p>
         <ul><li><code>vidveil_history</code> — {{ t "privacy.storage_history" }}</li></ul>
-        <p>{{ t "privacy.browser_only_manage" }} <a href="{{ path "/server/preferences" }}">{{ t "privacy.preferences_link" }}</a> {{ t "privacy.browser_only_erase" }}</p>
+        <p>{{ t "privacy.browser_only_manage" }}</p>
         <h3>{{ t "privacy.favorites" }}</h3>
         <p>{{ t "privacy.favorites_body_1" }} <a href="{{ path "/favorites" }}">{{ t "privacy.favorites_link" }}</a> {{ t "privacy.favorites_body_2" }}</p>
     </section>
@@ -63,15 +63,14 @@
             <li><strong>{{ t "privacy.cookie_content_ack" }}</strong> — {{ t "privacy.cookie_content_ack_desc" }}</li>
             <li>{{ t "privacy.cookie_ui_preferences" }}</li>
             <li>{{ t "privacy.cookie_app_preferences" }}</li>
-            <li><strong>{{ t "privacy.cookie_geo" }}</strong> (<code>forward_ip</code>) — {{ t "privacy.cookie_geo_desc" }}</li>
             <li><strong>{{ t "privacy.cookie_visitor" }}</strong> (<code>vidveil_owner_token_ab5213f6</code>) — {{ t "privacy.cookie_visitor_desc" }}</li>
         </ul>
         <h3>{{ t "privacy.cookie_categories" }}</h3>
         <ul>
-            {{if .Privacy.Cookies.Essential.Enabled}}<li><strong>{{ t "privacy.cookie_essential" }}</strong> — {{ .Privacy.Cookies.Essential.Description }}</li>{{end}}
-            {{if .Privacy.Cookies.Preferences.Enabled}}<li><strong>{{ t "privacy.cookie_preferences" }}</strong> — {{ .Privacy.Cookies.Preferences.Description }}</li>{{end}}
-            {{if .Privacy.Cookies.Analytics.Enabled}}
-            <li><strong>{{ t "privacy.cookie_analytics" }}</strong> — {{ .Privacy.GetAnalyticsDescription }}</li>
+            <li><strong>{{ t "privacy.cookie_essential" }}</strong> — {{ t "privacy.cookies.essential" }}</li>
+            {{if .Privacy.Cookies.PreferencesEnabled}}<li><strong>{{ t "privacy.cookie_preferences" }}</strong> — {{ t "privacy.cookies.preferences" }}</li>{{end}}
+            {{if .Privacy.Cookies.AnalyticsEnabled}}
+            <li><strong>{{ t "privacy.cookie_analytics" }}</strong> — {{ .Privacy.GetAnalyticsDescription .Lang }}</li>
             {{else}}
             <li><strong>{{ t "privacy.cookie_analytics" }}</strong> — {{ t "privacy.analytics_none" }}</li>
             {{end}}
@@ -113,7 +112,7 @@
 
     <section class="section-card" aria-labelledby="privacy-retention">
         <h2 class="section-card-title" id="privacy-retention">{{ t "privacy.retention" }}</h2>
-        <p>{{ tf "privacy.retention_period" "period" .Privacy.Retention.Period }}</p>
+        <p>{{ .Privacy.GetRetentionPeriod .Lang }}</p>
     </section>
     <section class="section-card" aria-labelledby="privacy-rights">
         <h2 class="section-card-title" id="privacy-rights">{{ t "privacy.your_rights" }}</h2>
@@ -147,7 +146,7 @@
         <div class="table-wrapper">
             <table class="data-table">
                 <thead><tr><th scope="col">{{ t "privacy.tp_name" }}</th><th scope="col">{{ t "privacy.tp_purpose" }}</th><th scope="col">{{ t "privacy.tp_data" }}</th><th scope="col">{{ t "privacy.tp_policy" }}</th></tr></thead>
-                <tbody>{{range .Privacy.ThirdParty.Services}}<tr><td>{{ .Name }}</td><td>{{ .Purpose }}</td><td>{{ .DataSent }}</td><td>{{if .PolicyURL}}{{if $.TorRequest}}{{.PolicyURL}}{{else}}<a href="{{ .PolicyURL }}" rel="noopener noreferrer">{{ t "privacy.tp_policy" }}</a>{{end}}{{else}}—{{end}}</td></tr>{{end}}</tbody>
+                <tbody>{{range .Privacy.ThirdParty.Services}}<tr><td>{{ .Name }}</td><td>{{ .Purpose }}</td><td>{{ .DataSent }}</td><td>{{if .PolicyURL}}{{if overlayRequest}}{{.PolicyURL}}{{else}}<a href="{{ .PolicyURL }}" rel="noopener noreferrer">{{ t "privacy.tp_policy" }}</a>{{end}}{{else}}—{{end}}</td></tr>{{end}}</tbody>
             </table>
         </div>
         {{else}}
@@ -172,12 +171,17 @@
         </form>
         {{end}}
     </section>
+    {{else}}
+    <section class="section-card" aria-labelledby="privacy-ccpa-notice">
+        <h2 class="section-card-title" id="privacy-ccpa-notice">{{ t "privacy.ccpa_title" }}</h2>
+        <p>{{ t "privacy.summary_not_sold_desc" }}</p>
+    </section>
     {{end}}
 
     <section class="section-card" aria-labelledby="privacy-contact">
         <h2 class="section-card-title" id="privacy-contact">{{ t "privacy.dpo" }}</h2>
         {{if .DPOEmail}}
-        <p>{{if .DPOName}}{{ .DPOName }} — {{end}}<a href="mailto:{{ .DPOEmail }}">{{ .DPOEmail }}</a></p>
+        <p>{{if .DPOName}}{{ .DPOName }} — {{end}}<a class="long-string" href="mailto:{{ .DPOEmail }}">{{ .DPOEmail }}</a></p>
         {{else}}
         <p>{{ t "dpo.no_email" }} <a href="{{ path "/server/security" }}">{{ t "security.title" }}</a>.</p>
         {{end}}

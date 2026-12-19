@@ -62,6 +62,80 @@ func TestDoAPIRequestRejectsUnsafeInput(t *testing.T) {
 	}
 }
 
+func TestDoAPIRequestRetriesIdempotentTransientResponses(t *testing.T) {
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		requests++
+		if request.Method != http.MethodGet {
+			t.Errorf("request method = %q, want GET", request.Method)
+		}
+		if requests < 3 {
+			writer.Header().Set("Retry-After", "0")
+			writer.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		writer.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+
+	client := NewAPIClient(server.URL, "", 5, "v1")
+	client.SetRetryPolicy(2, 0)
+	response, err := client.DoAPIRequest(http.MethodGet, "/api/v1/stats", nil)
+	if err != nil {
+		t.Fatalf("DoAPIRequest(): %v", err)
+	}
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusNoContent {
+		t.Fatalf("status = %d, want %d", response.StatusCode, http.StatusNoContent)
+	}
+	if requests != 3 {
+		t.Fatalf("request count = %d, want 3", requests)
+	}
+}
+
+func TestDoAPIRequestDoesNotRetryNonIdempotentPost(t *testing.T) {
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		requests++
+		writer.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer server.Close()
+
+	client := NewAPIClient(server.URL, "", 5, "v1")
+	client.SetRetryPolicy(3, 0)
+	response, err := client.DoAPIRequest(http.MethodPost, "/api/v1/search", strings.NewReader(`{"query":"test"}`))
+	if err != nil {
+		t.Fatalf("DoAPIRequest(): %v", err)
+	}
+	_ = response.Body.Close()
+	if requests != 1 {
+		t.Fatalf("request count = %d, want 1", requests)
+	}
+}
+
+func TestAutodiscoverReadsOnlyDocumentedMetadataEnvelope(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.URL.Path != "/api/autodiscover" {
+			t.Errorf("request path = %q, want /api/autodiscover", request.URL.Path)
+		}
+		writer.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(writer, `{"ok":true,"data":{"name":"vidveil","version":"1.2.3","api":{"current_version":"v1"},"urls":["https://vidveil.example.test"],"cli_versions":{}}}`)
+	}))
+	defer server.Close()
+
+	client := NewAPIClient(server.URL, "", 5, "v1")
+	discovery, err := client.Autodiscover()
+	if err != nil {
+		t.Fatalf("Autodiscover(): %v", err)
+	}
+	if !discovery.Ok || discovery.Name != "vidveil" || discovery.Version != "1.2.3" || discovery.API.CurrentVersion != "v1" {
+		t.Fatalf("Autodiscover() = %+v, want documented VidVeil metadata", discovery)
+	}
+	if len(discovery.URLs) != 1 || discovery.URLs[0] != "https://vidveil.example.test" {
+		t.Fatalf("Autodiscover() URLs = %v, want the documented public origin", discovery.URLs)
+	}
+}
+
 func TestDoAPIRequestCanStreamBinaryResponse(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/octet-stream")

@@ -34,7 +34,8 @@ var sharedCSSClasses = map[string]bool{
 	"empty-state-title": true, "empty-state-lg": true, "empty-state-xl": true,
 	"feature-list": true, "feature-enabled": true, "feature-disabled": true,
 	"footer-i2p": true, "footer-onion": true, "form-actions": true,
-	"form-group": true, "form-group-error": true, "form-group-help": true,
+	"preferences-reset-action": true,
+	"form-group":               true, "form-group-error": true, "form-group-help": true,
 	"form-group-label": true, "form-group--error": true,
 	"form-group--success": true, "grid": true, "header": true,
 	"hub-desc": true, "hub-item": true, "hub-link": true, "hub-list": true,
@@ -45,7 +46,8 @@ var sharedCSSClasses = map[string]bool{
 	"modal-actions": true, "modal-body": true, "nav-checkbox": true,
 	"nav-close": true, "nav-link": true, "nav-links": true,
 	"nav-overlay": true, "nav-panel": true, "nav-toggle": true,
-	"page-header": true, "policy-link": true, "section-card": true, "section-card-title": true,
+	"page-header": true, "page-header--hero": true, "page-lead": true, "page-title": true,
+	"policy-link": true, "section-card": true, "section-card-title": true,
 	"section-card--flush": true, "site-banner": true,
 	"site-banner-close": true, "site-banner-dismiss": true,
 	"site-banner-error": true, "site-banner-icon": true,
@@ -81,6 +83,7 @@ var sharedCSSClasses = map[string]bool{
 	"status-neutral": true, "status-ok": true, "status-text": true,
 	"status-warning": true, "theme-toggle-form": true,
 	"uuid": true, "sidebar": true,
+	"search-form--lead": true, "search-form-row": true, "search-form-input": true,
 	"swagger-ui": true, "opblock": true, "scheme-container": true,
 	"model-box": true, "info": true, "title": true, "opblock-tag": true,
 	"parameter__name": true, "response-col_status": true, "topbar": true,
@@ -138,6 +141,46 @@ func TestEmbeddedProjectStylesheetsFollowCSSArchitecture(t *testing.T) {
 				t.Error(issue)
 			}
 		})
+	}
+}
+
+func TestPublicFormPagesUseCanonicalButtonVariants(t *testing.T) {
+	paths := []string{
+		"template/page/age-verify.tmpl",
+		"template/nojs/age-verify.tmpl",
+		"template/page/preferences.tmpl",
+		"template/nojs/preferences.tmpl",
+	}
+	for _, path := range paths {
+		body, err := embeddedFS.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		classes := regexp.MustCompile(`class="([^"]+)"`).FindAllStringSubmatch(string(body), -1)
+		for _, attribute := range classes {
+			for _, className := range strings.Fields(attribute[1]) {
+				switch className {
+				case "btn-yes", "btn-no", "btn-danger--outline", "primary", "secondary":
+					t.Errorf("%s uses non-canonical button class %q", path, className)
+				}
+			}
+		}
+		buttons := regexp.MustCompile(`(?is)<(?:button|a)\b[^>]*\bclass="([^"]+)"[^>]*>`).FindAllStringSubmatch(string(body), -1)
+		for _, button := range buttons {
+			classes := strings.Fields(button[1])
+			hasBase := false
+			hasVariant := false
+			for _, className := range classes {
+				hasBase = hasBase || className == "btn"
+				switch className {
+				case "btn-primary", "btn-secondary", "btn-danger", "btn-ghost", "btn-icon":
+					hasVariant = true
+				}
+			}
+			if hasVariant && !hasBase {
+				t.Errorf("%s has a button variant without the .btn base class: %q", path, button[1])
+			}
+		}
 	}
 }
 

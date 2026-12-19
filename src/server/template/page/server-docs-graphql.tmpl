@@ -10,18 +10,30 @@
     </header>
     <section class="section-card" aria-labelledby="graphiql-heading">
         <h2 class="section-card-title" id="graphiql-heading">{{ t "help.graphiql_link" }}</h2>
-        <div id="graphiql" data-graphql-url="{{.DocsEndpointURL}}" aria-label="{{ t "help.graphiql_link" }}"></div>
+        {{if .TextBrowser}}
+        <form method="get" action="{{.DocsEndpointURL}}">
+            <div class="form-group">
+                <label class="form-group-label" for="graphql-query">{{ t "tui.query" }}</label>
+                <textarea class="textarea" id="graphql-query" name="query" required></textarea>
+            </div>
+            <button class="btn btn-primary" type="submit">{{ t "action.submit" }}</button>
+        </form>
+        {{else}}
+        <div id="graphiql" data-graphql-url="{{.DocsEndpointURL}}" data-accessible-label="{{ t "help.graphiql_link" }}" aria-label="{{ t "help.graphiql_link" }}"></div>
+        {{end}}
     </section>
-    <noscript>
+    {{if not .TextBrowser}}<noscript>
         <section class="section-card" aria-labelledby="graphiql-nojs-heading">
             <h2 class="section-card-title" id="graphiql-nojs-heading">{{ t "help.graphiql_link" }}</h2>
             <p>{{ t "docs.javascript_required" }}</p>
             <p><a href="{{.DocsEndpointURL}}">{{ t "help.graphiql_link" }}</a></p>
         </section>
-    </noscript>
+    </noscript>{{end}}
 </div>
+{{if not .TextBrowser}}
 <script src="{{ asset "/static/vendor/graphiql/react.production.min.js" }}" defer></script>
 <script src="{{ asset "/static/vendor/graphiql/react-dom.production.min.js" }}" defer></script>
 <script src="{{ asset "/static/vendor/graphiql/graphiql.min.js" }}" defer></script>
 <script src="{{ asset "/static/js/docs-graphql.js" }}" defer></script>
+{{end}}
 {{end}}

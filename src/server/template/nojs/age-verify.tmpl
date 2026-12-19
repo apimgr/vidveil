@@ -5,8 +5,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="referrer" content="no-referrer">
-    <meta name="robots" content="noindex,nofollow">
-    <title>{{.Title}}</title>
+    {{template "public/seo-head" .}}
     <link rel="stylesheet" href="{{ asset "/static/css/common.css" }}">
     <link rel="stylesheet" href="{{ runtimeStylesheet }}">
     <link rel="stylesheet" href="{{ asset "/static/css/components.css" }}">
@@ -28,9 +27,9 @@
             <div class="age-buttons">
                 <form method="POST" action="{{ path "/age-verify" }}" class="inline-form"><input type="hidden" name="redirect" value="{{.Redirect}}">
                     {{if .CSRFToken}}<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">{{end}}
-                    <button type="submit" class="btn-yes">{{ t "age_verify.confirm_button" }}</button>
+                    <button type="submit" class="btn btn-primary">{{ t "age_verify.confirm_button" }}</button>
                 </form>
-                <a href="https://www.google.com" class="btn-no">{{ t "age_verify.exit" }}</a>
+                {{if not overlayRequest}}<a href="https://www.google.com" class="btn btn-secondary">{{ t "age_verify.exit" }}</a>{{end}}
             </div>
             <p class="legal">
                 {{ t "age_verify.legal" }}
@@ -38,6 +37,7 @@
         </div>
     </main>
     {{template "public/footer" .}}
+    {{template "public/scripts" .}}
 </body>
 </html>
 {{end}}

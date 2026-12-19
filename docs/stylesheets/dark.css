@@ -33,7 +33,7 @@
   --md-primary-bg-color--light: var(--dark-text);
 
   --md-accent-fg-color: var(--dark-accent-pink);
-  --md-accent-fg-color--transparent: rgba(255, 121, 198, 0.1);
+  --md-accent-fg-color--transparent: rgba(255, 179, 217, 0.1);
   --md-accent-bg-color: var(--dark-accent-pink);
 
   --md-code-fg-color: var(--dark-text);
@@ -123,7 +123,7 @@
 
 [data-md-color-scheme="slate"] .md-typeset .admonition-title,
 [data-md-color-scheme="slate"] .md-typeset summary {
-  background-color: rgba(189, 147, 249, 0.1);
+  background-color: rgba(224, 199, 255, 0.1);
 }
 
 /* Note admonition */
@@ -160,7 +160,7 @@
 [data-md-color-scheme="slate"] .md-typeset .error > .admonition-title,
 [data-md-color-scheme="slate"] .md-typeset .danger > summary,
 [data-md-color-scheme="slate"] .md-typeset .error > summary {
-  background-color: rgba(255, 85, 85, 0.1);
+  background-color: rgba(255, 179, 179, 0.1);
 }
 
 /* Tip/Success admonition */

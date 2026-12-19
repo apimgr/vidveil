@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: MIT
 // AI.md PART 28: Coverage tests for engines and bangs output functions.
-// Tests OutputEnginesAsJSON, OutputEnginesAsYAML, OutputEnginesAsPlain,
-// OutputEnginesAsTable, PrintEnginesCommandHelp, OutputBangsAsJSON,
-// OutputBangsAsYAML, OutputBangsAsCSV, OutputBangsAsPlain, OutputBangsAsTable,
+// Tests OutputEnginesAsJSON, OutputEnginesAsPlain, OutputEnginesAsTable,
+// PrintEnginesCommandHelp, OutputBangsAsJSON, OutputBangsAsPlain, OutputBangsAsTable,
 // PrintBangsCommandHelp.
 package cmd
 
@@ -62,19 +61,6 @@ func TestOutputEnginesAsJSON_NoPanic(t *testing.T) {
 func TestOutputEnginesAsJSON_Empty(t *testing.T) {
 	if err := OutputEnginesAsJSON([]EngineInfo{}); err != nil {
 		t.Errorf("OutputEnginesAsJSON empty: unexpected error: %v", err)
-	}
-}
-
-// ── OutputEnginesAsYAML ────────────────────────────────────────────────────────
-
-func TestOutputEnginesAsYAML_NoPanic(t *testing.T) {
-	defer func() {
-		if r := recover(); r != nil {
-			t.Errorf("OutputEnginesAsYAML panicked: %v", r)
-		}
-	}()
-	if err := OutputEnginesAsYAML(sampleEngineInfos()); err != nil {
-		t.Errorf("OutputEnginesAsYAML: unexpected error: %v", err)
 	}
 }
 
@@ -154,33 +140,6 @@ func TestOutputBangsAsJSON_NoPanic(t *testing.T) {
 func TestOutputBangsAsJSON_Empty(t *testing.T) {
 	if err := OutputBangsAsJSON([]BangInfo{}); err != nil {
 		t.Errorf("OutputBangsAsJSON empty: unexpected error: %v", err)
-	}
-}
-
-// ── OutputBangsAsYAML ─────────────────────────────────────────────────────────
-
-func TestOutputBangsAsYAML_NoPanic(t *testing.T) {
-	if err := OutputBangsAsYAML(sampleBangInfos()); err != nil {
-		t.Errorf("OutputBangsAsYAML: unexpected error: %v", err)
-	}
-}
-
-// ── OutputBangsAsCSV ──────────────────────────────────────────────────────────
-
-func TestOutputBangsAsCSV_NoPanic(t *testing.T) {
-	defer func() {
-		if r := recover(); r != nil {
-			t.Errorf("OutputBangsAsCSV panicked: %v", r)
-		}
-	}()
-	if err := OutputBangsAsCSV(sampleBangInfos()); err != nil {
-		t.Errorf("OutputBangsAsCSV: unexpected error: %v", err)
-	}
-}
-
-func TestOutputBangsAsCSV_Empty(t *testing.T) {
-	if err := OutputBangsAsCSV([]BangInfo{}); err != nil {
-		t.Errorf("OutputBangsAsCSV empty: unexpected error: %v", err)
 	}
 }
 

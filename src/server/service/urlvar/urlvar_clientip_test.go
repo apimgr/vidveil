@@ -43,9 +43,9 @@ func TestResolveClientIP_TrustedPeerHeaderPriority(t *testing.T) {
 		want    string
 	}{
 		{
-			name:    "cf-connecting-ip wins over all",
+			name:    "x-forwarded-for is the first auto header",
 			headers: map[string]string{"CF-Connecting-IP": "1.1.1.1", "True-Client-IP": "2.2.2.2", "X-Real-IP": "3.3.3.3", "X-Forwarded-For": "4.4.4.4", "X-Client-IP": "5.5.5.5"},
-			want:    "1.1.1.1",
+			want:    "4.4.4.4",
 		},
 		{
 			name:    "true-client-ip wins when no cf",
@@ -53,12 +53,12 @@ func TestResolveClientIP_TrustedPeerHeaderPriority(t *testing.T) {
 			want:    "2.2.2.2",
 		},
 		{
-			name:    "x-real-ip wins when no cf/true",
+			name:    "x-forwarded-for wins before x-real-ip",
 			headers: map[string]string{"X-Real-IP": "3.3.3.3", "X-Forwarded-For": "4.4.4.4"},
-			want:    "3.3.3.3",
+			want:    "4.4.4.4",
 		},
 		{
-			name:    "x-forwarded-for leftmost entry",
+			name:    "x-forwarded-for walks from the trusted side",
 			headers: map[string]string{"X-Forwarded-For": "4.4.4.4, 10.0.0.1, 10.0.0.2"},
 			want:    "4.4.4.4",
 		},
@@ -81,6 +81,68 @@ func TestResolveClientIP_TrustedPeerHeaderPriority(t *testing.T) {
 				t.Errorf("resolveClientIP = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestResolveClientIP_ProxyChainSpecVectors(t *testing.T) {
+	r := newClientIPResolver(t, "198.51.100.0/24", "2001:db8::6/128")
+	cases := []struct {
+		name, peer, forwarded, trusted, want string
+	}{
+		{"proxy appended real address", "10.0.0.1:80", "1.2.3.4, 203.0.113.9", "", "203.0.113.9"},
+		{"trusted proxy hop", "10.0.0.1:80", "203.0.113.9, 198.51.100.7", "198.51.100.0/24", "203.0.113.9"},
+		{"all hops trusted", "10.0.0.1:80", "10.1.1.1, 10.0.0.2", "", "10.1.1.1"},
+		{"invalid right hop falls back to peer", "10.0.0.1:80", "203.0.113.9, unknown", "", "10.0.0.1"},
+		{"ipv6 proxy hop", "10.0.0.1:80", "2001:db8::5, 2001:db8::6", "2001:db8::6/128", "2001:db8::5"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.trusted != "" {
+				cfg := config.DefaultAppConfig()
+				cfg.Server.TrustedProxies.Additional = []string{tc.trusted}
+				r.SetAppConfig(cfg)
+			}
+			got := r.resolveClientIP(reqWith(tc.peer, map[string]string{"X-Forwarded-For": tc.forwarded}))
+			if got != tc.want {
+				t.Errorf("resolveClientIP = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestResolveClientIP_ForwardedHeaderAndPinnedSelection(t *testing.T) {
+	cfg := config.DefaultAppConfig()
+	cfg.Server.TrustedProxies.IPHeader = "auto"
+	r := NewURLResolver(DefaultURLVarsConfig())
+	r.SetAppConfig(cfg)
+	got := r.resolveClientIP(reqWith("10.0.0.1:80", map[string]string{
+		"Forwarded": `for="[2001:DB8::6]:4711", for=203.0.113.9`,
+	}))
+	if got != "203.0.113.9" {
+		t.Errorf("Forwarded chain = %q, want 203.0.113.9", got)
+	}
+	cfg.Server.TrustedProxies.IPHeader = "X-Real-IP"
+	r.SetAppConfig(cfg)
+	got = r.resolveClientIP(reqWith("10.0.0.1:80", map[string]string{
+		"X-Forwarded-For": "203.0.113.9", "X-Real-IP": "198.51.100.4",
+	}))
+	if got != "198.51.100.4" {
+		t.Errorf("pinned client IP header = %q, want 198.51.100.4", got)
+	}
+}
+
+func TestNormalizeClientIPCanonicalizesIPv6AndMappedIPv4(t *testing.T) {
+	cases := map[string]string{
+		"[2001:DB8::1]:443":                       "2001:db8::1",
+		"2001:0db8:0000:0000:0000:0000:0000:0001": "2001:db8::1",
+		"fe80::1%eth0":                            "fe80::1",
+		"::ffff:192.0.2.1":                        "192.0.2.1",
+	}
+	for input, want := range cases {
+		got, ok := normalizeClientIP(input)
+		if !ok || got.String() != want {
+			t.Errorf("normalizeClientIP(%q) = %q, %t; want %q, true", input, got, ok, want)
+		}
 	}
 }
 

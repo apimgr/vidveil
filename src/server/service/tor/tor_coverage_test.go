@@ -87,37 +87,19 @@ func TestBuildTorrc_NoNetworkDisablesSocks(t *testing.T) {
 
 func TestBuildTorrc_SafeLoggingTrue(t *testing.T) {
 	cfg := config.DefaultTorConfig()
-	cfg.SafeLogging = true
 	got := buildTorrc(&cfg, "/tmp/hs", 64500, "/tmp/log/tor.log")
 	if !strings.Contains(got, "SafeLogging 1") {
 		t.Errorf("buildTorrc SafeLogging=true: expected SafeLogging 1, got:\n%s", got)
 	}
 }
 
-func TestBuildTorrc_SafeLoggingFalse(t *testing.T) {
+func TestBuildTorrcUsesFixedBandwidthValues(t *testing.T) {
 	cfg := config.DefaultTorConfig()
-	cfg.SafeLogging = false
 	got := buildTorrc(&cfg, "/tmp/hs", 64500, "/tmp/log/tor.log")
-	if !strings.Contains(got, "SafeLogging 0") {
-		t.Errorf("buildTorrc SafeLogging=false: expected SafeLogging 0, got:\n%s", got)
-	}
-}
-
-func TestBuildTorrc_BandwidthLimitIncluded(t *testing.T) {
-	cfg := config.DefaultTorConfig()
-	cfg.MaxMonthlyBandwidth = "10 GB"
-	got := buildTorrc(&cfg, "/tmp/hs", 64500, "/tmp/log/tor.log")
-	if !strings.Contains(got, "AccountingMax 10 GB") {
-		t.Errorf("buildTorrc with bandwidth limit: expected AccountingMax 10 GB, got:\n%s", got)
-	}
-}
-
-func TestBuildTorrc_UnlimitedBandwidthOmitsAccounting(t *testing.T) {
-	cfg := config.DefaultTorConfig()
-	cfg.MaxMonthlyBandwidth = "unlimited"
-	got := buildTorrc(&cfg, "/tmp/hs", 64500, "/tmp/log/tor.log")
-	if strings.Contains(got, "AccountingMax") {
-		t.Errorf("buildTorrc with unlimited bandwidth: unexpected AccountingMax, got:\n%s", got)
+	for _, directive := range []string{"BandwidthRate 1 MB", "BandwidthBurst 2 MB", "AccountingStart month 1 00:00", "AccountingMax 100 GB"} {
+		if !strings.Contains(got, directive) {
+			t.Errorf("torrc missing fixed bandwidth directive %q:\n%s", directive, got)
+		}
 	}
 }
 
@@ -149,24 +131,19 @@ func TestBuildTorrc_HiddenServiceDeclared(t *testing.T) {
 	}
 }
 
-func TestBuildTorrcMapsConfiguredCircuitAndHiddenServiceLimits(t *testing.T) {
+func TestBuildTorrcUsesFixedCircuitAndHiddenServiceLimits(t *testing.T) {
 	cfg := config.DefaultTorConfig()
-	cfg.MaxCircuits = 41
-	cfg.CircuitTimeout = 73
-	cfg.NumIntroPoints = 5
-	cfg.MaxStreamsPerCircuit = 222
-	cfg.CloseCircuitOnStreamLimit = false
 	got := buildTorrc(&cfg, "/tmp/hs", 64500, "/tmp/log/tor.log")
 	for _, directive := range []string{
-		"MaxClientCircuitsPending 41",
+		"MaxClientCircuitsPending 32",
 		"LearnCircuitBuildTimeout 0",
-		"CircuitBuildTimeout 73",
-		"HiddenServiceNumIntroductionPoints 5",
-		"HiddenServiceMaxStreams 222",
-		"HiddenServiceMaxStreamsCloseCircuit 0",
+		"CircuitBuildTimeout 60",
+		"HiddenServiceNumIntroductionPoints 3",
+		"HiddenServiceMaxStreams 100",
+		"HiddenServiceMaxStreamsCloseCircuit 1",
 	} {
 		if !strings.Contains(got, directive) {
-			t.Errorf("torrc missing configured directive %q:\n%s", directive, got)
+			t.Errorf("torrc missing fixed directive %q:\n%s", directive, got)
 		}
 	}
 }

@@ -3,14 +3,18 @@
 package cache
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/apimgr/vidveil/src/common/version"
 	"github.com/apimgr/vidveil/src/server/model"
+	"github.com/redis/go-redis/v9"
 )
 
 // makeResponse builds a minimal SearchResponse for use in tests.
@@ -38,15 +42,39 @@ func TestNewSearchCacheNonNil(t *testing.T) {
 	}
 }
 
-func TestNewSearchCacheZeroTTLDefaultsThirtySeconds(t *testing.T) {
+func TestSearchCacheDebugLogsSanitizedOperations(t *testing.T) {
+	var output bytes.Buffer
+	previousLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&output, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	SetDebugLogging(true)
+	t.Cleanup(func() {
+		slog.SetDefault(previousLogger)
+		SetDebugLogging(false)
+	})
+
+	cache := NewSearchCache(time.Minute, 10)
+	cache.Get("api_token=cache-secret")
+	logged := output.String()
+	if !strings.Contains(logged, "operation=get") || !strings.Contains(logged, "hit=false") {
+		t.Fatalf("cache diagnostic missing operation or result: %q", logged)
+	}
+	if strings.Contains(logged, "cache-secret") {
+		t.Fatalf("cache diagnostic exposed a credential: %q", logged)
+	}
+	if err := cache.Close(); err != nil {
+		t.Fatalf("cache.Close(): %v", err)
+	}
+}
+
+func TestNewSearchCacheZeroTTLUsesProjectCacheDefault(t *testing.T) {
 	c := NewSearchCache(0, 100)
 	t.Cleanup(func() {
 		if err := c.Close(); err != nil {
 			t.Errorf("close cache: %v", err)
 		}
 	})
-	if c.ttl != 30*time.Second {
-		t.Errorf("expected 30s default TTL, got %v", c.ttl)
+	if c.ttl != time.Hour {
+		t.Errorf("expected 1h project-cache default TTL, got %v", c.ttl)
 	}
 }
 
@@ -60,6 +88,56 @@ func TestNewValkeyCacheUnixSocketURL(t *testing.T) {
 	}
 	if got := options.Addr; got != "/run/valkey/valkey.sock" {
 		t.Fatalf("address = %q, want Unix socket path", got)
+	}
+}
+
+func TestValkeyConnectionURLSupportsUnixCredentialsAndDatabase(t *testing.T) {
+	options, err := valkeyConnectionOptions(CacheConfig{URL: "unix://:socket-secret@/run/valkey/valkey.sock?db=2"})
+	if err != nil {
+		t.Fatalf("valkeyConnectionOptions() error = %v", err)
+	}
+	if options.Network != "unix" || options.Addr != "/run/valkey/valkey.sock" || options.Password != "socket-secret" || options.DB != 2 {
+		t.Fatalf("options = %#v, want Unix socket URL credentials and database", options)
+	}
+}
+
+func TestValkeyConnectionURLOverridesSeparateFields(t *testing.T) {
+	options, err := valkeyConnectionOptions(CacheConfig{
+		Type:     "valkey",
+		URL:      "valkey://url-user:url-password@url-host:6380/3",
+		Addr:     "field-host:6379",
+		Username: "field-user",
+		Password: "field-password",
+		DB:       8,
+	})
+	if err != nil {
+		t.Fatalf("valkeyConnectionOptions() error = %v", err)
+	}
+	if options.Addr != "url-host:6380" || options.Username != "url-user" || options.Password != "url-password" || options.DB != 3 {
+		t.Fatalf("connection options = %#v, want URL values to override separate fields", options)
+	}
+}
+
+func TestValkeyConnectionURLSupportsTLSQueryOptionsAndLiteralPasswords(t *testing.T) {
+	options, err := valkeyConnectionOptions(CacheConfig{URL: "redis://user:p@ss:/?#[] space@cache.invalid:6379/1?tls=true&tls_skip_verify=false"})
+	if err != nil {
+		t.Fatalf("valkeyConnectionOptions() error = %v", err)
+	}
+	if options.Username != "user" || options.Password != "p@ss:/?#[] space" || options.Addr != "cache.invalid:6379" || options.DB != 1 {
+		t.Fatalf("options = %#v, want decoded URL settings", options)
+	}
+	if options.TLSConfig == nil || options.TLSConfig.InsecureSkipVerify {
+		t.Fatalf("TLS config = %#v, want verified TLS", options.TLSConfig)
+	}
+}
+
+func TestValkeyConnectionURLUsesFlexibleBooleanValues(t *testing.T) {
+	options, err := valkeyConnectionOptions(CacheConfig{URL: "rediss://cache.invalid:6379?tls=enabled&tls_skip_verify=non"})
+	if err != nil {
+		t.Fatalf("valkeyConnectionOptions() error = %v", err)
+	}
+	if options.TLSConfig == nil || options.TLSConfig.InsecureSkipVerify {
+		t.Fatalf("TLS config = %#v, want verified TLS from flexible boolean values", options.TLSConfig)
 	}
 }
 
@@ -342,7 +420,7 @@ func TestCacheKeyHierarchicalColonSeparated(t *testing.T) {
 func TestNewSearchResultCacheDefaultTypeReturnsMemoryCache(t *testing.T) {
 	cfg := CacheConfig{
 		Type:    CacheTypeMemory,
-		TTL:     10,
+		TTL:     10 * time.Second,
 		MaxSize: 100,
 	}
 	cache, err := NewSearchResultCache(cfg)
@@ -354,6 +432,55 @@ func TestNewSearchResultCacheDefaultTypeReturnsMemoryCache(t *testing.T) {
 	}
 	if err := cache.Close(); err != nil {
 		t.Errorf("Close returned error: %v", err)
+	}
+}
+
+func TestNewSearchResultCacheUsesConfiguredDurationTTL(t *testing.T) {
+	cache, err := NewSearchResultCache(CacheConfig{Type: CacheTypeMemory, TTL: time.Hour})
+	if err != nil {
+		t.Fatalf("create cache: %v", err)
+	}
+	searchCache, ok := cache.(*SearchCache)
+	if !ok {
+		t.Fatalf("cache type = %T, want *SearchCache", cache)
+	}
+	if searchCache.ttl != time.Hour {
+		t.Fatalf("cache TTL = %s, want 1h", searchCache.ttl)
+	}
+	if err := cache.Close(); err != nil {
+		t.Fatalf("close cache: %v", err)
+	}
+}
+
+func TestNewSearchResultCacheZeroTTLUsesProjectCacheDefault(t *testing.T) {
+	resultCache, err := NewSearchResultCache(CacheConfig{Type: CacheTypeMemory})
+	if err != nil {
+		t.Fatalf("create cache: %v", err)
+	}
+	searchCache, ok := resultCache.(*SearchCache)
+	if !ok {
+		t.Fatalf("cache type = %T, want *SearchCache", resultCache)
+	}
+	if searchCache.ttl != time.Hour {
+		t.Fatalf("cache TTL = %s, want 1h", searchCache.ttl)
+	}
+	if err := resultCache.Close(); err != nil {
+		t.Fatalf("close cache: %v", err)
+	}
+}
+
+func TestApplyClientSettingsUsesConfiguredPoolAndTimeout(t *testing.T) {
+	options := &redis.Options{}
+	applyClientSettings(options, CacheConfig{
+		PoolSize: 12,
+		MinIdle:  3,
+		Timeout:  7 * time.Second,
+	})
+	if options.PoolSize != 12 || options.MinIdleConns != 3 {
+		t.Fatalf("pool settings = size %d, minimum idle %d; want 12 and 3", options.PoolSize, options.MinIdleConns)
+	}
+	if options.DialTimeout != 7*time.Second || options.ReadTimeout != 7*time.Second || options.WriteTimeout != 7*time.Second {
+		t.Fatalf("client timeouts = dial %s, read %s, write %s; want 7s each", options.DialTimeout, options.ReadTimeout, options.WriteTimeout)
 	}
 }
 
@@ -595,7 +722,7 @@ func TestNewSearchResultCacheValkeyFailsWithoutServer(t *testing.T) {
 	cfg := CacheConfig{
 		Type: CacheTypeValkey,
 		Addr: "127.0.0.1:19736",
-		TTL:  5,
+		TTL:  5 * time.Second,
 	}
 	_, err := NewSearchResultCache(cfg)
 	if err == nil {
@@ -609,7 +736,7 @@ func TestNewSearchResultCacheRedisFailsWithoutServer(t *testing.T) {
 	cfg := CacheConfig{
 		Type: CacheTypeRedis,
 		Addr: "127.0.0.1:19737",
-		TTL:  5,
+		TTL:  5 * time.Second,
 	}
 	_, err := NewSearchResultCache(cfg)
 	if err == nil {

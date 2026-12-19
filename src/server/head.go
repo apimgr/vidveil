@@ -3,6 +3,7 @@ package server
 
 import (
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/apimgr/vidveil/src/common/httputil"
@@ -14,6 +15,8 @@ type headResponseWriter struct {
 	header     http.Header
 	status     int
 	committed  bool
+	flushed    bool
+	written    int64
 	sniff      [512]byte
 	sniffLen   int
 }
@@ -40,6 +43,7 @@ func (w *headResponseWriter) Write(body []byte) (int, error) {
 	if w.status == 0 {
 		w.status = http.StatusOK
 	}
+	w.written += int64(len(body))
 	if w.header.Get("Content-Type") == "" && w.sniffLen < len(w.sniff) {
 		w.sniffLen += copy(w.sniff[w.sniffLen:], body)
 		if w.sniffLen > 0 && (w.sniffLen == len(w.sniff) || len(body) > 0) {
@@ -50,6 +54,7 @@ func (w *headResponseWriter) Write(body []byte) (int, error) {
 }
 
 func (w *headResponseWriter) Flush() {
+	w.flushed = true
 	w.commit()
 	if flusher, ok := w.underlying.(http.Flusher); ok {
 		flusher.Flush()
@@ -78,6 +83,15 @@ func (w *headResponseWriter) commit() {
 			continue
 		}
 		w.underlying.Header()[key] = append([]string(nil), values...)
+	}
+	if !w.flushed && w.underlying.Header().Get("Content-Length") == "" && w.written > 0 && w.header.Get("Transfer-Encoding") == "" {
+		status := w.status
+		if status == 0 {
+			status = http.StatusOK
+		}
+		if status >= http.StatusOK && status != http.StatusNoContent && status != http.StatusResetContent && status != http.StatusNotModified {
+			w.underlying.Header().Set("Content-Length", strconv.FormatInt(w.written, 10))
+		}
 	}
 	if w.header.Get("Content-Type") == "" && w.sniffLen > 0 {
 		w.underlying.Header().Set("Content-Type", http.DetectContentType(w.sniff[:w.sniffLen]))

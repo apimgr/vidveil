@@ -43,6 +43,14 @@ func TestTranslate(t *testing.T) {
 	}
 }
 
+func TestHelpFAQRecentSearchJavascriptCopy(t *testing.T) {
+	got := newTranslator().Translate("en", "help.faq_js_a")
+	want := "Search and preferences work without JavaScript. Recent searches are stored in this browser and require JavaScript."
+	if got != want {
+		t.Fatalf("help FAQ JavaScript copy = %q, want %q", got, want)
+	}
+}
+
 func TestTranslateFormat(t *testing.T) {
 	translator := newTranslator()
 
@@ -698,7 +706,7 @@ func TestMiddlewareAllPaths(t *testing.T) {
 		wrapped.ServeHTTP(rr, req)
 		for _, c := range rr.Result().Cookies() {
 			if c.Name == "lang" && c.Value == "ar" {
-				if c.HttpOnly || c.MaxAge != 365*24*60*60 {
+				if !c.HttpOnly || c.MaxAge != 365*24*60*60 {
 					t.Errorf("lang cookie attributes = %+v", c)
 				}
 				return
@@ -819,35 +827,6 @@ func TestLocalesFS(t *testing.T) {
 	}
 }
 
-func TestLocaleJSONHandlerServesOnlyEmbeddedSupportedLocales(t *testing.T) {
-	handler := LocaleJSONHandler()
-	request := httptest.NewRequest(http.MethodGet, "/locales/fr.json", nil)
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, request)
-	if response.Code != http.StatusOK {
-		t.Fatalf("supported locale status = %d, want 200", response.Code)
-	}
-	if got := response.Header().Get("Content-Type"); got != "application/json; charset=utf-8" {
-		t.Errorf("locale content type = %q", got)
-	}
-	if got := response.Header().Get("Cache-Control"); got != "public, max-age=3600" {
-		t.Errorf("locale cache policy = %q", got)
-	}
-	want, err := localesFS.ReadFile("locales/fr.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if response.Body.String() != string(want) {
-		t.Fatal("served locale differs from the embedded locale file")
-	}
-
-	unsupported := httptest.NewRecorder()
-	handler.ServeHTTP(unsupported, httptest.NewRequest(http.MethodGet, "/locales/xx.json", nil))
-	if unsupported.Code != http.StatusNotFound {
-		t.Errorf("unsupported locale status = %d, want 404", unsupported.Code)
-	}
-}
-
 func TestFormatTimeUsesLocaleAndDigits(t *testing.T) {
 	instant := time.Date(2026, time.January, 2, 15, 4, 0, 0, time.UTC)
 	if got := FormatTimeInZone(instant, "de", "UTC"); got != "02.01.2026 15:04" {
@@ -863,7 +842,7 @@ func TestFormatTimeUsesUTCForTorRequests(t *testing.T) {
 	instant := time.Date(2026, time.January, 2, 15, 4, 0, 0, time.UTC)
 	request := httptest.NewRequest(http.MethodGet, "/", nil)
 	request = request.WithContext(WithTorRequest(request.Context()))
-	if got := FormatTime(request, instant, "en"); got != "01/02/2026 3:04 PM" {
+	if got := FormatTime(request, instant, "en"); got != "January 02, 2026 at 15:04:00 UTC" {
 		t.Errorf("Tor timestamp = %q", got)
 	}
 }

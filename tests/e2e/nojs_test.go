@@ -32,12 +32,38 @@ func noJSTab(t *testing.T) *tab {
 	return tb
 }
 
+func TestNoJSHelpIncludesStaticInstallInstructions(t *testing.T) {
+	tb := noJSTab(t)
+	var body string
+	err := chromedp.Run(tb.ctx,
+		chromedp.Navigate(s.browserBase+"/server/help"),
+		chromedp.WaitReady("body", chromedp.ByQuery),
+		chromedp.OuterHTML("html", &body, chromedp.ByQuery),
+	)
+	if err != nil {
+		t.Fatalf("load help page without JavaScript: %v", err)
+	}
+	for _, expected := range []string{
+		`id="install"`,
+		"Chrome and Edge:",
+		"Safari on iOS:",
+		"Safari on macOS:",
+		"Firefox on Android:",
+		"Firefox on desktop:",
+	} {
+		if !strings.Contains(body, expected) {
+			t.Errorf("no-JavaScript help page is missing static install instruction %q", expected)
+		}
+	}
+}
+
 func submitNoJSForm(t *testing.T, tb *tab, method, path string, actions ...chromedp.Action) {
 	t.Helper()
 	if err := chromedp.Run(tb.ctx, network.Enable(), page.Enable()); err != nil {
 		t.Fatalf("enable browser navigation events: %v", err)
 	}
 	completed := make(chan struct{})
+	var completedOnce sync.Once
 	var eventMu sync.Mutex
 	waitingForLoad := false
 	chromedp.ListenTarget(tb.ctx, func(event any) {
@@ -51,7 +77,7 @@ func submitNoJSForm(t *testing.T, tb *tab, method, path string, actions ...chrom
 			}
 		case *page.EventLoadEventFired:
 			if waitingForLoad {
-				close(completed)
+				completedOnce.Do(func() { close(completed) })
 				waitingForLoad = false
 			}
 		}
@@ -88,8 +114,8 @@ func TestNoJSSearchFormSubmits(t *testing.T) {
 	submitNoJSForm(t, tb, http.MethodGet, "/search",
 		chromedp.Navigate(s.browserBase+"/"),
 		chromedp.WaitVisible(`form input[name="q"]`, chromedp.ByQuery),
-		chromedp.SetValue(`form.search-form--large input[name="q"]`, "nojs probe", chromedp.ByQuery),
-		chromedp.Click(`form.search-form--large button[type="submit"]`, chromedp.ByQuery),
+		chromedp.SetValue(`form.search-form--lead input[name="q"]`, "nojs probe", chromedp.ByQuery),
+		chromedp.Click(`form.search-form--lead button[type="submit"]`, chromedp.ByQuery),
 	)
 	err := chromedp.Run(tb.ctx, chromedp.Location(&url), chromedp.OuterHTML("html", &body, chromedp.ByQuery))
 	if err != nil {
@@ -106,7 +132,7 @@ func TestNoJSSearchFormSubmits(t *testing.T) {
 
 func TestNoJSNavigationLinksWork(t *testing.T) {
 	tb := noJSTab(t)
-	for _, path := range []string{"/favorites", "/server/preferences", "/server/preferences/tokens", "/server/about", "/server/help", "/server/help/mcp", "/server/privacy", "/server/dpo"} {
+	for _, path := range []string{"/favorites", "/server/preferences", "/server/preferences/tokens", "/server/about", "/server/help", "/server/help/mcp", "/server/privacy", "/server/dpo", "/server/healthz"} {
 		var body string
 		err := chromedp.Run(tb.ctx,
 			chromedp.Navigate(s.browserBase+path),
@@ -270,6 +296,12 @@ func TestNoJSFavoritesFlow(t *testing.T) {
 		{name: "text", body: "https://unsupported.example/text-import"},
 	} {
 		t.Run("import-"+fixture.name, func(t *testing.T) {
+			if err := chromedp.Run(tb.ctx,
+				chromedp.Navigate(s.browserBase+"/favorites/import"),
+				chromedp.WaitVisible(`#favorites-import-urls`, chromedp.ByQuery),
+			); err != nil {
+				t.Fatalf("no-JS favorites import page: %v", err)
+			}
 			submitNoJSForm(t, tb, http.MethodPost, "/favorites/import",
 				chromedp.SetValue("#favorites-import-urls", fixture.body, chromedp.ByQuery),
 				chromedp.Click(`form[action="/favorites/import"] button[type="submit"]`, chromedp.ByQuery),
@@ -322,5 +354,26 @@ func TestNoJSErrorPageRenders(t *testing.T) {
 	if !strings.Contains(html, "404") {
 		saveArtifact(t, "nojs-404.html", html)
 		t.Error("404 page does not identify itself")
+	}
+}
+
+func TestNoJSHealthzShowsManualRefreshOnly(t *testing.T) {
+	tb := noJSTab(t)
+	var hasAutoRefresh, hasRefreshLink, hasCheckedTime bool
+	err := chromedp.Run(tb.ctx,
+		chromedp.Navigate(s.browserBase+"/server/healthz"),
+		chromedp.WaitReady("body", chromedp.ByQuery),
+		chromedp.Evaluate("document.querySelector('.health-checked .auto-refresh') !== null", &hasAutoRefresh),
+		chromedp.Evaluate("document.querySelector('.health-checked a[href=\"/server/healthz\"]') !== null", &hasRefreshLink),
+		chromedp.Evaluate("document.querySelector('.health-checked time[datetime]') !== null", &hasCheckedTime),
+	)
+	if err != nil {
+		t.Fatalf("read no-JS health refresh controls: %v", err)
+	}
+	if hasAutoRefresh {
+		t.Error("no-JS health page rendered the JavaScript auto-refresh line")
+	}
+	if !hasRefreshLink || !hasCheckedTime {
+		t.Errorf("no-JS health refresh fallback: link=%t checkedTime=%t, want both", hasRefreshLink, hasCheckedTime)
 	}
 }

@@ -142,41 +142,10 @@ func (e *keyserverStatusError) Error() string {
 // (and Hagrid-based servers) accept a JSON body at /vks/v1/upload; classic HKP
 // servers accept a urlencoded keytext form at /pks/add.
 func submitToKeyserver(ctx context.Context, keyserver string, pubArmored []byte) error {
-	keyserver = strings.TrimRight(keyserver, "/")
-	urlValue := keyserver
-	if !strings.Contains(keyserver, "://") {
-		urlValue = "https://" + keyserver
-	}
-	base, err := url.Parse(urlValue)
+	base, req, err := newKeyserverRequest(ctx, keyserver, pubArmored)
 	if err != nil {
-		return fmt.Errorf("parse keyserver url: %w", err)
+		return err
 	}
-	if base.Scheme != "https" || base.Host == "" || base.User != nil || base.Path != "" || base.RawQuery != "" || base.Fragment != "" {
-		return fmt.Errorf("parse keyserver url: expected an HTTPS keyserver host")
-	}
-
-	var req *http.Request
-	if strings.Contains(base.Host, "keys.openpgp.org") {
-		body, mErr := json.Marshal(map[string]string{"keytext": string(pubArmored)})
-		if mErr != nil {
-			return fmt.Errorf("encode upload body: %w", mErr)
-		}
-		endpoint := base.String() + "/vks/v1/upload"
-		req, err = http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
-		if err != nil {
-			return fmt.Errorf("build request: %w", err)
-		}
-		req.Header.Set("Content-Type", "application/json")
-	} else {
-		form := url.Values{"keytext": {string(pubArmored)}}
-		endpoint := base.String() + "/pks/add"
-		req, err = http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
-		if err != nil {
-			return fmt.Errorf("build request: %w", err)
-		}
-		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	}
-
 	resp, err := keyserverHTTPClient.Do(req)
 	if err != nil {
 		return fmt.Errorf("submit: %w", err)
@@ -190,13 +159,56 @@ func submitToKeyserver(ctx context.Context, keyserver string, pubArmored []byte)
 		return &keyserverStatusError{status: resp.StatusCode, body: strings.TrimSpace(string(body))}
 	}
 	if strings.EqualFold(base.Hostname(), "keys.openpgp.org") {
-		var result struct {
-			KeyFingerprint string `json:"key_fpr"`
-			Status         string `json:"status"`
+		return validateVKSResponse(body)
+	}
+	return nil
+}
+
+func newKeyserverRequest(ctx context.Context, keyserver string, pubArmored []byte) (*url.URL, *http.Request, error) {
+	keyserver = strings.TrimRight(keyserver, "/")
+	urlValue := keyserver
+	if !strings.Contains(keyserver, "://") {
+		urlValue = "https://" + keyserver
+	}
+	base, err := url.Parse(urlValue)
+	if err != nil {
+		return nil, nil, fmt.Errorf("parse keyserver url: %w", err)
+	}
+	if base.Scheme != "https" || base.Host == "" || base.User != nil || base.Path != "" || base.RawQuery != "" || base.Fragment != "" {
+		return nil, nil, fmt.Errorf("parse keyserver url: expected an HTTPS keyserver host")
+	}
+
+	var req *http.Request
+	if strings.Contains(base.Host, "keys.openpgp.org") {
+		body, mErr := json.Marshal(map[string]string{"keytext": string(pubArmored)})
+		if mErr != nil {
+			return nil, nil, fmt.Errorf("encode upload body: %w", mErr)
 		}
-		if err := json.Unmarshal(body, &result); err != nil || result.KeyFingerprint == "" || result.Status == "" {
-			return fmt.Errorf("keyserver returned an invalid VKS success response")
+		endpoint := base.String() + "/vks/v1/upload"
+		req, err = http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+		if err != nil {
+			return nil, nil, fmt.Errorf("build request: %w", err)
 		}
+		req.Header.Set("Content-Type", "application/json")
+	} else {
+		form := url.Values{"keytext": {string(pubArmored)}}
+		endpoint := base.String() + "/pks/add"
+		req, err = http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
+		if err != nil {
+			return nil, nil, fmt.Errorf("build request: %w", err)
+		}
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	}
+	return base, req, nil
+}
+
+func validateVKSResponse(body []byte) error {
+	var result struct {
+		KeyFingerprint string `json:"key_fpr"`
+		Status         string `json:"status"`
+	}
+	if err := json.Unmarshal(body, &result); err != nil || result.KeyFingerprint == "" || result.Status == "" {
+		return fmt.Errorf("keyserver returned an invalid VKS success response")
 	}
 	return nil
 }
@@ -250,8 +262,7 @@ func UpdateKeyserversPublished(db *database.AppDatabase, states []KeyserverState
 	defer cancel()
 	if err := db.Write(ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx,
-			`UPDATE pgp_keypair SET keyservers_published = ?
-		 WHERE id = (SELECT id FROM pgp_keypair ORDER BY id DESC LIMIT 1)`,
+			`UPDATE security_pgp_key_metadata SET keyservers_published = ? WHERE id = 1`,
 			string(data),
 		)
 		return err

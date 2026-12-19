@@ -5,9 +5,12 @@
 package tor
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base32"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -131,23 +134,6 @@ func TestUseNetworkEnabledTrueReturnsTrue(t *testing.T) {
 	}
 }
 
-// ---- AllowUserIPForward ----
-
-func TestAllowUserIPForwardNilConfigReturnsFalse(t *testing.T) {
-	s := newTestService(t)
-	if s.AllowUserIPForward() {
-		t.Error("AllowUserIPForward should be false when torConfig is nil")
-	}
-}
-
-func TestAllowUserIPForwardTrueReturnsTrue(t *testing.T) {
-	s := newTestService(t)
-	s.SetConfig(&config.TorConfig{AllowUserIPForward: true})
-	if !s.AllowUserIPForward() {
-		t.Error("AllowUserIPForward should be true when config has AllowUserIPForward=true")
-	}
-}
-
 // ---- GetHTTPClient ----
 
 func TestGetHTTPClientDirectIsNonNil(t *testing.T) {
@@ -208,16 +194,64 @@ func TestIsEnabledFalseInitially(t *testing.T) {
 
 func TestIsEnabledTrueWhenConnected(t *testing.T) {
 	s := newTestService(t)
+	setAvailableTorConfig(t, s, true)
 	s.status = TorServiceStatusConnected
 	if !s.IsEnabled() {
-		t.Error("IsEnabled should be true when status is connected")
+		t.Error("IsEnabled should be true when Tor is configured and available")
 	}
+}
+
+func TestIsEnabledBeforeStartupWhenConfiguredAndAvailable(t *testing.T) {
+	s := newTestService(t)
+	setAvailableTorConfig(t, s, true)
+	if s.GetStatus() != TorServiceStatusDisabled {
+		t.Fatalf("status = %q, want %q before startup", s.GetStatus(), TorServiceStatusDisabled)
+	}
+	if !s.IsEnabled() {
+		t.Error("IsEnabled should reflect configured Tor availability before startup")
+	}
+}
+
+func TestIsEnabledFalseWhenConfiguredDisabled(t *testing.T) {
+	s := newTestService(t)
+	setAvailableTorConfig(t, s, false)
+	if s.IsEnabled() {
+		t.Error("IsEnabled should be false when Tor is disabled in configuration")
+	}
+}
+
+func TestStartDisabledDoesNotCreateTorFilesOrListener(t *testing.T) {
+	s := newTestService(t)
+	s.SetConfig(&config.TorConfig{Enabled: false})
+
+	if err := s.Start(context.Background(), 8080); err != nil {
+		t.Fatalf("Start() error = %v, want nil", err)
+	}
+	if got := s.GetStatus(); got != TorServiceStatusDisabled {
+		t.Errorf("status = %q, want %q", got, TorServiceStatusDisabled)
+	}
+	if got := s.GetProxyListener(); got != nil {
+		t.Errorf("proxy listener = %v, want nil", got)
+	}
+	if _, err := os.Stat(s.dataDir); !os.IsNotExist(err) {
+		t.Errorf("Tor data dir stat error = %v, want not-exist", err)
+	}
+}
+
+func setAvailableTorConfig(t *testing.T, s *TorService, enabled bool) {
+	t.Helper()
+	binary := filepath.Join(t.TempDir(), "tor")
+	if err := os.WriteFile(binary, []byte("tor test executable"), 0o700); err != nil {
+		t.Fatalf("write test Tor binary: %v", err)
+	}
+	s.SetConfig(&config.TorConfig{Enabled: enabled, Binary: binary})
 }
 
 func TestIsEnabledWhileProviderStartsOrFails(t *testing.T) {
 	for _, status := range []TorServiceStatus{TorServiceStatusStarting, TorServiceStatusDisconnected, TorServiceStatusError} {
 		t.Run(string(status), func(t *testing.T) {
 			s := newTestService(t)
+			setAvailableTorConfig(t, s, true)
 			s.status = status
 			if !s.IsEnabled() {
 				t.Errorf("IsEnabled should remain true while a discovered provider is %s", status)

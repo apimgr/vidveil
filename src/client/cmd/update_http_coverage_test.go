@@ -53,6 +53,11 @@ func installMockTransport(t *testing.T, srv *httptest.Server) {
 	t.Cleanup(func() { apiClient = originalClient })
 }
 
+func writeAutodiscoverResponse(w http.ResponseWriter, data map[string]any) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "data": data})
+}
+
 // ── GitHub API mock servers ───────────────────────────────────────────────────
 
 func TestFetchLatestCLIStableReleaseContext_Cancelled(t *testing.T) {
@@ -115,7 +120,7 @@ func newGitHubMockServer(t *testing.T) *httptest.Server {
 			versionInfo := map[string]map[string]string{
 				runtime.GOOS + "-" + runtime.GOARCH: {"version": "99.0.0", "sha256": strings.Repeat("0", 64)},
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"cli_versions": versionInfo})
+			writeAutodiscoverResponse(w, map[string]any{"name": "vidveil", "cli_versions": versionInfo})
 		case strings.HasSuffix(r.URL.Path, "/releases/latest"):
 			_, _ = w.Write([]byte(mockLatestReleaseJSON))
 		case strings.HasSuffix(r.URL.Path, "/releases"):
@@ -137,7 +142,7 @@ func newSameVersionGitHubServer(t *testing.T) *httptest.Server {
 			versionInfo := map[string]map[string]string{
 				runtime.GOOS + "-" + runtime.GOARCH: {"version": Version, "sha256": mockBinaryChecksum()},
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"cli_versions": versionInfo})
+			writeAutodiscoverResponse(w, map[string]any{"name": "vidveil", "cli_versions": versionInfo})
 			return
 		}
 		_, _ = w.Write([]byte(mockLatestReleaseSameVersionJSON))
@@ -418,12 +423,51 @@ func TestVerifyCLIChecksum_ServerError_ReturnsError(t *testing.T) {
 
 // ── replaceCLIBinary ──────────────────────────────────────────────────────────
 
+func TestStageCLIBinaryUsesInstalledDirectoryAndMode(t *testing.T) {
+	installDir := t.TempDir()
+	downloadDir := t.TempDir()
+	execPath := filepath.Join(installDir, "vidveil-cli")
+	downloadPath := filepath.Join(downloadDir, "downloaded-cli")
+	if err := os.WriteFile(execPath, []byte("old"), 0751); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(downloadPath, []byte("verified update"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	stagedPath, err := stageCLIBinary(execPath, downloadPath)
+	if err != nil {
+		t.Fatalf("stageCLIBinary: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Remove(stagedPath) })
+	if want := filepath.Join(installDir, ".vidveil-cli.new"); stagedPath != want {
+		t.Fatalf("staged path = %q, want %q", stagedPath, want)
+	}
+	if filepath.Dir(stagedPath) != filepath.Dir(execPath) {
+		t.Fatalf("staged binary directory = %q, target directory = %q", filepath.Dir(stagedPath), filepath.Dir(execPath))
+	}
+	content, err := os.ReadFile(stagedPath)
+	if err != nil {
+		t.Fatalf("read staged binary: %v", err)
+	}
+	if string(content) != "verified update" {
+		t.Fatalf("staged contents = %q, want verified update", content)
+	}
+	info, err := os.Stat(stagedPath)
+	if err != nil {
+		t.Fatalf("stat staged binary: %v", err)
+	}
+	if info.Mode().Perm() != 0751 {
+		t.Fatalf("staged mode = %04o, want %04o", info.Mode().Perm(), 0751)
+	}
+}
+
 func TestReplaceCLIBinary_Success(t *testing.T) {
 	tmp := t.TempDir()
 	execPath := filepath.Join(tmp, "current-binary")
 	newBinaryPath := filepath.Join(tmp, "new-binary")
 
-	if err := os.WriteFile(execPath, []byte("old"), 0755); err != nil {
+	if err := os.WriteFile(execPath, []byte("old"), 0701); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(newBinaryPath, []byte("new"), 0755); err != nil {
@@ -440,6 +484,13 @@ func TestReplaceCLIBinary_Success(t *testing.T) {
 	}
 	if string(content) != "new" {
 		t.Errorf("replaceCLIBinary: content = %q, want %q", content, "new")
+	}
+	info, err := os.Stat(execPath)
+	if err != nil {
+		t.Fatalf("stat replaced binary: %v", err)
+	}
+	if info.Mode().Perm() != 0701 {
+		t.Errorf("replacement mode = %04o, want %04o", info.Mode().Perm(), 0701)
 	}
 }
 
@@ -529,6 +580,40 @@ func TestCheckCLIUpdate_SameVersion_UpdateNotAvailable(t *testing.T) {
 	}
 }
 
+func TestConfiguredCLIUpdateClientUsesDomainCandidate(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/api/autodiscover") {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true,"data":{"ok":true,"name":"vidveil"}}`))
+	}))
+	defer srv.Close()
+	installMockTransport(t, srv)
+	apiClient = nil
+	cliConfig = &CLIConfig{}
+	previousSavedAddress := configuredServerAddressOnDisk
+	previousServerFlag := serverAddressFlag
+	t.Cleanup(func() {
+		configuredServerAddressOnDisk = previousSavedAddress
+		serverAddressFlag = previousServerFlag
+	})
+	configuredServerAddressOnDisk = ""
+	serverAddressFlag = ""
+	t.Setenv("VIDVEIL_SERVER_PRIMARY", "")
+	t.Setenv("DOMAIN", "vidveil.example")
+	t.Setenv("PORT", "")
+
+	client, err := configuredCLIUpdateClient()
+	if err != nil {
+		t.Fatalf("configuredCLIUpdateClient() error = %v", err)
+	}
+	if client == nil {
+		t.Fatal("configuredCLIUpdateClient() returned nil client")
+	}
+}
+
 func TestCheckCLIUpdate_NoReleaseMeansNoUpdate(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasSuffix(r.URL.Path, "/api/autodiscover") {
@@ -536,7 +621,7 @@ func TestCheckCLIUpdate_NoReleaseMeansNoUpdate(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"cli_versions":{}}`))
+		writeAutodiscoverResponse(w, map[string]any{"name": "vidveil", "cli_versions": map[string]any{}})
 	}))
 	defer srv.Close()
 	installMockTransport(t, srv)
@@ -626,7 +711,7 @@ func TestRunCLIUpdateCheck_ServerError_ReturnsError(t *testing.T) {
 	}
 }
 
-func TestRunCLIUpdateCheck_404_NoPanic(t *testing.T) {
+func TestRunCLIUpdateCheck_404_ReturnsError(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "not found", http.StatusNotFound)
 	}))
@@ -634,9 +719,8 @@ func TestRunCLIUpdateCheck_404_NoPanic(t *testing.T) {
 	installMockTransport(t, srv)
 	_ = SetCLIUpdateBranch("stable")
 
-	// 404 is treated as "already up to date", not an error
-	if err := runCLIUpdateCheck(); err != nil {
-		t.Errorf("runCLIUpdateCheck 404: expected nil but got: %v", err)
+	if err := runCLIUpdateCheck(); err == nil {
+		t.Error("runCLIUpdateCheck 404: expected server discovery error")
 	}
 }
 
@@ -662,12 +746,12 @@ func TestRunCLIUpdateApply_NewVersionBadChecksum_ReturnsError(t *testing.T) {
 	_ = SetCLIUpdateBranch("stable")
 
 	err := runCLIUpdateApply()
-	if err == nil || !strings.Contains(err.Error(), "checksum verification failed") {
+	if err == nil || !strings.Contains(err.Error(), "Checksum verification failed") {
 		t.Errorf("runCLIUpdateApply bad checksum error = %v, want checksum verification failure", err)
 	}
 }
 
-func TestRunCLIUpdateApply_404_AlreadyUpToDate(t *testing.T) {
+func TestRunCLIUpdateApply_404_ReturnsError(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "not found", http.StatusNotFound)
 	}))
@@ -675,8 +759,17 @@ func TestRunCLIUpdateApply_404_AlreadyUpToDate(t *testing.T) {
 	installMockTransport(t, srv)
 	_ = SetCLIUpdateBranch("stable")
 
-	if err := runCLIUpdateApply(); err != nil {
-		t.Errorf("runCLIUpdateApply 404: expected nil, got: %v", err)
+	if err := runCLIUpdateApply(); err == nil {
+		t.Error("runCLIUpdateApply 404: expected server discovery error")
+	}
+}
+
+func TestCLIUpdateAvailabilityMessageDistinguishesMissingArtifacts(t *testing.T) {
+	if got := cliUpdateAvailabilityMessage(&CLIUpdateInfo{CurrentVersion: "1.0.0", LatestVersion: "1.0.0"}); got != "No CLI update is available for this platform." {
+		t.Fatalf("missing platform message = %q", got)
+	}
+	if got := cliUpdateAvailabilityMessage(&CLIUpdateInfo{CurrentVersion: "1.0.0", LatestVersion: "1.0.0", DownloadURL: "https://example.invalid/cli"}); got != "The latest version is already installed." {
+		t.Fatalf("same-version message = %q", got)
 	}
 }
 

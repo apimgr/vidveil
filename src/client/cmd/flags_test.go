@@ -12,9 +12,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/apimgr/vidveil/src/client/api"
 	paths "github.com/apimgr/vidveil/src/client/paths"
 	tea "github.com/charmbracelet/bubbletea"
+	"gopkg.in/yaml.v3"
 )
 
 func TestParseCLILongFlagArgument(t *testing.T) {
@@ -122,7 +122,6 @@ func TestParseCLIGlobalFlagsSupportsEqualsSyntax(t *testing.T) {
 	tokenFilePath = ""
 	outputFormatFlag = ""
 	colorFlag = ""
-	requestTimeoutSeconds = 0
 	debugModeEnabled = false
 	debugFlagProvided = false
 
@@ -130,10 +129,9 @@ func TestParseCLIGlobalFlagsSupportsEqualsSyntax(t *testing.T) {
 		"--server=https://x.scour.li",
 		"--token=abc123",
 		"--token-file=/tmp/token",
-		"--output=json",
+		"--format=json",
 		"--config=/tmp/cli.yml",
 		"--color=no",
-		"--timeout=45",
 		"--debug",
 		"search",
 		"demo",
@@ -157,9 +155,6 @@ func TestParseCLIGlobalFlagsSupportsEqualsSyntax(t *testing.T) {
 	if colorFlag != "no" {
 		t.Fatalf("color flag = %q, want %q", colorFlag, "no")
 	}
-	if requestTimeoutSeconds != 45 {
-		t.Fatalf("timeout = %d, want %d", requestTimeoutSeconds, 45)
-	}
 	if !debugModeEnabled {
 		t.Fatal("debug mode = false, want true")
 	}
@@ -168,10 +163,26 @@ func TestParseCLIGlobalFlagsSupportsEqualsSyntax(t *testing.T) {
 	}
 }
 
+func TestParseCLIGlobalFlagsRejectsNoncanonicalOutputFormats(t *testing.T) {
+	for _, format := range []string{"yaml", "csv"} {
+		t.Run(format, func(t *testing.T) {
+			outputFormatFlag = ""
+			cliFlagParseError = nil
+			ParseCLIGlobalFlags([]string{"--format", format})
+			if cliFlagParseError == nil {
+				t.Fatalf("--format %s was accepted", format)
+			}
+			if !strings.Contains(cliFlagParseError.Error(), "use table, json, or plain") {
+				t.Fatalf("error = %q, want supported-format guidance", cliFlagParseError)
+			}
+		})
+	}
+}
+
 func TestParseCLIGlobalFlagsPreservesSearchSeparator(t *testing.T) {
 	for _, args := range [][]string{
 		{"--", "search"},
-		{"--output", "json", "--", "engines", "--all"},
+		{"--format", "json", "--", "engines", "--all"},
 	} {
 		remaining := ParseCLIGlobalFlags(args)
 		separatorIndex := slices.Index(remaining, "--")
@@ -195,6 +206,24 @@ func TestParseCLIGlobalFlagsDefersLeadingVersionFlag(t *testing.T) {
 	}
 }
 
+func TestPrepareCLIInvocationVersionSkipsMalformedConfig(t *testing.T) {
+	homeDir := t.TempDir()
+	t.Setenv("HOME", homeDir)
+	configDir := filepath.Join(homeDir, ".config", "apimgr", "vidveil")
+	if err := os.MkdirAll(configDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	configFile := filepath.Join(configDir, "cli.yml")
+	if err := os.WriteFile(configFile, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	args := []string{"--version"}
+	if _, err := prepareCLIInvocation(&args); err != nil {
+		t.Fatalf("prepareCLIInvocation(--version) with an empty config returned error: %v", err)
+	}
+}
+
 func TestParseCLIGlobalFlagsSupportsGlobalFlagsAfterCommand(t *testing.T) {
 	cliConfigFilePath = ""
 	serverAddressFlag = ""
@@ -202,18 +231,15 @@ func TestParseCLIGlobalFlagsSupportsGlobalFlagsAfterCommand(t *testing.T) {
 	tokenFilePath = ""
 	outputFormatFlag = ""
 	colorFlag = ""
-	requestTimeoutSeconds = 0
 	debugModeEnabled = false
 	debugFlagProvided = false
 
 	remainingArgs := ParseCLIGlobalFlags([]string{
 		"engines",
 		"--all",
-		"--output",
+		"--format",
 		"json",
 		"--color=no",
-		"--timeout",
-		"45",
 	})
 
 	if outputFormatFlag != "json" {
@@ -221,9 +247,6 @@ func TestParseCLIGlobalFlagsSupportsGlobalFlagsAfterCommand(t *testing.T) {
 	}
 	if colorFlag != "no" {
 		t.Fatalf("color flag after command = %q, want %q", colorFlag, "no")
-	}
-	if requestTimeoutSeconds != 45 {
-		t.Fatalf("timeout after command = %d, want %d", requestTimeoutSeconds, 45)
 	}
 	if len(remainingArgs) != 2 || remainingArgs[0] != "engines" || remainingArgs[1] != "--all" {
 		t.Fatalf("remaining args after command = %#v, want [engines --all]", remainingArgs)
@@ -258,7 +281,6 @@ func TestParseCLIGlobalFlagsResolvesNamedConfigFiles(t *testing.T) {
 	tokenFilePath = ""
 	outputFormatFlag = ""
 	colorFlag = ""
-	requestTimeoutSeconds = 0
 	debugModeEnabled = false
 	debugFlagProvided = false
 
@@ -390,7 +412,6 @@ func TestLoadCLIConfigFromFileWritesServerPrimaryWhenConfigEmpty(t *testing.T) {
 	tokenFilePath = ""
 	outputFormatFlag = ""
 	colorFlag = ""
-	requestTimeoutSeconds = 0
 	debugModeEnabled = false
 	debugFlagProvided = false
 
@@ -434,7 +455,6 @@ func TestLoadCLIConfigFromFilePreservesExistingServerPrimary(t *testing.T) {
 	tokenFilePath = ""
 	outputFormatFlag = ""
 	colorFlag = ""
-	requestTimeoutSeconds = 0
 	debugModeEnabled = false
 	debugFlagProvided = false
 
@@ -482,7 +502,6 @@ func TestLoadCLIConfigFromFileSkipsInvalidServerWithoutSavingOfficialSite(t *tes
 	tokenFilePath = ""
 	outputFormatFlag = ""
 	colorFlag = ""
-	requestTimeoutSeconds = 0
 	debugModeEnabled = false
 	debugFlagProvided = false
 	if err := os.MkdirAll(filepath.Dir(cliConfigFilePath), 0700); err != nil {
@@ -580,7 +599,6 @@ func TestLoadCLIConfigFromFileRejectsInsecureConfigPermissions(t *testing.T) {
 	tokenFilePath = ""
 	outputFormatFlag = ""
 	colorFlag = ""
-	requestTimeoutSeconds = 0
 	debugModeEnabled = false
 	debugFlagProvided = false
 
@@ -623,7 +641,6 @@ func TestLoadCLIConfigFromFileReadsTopLevelToken(t *testing.T) {
 	tokenFilePath = ""
 	outputFormatFlag = ""
 	colorFlag = ""
-	requestTimeoutSeconds = 0
 	debugModeEnabled = false
 	debugFlagProvided = false
 
@@ -669,7 +686,6 @@ func TestLoadCLIConfigFromFileAutoCreatesMissingConfig(t *testing.T) {
 	tokenFilePath = ""
 	outputFormatFlag = ""
 	colorFlag = ""
-	requestTimeoutSeconds = 0
 	debugModeEnabled = false
 	debugFlagProvided = false
 
@@ -706,6 +722,9 @@ func TestLoadCLIConfigFromFileAutoCreatesMissingConfig(t *testing.T) {
 	if !strings.Contains(configText, "color: auto") {
 		t.Fatalf("config file missing default color mode:\n%s", configText)
 	}
+	if strings.Contains(configText, "emoji:") {
+		t.Fatalf("config file should leave output.emoji unset for automatic behavior:\n%s", configText)
+	}
 	if !strings.Contains(configText, "pager: auto") {
 		t.Fatalf("config file missing default output pager:\n%s", configText)
 	}
@@ -715,8 +734,8 @@ func TestLoadCLIConfigFromFileAutoCreatesMissingConfig(t *testing.T) {
 	if !strings.Contains(configText, "verbose: false") {
 		t.Fatalf("config file missing default output verbose setting:\n%s", configText)
 	}
-	if !strings.Contains(configText, "logging:") {
-		t.Fatalf("config file missing logging section:\n%s", configText)
+	if !strings.Contains(configText, "log:") || strings.Contains(configText, "logging:") {
+		t.Fatalf("config file does not use the canonical log section:\n%s", configText)
 	}
 	if !strings.Contains(configText, "level: warn") {
 		t.Fatalf("config file missing default logging level:\n%s", configText)
@@ -726,6 +745,12 @@ func TestLoadCLIConfigFromFileAutoCreatesMissingConfig(t *testing.T) {
 	}
 	if !strings.Contains(configText, "keep: none") {
 		t.Fatalf("config file missing default logging retention:\n%s", configText)
+	}
+	if !strings.Contains(configText, "lang: auto") || !strings.Contains(configText, "auto: false") {
+		t.Fatalf("config file is missing canonical language/update defaults:\n%s", configText)
+	}
+	if strings.Contains(configText, "check_interval:") || strings.Contains(configText, "\nlang:") {
+		t.Fatalf("config file contains unsupported CLI keys:\n%s", configText)
 	}
 	if !strings.Contains(configText, "cache:") {
 		t.Fatalf("config file missing cache section:\n%s", configText)
@@ -753,6 +778,22 @@ func TestLoadCLIConfigFromFileAutoCreatesMissingConfig(t *testing.T) {
 	}
 	if !strings.Contains(configText, "debug: false") {
 		t.Fatalf("config file missing default debug setting:\n%s", configText)
+	}
+}
+
+func TestCLIOutputConfigParsesFlexibleBooleanYAML(t *testing.T) {
+	var output CLIOutputConfig
+	if err := yaml.Unmarshal([]byte("color: enabled\nemoji: true\n"), &output); err != nil {
+		t.Fatalf("unmarshal CLI output config: %v", err)
+	}
+	if output.Color != "on" || output.Emoji != "yes" {
+		t.Fatalf("truthy output settings = color %q, emoji %q; want on/yes", output.Color, output.Emoji)
+	}
+	if err := yaml.Unmarshal([]byte("color: disabled\nemoji: false\n"), &output); err != nil {
+		t.Fatalf("unmarshal falsey CLI output config: %v", err)
+	}
+	if output.Color != "off" || output.Emoji != "no" {
+		t.Fatalf("falsey output settings = color %q, emoji %q; want off/no", output.Color, output.Emoji)
 	}
 }
 
@@ -797,7 +838,8 @@ func TestLoadCLIConfigFromFileEnvironmentOverridesConfig(t *testing.T) {
 	t.Setenv("VIDVEIL_TOKEN", "env-token")
 	t.Setenv("VIDVEIL_CLI_TOKEN", "")
 	t.Setenv("VIDVEIL_OUTPUT_FORMAT", "json")
-	t.Setenv("VIDVEIL_OUTPUT_COLOR", "never")
+	t.Setenv("VIDVEIL_OUTPUT_COLOR", "no")
+	t.Setenv("VIDVEIL_OUTPUT_EMOJI", "enabled")
 	t.Setenv("VIDVEIL_SERVER_TIMEOUT", "45")
 	t.Setenv("VIDVEIL_DEBUG", "enabled")
 
@@ -807,7 +849,6 @@ func TestLoadCLIConfigFromFileEnvironmentOverridesConfig(t *testing.T) {
 	tokenFilePath = ""
 	outputFormatFlag = ""
 	colorFlag = ""
-	requestTimeoutSeconds = 0
 	debugModeEnabled = false
 	debugFlagProvided = false
 
@@ -832,14 +873,35 @@ func TestLoadCLIConfigFromFileEnvironmentOverridesConfig(t *testing.T) {
 	if cliConfig.Output.Format != "json" {
 		t.Fatalf("output format = %q, want %q", cliConfig.Output.Format, "json")
 	}
-	if cliConfig.Output.Color != "never" {
-		t.Fatalf("output color = %q, want %q", cliConfig.Output.Color, "never")
+	if cliConfig.Output.Color != "off" {
+		t.Fatalf("output color = %q, want %q", cliConfig.Output.Color, "off")
+	}
+	if cliConfig.Output.Emoji != "yes" {
+		t.Fatalf("output emoji = %q, want %q", cliConfig.Output.Emoji, "yes")
 	}
 	if cliConfig.Server.Timeout != 45 {
 		t.Fatalf("timeout = %d, want %d", cliConfig.Server.Timeout, 45)
 	}
 	if !debugModeEnabled {
 		t.Fatal("debug mode = false, want true")
+	}
+}
+
+func TestApplyCLIEnvironmentOverridesInvalidDebugUsesConfigValue(t *testing.T) {
+	for _, key := range []string{
+		"VIDVEIL_SERVER_PRIMARY", "VIDVEIL_SERVER", "VIDVEIL_TOKEN", "VIDVEIL_CLI_TOKEN",
+		"VIDVEIL_OUTPUT_FORMAT", "VIDVEIL_OUTPUT_COLOR", "VIDVEIL_OUTPUT_EMOJI", "VIDVEIL_SERVER_TIMEOUT",
+	} {
+		t.Setenv(key, "")
+	}
+	t.Setenv("VIDVEIL_DEBUG", "invalid")
+	cliConfig = &CLIConfig{Debug: true}
+	debugModeEnabled = true
+	if err := applyCLIEnvironmentOverrides(); err != nil {
+		t.Fatalf("applyCLIEnvironmentOverrides: %v", err)
+	}
+	if !debugModeEnabled {
+		t.Fatal("invalid VIDVEIL_DEBUG overrode the enabled cli.yml value")
 	}
 }
 
@@ -856,6 +918,8 @@ func TestLoadCLIConfigFromFileTokenFileFlagOverridesEnvironment(t *testing.T) {
 	t.Setenv("VIDVEIL_OUTPUT_COLOR", "")
 	t.Setenv("VIDVEIL_SERVER_TIMEOUT", "")
 	t.Setenv("VIDVEIL_DEBUG", "")
+	t.Setenv("LANG", "")
+	t.Setenv("LC_ALL", "")
 
 	tokenFilePath = filepath.Join(t.TempDir(), "token")
 	if err := os.WriteFile(tokenFilePath, []byte("flag-file-token\n"), 0600); err != nil {
@@ -867,7 +931,6 @@ func TestLoadCLIConfigFromFileTokenFileFlagOverridesEnvironment(t *testing.T) {
 	apiTokenFlag = ""
 	outputFormatFlag = ""
 	colorFlag = ""
-	requestTimeoutSeconds = 0
 	debugModeEnabled = false
 	debugFlagProvided = false
 
@@ -903,7 +966,6 @@ func TestLoadCLIConfigFromFileRejectsInsecureTokenFilePermissions(t *testing.T) 
 	tokenFilePath = ""
 	outputFormatFlag = ""
 	colorFlag = ""
-	requestTimeoutSeconds = 0
 	debugModeEnabled = false
 	debugFlagProvided = false
 
@@ -1025,7 +1087,6 @@ func TestLoadCLIConfigFromFileReadsAuthTokenFromConfig(t *testing.T) {
 	tokenFilePath = ""
 	outputFormatFlag = ""
 	colorFlag = ""
-	requestTimeoutSeconds = 0
 	debugModeEnabled = false
 	debugFlagProvided = false
 
@@ -1071,7 +1132,6 @@ func TestLoadCLIConfigFromFileReadsAuthTokenFileFromConfig(t *testing.T) {
 	tokenFilePath = ""
 	outputFormatFlag = ""
 	colorFlag = ""
-	requestTimeoutSeconds = 0
 	debugModeEnabled = false
 	debugFlagProvided = false
 
@@ -1112,7 +1172,6 @@ func TestLoadCLIConfigFromFileReadsOutputVerboseFromConfig(t *testing.T) {
 	tokenFilePath = ""
 	outputFormatFlag = ""
 	colorFlag = ""
-	requestTimeoutSeconds = 0
 	debugModeEnabled = false
 	debugFlagProvided = false
 
@@ -1133,7 +1192,7 @@ func TestLoadCLIConfigFromFileReadsOutputVerboseFromConfig(t *testing.T) {
 	}
 }
 
-func TestLoadCLIConfigFromFileReadsLoggingAndCacheFromConfig(t *testing.T) {
+func TestLoadCLIConfigFromFileReadsLogAndCacheFromConfig(t *testing.T) {
 	homeDir := t.TempDir()
 	t.Setenv("HOME", homeDir)
 	t.Setenv("APPDATA", filepath.Join(homeDir, "AppData", "Roaming"))
@@ -1153,11 +1212,10 @@ func TestLoadCLIConfigFromFileReadsLoggingAndCacheFromConfig(t *testing.T) {
 	tokenFilePath = ""
 	outputFormatFlag = ""
 	colorFlag = ""
-	requestTimeoutSeconds = 0
 	debugModeEnabled = false
 	debugFlagProvided = false
 
-	configYAML := "server:\n  primary: https://configured.example.com\nlogging:\n  level: debug\n  file: /tmp/vidveil-cli.log\n  rotate: daily,20MB\n  keep: 7\ncache:\n  enabled: disabled\n  ttl: 10m\n  max_size: 200MB\ntui:\n  mouse: yes\n"
+	configYAML := "server:\n  primary: https://configured.example.com\nlog:\n  level: debug\n  file: /tmp/vidveil-cli.log\n  rotate: daily,20MB\n  keep: 7\ncache:\n  enabled: disabled\n  ttl: 10m\n  max_size: 200MB\ntui:\n  mouse: yes\ndefaults:\n  lang: es\nupdate:\n  auto: false\n"
 	if err := os.MkdirAll(filepath.Dir(cliConfigFilePath), 0700); err != nil {
 		t.Fatalf("creating config dir: %v", err)
 	}
@@ -1169,17 +1227,20 @@ func TestLoadCLIConfigFromFileReadsLoggingAndCacheFromConfig(t *testing.T) {
 		t.Fatalf("loading config: %v", err)
 	}
 
-	if cliConfig.Logging.Level != "debug" {
-		t.Fatalf("logging level = %q, want %q", cliConfig.Logging.Level, "debug")
+	if cliConfig.Log.Level != "debug" {
+		t.Fatalf("logging level = %q, want %q", cliConfig.Log.Level, "debug")
 	}
-	if cliConfig.Logging.File != "/tmp/vidveil-cli.log" {
-		t.Fatalf("logging file = %q, want %q", cliConfig.Logging.File, "/tmp/vidveil-cli.log")
+	if cliConfig.Log.File != "/tmp/vidveil-cli.log" {
+		t.Fatalf("logging file = %q, want %q", cliConfig.Log.File, "/tmp/vidveil-cli.log")
 	}
-	if cliConfig.Logging.Rotate != "daily,20MB" {
-		t.Fatalf("logging rotation = %q, want %q", cliConfig.Logging.Rotate, "daily,20MB")
+	if cliConfig.Log.Rotate != "daily,20MB" {
+		t.Fatalf("logging rotation = %q, want %q", cliConfig.Log.Rotate, "daily,20MB")
 	}
-	if cliConfig.Logging.Keep != "7" {
-		t.Fatalf("logging retention = %q, want %q", cliConfig.Logging.Keep, "7")
+	if cliConfig.Log.Keep != "7" {
+		t.Fatalf("logging retention = %q, want %q", cliConfig.Log.Keep, "7")
+	}
+	if cliConfig.Defaults.Lang != "es" || resolveCLILanguage() != "es" {
+		t.Fatalf("configured defaults.lang = %q, resolved language = %q, want es", cliConfig.Defaults.Lang, resolveCLILanguage())
 	}
 	if cliConfig.Cache.Enabled {
 		t.Fatal("expected cache.enabled config to disable cache")
@@ -1267,7 +1328,7 @@ func TestInitializeCLILoggingUsesConfiguredLogFile(t *testing.T) {
 		t.Fatalf("creating custom log directory: %v", err)
 	}
 	cliConfig = &CLIConfig{}
-	cliConfig.Logging.File = customLogFilePath
+	cliConfig.Log.File = customLogFilePath
 
 	if err := initializeCLILogging(); err != nil {
 		t.Fatalf("initializing cli logging: %v", err)
@@ -1320,7 +1381,7 @@ func TestInitializeCLILoggingUsesDefaultLogFile(t *testing.T) {
 	}
 }
 
-func TestExecuteCLICreatesClientDirsAfterParsingFlags(t *testing.T) {
+func TestExecuteCLIHelpDoesNotInitializeClientDirs(t *testing.T) {
 	homeDir := t.TempDir()
 	t.Setenv("HOME", homeDir)
 	t.Setenv("APPDATA", filepath.Join(homeDir, "AppData", "Roaming"))
@@ -1341,7 +1402,6 @@ func TestExecuteCLICreatesClientDirsAfterParsingFlags(t *testing.T) {
 	originalTokenFilePath := tokenFilePath
 	originalOutputFormatFlag := outputFormatFlag
 	originalColorFlag := colorFlag
-	originalRequestTimeoutSeconds := requestTimeoutSeconds
 	originalDebugModeEnabled := debugModeEnabled
 	originalDebugFlagProvided := debugFlagProvided
 	originalOfficialSite := OfficialSite
@@ -1354,7 +1414,6 @@ func TestExecuteCLICreatesClientDirsAfterParsingFlags(t *testing.T) {
 		tokenFilePath = originalTokenFilePath
 		outputFormatFlag = originalOutputFormatFlag
 		colorFlag = originalColorFlag
-		requestTimeoutSeconds = originalRequestTimeoutSeconds
 		debugModeEnabled = originalDebugModeEnabled
 		debugFlagProvided = originalDebugFlagProvided
 		OfficialSite = originalOfficialSite
@@ -1367,7 +1426,6 @@ func TestExecuteCLICreatesClientDirsAfterParsingFlags(t *testing.T) {
 	tokenFilePath = ""
 	outputFormatFlag = ""
 	colorFlag = ""
-	requestTimeoutSeconds = 0
 	debugModeEnabled = false
 	debugFlagProvided = false
 	os.Args = []string{"vidveil-cli", "login", "--help"}
@@ -1383,15 +1441,8 @@ func TestExecuteCLICreatesClientDirsAfterParsingFlags(t *testing.T) {
 		paths.LogDir(),
 	}
 	for _, expectedDir := range expectedDirs {
-		fileInfo, err := os.Stat(expectedDir)
-		if err != nil {
-			t.Fatalf("stating client dir %q: %v", expectedDir, err)
-		}
-		if !fileInfo.IsDir() {
-			t.Fatalf("path %q is not a directory", expectedDir)
-		}
-		if err := paths.EnsurePathOwnership(expectedDir); err != nil {
-			t.Fatalf("verifying ownership for %q: %v", expectedDir, err)
+		if _, err := os.Stat(expectedDir); !os.IsNotExist(err) {
+			t.Fatalf("help initialized client path %q; stat error = %v", expectedDir, err)
 		}
 	}
 }
@@ -1442,7 +1493,6 @@ func TestLoadCLIConfigFromFileUsesOfficialSiteAsServerDefault(t *testing.T) {
 	tokenFilePath = ""
 	outputFormatFlag = ""
 	colorFlag = ""
-	requestTimeoutSeconds = 0
 	debugModeEnabled = false
 	debugFlagProvided = false
 
@@ -1547,11 +1597,24 @@ func TestPrintCLIHelpMessageUsesOfficialSiteAsServerDefault(t *testing.T) {
 	}
 
 	helpOutput := outputBuffer.String()
-	if !strings.Contains(helpOutput, "--server URL                  Server URL (default: https://x.scour.li)") {
+	if !strings.Contains(helpOutput, "--server URL") || !strings.Contains(helpOutput, "default: https://x.scour.li") {
 		t.Fatalf("help output missing official server default:\n%s", helpOutput)
 	}
-	if !strings.Contains(helpOutput, "--output FORMAT               Output format: json, yaml, csv, table, plain (default: table)") {
-		t.Fatalf("help output missing yaml/csv output formats:\n%s", helpOutput)
+	if !strings.Contains(helpOutput, "--format") || !strings.Contains(helpOutput, "table, json, or plain") {
+		t.Fatalf("help output missing canonical output formats:\n%s", helpOutput)
+	}
+}
+
+func TestSupportedCLIOutputFormats(t *testing.T) {
+	for _, format := range []string{"table", "json", "plain"} {
+		if !isSupportedCLIOutputFormat(format) {
+			t.Errorf("format %q should be supported", format)
+		}
+	}
+	for _, format := range []string{"yaml", "csv", "", "xml"} {
+		if isSupportedCLIOutputFormat(format) {
+			t.Errorf("format %q should not be supported", format)
+		}
 	}
 }
 
@@ -1588,7 +1651,6 @@ func TestLoadCLIConfigFromFileReadsTUIEnabledFalse(t *testing.T) {
 	tokenFilePath = ""
 	outputFormatFlag = ""
 	colorFlag = ""
-	requestTimeoutSeconds = 0
 	debugModeEnabled = false
 	debugFlagProvided = false
 
@@ -1629,7 +1691,6 @@ func TestLoadCLIConfigFromFileIgnoresLegacyTUIShowHintsKey(t *testing.T) {
 	tokenFilePath = ""
 	outputFormatFlag = ""
 	colorFlag = ""
-	requestTimeoutSeconds = 0
 	debugModeEnabled = false
 	debugFlagProvided = false
 
@@ -1673,7 +1734,6 @@ func TestLoadCLIConfigFromFileReadsDurationTimeoutString(t *testing.T) {
 	tokenFilePath = ""
 	outputFormatFlag = ""
 	colorFlag = ""
-	requestTimeoutSeconds = 0
 	debugModeEnabled = false
 	debugFlagProvided = false
 
@@ -1714,7 +1774,6 @@ func TestLoadCLIConfigFromFileReadsDebugFromConfig(t *testing.T) {
 	tokenFilePath = ""
 	outputFormatFlag = ""
 	colorFlag = ""
-	requestTimeoutSeconds = 0
 	debugModeEnabled = false
 	debugFlagProvided = false
 
@@ -1753,47 +1812,6 @@ func TestInitAPIClientUsesConfiguredAPIVersion(t *testing.T) {
 
 	if apiClient.GetAPIBaseURL() != "https://configured.example.com/api/v2" {
 		t.Fatalf("api base URL = %q, want %q", apiClient.GetAPIBaseURL(), "https://configured.example.com/api/v2")
-	}
-}
-
-func TestDiscoverCLIServerConfigMergesAutodiscoverResponse(t *testing.T) {
-	discoveryServer := httptest.NewServer(http.HandlerFunc(func(responseWriter http.ResponseWriter, request *http.Request) {
-		if request.URL.Path != "/api/autodiscover" {
-			t.Fatalf("unexpected autodiscover path %q", request.URL.Path)
-		}
-		responseWriter.Header().Set("Content-Type", "application/json")
-		responseWriter.WriteHeader(http.StatusOK)
-		_, _ = responseWriter.Write([]byte(`{"primary":"https://cluster.example.com","api_version":"v2","timeout":45,"retry":5,"retry_delay":2}`))
-	}))
-	defer discoveryServer.Close()
-
-	discoveryClient := api.NewAPIClient(discoveryServer.URL, "", 1, "v1")
-	fileCLIConfig := CLIConfig{}
-	fileCLIConfig.Server.Address = "https://configured.example.com"
-	fileCLIConfig.Server.APIVersion = "v1"
-	fileCLIConfig.Server.Timeout = 30
-	fileCLIConfig.Server.Retry = 3
-	fileCLIConfig.Server.RetryDelay = 1
-
-	discoveredCLIConfig, err := discoverCLIServerConfig(discoveryClient, fileCLIConfig)
-	if err != nil {
-		t.Fatalf("discovering cli config: %v", err)
-	}
-
-	if discoveredCLIConfig.Server.Address != "https://cluster.example.com" {
-		t.Fatalf("primary server = %q, want %q", discoveredCLIConfig.Server.Address, "https://cluster.example.com")
-	}
-	if discoveredCLIConfig.Server.APIVersion != "v2" {
-		t.Fatalf("api version = %q, want %q", discoveredCLIConfig.Server.APIVersion, "v2")
-	}
-	if discoveredCLIConfig.Server.Timeout != 45 {
-		t.Fatalf("timeout = %d, want %d", discoveredCLIConfig.Server.Timeout, 45)
-	}
-	if discoveredCLIConfig.Server.Retry != 5 {
-		t.Fatalf("retry = %d, want %d", discoveredCLIConfig.Server.Retry, 5)
-	}
-	if discoveredCLIConfig.Server.RetryDelay != 2 {
-		t.Fatalf("retry delay = %d, want %d", discoveredCLIConfig.Server.RetryDelay, 2)
 	}
 }
 

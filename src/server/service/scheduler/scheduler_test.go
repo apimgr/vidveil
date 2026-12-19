@@ -128,6 +128,8 @@ func TestParseInterval_NamedSchedules(t *testing.T) {
 		{"daily", 24 * time.Hour},
 		{"weekly", 7 * 24 * time.Hour},
 		{"monthly", 30 * 24 * time.Hour},
+		{"@every 10s", 10 * time.Second},
+		{"@every 1m", time.Minute},
 	}
 	for _, tc := range cases {
 		t.Run(tc.input, func(t *testing.T) {
@@ -168,7 +170,7 @@ func TestParseInterval_DurationStrings(t *testing.T) {
 
 // TestParseInterval_Errors verifies that invalid inputs return an error.
 func TestParseInterval_Errors(t *testing.T) {
-	cases := []string{"invalid", "", "not-a-duration", "1x"}
+	cases := []string{"invalid", "", "not-a-duration", "1x", "@every 5s", "@every 0s", "@every -1s"}
 	for _, input := range cases {
 		t.Run("bad:"+input, func(t *testing.T) {
 			_, err := parseInterval(input)

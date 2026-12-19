@@ -62,6 +62,54 @@ redis.call('EXPIRE', KEYS[1], 172800)
 return {count, previous, oldStart, now}
 `
 
+const recordAuthFailureBudgetScript = `
+local now = tonumber(ARGV[1])
+local count = tonumber(ARGV[2])
+local states = {}
+local function prepare(index)
+  local arg = 3 + (index - 1) * 2
+  local window = tonumber(ARGV[arg])
+  local limit = tonumber(ARGV[arg + 1])
+  local start = math.floor(now / window) * window
+  local oldStart = tonumber(redis.call('HGET', KEYS[index], 'window_start') or start)
+  local current = tonumber(redis.call('HGET', KEYS[index], 'count') or 0)
+  local previous = tonumber(redis.call('HGET', KEYS[index], 'prev_count') or 0)
+  if oldStart ~= start then
+    if start - oldStart == window then previous = current else previous = 0 end
+    current = 0
+    oldStart = start
+  end
+  current = current + 1
+  local elapsed = math.max(0, math.min(window, now - oldStart))
+  local weighted = previous * (1 - elapsed / window) + current
+  local retry = 0
+  if weighted > limit then
+    local endAt = oldStart + window
+    if current > limit then
+      retry = endAt + window * (1 - limit / current)
+    elseif previous <= 0 then
+      retry = endAt
+    else
+      local needed = oldStart + window * (1 - (limit - current) / previous)
+      if needed > now and needed < endAt then retry = needed else retry = endAt end
+    end
+  end
+  states[index] = {current, previous, oldStart, window, retry}
+end
+for index = 1, count do prepare(index) end
+for index = 1, count do
+  if states[index][5] > 0 then
+    return {0, math.max(1, math.ceil(states[index][5] - now))}
+  end
+end
+for index = 1, count do
+  local state = states[index]
+  redis.call('HSET', KEYS[index], 'count', state[1], 'prev_count', state[2], 'window_start', state[3], 'updated_at', now)
+  redis.call('EXPIRE', KEYS[index], 172800)
+end
+return {1, 0}
+`
+
 const checkRedisReportsScript = `
 local function update(key, now, window)
   local start = math.floor(now / window) * window
@@ -251,6 +299,41 @@ func (s *RedisWindowStore) RecordClass(ctx context.Context, identity, class stri
 	}
 	_, err := s.client.Eval(ctx, updateRedisCounterScript, []string{s.key(identity, class)}, now.Unix(), maxWindowSeconds(window)).Result()
 	return err
+}
+
+func (s *RedisWindowStore) RecordAuthFailureBudget(ctx context.Context, ip, prefix string, hasPrefix bool, now time.Time, window time.Duration, ipLimit, prefixLimit, globalLimit int) (time.Duration, bool, error) {
+	if s == nil || s.client == nil {
+		return 0, false, fmt.Errorf("rate-limit cache is unavailable")
+	}
+	identities := []struct {
+		identity string
+		class    string
+		limit    int
+	}{
+		{ip, "auth_failure", ipLimit},
+		{"auth-failure-global", "auth_failure_global", globalLimit},
+	}
+	if hasPrefix {
+		identities = append(identities, struct {
+			identity string
+			class    string
+			limit    int
+		}{"auth-prefix:" + prefix, "auth_failure_prefix", prefixLimit})
+	}
+	keys := make([]string, 0, len(identities))
+	args := []interface{}{now.Unix(), len(identities)}
+	for _, item := range identities {
+		keys = append(keys, s.key(item.identity, item.class))
+		args = append(args, maxWindowSeconds(window), item.limit)
+	}
+	result, err := s.client.Eval(ctx, recordAuthFailureBudgetScript, keys, args...).Int64Slice()
+	if err != nil {
+		return 0, false, err
+	}
+	if len(result) != 2 {
+		return 0, false, fmt.Errorf("rate-limit cache returned an invalid authentication budget result")
+	}
+	return time.Duration(result[1]) * time.Second, result[0] == 0, nil
 }
 
 func (s *RedisWindowStore) SeedCounter(ctx context.Context, key string, state CounterState) error {

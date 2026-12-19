@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"github.com/apimgr/vidveil/src/common/dbstore"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -56,11 +57,11 @@ func setupTestDB(t *testing.T) *sql.DB {
 		updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
 		closed_at TIMESTAMP
 	);
-	CREATE TABLE security_thanks (tracking_id VARCHAR(32) PRIMARY KEY, credit VARCHAR(120) NOT NULL, handle VARCHAR(120), visible BOOLEAN NOT NULL DEFAULT TRUE, severity VARCHAR(16) NOT NULL, disclosed_on DATE NOT NULL)`)
+	CREATE TABLE security_thanks (tracking_id VARCHAR(32) PRIMARY KEY, credit VARCHAR(120) NOT NULL, visible BOOLEAN NOT NULL DEFAULT TRUE, severity VARCHAR(16) NOT NULL, disclosed_on DATE NOT NULL)`)
 	if err != nil {
 		t.Fatalf("create table: %v", err)
 	}
-	if _, err := db.Exec(`CREATE TABLE app_secrets (key TEXT PRIMARY KEY, value TEXT NOT NULL, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP)`); err != nil {
+	if _, err := db.Exec(`CREATE TABLE app_secrets (name TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL)`); err != nil {
 		t.Fatalf("create app secrets table: %v", err)
 	}
 	return db
@@ -244,6 +245,45 @@ func TestDisclosureCreatesPersistentThanksAndForwardOnlyLifecycle(t *testing.T) 
 	}
 }
 
+func TestDisclosureStoresResearcherHandleInCreditColumn(t *testing.T) {
+	db := setupTestDB(t)
+	ctx := context.Background()
+	now := time.Date(2026, 11, 24, 3, 0, 0, 0, time.UTC)
+	sub, err := CreateReport(ctx, reportTestStore(db), t.TempDir(), testEncryptionKeyHex(t), Input{
+		IDWindow: windowIndex(now), Severity: "high", Component: "parser", Body: []byte("details"),
+		CreditPreference: "handle", CreditName: "researcher-handle",
+	})
+	if err != nil {
+		t.Fatalf("CreateReport: %v", err)
+	}
+	if _, err := UpdateReport(ctx, reportTestStore(db), sub.TrackingID, UpdateInput{Status: ptrStatus(StatusDisclosed)}, now); err != nil {
+		t.Fatalf("disclose report: %v", err)
+	}
+	var credit string
+	if err := db.QueryRow(`SELECT credit FROM security_thanks WHERE tracking_id = ?`, sub.TrackingID).Scan(&credit); err != nil {
+		t.Fatalf("read disclosed credit: %v", err)
+	}
+	if credit != "researcher-handle" {
+		t.Fatalf("disclosed credit = %q, want the researcher handle in credit", credit)
+	}
+}
+
+func TestNormalizeCreditUsesTrimmedUnicodeCharacterLimit(t *testing.T) {
+	valid := strings.Repeat("🛡", 100)
+	for _, preference := range []string{"real_name", "handle"} {
+		gotPreference, gotCredit, err := normalizeCredit(preference, "  "+valid+"  ")
+		if err != nil {
+			t.Fatalf("normalizeCredit(%q, 100 Unicode characters): %v", preference, err)
+		}
+		if gotPreference == "" || gotCredit != valid {
+			t.Fatalf("normalizeCredit(%q) = (%q, %#v), want trimmed value", preference, gotPreference, gotCredit)
+		}
+		if _, _, err := normalizeCredit(preference, valid+"🛡"); err == nil {
+			t.Errorf("normalizeCredit(%q, 101 Unicode characters) succeeded", preference)
+		}
+	}
+}
+
 func TestUpdateReportValidatesAndStoresCVEAssignment(t *testing.T) {
 	db := setupTestDB(t)
 	ctx := context.Background()
@@ -275,20 +315,20 @@ func TestUpdateReportValidatesAndStoresCVEAssignment(t *testing.T) {
 	}
 }
 
-func TestListThanksFiltersHiddenEntriesAndReturnsHandle(t *testing.T) {
+func TestListThanksFiltersHiddenEntriesAndUsesCreditField(t *testing.T) {
 	db := setupTestDB(t)
 	ctx := context.Background()
-	if _, err := db.ExecContext(ctx, `INSERT INTO security_thanks (tracking_id, credit, handle, visible, severity, disclosed_on) VALUES
-		('visible', 'Researcher', 'researcher-handle', TRUE, 'high', '2026-11-27'),
-		('hidden', 'Hidden Researcher', NULL, FALSE, 'low', '2026-11-28')`); err != nil {
+	if _, err := db.ExecContext(ctx, `INSERT INTO security_thanks (tracking_id, credit, visible, severity, disclosed_on) VALUES
+		('visible', 'researcher-handle', TRUE, 'high', '2026-11-27'),
+		('hidden', 'Hidden Researcher', FALSE, 'low', '2026-11-28')`); err != nil {
 		t.Fatalf("insert security thanks fixtures: %v", err)
 	}
 	entries, err := ListThanks(ctx, reportTestStore(db))
 	if err != nil {
 		t.Fatalf("ListThanks: %v", err)
 	}
-	if len(entries) != 1 || entries[0].Credit != "Researcher" || entries[0].Handle != "researcher-handle" {
-		t.Fatalf("ListThanks = %#v, want only visible entry with handle", entries)
+	if len(entries) != 1 || entries[0].Credit != "researcher-handle" {
+		t.Fatalf("ListThanks = %#v, want only the visible credit value", entries)
 	}
 }
 

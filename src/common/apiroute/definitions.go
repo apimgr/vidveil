@@ -25,6 +25,24 @@ type ServerHelpData struct {
 	Pages   []HelpPageLink `json:"pages"`
 }
 
+type MCPHelpData struct {
+	Enabled bool          `json:"enabled"`
+	URL     string        `json:"url"`
+	Aliases []string      `json:"aliases"`
+	Auth    MCPAuthData   `json:"auth"`
+	Tools   []MCPToolData `json:"tools"`
+	Project string        `json:"project"`
+}
+
+type MCPAuthData struct {
+	Scheme string `json:"scheme"`
+}
+
+type MCPToolData struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+}
+
 // HomepageData is the shared server-rendered and JSON homepage model.
 type HomepageData struct {
 	Title         string            `json:"title"`
@@ -84,6 +102,23 @@ type ErrorEnvelope struct {
 
 // SearchQueryParameters describes the query parameters accepted by search APIs.
 type SearchQueryParameters struct {
+	Q             string `json:"q"`
+	Page          int    `json:"page,omitempty"`
+	Engines       string `json:"engines,omitempty"`
+	ShowAI        string `json:"show_ai,omitempty"`
+	PreviewFirst  string `json:"preview_first,omitempty"`
+	Sort          string `json:"sort,omitempty"`
+	Quality       string `json:"quality,omitempty"`
+	MinQuality    int    `json:"min_quality,omitempty"`
+	Duration      string `json:"duration,omitempty"`
+	MinDuration   int    `json:"min_duration,omitempty"`
+	Session       string `json:"session,omitempty"`
+	NoCache       string `json:"nocache,omitempty"`
+	Display       string `json:"display,omitempty"`
+	DisplayOffset int    `json:"display_offset,omitempty"`
+}
+
+type SearchFeedQuery struct {
 	Q       string `json:"q"`
 	Page    int    `json:"page,omitempty"`
 	Engines string `json:"engines,omitempty"`
@@ -153,10 +188,21 @@ type BatchSearchResponse struct {
 }
 
 type AutocompleteResponse struct {
-	OK          bool   `json:"ok"`
-	Suggestions any    `json:"suggestions"`
+	OK   bool             `json:"ok"`
+	Data AutocompleteData `json:"data"`
+}
+type AutocompleteData struct {
+	Suggestions []AutocompleteSuggestion `json:"suggestions"`
+	Type        string                   `json:"type"`
+	Replace     string                   `json:"replace,omitempty"`
+}
+type AutocompleteSuggestion struct {
+	Term        string `json:"term"`
 	Type        string `json:"type"`
-	Replace     string `json:"replace,omitempty"`
+	Bang        string `json:"bang,omitempty"`
+	EngineName  string `json:"engine_name,omitempty"`
+	DisplayName string `json:"display_name,omitempty"`
+	ShortCode   string `json:"short_code,omitempty"`
 }
 type EngineCapabilities struct {
 	HasPreview  bool `json:"has_preview"`
@@ -226,20 +272,20 @@ type StatsResponse struct {
 	OK   bool      `json:"ok"`
 	Data StatsData `json:"data"`
 }
-type VersionResponse struct {
-	OK           bool   `json:"ok"`
+type VersionData struct {
 	Version      string `json:"version"`
 	Commit       string `json:"commit"`
 	BuildDate    string `json:"build_date"`
 	OfficialSite string `json:"official_site"`
 }
+type VersionResponse struct {
+	OK   bool        `json:"ok"`
+	Data VersionData `json:"data"`
+}
 type AboutData struct {
-	Name        string            `json:"name"`
-	Tagline     string            `json:"tagline"`
-	Description string            `json:"description"`
-	Version     string            `json:"version"`
-	Features    []string          `json:"features"`
-	Links       map[string]string `json:"links"`
+	Title   string `json:"title"`
+	Content string `json:"content"`
+	Format  string `json:"format"`
 }
 type PrivacySummary struct {
 	DataStoredOnServer bool `json:"data_stored_on_server"`
@@ -266,10 +312,9 @@ type PrivacyData struct {
 	ThirdPartySent    string            `json:"third_party_sent"`
 }
 type TermsData struct {
-	TermsVersion string   `json:"terms_version"`
-	LastUpdated  string   `json:"last_updated"`
-	Summary      string   `json:"summary"`
-	Sections     []string `json:"sections"`
+	Title   string `json:"title"`
+	Content string `json:"content"`
+	Format  string `json:"format"`
 }
 
 // Favorite and related models match the owner-scoped REST API.
@@ -313,17 +358,26 @@ type PreferencesExportData struct {
 	Code string `json:"code"`
 }
 type ContactRequest struct {
-	Name                string `json:"name,omitempty"`
-	Email               string `json:"email,omitempty"`
-	Subject             string `json:"subject,omitempty"`
-	Message             string `json:"message,omitempty"`
-	Type                string `json:"type,omitempty"`
-	Captcha             string `json:"captcha,omitempty"`
-	FormToken           string `json:"form_token,omitempty"`
+	Name                string `json:"name"`
+	Email               string `json:"email"`
+	Subject             string `json:"subject"`
+	Message             string `json:"message"`
+	Type                string `json:"type"`
+	ReportedURL         string `json:"reported_url,omitempty"`
+	Reason              string `json:"reason,omitempty"`
+	CopyrightedWork     string `json:"copyrighted_work,omitempty"`
+	GoodFaith           string `json:"good_faith,omitempty"`
+	Accuracy            string `json:"accuracy,omitempty"`
+	Signature           string `json:"signature,omitempty"`
+	RequestKind         string `json:"request_kind,omitempty"`
+	CaptchaResponse     string `json:"captcha_response,omitempty"`
+	CaptchaID           string `json:"captcha_id,omitempty"`
+	CaptchaAnswer       string `json:"captcha_answer,omitempty"`
+	FormToken           string `json:"form_token"`
 	ReviewToken         string `json:"review_token,omitempty"`
 	Step                string `json:"step,omitempty"`
 	Confirmed           string `json:"confirmed,omitempty"`
-	SecurityID          string `json:"security_id,omitempty"`
+	CVRequested         string `json:"cve_requested,omitempty"`
 	Component           string `json:"component,omitempty"`
 	Severity            string `json:"severity,omitempty"`
 	Summary             string `json:"summary,omitempty"`
@@ -342,8 +396,15 @@ type ContactSubmissionData struct {
 	TrackingID string `json:"tracking_id,omitempty"`
 }
 type TokenCreateRequest struct {
-	Name    string `json:"name"`
-	Expires string `json:"expires"`
+	Name      string `json:"name"`
+	Scope     string `json:"scope,omitempty"`
+	Expires   string `json:"expires,omitempty"`
+	ExpiresOn string `json:"expires_on,omitempty"`
+}
+type TokenUpdateRequest struct {
+	Name      *string `json:"name,omitempty"`
+	Expires   *string `json:"expires,omitempty"`
+	ExpiresOn *string `json:"expires_on,omitempty"`
 }
 type TokenMetadata struct {
 	ID         string `json:"id"`
@@ -376,28 +437,34 @@ type GraphQLRequest struct {
 	Variables     map[string]any `json:"variables,omitempty"`
 	OperationName string         `json:"operationName,omitempty"`
 }
+type GraphQLQueryParameters struct {
+	Query         string         `json:"query,omitempty"`
+	Variables     map[string]any `json:"variables,omitempty"`
+	OperationName string         `json:"operationName,omitempty"`
+}
 type GraphQLResponse struct {
 	Data   map[string]any   `json:"data,omitempty"`
 	Errors []map[string]any `json:"errors,omitempty"`
 }
 type BrowserReportRequest = json.RawMessage
 type EmptyResponse struct{}
-type AutodiscoverRequest struct {
-	Channel string `json:"channel,omitempty"`
-}
 type AutodiscoverResponse struct {
 	OK   bool             `json:"ok"`
 	Data AutodiscoverData `json:"data"`
 }
 type AutodiscoverData struct {
-	Name          string         `json:"name"`
-	Version       string         `json:"version"`
-	API           map[string]any `json:"api"`
-	URLs          []string       `json:"urls"`
-	Onion         string         `json:"onion,omitempty"`
-	I2P           string         `json:"i2p,omitempty"`
-	CLIMinVersion string         `json:"cli_min_version"`
-	CLIVersions   map[string]any `json:"cli_versions"`
+	Name          string                    `json:"name"`
+	Version       string                    `json:"version"`
+	API           map[string]string         `json:"api"`
+	URLs          []string                  `json:"urls"`
+	Onion         string                    `json:"onion,omitempty"`
+	I2P           string                    `json:"i2p,omitempty"`
+	CLIMinVersion string                    `json:"cli_min_version"`
+	CLIVersions   map[string]CLIVersionData `json:"cli_versions"`
+}
+type CLIVersionData struct {
+	Version string `json:"version"`
+	SHA256  string `json:"sha256"`
 }
 type APIAuthData struct {
 	Kind string `json:"kind"`
@@ -506,6 +573,8 @@ type MCPResponse struct {
 var routeDefinitions = []Definition{
 	{Method: http.MethodGet, Path: "/api/{api_version}/homepage", OperationID: "getHomepageData", Summary: "Get homepage content", Auth: "none", Listed: true, Request: map[string]any{}, Response: Envelope{Data: HomepageData{}}, Message: "Retrieved successfully"},
 	{Method: http.MethodGet, Path: "/api/{api_version}/search", OperationID: "searchVideos", Summary: "Search videos", Auth: "none", Listed: true, Request: SearchQueryParameters{}, Response: SearchResultResponse{}, Primary: "results", Message: "Retrieved successfully"},
+	{Method: http.MethodGet, Path: "/api/{api_version}/search.rss", OperationID: "getSearchRSSFeed", Summary: "Get search results as RSS", Auth: "none", Listed: true, Query: SearchFeedQuery{}, Message: "Retrieved successfully"},
+	{Method: http.MethodGet, Path: "/api/{api_version}/search.atom", OperationID: "getSearchAtomFeed", Summary: "Get search results as Atom", Auth: "none", Listed: true, Query: SearchFeedQuery{}, Message: "Retrieved successfully"},
 	{Method: http.MethodPost, Path: "/api/{api_version}/search/batch", OperationID: "batchSearch", Summary: "Batch search", Auth: "none", Listed: true, Request: BatchSearchRequest{}, Response: BatchSearchResponse{}, Message: "Retrieved successfully"},
 	{Method: http.MethodGet, Path: "/api/{api_version}/bangs", OperationID: "listBangs", Summary: "List search bangs", Auth: "none", Listed: true, Request: map[string]any{}, Response: BangListResponse{}, Primary: "bangs", Message: "Retrieved successfully"},
 	{Method: http.MethodGet, Path: "/api/{api_version}/bangs/autocomplete", OperationID: "autocompleteBangs", Summary: "Autocomplete search bangs", Auth: "none", Listed: true, Request: map[string]any{"q": "string"}, Response: AutocompleteResponse{}, Primary: "suggestions", Message: "Retrieved successfully"},
@@ -520,42 +589,42 @@ var routeDefinitions = []Definition{
 	{Method: http.MethodGet, Path: "/api/{api_version}/server/dpo", OperationID: "getServerDPO", Summary: "Get data protection officer information", Auth: "none", Listed: true, Request: map[string]any{}, Response: Envelope{Data: map[string]string{"name": "", "email": "", "privacy_url": ""}}, Primary: "dpo", Message: "Retrieved successfully"},
 	{Method: http.MethodGet, Path: "/api/{api_version}/server/auth/check", OperationID: "checkServerToken", Summary: "Check server authentication status", Auth: "bearer", Listed: true, Request: map[string]any{}, Response: Envelope{Data: APIAuthData{}}, Message: "Retrieved successfully"},
 	{Method: http.MethodGet, Path: "/api/{api_version}/server/contact", OperationID: "getServerContactForm", Summary: "Get contact form description", Auth: "none", Listed: true, Request: map[string]any{"security_id": "string"}, Response: Envelope{Data: map[string]any{"fields": []any{}, "types": []string{}, "captcha": map[string]any{}, "form_token": "string", "security_url": "string", "abuse_email": "string"}}, Primary: "contact", Message: "Retrieved successfully"},
-	{Method: http.MethodPost, Path: "/api/{api_version}/server/contact", OperationID: "submitServerContact", Summary: "Submit a contact or security report", Auth: "none", Listed: true, Request: ContactRequest{}, Response: Envelope{Data: ContactSubmissionData{}}, Message: "Created successfully"},
+	{Method: http.MethodPost, Path: "/api/{api_version}/server/contact", OperationID: "submitServerContact", Summary: "Submit a contact or security report", Auth: "none", Listed: true, Query: map[string]any{"security_id": "string"}, Request: ContactRequest{}, Response: Envelope{Data: ContactSubmissionData{}}, Message: "Created successfully"},
 	{Method: http.MethodGet, Path: "/api/{api_version}/server/help", OperationID: "getServerHelp", Summary: "Get server help", Auth: "none", Listed: true, Request: map[string]any{}, Response: Envelope{Data: ServerHelpData{}}, Message: "Retrieved successfully"},
-	{Method: http.MethodGet, Path: "/api/{api_version}/server/help/mcp", OperationID: "getServerHelpMCP", Summary: "Get MCP integration help", Auth: "none", Listed: true, Request: map[string]any{}, Response: Envelope{Data: map[string]any{}}, Primary: "help", Message: "Retrieved successfully"},
+	{Method: http.MethodGet, Path: "/api/{api_version}/server/help/mcp", OperationID: "getServerHelpMCP", Summary: "Get MCP integration help", Auth: "none", Listed: true, Request: map[string]any{}, Response: Envelope{Data: MCPHelpData{}}, Primary: "help", Message: "Retrieved successfully"},
 	{Method: http.MethodGet, Path: "/api/{api_version}/server/terms", OperationID: "getServerTerms", Summary: "Get server terms", Auth: "none", Listed: true, Request: map[string]any{}, Response: Envelope{Data: TermsData{}}, Primary: "terms", Message: "Retrieved successfully"},
 	{Method: http.MethodGet, Path: "/api/{api_version}/server/security", OperationID: "getServerSecurity", Summary: "Get server security contact information", Auth: "none", Listed: true, Request: map[string]any{}, Response: SecurityOverviewResponse{}, Primary: "contacts", Message: "Retrieved successfully"},
 	{Method: http.MethodGet, Path: "/api/{api_version}/server/security/policy", OperationID: "getServerSecurityPolicy", Summary: "Get the security disclosure policy", Auth: "none", Listed: true, Request: map[string]any{}, Response: SecurityPolicyResponse{}, Primary: "policy", Message: "Retrieved successfully"},
 	{Method: http.MethodGet, Path: "/api/{api_version}/server/security/thanks", OperationID: "getServerSecurityThanks", Summary: "List credited security researchers", Auth: "none", Listed: true, Request: map[string]any{}, Response: SecurityThanksResponse{}, Primary: "entries", Message: "Retrieved successfully"},
-	{Method: http.MethodPost, Path: "/api/{api_version}/server/reports/{name}", OperationID: "submitBrowserReport", Summary: "Submit a browser report", Auth: "none", Listed: true, Request: BrowserReportRequest{}, Response: EmptyResponse{}, Message: "Created successfully"},
+	{Method: http.MethodPost, Path: "/api/{api_version}/server/reports/{name}", OperationID: "submitBrowserReport", Summary: "Submit a browser report", Auth: "none", Listed: true, Request: BrowserReportRequest{}, Response: EmptyResponse{}, SuccessStatus: http.StatusNoContent, Message: "Created successfully"},
 	{Method: http.MethodGet, Path: "/api/{api_version}/proxy/thumbnails", OperationID: "proxyThumbnail", Summary: "Fetch a remote thumbnail", Auth: "none", Listed: true, Request: ProxyQuery{}, Response: nil, Binary: "image/*"},
 	{Method: http.MethodGet, Path: "/api/{api_version}/proxy/videos", OperationID: "proxyVideo", Summary: "Fetch a remote video stream", Auth: "none", Listed: true, Request: ProxyQuery{}, Response: nil, Binary: "video/*"},
 	{Method: http.MethodGet, Path: "/api/{api_version}/cli/binaries/{filename}", OperationID: "downloadCLIBinary", Summary: "Download a CLI binary", Auth: "none", Listed: false, Request: map[string]any{"filename": "string"}, Response: nil, Binary: "application/octet-stream"},
 	{Method: http.MethodGet, Path: "/api/{api_version}/favorites", OperationID: "listFavorites", Summary: "List saved favorites", Auth: "owner", Listed: true, Request: map[string]any{}, Response: Envelope{Data: FavoriteListData{}}, Primary: "favorites", Message: "Retrieved successfully"},
-	{Method: http.MethodPost, Path: "/api/{api_version}/favorites", OperationID: "addFavorite", Summary: "Save a favorite", Auth: "owner", Listed: true, Request: FavoriteMutationRequest{}, Response: Envelope{Data: FavoriteMutationData{}}, Message: "Created successfully"},
+	{Method: http.MethodPost, Path: "/api/{api_version}/favorites", OperationID: "addFavorite", Summary: "Save a favorite", Auth: "owner", Listed: true, Request: FavoriteMutationRequest{}, Response: Envelope{Data: FavoriteMutationData{}}, SuccessStatus: http.StatusCreated, Message: "Created successfully"},
 	{Method: http.MethodPost, Path: "/api/{api_version}/favorites/import", OperationID: "importFavorites", Summary: "Import saved favorites", Auth: "owner", Listed: true, Request: json.RawMessage{}, Response: Envelope{Data: map[string]any{"imported": 0, "owner_token": "string"}}, Message: "Updated successfully"},
 	{Method: http.MethodDelete, Path: "/api/{api_version}/favorites/{id}", OperationID: "removeFavorite", Summary: "Remove a saved favorite", Auth: "owner", Listed: true, Request: map[string]any{"id": "integer"}, Response: Envelope{Data: map[string]string{"message": "removed"}}, Message: "Deleted successfully"},
 	{Method: http.MethodDelete, Path: "/api/{api_version}/favorites", OperationID: "clearFavorites", Summary: "Clear saved favorites", Auth: "owner", Listed: true, Request: map[string]any{}, Response: Envelope{Data: map[string]string{"message": "cleared"}}, Message: "Deleted successfully"},
 	{Method: http.MethodGet, Path: "/api/{api_version}/server/preferences", OperationID: "getPreferences", Summary: "Get preferences", Auth: "none", Listed: true, Request: map[string]any{}, Response: Envelope{Data: PreferencesData{}}, Message: "Retrieved successfully"},
 	{Method: http.MethodPost, Path: "/api/{api_version}/server/preferences", OperationID: "savePreferences", Summary: "Set preferences", Auth: "none", Listed: true, Request: map[string]string{}, Response: Envelope{Data: PreferencesUpdateData{}}, Message: "Updated successfully"},
 	{Method: http.MethodGet, Path: "/api/{api_version}/server/preferences/sync", OperationID: "exportPreferences", Summary: "Export preferences", Auth: "none", Listed: true, Request: map[string]any{}, Response: Envelope{Data: PreferencesExportData{}}, Message: "Retrieved successfully"},
-	{Method: http.MethodGet, Path: "/api/{api_version}/server/preferences/sync/import", OperationID: "importPreferences", Summary: "Get preference import descriptor", Auth: "none", Listed: true, Request: map[string]any{"code": "string"}, Response: Envelope{Data: PreferencesUpdateData{}}, Message: "Retrieved successfully"},
+	{Method: http.MethodGet, Path: "/api/{api_version}/server/preferences/sync/import", OperationID: "importPreferences", Summary: "Get preference import descriptor", Auth: "none", Listed: true, Request: map[string]any{"code": "string"}, Query: map[string]any{"theme": "string", "lang": "string", "vidveil_pref_results_per_page": "string", "vidveil_pref_open_new_tab": "string"}, Response: Envelope{Data: PreferencesUpdateData{}}, Message: "Retrieved successfully"},
 	{Method: http.MethodGet, Path: "/api/{api_version}/server/preferences/tokens", OperationID: "listOwnerTokens", Summary: "List owner tokens", Auth: "owner", Listed: true, Request: map[string]any{}, Response: Envelope{Data: TokenListData{}}, Message: "Retrieved successfully"},
-	{Method: http.MethodPost, Path: "/api/{api_version}/server/preferences/tokens", OperationID: "createLinkedToken", Summary: "Create a linked owner token", Auth: "owner", Listed: true, Request: TokenCreateRequest{}, Response: Envelope{Data: TokenData{}}, Message: "Created successfully"},
-	{Method: http.MethodPost, Path: "/api/{api_version}/server/preferences/tokens/primary", OperationID: "issuePrimaryOwnerToken", Summary: "Issue the primary owner token", Auth: "none", Listed: true, Request: map[string]any{}, Response: Envelope{Data: TokenData{}}, Message: "Created successfully"},
+	{Method: http.MethodPost, Path: "/api/{api_version}/server/preferences/tokens", OperationID: "createLinkedToken", Summary: "Create a linked owner token", Auth: "owner", Listed: true, Request: TokenCreateRequest{}, Response: Envelope{Data: TokenData{}}, SuccessStatus: http.StatusCreated, Message: "Created successfully"},
+	{Method: http.MethodPost, Path: "/api/{api_version}/server/preferences/tokens/primary", OperationID: "issuePrimaryOwnerToken", Summary: "Issue the primary owner token", Auth: "none", Listed: true, Request: map[string]any{}, Response: Envelope{Data: TokenData{}}, SuccessStatus: http.StatusCreated, Message: "Created successfully"},
 	{Method: http.MethodPost, Path: "/api/{api_version}/server/preferences/tokens/primary/reveal", OperationID: "revealPrimaryToken", Summary: "Reveal the primary owner token once", Auth: "owner", Listed: true, Request: map[string]any{}, Response: Envelope{Data: TokenData{}}, Message: "Retrieved successfully"},
 	{Method: http.MethodPost, Path: "/api/{api_version}/server/preferences/tokens/primary/rotate", OperationID: "rotatePrimaryToken", Summary: "Rotate the primary owner token", Auth: "owner", Listed: true, Request: map[string]any{}, Response: Envelope{Data: TokenData{}}, Message: "Updated successfully"},
 	{Method: http.MethodDelete, Path: "/api/{api_version}/server/preferences/tokens/primary", OperationID: "revokePrimaryToken", Summary: "Revoke the primary owner token", Auth: "owner", Listed: true, Request: map[string]string{"confirm": "string"}, Response: Envelope{Data: map[string]int64{"tokens": 0, "resources": 0}}, Message: "Deleted successfully"},
-	{Method: http.MethodPost, Path: "/api/{api_version}/server/preferences/tokens/{id}/reveal", OperationID: "revealLinkedToken", Summary: "Reveal a linked owner token once", Auth: "owner", Listed: true, Request: map[string]any{"id": "string"}, Response: Envelope{Data: TokenData{}}, Message: "Retrieved successfully"},
-	{Method: http.MethodPost, Path: "/api/{api_version}/server/preferences/tokens/{id}/rotate", OperationID: "rotateLinkedToken", Summary: "Rotate a linked owner token", Auth: "owner", Listed: true, Request: map[string]any{"id": "string"}, Response: Envelope{Data: TokenData{}}, Message: "Updated successfully"},
-	{Method: http.MethodPatch, Path: "/api/{api_version}/server/preferences/tokens/{id}", OperationID: "updateLinkedToken", Summary: "Update a linked owner token", Auth: "owner", Listed: true, Request: TokenCreateRequest{}, Response: Envelope{Data: map[string]bool{"updated": true}}, Message: "Updated successfully"},
-	{Method: http.MethodDelete, Path: "/api/{api_version}/server/preferences/tokens/{id}", OperationID: "revokeLinkedToken", Summary: "Revoke a linked owner token", Auth: "owner", Listed: true, Request: map[string]any{"id": "string"}, Response: Envelope{Data: map[string]bool{"revoked": true}}, Message: "Deleted successfully"},
+	{Method: http.MethodPost, Path: "/api/{api_version}/server/preferences/tokens/{token_id}/reveal", OperationID: "revealLinkedToken", Summary: "Reveal a linked owner token once", Auth: "owner", Listed: true, Request: map[string]any{"token_id": "string"}, Response: Envelope{Data: TokenData{}}, Message: "Retrieved successfully"},
+	{Method: http.MethodPost, Path: "/api/{api_version}/server/preferences/tokens/{token_id}/rotate", OperationID: "rotateLinkedToken", Summary: "Rotate a linked owner token", Auth: "owner", Listed: true, Request: map[string]any{"token_id": "string"}, Response: Envelope{Data: TokenData{}}, Message: "Updated successfully"},
+	{Method: http.MethodPatch, Path: "/api/{api_version}/server/preferences/tokens/{token_id}", OperationID: "updateLinkedToken", Summary: "Update a linked owner token", Auth: "owner", Listed: true, Request: TokenUpdateRequest{}, Response: Envelope{Data: map[string]bool{"updated": true}}, Message: "Updated successfully"},
+	{Method: http.MethodDelete, Path: "/api/{api_version}/server/preferences/tokens/{token_id}", OperationID: "revokeLinkedToken", Summary: "Revoke a linked owner token", Auth: "owner", Listed: true, Request: map[string]any{"token_id": "string"}, Response: Envelope{Data: map[string]bool{"revoked": true}}, Message: "Deleted successfully"},
 	{Method: http.MethodGet, Path: "/api/{api_version}/server/swagger", OperationID: "getOpenAPISpec", Summary: "Get the OpenAPI specification", Auth: "none", Listed: true, Request: map[string]any{}, Response: map[string]any{}, Message: "Retrieved successfully", SkipText: true, Aliases: []Alias{{Method: http.MethodGet, Path: "/api/swagger"}}},
 	{Method: http.MethodPost, Path: "/api/{api_version}/server/graphql", OperationID: "executeGraphQL", Summary: "Execute a read-only GraphQL operation", Auth: "none", Listed: true, Request: GraphQLRequest{}, Response: GraphQLResponse{}, Aliases: []Alias{{Method: http.MethodPost, Path: "/api/graphql"}}},
-	{Method: http.MethodGet, Path: "/api/{api_version}/server/graphql", OperationID: "executeGraphQLQuery", Summary: "Execute a query-only GraphQL operation", Auth: "none", Listed: true, Request: GraphQLRequest{}, Response: GraphQLResponse{}, Aliases: []Alias{{Method: http.MethodGet, Path: "/api/graphql"}}},
+	{Method: http.MethodGet, Path: "/api/{api_version}/server/graphql", OperationID: "executeGraphQLQuery", Summary: "Execute a query-only GraphQL operation", Auth: "none", Listed: true, Request: GraphQLQueryParameters{}, Response: GraphQLResponse{}, Aliases: []Alias{{Method: http.MethodGet, Path: "/api/graphql"}}},
 	{Method: http.MethodGet, Path: "/api/{api_version}/server/metrics", OperationID: "getMetrics", Summary: "Get internal server metrics", Auth: "service", Listed: false, Internal: true, Response: nil, Condition: "server.metrics.enabled", Aliases: []Alias{{Method: http.MethodGet, Path: "/api/metrics", Condition: "server.metrics.enabled"}, {Method: http.MethodGet, Path: "/server/metrics", Condition: "server.metrics.enabled"}, {Method: http.MethodGet, Path: "/metrics", Condition: "server.metrics.root.enabled"}}},
 	{Method: http.MethodGet, Path: "/api/{api_version}/server/metrics/{service}", OperationID: "getServiceMetrics", Summary: "Get internal service metrics", Auth: "service", Listed: false, Internal: true, Response: nil, Condition: "server.metrics.enabled", Aliases: []Alias{{Method: http.MethodGet, Path: "/api/metrics/{service}", Condition: "server.metrics.enabled"}, {Method: http.MethodGet, Path: "/server/metrics/{service}", Condition: "server.metrics.enabled"}, {Method: http.MethodGet, Path: "/server/metrics/prometheus", Condition: "server.metrics.enabled"}, {Method: http.MethodGet, Path: "/server/metrics/grafana", Condition: "server.metrics.enabled"}, {Method: http.MethodGet, Path: "/server/metrics/loki", Condition: "server.metrics.enabled"}, {Method: http.MethodGet, Path: "/metrics/{service}", Condition: "server.metrics.root.enabled"}}},
-	{Method: http.MethodGet, Path: "/api/{api_version}", OperationID: "getAPIRoot", Summary: "Discover the current API version and server endpoints", Auth: "none", Listed: true, Request: AutodiscoverRequest{}, Response: AutodiscoverResponse{}, Message: "Retrieved successfully"},
-	{Method: http.MethodGet, Path: "/api/autodiscover", OperationID: "autodiscover", Summary: "Discover API version and endpoints", Auth: "none", Listed: true, Request: AutodiscoverRequest{}, Response: AutodiscoverResponse{}, Message: "Retrieved successfully"},
+	{Method: http.MethodGet, Path: "/api/{api_version}", OperationID: "getApiRoot", Summary: "Discover the current API version and server endpoints", Auth: "none", Listed: true, Request: map[string]any{}, Response: AutodiscoverResponse{}, Message: "Retrieved successfully"},
+	{Method: http.MethodGet, Path: "/api/autodiscover", OperationID: "autodiscover", Summary: "Discover API version and endpoints", Auth: "none", Listed: true, Request: map[string]any{}, Response: AutodiscoverResponse{}, Message: "Retrieved successfully"},
 	{Method: http.MethodPost, Path: "/api/{api_version}/server/mcp", OperationID: "executeMCP", Summary: "Use the Model Context Protocol endpoint", Auth: "bearer", Listed: true, Request: MCPRequest{}, Response: MCPResponse{}, SkipText: true, Aliases: []Alias{{Method: http.MethodPost, Path: "/api/mcp"}, {Method: http.MethodPost, Path: "/mcp"}}},
 }

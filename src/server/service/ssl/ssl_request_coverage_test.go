@@ -13,13 +13,13 @@ func newSSLManagerForRequest(t *testing.T, challenge string) *SSLManager {
 	t.Helper()
 	cfg := config.DefaultAppConfig()
 	cfg.Server.SSL.Enabled = true
-	cfg.Server.SSL.CertPath = t.TempDir()
+	cfg.Server.SSL.CertDir = t.TempDir()
 	cfg.Server.SSL.LetsEncrypt.Enabled = true
 	cfg.Server.SSL.LetsEncrypt.Challenge = challenge
 	cfg.Server.SSL.LetsEncrypt.Email = "test@example.com"
 	return &SSLManager{
 		appConfig:     cfg,
-		certPath:      cfg.Server.SSL.CertPath,
+		certPath:      cfg.Server.SSL.CertDir,
 		httpChallenge: make(map[string]string),
 	}
 }

@@ -1072,47 +1072,38 @@ func AutocompletePerformers(prefix string, maxResults int) []PerformerSuggestion
 	}
 
 	var suggestions []PerformerSuggestion
-
 	for _, name := range Performers {
-		nameLower := strings.ToLower(name)
-
-		score := 0
-		if strings.HasPrefix(nameLower, prefix) {
-			// Exact prefix match - highest score
-			score = 100 - len(name)
-		} else {
-			// Check each word in the name
-			words := strings.Fields(nameLower)
-			for _, word := range words {
-				if strings.HasPrefix(word, prefix) {
-					score = 80 - len(name)
-					break
-				}
-			}
-			// Contains match - lower score
-			if score == 0 && strings.Contains(nameLower, prefix) {
-				score = 50 - len(name)
-			}
-		}
-
+		score := performerMatchScore(name, prefix)
 		if score > 0 {
-			suggestions = append(suggestions, PerformerSuggestion{
-				Name:  name,
-				Score: score,
-			})
+			suggestions = append(suggestions, PerformerSuggestion{Name: name, Score: score})
 		}
 	}
+	return sortAndLimitPerformers(suggestions, maxResults)
+}
 
-	// Sort by score descending
+func performerMatchScore(name, prefix string) int {
+	nameLower := strings.ToLower(name)
+	if strings.HasPrefix(nameLower, prefix) {
+		return 100 - len(name)
+	}
+	for _, word := range strings.Fields(nameLower) {
+		if strings.HasPrefix(word, prefix) {
+			return 80 - len(name)
+		}
+	}
+	if strings.Contains(nameLower, prefix) {
+		return 50 - len(name)
+	}
+	return 0
+}
+
+func sortAndLimitPerformers(suggestions []PerformerSuggestion, maxResults int) []PerformerSuggestion {
 	sort.Slice(suggestions, func(i, j int) bool {
 		return suggestions[i].Score > suggestions[j].Score
 	})
-
-	// Limit results
 	if len(suggestions) > maxResults {
-		suggestions = suggestions[:maxResults]
+		return suggestions[:maxResults]
 	}
-
 	return suggestions
 }
 

@@ -388,7 +388,7 @@ func TestTestBackupVerifiesArchivedPGPKeypair(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := m.appDB.Write(context.Background(), func(tx *sql.Tx) error {
-		_, err := tx.Exec("UPDATE app_secrets SET value = ? WHERE key = ?", base64.StdEncoding.EncodeToString(secret), "installation_secret")
+		_, err := tx.Exec("UPDATE app_secrets SET value = ? WHERE name = ?", base64.StdEncoding.EncodeToString(secret), "installation_secret")
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -590,8 +590,8 @@ func TestCombineIncrementalRestoreRejectsMissingOrCorruptBase(t *testing.T) {
 				baseHash = test.baseHash
 			}
 			incrementalData := buildTestBackupArchive(t, BackupManifest{
-				Version:   "1",
-				Type:      "incremental",
+				Version:    "1",
+				Type:       "incremental",
 				BaseBackup: baseName,
 				BaseSHA256: baseHash,
 			}, map[string]string{"config/server.yml": "incremental"})

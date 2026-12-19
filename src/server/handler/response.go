@@ -68,9 +68,8 @@ func resolveLocale(r *http.Request) string {
 	return i18n.GlobalTranslator().GetLocale(r)
 }
 
-// newSecureCookie creates a cookie with proper security flags per AI.md PART 11
-// The Secure flag is set when sslEnabled is true
-func newSecureCookie(name, value, path string, maxAge int, sslEnabled bool) *http.Cookie {
+// newSecureCookie creates a cookie with proper security flags per AI.md PART 11.
+func newSecureCookie(name, value, path string, maxAge int, secure bool) *http.Cookie {
 	cookie := &http.Cookie{
 		Name:     name,
 		Value:    value,
@@ -78,15 +77,14 @@ func newSecureCookie(name, value, path string, maxAge int, sslEnabled bool) *htt
 		MaxAge:   maxAge,
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
-		// Per AI.md PART 11: Secure flag when SSL enabled
-		Secure: sslEnabled,
+		Secure:   secure,
 	}
 	return cookie
 }
 
 // newSecureCookieStrict creates a cookie with SameSite=Strict per AI.md PART 11
 // Use for sensitive operations like pending 2FA tokens
-func newSecureCookieStrict(name, value, path string, maxAge int, sslEnabled bool) *http.Cookie {
+func newSecureCookieStrict(name, value, path string, maxAge int, secure bool) *http.Cookie {
 	cookie := &http.Cookie{
 		Name:     name,
 		Value:    value,
@@ -94,7 +92,7 @@ func newSecureCookieStrict(name, value, path string, maxAge int, sslEnabled bool
 		MaxAge:   maxAge,
 		HttpOnly: true,
 		SameSite: http.SameSiteStrictMode,
-		Secure:   sslEnabled,
+		Secure:   secure,
 	}
 	return cookie
 }
@@ -175,17 +173,32 @@ func originalPath(r *http.Request) string {
 
 func routeTextBody(route apiroute.Route, body []byte, status int) string {
 	if len(body) == 0 && status < http.StatusBadRequest {
-		message := route.Message
-		if message == "" {
-			message = operationMessage(route.Method)
-		}
-		return fmt.Sprintf("OK: %s\n", message)
+		return fmt.Sprintf("OK: %s\n", routeMessage(route, nil))
 	}
 	var value any
 	if err := json.Unmarshal(body, &value); err != nil {
 		return strings.TrimRight(string(body), "\r\n") + "\n"
 	}
 	root, _ := value.(map[string]any)
+	if status >= http.StatusBadRequest {
+		return routeTextError(root, status)
+	}
+	return routeTextSuccess(route, root, value)
+}
+
+func routeTextError(root map[string]any, status int) string {
+	code, _ := root["error"].(string)
+	message, _ := root["message"].(string)
+	if code == "" {
+		code = "SERVER_ERROR"
+	}
+	if message == "" {
+		message = http.StatusText(status)
+	}
+	return fmt.Sprintf("ERROR: %s: %s\n", code, message)
+}
+
+func routeTextSuccess(route apiroute.Route, root map[string]any, value any) string {
 	if route.OperationID == "getServerHealth" {
 		data := value
 		if root != nil {
@@ -195,28 +208,11 @@ func routeTextBody(route apiroute.Route, body []byte, status int) string {
 		}
 		return flattenTypedText(data, "", nil, responseDataModel(route.Response))
 	}
-	if status >= http.StatusBadRequest {
-		code, _ := root["error"].(string)
-		message, _ := root["message"].(string)
-		if code == "" {
-			code = "SERVER_ERROR"
-		}
-		if message == "" {
-			message = http.StatusText(status)
-		}
-		return fmt.Sprintf("ERROR: %s: %s\n", code, message)
-	}
 	data, hasData := root["data"]
 	if !hasData {
 		data = value
 	}
-	message, _ := root["message"].(string)
-	if message == "" {
-		message = route.Message
-	}
-	if message == "" {
-		message = operationMessage(route.Method)
-	}
+	message := routeMessage(route, root)
 	if route.Primary != "" {
 		if object, ok := data.(map[string]any); ok {
 			if primary, found := object[route.Primary]; found {
@@ -226,37 +222,57 @@ func routeTextBody(route apiroute.Route, body []byte, status int) string {
 	}
 	switch collection := data.(type) {
 	case []any:
-		if len(collection) == 0 {
-			return fmt.Sprintf("OK: %s\n", message)
-		}
-		if _, objects := collection[0].(map[string]any); !objects {
-			var b strings.Builder
-			fmt.Fprintf(&b, "OK: %d items found\n", len(collection))
-			for _, item := range collection {
-				b.WriteString(bareText(item))
-			}
-			return b.String()
-		}
-		var b strings.Builder
-		fmt.Fprintf(&b, "OK: %d items found\n", len(collection))
-		for index, item := range collection {
-			if index > 0 {
-				b.WriteByte('\n')
-			}
-			b.WriteString(flattenTypedText(item, "", nil, responseDataElementModel(route.Response)))
-		}
-		return b.String()
+		return routeTextCollection(route, collection, message)
 	case map[string]any:
-		if len(collection) == 0 {
-			return fmt.Sprintf("OK: %s\n", message)
-		}
-		return fmt.Sprintf("OK: %s\n", message) + flattenTypedText(collection, "", nil, responseDataModel(route.Response))
+		return routeTextObject(route, collection, message)
 	default:
 		if data == nil || data == "" {
 			return fmt.Sprintf("OK: %s\n", message)
 		}
 		return fmt.Sprintf("OK: %s\ndata: %v\n", message, data)
 	}
+}
+
+func routeMessage(route apiroute.Route, root map[string]any) string {
+	if root != nil {
+		if message, ok := root["message"].(string); ok && message != "" {
+			return message
+		}
+	}
+	if route.Message != "" {
+		return route.Message
+	}
+	return operationMessage(route.Method)
+}
+
+func routeTextCollection(route apiroute.Route, collection []any, message string) string {
+	if len(collection) == 0 {
+		return fmt.Sprintf("OK: %s\n", message)
+	}
+	if _, objects := collection[0].(map[string]any); !objects {
+		var b strings.Builder
+		fmt.Fprintf(&b, "OK: %d items found\n", len(collection))
+		for _, item := range collection {
+			b.WriteString(bareText(item))
+		}
+		return b.String()
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "OK: %d items found\n", len(collection))
+	for index, item := range collection {
+		if index > 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString(flattenTypedText(item, "", nil, responseDataElementModel(route.Response)))
+	}
+	return b.String()
+}
+
+func routeTextObject(route apiroute.Route, collection map[string]any, message string) string {
+	if len(collection) == 0 {
+		return fmt.Sprintf("OK: %s\n", message)
+	}
+	return fmt.Sprintf("OK: %s\n", message) + flattenTypedText(collection, "", nil, responseDataModel(route.Response))
 }
 
 func operationMessage(method string) string {
@@ -301,26 +317,7 @@ func flattenTypedText(value any, prefix string, preferred []string, model reflec
 	}
 	switch object := value.(type) {
 	case map[string]any:
-		keys := make([]string, 0, len(object))
-		seen := make(map[string]bool, len(object))
-		if len(preferred) == 0 {
-			preferred = modelFieldNames(model)
-		}
-		for _, key := range preferred {
-			if _, ok := object[key]; ok {
-				keys = append(keys, key)
-				seen[key] = true
-			}
-		}
-		remaining := make([]string, 0, len(object)-len(keys))
-		for key := range object {
-			if !seen[key] {
-				remaining = append(remaining, key)
-			}
-		}
-		sort.Strings(remaining)
-		keys = append(keys, remaining...)
-		for _, key := range keys {
+		for _, key := range orderedModelKeys(object, model, preferred) {
 			name := key
 			if prefix != "" {
 				name = prefix + "." + key
@@ -337,6 +334,28 @@ func flattenTypedText(value any, prefix string, preferred []string, model reflec
 		}
 	}
 	return b.String()
+}
+
+func orderedModelKeys(object map[string]any, model reflect.Type, preferred []string) []string {
+	if len(preferred) == 0 {
+		preferred = modelFieldNames(model)
+	}
+	keys := make([]string, 0, len(object))
+	seen := make(map[string]bool, len(object))
+	for _, key := range preferred {
+		if _, ok := object[key]; ok {
+			keys = append(keys, key)
+			seen[key] = true
+		}
+	}
+	remaining := make([]string, 0, len(object)-len(keys))
+	for key := range object {
+		if !seen[key] {
+			remaining = append(remaining, key)
+		}
+	}
+	sort.Strings(remaining)
+	return append(keys, remaining...)
 }
 
 func responseDataModel(response any) reflect.Type {
@@ -493,6 +512,12 @@ func SendConfiguredError(w http.ResponseWriter, r *http.Request, code, message s
 	SendNegotiatedError(w, r, code, message)
 }
 
+func writeNoJSONRepresentation(w http.ResponseWriter) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Length", "0")
+	w.WriteHeader(http.StatusNotAcceptable)
+}
+
 func SendError(w http.ResponseWriter, code string, message string) {
 	status := ErrorCodeToHTTP(code)
 	w.Header().Set("Cache-Control", "no-store")
@@ -643,129 +668,24 @@ func (h *SearchHandler) renderResponseStatus(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	// Inject locale and direction per AI.md PART 30 (<html lang="{{.Lang}}" dir="{{.Dir}}">)
-	injectLocaleData(r, data)
-
-	// Inject CSRF token per AI.md PART 16 — server-rendered HTML always provides the
-	// token in template data so POST forms can include the hidden input automatically.
-	if data["CSRFToken"] == nil {
-		data["CSRFToken"] = cSRFTokenFromRequest(r)
-	}
-
-	// Inject the resolved theme per AI.md PART 16 — header.tmpl's theme toggle
-	// is rendered on every page and needs the current theme regardless of
-	// whether the individual handler already set it.
-	if data["Theme"] == nil {
-		data["Theme"] = h.getRequestTheme(r)
-	}
-
-	// Inject the next theme in the cycle per AI.md PART 16 "Theme Cycle
-	// Logic" — the toggle form's hidden input always posts this computed
-	// value so repeated clicks keep cycling instead of sticking after the
-	// first submit.
-	if data["NextTheme"] == nil {
-		if themeStr, ok := data["Theme"].(string); ok {
-			data["NextTheme"] = nextTheme(themeStr)
-		} else {
-			data["NextTheme"] = nextTheme(h.getRequestTheme(r))
-		}
-	}
-
-	// Resolved per request via BuildURL (AI.md PART 12) — never frozen at
-	// startup/config, so og:url/canonical matches the Host/proto the client
-	// actually used, including behind a reverse proxy. Set here (where r is
-	// in scope) so renderTemplate's own fallback is only ever hit by direct
-	// test calls that construct data maps without going through renderResponse.
-	if data["AppURL"] == nil {
-		data["AppURL"] = urlvar.BuildPageURL(r, "")
-	}
-
-	// The header's <noscript> theme-switch form (AI.md PART 16) posts to
-	// /server/preferences with redirect=CurrentPath so a no-JS visitor
-	// lands back on the page they switched theme from, not always /server/preferences.
-	if data["CurrentPath"] == nil {
-		data["CurrentPath"] = r.URL.RequestURI()
-	}
-
-	// Consent banner gating per AI.md PART 12/16 — the server renders the
-	// banner only when no valid cookie_consent cookie exists (zero-JS flow).
-	if data["HasConsentCookie"] == nil {
-		data["HasConsentCookie"] = hasConsentCookie(r)
-	}
-
-	// Consent banner text/links per AI.md PART 12 "Cookie Consent Banner ->
-	// Implementation" (server.privacy.consent.*, server.privacy.data.sold).
-	// Fallback defaults here so any handler that builds its own data map
-	// without going through server.go's renderTemplate() still gets a
-	// correctly populated banner instead of missing template keys.
-	if h.appConfig != nil {
-		privacy := h.appConfig.Server.Privacy
-		if data["ConsentPreferences"] == nil {
-			data["ConsentPreferences"] = consentPreferencesEnabled(r, privacy.Cookies.Preferences.Enabled)
-		}
-		if data["AnalyticsConsent"] == nil {
-			data["AnalyticsConsent"] = consentAnalyticsEnabled(r)
-		}
-		if data["ConsentMessage"] == nil {
-			data["ConsentMessage"] = privacy.GetConsentMessage()
-		}
-		if data["ConsentPolicyURL"] == nil {
-			data["ConsentPolicyURL"] = privacy.Consent.Policy.URL
-		}
-		if data["ConsentPolicyText"] == nil {
-			data["ConsentPolicyText"] = privacy.Consent.Policy.Text
-		}
-		if data["ConsentDeclineText"] == nil {
-			data["ConsentDeclineText"] = privacy.Consent.Buttons.Decline
-		}
-		if data["ConsentAcceptText"] == nil {
-			data["ConsentAcceptText"] = privacy.Consent.Buttons.Accept
-		}
-		if data["ConsentPreferencesText"] == nil {
-			data["ConsentPreferencesText"] = privacy.Consent.PreferencesText
-		}
-		if data["ConsentShowPreferences"] == nil {
-			data["ConsentShowPreferences"] = privacy.Consent.ShowPreferences
-		}
-		if data["ConsentDataSold"] == nil {
-			data["ConsentDataSold"] = privacy.Data.Sold
-		}
-	}
-
-	// Site banner per AI.md PART 16 "Site Banner" / PART 25 "Announcements" —
-	// server filters to active, undismissed announcements so the shared
-	// footer/banner partial has no flash of a dismissed or expired banner.
-	if data["Announcements"] == nil {
-		data["Announcements"] = activeAnnouncements(h.appConfig, r)
-	}
+	h.populateResponseTemplateData(r, data)
 
 	// An explicit HTML preference precedes the text-browser fallback.
 	if acceptsExplicit(accept, "text/html") {
-		w.WriteHeader(status)
-		h.renderTemplate(w, r, name, data)
+		h.renderResponseHTML(w, r, name, data, status)
 		return
 	}
 
 	// Explicit plain text uses the same formatted output as HTTP tools.
 	if acceptsExplicit(accept, "text/plain") {
-		html := h.renderSimpleHTML(name, data)
-		text := convertHTMLToText(html, 80)
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		w.WriteHeader(status)
-		_, _ = w.Write([]byte(text + "\n"))
+		h.renderResponseText(w, name, data, status)
 		return
 	}
 
 	// 3. Text browsers (lynx, w3m, links) - INTERACTIVE, NO JavaScript
 	//    Receive server-rendered HTML that works without JS
 	if isTextBrowser(r) {
-		// Use no-JS templates from template/nojs/ directory per AI.md PART 14
-		w.WriteHeader(status)
-		noJSTemplate := "nojs/" + name
-		if override, ok := data["NoJSTemplate"].(string); ok && override != "" {
-			noJSTemplate = override
-		}
-		h.renderTemplate(w, r, noJSTemplate, data)
+		h.renderResponseNoJS(w, r, name, data, status)
 		return
 	}
 
@@ -773,15 +693,90 @@ func (h *SearchHandler) renderResponseStatus(w http.ResponseWriter, r *http.Requ
 	//    Receive pre-formatted text via HTML2TextConverter
 	//    Exception: if Accept header explicitly requests text/html, return HTML
 	if isHttpTool(r) && !strings.Contains(accept, "text/html") {
-		html := h.renderSimpleHTML(name, data)
-		text := convertHTMLToText(html, 80)
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		w.WriteHeader(status)
-		_, _ = w.Write([]byte(text + "\n"))
+		h.renderResponseText(w, name, data, status)
 		return
 	}
 
 	// 5. Regular browsers (Chrome, Firefox) - full HTML with JavaScript
+	h.renderResponseHTML(w, r, name, data, status)
+}
+
+func (h *SearchHandler) populateResponseTemplateData(r *http.Request, data map[string]interface{}) {
+	injectLocaleData(r, data)
+	if data["CSRFToken"] == nil {
+		data["CSRFToken"] = cSRFTokenFromRequest(r)
+	}
+	if data["Theme"] == nil {
+		data["Theme"] = h.getRequestTheme(r)
+	}
+	if data["NextTheme"] == nil {
+		if theme, ok := data["Theme"].(string); ok {
+			data["NextTheme"] = nextTheme(theme)
+		} else {
+			data["NextTheme"] = nextTheme(h.getRequestTheme(r))
+		}
+	}
+	if data["AppURL"] == nil {
+		data["AppURL"] = urlvar.BuildPageURL(r, "")
+	}
+	if data["CurrentPath"] == nil {
+		data["CurrentPath"] = r.URL.RequestURI()
+	}
+	if data["HasConsentCookie"] == nil {
+		data["HasConsentCookie"] = hasConsentCookie(r)
+	}
+	h.populateResponseConsentData(r, data)
+	if data["Announcements"] == nil {
+		data["Announcements"] = activeAnnouncements(h.appConfig, r)
+	}
+}
+
+func (h *SearchHandler) populateResponseConsentData(r *http.Request, data map[string]interface{}) {
+	if h.appConfig == nil {
+		return
+	}
+	privacy := h.appConfig.Server.Privacy
+	consent := privacy.GetConsentBanner(resolveLocale(r))
+	if data["ConsentPreferences"] == nil {
+		data["ConsentPreferences"] = consentPreferencesEnabled(r, false)
+	}
+	if data["AnalyticsConsent"] == nil {
+		data["AnalyticsConsent"] = consentAnalyticsEnabled(r)
+	}
+	defaults := map[string]interface{}{
+		"ConsentMessage":         consent.Message,
+		"ConsentPolicyURL":       consent.PolicyURL,
+		"ConsentPolicyText":      consent.PolicyText,
+		"ConsentDeclineText":     consent.DeclineText,
+		"ConsentAcceptText":      consent.AcceptText,
+		"ConsentPreferencesText": consent.PreferencesText,
+		"ConsentShowPreferences": consent.ShowPreferences,
+		"ConsentDataSold":        privacy.Data.Sold,
+	}
+	for key, value := range defaults {
+		if data[key] == nil {
+			data[key] = value
+		}
+	}
+}
+
+func (h *SearchHandler) renderResponseText(w http.ResponseWriter, name string, data map[string]interface{}, status int) {
+	html := h.renderSimpleHTML(name, data)
+	text := convertHTMLToText(html, 80)
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.WriteHeader(status)
+	_, _ = w.Write([]byte(text + "\n"))
+}
+
+func (h *SearchHandler) renderResponseNoJS(w http.ResponseWriter, r *http.Request, name string, data map[string]interface{}, status int) {
+	noJSTemplate := "nojs/" + name
+	if override, ok := data["NoJSTemplate"].(string); ok && override != "" {
+		noJSTemplate = override
+	}
+	h.renderResponseHTML(w, r, noJSTemplate, data, status)
+}
+
+func (h *SearchHandler) renderResponseHTML(w http.ResponseWriter, r *http.Request, name string, data map[string]interface{}, status int) {
 	w.WriteHeader(status)
 	h.renderTemplate(w, r, name, data)
 }
@@ -952,80 +947,97 @@ func isHttpTool(r *http.Request) bool {
 
 // renderSimpleHTML creates basic HTML for HTTP tools (to be converted to text)
 func (h *SearchHandler) renderSimpleHTML(name string, data map[string]interface{}) string {
-	html := "<html><body>"
+	return "<html><body>" + simpleHTMLContent(name, data) + "</body></html>"
+}
 
+func simpleHTMLContent(name string, data map[string]interface{}) string {
 	switch name {
 	case "error":
-		html += fmt.Sprintf("<h1>%s</h1><p>%s</p><a href=\"/\">Home</a>", htmlEscape(fmt.Sprint(data["Title"])), htmlEscape(fmt.Sprint(data["Message"])))
+		return simpleHTMLError(data)
 	case "home":
-		html += "<h1>VidVeil - Privacy-Respecting Video Search</h1>"
-		html += "<p>Search across 27 registered adult video engines by default. Search history stays in your browser, not as per-visitor history on the server.</p>"
-		html += "<p>Enter a search query or use bang shortcuts like !ph for PornHub.</p>"
-		html += "<hr>"
-		html += "<h2>Features</h2>"
-		html += "<ul>"
-		html += "<li>27 registered video search engines</li>"
-		html += "<li>Search history stays in your browser, not on the server as per-visitor history</li>"
-		html += "<li>SSE streaming results</li>"
-		html += "<li>Thumbnail proxy</li>"
-		html += "<li>Bang shortcuts (!ph, !rt, !xv, etc.)</li>"
-		html += "</ul>"
+		return simpleHTMLHome()
 	case "about":
-		html += "<h1>About VidVeil</h1>"
-		html += "<p>VidVeil is a privacy-respecting meta search engine for adult video content.</p>"
-		html += "<h2>Key Features</h2>"
-		html += "<ul>"
-		html += "<li>Search history stays in your browser, not on the server as per-visitor history</li>"
-		html += "<li>27 registered search engines</li>"
-		html += "<li>SSE streaming results</li>"
-		html += "<li>Thumbnail proxy</li>"
-		html += "<li>Built-in Tor support</li>"
-		html += "<li>Single static binary</li>"
-		html += "</ul>"
+		return simpleHTMLAbout()
 	case "privacy":
-		html += "<h1>Privacy Policy</h1>"
-		html += "<p>Search history stays in your browser; the server does not keep per-visitor search history. Privacy-filtered query text and timestamps may appear in public recent-search feeds. Operational and security logs may contain request details, including IP addresses. Favorites are stored privately on the server under an owner token.</p>"
-		html += "<h2>Data Handling</h2>"
-		html += "<ul>"
-		html += "<li>Browser-local search history; no server-side per-visitor history</li>"
-		html += "<li>Operational and security logs may contain request details, including IP addresses.</li>"
-		html += "<li>No advertising cookies</li>"
-		html += "<li>Optional analytics require configuration and consent.</li>"
-		html += "<li>No advertising trackers</li>"
-		html += "</ul>"
+		return simpleHTMLPrivacy()
 	case "favorites":
-		html += "<h1>Favorites</h1>"
-		html += "<p>Favorites are stored on this server privately under your owner token. Restore the token to access the same list from another browser.</p>"
-		html += "<p>Visit /favorites in a browser to view and manage your saved items.</p>"
+		return simpleHTMLFavorites()
 	case "preferences":
-		html += "<h1>Preferences</h1>"
-		html += "<p>Customize your search experience.</p>"
-		html += "<h2>Available Settings</h2>"
-		html += "<ul>"
-		html += "<li>Theme (light/dark/auto)</li>"
-		html += "<li>Enable/disable engines</li>"
-		html += "<li>Results per page</li>"
-		html += "<li>Safe search</li>"
-		html += "</ul>"
+		return simpleHTMLPreferences()
 	case "owner-tokens":
-		html += "<h1>Owner tokens</h1>"
-		html += "<p>View, rotate, restore, and manage linked tokens for your owner identity.</p>"
+		return simpleHTMLOwnerTokens()
 	case "search":
-		html += "<h1>Search Results</h1>"
-		if query, ok := data["query"].(string); ok {
-			html += "<p>Results for: " + htmlEscape(query) + "</p>"
-		}
-		if results, ok := data["results"].([]interface{}); ok {
-			html += "<p>Found " + intToString(len(results)) + " results</p>"
-		}
+		return simpleHTMLSearch(data)
 	case "age-verify":
-		html += "<h1>Age Verification</h1>"
-		html += "<p>You must be 18 or older to use this service.</p>"
-		html += "<p>By continuing, you confirm you are of legal age.</p>"
+		return simpleHTMLAgeVerify()
 	}
+	return ""
+}
 
-	html += "</body></html>"
-	return html
+func simpleHTMLError(data map[string]interface{}) string {
+	return fmt.Sprintf("<h1>%s</h1><p>%s</p><a href=\"/\">Home</a>", htmlEscape(fmt.Sprint(data["Title"])), htmlEscape(fmt.Sprint(data["Message"])))
+}
+
+func simpleHTMLHome() string {
+	return "<h1>VidVeil - Privacy-Respecting Video Search</h1>" +
+		"<p>Search across 27 registered adult video engines by default. Search history stays in your browser, not as per-visitor history on the server.</p>" +
+		"<p>Enter a search query or use bang shortcuts like !ph for PornHub.</p><hr><h2>Features</h2><ul>" +
+		"<li>27 registered video search engines</li>" +
+		"<li>Search history stays in your browser, not on the server as per-visitor history</li>" +
+		"<li>SSE streaming results</li><li>Thumbnail proxy</li>" +
+		"<li>Bang shortcuts (!ph, !rt, !xv, etc.)</li></ul>"
+}
+
+func simpleHTMLAbout() string {
+	return "<h1>About VidVeil</h1><p>VidVeil is a privacy-respecting meta search engine for adult video content.</p>" +
+		"<h2>Key Features</h2><ul>" +
+		"<li>Search history stays in your browser, not on the server as per-visitor history</li>" +
+		"<li>27 registered search engines</li><li>SSE streaming results</li><li>Thumbnail proxy</li>" +
+		"<li>Built-in Tor support</li><li>Single static binary</li></ul>"
+}
+
+func simpleHTMLPrivacy() string {
+	return "<h1>Privacy Policy</h1>" +
+		"<p>Search history stays in your browser; the server does not keep per-visitor search history. Privacy-filtered query text and timestamps may appear in public recent-search feeds. Operational and security logs may contain request details, including IP addresses. Favorites are stored privately on the server under an owner token.</p>" +
+		"<h2>Data Handling</h2><ul>" +
+		"<li>Browser-local search history; no server-side per-visitor history</li>" +
+		"<li>Operational and security logs may contain request details, including IP addresses.</li>" +
+		"<li>No advertising cookies</li><li>Optional analytics require configuration and consent.</li>" +
+		"<li>No advertising trackers</li></ul>"
+}
+
+func simpleHTMLFavorites() string {
+	return "<h1>Favorites</h1>" +
+		"<p>Favorites are stored on this server privately under your owner token. Restore the token to access the same list from another browser.</p>" +
+		"<p>Visit /favorites in a browser to view and manage your saved items.</p>"
+}
+
+func simpleHTMLPreferences() string {
+	return "<h1>Preferences</h1><p>Customize your search experience.</p><h2>Available Settings</h2><ul>" +
+		"<li>Theme (light/dark/auto)</li><li>Enable/disable engines</li>" +
+		"<li>Results per page</li><li>Safe search</li></ul>"
+}
+
+func simpleHTMLOwnerTokens() string {
+	return "<h1>Owner tokens</h1>" +
+		"<p>View, rotate, restore, and manage linked tokens for your owner identity.</p>"
+}
+
+func simpleHTMLSearch(data map[string]interface{}) string {
+	content := "<h1>Search Results</h1>"
+	if query, ok := data["query"].(string); ok {
+		content += "<p>Results for: " + htmlEscape(query) + "</p>"
+	}
+	if results, ok := data["results"].([]interface{}); ok {
+		content += "<p>Found " + intToString(len(results)) + " results</p>"
+	}
+	return content
+}
+
+func simpleHTMLAgeVerify() string {
+	return "<h1>Age Verification</h1>" +
+		"<p>You must be 18 or older to use this service.</p>" +
+		"<p>By continuing, you confirm you are of legal age.</p>"
 }
 
 // convertHTMLToText uses the full HTML2TextConverter

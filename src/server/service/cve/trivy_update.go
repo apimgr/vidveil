@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/google/go-containerregistry/pkg/name"
+	"github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/google/go-containerregistry/pkg/v1/types"
 	_ "modernc.org/sqlite"
@@ -70,51 +71,14 @@ func (s *CVEService) updateTrivy(ctx context.Context) (retErr error) {
 		return nil
 	}
 	finalDir := filepath.Join(s.securityDir, "trivy")
-	if metadata, err := readTrivyMetadata(finalDir); err == nil && metadata.NextUpdate.After(time.Now()) {
-		if err := validateTrivyDatabase(filepath.Join(finalDir, "trivy.db")); err == nil {
-			s.mu.Lock()
-			s.trivyValid = true
-			s.mu.Unlock()
-			return nil
-		}
-		s.mu.Lock()
-		s.trivyValid = false
-		s.mu.Unlock()
+	if s.hasUsableTrivyDatabase(finalDir, time.Now()) {
+		return nil
 	}
-	imageRef := strings.TrimSpace(s.appConfig.Data.Trivy.Source)
-	ref, err := name.ParseReference(imageRef, name.WeakValidation)
+	layer, err := pullTrivyDatabaseLayer(ctx, s.appConfig.Data.Trivy.Source)
 	if err != nil {
-		return fmt.Errorf("parse trivy database image reference: %w", err)
+		return err
 	}
-	image, err := remote.Image(ref, remote.WithContext(ctx))
-	if err != nil {
-		return fmt.Errorf("pull trivy database image: %w", err)
-	}
-	layers, err := image.Layers()
-	if err != nil {
-		return fmt.Errorf("read trivy image layers: %w", err)
-	}
-	var selectedLayer io.ReadCloser
-	for _, layer := range layers {
-		mediaType, err := layer.MediaType()
-		if err != nil {
-			return fmt.Errorf("read trivy image layer media type: %w", err)
-		}
-		if mediaType == types.MediaType(trivyLayerMediaType) {
-			if selectedLayer != nil {
-				_ = selectedLayer.Close()
-				return fmt.Errorf("trivy image contains more than one database layer")
-			}
-			selectedLayer, err = layer.Compressed()
-			if err != nil {
-				return fmt.Errorf("open trivy database layer: %w", err)
-			}
-		}
-	}
-	if selectedLayer == nil {
-		return fmt.Errorf("trivy image has no %s layer", trivyLayerMediaType)
-	}
-	defer func() { retErr = errors.Join(retErr, selectedLayer.Close()) }()
+	defer func() { retErr = errors.Join(retErr, layer.Close()) }()
 	if err := os.MkdirAll(filepath.Dir(finalDir), 0o755); err != nil {
 		return fmt.Errorf("create trivy database parent: %w", err)
 	}
@@ -129,7 +93,73 @@ func (s *CVEService) updateTrivy(ctx context.Context) (retErr error) {
 			}
 		}
 	}()
-	if err := extractTrivyLayer(selectedLayer, stageDir); err != nil {
+	if err := prepareAndInstallTrivyDatabase(layer, stageDir, finalDir); err != nil {
+		return err
+	}
+	stageDir = ""
+	s.setTrivyValid(true)
+	return nil
+}
+
+func (s *CVEService) hasUsableTrivyDatabase(dir string, now time.Time) bool {
+	metadata, err := readTrivyMetadata(dir)
+	if err != nil || !metadata.NextUpdate.After(now) || validateTrivyDatabase(filepath.Join(dir, "trivy.db")) != nil {
+		s.setTrivyValid(false)
+		return false
+	}
+	s.setTrivyValid(true)
+	return true
+}
+
+func (s *CVEService) setTrivyValid(valid bool) {
+	s.mu.Lock()
+	s.trivyValid = valid
+	s.mu.Unlock()
+}
+
+func pullTrivyDatabaseLayer(ctx context.Context, source string) (io.ReadCloser, error) {
+	ref, err := name.ParseReference(strings.TrimSpace(source), name.WeakValidation)
+	if err != nil {
+		return nil, fmt.Errorf("parse trivy database image reference: %w", err)
+	}
+	image, err := remote.Image(ref, remote.WithContext(ctx))
+	if err != nil {
+		return nil, fmt.Errorf("pull trivy database image: %w", err)
+	}
+	layers, err := image.Layers()
+	if err != nil {
+		return nil, fmt.Errorf("read trivy image layers: %w", err)
+	}
+	return findTrivyDatabaseLayer(layers)
+}
+
+func findTrivyDatabaseLayer(layers []v1.Layer) (io.ReadCloser, error) {
+	var selected io.ReadCloser
+	for _, layer := range layers {
+		mediaType, err := layer.MediaType()
+		if err != nil {
+			return nil, fmt.Errorf("read trivy image layer media type: %w", err)
+		}
+		if mediaType != types.MediaType(trivyLayerMediaType) {
+			continue
+		}
+		if selected != nil {
+			_ = selected.Close()
+			return nil, fmt.Errorf("trivy image contains more than one database layer")
+		}
+		selected, err = layer.Compressed()
+		if err != nil {
+			return nil, fmt.Errorf("open trivy database layer: %w", err)
+		}
+	}
+	if selected == nil {
+		return nil, fmt.Errorf("trivy image has no %s layer", trivyLayerMediaType)
+	}
+	return selected, nil
+}
+
+func prepareAndInstallTrivyDatabase(layer io.Reader, stageDir, finalDir string) error {
+	if err := extractTrivyLayer(layer, stageDir); err != nil {
 		return err
 	}
 	metadata, err := readTrivyMetadata(stageDir)
@@ -142,18 +172,11 @@ func (s *CVEService) updateTrivy(ctx context.Context) (retErr error) {
 	if err := validateTrivyDatabase(filepath.Join(stageDir, "trivy.db")); err != nil {
 		return err
 	}
-	updatedAt := time.Now().UTC()
-	if err := atomicWrite(filepath.Join(stageDir, ".last_updated"), []byte(updatedAt.Format(time.RFC3339)+"\n")); err != nil {
+	marker := []byte(time.Now().UTC().Format(time.RFC3339) + "\n")
+	if err := atomicWrite(filepath.Join(stageDir, ".last_updated"), marker); err != nil {
 		return fmt.Errorf("write staged trivy freshness marker: %w", err)
 	}
-	if err := replaceTrivyDirectory(stageDir, finalDir); err != nil {
-		return err
-	}
-	stageDir = ""
-	s.mu.Lock()
-	s.trivyValid = true
-	s.mu.Unlock()
-	return nil
+	return replaceTrivyDirectory(stageDir, finalDir)
 }
 
 func extractTrivyLayer(source io.Reader, destination string) error {

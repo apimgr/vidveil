@@ -86,12 +86,15 @@ func mkroot(t *testing.T, m *SystemServiceManager, dir string) {
 	}
 }
 
-// enableOpenRC creates the openrc-run marker so hasOpenRC returns true.
+// enableOpenRC creates both markers required for a running OpenRC init.
 func enableOpenRC(t *testing.T, m *SystemServiceManager) {
 	t.Helper()
 	mkroot(t, m, "/sbin")
 	if err := os.WriteFile(m.path("/sbin/openrc-run"), []byte("#!/bin/sh\n"), 0755); err != nil {
 		t.Fatalf("write openrc-run: %v", err)
+	}
+	if err := os.MkdirAll(m.path("/run/openrc"), 0755); err != nil {
+		t.Fatalf("create /run/openrc: %v", err)
 	}
 }
 
@@ -335,17 +338,22 @@ func TestInstallSystemd_WritesUnitAndEnables(t *testing.T) {
 	for _, want := range []string{
 		"Description=VidVeil test service",
 		"ExecStart=/usr/local/bin/vidveil",
-		"User=vidveil",
-		"NoNewPrivileges=yes",
-		"ProtectSystem=strict",
+		"ExecStartPre=+/usr/bin/install -d -m 0755 /etc/apimgr/vidveil /var/lib/apimgr/vidveil /var/cache/apimgr/vidveil /var/log/apimgr/vidveil /var/run/apimgr/vidveil /mnt/Backups/apimgr/vidveil",
+		"ProtectSystem=true",
+		"ReadWritePaths=-/usr/local/bin",
 		"WantedBy=multi-user.target",
 	} {
 		if !strings.Contains(unit, want) {
 			t.Errorf("unit file missing %q", want)
 		}
 	}
-	if !rec.has("systemctl", "daemon-reload") || !rec.has("systemctl", "enable", "vidveil") {
-		t.Errorf("missing systemctl daemon-reload/enable in %v", rec.calls)
+	for _, forbidden := range []string{"User=vidveil", "Group=vidveil", "NoNewPrivileges=yes", "ProtectSystem=strict"} {
+		if strings.Contains(unit, forbidden) {
+			t.Errorf("unit must allow the binary to drop privileges after binding; found %q", forbidden)
+		}
+	}
+	if !rec.has("systemctl", "daemon-reload") || !rec.has("systemctl", "enable", "vidveil") || !rec.has("systemctl", "start", "vidveil") {
+		t.Errorf("missing systemctl daemon-reload/enable/start in %v", rec.calls)
 	}
 }
 
@@ -386,7 +394,7 @@ func TestUninstallSystemd_RemovesUnit(t *testing.T) {
 // --- OpenRC install/uninstall ---
 
 func TestInstallOpenRC_WritesScriptAndEnables(t *testing.T) {
-	m, rec := newStubManager(t, "linux", "rc-update")
+	m, rec := newStubManager(t, "linux", "rc-update", "rc-service")
 	enableOpenRC(t, m)
 	mkroot(t, m, "/etc/init.d")
 	if err := m.Install(); err != nil {
@@ -398,9 +406,19 @@ func TestInstallOpenRC_WritesScriptAndEnables(t *testing.T) {
 		t.Fatalf("read init script: %v", err)
 	}
 	script := string(data)
-	for _, want := range []string{"#!/sbin/openrc-run", `command="/usr/local/bin/vidveil"`, `name="vidveil"`} {
+	for _, want := range []string{
+		"#!/sbin/openrc-run", `command="/usr/local/bin/vidveil"`, `name="vidveil"`,
+		`pidfile="/var/run/apimgr-vidveil.pid"`,
+		"checkpath -d -m 0755 /var/run/apimgr", "checkpath -d -m 0755 /var/log/apimgr",
+		"checkpath -d -m 0755 -o vidveil:vidveil /var/run/apimgr/vidveil",
+	} {
 		if !strings.Contains(script, want) {
 			t.Errorf("OpenRC script missing %q", want)
+		}
+	}
+	for _, forbidden := range []string{"command_user=", "/var/run/apimgr/vidveil/vidveil.pid"} {
+		if strings.Contains(script, forbidden) {
+			t.Errorf("OpenRC script contains forbidden setting %q", forbidden)
 		}
 	}
 	info, err := os.Stat(initPath)
@@ -410,8 +428,8 @@ func TestInstallOpenRC_WritesScriptAndEnables(t *testing.T) {
 	if info.Mode().Perm() != 0755 {
 		t.Errorf("init script mode = %v, want 0755", info.Mode().Perm())
 	}
-	if !rec.has("rc-update", "add", "vidveil", "default") {
-		t.Errorf("missing rc-update add in %v", rec.calls)
+	if !rec.has("rc-update", "add", "vidveil", "default") || !rec.has("rc-service", "vidveil", "start") {
+		t.Errorf("missing rc-update add / rc-service start in %v", rec.calls)
 	}
 }
 
@@ -447,9 +465,18 @@ func TestInstallSysVinit_UpdateRcD(t *testing.T) {
 		t.Fatalf("read init script: %v", err)
 	}
 	script := string(data)
-	for _, want := range []string{"### BEGIN INIT INFO", "NAME=vidveil", "DAEMON=/usr/local/bin/vidveil", "start-stop-daemon"} {
+	for _, want := range []string{
+		"### BEGIN INIT INFO", "NAME=vidveil", "DAEMON=/usr/local/bin/vidveil",
+		"PIDFILE=/var/run/apimgr-vidveil.pid", "start-stop-daemon",
+		"--pidfile $PIDFILE --exec $DAEMON", "chown -R $DAEMON_USER:$DAEMON_USER $(dirname $LOGFILE)",
+	} {
 		if !strings.Contains(script, want) {
 			t.Errorf("SysVinit script missing %q", want)
+		}
+	}
+	for _, forbidden := range []string{"--chuid", "$(dirname $PIDFILE)", "exit 1"} {
+		if strings.Contains(script, forbidden) {
+			t.Errorf("SysVinit script contains forbidden setting %q", forbidden)
 		}
 	}
 	if !rec.has("update-rc.d", "vidveil", "defaults") {
@@ -510,14 +537,14 @@ func TestInstallRunit_CreatesServiceDir(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read run script: %v", err)
 	}
-	if !strings.Contains(string(data), "exec /usr/local/bin/vidveil") {
+	if !strings.Contains(string(data), "exec /usr/local/bin/vidveil 2>&1") {
 		t.Errorf("run script missing exec line: %q", string(data))
 	}
 	logData, err := os.ReadFile(m.path("/etc/sv", "vidveil", "log", "run"))
 	if err != nil {
 		t.Fatalf("read log run script: %v", err)
 	}
-	if !strings.Contains(string(logData), "svlogd") {
+	if !strings.Contains(string(logData), "exec svlogd -tt /var/log/apimgr/vidveil") {
 		t.Errorf("log script missing svlogd: %q", string(logData))
 	}
 	link, err := os.Readlink(m.path("/etc/service", "vidveil"))
@@ -584,7 +611,11 @@ func TestDarwinInstall_WritesPlist(t *testing.T) {
 		t.Fatalf("read plist: %v", err)
 	}
 	plist := string(data)
-	for _, want := range []string{"<string>io.github.apimgr.vidveil</string>", "<string>/usr/local/bin/vidveil</string>", "<key>RunAtLoad</key>"} {
+	for _, want := range []string{
+		"<string>io.github.apimgr.vidveil</string>", "<string>/usr/local/bin/vidveil</string>",
+		"<key>RunAtLoad</key>", "<string>/var/log/apimgr/vidveil/stdout.log</string>",
+		"<string>/var/log/apimgr/vidveil/stderr.log</string>",
+	} {
 		if !strings.Contains(plist, want) {
 			t.Errorf("plist missing %q", want)
 		}
@@ -718,7 +749,12 @@ func TestBsdInstall_WritesRcScriptAndEnables(t *testing.T) {
 		t.Fatalf("read rc script: %v", err)
 	}
 	script := string(data)
-	for _, want := range []string{"PROVIDE: vidveil", `command="/usr/local/bin/vidveil"`, "run_rc_command"} {
+	for _, want := range []string{
+		"PROVIDE: vidveil", `command="/usr/sbin/daemon"`,
+		`command_args="-P ${pidfile} -r -f /usr/local/bin/vidveil"`,
+		`pidfile="/var/run/apimgr-vidveil.pid"`, `start_precmd="vidveil_prestart"`,
+		"install -d -m 0755 /var/run/apimgr/vidveil /var/log/apimgr/vidveil", "run_rc_command",
+	} {
 		if !strings.Contains(script, want) {
 			t.Errorf("rc script missing %q", want)
 		}

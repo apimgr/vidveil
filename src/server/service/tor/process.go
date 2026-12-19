@@ -4,6 +4,7 @@ package tor
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/textproto"
@@ -22,6 +23,8 @@ import (
 
 var controlPortPattern = regexp.MustCompile(`^PORT=(127\.0\.0\.1:[0-9]{1,5})\n$`)
 var onionAddressPattern = regexp.MustCompile(`^[a-z2-7]{56}\.onion$`)
+
+const controlDialAttemptTimeout = 2 * time.Second
 
 type torProcess struct {
 	cmd         *exec.Cmd
@@ -122,12 +125,56 @@ func dialControl(ctx context.Context, address string) (*control.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
+	if deadline, ok := ctx.Deadline(); ok {
+		if err := conn.SetDeadline(deadline); err != nil {
+			_ = conn.Close()
+			return nil, err
+		}
+	}
 	ctrl := control.NewConn(textproto.NewConn(conn))
 	if err := ctrl.Authenticate(""); err != nil {
 		_ = ctrl.Close()
 		return nil, err
 	}
+	if err := conn.SetDeadline(time.Time{}); err != nil {
+		_ = ctrl.Close()
+		return nil, err
+	}
 	return ctrl, nil
+}
+
+func dialControlUntilReady(ctx context.Context, address string) (*control.Conn, error) {
+	dialCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	return retryControlDial(dialCtx, address, dialControl)
+}
+
+func retryControlDial(ctx context.Context, address string, dial func(context.Context, string) (*control.Conn, error)) (*control.Conn, error) {
+	ticker := time.NewTicker(250 * time.Millisecond)
+	defer ticker.Stop()
+	var lastErr error
+	for {
+		attemptCtx, cancel := context.WithTimeout(ctx, controlDialAttemptTimeout)
+		conn, err := dial(attemptCtx, address)
+		cancel()
+		if err == nil {
+			return conn, nil
+		}
+		lastErr = err
+		if isTorAuthenticationFailure(err) {
+			return nil, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("authenticated control connection unavailable: %w; last error: %w", ctx.Err(), lastErr)
+		case <-ticker.C:
+		}
+	}
+}
+
+func isTorAuthenticationFailure(err error) bool {
+	var protocolErr *textproto.Error
+	return errors.As(err, &protocolErr) && protocolErr.Code == control.StatusErrBadAuthentication
 }
 
 func startTorProcess(ctx context.Context, binary, torrc, dataDir string, startupTimeout time.Duration) (*torProcess, *control.Conn, *control.Conn, error) {
@@ -138,8 +185,8 @@ func startTorProcess(ctx context.Context, binary, torrc, dataDir string, startup
 		}
 		startupCtx, cancel := context.WithTimeout(ctx, startupTimeout)
 		address, err := waitControlPort(startupCtx, p, filepath.Join(dataDir, "control_port"), startupTimeout)
-		cancel()
 		if err != nil {
+			cancel()
 			_ = stopTor(p)
 			if attempt == 0 && (strings.Contains(strings.ToLower(p.output.String()), "could not bind") || strings.Contains(strings.ToLower(p.output.String()), "already running")) {
 				if reapErr := reapStaleTor(binary, torrc, filepath.Join(dataDir, "tor.pid")); reapErr != nil {
@@ -149,24 +196,30 @@ func startTorProcess(ctx context.Context, binary, torrc, dataDir string, startup
 			}
 			return nil, nil, nil, err
 		}
-		ctrl, err := dialControl(ctx, address)
+		ctrl, err := dialControlUntilReady(startupCtx, address)
 		if err == nil {
 			p.ctrl = ctrl
 			var eventCtrl *control.Conn
-			eventCtrl, err = dialControl(ctx, address)
+			eventCtrl, err = dialControlUntilReady(startupCtx, address)
 			if err == nil {
 				p.ctrl = ctrl
 				p.eventCtrl = eventCtrl
+				cancel()
 				return p, ctrl, eventCtrl, nil
 			}
 			_ = ctrl.Close()
 			p.ctrl = nil
 		}
+		cancel()
 		_ = stopTor(p)
-		_ = os.Remove(filepath.Join(dataDir, "control_auth_cookie"))
-		if attempt == 1 {
+		if isTorAuthenticationFailure(err) {
+			_ = os.Remove(filepath.Join(dataDir, "control_auth_cookie"))
+			if attempt == 0 {
+				continue
+			}
 			return nil, nil, nil, fmt.Errorf("tor control authentication failed after one restart: %w: %s", err, p.output.String())
 		}
+		return nil, nil, nil, fmt.Errorf("tor control connection failed: %w: %s", err, p.output.String())
 	}
 	return nil, nil, nil, fmt.Errorf("tor control authentication failed")
 }

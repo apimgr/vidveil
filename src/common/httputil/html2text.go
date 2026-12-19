@@ -25,76 +25,106 @@ func HTML2TextConverter(htmlContent string, width int) string {
 func convertNode(buf *strings.Builder, n *html.Node, width, indent int) {
 	switch n.Type {
 	case html.ElementNode:
-		switch n.Data {
-		case "h1":
-			text := getTextContent(n)
-			line := strings.Repeat("═", width)
-			buf.WriteString(line + "\n")
-			buf.WriteString(centerText(strings.ToUpper(text), width) + "\n")
-			buf.WriteString(line + "\n\n")
-		case "h2":
-			text := getTextContent(n)
-			buf.WriteString("─── " + text + " ───\n\n")
-		case "h3":
-			text := getTextContent(n)
-			buf.WriteString("► " + text + "\n\n")
-		case "p":
-			text := getTextContent(n)
-			buf.WriteString(wordWrap(text, width-indent) + "\n\n")
-		case "ul":
-			convertList(buf, n, width, indent, false)
-		case "ol":
-			convertList(buf, n, width, indent, true)
-		case "a":
-			text := getTextContent(n)
-			href := getAttr(n, "href")
-			if href != "" {
-				buf.WriteString(text + " [" + href + "]")
-			} else {
-				buf.WriteString(text)
-			}
-		case "strong", "b":
-			buf.WriteString("*" + getTextContent(n) + "*")
-		case "em", "i":
-			buf.WriteString("_" + getTextContent(n) + "_")
-		case "code":
-			buf.WriteString("`" + getTextContent(n) + "`")
-		case "pre":
-			text := getTextContent(n)
-			for _, line := range strings.Split(text, "\n") {
-				buf.WriteString("    " + line + "\n")
-			}
-			buf.WriteString("\n")
-		case "table":
-			convertTable(buf, n, width)
-		case "hr":
-			buf.WriteString(strings.Repeat("─", width) + "\n\n")
-		case "blockquote":
-			text := getTextContent(n)
-			for _, line := range strings.Split(wordWrap(text, width-4), "\n") {
-				buf.WriteString("│ " + line + "\n")
-			}
-			buf.WriteString("\n")
-		case "br":
-			buf.WriteString("\n")
-		case "form", "input", "button", "select", "textarea", "script", "style", "noscript":
-			// Skip non-interactive elements per AI.md PART 14
+		if convertElement(buf, n, width, indent) {
 			return
-		default:
-			// Recurse into children
-			for c := n.FirstChild; c != nil; c = c.NextSibling {
-				convertNode(buf, c, width, indent)
-			}
 		}
+		convertChildren(buf, n, width, indent)
 	case html.TextNode:
-		text := strings.TrimSpace(n.Data)
-		if text != "" {
-			buf.WriteString(text)
-		}
+		convertTextNode(buf, n)
 	default:
-		for c := n.FirstChild; c != nil; c = c.NextSibling {
-			convertNode(buf, c, width, indent)
-		}
+		convertChildren(buf, n, width, indent)
+	}
+}
+
+func convertElement(buf *strings.Builder, node *html.Node, width, indent int) bool {
+	switch node.Data {
+	case "h1", "h2", "h3":
+		convertHeading(buf, node, width)
+	case "p":
+		buf.WriteString(wordWrap(getTextContent(node), width-indent) + "\n\n")
+	case "ul", "ol":
+		convertList(buf, node, width, indent, node.Data == "ol")
+	case "a":
+		convertAnchor(buf, node)
+	case "strong", "b", "em", "i", "code":
+		convertInlineFormat(buf, node)
+	case "pre":
+		convertPreformatted(buf, node)
+	case "table":
+		convertTable(buf, node, width)
+	case "hr":
+		buf.WriteString(strings.Repeat("─", width) + "\n\n")
+	case "blockquote":
+		convertBlockquote(buf, node, width)
+	case "br":
+		buf.WriteString("\n")
+	case "form", "input", "button", "select", "textarea", "script", "style", "noscript":
+		return true
+	default:
+		return false
+	}
+	return true
+}
+
+func convertHeading(buf *strings.Builder, node *html.Node, width int) {
+	text := getTextContent(node)
+	switch node.Data {
+	case "h1":
+		line := strings.Repeat("═", width)
+		buf.WriteString(line + "\n")
+		buf.WriteString(centerText(strings.ToUpper(text), width) + "\n")
+		buf.WriteString(line + "\n\n")
+	case "h2":
+		buf.WriteString("─── " + text + " ───\n\n")
+	case "h3":
+		buf.WriteString("► " + text + "\n\n")
+	}
+}
+
+func convertAnchor(buf *strings.Builder, node *html.Node) {
+	text := getTextContent(node)
+	if href := getAttr(node, "href"); href != "" {
+		buf.WriteString(text + " [" + href + "]")
+		return
+	}
+	buf.WriteString(text)
+}
+
+func convertInlineFormat(buf *strings.Builder, node *html.Node) {
+	text := getTextContent(node)
+	switch node.Data {
+	case "strong", "b":
+		buf.WriteString("*" + text + "*")
+	case "em", "i":
+		buf.WriteString("_" + text + "_")
+	case "code":
+		buf.WriteString("`" + text + "`")
+	}
+}
+
+func convertPreformatted(buf *strings.Builder, node *html.Node) {
+	for _, line := range strings.Split(getTextContent(node), "\n") {
+		buf.WriteString("    " + line + "\n")
+	}
+	buf.WriteString("\n")
+}
+
+func convertBlockquote(buf *strings.Builder, node *html.Node, width int) {
+	for _, line := range strings.Split(wordWrap(getTextContent(node), width-4), "\n") {
+		buf.WriteString("│ " + line + "\n")
+	}
+	buf.WriteString("\n")
+}
+
+func convertTextNode(buf *strings.Builder, node *html.Node) {
+	if text := strings.TrimSpace(node.Data); text != "" {
+		buf.WriteString(text)
+	}
+}
+
+func convertChildren(buf *strings.Builder, node *html.Node, width, indent int) {
+	for child := node.FirstChild; child != nil; child = child.NextSibling {
+		convertNode(buf, child, width, indent)
 	}
 }
 
@@ -125,94 +155,92 @@ func convertList(buf *strings.Builder, n *html.Node, width, indent int, ordered 
 
 // convertTable converts HTML table to ASCII table
 func convertTable(buf *strings.Builder, n *html.Node, width int) {
+	rows := collectTableRows(n)
+	if len(rows) == 0 {
+		return
+	}
+	colWidths := tableColumnWidths(rows)
+	if len(colWidths) == 0 {
+		return
+	}
+	for i, row := range rows {
+		if i == 0 {
+			writeTableBorder(buf, colWidths, "┌", "┬", "┐")
+		}
+		writeTableRow(buf, row, colWidths)
+		if i == 0 && len(rows) > 1 {
+			writeTableBorder(buf, colWidths, "├", "┼", "┤")
+		}
+	}
+	writeTableBorder(buf, colWidths, "└", "┴", "┘")
+	buf.WriteString("\n")
+}
+
+func collectTableRows(node *html.Node) [][]string {
 	var rows [][]string
-	var collectRows func(*html.Node)
-	collectRows = func(node *html.Node) {
-		if node.Type == html.ElementNode && node.Data == "tr" {
-			var row []string
-			for cell := node.FirstChild; cell != nil; cell = cell.NextSibling {
-				if cell.Type == html.ElementNode && (cell.Data == "th" || cell.Data == "td") {
-					row = append(row, getTextContent(cell))
-				}
-			}
+	var collect func(*html.Node)
+	collect = func(current *html.Node) {
+		if current.Type == html.ElementNode && current.Data == "tr" {
+			row := tableRowCells(current)
 			if len(row) > 0 {
 				rows = append(rows, row)
 			}
 			return
 		}
-		for child := node.FirstChild; child != nil; child = child.NextSibling {
-			collectRows(child)
+		for child := current.FirstChild; child != nil; child = child.NextSibling {
+			collect(child)
 		}
 	}
-	collectRows(n)
+	collect(node)
+	return rows
+}
 
-	if len(rows) == 0 {
-		return
+func tableRowCells(node *html.Node) []string {
+	var cells []string
+	for cell := node.FirstChild; cell != nil; cell = cell.NextSibling {
+		if cell.Type == html.ElementNode && (cell.Data == "th" || cell.Data == "td") {
+			cells = append(cells, getTextContent(cell))
+		}
 	}
+	return cells
+}
 
-	// Calculate column widths
-	cols := 0
+func tableColumnWidths(rows [][]string) []int {
+	columns := 0
 	for _, row := range rows {
-		if len(row) > cols {
-			cols = len(row)
+		if len(row) > columns {
+			columns = len(row)
 		}
 	}
-	if cols == 0 {
-		return
-	}
-	colWidths := make([]int, cols)
+	widths := make([]int, columns)
 	for _, row := range rows {
-		for i, cell := range row {
-			if len(cell) > colWidths[i] {
-				colWidths[i] = len(cell)
+		for index, cell := range row {
+			if len(cell) > widths[index] {
+				widths[index] = len(cell)
 			}
 		}
 	}
+	return widths
+}
 
-	// Draw table
-	for i, row := range rows {
-		cells := append(append([]string(nil), row...), make([]string, cols-len(row))...)
-		// Top border for first row
-		if i == 0 {
-			buf.WriteString("┌")
-			for j, w := range colWidths {
-				buf.WriteString(strings.Repeat("─", w+2))
-				if j < len(colWidths)-1 {
-					buf.WriteString("┬")
-				}
-			}
-			buf.WriteString("┐\n")
-		}
-
-		// Row content
-		buf.WriteString("│")
-		for j, cell := range cells {
-			buf.WriteString(" " + cell + strings.Repeat(" ", colWidths[j]-len(cell)+1) + "│")
-		}
-		buf.WriteString("\n")
-
-		// Separator after header
-		if i == 0 && len(rows) > 1 {
-			buf.WriteString("├")
-			for j, w := range colWidths {
-				buf.WriteString(strings.Repeat("─", w+2))
-				if j < len(colWidths)-1 {
-					buf.WriteString("┼")
-				}
-			}
-			buf.WriteString("┤\n")
+func writeTableBorder(buf *strings.Builder, widths []int, left, separator, right string) {
+	buf.WriteString(left)
+	for index, width := range widths {
+		buf.WriteString(strings.Repeat("─", width+2))
+		if index < len(widths)-1 {
+			buf.WriteString(separator)
 		}
 	}
+	buf.WriteString(right + "\n")
+}
 
-	// Bottom border
-	buf.WriteString("└")
-	for j, w := range colWidths {
-		buf.WriteString(strings.Repeat("─", w+2))
-		if j < len(colWidths)-1 {
-			buf.WriteString("┴")
-		}
+func writeTableRow(buf *strings.Builder, row []string, widths []int) {
+	cells := append(append([]string(nil), row...), make([]string, len(widths)-len(row))...)
+	buf.WriteString("│")
+	for index, cell := range cells {
+		buf.WriteString(" " + cell + strings.Repeat(" ", widths[index]-len(cell)+1) + "│")
 	}
-	buf.WriteString("┘\n\n")
+	buf.WriteString("\n")
 }
 
 // getTextContent recursively gets text content from node

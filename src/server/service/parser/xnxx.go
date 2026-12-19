@@ -24,85 +24,80 @@ func (p *XNXXParser) ItemSelector() string {
 
 // Parse extracts video data from a selection
 func (p *XNXXParser) Parse(s *goquery.Selection) *VideoItem {
-	item := &VideoItem{}
+	link, href := xnxxPrimaryLink(s)
+	if href == "" {
+		return nil
+	}
+	videoURL := MakeAbsoluteURL(href, p.BaseURL)
+	if strings.Contains(videoURL, "xnxx.gold") || strings.Contains(videoURL, "/gold/") {
+		return nil
+	}
+	title := xnxxTitle(link)
+	if title == "" {
+		return nil
+	}
+	item := &VideoItem{URL: videoURL, Title: title}
+	populateXNXXMedia(item, s)
+	if populateXNXXMetadata(item, s) {
+		return nil
+	}
+	return item
+}
 
-	// Get link - the main link is in div.thumb-under p a with title attribute
-	link := s.Find("div.thumb-under p a[href]").First()
+func xnxxPrimaryLink(selection *goquery.Selection) (*goquery.Selection, string) {
+	link := selection.Find("div.thumb-under p a[href]").First()
 	href := ExtractAttr(link, "href")
 	if href == "" {
-		// Fallback to any anchor
-		link = s.Find("a[href]").First()
+		link = selection.Find("a[href]").First()
 		href = ExtractAttr(link, "href")
 	}
-	if href == "" {
-		return nil
-	}
-	item.URL = MakeAbsoluteURL(href, p.BaseURL)
+	return link, href
+}
 
-	// Skip gold/premium content
-	if strings.Contains(item.URL, "xnxx.gold") || strings.Contains(item.URL, "/gold/") {
-		return nil
+func xnxxTitle(link *goquery.Selection) string {
+	title := ExtractAttr(link, "title")
+	if title == "" {
+		return CleanText(link.Text())
 	}
+	return title
+}
 
-	// Get title from title attribute (most reliable on XNXX)
-	item.Title = ExtractAttr(link, "title")
-	if item.Title == "" {
-		item.Title = CleanText(link.Text())
-	}
-	if item.Title == "" {
-		return nil
-	}
-
-	// Get thumbnail - in div.thumb-inside img with data-src
-	img := s.Find("div.thumb-inside img").First()
-	item.Thumbnail = ExtractAttr(img, "data-src", "data-webp", "src")
-	if item.Thumbnail != "" && !strings.HasPrefix(item.Thumbnail, "http") {
-		item.Thumbnail = "https:" + item.Thumbnail
-	}
-
-	// Try to extract download URL from data attributes (if available in search results)
+func populateXNXXMedia(item *VideoItem, selection *goquery.Selection) {
+	img := selection.Find("div.thumb-inside img").First()
+	item.Thumbnail = secureXNXXURL(ExtractAttr(img, "data-src", "data-webp", "src"))
 	item.DownloadURL = ExtractAttr(img, "data-video-url", "data-download", "data-src-video")
 	if item.DownloadURL == "" {
-		item.DownloadURL = ExtractAttr(s, "data-video-url", "data-download")
+		item.DownloadURL = ExtractAttr(selection, "data-video-url", "data-download")
 	}
-	if item.DownloadURL != "" && !strings.HasPrefix(item.DownloadURL, "http") {
-		item.DownloadURL = "https:" + item.DownloadURL
-	}
+	item.DownloadURL = secureXNXXURL(item.DownloadURL)
+}
 
-	// Get duration - XNXX format: "36min" in p.metadata text content
-	metaElem := s.Find("p.metadata")
+func secureXNXXURL(value string) string {
+	if value != "" && !strings.HasPrefix(value, "http") {
+		return "https:" + value
+	}
+	return value
+}
+
+func populateXNXXMetadata(item *VideoItem, selection *goquery.Selection) bool {
+	metaElem := selection.Find("p.metadata")
 	if metaElem.Length() > 0 {
-		// Get direct text nodes (duration is before span elements)
-		metaText := metaElem.Contents().FilterFunction(func(i int, sel *goquery.Selection) bool {
-			return goquery.NodeName(sel) == "#text"
+		metaText := metaElem.Contents().FilterFunction(func(_ int, node *goquery.Selection) bool {
+			return goquery.NodeName(node) == "#text"
 		}).Text()
 		item.Duration, item.DurationSeconds = ParseDuration(metaText)
 	}
-
-	// Get quality from span.video-hd
-	hdElem := s.Find("span.video-hd")
-	if hdElem.Length() > 0 {
+	if hdElem := selection.Find("span.video-hd"); hdElem.Length() > 0 {
 		item.Quality = CleanText(hdElem.Text())
 	}
-
-	// Get views from span containing view count
-	viewSpan := s.Find("p.metadata span.right")
-	if viewSpan.Length() > 0 {
-		viewText := CleanText(viewSpan.Contents().First().Text())
-		item.Views, item.ViewsCount = ParseViews(viewText)
+	if viewSpan := selection.Find("p.metadata span.right"); viewSpan.Length() > 0 {
+		item.Views, item.ViewsCount = ParseViews(CleanText(viewSpan.Contents().First().Text()))
 	}
-
-	// Check for premium/gold
-	item.IsPremium = IsPremiumContent(s, item.URL)
+	item.IsPremium = IsPremiumContent(selection, item.URL)
 	if item.IsPremium {
-		return nil
+		return true
 	}
-
-	// Extract tags (if available in search results)
-	item.Tags = ExtractTags(s, ".video-metadata a", ".tags a", "a[href*='/tags/']", "a[href*='/c/']")
-
-	// Extract uploader/performer
-	item.Uploader = ExtractUploader(s, ".uploader a", "a[href*='/model/']", "a[href*='/pornstar/']", "a[href*='/channel/']")
-
-	return item
+	item.Tags = ExtractTags(selection, ".video-metadata a", ".tags a", "a[href*='/tags/']", "a[href*='/c/']")
+	item.Uploader = ExtractUploader(selection, ".uploader a", "a[href*='/model/']", "a[href*='/pornstar/']", "a[href*='/channel/']")
+	return false
 }

@@ -18,7 +18,9 @@ import (
 
 	"github.com/oschwald/maxminddb-golang"
 
+	"github.com/apimgr/vidveil/src/common/version"
 	"github.com/apimgr/vidveil/src/config"
+	"github.com/apimgr/vidveil/src/paths"
 	"github.com/apimgr/vidveil/src/server/service/health"
 	"github.com/apimgr/vidveil/src/server/service/logging"
 	"github.com/apimgr/vidveil/src/server/service/sourcehealth"
@@ -154,55 +156,67 @@ func (s *GeoIPService) downloadIfMissing() error {
 
 func (s *GeoIPService) downloadIfMissingWith(download func(url, path string) error) error {
 	var updateErr error
-	tryDownload := func(name, database, url, path string) {
-		if _, err := os.Stat(path); err == nil {
-			if err := validateMMDB(path); err == nil {
-				return
-			} else {
-				log.Printf("geoip: %s database is invalid and will be refreshed: %v", name, err)
-			}
-		} else if !os.IsNotExist(err) {
-			updateErr = errors.Join(updateErr, fmt.Errorf("stat %s database: %w", name, err))
-			s.setUpdateFailed(database, true)
-			return
-		}
-		stagePath := path + ".next"
-		if err := os.Remove(stagePath); err != nil && !errors.Is(err, os.ErrNotExist) {
-			updateErr = errors.Join(updateErr, fmt.Errorf("remove stale %s staging file: %w", name, err))
-			s.setUpdateFailed(database, true)
-			return
-		}
-		if err := download(url, stagePath); err != nil {
-			var statusErr *sourcehealth.HTTPStatusError
-			if errors.As(err, &statusErr) && (statusErr.StatusCode == http.StatusNotFound || statusErr.StatusCode == http.StatusGone) {
-				s.setSourceGone(database, true)
-				if s.logger != nil {
-					sourcehealth.ReportGone("geoip_"+database, url, statusErr.StatusCode, time.Now(), s.logger.Warn)
-				}
-			}
-			if removeErr := os.Remove(stagePath); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
-				err = errors.Join(err, fmt.Errorf("remove failed %s staging file: %w", name, removeErr))
-			}
-			updateErr = errors.Join(updateErr, fmt.Errorf("download %s database: %w", name, err))
-			s.setUpdateFailed(database, true)
-			return
-		}
-		if err := installGeoIPDatabase(stagePath, path, s.dataDir, database); err != nil {
-			if removeErr := os.Remove(stagePath); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
-				err = errors.Join(err, fmt.Errorf("remove failed %s staging file: %w", name, removeErr))
-			}
-			updateErr = errors.Join(updateErr, fmt.Errorf("install %s database: %w", name, err))
-			s.setUpdateFailed(database, true)
-			return
-		}
-		s.setUpdateFailed(database, false)
-		s.setSourceGone(database, false)
+	for _, database := range []struct {
+		name string
+		id   string
+		url  string
+		file string
+	}{
+		{name: "ASN", id: "asn", url: ASNURL, file: "origin-asn.mmdb"},
+		{name: "country", id: "country", url: CountryURL, file: "user-country.mmdb"},
+		{name: "city IPv4", id: "city_ipv4", url: CityURL, file: "dbip-city-ipv4.mmdb"},
+		{name: "city IPv6", id: "city_ipv6", url: CityURLv6, file: "dbip-city-ipv6.mmdb"},
+	} {
+		updateErr = errors.Join(updateErr, s.downloadDatabaseIfMissing(database.name, database.id, database.url, filepath.Join(s.dataDir, database.file), download))
 	}
-	tryDownload("ASN", "asn", ASNURL, filepath.Join(s.dataDir, "origin-asn.mmdb"))
-	tryDownload("country", "country", CountryURL, filepath.Join(s.dataDir, "user-country.mmdb"))
-	tryDownload("city IPv4", "city_ipv4", CityURL, filepath.Join(s.dataDir, "dbip-city-ipv4.mmdb"))
-	tryDownload("city IPv6", "city_ipv6", CityURLv6, filepath.Join(s.dataDir, "dbip-city-ipv6.mmdb"))
 	return updateErr
+}
+
+func (s *GeoIPService) downloadDatabaseIfMissing(name, database, url, path string, download func(url, path string) error) error {
+	if _, err := os.Stat(path); err == nil {
+		if err := validateMMDB(path); err == nil {
+			return nil
+		} else {
+			log.Printf("geoip: %s database is invalid and will be refreshed: %v", name, err)
+		}
+	} else if !os.IsNotExist(err) {
+		s.setUpdateFailed(database, true)
+		return fmt.Errorf("stat %s database: %w", name, err)
+	}
+	stagePath := path + ".next"
+	if err := os.Remove(stagePath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		s.setUpdateFailed(database, true)
+		return fmt.Errorf("remove stale %s staging file: %w", name, err)
+	}
+	if err := download(url, stagePath); err != nil {
+		err = errors.Join(err, s.reportGeoIPDownloadFailure(database, url, name, stagePath, err))
+		s.setUpdateFailed(database, true)
+		return fmt.Errorf("download %s database: %w", name, err)
+	}
+	if err := installGeoIPDatabase(stagePath, path, s.dataDir, database); err != nil {
+		if removeErr := os.Remove(stagePath); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+			err = errors.Join(err, fmt.Errorf("remove failed %s staging file: %w", name, removeErr))
+		}
+		s.setUpdateFailed(database, true)
+		return fmt.Errorf("install %s database: %w", name, err)
+	}
+	s.setUpdateFailed(database, false)
+	s.setSourceGone(database, false)
+	return nil
+}
+
+func (s *GeoIPService) reportGeoIPDownloadFailure(database, url, name, stagePath string, downloadErr error) error {
+	var statusErr *sourcehealth.HTTPStatusError
+	if errors.As(downloadErr, &statusErr) && (statusErr.StatusCode == http.StatusNotFound || statusErr.StatusCode == http.StatusGone) {
+		s.setSourceGone(database, true)
+		if s.logger != nil {
+			sourcehealth.ReportGone("geoip_"+database, url, statusErr.StatusCode, time.Now(), s.logger.Warn)
+		}
+	}
+	if removeErr := os.Remove(stagePath); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+		return fmt.Errorf("remove failed %s staging file: %w", name, removeErr)
+	}
+	return nil
 }
 
 func (s *GeoIPService) setSourceGone(database string, gone bool) {
@@ -234,7 +248,7 @@ func (s *GeoIPService) downloadFileWithClient(ctx context.Context, url, path str
 	if err != nil {
 		return err
 	}
-	req.Header.Set("User-Agent", "vidveil GeoIP database updater")
+	req.Header.Set("User-Agent", paths.ProjectName+"/"+version.GetVersion())
 	resp, err := client.Do(req)
 	if err != nil {
 		return err
@@ -281,13 +295,8 @@ func (s *GeoIPService) downloadFileWithClient(ctx context.Context, url, path str
 }
 
 func installGeoIPDatabase(stagePath, targetPath, dataDir, database string) (retErr error) {
-	var backupPath string
-	if info, err := os.Stat(targetPath); err == nil {
-		backup, createErr := os.CreateTemp(filepath.Dir(targetPath), ".geoip-rollback-*")
-		if createErr != nil {
-			return fmt.Errorf("create previous database snapshot: %w", createErr)
-		}
-		backupPath = backup.Name()
+	backupPath, err := snapshotGeoIPDatabase(targetPath)
+	if backupPath != "" {
 		defer func() {
 			if backupPath == "" {
 				return
@@ -296,30 +305,9 @@ func installGeoIPDatabase(stagePath, targetPath, dataDir, database string) (retE
 				log.Printf("geoip: could not remove retired database snapshot: %v", removeErr)
 			}
 		}()
-		original, openErr := os.Open(targetPath)
-		if openErr != nil {
-			_ = backup.Close()
-			return fmt.Errorf("open previous database for snapshot: %w", openErr)
-		}
-		_, copyErr := io.Copy(backup, original)
-		closeOriginalErr := original.Close()
-		if copyErr != nil || closeOriginalErr != nil {
-			_ = backup.Close()
-			return fmt.Errorf("copy previous database snapshot: %w", errors.Join(copyErr, closeOriginalErr))
-		}
-		if err := backup.Chmod(info.Mode().Perm()); err != nil {
-			_ = backup.Close()
-			return fmt.Errorf("preserve previous database permissions: %w", err)
-		}
-		if err := backup.Sync(); err != nil {
-			_ = backup.Close()
-			return fmt.Errorf("sync previous database snapshot: %w", err)
-		}
-		if err := backup.Close(); err != nil {
-			return fmt.Errorf("close previous database snapshot: %w", err)
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("inspect previous database: %w", err)
+	}
+	if err != nil {
+		return err
 	}
 	if err := os.Rename(stagePath, targetPath); err != nil {
 		return fmt.Errorf("replace database file: %w", err)
@@ -337,6 +325,44 @@ func installGeoIPDatabase(stagePath, targetPath, dataDir, database string) (retE
 		return fmt.Errorf("write database freshness marker: %w", err)
 	}
 	return nil
+}
+
+func snapshotGeoIPDatabase(targetPath string) (string, error) {
+	info, err := os.Stat(targetPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("inspect previous database: %w", err)
+	}
+	backup, err := os.CreateTemp(filepath.Dir(targetPath), ".geoip-rollback-*")
+	if err != nil {
+		return "", fmt.Errorf("create previous database snapshot: %w", err)
+	}
+	backupPath := backup.Name()
+	original, err := os.Open(targetPath)
+	if err != nil {
+		_ = backup.Close()
+		return backupPath, fmt.Errorf("open previous database for snapshot: %w", err)
+	}
+	_, copyErr := io.Copy(backup, original)
+	closeOriginalErr := original.Close()
+	if copyErr != nil || closeOriginalErr != nil {
+		_ = backup.Close()
+		return backupPath, fmt.Errorf("copy previous database snapshot: %w", errors.Join(copyErr, closeOriginalErr))
+	}
+	if err := backup.Chmod(info.Mode().Perm()); err != nil {
+		_ = backup.Close()
+		return backupPath, fmt.Errorf("preserve previous database permissions: %w", err)
+	}
+	if err := backup.Sync(); err != nil {
+		_ = backup.Close()
+		return backupPath, fmt.Errorf("sync previous database snapshot: %w", err)
+	}
+	if err := backup.Close(); err != nil {
+		return backupPath, fmt.Errorf("close previous database snapshot: %w", err)
+	}
+	return backupPath, nil
 }
 
 type databaseValidation struct {
@@ -634,33 +660,34 @@ func (s *GeoIPService) RestrictedContentIDs(string, bool) []string {
 }
 
 // Update downloads fresh databases
-func (s *GeoIPService) Update(ctx context.Context) (retErr error) {
+type geoIPUpdate struct{ url, path, name string }
+
+func (s *GeoIPService) Update(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	type update struct{ url, path, name string }
-	updates := []update{
+	updates := s.geoIPUpdateFiles()
+	staged, validStages, updateErr := s.stageGeoIPUpdates(ctx, updates)
+	if len(validStages) == 0 {
+		return cleanupGeoIPStages(staged, updateErr)
+	}
+	if err := s.closeGeoIPDatabasesForUpdate(updates, validStages); err != nil {
+		return cleanupGeoIPStages(staged, errors.Join(updateErr, err))
+	}
+	return s.installGeoIPUpdates(updates, staged, validStages, updateErr)
+}
+
+func (s *GeoIPService) geoIPUpdateFiles() []geoIPUpdate {
+	return []geoIPUpdate{
 		{ASNURL, filepath.Join(s.dataDir, "origin-asn.mmdb"), "asn"},
 		{CountryURL, filepath.Join(s.dataDir, "user-country.mmdb"), "country"},
 		{CityURL, filepath.Join(s.dataDir, "dbip-city-ipv4.mmdb"), "city_ipv4"},
 		{CityURLv6, filepath.Join(s.dataDir, "dbip-city-ipv6.mmdb"), "city_ipv6"},
 	}
+}
+
+func (s *GeoIPService) stageGeoIPUpdates(ctx context.Context, updates []geoIPUpdate) ([]string, map[int]bool, error) {
 	staged := make([]string, len(updates))
-	cleanup := func(primary error) error {
-		for _, path := range staged {
-			if path == "" {
-				continue
-			}
-			if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-				if primary == nil {
-					primary = fmt.Errorf("remove staged GeoIP database %s: %w", path, err)
-				} else {
-					primary = fmt.Errorf("%w (remove staged GeoIP database %s: %v)", primary, path, err)
-				}
-			}
-		}
-		return primary
-	}
 	var updateErr error
 	validStages := make(map[int]bool, len(updates))
 	for i, item := range updates {
@@ -679,19 +706,24 @@ func (s *GeoIPService) Update(ctx context.Context) (retErr error) {
 		}
 		validStages[i] = true
 	}
-	if len(validStages) == 0 {
-		return cleanup(updateErr)
-	}
+	return staged, validStages, updateErr
+}
+
+func (s *GeoIPService) closeGeoIPDatabasesForUpdate(updates []geoIPUpdate, validStages map[int]bool) error {
 	if err := s.Close(); err != nil {
-		updateErr = errors.Join(updateErr, fmt.Errorf("close current GeoIP databases before update: %w", err))
+		closeErr := fmt.Errorf("close current GeoIP databases before update: %w", err)
 		for i, item := range updates {
 			if validStages[i] {
 				s.setUpdateFailed(item.name, true)
 			}
 		}
 		_ = s.openDatabases()
-		return cleanup(updateErr)
+		return closeErr
 	}
+	return nil
+}
+
+func (s *GeoIPService) installGeoIPUpdates(updates []geoIPUpdate, staged []string, validStages map[int]bool, updateErr error) error {
 	for i, item := range updates {
 		if !validStages[i] {
 			continue
@@ -707,7 +739,23 @@ func (s *GeoIPService) Update(ctx context.Context) (retErr error) {
 	if err := s.openDatabases(); err != nil {
 		updateErr = errors.Join(updateErr, err)
 	}
-	return cleanup(updateErr)
+	return cleanupGeoIPStages(staged, updateErr)
+}
+
+func cleanupGeoIPStages(staged []string, primary error) error {
+	for _, path := range staged {
+		if path == "" {
+			continue
+		}
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			if primary == nil {
+				primary = fmt.Errorf("remove staged GeoIP database %s: %w", path, err)
+			} else {
+				primary = fmt.Errorf("%w (remove staged GeoIP database %s: %v)", primary, path, err)
+			}
+		}
+	}
+	return primary
 }
 
 // LastUpdate returns the most recent successful per-database replacement time.
@@ -793,7 +841,7 @@ func (s *GeoIPService) RegisterHealthChecks(registry *health.Registry) {
 			sourceGone := s.sourceGone[name]
 			s.mu.RUnlock()
 			if sourceGone {
-				return health.StatusError
+				return health.StatusDegraded
 			}
 			if !loaded {
 				return health.StatusDegraded

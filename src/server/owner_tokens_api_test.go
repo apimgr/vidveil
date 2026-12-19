@@ -72,8 +72,10 @@ func TestOwnerTokenRevealRedirectsAndIsConsumedOnce(t *testing.T) {
 	response := httptest.NewRecorder()
 	s := &Server{migrationMgr: schema, secretsMgr: secrets}
 	s.redirectOwnerTokenReveal(response, request, "", true, "")
-	if response.Code != http.StatusSeeOther || !strings.Contains(response.Header().Get("Location"), "/server/preferences/tokens#primary") {
-		t.Fatalf("reveal redirect = %d %q", response.Code, response.Header().Get("Location"))
+	location := response.Header().Get("Location")
+	parsedLocation, parseErr := url.Parse(location)
+	if response.Code != http.StatusSeeOther || !strings.Contains(location, "/server/preferences/tokens#primary") || parseErr != nil || parsedLocation.IsAbs() || parsedLocation.Host != "" {
+		t.Fatalf("reveal redirect = %d %q, want same-origin relative path", response.Code, location)
 	}
 	cookies := response.Result().Cookies()
 	if len(cookies) != 1 || cookies[0].Name != ownerTokenRevealCookie || cookies[0].Path != "/server/preferences/tokens" || !cookies[0].HttpOnly || !cookies[0].Secure || cookies[0].SameSite != http.SameSiteStrictMode {
@@ -696,8 +698,8 @@ func TestOwnerTokenWebRevokePrimaryConfirmsClearsCredentialsAndRedirects(t *test
 	if err != nil || response.Code != http.StatusSeeOther || location.Path != "/server/preferences/tokens" {
 		t.Fatalf("web revocation redirect = %d %q, want 303 to token page", response.Code, response.Header().Get("Location"))
 	}
-	if response.Header().Get("Clear-Site-Data") != `"storage"` {
-		t.Fatalf("web revocation Clear-Site-Data = %q, want storage only", response.Header().Get("Clear-Site-Data"))
+	if response.Header().Get("Clear-Site-Data") != `"cache", "storage"` {
+		t.Fatalf("web revocation Clear-Site-Data = %q, want cache and storage", response.Header().Get("Clear-Site-Data"))
 	}
 	var cleared *http.Cookie
 	for _, cookie := range response.Result().Cookies() {
@@ -711,5 +713,31 @@ func TestOwnerTokenWebRevokePrimaryConfirmsClearsCredentialsAndRedirects(t *test
 	}
 	if _, err := manager.Authenticate(context.Background(), issued.Token); err != apitoken.ErrInvalidToken {
 		t.Fatalf("deleted primary authentication error = %v, want invalid token", err)
+	}
+}
+
+func TestTokenRevocationClearSiteDataSettings(t *testing.T) {
+	tests := []struct {
+		name      string
+		enabled   bool
+		execution bool
+		want      string
+	}{
+		{name: "disabled"},
+		{name: "default", enabled: true, want: `"cache", "storage"`},
+		{name: "logout contexts", enabled: true, execution: true, want: `"cache", "storage", "executionContexts"`},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			cfg := config.DefaultAppConfig()
+			cfg.Web.Headers.ClearSiteDataOnTokenRevocation = test.enabled
+			cfg.Web.Headers.ClearSiteDataExecutionContexts = test.execution
+			server := &Server{appConfig: cfg}
+			response := httptest.NewRecorder()
+			server.setTokenRevocationClearSiteData(response, true)
+			if got := response.Header().Get("Clear-Site-Data"); got != test.want {
+				t.Fatalf("Clear-Site-Data = %q, want %q", got, test.want)
+			}
+		})
 	}
 }

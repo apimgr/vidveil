@@ -26,21 +26,9 @@ func handleMaintenanceEmail(arg, configDir, dataDir string) error {
 	if len(fields) == 0 || fields[0] != "test" {
 		return fmt.Errorf("usage: %s --maintenance email test [--to ADDRESS] [--dry-run]", filepath.Base(os.Args[0]))
 	}
-	to := ""
-	dryRun := false
-	for index := 1; index < len(fields); index++ {
-		switch fields[index] {
-		case "--dry-run":
-			dryRun = true
-		case "--to":
-			if index+1 >= len(fields) {
-				return fmt.Errorf("--to requires an email address")
-			}
-			index++
-			to = fields[index]
-		default:
-			return fmt.Errorf("unknown email test option %q", fields[index])
-		}
+	to, dryRun, err := parseMaintenanceEmailOptions(fields[1:])
+	if err != nil {
+		return err
 	}
 	appConfig, _, err := config.LoadAppConfig(configDir, dataDir)
 	if err != nil {
@@ -48,25 +36,54 @@ func handleMaintenanceEmail(arg, configDir, dataDir string) error {
 	}
 	service := email.NewEmailServiceAt(appConfig, config.GetAppPaths(configDir, dataDir).Config)
 	if dryRun {
-		previews, validationErrors := service.DryRunTemplates()
-		for _, preview := range previews {
-			fmt.Printf("Template: %s\nSubject: %s\n%s\n\n", preview.Name, preview.Subject, preview.Body)
-		}
-		if len(validationErrors) > 0 {
-			for _, validationErr := range validationErrors {
-				fmt.Fprintln(os.Stderr, validationErr)
+		return printMaintenanceEmailTemplates(service)
+	}
+	return sendMaintenanceTestEmail(service, appConfig, to, configDir, dataDir)
+}
+
+func parseMaintenanceEmailOptions(fields []string) (string, bool, error) {
+	to := ""
+	dryRun := false
+	for index := 0; index < len(fields); index++ {
+		switch fields[index] {
+		case "--dry-run":
+			dryRun = true
+		case "--to":
+			if index+1 >= len(fields) {
+				return "", false, fmt.Errorf("--to requires an email address")
 			}
-			return maintenanceEmailExitError{code: 65, err: fmt.Errorf("email template validation failed")}
+			index++
+			to = fields[index]
+		default:
+			return "", false, fmt.Errorf("unknown email test option %q", fields[index])
 		}
+	}
+	return to, dryRun, nil
+}
+
+func printMaintenanceEmailTemplates(service *email.EmailService) error {
+	previews, validationErrors := service.DryRunTemplates()
+	for _, preview := range previews {
+		fmt.Printf("Template: %s\nSubject: %s\n%s\n\n", preview.Name, preview.Subject, preview.Body)
+	}
+	if len(validationErrors) == 0 {
 		return nil
 	}
+	for _, validationErr := range validationErrors {
+		fmt.Fprintln(os.Stderr, validationErr)
+	}
+	return maintenanceEmailExitError{code: 65, err: fmt.Errorf("email template validation failed")}
+}
+
+func sendMaintenanceTestEmail(service *email.EmailService, appConfig *config.AppConfig, to, configDir, dataDir string) error {
 	if to == "" {
 		to = strings.TrimSpace(appConfig.Server.Notifications.Email.ReplyTo)
 	}
 	if to == "" {
-		return fmt.Errorf("recipient required: set server.notifications.email.reply_to or pass --to ADDRESS")
+		return fmt.Errorf("recipient required: set notify.email.reply_to or pass --to ADDRESS")
 	}
-	host, port, tlsMode, warnings := email.ResolveSMTPSettings(appConfig.Server.Notifications.Email.SMTP.Host, appConfig.Server.Notifications.Email.SMTP.Port, appConfig.Server.Notifications.Email.SMTP.TLS)
+	host, port, tlsMode, warnings := email.ResolveSMTPSettings(appConfig.Server.Notifications.Email.SMTP.Host,
+		appConfig.Server.Notifications.Email.SMTP.Port, appConfig.Server.Notifications.Email.SMTP.TLS)
 	for _, warning := range warnings {
 		fmt.Fprintln(os.Stderr, "WARN:", warning)
 	}

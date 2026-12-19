@@ -58,10 +58,10 @@ func TestNewSSLManagerHTTPChallengeMapNonNil(t *testing.T) {
 func TestNewSSLManagerUsesCertPathFromConfig(t *testing.T) {
 	cfg := config.DefaultAppConfig()
 	cfg.Server.SSL.Enabled = false
-	cfg.Server.SSL.CertPath = t.TempDir()
+	cfg.Server.SSL.CertDir = t.TempDir()
 	m := NewSSLManager(cfg, "")
-	if m.certPath != cfg.Server.SSL.CertPath {
-		t.Errorf("certPath = %q, want %q", m.certPath, cfg.Server.SSL.CertPath)
+	if m.certPath != cfg.Server.SSL.CertDir {
+		t.Errorf("certPath = %q, want %q", m.certPath, cfg.Server.SSL.CertDir)
 	}
 }
 
@@ -122,6 +122,16 @@ func TestGetTLSConfigMinVersionTLS12(t *testing.T) {
 	cfg := m.GetTLSConfig()
 	if cfg.MinVersion != tls.VersionTLS12 {
 		t.Errorf("MinVersion = %d, want %d (TLS 1.2)", cfg.MinVersion, tls.VersionTLS12)
+	}
+}
+
+func TestGetTLSConfigMinVersionTLS13(t *testing.T) {
+	appConfig := config.DefaultAppConfig()
+	appConfig.Server.SSL.MinVersion = "TLS1.3"
+	m := NewSSLManager(appConfig, "")
+
+	if got := m.GetTLSConfig().MinVersion; got != tls.VersionTLS13 {
+		t.Fatalf("MinVersion = %d, want %d (TLS 1.3)", got, tls.VersionTLS13)
 	}
 }
 
@@ -265,11 +275,10 @@ func TestHTTP01HandlerAfterClearReturns404(t *testing.T) {
 
 // ---- NeedsRenewal ----
 
-func TestNeedsRenewalNoCertReturnsFalse(t *testing.T) {
-	// GetCertInfo returns an error when no cert is loaded; NeedsRenewal
-	// returns true in that case per the source: "if err != nil { return true }".
+func TestNeedsRenewalNoCertForHTTPSListenerReturnsTrue(t *testing.T) {
 	m := newTestSSLManager(t)
-	// No cert loaded — NeedsRenewal must return true (no cert = must renew)
+	m.appConfig.Server.Port = "443"
+	// No cert loaded on an HTTPS listener means certificate issuance is needed.
 	if !m.NeedsRenewal() {
 		t.Error("NeedsRenewal should return true when no certificate is loaded")
 	}

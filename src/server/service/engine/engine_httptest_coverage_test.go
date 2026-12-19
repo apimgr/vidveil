@@ -581,6 +581,24 @@ func TestBaseEngine_MakeRequestWithMod_Success(t *testing.T) {
 	_ = resp.Body.Close()
 }
 
+func TestBaseEngine_RequestDoesNotForwardVisitorIP(t *testing.T) {
+	forwarded := make(chan string, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		forwarded <- r.Header.Get("X-Forwarded-For")
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(srv.Close)
+	e := NewBaseEngine("test", "Test", srv.URL, 1, defaultCfg())
+	resp, err := e.MakeRequest(context.Background(), srv.URL+"/test")
+	if err != nil {
+		t.Fatalf("MakeRequest: unexpected error: %v", err)
+	}
+	_ = resp.Body.Close()
+	if got := <-forwarded; got != "" {
+		t.Errorf("X-Forwarded-For = %q, want no visitor IP forwarding", got)
+	}
+}
+
 func TestBaseEngine_MakeRequestWithMod_WithModifier(t *testing.T) {
 	srv := newUniversalServer(t)
 	e := NewBaseEngine("test", "Test", srv.URL, 1, defaultCfg())

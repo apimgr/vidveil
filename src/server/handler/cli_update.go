@@ -88,17 +88,35 @@ func cliDirectorySignature(dir string) (string, error) {
 
 func scanCLIVersionsInDirectory(dir string) map[string]cliBinarySnapshot {
 	versions := make(map[string]cliBinarySnapshot)
+	versionName, ok := readCLIVersionName(dir)
+	if !ok {
+		return versions
+	}
+	checksums, err := readCLIChecksums(dir)
+	if err != nil {
+		return versions
+	}
+	for _, platform := range cliPlatforms {
+		if snapshot, ok := scanCLIBinary(dir, platform, versionName, checksums); ok {
+			versions[platform] = snapshot
+		}
+	}
+	return versions
+}
+
+func readCLIVersionName(dir string) (string, bool) {
 	versionBytes, err := os.ReadFile(filepath.Join(dir, "version.txt"))
 	if err != nil {
-		return versions
+		return "", false
 	}
-	versionName := strings.TrimSpace(string(versionBytes))
-	if versionName == "" || strings.ContainsAny(versionName, " \t\r\n") {
-		return versions
-	}
+	version := strings.TrimSpace(string(versionBytes))
+	return version, version != "" && !strings.ContainsAny(version, " \t\r\n")
+}
+
+func readCLIChecksums(dir string) (map[string]string, error) {
 	checksumsFile, err := os.Open(filepath.Join(dir, "sha256.txt"))
 	if err != nil {
-		return versions
+		return nil, err
 	}
 	defer func() { _ = checksumsFile.Close() }()
 	checksums := make(map[string]string)
@@ -116,38 +134,43 @@ func scanCLIVersionsInDirectory(dir string) map[string]cliBinarySnapshot {
 			checksums[filepath.Base(fields[1])] = strings.ToLower(fields[0])
 		}
 	}
-	if scanner.Err() != nil {
-		return versions
+	if err := scanner.Err(); err != nil {
+		return nil, err
 	}
-	for _, platform := range cliPlatforms {
-		filename := cliAssetName(platform)
-		path := filepath.Join(dir, filename)
-		file, err := os.Open(path)
-		if err != nil {
-			continue
-		}
-		hash := sha256.New()
-		_, copyErr := io.Copy(hash, file)
-		closeErr := file.Close()
-		if copyErr != nil || closeErr != nil {
-			continue
-		}
-		info, err := os.Stat(path)
-		if err != nil || !info.Mode().IsRegular() {
-			continue
-		}
-		actual := hex.EncodeToString(hash.Sum(nil))
-		if expected := checksums[filename]; expected != "" && actual == expected {
-			versions[platform] = cliBinarySnapshot{
-				Metadata: cliVersionMetadata{Version: versionName, SHA256: actual},
-				Size:     info.Size(),
-				ModTime:  info.ModTime(),
-			}
-		} else if expected != "" {
-			log.Printf("WARN cli binary checksum mismatch: %s", filename)
-		}
+	return checksums, nil
+}
+
+func scanCLIBinary(dir, platform, version string, checksums map[string]string) (cliBinarySnapshot, bool) {
+	filename := cliAssetName(platform)
+	expected := checksums[filename]
+	if expected == "" {
+		return cliBinarySnapshot{}, false
 	}
-	return versions
+	path := filepath.Join(dir, filename)
+	file, err := os.Open(path)
+	if err != nil {
+		return cliBinarySnapshot{}, false
+	}
+	hash := sha256.New()
+	_, copyErr := io.Copy(hash, file)
+	closeErr := file.Close()
+	if copyErr != nil || closeErr != nil {
+		return cliBinarySnapshot{}, false
+	}
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return cliBinarySnapshot{}, false
+	}
+	actual := hex.EncodeToString(hash.Sum(nil))
+	if actual != expected {
+		log.Printf("WARN cli binary checksum mismatch: %s", filename)
+		return cliBinarySnapshot{}, false
+	}
+	return cliBinarySnapshot{
+		Metadata: cliVersionMetadata{Version: version, SHA256: actual},
+		Size:     info.Size(),
+		ModTime:  info.ModTime(),
+	}, true
 }
 
 func cliVersionsInDirectory(dir string) map[string]cliVersionMetadata {

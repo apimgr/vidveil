@@ -32,13 +32,17 @@ func StorePreviousEncryptionKey(ctx context.Context, tx *sql.Tx, previousKey, cu
 	if err != nil {
 		return fmt.Errorf("protect pending encryption key: %w", err)
 	}
+	legacyKey, err := dbstore.ApplicationSecretsUseLegacyKey(ctx, tx)
+	if err != nil {
+		return fmt.Errorf("inspect application-secret columns: %w", err)
+	}
 	for name, item := range map[string]string{
 		EncryptionKeyPrevious:           value,
 		EncryptionKeyPreviousUntil:      until.UTC().Format(time.RFC3339Nano),
 		EncryptionKeyRotationPending:    base64.StdEncoding.EncodeToString(pendingCiphertext),
 		EncryptionKeyCurrentFingerprint: secreport.EncryptionKeyFingerprint(currentKey),
 	} {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO app_secrets (key,value,created_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,created_at=excluded.created_at`, name, item, time.Now().UTC()); err != nil {
+		if err := upsertSecretRow(ctx, tx, legacyKey, name, item, time.Now().UTC()); err != nil {
 			return fmt.Errorf("store %s: %w", name, err)
 		}
 	}
@@ -48,7 +52,11 @@ func StorePreviousEncryptionKey(ctx context.Context, tx *sql.Tx, previousKey, cu
 // SetCurrentEncryptionKeyMarker records the committed active key fingerprint
 // in the same transaction as key rotation metadata.
 func SetCurrentEncryptionKeyMarker(ctx context.Context, tx *sql.Tx, key string) error {
-	_, err := tx.ExecContext(ctx, `INSERT INTO app_secrets (key,value,created_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,created_at=excluded.created_at`, EncryptionKeyCurrentFingerprint, secreport.EncryptionKeyFingerprint(key), time.Now().UTC())
+	legacyKey, err := dbstore.ApplicationSecretsUseLegacyKey(ctx, tx)
+	if err != nil {
+		return fmt.Errorf("inspect application-secret columns: %w", err)
+	}
+	err = upsertSecretRow(ctx, tx, legacyKey, EncryptionKeyCurrentFingerprint, secreport.EncryptionKeyFingerprint(key), time.Now().UTC())
 	if err != nil {
 		return fmt.Errorf("store current encryption-key marker: %w", err)
 	}
@@ -67,7 +75,7 @@ func readKeyRow(ctx context.Context, db Store, query string, args []any, dest ..
 // startup and rejects a config key that does not match the committed DB key.
 func EnsureCurrentEncryptionKeyMarker(ctx context.Context, db Store, key string) error {
 	var current string
-	err := readKeyRow(ctx, db, `SELECT value FROM app_secrets WHERE key = ?`, []any{EncryptionKeyCurrentFingerprint}, &current)
+	err := readKeyRow(ctx, db, `SELECT value FROM app_secrets WHERE name = ?`, []any{EncryptionKeyCurrentFingerprint}, &current)
 	if err == sql.ErrNoRows {
 		return db.Write(ctx, func(tx *sql.Tx) error { return SetCurrentEncryptionKeyMarker(ctx, tx, key) })
 	}
@@ -85,7 +93,7 @@ func EnsureCurrentEncryptionKeyMarker(ctx context.Context, db Store, key string)
 func ImportLegacyPreviousEncryptionKey(ctx context.Context, db Store, currentKey string) error {
 	return db.Write(ctx, func(tx *sql.Tx) error {
 		var exists int
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM app_secrets WHERE key IN (?,?)`, EncryptionKeyPrevious, EncryptionKeyPreviousUntil).Scan(&exists); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM app_secrets WHERE name IN (?,?)`, EncryptionKeyPrevious, EncryptionKeyPreviousUntil).Scan(&exists); err != nil {
 			return fmt.Errorf("inspect previous encryption-key state: %w", err)
 		}
 		if exists > 0 {
@@ -107,8 +115,12 @@ func ImportLegacyPreviousEncryptionKey(ctx context.Context, db Store, currentKey
 		if err != nil {
 			return fmt.Errorf("wrap legacy previous encryption key: %w", err)
 		}
+		legacyKey, err := dbstore.ApplicationSecretsUseLegacyKey(ctx, tx)
+		if err != nil {
+			return fmt.Errorf("inspect application-secret columns: %w", err)
+		}
 		for name, value := range map[string]string{EncryptionKeyPrevious: base64.StdEncoding.EncodeToString(wrapped), EncryptionKeyPreviousUntil: updatedAt.UTC().Add(30 * 24 * time.Hour).Format(time.RFC3339Nano)} {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO app_secrets (key,value,created_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,created_at=excluded.created_at`, name, value, time.Now().UTC()); err != nil {
+			if err := upsertSecretRow(ctx, tx, legacyKey, name, value, time.Now().UTC()); err != nil {
 				return fmt.Errorf("store imported %s: %w", name, err)
 			}
 		}
@@ -123,7 +135,7 @@ func ImportLegacyPreviousEncryptionKey(ctx context.Context, db Store, currentKey
 // persisting rotation state but before atomically switching secrets.yml.
 func LoadPendingEncryptionKey(ctx context.Context, db Store, configuredKey string, now time.Time) (string, bool, error) {
 	var encoded string
-	err := readKeyRow(ctx, db, `SELECT value FROM app_secrets WHERE key = ?`, []any{EncryptionKeyRotationPending}, &encoded)
+	err := readKeyRow(ctx, db, `SELECT value FROM app_secrets WHERE name = ?`, []any{EncryptionKeyRotationPending}, &encoded)
 	if err == sql.ErrNoRows {
 		return "", false, nil
 	}
@@ -155,10 +167,10 @@ func LoadPendingEncryptionKey(ctx context.Context, db Store, configuredKey strin
 // valid. A partial or malformed pair is an error so callers fail closed.
 func LoadPreviousEncryptionKey(ctx context.Context, db Store, currentKey string, now time.Time) (string, bool, error) {
 	var wrapped, untilText string
-	err := readKeyRow(ctx, db, `SELECT value FROM app_secrets WHERE key = ?`, []any{EncryptionKeyPrevious}, &wrapped)
+	err := readKeyRow(ctx, db, `SELECT value FROM app_secrets WHERE name = ?`, []any{EncryptionKeyPrevious}, &wrapped)
 	if err == sql.ErrNoRows {
 		var expiryCount int
-		if checkErr := readKeyRow(ctx, db, `SELECT COUNT(*) FROM app_secrets WHERE key = ?`, []any{EncryptionKeyPreviousUntil}, &expiryCount); checkErr != nil {
+		if checkErr := readKeyRow(ctx, db, `SELECT COUNT(*) FROM app_secrets WHERE name = ?`, []any{EncryptionKeyPreviousUntil}, &expiryCount); checkErr != nil {
 			return "", false, checkErr
 		}
 		if expiryCount != 0 {
@@ -169,7 +181,7 @@ func LoadPreviousEncryptionKey(ctx context.Context, db Store, currentKey string,
 	if err != nil {
 		return "", false, fmt.Errorf("read previous encryption key: %w", err)
 	}
-	if err := readKeyRow(ctx, db, `SELECT value FROM app_secrets WHERE key = ?`, []any{EncryptionKeyPreviousUntil}, &untilText); err != nil {
+	if err := readKeyRow(ctx, db, `SELECT value FROM app_secrets WHERE name = ?`, []any{EncryptionKeyPreviousUntil}, &untilText); err != nil {
 		return "", false, fmt.Errorf("read previous encryption-key expiry: %w", err)
 	}
 	until, err := time.Parse(time.RFC3339Nano, untilText)
@@ -196,7 +208,7 @@ func LoadPreviousEncryptionKey(ctx context.Context, db Store, currentKey string,
 // DeletePreviousEncryptionKey removes both rotation-state rows.
 func DeletePreviousEncryptionKey(ctx context.Context, tx *sql.Tx) error {
 	for _, key := range []string{EncryptionKeyPrevious, EncryptionKeyPreviousUntil, EncryptionKeyRotationPending} {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM app_secrets WHERE key = ?`, key); err != nil {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM app_secrets WHERE name = ?`, key); err != nil {
 			return fmt.Errorf("delete %s: %w", key, err)
 		}
 	}
@@ -206,7 +218,7 @@ func DeletePreviousEncryptionKey(ctx context.Context, tx *sql.Tx) error {
 // DeletePendingEncryptionKey clears only the crash-recovery marker after all
 // dependent rows have been confirmed readable with the current key.
 func DeletePendingEncryptionKey(ctx context.Context, tx *sql.Tx) error {
-	if _, err := tx.ExecContext(ctx, `DELETE FROM app_secrets WHERE key = ?`, EncryptionKeyRotationPending); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM app_secrets WHERE name = ?`, EncryptionKeyRotationPending); err != nil {
 		return fmt.Errorf("delete pending encryption-key marker: %w", err)
 	}
 	return nil
@@ -216,7 +228,7 @@ func DeletePendingEncryptionKey(ctx context.Context, tx *sql.Tx) error {
 // present, including incomplete/corrupt state that must block a new rotation.
 func PreviousEncryptionKeyExists(ctx context.Context, db Store) (bool, error) {
 	var count int
-	if err := readKeyRow(ctx, db, `SELECT COUNT(*) FROM app_secrets WHERE key IN (?,?)`, []any{EncryptionKeyPrevious, EncryptionKeyPreviousUntil}, &count); err != nil {
+	if err := readKeyRow(ctx, db, `SELECT COUNT(*) FROM app_secrets WHERE name IN (?,?)`, []any{EncryptionKeyPrevious, EncryptionKeyPreviousUntil}, &count); err != nil {
 		return false, fmt.Errorf("inspect previous encryption-key state: %w", err)
 	}
 	return count > 0, nil
@@ -227,14 +239,14 @@ func RetirePreviousEncryptionKey(ctx context.Context, db Store, now time.Time) (
 	retired := false
 	err := db.Write(ctx, func(tx *sql.Tx) error {
 		var previousCount int
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM app_secrets WHERE key = ?`, EncryptionKeyPrevious).Scan(&previousCount); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM app_secrets WHERE name = ?`, EncryptionKeyPrevious).Scan(&previousCount); err != nil {
 			return fmt.Errorf("inspect previous encryption key before retirement: %w", err)
 		}
 		if previousCount == 0 {
 			return nil
 		}
 		var untilText string
-		if err := tx.QueryRowContext(ctx, `SELECT value FROM app_secrets WHERE key = ?`, EncryptionKeyPreviousUntil).Scan(&untilText); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT value FROM app_secrets WHERE name = ?`, EncryptionKeyPreviousUntil).Scan(&untilText); err != nil {
 			return fmt.Errorf("read previous encryption-key expiry: %w", err)
 		}
 		until, err := time.Parse(time.RFC3339Nano, untilText)

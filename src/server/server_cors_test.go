@@ -8,9 +8,11 @@ import (
 	"testing"
 
 	"github.com/apimgr/vidveil/src/config"
+	"github.com/go-chi/chi/v5"
 )
 
 func TestCORSMiddlewareOriginPolicies(t *testing.T) {
+	t.Setenv("DOMAIN", "")
 	tests := []struct {
 		name            string
 		cors            config.CORSConfig
@@ -24,7 +26,7 @@ func TestCORSMiddlewareOriginPolicies(t *testing.T) {
 			wantOrigin: "*",
 		},
 		{
-			name:       "explicit origin allows configured credentials",
+			name:       "explicit origin allows credentialed requests",
 			cors:       config.CORSConfig{AllowedOrigins: []string{"https://app.example.com"}, AllowCredentials: true, MaxAge: 86400},
 			wantOrigin: "https://app.example.com", wantCredentials: "true",
 		},
@@ -42,6 +44,10 @@ func TestCORSMiddlewareOriginPolicies(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			s := &Server{appConfig: &config.AppConfig{Server: config.ServerSettings{CORS: tt.cors}}}
+			if tt.wantPreflight {
+				s.router = chi.NewRouter()
+				s.router.Get("/api/v1/search", func(http.ResponseWriter, *http.Request) {})
+			}
 			called := false
 			handler := s.corsMiddleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				called = true
@@ -54,7 +60,7 @@ func TestCORSMiddlewareOriginPolicies(t *testing.T) {
 			req := httptest.NewRequest(method, "/api/v1/search", nil)
 			req.Header.Set("Origin", "https://app.example.com")
 			if tt.wantPreflight {
-				req.Header.Set("Access-Control-Request-Method", "POST")
+				req.Header.Set("Access-Control-Request-Method", "GET")
 				req.Header.Set("Access-Control-Request-Headers", "authorization,x-csrf-token")
 			}
 			res := httptest.NewRecorder()
@@ -99,7 +105,7 @@ func TestAppendUniqueOriginRejectsUnsafeValues(t *testing.T) {
 func TestCORSMiddlewareLearnsDOMAINOrigins(t *testing.T) {
 	t.Setenv("DOMAIN", "one.example.com, two.example.com")
 	s := &Server{appConfig: &config.AppConfig{Server: config.ServerSettings{CORS: config.CORSConfig{
-		AllowedOrigins:   []string{},
+		AllowedOrigins:   []string{"fqdn"},
 		AllowCredentials: true,
 		MaxAge:           86400,
 	}}}}
@@ -117,10 +123,27 @@ func TestCORSMiddlewareLearnsDOMAINOrigins(t *testing.T) {
 	}
 }
 
+func TestCORSMiddlewareAddsDOMAINToExplicitOrigins(t *testing.T) {
+	t.Setenv("DOMAIN", "learned.example.com")
+	s := &Server{appConfig: &config.AppConfig{Server: config.ServerSettings{CORS: config.CORSConfig{
+		AllowedOrigins: []string{"https://listed.example.com"},
+		MaxAge:         86400,
+	}}}}
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/search", nil)
+	req.Header.Set("Origin", "https://learned.example.com")
+	res := httptest.NewRecorder()
+	s.corsMiddleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})).ServeHTTP(res, req)
+	if got := res.Header().Get("Access-Control-Allow-Origin"); got != "https://learned.example.com" {
+		t.Fatalf("DOMAIN origin was not added to an explicit policy: %q", got)
+	}
+}
+
 func TestCORSMiddlewareRestrictsTorOrigins(t *testing.T) {
 	t.Setenv("DOMAIN", "clearnet.example.com")
 	s := &Server{appConfig: &config.AppConfig{Server: config.ServerSettings{
-		CORS: config.CORSConfig{AllowedOrigins: []string{"https://clearnet.example.com"}, AllowCredentials: true, MaxAge: 86400},
+		CORS: config.CORSConfig{AllowedOrigins: []string{"fqdn"}, AllowCredentials: true, MaxAge: 86400},
 		Tor:  config.TorConfig{OnionAddress: "abc123.onion"},
 	}}}
 	req := httptest.NewRequest(http.MethodGet, "http://abc123.onion/api/v1/search", nil)

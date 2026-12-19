@@ -13,22 +13,24 @@ import (
 
 // Definition is the static route metadata shared with build-time consumers.
 type Definition struct {
-	Method      string
-	Path        string
-	OperationID string
-	Summary     string
-	Auth        string
-	Listed      bool
-	Internal    bool
-	DebugOnly   bool
-	Request     any
-	Response    any
-	Primary     string
-	Message     string
-	Binary      string
-	SkipText    bool
-	Condition   string
-	Aliases     []Alias
+	Method        string
+	Path          string
+	OperationID   string
+	Summary       string
+	Auth          string
+	Listed        bool
+	Internal      bool
+	DebugOnly     bool
+	Request       any
+	Query         any
+	Response      any
+	SuccessStatus int
+	Primary       string
+	Message       string
+	Binary        string
+	SkipText      bool
+	Condition     string
+	Aliases       []Alias
 }
 
 // Alias describes an additional exact method/path mount for a canonical route.
@@ -66,45 +68,16 @@ func (r *Registry) Add(route Route) error {
 	if r == nil {
 		return fmt.Errorf("nil API route registry")
 	}
-	if !supportedMethod(route.Method) || route.Path == "" || route.OperationID == "" {
-		return fmt.Errorf("API route requires method, path, and operation ID")
-	}
-	if !strings.HasPrefix(route.Path, "/") {
-		return fmt.Errorf("API route %q path must be absolute", route.OperationID)
-	}
-	if route.Listed && route.Auth == "operator" {
-		return fmt.Errorf("operator-only API route %q cannot be listed", route.OperationID)
+	if err := validateRouteContract(route); err != nil {
+		return err
 	}
 	if r.routes == nil {
 		r.routes = make(map[string]Route)
 	}
 	key := route.Method + " " + route.Path
-	if existingID, exists := r.mounts[key]; exists {
-		return fmt.Errorf("duplicate API mount %s (already owned by %s)", key, existingID)
-	}
-	for _, existing := range r.routes {
-		if existing.OperationID == route.OperationID {
-			return fmt.Errorf("duplicate API operation ID %q", route.OperationID)
-		}
-	}
-	newMounts := []string{key}
-	for _, alias := range route.Aliases {
-		if !supportedMethod(alias.Method) || alias.Path == "" {
-			return fmt.Errorf("API alias on %s requires method and path", route.OperationID)
-		}
-		aliasKey := alias.Method + " " + alias.Path
-		if aliasKey == key {
-			return fmt.Errorf("API alias duplicates canonical mount %s", key)
-		}
-		for _, pending := range newMounts {
-			if pending == aliasKey {
-				return fmt.Errorf("duplicate API alias %s on %s", aliasKey, route.OperationID)
-			}
-		}
-		if existingID, exists := r.mounts[aliasKey]; exists {
-			return fmt.Errorf("duplicate API mount %s (already owned by %s)", aliasKey, existingID)
-		}
-		newMounts = append(newMounts, aliasKey)
+	newMounts, err := r.validateRouteMounts(route, key)
+	if err != nil {
+		return err
 	}
 	r.routes[key] = cloneRoute(route)
 	if r.mounts == nil {
@@ -114,6 +87,50 @@ func (r *Registry) Add(route Route) error {
 		r.mounts[mount] = route.OperationID
 	}
 	return nil
+}
+
+func validateRouteContract(route Route) error {
+	if !supportedMethod(route.Method) || route.Path == "" || route.OperationID == "" {
+		return fmt.Errorf("API route requires method, path, and operation ID")
+	}
+	if !strings.HasPrefix(route.Path, "/") {
+		return fmt.Errorf("API route %q path must be absolute", route.OperationID)
+	}
+	if route.Listed && route.Auth == "operator" {
+		return fmt.Errorf("operator-only API route %q cannot be listed", route.OperationID)
+	}
+	return nil
+}
+
+func (r *Registry) validateRouteMounts(route Route, key string) ([]string, error) {
+	if existingID, exists := r.mounts[key]; exists {
+		return nil, fmt.Errorf("duplicate API mount %s (already owned by %s)", key, existingID)
+	}
+	for _, existing := range r.routes {
+		if existing.OperationID == route.OperationID {
+			return nil, fmt.Errorf("duplicate API operation ID %q", route.OperationID)
+		}
+	}
+	newMounts := []string{key}
+	for _, alias := range route.Aliases {
+		if !supportedMethod(alias.Method) || alias.Path == "" {
+			return nil, fmt.Errorf("API alias on %s requires method and path", route.OperationID)
+		}
+		aliasKey := alias.Method + " " + alias.Path
+		if aliasKey == key {
+			return nil, fmt.Errorf("API alias duplicates canonical mount %s", key)
+		}
+		for _, pending := range newMounts {
+			if pending == aliasKey {
+				return nil, fmt.Errorf("duplicate API alias %s on %s", aliasKey, route.OperationID)
+			}
+		}
+		if existingID, exists := r.mounts[aliasKey]; exists {
+			return nil, fmt.Errorf("duplicate API mount %s (already owned by %s)", aliasKey, existingID)
+		}
+		newMounts = append(newMounts, aliasKey)
+	}
+	return newMounts, nil
 }
 
 func supportedMethod(method string) bool {
@@ -202,6 +219,7 @@ func cloneRoute(route Route) Route {
 func cloneDefinition(definition Definition) Definition {
 	definition.Aliases = append([]Alias(nil), definition.Aliases...)
 	definition.Request = cloneModel(definition.Request)
+	definition.Query = cloneModel(definition.Query)
 	definition.Response = cloneModel(definition.Response)
 	return definition
 }

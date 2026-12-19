@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -198,6 +199,212 @@ func TestOpenAPIRoutesMatchRegisteredAPIRoutes(t *testing.T) {
 		}
 		if _, documentedByAPI := documented[route]; documentedByAPI {
 			t.Errorf("IDEA.md PAGE route must not appear in OpenAPI: %s", route)
+		}
+	}
+}
+
+func TestGraphQLFieldsMatchIDEAAndOperationIDMapping(t *testing.T) {
+	root := repositoryRoot(t)
+	idea, err := os.ReadFile(filepath.Join(root, "IDEA.md"))
+	if err != nil {
+		t.Fatalf("read IDEA.md GraphQL inventory: %v", err)
+	}
+	expected := make(map[string]string)
+	inside := false
+	columns := make(map[string]int)
+	for _, line := range strings.Split(string(idea), "\n") {
+		if strings.HasPrefix(line, "### ") {
+			inside = line == "### API routes"
+			columns = make(map[string]int)
+			continue
+		}
+		if !inside || !strings.HasPrefix(strings.TrimSpace(line), "|") {
+			continue
+		}
+		cells := strings.Split(strings.Trim(strings.TrimSpace(line), "|"), "|")
+		for index := range cells {
+			cells[index] = strings.TrimSpace(cells[index])
+		}
+		if len(columns) == 0 {
+			for index, column := range cells {
+				columns[column] = index
+			}
+			if _, ok := columns["Path"]; !ok {
+				columns = make(map[string]int)
+			}
+			continue
+		}
+		pathIndex, hasPath := columns["Path"]
+		methodIndex, hasMethod := columns["Method"]
+		fieldIndex, hasField := columns["GraphQL field"]
+		if !hasPath || !hasMethod || !hasField || len(cells) <= maxColumnIndex(pathIndex, methodIndex, fieldIndex) {
+			continue
+		}
+		separator := true
+		for _, cell := range cells {
+			if strings.Trim(cell, ":- ") != "" {
+				separator = false
+				break
+			}
+		}
+		if separator {
+			continue
+		}
+		field := strings.Trim(cells[fieldIndex], "`")
+		if field == "-" || strings.HasPrefix(field, "- ") {
+			continue
+		}
+		path := strings.Trim(cells[pathIndex], "`")
+		for _, method := range strings.Split(cells[methodIndex], ",") {
+			if strings.EqualFold(strings.TrimSpace(method), http.MethodHead) || strings.EqualFold(strings.TrimSpace(method), http.MethodOptions) {
+				continue
+			}
+			if _, exists := expected[field]; exists {
+				t.Errorf("IDEA.md declares GraphQL field %q more than once", field)
+			}
+			expected[field] = strings.ToUpper(strings.TrimSpace(method)) + " " + normalizeContractRoute(path)
+		}
+	}
+	if len(expected) == 0 {
+		t.Fatal("IDEA.md API route inventory has no GraphQL fields")
+	}
+
+	definitions := make(map[string]apiroute.Definition)
+	for _, definition := range apiroute.Definitions() {
+		definitions[strings.ToUpper(definition.Method)+" "+normalizeContractRoute(definition.Path)] = definition
+	}
+	queryBlock := regexp.MustCompile(`(?s)type Query \{(.*?)\n\}`).FindStringSubmatch(graphql.SchemaSource())
+	if len(queryBlock) != 2 {
+		t.Fatal("generated GraphQL SDL has no Query type")
+	}
+	actual := make(map[string]struct{})
+	fieldPattern := regexp.MustCompile(`^\s*([A-Za-z][A-Za-z0-9_]*)\s*(?:\(|:)`)
+	for _, line := range strings.Split(queryBlock[1], "\n") {
+		if match := fieldPattern.FindStringSubmatch(line); match != nil {
+			actual[match[1]] = struct{}{}
+		}
+	}
+	for field, route := range expected {
+		definition, exists := definitions[route]
+		if !exists {
+			t.Errorf("IDEA.md GraphQL field %q references API route %s with no route definition", field, route)
+			continue
+		}
+		want := graphQLFieldFromOperationID(definition.OperationID, definition.Path)
+		if field != want {
+			t.Errorf("IDEA.md GraphQL field for %s = %q, want operationId-derived %q", route, field, want)
+		}
+		if _, exists := actual[field]; !exists {
+			t.Errorf("IDEA.md GraphQL field %q is missing from the generated schema", field)
+		}
+	}
+	for field := range actual {
+		if _, exists := expected[field]; !exists {
+			t.Errorf("GraphQL Query field %q is missing from IDEA.md API route inventory", field)
+		}
+	}
+}
+
+func graphQLFieldFromOperationID(operationID, path string) string {
+	if strings.Contains(path, "/server/healthz") {
+		return "health"
+	}
+	for _, prefix := range []string{"get", "list", "read", "fetch"} {
+		if strings.HasPrefix(operationID, prefix) && len(operationID) > len(prefix) {
+			operationID = operationID[len(prefix):]
+			break
+		}
+	}
+	if operationID == "" {
+		return ""
+	}
+	return strings.ToLower(operationID[:1]) + operationID[1:]
+}
+
+func maxColumnIndex(indices ...int) int {
+	maximum := -1
+	for _, index := range indices {
+		if index > maximum {
+			maximum = index
+		}
+	}
+	return maximum
+}
+
+func TestRESTDocumentationUsesCanonicalReportAndMetricsRouteForms(t *testing.T) {
+	root := repositoryRoot(t)
+	document, err := os.ReadFile(filepath.Join(root, "docs", "api", "rest.md"))
+	if err != nil {
+		t.Fatalf("read REST API documentation: %v", err)
+	}
+	text := string(document)
+	for _, required := range []string{
+		"POST /api/v1/server/reports/{name}",
+		"GET  /api/v1/server/metrics/{service}",
+		"GET  /api/v1/server/metrics",
+		"GET` and `HEAD /feed.xml",
+		"GET` and `HEAD /rss.xml",
+	} {
+		if !strings.Contains(text, required) {
+			t.Errorf("REST API documentation is missing canonical route contract %q", required)
+		}
+	}
+	for _, stale := range []string{
+		"POST /api/v1/server/reports/default",
+		"POST /api/v1/server/reports/nel",
+		"POST /api/v1/server/reports/csp",
+		"GET  /api/v1/server/metrics/loki",
+	} {
+		if strings.Contains(text, stale) {
+			t.Errorf("REST API documentation lists concrete alias instead of canonical route: %q", stale)
+		}
+	}
+}
+
+func TestOpenAPISuccessStatusAndAuthenticationMatchRouteContracts(t *testing.T) {
+	appConfig := config.DefaultAppConfig()
+	var document struct {
+		Paths map[string]map[string]struct {
+			Responses map[string]json.RawMessage `json:"responses"`
+			Security  []map[string][]string      `json:"security"`
+		} `json:"paths"`
+	}
+	if err := json.Unmarshal([]byte(swagger.GenerateSpec(appConfig, httptest.NewRequest(http.MethodGet, "/", nil))), &document); err != nil {
+		t.Fatalf("decode generated OpenAPI: %v", err)
+	}
+	securityScheme := map[string]string{
+		"owner": "OwnerTokenAuth", "operator": "OperatorTokenAuth",
+		"service": "ServiceTokenAuth", "bearer": "BearerAuth",
+	}
+	for _, definition := range apiroute.Definitions() {
+		if definition.Internal || !definition.Listed {
+			continue
+		}
+		path := strings.ReplaceAll(definition.Path, "/api/{api_version}", appConfig.APIBasePath())
+		method := strings.ToLower(definition.Method)
+		operation, ok := document.Paths[path][method]
+		if !ok {
+			t.Errorf("OpenAPI is missing route contract %s %s", method, path)
+			continue
+		}
+		status := definition.SuccessStatus
+		if status == 0 {
+			status = http.StatusOK
+		}
+		statusKey := strconv.Itoa(status)
+		if _, ok := operation.Responses[statusKey]; !ok {
+			t.Errorf("OpenAPI %s %s lacks contract success status %s", method, path, statusKey)
+		}
+		for responseStatus := range operation.Responses {
+			if len(responseStatus) == 3 && responseStatus[0] == '2' && responseStatus != statusKey {
+				t.Errorf("OpenAPI %s %s has success status %s beyond contract status %s", method, path, responseStatus, statusKey)
+			}
+		}
+		wantScheme := securityScheme[definition.Auth]
+		if wantScheme == "" && len(operation.Security) != 0 {
+			t.Errorf("public OpenAPI route %s %s unexpectedly requires auth", method, path)
+		} else if wantScheme != "" && (len(operation.Security) != 1 || len(operation.Security[0]) != 1 || operation.Security[0][wantScheme] == nil) {
+			t.Errorf("OpenAPI %s %s auth does not match %q route contract", method, path, definition.Auth)
 		}
 	}
 }
@@ -534,6 +741,9 @@ func classifyContractRoute(path string) contractRouteClass {
 }
 
 func contractRouteEnabled(route contractRoute, appConfig *config.AppConfig) bool {
+	if strings.HasPrefix(route.Path, "/debug/pprof") {
+		return appConfig != nil && mode.IsDebugEnabled() && appConfig.Debug.Pprof
+	}
 	if route.Condition == "" {
 		return !route.Optional
 	}
@@ -551,6 +761,26 @@ func contractRouteEnabled(route contractRoute, appConfig *config.AppConfig) bool
 		return appConfig.Server.Metrics.Enabled && appConfig.Server.Metrics.Root.Enabled
 	default:
 		return false
+	}
+}
+
+func TestContractRouteEnabledGatesPprofByDebugSettings(t *testing.T) {
+	debugEnabled := mode.IsDebugEnabled()
+	defer mode.SetDebug(debugEnabled)
+
+	appConfig := config.DefaultAppConfig()
+	route := contractRoute{Path: "/debug/pprof/goroutine"}
+	mode.SetDebug(false)
+	if contractRouteEnabled(route, appConfig) {
+		t.Fatal("pprof route was enabled while the debug flag was off")
+	}
+	mode.SetDebug(true)
+	if !contractRouteEnabled(route, appConfig) {
+		t.Fatal("pprof route was disabled while debug and pprof settings were on")
+	}
+	appConfig.Debug.Pprof = false
+	if contractRouteEnabled(route, appConfig) {
+		t.Fatal("pprof route was enabled while debug.pprof was off")
 	}
 }
 

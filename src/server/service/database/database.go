@@ -5,27 +5,40 @@ package database
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
+	"io"
 	"log"
+	"log/slog"
 	"math/rand"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	// Database drivers - imported for side effects per AI.md PART 10.
-	// Spec supports ONLY SQLite (local) and libsql/Turso (remote).
+	// Every supported driver must remain pure Go with CGO disabled.
 
 	// libsql / Turso (remote SQLite)
-	_ "github.com/tursodatabase/libsql-client-go/libsql"
+	_ "github.com/go-sql-driver/mysql"
+	_ "github.com/jackc/pgx/v5/stdlib"
+	_ "github.com/microsoft/go-mssqldb"
 
 	// SQLite (pure Go)
 	_ "modernc.org/sqlite"
 
+	"github.com/tursodatabase/libsql-client-go/libsql"
+
 	"github.com/apimgr/vidveil/src/common/dbstore"
+	"github.com/apimgr/vidveil/src/common/servertiming"
+	"github.com/apimgr/vidveil/src/server/service/logging"
 	"github.com/apimgr/vidveil/src/server/service/metric"
 )
 
@@ -33,21 +46,35 @@ import (
 type Driver string
 
 const (
-	DriverSQLite Driver = "sqlite"
-	DriverLibSQL Driver = "libsql"
+	DriverSQLite   Driver = "sqlite"
+	DriverLibSQL   Driver = "libsql"
+	DriverPostgres Driver = "postgres"
+	DriverMySQL    Driver = "mysql"
+	DriverMSSQL    Driver = "mssql"
 )
 
 // ErrRestoreSeedInProgress is returned when a remote restore pauses writes.
 var ErrRestoreSeedInProgress = errors.New("remote database restore seed is in progress")
 
+// ErrDatabaseSyncInProgress identifies writes paused during a reconnect full sync.
+var ErrDatabaseSyncInProgress = errors.New("database full synchronization is in progress")
+
 // DatabaseConfig holds database connection configuration per AI.md PART 10.
-// Supported drivers: sqlite (aliases sqlite2/sqlite3) and libsql (alias turso).
 type DatabaseConfig struct {
 	Driver Driver `yaml:"driver"`
-	// URL is the connection URL for libsql/Turso (remote-only)
+	// URL is the connection URL for a remote database.
 	URL string `yaml:"url"`
-	// Token is the auth token for libsql/Turso; appended as authToken if not in URL
-	Token string `yaml:"token"`
+	// Token is the libSQL auth token.
+	Token    string `yaml:"token"`
+	Host     string `yaml:"host"`
+	Port     string `yaml:"port"`
+	Name     string `yaml:"name"`
+	Username string `yaml:"username"`
+	Password string `yaml:"password"`
+	SSLMode  string `yaml:"sslmode"`
+	SSLCA    string `yaml:"ssl_ca"`
+	SSLCert  string `yaml:"ssl_cert"`
+	SSLKey   string `yaml:"ssl_key"`
 	// SQLite-specific
 	Path        string `yaml:"path"`
 	JournalMode string `yaml:"journal_mode"`
@@ -58,13 +85,12 @@ type DatabaseConfig struct {
 	Cache ReadCacheConfig `yaml:"cache"`
 }
 
-// ReadCacheConfig describes the optional local SQLite replica for libSQL.
+// ReadCacheConfig describes the required local SQLite mirror for remote databases.
 type ReadCacheConfig struct {
-	Enabled      bool
-	Path         string
-	SyncInterval time.Duration
-	OfflineMode  bool
-	MaxAge       time.Duration
+	Path          string
+	SyncInterval  time.Duration
+	MaxAge        time.Duration
+	EncryptionKey string
 }
 
 // PoolConfig holds connection pool settings per AI.md PART 10 Pool Configuration.
@@ -80,6 +106,46 @@ type PoolConfig struct {
 // UPDATE/TABLE clause for AI.md PART 20 db metric labels. Best-effort only —
 // bounded cardinality (finite table names), never used for query execution.
 var queryTableRe = regexp.MustCompile(`(?i)\b(?:from|into|update|table)\s+["'` + "`" + `]?([a-zA-Z_][a-zA-Z0-9_]*)`)
+var queryJoinRe = regexp.MustCompile(`(?i)\bjoin\b`)
+var queryAggregationRe = regexp.MustCompile(`(?i)\b(?:group\s+by|having)\b|\b(?:count|sum|avg|min|max|group_concat|string_agg|array_agg|json_arrayagg|json_objectagg|bool_and|bool_or|every|bit_and|bit_or|bit_xor|stddev(?:_pop|_samp)?|stdevp?|variance|var_(?:pop|samp)|varp|checksum_agg)\s*\(`)
+
+var debugQueryLogging atomic.Bool
+
+// SetDebugQueryLogging controls operator-only SQL diagnostics. Bound values
+// are never logged, and SQL text passes through the shared sanitizer.
+func SetDebugQueryLogging(enabled bool) {
+	debugQueryLogging.Store(enabled)
+}
+
+func logDebugRowsAffected(query string, result sql.Result) {
+	if !debugQueryLogging.Load() || result == nil {
+		return
+	}
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return
+	}
+	slog.Debug("db rows affected",
+		"query", logging.SanitizeLogFields(map[string]interface{}{"query": query})["query"],
+		"rows", rows,
+	)
+}
+
+func logDebugQueryRow(query string, started time.Time, err error) {
+	if !debugQueryLogging.Load() {
+		return
+	}
+	fields := []any{
+		"query", logging.SanitizeLogFields(map[string]interface{}{"query": query})["query"],
+		"duration_ms", time.Since(started).Milliseconds(),
+	}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		fields = append(fields, "error", logging.SanitizeLogFields(map[string]interface{}{"error": err.Error()})["error"])
+		slog.Debug("db query failed", fields...)
+		return
+	}
+	slog.Debug("db query", fields...)
+}
 
 // queryLabels derives the low-cardinality "operation"/"table" labels used by
 // AI.md PART 20 database metrics from a raw SQL query string.
@@ -111,12 +177,43 @@ func queryLabels(query string) (operation, table string) {
 	return operation, table
 }
 
+func queryTimeout(query string) time.Duration {
+	operation, _ := queryLabels(query)
+	if operation == "select" {
+		if queryAggregationRe.MatchString(query) {
+			return TimeoutReport
+		}
+		if queryJoinRe.MatchString(query) {
+			return TimeoutComplexSelect
+		}
+	}
+	return TimeoutSimpleSelect
+}
+
+func withQueryTimeout(ctx context.Context, query string) (context.Context, context.CancelFunc, time.Duration) {
+	timeout := queryTimeout(query)
+	queryCtx, cancel := withDefaultTimeout(ctx, timeout)
+	return queryCtx, cancel, timeout
+}
+
 // instrumentQuery records AI.md PART 20 database metrics (queries total,
 // duration, errors) around a single query execution.
 func instrumentQuery(query string, fn func() error) error {
 	operation, table := queryLabels(query)
 	start := time.Now()
 	err := fn()
+	if debugQueryLogging.Load() {
+		fields := []any{
+			"query", logging.SanitizeLogFields(map[string]interface{}{"query": query})["query"],
+			"duration_ms", time.Since(start).Milliseconds(),
+		}
+		if err != nil {
+			fields = append(fields, "error", logging.SanitizeLogFields(map[string]interface{}{"error": err.Error()})["error"])
+			slog.Debug("db query failed", fields...)
+		} else {
+			slog.Debug("db query", fields...)
+		}
+	}
 	metric.DBQueriesTotal.WithLabelValues(operation, table).Inc()
 	metric.DBQueryDuration.WithLabelValues(operation, table).Observe(time.Since(start).Seconds())
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -127,6 +224,8 @@ func instrumentQuery(query string, fn func() error) error {
 
 type MetricsRow struct {
 	row       dbstore.RowScanner
+	ctx       context.Context
+	query     string
 	operation string
 	table     string
 	start     time.Time
@@ -139,21 +238,33 @@ func (row unavailableRow) Scan(...any) error { return row.err }
 type readPool struct{ db *sql.DB }
 
 func (r readPool) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	queryCtx, cancel, timeout := withQueryTimeout(ctx, query)
 	var rows *sql.Rows
 	err := instrumentQuery(query, func() error {
 		var queryErr error
-		rows, queryErr = r.db.QueryContext(ctx, query, args...)
+		rows, queryErr = r.db.QueryContext(queryCtx, query, args...)
 		return queryErr
 	})
+	if err != nil {
+		cancel()
+	} else {
+		time.AfterFunc(timeout, cancel)
+	}
 	return rows, err
 }
 
 func (r readPool) QueryRowContext(ctx context.Context, query string, args ...any) dbstore.RowScanner {
+	queryCtx, cancel, timeout := withQueryTimeout(ctx, query)
+	time.AfterFunc(timeout, cancel)
 	operation, table := queryLabels(query)
-	return &MetricsRow{row: r.db.QueryRowContext(ctx, query, args...), operation: operation, table: table, start: time.Now()}
+	return &MetricsRow{row: r.db.QueryRowContext(queryCtx, query, args...), ctx: ctx, query: query, operation: operation, table: table, start: time.Now()}
 }
 
-func (r readPool) PingContext(ctx context.Context) error { return r.db.PingContext(ctx) }
+func (r readPool) PingContext(ctx context.Context) error {
+	pingCtx, cancel := withDefaultTimeout(ctx, TimeoutSimpleSelect)
+	defer cancel()
+	return r.db.PingContext(pingCtx)
+}
 
 type cachedReadPool struct {
 	remote *sql.DB
@@ -172,6 +283,20 @@ func queryTables(query string) []string {
 	return tables
 }
 
+func isDatabaseConnectionError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, driver.ErrBadConn) || errors.Is(err, sql.ErrConnDone) || errors.Is(err, net.ErrClosed) || errors.Is(err, io.EOF) {
+		return true
+	}
+	if err.Error() == "sql: database is closed" {
+		return true
+	}
+	var networkError net.Error
+	return errors.As(err, &networkError)
+}
+
 func (r cachedReadPool) cacheEligible(ctx context.Context, query string) bool {
 	tables := queryTables(query)
 	if len(tables) == 0 {
@@ -185,38 +310,71 @@ func (r cachedReadPool) cacheEligible(ctx context.Context, query string) bool {
 	return true
 }
 
+func (r cachedReadPool) offlineCacheEligible(ctx context.Context, query string) bool {
+	tables := queryTables(query)
+	if len(tables) == 0 {
+		return false
+	}
+	for _, table := range tables {
+		if !r.cache.isSynchronized(ctx, table) {
+			return false
+		}
+	}
+	return true
+}
+
 func (r cachedReadPool) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	queryCtx, cancel, timeout := withQueryTimeout(ctx, query)
 	var rows *sql.Rows
 	err := instrumentQuery(query, func() error {
 		var queryErr error
-		cacheAllowed := r.cache.remoteUp.Load() || r.cache.offline
-		if cacheAllowed && r.cacheEligible(ctx, query) {
-			rows, queryErr = r.cache.readDB.QueryContext(ctx, query, args...)
+		freshCache := r.cacheEligible(queryCtx, query)
+		offlineCache := r.cache.degraded.Load() && r.offlineCacheEligible(queryCtx, query)
+		if freshCache || offlineCache {
+			rows, queryErr = r.cache.readDB.QueryContext(queryCtx, query, args...)
 			if queryErr == nil {
 				metric.CacheHitsTotal.WithLabelValues("database").Inc()
 				return nil
 			}
+			if offlineCache {
+				dbstore.MarkCacheUnavailable(queryCtx)
+				return queryErr
+			}
 		}
 		metric.CacheMissesTotal.WithLabelValues("database").Inc()
-		rows, queryErr = r.remote.QueryContext(ctx, query, args...)
-		if queryErr == nil || errors.Is(queryErr, sql.ErrNoRows) || !r.cache.offline || !r.cacheEligible(ctx, query) {
-			if queryErr != nil && r.cache.offline && !r.cacheEligible(ctx, query) {
-				dbstore.MarkCacheUnavailable(ctx)
+		rows, queryErr = r.remote.QueryContext(queryCtx, query, args...)
+		if queryErr == nil || errors.Is(queryErr, sql.ErrNoRows) {
+			r.cache.remoteUp.Store(true)
+			return queryErr
+		}
+		if isDatabaseConnectionError(queryErr) {
+			r.cache.markRemoteUnavailable(queryErr)
+		}
+		offlineCache = r.cache.degraded.Load() && r.offlineCacheEligible(queryCtx, query)
+		if !freshCache && !offlineCache {
+			if queryErr != nil {
+				dbstore.MarkCacheUnavailable(queryCtx)
 			}
 			return queryErr
 		}
-		rows, queryErr = r.cache.readDB.QueryContext(ctx, query, args...)
+		rows, queryErr = r.cache.readDB.QueryContext(queryCtx, query, args...)
 		if queryErr != nil {
-			dbstore.MarkCacheUnavailable(ctx)
+			dbstore.MarkCacheUnavailable(queryCtx)
 		}
 		return queryErr
 	})
+	if err != nil {
+		cancel()
+	} else {
+		time.AfterFunc(timeout, cancel)
+	}
 	return rows, err
 }
 
 type cacheFallbackRow struct {
 	remote  *sql.DB
 	cache   *sql.DB
+	owner   *readCache
 	ctx     context.Context
 	query   string
 	args    []any
@@ -225,20 +383,79 @@ type cacheFallbackRow struct {
 }
 
 func (r cacheFallbackRow) scan(dest ...any) (bool, error) {
+	if r.offline {
+		return r.scanOffline(dest...)
+	}
 	if r.first {
-		err := r.cache.QueryRowContext(r.ctx, r.query, r.args...).Scan(dest...)
-		if err == nil || errors.Is(err, sql.ErrNoRows) {
-			return true, err
-		}
-		err = r.remote.QueryRowContext(r.ctx, r.query, r.args...).Scan(dest...)
-		if err != nil && r.offline {
-			dbstore.MarkCacheUnavailable(r.ctx)
+		return r.scanFirst(dest...)
+	}
+	return r.scanRemote(dest...)
+}
+
+func (r cacheFallbackRow) scanOffline(dest ...any) (bool, error) {
+	err := r.cache.QueryRowContext(r.ctx, r.query, r.args...).Scan(dest...)
+	if err == nil {
+		err = r.owner.decryptSecretValues(r.query, dest)
+	}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		dbstore.MarkCacheUnavailable(r.ctx)
+	}
+	return true, err
+}
+
+func (r cacheFallbackRow) scanFirst(dest ...any) (bool, error) {
+	cacheErr := r.cache.QueryRowContext(r.ctx, r.query, r.args...).Scan(dest...)
+	if cacheErr == nil {
+		return true, r.owner.decryptSecretValues(r.query, dest)
+	}
+	err := r.remote.QueryRowContext(r.ctx, r.query, r.args...).Scan(dest...)
+	if err == nil || errors.Is(err, sql.ErrNoRows) {
+		r.owner.remoteUp.Store(true)
+		if errors.Is(cacheErr, sql.ErrNoRows) {
+			return true, cacheErr
 		}
 		return false, err
 	}
+	if isDatabaseConnectionError(err) && r.owner != nil {
+		r.owner.markRemoteUnavailable(err)
+		reader := cachedReadPool{remote: r.remote, cache: r.owner}
+		if reader.offlineCacheEligible(r.ctx, r.query) {
+			if !errors.Is(cacheErr, sql.ErrNoRows) {
+				dbstore.MarkCacheUnavailable(r.ctx)
+			}
+			if cacheErr == nil {
+				cacheErr = r.owner.decryptSecretValues(r.query, dest)
+			}
+			return true, cacheErr
+		}
+	}
+	if !errors.Is(cacheErr, sql.ErrNoRows) {
+		dbstore.MarkCacheUnavailable(r.ctx)
+	}
+	return false, err
+}
+
+func (r cacheFallbackRow) scanRemote(dest ...any) (bool, error) {
 	err := r.remote.QueryRowContext(r.ctx, r.query, r.args...).Scan(dest...)
-	if err == nil || errors.Is(err, sql.ErrNoRows) || !r.offline {
+	if err == nil || errors.Is(err, sql.ErrNoRows) {
+		if r.owner != nil {
+			r.owner.remoteUp.Store(true)
+		}
 		return false, err
+	}
+	if isDatabaseConnectionError(err) && r.owner != nil {
+		r.owner.markRemoteUnavailable(err)
+		reader := cachedReadPool{remote: r.remote, cache: r.owner}
+		if reader.offlineCacheEligible(r.ctx, r.query) {
+			cacheErr := r.cache.QueryRowContext(r.ctx, r.query, r.args...).Scan(dest...)
+			if cacheErr == nil {
+				cacheErr = r.owner.decryptSecretValues(r.query, dest)
+			}
+			if cacheErr != nil && !errors.Is(cacheErr, sql.ErrNoRows) {
+				dbstore.MarkCacheUnavailable(r.ctx)
+			}
+			return true, cacheErr
+		}
 	}
 	dbstore.MarkCacheUnavailable(r.ctx)
 	return false, err
@@ -250,19 +467,34 @@ func (r cacheFallbackRow) Scan(dest ...any) error {
 }
 
 func (r cachedReadPool) PingContext(ctx context.Context) error {
-	return r.remote.PingContext(ctx)
+	pingCtx, cancel := withDefaultTimeout(ctx, TimeoutSimpleSelect)
+	defer cancel()
+	err := r.remote.PingContext(pingCtx)
+	if err != nil {
+		r.cache.markRemoteUnavailable(err)
+	} else {
+		r.cache.remoteUp.Store(true)
+	}
+	return err
 }
 
 func (r cachedReadPool) QueryRowContext(ctx context.Context, query string, args ...any) dbstore.RowScanner {
-	eligible := (r.cache.remoteUp.Load() || r.cache.offline) && r.cacheEligible(ctx, query)
+	queryCtx, cancel, timeout := withQueryTimeout(ctx, query)
+	time.AfterFunc(timeout, cancel)
+	eligible := r.cacheEligible(queryCtx, query)
+	offline := r.cache.degraded.Load() && r.offlineCacheEligible(queryCtx, query)
 	operation, table := queryLabels(query)
 	return &MetricsRow{
-		row:       cacheFallbackRow{remote: r.remote, cache: r.cache.readDB, ctx: ctx, query: query, args: args, first: eligible, offline: r.cache.offline},
+		row:       cacheFallbackRow{remote: r.remote, cache: r.cache.readDB, owner: r.cache, ctx: queryCtx, query: query, args: args, first: eligible, offline: offline},
+		ctx:       queryCtx,
+		query:     query,
 		operation: operation, table: table, start: time.Now(),
 	}
 }
 
 func (r *MetricsRow) Scan(dest ...any) error {
+	started := time.Now()
+	defer func() { servertiming.AddDB(r.ctx, time.Since(started)) }()
 	var err error
 	if cacheRow, ok := r.row.(cacheFallbackRow); ok {
 		var hit bool
@@ -281,6 +513,7 @@ func (r *MetricsRow) Scan(dest ...any) error {
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		metric.DBErrorsTotal.WithLabelValues(operation, classifyDBError(err)).Inc()
 	}
+	logDebugQueryRow(r.query, r.start, err)
 	return err
 }
 
@@ -340,6 +573,12 @@ func normalizeDriver(driver Driver) Driver {
 		return DriverSQLite
 	case DriverLibSQL, "turso":
 		return DriverLibSQL
+	case DriverPostgres, "pgsql", "postgresql":
+		return DriverPostgres
+	case DriverMySQL, "mariadb":
+		return DriverMySQL
+	case DriverMSSQL:
+		return DriverMSSQL
 	default:
 		return driver
 	}
@@ -347,24 +586,59 @@ func normalizeDriver(driver Driver) Driver {
 
 // AppDatabase provides a unified interface for multiple database backends
 type AppDatabase struct {
-	connectMu *sync.Mutex
-	db        *sql.DB
-	readDB    *sql.DB
-	cache     *readCache
-	driver    Driver
-	config    DatabaseConfig
-	ctx       context.Context
-	cancel    context.CancelFunc
+	connectMu   *sync.Mutex
+	closeOnce   sync.Once
+	closeErr    error
+	db          *sql.DB
+	readDB      *sql.DB
+	cache       *readCache
+	audit       func(string, map[string]interface{})
+	auditMu     sync.RWMutex
+	lifecycle   func(string, map[string]interface{})
+	lifecycleMu sync.RWMutex
+	driver      Driver
+	config      DatabaseConfig
+	ctx         context.Context
+	cancel      context.CancelFunc
 }
 
 var connectMutexInit sync.Mutex
 
 // NewAppDatabase creates a new database connection based on the driver
 func NewAppDatabase(cfg DatabaseConfig) (*AppDatabase, error) {
+	driver := normalizeDriver(cfg.Driver)
+	db, readDB, err := openDatabaseHandles(cfg, driver)
+	if err != nil {
+		return nil, err
+	}
+	configureDatabasePools(db, readDB, driver, cfg.Pool)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	appDB := &AppDatabase{
+		connectMu: &sync.Mutex{},
+		db:        db,
+		readDB:    readDB,
+		driver:    driver,
+		config:    cfg,
+		ctx:       ctx,
+		cancel:    cancel,
+	}
+	if err := appDB.openRequiredReadCache(); err != nil {
+		cancel()
+		closeDatabaseHandles(db, readDB)
+		return nil, err
+	}
+	appDB.refreshRemoteAvailability()
+
+	// Poll pool stats into AI.md PART 20 db_connections_open/in_use gauges
+	// until Close() cancels ctx.
+	go appDB.pollConnectionMetrics()
+	return appDB, nil
+}
+
+func openDatabaseHandles(cfg DatabaseConfig, driver Driver) (*sql.DB, *sql.DB, error) {
 	var db, readDB *sql.DB
 	var err error
-
-	driver := normalizeDriver(cfg.Driver)
 	switch driver {
 	case DriverSQLite:
 		db, err = openSQLite(cfg)
@@ -380,99 +654,87 @@ func NewAppDatabase(cfg DatabaseConfig) (*AppDatabase, error) {
 		if err == nil {
 			readDB, err = openLibSQL(cfg)
 		}
+	case DriverPostgres, DriverMySQL, DriverMSSQL:
+		db, err = openSQL(cfg, driver)
+		readDB = db
 	default:
-		return nil, fmt.Errorf("unsupported database driver: %s", cfg.Driver)
+		return nil, nil, fmt.Errorf("unsupported database driver: %s", cfg.Driver)
 	}
 
 	if err != nil {
-		if db != nil {
-			_ = db.Close()
-		}
-		if readDB != nil && readDB != db {
-			_ = readDB.Close()
-		}
-		return nil, fmt.Errorf("failed to open database: %w", err)
+		closeDatabaseHandles(db, readDB)
+		return nil, nil, fmt.Errorf("failed to open database: %w", err)
 	}
+	return db, readDB, nil
+}
 
-	// Configure connection pool per AI.md PART 10 (configurable via
-	// server.database.pool; zero values fall back to defaults).
+func closeDatabaseHandles(db, readDB *sql.DB) {
+	if db != nil {
+		_ = db.Close()
+	}
+	if readDB != nil && readDB != db {
+		_ = readDB.Close()
+	}
+}
+
+func configureDatabasePools(db, readDB *sql.DB, driver Driver, pool PoolConfig) {
 	if driver == DriverSQLite {
 		db.SetMaxOpenConns(1)
 		db.SetMaxIdleConns(1)
 		db.SetConnMaxLifetime(0)
 	} else {
-		db.SetMaxOpenConns(cfg.Pool.maxOpen())
-		db.SetMaxIdleConns(cfg.Pool.maxIdle())
-		db.SetConnMaxLifetime(cfg.Pool.maxLifetime())
-		db.SetConnMaxIdleTime(cfg.Pool.maxIdleTime())
+		configureReadPool(db, pool)
 	}
-	if readDB != db && driver == DriverSQLite {
-		readDB.SetMaxOpenConns(cfg.Pool.maxOpen())
-		readDB.SetMaxIdleConns(cfg.Pool.maxIdle())
-		readDB.SetConnMaxLifetime(cfg.Pool.maxLifetime())
-		readDB.SetConnMaxIdleTime(cfg.Pool.maxIdleTime())
-	} else if readDB != db {
-		readDB.SetMaxOpenConns(cfg.Pool.maxOpen())
-		readDB.SetMaxIdleConns(cfg.Pool.maxIdle())
-		readDB.SetConnMaxLifetime(cfg.Pool.maxLifetime())
-		readDB.SetConnMaxIdleTime(cfg.Pool.maxIdleTime())
+	if readDB != db {
+		configureReadPool(readDB, pool)
 	}
+}
 
-	// Verify the connection per AI.md PART 10 (NewDB pattern: PingContext
-	// with a bounded timeout before the pool is handed to callers).
+// SQLite's writer is configured separately; every reader and every remote
+// handle uses the configured shared pool limits.
+func configureReadPool(db *sql.DB, pool PoolConfig) {
+	db.SetMaxOpenConns(pool.maxOpen())
+	db.SetMaxIdleConns(pool.maxIdle())
+	db.SetConnMaxLifetime(pool.maxLifetime())
+	db.SetConnMaxIdleTime(pool.maxIdleTime())
+}
+
+func (d *AppDatabase) openRequiredReadCache() error {
+	if !isRemoteDriver(d.driver) {
+		return nil
+	}
+	cache, err := openReadCache(d.config.Cache)
+	if err != nil {
+		metric.DBErrorsTotal.WithLabelValues("cache_open", "connection").Inc()
+		return fmt.Errorf("open required local SQLite database mirror: %w", err)
+	}
+	d.cache = cache
+	cache.owner = d
+	return nil
+}
+
+func (d *AppDatabase) refreshRemoteAvailability() {
+	if d.cache == nil {
+		return
+	}
+	// A remote outage keeps the local mirror available so startup can serve
+	// synchronized reads while the database health monitor retries the primary.
 	pingCtx, pingCancel := context.WithTimeout(context.Background(), TimeoutSimpleSelect)
 	defer pingCancel()
-	remotePingErr := db.PingContext(pingCtx)
-	if remotePingErr != nil && driver != DriverLibSQL {
-		_ = db.Close()
-		if readDB != db {
-			_ = readDB.Close()
-		}
-		return nil, fmt.Errorf("failed to verify database connection: %w", remotePingErr)
-	}
+	remotePingErr := d.db.PingContext(pingCtx)
 	var remoteReadPingErr error
-	if remotePingErr == nil && readDB != db {
-		if err := readDB.PingContext(pingCtx); err != nil {
-			remoteReadPingErr = err
-			if driver == DriverLibSQL {
-				// The local cache can serve eligible reads while the remote reader
-				// recovers; the writer remains the authority for all mutations.
-			} else {
-				_ = db.Close()
-				_ = readDB.Close()
-				return nil, fmt.Errorf("failed to verify read database connection: %w", err)
-			}
-		}
+	if remotePingErr == nil && d.readDB != d.db {
+		remoteReadPingErr = d.readDB.PingContext(pingCtx)
 	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-
-	appDB := &AppDatabase{
-		connectMu: &sync.Mutex{},
-		db:        db,
-		readDB:    readDB,
-		driver:    driver,
-		config:    cfg,
-		ctx:       ctx,
-		cancel:    cancel,
+	if remotePingErr == nil && remoteReadPingErr == nil {
+		d.cache.remoteUp.Store(true)
+		return
 	}
-	if driver == DriverLibSQL && cfg.Cache.Enabled {
-		cache, cacheErr := openReadCache(cfg.Cache)
-		if cacheErr != nil {
-			log.Printf("[WARN] optional SQLite database read cache could not be opened; continuing without cache")
-			metric.DBErrorsTotal.WithLabelValues("cache_open", "connection").Inc()
-		} else {
-			appDB.cache = cache
-			cache.remoteUp.Store(remotePingErr == nil && remoteReadPingErr == nil)
-			appDB.startCacheSync()
-		}
+	if remotePingErr != nil {
+		d.cache.markRemoteUnavailable(remotePingErr)
+		return
 	}
-
-	// Poll pool stats into AI.md PART 20 db_connections_open/in_use gauges
-	// until Close() cancels ctx.
-	go appDB.pollConnectionMetrics()
-
-	return appDB, nil
+	d.cache.markRemoteUnavailable(remoteReadPingErr)
 }
 
 // NewStartupAppDatabase returns a database handle even when the configured
@@ -628,33 +890,112 @@ func OpenReadOnlySQLite(path string) (*AppDatabase, error) {
 // openLibSQL opens a libsql/Turso remote database connection per AI.md PART 3.
 // libsql is remote-only: a URL is required; the auth token is appended if not already present.
 func openLibSQL(cfg DatabaseConfig) (*sql.DB, error) {
-	url := cfg.URL
-	if url == "" {
+	if cfg.URL == "" {
 		return nil, fmt.Errorf("libsql driver requires a database URL (libsql is remote-only)")
 	}
+	databaseURL, token, err := normalizeLibSQLURL(cfg.URL, cfg.Token)
+	if err != nil {
+		return nil, err
+	}
+	if err := registerLibSQLTLS(databaseURL, cfg); err != nil {
+		return nil, fmt.Errorf("configure libSQL TLS: %w", err)
+	}
+	options := make([]libsql.Option, 0, 1)
+	if token != "" {
+		options = append(options, libsql.WithAuthToken(token))
+	}
+	connector, err := libsql.NewConnector(databaseURL, options...)
+	if err != nil {
+		return nil, fmt.Errorf("configure libSQL database connection")
+	}
+	return sql.OpenDB(mappedLibSQLConnector{connector: connector}), nil
+}
 
-	if cfg.Token != "" && !strings.Contains(url, "authToken=") {
-		if strings.Contains(url, "?") {
-			url += "&authToken=" + cfg.Token
-		} else {
-			url += "?authToken=" + cfg.Token
+func normalizeLibSQLURL(databaseURL, token string) (string, string, error) {
+	parsed, err := url.Parse(databaseURL)
+	if err != nil {
+		return "", "", fmt.Errorf("invalid libSQL database URL")
+	}
+	parsed.Scheme = strings.ToLower(parsed.Scheme)
+	query := parsed.Query()
+	var unsupported []string
+	for key, values := range query {
+		switch strings.ToLower(key) {
+		case "authtoken", "auth_token", "jwt":
+			if len(values) > 0 && values[len(values)-1] != "" {
+				token = values[len(values)-1]
+			}
+			query.Del(key)
+		default:
+			unsupported = append(unsupported, key)
+			query.Del(key)
 		}
 	}
-
-	base, err := sql.Open("libsql", "")
-	if err != nil {
-		return nil, fmt.Errorf("open libsql driver: %w", err)
+	if len(unsupported) > 0 {
+		sort.Strings(unsupported)
+		log.Printf("Warning: db.url: removed unsupported libSQL URL options: %s", strings.Join(unsupported, ", "))
 	}
-	driver := base.Driver()
-	if err := base.Close(); err != nil {
-		return nil, fmt.Errorf("close libsql driver handle: %w", err)
-	}
-	return sql.OpenDB(mappedLibSQLConnector{driver: driver, url: url}), nil
+	parsed.RawQuery = query.Encode()
+	return parsed.String(), token, nil
 }
 
 // Driver returns the database driver type
 func (d *AppDatabase) Driver() Driver {
 	return d.driver
+}
+
+// SetMirrorAuditLogger installs the audit sink used for mirror recovery events.
+func (d *AppDatabase) SetMirrorAuditLogger(audit func(string, map[string]interface{})) {
+	if d != nil {
+		d.auditMu.Lock()
+		d.audit = audit
+		d.auditMu.Unlock()
+	}
+}
+
+// SetMirrorLifecycleHandler installs the notification and operator-log sink for mirror state changes.
+func (d *AppDatabase) SetMirrorLifecycleHandler(handler func(string, map[string]interface{})) {
+	if d == nil {
+		return
+	}
+	d.lifecycleMu.Lock()
+	d.lifecycle = handler
+	d.lifecycleMu.Unlock()
+	if handler != nil && d.cache != nil && d.cache.degraded.Load() && d.cache.hasCompleteSnapshot(context.Background()) {
+		since := d.cache.degradedSince.Load()
+		if since == 0 {
+			since = time.Now().UTC().Unix()
+			d.cache.degradedSince.CompareAndSwap(0, since)
+		}
+		handler("db.degraded", map[string]interface{}{
+			"since": time.Unix(since, 0).UTC().Format(time.RFC3339),
+			"error": "remote database connection failed",
+		})
+	}
+}
+
+func (d *AppDatabase) emitMirrorAudit(event string, details map[string]interface{}) {
+	if d == nil {
+		return
+	}
+	d.auditMu.RLock()
+	audit := d.audit
+	d.auditMu.RUnlock()
+	if audit != nil {
+		audit(event, details)
+	}
+}
+
+func (d *AppDatabase) emitMirrorLifecycle(event string, details map[string]interface{}) {
+	if d == nil {
+		return
+	}
+	d.lifecycleMu.RLock()
+	handler := d.lifecycle
+	d.lifecycleMu.RUnlock()
+	if handler != nil {
+		handler(event, details)
+	}
 }
 
 // Type returns the public-safe database engine family used by health output.
@@ -665,6 +1006,12 @@ func (d *AppDatabase) Type() string {
 	switch d.driver {
 	case DriverLibSQL:
 		return "libsql"
+	case DriverPostgres:
+		return "postgres"
+	case DriverMySQL:
+		return "mysql"
+	case DriverMSSQL:
+		return "mssql"
 	default:
 		return "sqlite"
 	}
@@ -672,7 +1019,7 @@ func (d *AppDatabase) Type() string {
 
 // Locality returns only whether the configured database is local or remote.
 func (d *AppDatabase) Locality() string {
-	if d != nil && d.driver == DriverLibSQL {
+	if d != nil && isRemoteDriver(d.driver) {
 		return "remote"
 	}
 	return "local"
@@ -691,6 +1038,7 @@ func (d *AppDatabase) Exec(query string, args ...interface{}) (sql.Result, error
 			return execErr
 		})
 	})
+	logDebugRowsAffected(query, result)
 	return result, err
 }
 
@@ -706,68 +1054,53 @@ func (d *AppDatabase) ExecContext(ctx context.Context, query string, args ...int
 			return execErr
 		})
 	})
+	logDebugRowsAffected(query, result)
 	return result, err
 }
 
-// Query executes a query that returns rows
-// Per AI.md PART 10: All queries MUST have timeouts (5s for reads).
+// Query executes a query that returns rows with an operation-specific timeout.
 // The returned *sql.Rows is consumed by the caller after this function
 // returns, so cancel is fired by the timeout timer rather than deferred
 // (a deferred cancel would cancel the context before the caller iterates).
 func (d *AppDatabase) Query(query string, args ...interface{}) (*sql.Rows, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	rows, err := d.QueryContext(ctx, query, args...)
-	if err != nil {
-		cancel()
-		return nil, err
-	}
-	time.AfterFunc(5*time.Second, cancel)
-	return rows, nil
+	return d.QueryContext(context.Background(), query, args...)
 }
 
-// QueryContext executes a query that returns rows with context
+// QueryContext executes a query with its simple or complex SELECT deadline.
 func (d *AppDatabase) QueryContext(ctx context.Context, query string, args ...interface{}) (*sql.Rows, error) {
+	started := time.Now()
+	defer func() { servertiming.AddDB(ctx, time.Since(started)) }()
 	if err := d.ensureConnected(); err != nil {
 		return nil, err
 	}
-	ctx, cancel := withDefaultTimeout(ctx, TimeoutSimpleSelect)
 	var reader dbstore.Reader = readPool{db: d.readDB}
 	if d.cache != nil {
 		reader = cachedReadPool{remote: d.readDB, cache: d.cache}
 	}
-	rows, err := reader.QueryContext(ctx, query, args...)
-	if err != nil {
-		cancel()
-	} else {
-		time.AfterFunc(TimeoutSimpleSelect, cancel)
-	}
-	return rows, err
+	return reader.QueryContext(ctx, query, args...)
 }
 
-// QueryRow executes a query that returns at most one row with a five-second timeout.
+// QueryRow executes a query with its simple or complex SELECT deadline.
 func (d *AppDatabase) QueryRow(query string, args ...interface{}) *MetricsRow {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	time.AfterFunc(5*time.Second, cancel)
-	return d.QueryRowContext(ctx, query, args...)
+	return d.QueryRowContext(context.Background(), query, args...)
 }
 
-// QueryRowContext defers query metrics and errors until database/sql reports them from Scan.
+// QueryRowContext applies the query deadline and defers metrics and errors until Scan.
 func (d *AppDatabase) QueryRowContext(ctx context.Context, query string, args ...interface{}) *MetricsRow {
 	if err := d.ensureConnected(); err != nil {
-		return &MetricsRow{row: unavailableRow{err: err}}
+		return &MetricsRow{row: unavailableRow{err: err}, ctx: ctx, query: query, start: time.Now()}
 	}
-	queryCtx, cancel := withDefaultTimeout(ctx, TimeoutSimpleSelect)
-	time.AfterFunc(TimeoutSimpleSelect, cancel)
 	var reader dbstore.Reader = readPool{db: d.readDB}
 	if d.cache != nil {
 		reader = cachedReadPool{remote: d.readDB, cache: d.cache}
 	}
-	row := reader.QueryRowContext(queryCtx, query, args...)
+	row := reader.QueryRowContext(ctx, query, args...)
 	if metricsRow, ok := row.(*MetricsRow); ok {
+		metricsRow.ctx = ctx
 		return metricsRow
 	}
 	operation, table := queryLabels(query)
-	return &MetricsRow{row: row, operation: operation, table: table, start: time.Now()}
+	return &MetricsRow{row: row, ctx: ctx, query: query, operation: operation, table: table, start: time.Now()}
 }
 
 // Ping verifies the database connection
@@ -780,43 +1113,83 @@ func (d *AppDatabase) PingContext(ctx context.Context) error {
 	if d == nil {
 		return errors.New("database handle is unavailable")
 	}
+	ctx, cancel := withDefaultTimeout(ctx, TimeoutSimpleSelect)
+	defer cancel()
 	if err := d.ensureConnected(); err != nil {
+		if d.cache != nil {
+			d.cache.markRemoteUnavailable(err)
+		}
 		return err
 	}
 	if d.db != nil {
 		if err := d.db.PingContext(ctx); err != nil {
+			if d.cache != nil {
+				d.cache.markRemoteUnavailable(err)
+			}
 			return err
 		}
 	}
 	if d.readDB != nil && d.readDB != d.db {
-		return d.readDB.PingContext(ctx)
+		if err := d.readDB.PingContext(ctx); err != nil {
+			if d.cache != nil {
+				d.cache.markRemoteUnavailable(err)
+			}
+			return err
+		}
 	}
 	if d.db == nil {
 		return errors.New("database handle is unavailable")
+	}
+	if d.cache != nil {
+		d.cache.remoteUp.Store(true)
 	}
 	return nil
 }
 
 // Close closes the database connection
 func (d *AppDatabase) Close() error {
-	if d.cancel != nil {
-		d.cancel()
-	}
-	var err error
-	if d.db != nil {
-		err = d.db.Close()
-	}
-	if d.readDB != nil && d.readDB != d.db {
-		if readErr := d.readDB.Close(); err == nil {
-			err = readErr
+	d.closeOnce.Do(func() {
+		if d.cancel != nil {
+			d.cancel()
 		}
-	}
-	if d.cache != nil && d.cache.app != nil {
-		if cacheErr := d.cache.app.Close(); err == nil {
-			err = cacheErr
+		var closeErrors []error
+		if checkpointErr := d.checkpointSQLiteWAL(); checkpointErr != nil {
+			closeErrors = append(closeErrors, checkpointErr)
 		}
+		if d.readDB != nil && d.readDB != d.db {
+			if err := d.readDB.Close(); err != nil {
+				closeErrors = append(closeErrors, err)
+			}
+		}
+		if d.db != nil {
+			if err := d.db.Close(); err != nil {
+				closeErrors = append(closeErrors, err)
+			}
+		}
+		if d.cache != nil && d.cache.app != nil {
+			if err := d.cache.app.Close(); err != nil {
+				closeErrors = append(closeErrors, err)
+			}
+		}
+		d.closeErr = errors.Join(closeErrors...)
+	})
+	return d.closeErr
+}
+
+func (d *AppDatabase) checkpointSQLiteWAL() error {
+	if d.driver != DriverSQLite || d.db == nil || d.db == d.readDB || d.config.Path == ":memory:" {
+		return nil
 	}
-	return err
+	ctx, cancel := context.WithTimeout(context.Background(), TimeoutWrite)
+	defer cancel()
+	var busy, logFrames, checkpointed int
+	if err := d.db.QueryRowContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &logFrames, &checkpointed); err != nil {
+		return fmt.Errorf("checkpoint SQLite WAL: %w", err)
+	}
+	if busy != 0 {
+		return fmt.Errorf("checkpoint SQLite WAL remained busy: %d frames, %d checkpointed", logFrames, checkpointed)
+	}
+	return nil
 }
 
 func withDefaultTimeout(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
@@ -907,20 +1280,18 @@ func (d *AppDatabase) WithTransaction(ctx context.Context, fn func(*sql.Tx) erro
 	return d.Write(ctx, fn)
 }
 
-// Read runs read-only database work with the standard simple-query deadline.
+// Read runs read-only work; each reader operation receives its query-specific deadline.
 func (d *AppDatabase) Read(ctx context.Context, fn func(context.Context, dbstore.Reader) error) error {
 	if err := d.ensureConnected(); err != nil {
 		return fmt.Errorf("database read handle is unavailable: %w", err)
 	}
-	readCtx, cancel := withDefaultTimeout(ctx, TimeoutSimpleSelect)
-	defer cancel()
-	if err := readCtx.Err(); err != nil {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if d.cache != nil {
-		return fn(readCtx, cachedReadPool{remote: d.readDB, cache: d.cache})
+		return fn(ctx, cachedReadPool{remote: d.readDB, cache: d.cache})
 	}
-	return fn(readCtx, readPool{db: d.readDB})
+	return fn(ctx, readPool{db: d.readDB})
 }
 
 // SyncReadCache refreshes the optional local cache from the remote source.
@@ -928,7 +1299,7 @@ func (d *AppDatabase) SyncReadCache(ctx context.Context) error {
 	if d == nil || d.cache == nil {
 		return nil
 	}
-	return d.cache.Sync(ctx, d.readDB, d.driver)
+	return d.cache.Sync(ctx, d.db, d.driver)
 }
 
 // InvalidateReadCache removes cached rows and freshness markers after a
@@ -948,21 +1319,37 @@ func (d *AppDatabase) RebuildReadCache(ctx context.Context) error {
 	if err := d.cache.clearAfterSyncFailure(ctx); err != nil {
 		return err
 	}
-	return d.cache.Sync(ctx, d.readDB, d.driver)
+	return d.cache.Sync(ctx, d.db, d.driver)
 }
 
 // EnableReadCacheWrites activates write-through only after remote schema setup
 // and the initial reconciliation have completed.
 func (d *AppDatabase) EnableReadCacheWrites() {
-	if d != nil && d.cache != nil {
-		d.cache.writesEnabled.Store(true)
+	if d != nil && d.cache != nil && d.cache.writesEnabled.CompareAndSwap(false, true) {
+		d.startCacheSync()
 	}
 }
 
-// ReadCacheOfflineMode reports whether cached reads may serve during remote
-// outages.
-func (d *AppDatabase) ReadCacheOfflineMode() bool {
-	return d != nil && d.cache != nil && d.cache.offline
+// ReadCacheAvailable reports whether the remote database has a local mirror.
+func (d *AppDatabase) ReadCacheAvailable() bool {
+	return d != nil && d.cache != nil
+}
+
+// RemoteDegraded reports that the local mirror must remain authoritative until
+// a complete reconciliation finishes.
+func (d *AppDatabase) RemoteDegraded() bool {
+	return d != nil && d.cache != nil && d.cache.degraded.Load()
+}
+
+// SyncInProgress reports whether reconnect reconciliation currently pauses writes.
+func (d *AppDatabase) SyncInProgress() bool {
+	return d != nil && d.cache != nil && d.cache.syncing.Load()
+}
+
+// RemoteFallbackActive reports whether a complete local mirror is serving while
+// the remote database is degraded.
+func (d *AppDatabase) RemoteFallbackActive(ctx context.Context) bool {
+	return d != nil && d.cache != nil && d.cache.degraded.Load() && d.cache.offlineWritesEnabled.Load() && d.cache.hasCompleteSnapshot(ctx)
 }
 
 func (d *AppDatabase) refreshCacheAfterWrite() {
@@ -973,7 +1360,7 @@ func (d *AppDatabase) refreshCacheAfterWrite() {
 	defer cacheCancel()
 	// Serialize write-through with scheduled syncs and mark every table dirty
 	// before reconciling the committed remote state locally.
-	if cacheErr := d.cache.syncAfterWrite(cacheCtx, d.readDB, d.driver); cacheErr != nil {
+	if cacheErr := d.cache.syncAfterWrite(cacheCtx, d.db, d.driver); cacheErr != nil {
 		log.Printf("[WARN] remote database write committed; SQLite read-cache refresh failed")
 	}
 }
@@ -1021,51 +1408,74 @@ func (d *AppDatabase) WriteRestoreSeedBatch(ctx context.Context, fn func(*sql.Tx
 }
 
 func (d *AppDatabase) write(ctx context.Context, fn func(*sql.Tx) error, restoreSeedBatch bool) error {
-	if err := d.ensureConnected(); err != nil {
-		return fmt.Errorf("database write handle is unavailable: %w", err)
-	}
-	writeCtx, cancel := withDefaultTimeout(ctx, TimeoutWrite)
+	started := time.Now()
+	defer func() { servertiming.AddDB(ctx, time.Since(started)) }()
+	writeCtx, cancel := withDefaultTimeout(ctx, transactionTimeoutForDriver(d.driver, restoreSeedBatch))
 	defer cancel()
+	if handled, err := d.prepareWrite(writeCtx, fn, restoreSeedBatch); handled {
+		return err
+	}
+	releaseCacheGate, err := d.acquireWriteSyncGate()
+	if err != nil {
+		return err
+	}
+	defer releaseCacheGate()
+	return d.writeRemoteWithRetry(writeCtx, fn, restoreSeedBatch, releaseCacheGate)
+}
+
+func (d *AppDatabase) prepareWrite(ctx context.Context, fn func(*sql.Tx) error, restoreSeedBatch bool) (bool, error) {
+	if d.cache != nil && d.cache.syncing.Load() {
+		return true, ErrDatabaseSyncInProgress
+	}
+	if d.cache != nil && d.cache.degraded.Load() {
+		return true, d.writeToDegradedMirror(ctx, fn, restoreSeedBatch)
+	}
+	if err := d.ensureConnected(); err != nil {
+		if d.cache != nil && isDatabaseConnectionError(err) {
+			d.cache.markRemoteUnavailable(err)
+			if d.cache.offlineWritesEnabled.Load() {
+				return true, d.writeToDegradedMirror(ctx, fn, restoreSeedBatch)
+			}
+		}
+		return true, fmt.Errorf("database write handle is unavailable: %w", err)
+	}
+	return false, nil
+}
+
+func (d *AppDatabase) acquireWriteSyncGate() (func(), error) {
+	if d.cache == nil {
+		return func() {}, nil
+	}
+	if !d.cache.syncGate.TryRLock() {
+		return nil, ErrDatabaseSyncInProgress
+	}
+	if d.cache.syncing.Load() {
+		d.cache.syncGate.RUnlock()
+		return nil, ErrDatabaseSyncInProgress
+	}
+	var releaseOnce sync.Once
+	return func() { releaseOnce.Do(d.cache.syncGate.RUnlock) }, nil
+}
+
+func (d *AppDatabase) writeRemoteWithRetry(ctx context.Context, fn func(*sql.Tx) error, restoreSeedBatch bool, releaseCacheGate func()) error {
 	var lastErr error
 	for attempt := range 5 {
-		attemptStart := time.Now()
-		tx, err := d.db.BeginTx(writeCtx, nil)
-		if d.driver == DriverSQLite {
-			metric.DBWriteWaitSeconds.Observe(time.Since(attemptStart).Seconds())
-		}
+		err := d.writeRemoteTransaction(ctx, fn, restoreSeedBatch)
 		if err == nil {
-			defer func() { _ = tx.Rollback() }()
-			if d.driver == DriverLibSQL {
-				if restoreSeedBatch {
-					var result sql.Result
-					result, err = tx.ExecContext(writeCtx, `UPDATE restore_seed_locks SET lease_until = datetime('now', '+30 minutes') WHERE lock_id = 'remote_seed' AND lease_until > CURRENT_TIMESTAMP`)
-					if err == nil {
-						var affected int64
-						affected, err = result.RowsAffected()
-						if err == nil && affected != 1 {
-							err = ErrRestoreSeedInProgress
-						}
-					}
-				} else {
-					err = checkRemoteRestoreSeedLock(tx)
-				}
-			}
-			if err == nil {
-				err = fn(tx)
-			}
-			if err != nil {
-				_ = tx.Rollback()
-			} else {
-				err = tx.Commit()
-			}
-		}
-		if err == nil {
+			releaseCacheGate()
 			if d.cache != nil && d.cache.writesEnabled.Load() && !restoreSeedBatch {
 				d.refreshCacheAfterWrite()
 			}
 			return nil
 		}
 		if !isSerializationError(err) || attempt == 4 {
+			if d.cache != nil && isDatabaseConnectionError(err) {
+				d.cache.markRemoteUnavailable(err)
+				if d.cache.offlineWritesEnabled.Load() {
+					releaseCacheGate()
+					return d.writeToDegradedMirror(ctx, fn, restoreSeedBatch)
+				}
+			}
 			return err
 		}
 		if d.driver == DriverSQLite && attempt < 4 {
@@ -1075,12 +1485,72 @@ func (d *AppDatabase) write(ctx context.Context, fn func(*sql.Tx) error, restore
 		base := 25 * time.Millisecond * time.Duration(1<<attempt)
 		jitter := time.Duration(rand.Intn(26)) * time.Millisecond
 		select {
-		case <-writeCtx.Done():
-			return errors.Join(lastErr, writeCtx.Err())
+		case <-ctx.Done():
+			return errors.Join(lastErr, ctx.Err())
 		case <-time.After(base + jitter):
 		}
 	}
 	return lastErr
+}
+
+func (d *AppDatabase) writeRemoteTransaction(ctx context.Context, fn func(*sql.Tx) error, restoreSeedBatch bool) error {
+	attemptStart := time.Now()
+	tx, err := d.db.BeginTx(ctx, nil)
+	if d.driver == DriverSQLite {
+		metric.DBWriteWaitSeconds.Observe(time.Since(attemptStart).Seconds())
+	}
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := d.applyRemoteRestoreSeedGuard(ctx, tx, restoreSeedBatch); err != nil {
+		return err
+	}
+	if err := fn(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (d *AppDatabase) applyRemoteRestoreSeedGuard(ctx context.Context, tx *sql.Tx, restoreSeedBatch bool) error {
+	if d.driver != DriverLibSQL {
+		return nil
+	}
+	if !restoreSeedBatch {
+		return checkRemoteRestoreSeedLock(tx)
+	}
+	result, err := tx.ExecContext(ctx, `UPDATE restore_seed_locks SET lease_until = datetime('now', '+30 minutes') WHERE lock_id = 'remote_seed' AND lease_until > CURRENT_TIMESTAMP`)
+	if err != nil {
+		return err
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected != 1 {
+		return ErrRestoreSeedInProgress
+	}
+	return nil
+}
+
+func transactionTimeoutForDriver(driver Driver, bulk bool) time.Duration {
+	if driver == DriverSQLite {
+		return TimeoutWrite
+	}
+	if bulk {
+		return TimeoutBulk
+	}
+	return TimeoutTransaction
+}
+
+func (d *AppDatabase) writeToDegradedMirror(ctx context.Context, fn func(*sql.Tx) error, restoreSeedBatch bool) error {
+	if restoreSeedBatch {
+		return errors.New("restore seed batches are unavailable while the remote database is degraded")
+	}
+	if d == nil || d.cache == nil || !d.cache.offlineWritesEnabled.Load() {
+		return errors.New("journaled mirror writes are not ready")
+	}
+	return d.cache.writeJournaled(ctx, fn)
 }
 
 func checkRemoteRestoreSeedLock(tx *sql.Tx) error {

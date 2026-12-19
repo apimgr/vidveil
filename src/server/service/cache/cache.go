@@ -8,21 +8,45 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/apimgr/vidveil/src/common/connectionurl"
+	"github.com/apimgr/vidveil/src/config"
 	"github.com/apimgr/vidveil/src/server/model"
+	"github.com/apimgr/vidveil/src/server/service/logging"
 	"github.com/apimgr/vidveil/src/server/service/metric"
 	"github.com/redis/go-redis/v9"
 )
 
 // CacheType represents the type of cache backend
 type CacheType string
+
+var debugCacheLogging atomic.Bool
+
+// SetDebugLogging controls operator-only cache diagnostics.
+func SetDebugLogging(enabled bool) {
+	debugCacheLogging.Store(enabled)
+}
+
+func logCacheOperation(operation, key string, hit bool, started time.Time) {
+	if !debugCacheLogging.Load() {
+		return
+	}
+	slog.Debug("cache",
+		"operation", operation,
+		"key", logging.SanitizeLogFields(map[string]interface{}{"key": key})["key"],
+		"hit", hit,
+		"duration_us", time.Since(started).Microseconds(),
+	)
+}
 
 const (
 	CacheTypeMemory CacheType = "memory"
@@ -45,10 +69,10 @@ type SearchResultCache interface {
 
 // CacheConfig holds cache configuration
 type CacheConfig struct {
-	Type CacheType `yaml:"type"`
-	// TTL in seconds
-	TTL     int `yaml:"ttl"`
-	MaxSize int `yaml:"max_size"`
+	Type    CacheType     `yaml:"type"`
+	TTL     time.Duration `yaml:"ttl"`
+	Timeout time.Duration `yaml:"timeout"`
+	MaxSize int           `yaml:"max_size"`
 	// URL takes precedence over Addr when set (redis:// or valkey://)
 	URL string `yaml:"url"`
 	// Valkey/Redis connection settings
@@ -70,11 +94,10 @@ type CacheConfig struct {
 
 // NewSearchResultCache creates a new cache based on configuration
 func NewSearchResultCache(cfg CacheConfig) (SearchResultCache, error) {
-	ttl := time.Duration(cfg.TTL) * time.Second
+	ttl := cfg.TTL
 	if ttl == 0 {
-		// API response cache TTL per AI.md PART 12 "Cache TTL Defaults" (30s,
-		// frequently-changing data). Search results are an API response cache.
-		ttl = 30 * time.Second
+		// Unnamed project cache entries use cache.ttl's 1h default.
+		ttl = time.Hour
 	}
 
 	switch cfg.Type {
@@ -105,7 +128,7 @@ type cacheEntry struct {
 // NewSearchCache creates a new search cache
 func NewSearchCache(ttl time.Duration, maxSize int) *SearchCache {
 	if ttl == 0 {
-		ttl = 30 * time.Second
+		ttl = time.Hour
 	}
 	if maxSize == 0 {
 		maxSize = 1000
@@ -149,27 +172,32 @@ func (c *SearchCache) Check(ctx context.Context) error {
 
 // Get retrieves a cached search response
 func (c *SearchCache) Get(key string) (*model.SearchResponse, bool) {
+	started := time.Now()
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 
 	entry, ok := c.entries[key]
 	if !ok {
 		metric.CacheMissesTotal.WithLabelValues("search").Inc()
+		logCacheOperation("get", key, false, started)
 		return nil, false
 	}
 
 	// Check if expired
 	if time.Since(entry.createdAt) > c.ttl {
 		metric.CacheMissesTotal.WithLabelValues("search").Inc()
+		logCacheOperation("get", key, false, started)
 		return nil, false
 	}
 
 	metric.CacheHitsTotal.WithLabelValues("search").Inc()
+	logCacheOperation("get", key, true, started)
 	return entry.response, true
 }
 
 // Set stores a search response in cache
 func (c *SearchCache) Set(key string, response *model.SearchResponse) {
+	started := time.Now()
 	encoded, err := json.Marshal(response)
 	var entryBytes int64
 	if err == nil {
@@ -194,10 +222,12 @@ func (c *SearchCache) Set(key string, response *model.SearchResponse) {
 	c.bytes += entryBytes
 	metric.CacheSize.WithLabelValues("search").Set(float64(len(c.entries)))
 	metric.CacheBytes.WithLabelValues("search").Set(float64(c.bytes))
+	logCacheOperation("set", key, false, started)
 }
 
 // Delete removes a specific key from cache
 func (c *SearchCache) Delete(key string) {
+	started := time.Now()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if entry, exists := c.entries[key]; exists {
@@ -206,16 +236,19 @@ func (c *SearchCache) Delete(key string) {
 	delete(c.entries, key)
 	metric.CacheSize.WithLabelValues("search").Set(float64(len(c.entries)))
 	metric.CacheBytes.WithLabelValues("search").Set(float64(c.bytes))
+	logCacheOperation("delete", key, false, started)
 }
 
 // Clear removes all entries from cache
 func (c *SearchCache) Clear() {
+	started := time.Now()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.entries = make(map[string]*cacheEntry)
 	c.bytes = 0
 	metric.CacheSize.WithLabelValues("search").Set(0)
 	metric.CacheBytes.WithLabelValues("search").Set(0)
+	logCacheOperation("clear", "", false, started)
 }
 
 // Size returns the current number of cached entries
@@ -270,6 +303,7 @@ func (c *SearchCache) evictOldest() {
 			c.bytes -= entry.bytes
 			delete(c.entries, items[i].key)
 		}
+		logCacheOperation("evict", items[i].key, false, time.Now())
 		metric.CacheEvictions.WithLabelValues("search").Inc()
 	}
 }
@@ -290,6 +324,7 @@ func (c *SearchCache) cleanup() {
 				if now.Sub(entry.createdAt) > c.ttl {
 					c.bytes -= entry.bytes
 					delete(c.entries, key)
+					logCacheOperation("evict", key, false, now)
 				}
 			}
 			metric.CacheSize.WithLabelValues("search").Set(float64(len(c.entries)))
@@ -333,53 +368,16 @@ func NewValkeyCache(cfg CacheConfig, ttl time.Duration) (*ValkeyCache, error) {
 	if err != nil {
 		return nil, err
 	}
-	if cfg.PoolSize > 0 {
-		opts.PoolSize = cfg.PoolSize
+	applyClientSettings(opts, cfg)
+	tlsConfig, err := valkeyTLSConfig(cfg, opts.TLSConfig)
+	if err != nil {
+		return nil, err
 	}
-	if cfg.MinIdle > 0 {
-		opts.MinIdleConns = cfg.MinIdle
-	}
-	if cfg.TLS || cfg.TLSCA != "" || cfg.TLSCert != "" || cfg.TLSKey != "" {
-		tlsConfig := &tls.Config{InsecureSkipVerify: cfg.TLSSkipVerify}
-		if opts.TLSConfig != nil {
-			tlsConfig = opts.TLSConfig.Clone()
-			tlsConfig.InsecureSkipVerify = cfg.TLSSkipVerify
-		}
-		if cfg.TLSCA != "" {
-			caPEM, err := os.ReadFile(cfg.TLSCA)
-			if err != nil {
-				return nil, fmt.Errorf("read cache TLS CA file: %w", err)
-			}
-			pool, err := x509.SystemCertPool()
-			if err != nil || pool == nil {
-				pool = x509.NewCertPool()
-			}
-			if !pool.AppendCertsFromPEM(caPEM) {
-				return nil, fmt.Errorf("cache TLS CA file contains no certificates")
-			}
-			tlsConfig.RootCAs = pool
-			tlsConfig.InsecureSkipVerify = false
-		}
-		if (cfg.TLSCert == "") != (cfg.TLSKey == "") {
-			return nil, fmt.Errorf("cache TLS client certificate and key must be configured together")
-		}
-		if cfg.TLSCert != "" {
-			certificate, err := tls.LoadX509KeyPair(cfg.TLSCert, cfg.TLSKey)
-			if err != nil {
-				return nil, fmt.Errorf("load cache TLS client certificate: %w", err)
-			}
-			tlsConfig.Certificates = append(tlsConfig.Certificates, certificate)
-		}
+	if tlsConfig != nil {
 		opts.TLSConfig = tlsConfig
 	}
-
-	client := redis.NewClient(opts)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	if err := client.Ping(ctx).Err(); err != nil {
-		_ = client.Close()
+	client, err := connectValkeyClient(opts, cfg.Timeout)
+	if err != nil {
 		return nil, fmt.Errorf("valkey/redis connection failed: %w", err)
 	}
 
@@ -390,67 +388,206 @@ func NewValkeyCache(cfg CacheConfig, ttl time.Duration) (*ValkeyCache, error) {
 	}, nil
 }
 
+func valkeyTLSConfig(cfg CacheConfig, existing *tls.Config) (*tls.Config, error) {
+	if !cfg.TLS && cfg.TLSCA == "" && cfg.TLSCert == "" && cfg.TLSKey == "" {
+		return existing, nil
+	}
+	tlsConfig := &tls.Config{InsecureSkipVerify: cfg.TLSSkipVerify}
+	if existing != nil {
+		tlsConfig = existing.Clone()
+		tlsConfig.InsecureSkipVerify = cfg.TLSSkipVerify
+	}
+	if cfg.TLSCA != "" {
+		pool, err := cacheCertificatePool(cfg.TLSCA)
+		if err != nil {
+			return nil, err
+		}
+		tlsConfig.RootCAs = pool
+		tlsConfig.InsecureSkipVerify = false
+	}
+	if err := addValkeyClientCertificate(tlsConfig, cfg.TLSCert, cfg.TLSKey); err != nil {
+		return nil, err
+	}
+	return tlsConfig, nil
+}
+
+func cacheCertificatePool(path string) (*x509.CertPool, error) {
+	caPEM, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read cache TLS CA file: %w", err)
+	}
+	pool, err := x509.SystemCertPool()
+	if err != nil || pool == nil {
+		pool = x509.NewCertPool()
+	}
+	if !pool.AppendCertsFromPEM(caPEM) {
+		return nil, fmt.Errorf("cache TLS CA file contains no certificates")
+	}
+	return pool, nil
+}
+
+func addValkeyClientCertificate(tlsConfig *tls.Config, certificatePath, keyPath string) error {
+	if (certificatePath == "") != (keyPath == "") {
+		return fmt.Errorf("cache TLS client certificate and key must be configured together")
+	}
+	if certificatePath == "" {
+		return nil
+	}
+	certificate, err := tls.LoadX509KeyPair(certificatePath, keyPath)
+	if err != nil {
+		return fmt.Errorf("load cache TLS client certificate: %w", err)
+	}
+	tlsConfig.Certificates = append(tlsConfig.Certificates, certificate)
+	return nil
+}
+
+func connectValkeyClient(opts *redis.Options, timeout time.Duration) (*redis.Client, error) {
+	if timeout <= 0 {
+		timeout = 5 * time.Second
+	}
+	client := redis.NewClient(opts)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	if err := client.Ping(ctx).Err(); err != nil {
+		_ = client.Close()
+		return nil, err
+	}
+	return client, nil
+}
+
+func applyClientSettings(opts *redis.Options, cfg CacheConfig) {
+	if cfg.PoolSize > 0 {
+		opts.PoolSize = cfg.PoolSize
+	}
+	if cfg.MinIdle > 0 {
+		opts.MinIdleConns = cfg.MinIdle
+	}
+	if cfg.Timeout > 0 {
+		opts.DialTimeout = cfg.Timeout
+		opts.ReadTimeout = cfg.Timeout
+		opts.WriteTimeout = cfg.Timeout
+	}
+}
+
 func valkeyConnectionOptions(cfg CacheConfig) (*redis.Options, error) {
-	var opts *redis.Options
 	// Per AI.md PART 12: url takes precedence over host/port when set.
 	if cfg.URL != "" {
-		// go-redis only understands redis://[s]; normalize the valkey:// scheme.
-		normalized := cfg.URL
-		if strings.HasPrefix(strings.ToLower(normalized), "unix://") {
-			parsed, err := url.Parse(normalized)
-			if err != nil || parsed.Path == "" || !filepath.IsAbs(parsed.Path) {
-				return nil, fmt.Errorf("valkey/redis unix socket URL must contain an absolute socket path")
-			}
-			opts = &redis.Options{Network: "unix", Addr: parsed.Path}
-		} else {
-			if strings.HasPrefix(normalized, "valkeys://") {
-				normalized = "rediss://" + strings.TrimPrefix(normalized, "valkeys://")
-			} else if strings.HasPrefix(normalized, "valkey://") {
-				normalized = "redis://" + strings.TrimPrefix(normalized, "valkey://")
-			}
-			parsed, err := redis.ParseURL(normalized)
-			if err != nil {
-				return nil, fmt.Errorf("valkey/redis url parse failed: %w", err)
-			}
-			opts = parsed
-		}
-	} else {
-		addr := cfg.Addr
-		if strings.HasPrefix(strings.ToLower(addr), "unix://") {
-			parsed, err := url.Parse(addr)
-			if err != nil || parsed.Path == "" || !filepath.IsAbs(parsed.Path) || parsed.RawQuery != "" {
-				return nil, fmt.Errorf("valkey/redis unix socket host must contain an absolute socket path without a query")
-			}
-			opts = &redis.Options{
-				Network:  "unix",
-				Addr:     parsed.Path,
-				Username: cfg.Username,
-				Password: cfg.Password,
-				DB:       cfg.DB,
-			}
-		} else {
-			if addr == "" {
-				addr = "localhost:6379"
-			}
-			opts = &redis.Options{
-				Addr:     addr,
-				Username: cfg.Username,
-				Password: cfg.Password,
-				DB:       cfg.DB,
-			}
+		return valkeyURLOptions(cfg.URL)
+	}
+	return valkeyHostOptions(cfg)
+}
+
+func valkeyURLOptions(rawURL string) (*redis.Options, error) {
+	if strings.HasPrefix(strings.ToLower(rawURL), "unix://") {
+		return valkeyUnixSocketURLOptions(rawURL)
+	}
+	return valkeyNetworkURLOptions(rawURL)
+}
+
+func valkeyUnixSocketURLOptions(rawURL string) (*redis.Options, error) {
+	parsed, err := url.Parse(connectionurl.NormalizeUserInfo(rawURL))
+	if err != nil || parsed.Path == "" || !filepath.IsAbs(parsed.Path) {
+		return nil, fmt.Errorf("valkey/redis unix socket URL must contain an absolute socket path")
+	}
+	options := &redis.Options{Network: "unix", Addr: parsed.Path}
+	if parsed.User != nil {
+		options.Username = parsed.User.Username()
+		options.Password, _ = parsed.User.Password()
+	}
+	for key := range parsed.Query() {
+		if key != "db" {
+			return nil, fmt.Errorf("unsupported valkey/redis unix socket URL option")
 		}
 	}
+	if rawDB := parsed.Query().Get("db"); rawDB != "" {
+		db, parseErr := strconv.Atoi(rawDB)
+		if parseErr != nil || db < 0 {
+			return nil, fmt.Errorf("valkey/redis unix socket URL database index is invalid")
+		}
+		options.DB = db
+	}
+	return options, nil
+}
 
-	return opts, nil
+func valkeyNetworkURLOptions(rawURL string) (*redis.Options, error) {
+	connection, err := url.Parse(connectionurl.NormalizeUserInfo(rawURL))
+	if err != nil {
+		return nil, fmt.Errorf("valkey/redis url parse failed")
+	}
+	switch strings.ToLower(connection.Scheme) {
+	case "valkey", "redis":
+		connection.Scheme = "redis"
+	case "valkeys", "rediss":
+		connection.Scheme = "rediss"
+	default:
+		return nil, fmt.Errorf("valkey/redis URL scheme is invalid")
+	}
+	query := connection.Query()
+	tlsMode := strings.ToLower(query.Get("tls"))
+	skipVerify := query.Get("tls_skip_verify")
+	query.Del("tls")
+	query.Del("tls_skip_verify")
+	connection.RawQuery = query.Encode()
+	options, err := redis.ParseURL(connection.String())
+	if err != nil {
+		return nil, fmt.Errorf("valkey/redis url parse failed")
+	}
+	if err := applyValkeyURLTLSOptions(options, connection, tlsMode, skipVerify); err != nil {
+		return nil, err
+	}
+	return options, nil
+}
+
+func applyValkeyURLTLSOptions(options *redis.Options, connection *url.URL, tlsMode, skipVerify string) error {
+	if tlsMode != "" {
+		tlsEnabled, err := config.ParseBool(tlsMode, false)
+		if err != nil {
+			return fmt.Errorf("valkey/redis URL TLS option is invalid")
+		}
+		if tlsEnabled {
+			options.TLSConfig = &tls.Config{ServerName: connection.Hostname(), MinVersion: tls.VersionTLS12, InsecureSkipVerify: true}
+		} else {
+			options.TLSConfig = nil
+		}
+	}
+	if skipVerify == "" {
+		return nil
+	}
+	if options.TLSConfig == nil {
+		return fmt.Errorf("valkey/redis tls_skip_verify requires TLS to be enabled")
+	}
+	parsedSkipVerify, err := config.ParseBool(skipVerify, false)
+	if err != nil {
+		return fmt.Errorf("valkey/redis URL TLS verification option is invalid")
+	}
+	options.TLSConfig.InsecureSkipVerify = parsedSkipVerify
+	return nil
+}
+
+func valkeyHostOptions(cfg CacheConfig) (*redis.Options, error) {
+	addr := cfg.Addr
+	if strings.HasPrefix(strings.ToLower(addr), "unix://") {
+		parsed, err := url.Parse(addr)
+		if err != nil || parsed.Path == "" || !filepath.IsAbs(parsed.Path) || parsed.RawQuery != "" {
+			return nil, fmt.Errorf("valkey/redis unix socket host must contain an absolute socket path without a query")
+		}
+		return &redis.Options{Network: "unix", Addr: parsed.Path, Username: cfg.Username, Password: cfg.Password, DB: cfg.DB}, nil
+	}
+	if addr == "" {
+		addr = "localhost:6379"
+	}
+	return &redis.Options{Addr: addr, Username: cfg.Username, Password: cfg.Password, DB: cfg.DB}, nil
 }
 
 // Get retrieves a cached search response from Valkey/Redis
 func (v *ValkeyCache) Get(key string) (*model.SearchResponse, bool) {
+	started := time.Now()
 	v.mu.RLock()
 	closed := v.closed
 	v.mu.RUnlock()
 	if closed {
 		metric.CacheMissesTotal.WithLabelValues("search").Inc()
+		logCacheOperation("get", key, false, started)
 		return nil, false
 	}
 
@@ -458,20 +595,24 @@ func (v *ValkeyCache) Get(key string) (*model.SearchResponse, bool) {
 	data, err := v.client.Get(ctx, v.prefix+key).Bytes()
 	if err != nil {
 		metric.CacheMissesTotal.WithLabelValues("search").Inc()
+		logCacheOperation("get", key, false, started)
 		return nil, false
 	}
 
 	var response model.SearchResponse
 	if err := json.Unmarshal(data, &response); err != nil {
 		metric.CacheMissesTotal.WithLabelValues("search").Inc()
+		logCacheOperation("get", key, false, started)
 		return nil, false
 	}
 	metric.CacheHitsTotal.WithLabelValues("search").Inc()
+	logCacheOperation("get", key, true, started)
 	return &response, true
 }
 
 // Set stores a search response in Valkey/Redis
 func (v *ValkeyCache) Set(key string, response *model.SearchResponse) {
+	started := time.Now()
 	v.mu.RLock()
 	closed := v.closed
 	v.mu.RUnlock()
@@ -486,10 +627,12 @@ func (v *ValkeyCache) Set(key string, response *model.SearchResponse) {
 
 	ctx := context.Background()
 	v.client.Set(ctx, v.prefix+key, data, v.ttl)
+	logCacheOperation("set", key, false, started)
 }
 
 // Delete removes a specific key from Valkey/Redis
 func (v *ValkeyCache) Delete(key string) {
+	started := time.Now()
 	v.mu.RLock()
 	closed := v.closed
 	v.mu.RUnlock()
@@ -499,10 +642,12 @@ func (v *ValkeyCache) Delete(key string) {
 
 	ctx := context.Background()
 	v.client.Del(ctx, v.prefix+key)
+	logCacheOperation("delete", key, false, started)
 }
 
 // Clear removes all entries with our prefix from Valkey/Redis
 func (v *ValkeyCache) Clear() {
+	started := time.Now()
 	v.mu.RLock()
 	closed := v.closed
 	v.mu.RUnlock()
@@ -525,6 +670,7 @@ func (v *ValkeyCache) Clear() {
 			break
 		}
 	}
+	logCacheOperation("clear", "", false, started)
 }
 
 // Size returns the approximate number of cached entries

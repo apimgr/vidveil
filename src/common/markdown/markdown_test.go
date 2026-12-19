@@ -6,9 +6,18 @@ import (
 	"testing"
 )
 
-func TestToDocumentHTMLShiftsHeadingsByTwoLevels(t *testing.T) {
+func TestToDocumentHTMLRelevelsHeadingsRelativeToShallowest(t *testing.T) {
 	got := string(ToDocumentHTML("# Main\n\n## Section\n\n#### Detail\n\n###### Capped"))
-	for _, heading := range []string{"<h3>Main</h3>", "<h4>Section</h4>", "<h6>Detail</h6>", "<h6>Capped</h6>"} {
+	for _, heading := range []string{"<h3>Main</h3>", "<h4>Section</h4>", "<h5>Detail</h5>", "<h6>Capped</h6>"} {
+		if !strings.Contains(got, heading) {
+			t.Errorf("rendered document %q does not contain %q", got, heading)
+		}
+	}
+}
+
+func TestToDocumentHTMLStartsAtH3AndDoesNotSkipLevels(t *testing.T) {
+	got := string(ToDocumentHTML("## Section\n\n##### Detail"))
+	for _, heading := range []string{"<h3>Section</h3>", "<h4>Detail</h4>"} {
 		if !strings.Contains(got, heading) {
 			t.Errorf("rendered document %q does not contain %q", got, heading)
 		}

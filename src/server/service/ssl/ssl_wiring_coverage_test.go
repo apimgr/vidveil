@@ -4,10 +4,12 @@
 package ssl
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
@@ -79,7 +81,7 @@ func newFQDNManager(t *testing.T, fqdn string) *SSLManager {
 
 func TestNewSSLManager_DefaultCertPathUnderConfigDir(t *testing.T) {
 	cfg := config.DefaultAppConfig()
-	cfg.Server.SSL.CertPath = ""
+	cfg.Server.SSL.CertDir = ""
 	dir := t.TempDir()
 	m := NewSSLManager(cfg, dir)
 	if m == nil {
@@ -94,10 +96,153 @@ func TestNewSSLManager_DefaultCertPathUnderConfigDir(t *testing.T) {
 func TestNewSSLManager_ExplicitCertPathHonored(t *testing.T) {
 	cfg := config.DefaultAppConfig()
 	custom := t.TempDir()
-	cfg.Server.SSL.CertPath = custom
+	cfg.Server.SSL.CertDir = custom
 	m := NewSSLManager(cfg, t.TempDir())
 	if m.certPath != custom {
 		t.Fatalf("certPath = %q, want explicit %q", m.certPath, custom)
+	}
+}
+
+func TestInitialize_ManualCertificateOverridesAutoDetectedCertificate(t *testing.T) {
+	const hostname = "manual.example.test"
+	manager := newFQDNManager(t, hostname)
+	manualDir := t.TempDir()
+	writeCertPair(t, manualDir, "cert.pem", "key.pem", hostname)
+	certificatePath := filepath.Join(manualDir, "bundle.pem")
+	certificate, err := os.ReadFile(filepath.Join(manualDir, "cert.pem"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := os.ReadFile(filepath.Join(manualDir, "key.pem"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(certificatePath, bytes.Join([][]byte{certificate, key}, []byte("\n")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	manager.appConfig.Server.SSL.Cert = certificatePath
+
+	autoDir := filepath.Join(manager.configDir, "ssl", "local", hostname)
+	writeCertPair(t, autoDir, "cert.pem", "key.pem", hostname)
+	autoCert, err := tls.LoadX509KeyPair(filepath.Join(autoDir, "cert.pem"), filepath.Join(autoDir, "key.pem"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	manualCert, err := tls.LoadX509KeyPair(certificatePath, certificatePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := manager.Initialize(); err != nil {
+		t.Fatalf("Initialize(): %v", err)
+	}
+	manager.mu.RLock()
+	loaded := manager.certificate
+	userManaged := manager.userCert
+	manager.mu.RUnlock()
+	if loaded == nil || !bytes.Equal(loaded.Certificate[0], manualCert.Certificate[0]) {
+		t.Fatal("manual certificate was not selected ahead of automatic detection")
+	}
+	if bytes.Equal(loaded.Certificate[0], autoCert.Certificate[0]) {
+		t.Fatal("automatic certificate was selected instead of the manual certificate")
+	}
+	if !userManaged {
+		t.Fatal("manual certificate was not marked user-managed")
+	}
+}
+
+func TestInitialize_InvalidManualCertificateFallsBackToAutoDetection(t *testing.T) {
+	const hostname = "manual-fallback.example.test"
+	manager := newFQDNManager(t, hostname)
+	manager.appConfig.Server.SSL.Cert = filepath.Join(t.TempDir(), "missing-cert.pem")
+
+	autoDir := filepath.Join(manager.configDir, "ssl", "local", hostname)
+	writeCertPair(t, autoDir, "cert.pem", "key.pem", hostname)
+	autoCert, err := tls.LoadX509KeyPair(filepath.Join(autoDir, "cert.pem"), filepath.Join(autoDir, "key.pem"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := manager.Initialize(); err != nil {
+		t.Fatalf("Initialize(): %v", err)
+	}
+	manager.mu.RLock()
+	loaded := manager.certificate
+	userManaged := manager.userCert
+	manager.mu.RUnlock()
+	if loaded == nil || !bytes.Equal(loaded.Certificate[0], autoCert.Certificate[0]) {
+		t.Fatal("automatic certificate was not selected after the manual certificate failed to load")
+	}
+	if !userManaged {
+		t.Fatal("automatically detected local certificate was not marked user-managed")
+	}
+}
+
+func TestInitializeACMECacheRestoresSecondaryConfiguredDomain(t *testing.T) {
+	const primary = "primary.example.com"
+	const secondary = "secondary.example.com"
+	configDir := t.TempDir()
+	cfg := config.DefaultAppConfig()
+	cfg.Server.SSL.Enabled = true
+	cfg.Server.SSL.LetsEncrypt.Enabled = true
+	cfg.Server.SSL.LetsEncrypt.Challenge = "http-01"
+	cfg.Server.SSL.LetsEncrypt.Email = "ops@example.com"
+	cfg.Server.SSL.LetsEncrypt.Domains = []string{primary, secondary}
+	cfg.Server.Host = primary
+	cfg.Server.Port = "443"
+
+	certDir := t.TempDir()
+	writeCertPair(t, certDir, "cert.pem", "key.pem", secondary)
+	privateKey, err := os.ReadFile(filepath.Join(certDir, "key.pem"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	certificate, err := os.ReadFile(filepath.Join(certDir, "cert.pem"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cache := newManagedACMECache(configDir, primary, secondary)
+	if err := cache.Put(context.Background(), secondary, append(privateKey, certificate...)); err != nil {
+		t.Fatalf("cache secondary certificate: %v", err)
+	}
+
+	manager := NewSSLManager(cfg, configDir)
+	if err := manager.Initialize(); err != nil {
+		t.Fatalf("Initialize(): %v", err)
+	}
+	if err := manager.autocertMgr.HostPolicy(context.Background(), secondary); err != nil {
+		t.Fatalf("secondary domain rejected by host policy: %v", err)
+	}
+	if !manager.useAutocert || manager.autocertMgr == nil {
+		t.Fatal("restart did not restore the autocert manager for configured domains")
+	}
+	_, err = manager.autocertMgr.Cache.Get(context.Background(), secondary)
+	if err != nil {
+		t.Fatalf("secondary certificate is not available from the restarted manager cache: %v", err)
+	}
+}
+
+func TestInitializeLoadsManagedCertificateFromConfiguredAlternateDomain(t *testing.T) {
+	const hostname = "primary.example.com"
+	const configured = "certificate.example.com"
+	manager := newFQDNManager(t, hostname)
+	manager.appConfig.Server.SSL.LetsEncrypt.Enabled = true
+	manager.appConfig.Server.SSL.LetsEncrypt.Challenge = "dns-01"
+	manager.appConfig.Server.SSL.LetsEncrypt.Domains = []string{configured, hostname}
+	managedDir := filepath.Join(manager.configDir, "ssl", "letsencrypt", configured)
+	writeCertPair(t, managedDir, "fullchain.pem", "privkey.pem", hostname)
+
+	if err := manager.Initialize(); err != nil {
+		t.Fatalf("Initialize(): %v", err)
+	}
+	manager.mu.RLock()
+	loaded := manager.certificate
+	manager.mu.RUnlock()
+	if loaded == nil {
+		t.Fatal("managed certificate was not loaded from the configured alternate domain")
+	}
+	if manager.useAutocert {
+		t.Fatal("DNS-01 startup configured an autocert manager instead of loading the saved certificate")
 	}
 }
 
@@ -116,7 +261,7 @@ func TestInitialize_LoadsLegacyFlatCert(t *testing.T) {
 
 	cfg := config.DefaultAppConfig()
 	cfg.Server.SSL.Enabled = true
-	cfg.Server.SSL.CertPath = src.certPath
+	cfg.Server.SSL.CertDir = src.certPath
 	cfg.Server.Host = ""
 	cfg.Server.SSL.LetsEncrypt.Enabled = false
 	m := &SSLManager{
@@ -142,6 +287,35 @@ func TestInitialize_DisabledReturnsNilImmediately(t *testing.T) {
 	m := NewSSLManager(cfg, t.TempDir())
 	if err := m.Initialize(); err != nil {
 		t.Fatalf("Initialize with SSL disabled should be a no-op, got: %v", err)
+	}
+}
+
+func TestInitialize_Port443WithoutSSLFlagLoadsCertificate(t *testing.T) {
+	const hostname = "https-only.example.test"
+	manager := newFQDNManager(t, hostname)
+	manager.appConfig.Server.Port = "443"
+	manager.appConfig.Server.SSL.Enabled = false
+	localDir := filepath.Join(manager.configDir, "ssl", "local", hostname)
+	writeCertPair(t, localDir, "cert.pem", "key.pem", hostname)
+
+	if err := manager.Initialize(); err != nil {
+		t.Fatalf("Initialize(): %v", err)
+	}
+	manager.mu.RLock()
+	loaded := manager.certificate
+	manager.mu.RUnlock()
+	if loaded == nil {
+		t.Fatal("HTTPS-only port did not load the configured local certificate")
+	}
+}
+
+func TestInitialize_Port443WithoutCertificateFails(t *testing.T) {
+	manager := newFQDNManager(t, "https-only.example.test")
+	manager.appConfig.Server.Port = "443"
+	manager.appConfig.Server.SSL.Enabled = false
+
+	if err := manager.Initialize(); err == nil {
+		t.Fatal("Initialize() succeeded without a certificate for an HTTPS-only listener")
 	}
 }
 

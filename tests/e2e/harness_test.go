@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	browserlog "github.com/chromedp/cdproto/log"
 	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/cdproto/security"
@@ -116,10 +117,23 @@ func newSuite() (*suite, error) {
 		return nil, err
 	}
 	if err := st.start(); err != nil {
+		st.stopServer()
+		if st.serverLog != nil {
+			_ = st.serverLog.Close()
+		}
 		return nil, err
 	}
 	if err := st.connectBrowser(); err != nil {
+		if st.allocCancel != nil {
+			st.allocCancel()
+		}
+		if st.browserProxy != nil {
+			st.browserProxy.Close()
+		}
 		st.stopServer()
+		if st.serverLog != nil {
+			_ = st.serverLog.Close()
+		}
 		return nil, err
 	}
 	return st, nil
@@ -154,8 +168,11 @@ func (st *suite) build() error {
 	if err := os.MkdirAll(binaryDir, 0o700); err != nil {
 		return err
 	}
+	if err := os.Chmod(binaryDir, 0o711); err != nil {
+		return fmt.Errorf("allow service user to traverse executable directory: %w", err)
+	}
 	st.binary = filepath.Join(binaryDir, "vidveil")
-	cmd := exec.Command("go", "build", "-trimpath", "-o", st.binary, "./src")
+	cmd := exec.Command("go", "build", "-tags", "e2e", "-trimpath", "-o", st.binary, "./src")
 	cmd.Dir = st.projectRoot
 	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOFLAGS=-buildvcs=false")
 	out, err := cmd.CombinedOutput()
@@ -272,14 +289,13 @@ server:
 		},
 		{
 			name: "security.yml",
-			data: `server:
-  rate_limit:
-    read: {requests: 10000, window: 60}
-    write: {requests: 10000, window: 60}
-    health: {requests: 10000, window: 60}
-    strict: {requests: 10000, window: 900}
-    auth_failures: {requests: 10000, window: 900}
-    global_burst: 20000
+			data: `limit:
+  read: {requests: 10000, window: 60}
+  write: {requests: 10000, window: 60}
+  health: {requests: 10000, window: 60}
+  strict: {requests: 10000, window: 900}
+  auth_failures: {requests: 10000, window: 900}
+  global_burst: 20000
 `,
 		},
 	}
@@ -340,19 +356,26 @@ server:
 func (st *suite) waitReady() error {
 	deadline := time.Now().Add(90 * time.Second)
 	client := &http.Client{Timeout: 5 * time.Second}
+	lastStatus := 0
+	lastBody := ""
+	lastErr := error(nil)
 	for time.Now().Before(deadline) {
 		resp, err := client.Get(st.localBase + "/server/healthz")
 		if err == nil {
-			_, _ = io.Copy(io.Discard, resp.Body)
+			lastStatus = resp.StatusCode
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+			lastBody = strings.TrimSpace(string(body))
 			_ = resp.Body.Close()
 			if resp.StatusCode == http.StatusOK {
 				return nil
 			}
+		} else {
+			lastErr = err
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
 	logBytes, _ := os.ReadFile(filepath.Join(st.artifactDir, "server.log"))
-	return fmt.Errorf("server never became healthy on %s\n%s", st.localBase, logBytes)
+	return fmt.Errorf("server never became healthy on %s (last status %d, body %q, error %v)\n%s", st.localBase, lastStatus, lastBody, lastErr, logBytes)
 }
 
 // connectBrowser attaches to the Chromium sidecar when E2E_CHROME_URL is set,
@@ -520,6 +543,7 @@ func newTabWithTimeout(t *testing.T, duration time.Duration) *tab {
 		chromedp.ActionFunc(func(ctx context.Context) error {
 			return security.SetIgnoreCertificateErrors(true).Do(ctx)
 		}),
+		browserlog.Enable(),
 		network.SetCookie("age_verified", "1").WithDomain(browserURL.Hostname()).WithPath("/"),
 	); err != nil {
 		t.Fatalf("set E2E age verification cookie: %v", err)
@@ -543,6 +567,10 @@ func newTabWithTimeout(t *testing.T, duration time.Duration) *tab {
 					parts = append(parts, string(arg.Value))
 				}
 				msg = "console.error: " + strings.Join(parts, " ")
+			}
+		case *browserlog.EventEntryAdded:
+			if e.Entry != nil && strings.Contains(e.Entry.Text, "Unrecognized feature") {
+				msg = "browser warning: " + e.Entry.Text
 			}
 		}
 		if msg == "" {

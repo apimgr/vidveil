@@ -19,6 +19,13 @@ import (
 	"github.com/apimgr/vidveil/src/config"
 )
 
+func TestBootstrapTimeoutUsesFixedValue(t *testing.T) {
+	service := NewService(config.DefaultI2PConfig(), "", "", "", nil)
+	if got, want := service.bootstrapTimeout(), 300*time.Second; got != want {
+		t.Fatalf("bootstrap timeout = %s, want %s", got, want)
+	}
+}
+
 func TestEnabledRequiresResolvedProvider(t *testing.T) {
 	svc := NewService(config.I2PConfig{Enabled: true}, t.TempDir(), t.TempDir(), t.TempDir(), nil)
 	if svc.Enabled() {
@@ -368,9 +375,15 @@ func TestStartSAMUsesSeparateForwardSocketAndPersistsPrivateKey(t *testing.T) {
 	if !strings.HasPrefix(firstSessionCommand, "SESSION CREATE STYLE=STREAM") {
 		t.Fatalf("second SAM command = %q", firstSessionCommand)
 	}
+	if !strings.Contains(firstSessionCommand, "inbound.length=3 outbound.length=3 inbound.quantity=5 outbound.quantity=5") {
+		t.Fatalf("SESSION CREATE used noncanonical tunnel values: %q", firstSessionCommand)
+	}
 	retrySessionCommand := <-commands
 	if !strings.HasPrefix(retrySessionCommand, "SESSION CREATE STYLE=STREAM") || firstSessionCommand == retrySessionCommand {
 		t.Fatalf("retried SAM session command = %q, first=%q", retrySessionCommand, firstSessionCommand)
+	}
+	if !strings.Contains(retrySessionCommand, "inbound.length=3 outbound.length=3 inbound.quantity=5 outbound.quantity=5") {
+		t.Fatalf("retried SESSION CREATE used noncanonical tunnel values: %q", retrySessionCommand)
 	}
 	if command := <-commands; !strings.Contains(command, "SILENT=true") || !strings.Contains(command, "HOST=127.0.0.1") {
 		t.Fatalf("forward command = %q", command)
@@ -380,6 +393,203 @@ func TestStartSAMUsesSeparateForwardSocketAndPersistsPrivateKey(t *testing.T) {
 	if err != nil || info.Mode().Perm() != 0600 {
 		t.Fatalf("key permissions = %v, %v; want 0600", info, err)
 	}
+}
+
+func TestStartSAMWaitsBeforeRetryingDuplicateDestination(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "data/i2p/site"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = listener.Close() }()
+	serverErr := make(chan error, 1)
+	go func() {
+		conn, acceptErr := listener.Accept()
+		if acceptErr != nil {
+			serverErr <- acceptErr
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		reader := bufio.NewReader(conn)
+		if err := samTestHello(reader, conn); err != nil {
+			serverErr <- err
+			return
+		}
+		if _, err := reader.ReadString('\n'); err != nil {
+			serverErr <- err
+			return
+		}
+		private := make([]byte, 600)
+		binary.BigEndian.PutUint16(private[385:387], 4)
+		privateKey := strings.NewReplacer("+", "-", "/", "~").Replace(base64.StdEncoding.EncodeToString(private))
+		if _, err := fmt.Fprintf(conn, "DEST REPLY PRIV=%s\n", privateKey); err != nil {
+			serverErr <- err
+			return
+		}
+		if _, err := reader.ReadString('\n'); err != nil {
+			serverErr <- err
+			return
+		}
+		_, err := conn.Write([]byte("SESSION STATUS RESULT=DUPLICATED_DEST\n"))
+		serverErr <- err
+	}()
+
+	cfg := config.DefaultI2PConfig()
+	cfg.SAMAddress = listener.Addr().String()
+	svc := NewService(cfg, filepath.Join(root, "config"), filepath.Join(root, "data"), filepath.Join(root, "logs"), nil)
+	waitErr := errors.New("retry wait interrupted by test")
+	var gotDelay time.Duration
+	svc.waitRetry = func(_ context.Context, delay time.Duration) error {
+		gotDelay = delay
+		return waitErr
+	}
+	_, _, _, err = svc.startSAM(context.Background(), cfg.SAMAddress, 64888)
+	if !errors.Is(err, waitErr) {
+		t.Fatalf("startSAM error = %v; want retry wait error", err)
+	}
+	if gotDelay != 60*time.Second {
+		t.Fatalf("duplicate destination retry delay = %s; want 60s", gotDelay)
+	}
+	if err := <-serverErr; err != nil {
+		t.Fatalf("fake SAM server: %v", err)
+	}
+}
+
+func TestStartSAMRecreatesTimedOutSessionOnce(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "data/i2p/site"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = listener.Close() }()
+
+	serverErr := make(chan error, 1)
+	go func() {
+		firstID, err := serveTimedOutSAMSession(listener, samTestPrivateKey())
+		if err != nil {
+			serverErr <- err
+			return
+		}
+		control, sessionID, err := serveRetriedSAMSession(listener, samTestPrivateKey(), firstID)
+		if err != nil {
+			serverErr <- err
+			return
+		}
+		defer func() { _ = control.Close() }()
+		serverErr <- serveSAMForward(listener, sessionID)
+	}()
+
+	cfg := config.DefaultI2PConfig()
+	cfg.SAMAddress = listener.Addr().String()
+	svc := NewService(cfg, filepath.Join(root, "config"), filepath.Join(root, "data"), filepath.Join(root, "logs"), nil)
+	svc.bootstrapTimeoutOverride = 100 * time.Millisecond
+	_, control, forward, err := svc.startSAM(context.Background(), cfg.SAMAddress, 64888)
+	if err != nil {
+		t.Fatalf("startSAM after one SESSION CREATE timeout: %v", err)
+	}
+	defer func() { _ = control.Close() }()
+	defer func() { _ = forward.Close() }()
+	if err := <-serverErr; err != nil {
+		t.Fatalf("fake SAM server: %v", err)
+	}
+}
+
+func samTestPrivateKey() string {
+	private := make([]byte, 600)
+	binary.BigEndian.PutUint16(private[385:387], 4)
+	return strings.NewReplacer("+", "-", "/", "~").Replace(base64.StdEncoding.EncodeToString(private))
+}
+
+func serveTimedOutSAMSession(listener net.Listener, privateKey string) (string, error) {
+	conn, reader, err := acceptSAMTestSession(listener)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = conn.Close() }()
+	command, err := readSAMTestCommand(reader)
+	if err != nil || !strings.HasPrefix(command, "DEST GENERATE SIGNATURE_TYPE=") {
+		return "", errors.New("first SAM connection did not generate a destination")
+	}
+	if _, err := fmt.Fprintf(conn, "DEST REPLY PRIV=%s\n", privateKey); err != nil {
+		return "", err
+	}
+	command, err = readSAMTestCommand(reader)
+	if err != nil || !strings.HasPrefix(command, "SESSION CREATE STYLE=STREAM") {
+		return "", errors.New("first SAM connection did not create a session")
+	}
+	if _, err := reader.ReadString('\n'); err == nil {
+		return "", errors.New("first SAM session returned before its bootstrap deadline")
+	}
+	return samSessionID(command), nil
+}
+
+func serveRetriedSAMSession(listener net.Listener, privateKey, previousID string) (net.Conn, string, error) {
+	conn, reader, err := acceptSAMTestSession(listener)
+	if err != nil {
+		return nil, "", err
+	}
+	command, err := readSAMTestCommand(reader)
+	if err != nil || !strings.HasPrefix(command, "SESSION CREATE STYLE=STREAM") || !strings.Contains(command, "DESTINATION="+privateKey) {
+		_ = conn.Close()
+		return nil, "", errors.New("retry did not reuse the persisted destination key")
+	}
+	sessionID := samSessionID(command)
+	if sessionID == "" || sessionID == previousID {
+		_ = conn.Close()
+		return nil, "", errors.New("retry did not use a new session identifier")
+	}
+	if _, err := conn.Write([]byte("SESSION STATUS RESULT=OK\n")); err != nil {
+		_ = conn.Close()
+		return nil, "", err
+	}
+	return conn, sessionID, nil
+}
+
+func serveSAMForward(listener net.Listener, sessionID string) error {
+	conn, reader, err := acceptSAMTestSession(listener)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close() }()
+	command, err := readSAMTestCommand(reader)
+	if err != nil || !strings.HasPrefix(command, "STREAM FORWARD ") || !strings.Contains(command, "ID="+sessionID) || !strings.Contains(command, "SILENT=true") {
+		return errors.New("SAM forward command did not use the retried session")
+	}
+	_, err = conn.Write([]byte("STREAM STATUS RESULT=OK\n"))
+	return err
+}
+
+func acceptSAMTestSession(listener net.Listener) (net.Conn, *bufio.Reader, error) {
+	conn, err := listener.Accept()
+	if err != nil {
+		return nil, nil, err
+	}
+	reader := bufio.NewReader(conn)
+	if err := samTestHello(reader, conn); err != nil {
+		_ = conn.Close()
+		return nil, nil, err
+	}
+	return conn, reader, nil
+}
+
+func readSAMTestCommand(reader *bufio.Reader) (string, error) {
+	command, err := reader.ReadString('\n')
+	return strings.TrimSpace(command), err
+}
+
+func samSessionID(command string) string {
+	for _, field := range strings.Fields(command) {
+		if strings.HasPrefix(field, "ID=") {
+			return strings.TrimPrefix(field, "ID=")
+		}
+	}
+	return ""
 }
 
 func samTestHello(reader *bufio.Reader, conn net.Conn) error {

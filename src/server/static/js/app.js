@@ -1,58 +1,90 @@
-// Vidveil - Frontend JavaScript
+// VidVeil - Frontend JavaScript
 // AI.md PART 16: Single app.js file for all frontend functionality
 
 // ============================================================================
 // Theme Management - AI.md PART 16: Supports dark, light, auto modes
 // ============================================================================
-function setTheme(theme) {
-    // Per AI.md PART 16: Use class instead of data-theme attribute
-    // Supports: 'dark', 'light', 'auto' (auto uses prefers-color-scheme)
-    document.documentElement.classList.remove('theme-dark', 'theme-light', 'theme-auto');
-    document.documentElement.classList.add('theme-' + theme);
-
-    // Cookie is the authoritative preference — server reads it to render <html class="theme-X">
-    // with no init JS and no FOUC (AI.md PART 16: "Store preference in the theme cookie")
-    document.cookie = 'theme=' + encodeURIComponent(theme) + '; path=/; max-age=31536000; SameSite=Lax' + (window.location.protocol === 'https:' ? '; Secure' : '');
-    notifyOfflineVariant();
-
-    // Update meta theme-color for mobile browsers
-    updateMetaThemeColor(theme);
-}
-
 function getTheme() {
-    // Cookie is the primary source — server reads it per AI.md PART 16
-    var match = document.cookie.match(/(?:^|;\s*)theme=([^;]*)/);
-    if (match) return decodeURIComponent(match[1]);
-    // Default 'auto' per AI.md PART 16
-    return 'auto';
+    var match = document.documentElement.className.match(/\btheme-(dark|light|auto)\b/);
+    return match ? match[1] : 'auto';
 }
 
-// results_per_page is server-authoritative (IDEA.md "Search Settings"), so the
-// cookie wins over the localStorage mirror — the same cookie-first shape as
-// getTheme() above. Reading only localStorage let a visitor who set 20/50/100
-// with JS disabled (or who cleared localStorage) get the server-rendered
-// "Load more" link while JS still armed infinite scroll, running both at once.
-// Cookie values are constrained to 0/20/50/100 server-side
-// (getRequestResultsPerPage in src/server/handler/handlers.go); mirror that
-// validation and fall back to the caller's localStorage value only when the
-// cookie is absent or out of range.
-function getServerResultsPerPage(localFallback) {
-    var match = document.cookie.match(/(?:^|;\s*)vidveil_pref_results_per_page=([^;]*)/);
-    if (match) {
-        var n = parseInt(decodeURIComponent(match[1]), 10);
-        if ([0, 20, 50, 100].indexOf(n) !== -1) return n;
-    }
-    var fb = parseInt(localFallback ?? 0, 10);
-    return [0, 20, 50, 100].indexOf(fb) !== -1 ? fb : 0;
-}
+function initModalDialogs() {
+    document.addEventListener('click', function(event) {
+        var trigger = event.target.closest('[data-modal-open]');
+        if (!trigger) return;
+        var dialog = document.getElementById(trigger.dataset.modalOpen);
+        if (!dialog || !dialog.matches('dialog.modal-dialog') || typeof dialog.showModal !== 'function') return;
+        event.preventDefault();
+        dialog.showModal();
+    });
 
-// Get the effective theme (resolves 'auto' to actual light/dark)
-function getEffectiveTheme() {
-    var theme = getTheme();
-    if (theme === 'auto') {
-        return window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+    document.querySelectorAll('dialog.modal-dialog').forEach(function(dialog) {
+        dialog.addEventListener('click', function(event) {
+            if (event.target !== dialog) return;
+            var bounds = dialog.getBoundingClientRect();
+            if (event.clientX < bounds.left || event.clientX > bounds.right ||
+                event.clientY < bounds.top || event.clientY > bounds.bottom) {
+                dialog.close();
+            }
+        });
+        dialog.addEventListener('close', function() {
+            if (window.location.hash === '#' + dialog.id) {
+                window.history.replaceState(null, '', window.location.pathname + window.location.search);
+            }
+        });
+    });
+
+    var targetID = window.location.hash.slice(1);
+    var targetDialog = targetID && document.getElementById(targetID);
+    if (targetDialog && targetDialog.matches('dialog.modal-dialog') &&
+        !targetDialog.open && typeof targetDialog.showModal === 'function') {
+        targetDialog.showModal();
     }
-    return theme;
+}
+initModalDialogs();
+
+function initHealthzAutoRefresh() {
+    var template = document.getElementById('healthz-auto-refresh-template');
+    var container = document.querySelector('.health-checked');
+    if (!template || !container) return;
+
+    container.appendChild(template.content.cloneNode(true));
+    var button = container.querySelector('[data-js-healthz-refresh]');
+    var countdown = container.querySelector('#countdown');
+    if (!button || !countdown) return;
+
+    var remaining = 30;
+    var paused = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    var timer = null;
+
+    function updateControl() {
+        button.setAttribute('aria-pressed', String(paused));
+        button.textContent = paused ? button.dataset.resumeLabel : button.dataset.pauseLabel;
+    }
+
+    function startTimer() {
+        if (timer !== null) window.clearInterval(timer);
+        if (paused) return;
+        timer = window.setInterval(function() {
+            remaining -= 1;
+            countdown.textContent = String(remaining);
+            if (remaining <= 0) window.location.reload();
+        }, 1000);
+    }
+
+    button.addEventListener('click', function() {
+        paused = !paused;
+        if (!paused) {
+            remaining = 30;
+            countdown.textContent = String(remaining);
+        }
+        updateControl();
+        startTimer();
+    });
+
+    updateControl();
+    startTimer();
 }
 
 // Update meta theme-color based on current theme
@@ -75,101 +107,110 @@ function updateMetaThemeColor(theme) {
     }
 }
 
-// Listen for system preference changes when in auto mode
-function setupThemeMediaListener() {
-    var mediaQuery = window.matchMedia('(prefers-color-scheme: light)');
-
-    function handleChange() {
-        // Only react if we're in auto mode
-        if (getTheme() === 'auto') {
-            updateMetaThemeColor('auto');
-            // Dispatch custom event for any components that need to know
-            window.dispatchEvent(new CustomEvent('themechange', {
-                detail: { theme: 'auto', effective: getEffectiveTheme() }
-            }));
-        }
-    }
-
-    // Modern browsers
-    if (mediaQuery.addEventListener) {
-        mediaQuery.addEventListener('change', handleChange);
-    } else if (mediaQuery.addListener) {
-        // Older Safari
-        mediaQuery.addListener(handleChange);
-    }
-}
-
-// Initialize theme listener on load
-setupThemeMediaListener();
-
-// Enhance the CSS-only navigation with overflow detection and keyboard focus
-// handling. The checkbox, scrim, close label, and mobile breakpoint work
-// without this script (AI.md PART 16).
+// Detect desktop navigation overflow; the drawer controls are native HTML/CSS.
 function initNavigationMenu() {
     var checkbox = document.getElementById('nav-toggle');
-    var panel = document.getElementById('nav-panel');
     var nav = document.querySelector('.site-header .nav-links');
-    if (!checkbox || !panel || !nav) return;
-
-    function panelFocusTargets() {
-        return Array.prototype.slice.call(panel.querySelectorAll('a[href], button:not([disabled]), [tabindex]:not([tabindex="-1"])'));
-    }
+    if (!nav) return;
 
     function updateOverflow() {
-        var focusInPanel = panel.contains(document.activeElement);
         var collapsed = window.innerWidth >= 768 && nav.scrollWidth > nav.clientWidth;
         document.documentElement.classList.toggle('nav-collapsed', collapsed);
 
         if (checkbox.checked && !collapsed) {
             checkbox.checked = false;
             checkbox.dispatchEvent(new Event('change'));
-            if (focusInPanel) {
-                var firstNavLink = nav.querySelector('a[href]');
-                if (firstNavLink) firstNavLink.focus();
-            }
+            var firstNavLink = nav.querySelector('a[href]');
+            if (firstNavLink) firstNavLink.focus();
         }
     }
 
     updateOverflow();
     window.addEventListener('resize', updateOverflow);
 
+}
+
+function initNavigationKeyboard() {
+    var checkbox = document.getElementById('nav-toggle');
+    var panel = document.getElementById('nav-panel');
+    if (!checkbox || !panel) return;
     checkbox.addEventListener('change', function() {
-        if (checkbox.checked) {
-            var targets = panelFocusTargets();
-            if (targets.length) targets[0].focus();
-        } else if (window.getComputedStyle(checkbox).display !== 'none') {
-            checkbox.focus();
-        }
+        var firstLink = panel.querySelector('a[href]');
+        if (checkbox.checked && firstLink) firstLink.focus();
     });
-
     document.addEventListener('keydown', function(event) {
-        if (!checkbox.checked) return;
-
-        if (event.key === 'Escape' || event.key === 'Esc' || event.key === 'ESC') {
-            event.preventDefault();
+        if (!checkbox.checked || !panel.contains(document.activeElement)) return;
+        if (event.key === 'Escape') {
             checkbox.checked = false;
             checkbox.dispatchEvent(new Event('change'));
+            checkbox.focus();
             return;
         }
-
         if (event.key !== 'Tab') return;
-        var targets = panelFocusTargets();
-        if (!targets.length) {
-            event.preventDefault();
-            return;
-        }
-
-        var first = targets[0];
-        var last = targets[targets.length - 1];
-        if (event.shiftKey && (document.activeElement === first || !panel.contains(document.activeElement))) {
+        var links = Array.from(panel.querySelectorAll('a[href], button:not(:disabled), [tabindex="0"]'));
+        if (!links.length) return;
+        var first = links[0];
+        var last = links[links.length - 1];
+        if (event.shiftKey && document.activeElement === first) {
             event.preventDefault();
             last.focus();
-        } else if (!event.shiftKey && (document.activeElement === last || !panel.contains(document.activeElement))) {
+        } else if (!event.shiftKey && document.activeElement === last) {
             event.preventDefault();
             first.focus();
         }
     });
 }
+
+function openCardMenu(card, event) {
+    var menu = card && card.querySelector('details.card-menu-container');
+    if (!menu) return false;
+    if (event) event.preventDefault();
+    menu.open = true;
+    var summary = menu.querySelector('summary');
+    if (summary) summary.focus();
+    return true;
+}
+
+document.addEventListener('error', function(event) {
+    var image = event.target;
+    if (!image || !image.matches || !image.matches('img.thumb-static') || image.dataset.fallbackAttempted) return;
+    var fallback = image.dataset.fallback;
+    if (!fallback || image.getAttribute('src') === fallback) return;
+    image.dataset.fallbackAttempted = 'true';
+    image.src = fallback;
+}, true);
+
+function initCardMenus() {
+    var pressTimer = 0;
+    document.addEventListener('contextmenu', function(event) {
+        var thumb = event.target.closest('.video-card .thumb-container');
+        if (thumb) openCardMenu(thumb.closest('.video-card'), event);
+    });
+    document.addEventListener('pointerdown', function(event) {
+        if (event.pointerType !== 'touch') return;
+        var thumb = event.target.closest('.video-card .thumb-container');
+        if (!thumb) return;
+        var card = thumb.closest('.video-card');
+        pressTimer = window.setTimeout(function() { openCardMenu(card); }, 500);
+    }, {passive: true});
+    ['pointerup', 'pointercancel', 'pointermove'].forEach(function(type) {
+        document.addEventListener(type, function() {
+            window.clearTimeout(pressTimer);
+            pressTimer = 0;
+        }, {passive: true});
+    });
+    document.addEventListener('keydown', function(event) {
+        if (event.key !== 'Escape') return;
+        var menu = document.querySelector('details.card-menu-container[open]');
+        if (!menu) return;
+        menu.open = false;
+        var summary = menu.querySelector('summary');
+        if (summary) summary.focus();
+    });
+}
+
+initNavigationKeyboard();
+initCardMenus();
 
 if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', initNavigationMenu);
@@ -181,43 +222,9 @@ if (document.readyState === 'loading') {
 // Without this, history.back() restores the old DOM class from the cached snapshot.
 window.addEventListener('pageshow', function(event) {
     if (event.persisted) {
-        setTheme(getTheme());
+        updateMetaThemeColor(getTheme());
     }
 });
-
-// ============================================================================
-// Screen Reader Announcements (AI.md PART 31: A11Y)
-// ============================================================================
-var announcer = null;
-
-function initAnnouncer() {
-    if (announcer) return;
-    announcer = document.createElement('div');
-    announcer.setAttribute('role', 'status');
-    announcer.setAttribute('aria-live', 'polite');
-    announcer.setAttribute('aria-atomic', 'true');
-    announcer.className = 'sr-only';
-    announcer.id = 'a11y-announcer';
-    document.body.appendChild(announcer);
-}
-
-// Announce messages to screen readers without moving focus
-function announce(message, priority) {
-    if (!announcer) initAnnouncer();
-    // Clear first, then set after delay to trigger announcement
-    announcer.textContent = '';
-    announcer.setAttribute('aria-live', priority === 'assertive' ? 'assertive' : 'polite');
-    setTimeout(function() {
-        announcer.textContent = message;
-    }, 100);
-}
-
-// Initialize announcer when DOM is ready
-if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', initAnnouncer);
-} else {
-    initAnnouncer();
-}
 
 // ============================================================================
 // Preferences Management
@@ -228,8 +235,7 @@ const defaultPrefs = {
     thumbnailSize: 'medium',
     autoplayPreview: true,
     previewDelay: 0,  // Instant
-    // Server-authoritative (IDEA.md "Search Settings") — mirrored into the
-    // vidveil_pref_results_per_page cookie on save; 0 = infinite scroll (the default)
+    // Server-authoritative (AI.md PART 16); 0 = infinite scroll (the default).
     resultsPerPage: 0,
     openNewTab: true,
     previewFirst: true,
@@ -246,347 +252,27 @@ const defaultPrefs = {
 };
 
 function getPreferences() {
-    return readPreferenceCookies(defaultPrefs);
-}
-
-function savePreferences(prefs) {
-    mirrorPreferencesToCookies(prefs);
-}
-
-function resetPreferences() {
-    document.cookie.split(';').forEach(function(cookie) {
-        var name = cookie.split('=')[0].trim();
-        if (name === 'theme' || name === 'lang' || name.indexOf('vidveil_pref_') === 0) {
-            document.cookie = name + '=; path=/; max-age=0; SameSite=Lax';
-        }
-    });
-    location.reload();
-}
-
-function preferenceCookieName(key) {
-    return 'vidveil_pref_' + key.replace(/[A-Z]/g, function(letter) { return '_' + letter.toLowerCase(); });
-}
-
-function readPreferenceCookies(defaults) {
-    var prefs = Object.assign({}, defaults);
-    var packedEngineSelectionSeen = false;
-    var cookies = document.cookie ? document.cookie.split(';') : [];
-    cookies.forEach(function(cookie) {
-        var parts = cookie.trim().split('=');
-        var name = parts.shift();
-        if (name.indexOf('vidveil_pref_') !== 0) return;
-        var raw = decodeURIComponent(parts.join('='));
-        var key = name.slice('vidveil_pref_'.length).replace(/_([a-z])/g, function(_, letter) { return letter.toUpperCase(); });
-        if (key.indexOf('engine_') === 0) {
-            if (!Array.isArray(prefs.enabledEngines)) prefs.enabledEngines = [];
-            if (raw === '1') {
-                prefs.enabledEngines.push(key.slice('engine_'.length));
-                prefs.engineSelectionSet = true;
-            }
-            return;
-        }
-        if (key === 'enginesSelected') {
-            prefs.engineSelectionSet = raw === '1';
-            return;
-        }
-        if (key === 'engines') {
-            if (raw === 'none') {
-                packedEngineSelectionSeen = true;
-                prefs.engineSelectionSet = true;
-                prefs.enabledEngines = [];
-            } else if (/^b[0-9a-f]{10,63}$/.test(raw) && raw.length % 2 === 1) {
-                packedEngineSelectionSeen = true;
-                prefs.engineSelectionSet = true;
-            } else if (raw !== '') {
-                packedEngineSelectionSeen = true;
-                prefs.engineSelectionSet = true;
-                prefs.enabledEngines = raw.split('.');
-            }
-            return;
-        }
-        if (!(key in defaults)) return;
-        var fallback = defaults[key];
-        if (typeof fallback === 'boolean') prefs[key] = raw === '1' || raw === 'true';
-        else if (typeof fallback === 'number') prefs[key] = Number(raw);
-        else if (key === 'defaultDuration' || key === 'defaultSort') prefs[key] = raw === 'any' ? '' : raw;
-        else prefs[key] = raw;
-    });
-    if (!packedEngineSelectionSeen && (!prefs.enabledEngines || prefs.enabledEngines.length === 0)) {
-        prefs.engineSelectionSet = false;
+    var prefs = Object.assign({}, defaultPrefs);
+    var searchMeta = document.getElementById('search-meta');
+    if (searchMeta) {
+        var data = searchMeta.dataset;
+        if (data.gridDensity) prefs.gridDensity = data.gridDensity;
+        if (data.thumbnailSize) prefs.thumbnailSize = data.thumbnailSize;
+        if (data.openNewTab) prefs.openNewTab = data.openNewTab === 'true';
+        if (data.previewFirst) prefs.previewFirst = data.previewFirst === 'true';
+        if (data.showAiContent) prefs.showAIContent = data.showAiContent === 'true';
+        if (data.minQuality) prefs.minQuality = data.minQuality;
+        if (data.minDuration) prefs.minDuration = Number(data.minDuration);
+        if (data.autoplayPreview) prefs.autoplayPreview = data.autoplayPreview === 'true';
+        if (data.previewDelay) prefs.previewDelay = Number(data.previewDelay);
+        prefs.engineSelectionSet = data.engineSelectionSet === 'true';
+        prefs.enabledEngines = data.enabledEngines ? data.enabledEngines.split(',').filter(Boolean) : [];
     }
-    var themeCookie = document.cookie.match(/(?:^|;\s*)theme=([^;]*)/);
-    if (themeCookie) prefs.theme = decodeURIComponent(themeCookie[1]);
+    prefs.theme = getTheme();
     return prefs;
 }
 
-// ============================================================================
-// Engine Selection
-// ============================================================================
-function selectAllEngines() {
-    document.querySelectorAll('input[name="engines"]').forEach(cb => cb.checked = true);
-}
-
-function selectNoneEngines() {
-    document.querySelectorAll('input[name="engines"]').forEach(cb => cb.checked = false);
-}
-
-function selectTier(maxTier) {
-    document.querySelectorAll('.tier').forEach((tier, index) => {
-        const checkboxes = tier.querySelectorAll('input[name="engines"]');
-        checkboxes.forEach(cb => cb.checked = (index + 1) <= maxTier);
-    });
-}
-
-// ============================================================================
-// Search Results Sorting/Filtering
-// ============================================================================
-// ============================================================================
-// Unified Filter Panel - Uses HTML5 details/summary for toggle
-// ============================================================================
-// Update filter count badge
-function updateFilterCount() {
-    var countEl = document.getElementById('filter-count');
-    if (!countEl) return;
-
-    var count = 0;
-    var selects = document.querySelectorAll('.filters-content select');
-    selects.forEach(function(select) {
-        if (select.value && select.value !== '') {
-            count++;
-        }
-    });
-
-    if (count > 0) {
-        countEl.textContent = count;
-        countEl.classList.remove('hidden');
-    } else {
-        countEl.classList.add('hidden');
-    }
-}
-
-// Handle filter changes - records the requested duration/quality/sort, then
-// (on the search-results page) re-runs the search server-side so the server
-// stays authoritative for the actual filtered/sorted set - AI.md PART 16
-// "JavaScript enhances, it does not enable". On the home page (no
-// #filters-form yet, no results to refetch), this only updates the count
-// badge; the values still submit natively with the main search form.
-function handleFilterChange() {
-    updateFilterCount();
-
-    var duration = document.getElementById('filter-duration');
-    var quality = document.getElementById('filter-quality');
-    var sort = document.getElementById('filter-sort');
-
-    if (duration) filterByDuration(duration.value);
-    if (quality) filterByQuality(quality.value);
-    // Source filter is now handled independently via updateSourceFilter()
-    if (sort) sortResults(sort.value);
-
-    if (document.getElementById('filters-form') && window.Vidveil && window.Vidveil.Search && window.Vidveil.Search.refetch) {
-        window.Vidveil.Search.refetch();
-    }
-}
-
-// Close filters when clicking outside (for compact mode)
-document.addEventListener('click', function(e) {
-    var panel = document.getElementById('filters-panel');
-    var toggle = document.getElementById('filters-toggle');
-    if (!panel || !toggle) return;
-
-    // Check if panel is in compact mode
-    if (!panel.classList.contains('filters-panel--compact')) return;
-
-    // If click is outside the panel, close it
-    if (!panel.contains(e.target)) {
-        var content = document.getElementById('filters-content');
-        if (content && content.classList.contains('expanded')) {
-            toggle.setAttribute('aria-expanded', 'false');
-            content.classList.remove('expanded');
-        }
-    }
-});
-
-// Export functions globally
-// Note: toggleFilters removed - using native HTML5 details/summary for toggle
-window.updateFilterCount = updateFilterCount;
-window.handleFilterChange = handleFilterChange;
-
-// Note: filterByDuration/filterByQuality/sortResults used by
-// handleFilterChange() above resolve to window.filterByDuration etc., which
-// the search-page IIFE assigns further down (window.filterByDuration =
-// searchFilterByDuration, etc.) before any filter-change event can fire.
-
 // Lazy loading: Uses native loading="lazy" attribute on images - no JS needed
-
-// ============================================================================
-// Keyboard Shortcuts
-// ============================================================================
-function setupKeyboardShortcuts() {
-    document.addEventListener('keydown', (e) => {
-        // Focus search on '/' key
-        if (e.key === '/' && document.activeElement.tagName !== 'INPUT') {
-            e.preventDefault();
-            const searchInput = document.querySelector('.search-form input');
-            if (searchInput) searchInput.focus();
-        }
-
-        // Clear search on Escape
-        if (e.key === 'Escape') {
-            const searchInput = document.querySelector('.search-form input');
-            if (searchInput && document.activeElement === searchInput) {
-                searchInput.blur();
-            }
-        }
-    });
-}
-
-// ============================================================================
-// Preferences Form
-// ============================================================================
-function setupPreferencesForm() {
-    const form = document.getElementById('preferences-form');
-    if (!form) return;
-
-    // If preferences.tmpl already set up the form, don't interfere
-    if (form.dataset.managed === 'true') return;
-
-    const prefs = getPreferences();
-
-    // Set form values from preferences
-    const themeSelect = document.getElementById('theme');
-    if (themeSelect) themeSelect.value = prefs.theme;
-
-    const gridDensitySelect = document.getElementById('grid-density');
-    if (gridDensitySelect) gridDensitySelect.value = prefs.gridDensity || 'default';
-
-    const thumbnailSizeSelect = document.getElementById('thumbnail-size');
-    if (thumbnailSizeSelect) thumbnailSizeSelect.value = prefs.thumbnailSize || 'medium';
-
-    const autoplayCheckbox = document.getElementById('autoplay-preview');
-    if (autoplayCheckbox) autoplayCheckbox.checked = prefs.autoplayPreview !== false;
-
-    const previewDelaySelect = document.getElementById('preview-delay');
-    if (previewDelaySelect) previewDelaySelect.value = prefs.previewDelay ?? 0;
-
-    const resultsSelect = document.getElementById('results-per-page');
-    // Cookie is server-authoritative (IDEA.md "Search Settings"); the server
-    // already rendered `selected` from it, so only fall back to localStorage.
-    if (resultsSelect) resultsSelect.value = getServerResultsPerPage(prefs.resultsPerPage);
-
-    const openNewTabCheckbox = document.getElementById('open-new-tab');
-    if (openNewTabCheckbox) openNewTabCheckbox.checked = prefs.openNewTab !== false;
-
-    const previewFirstCheckbox = document.getElementById('preview-first');
-    if (previewFirstCheckbox) previewFirstCheckbox.checked = prefs.previewFirst !== false;
-
-    const defaultDurationSelect = document.getElementById('default-duration');
-    if (defaultDurationSelect) defaultDurationSelect.value = prefs.defaultDuration || '';
-
-    const defaultSortSelect = document.getElementById('default-sort');
-    if (defaultSortSelect) defaultSortSelect.value = prefs.defaultSort || '';
-
-    const minDurationSelect = document.getElementById('min-duration');
-    if (minDurationSelect) minDurationSelect.value = prefs.minDuration ?? 600;
-
-    const torCheckbox = document.getElementById('use-tor');
-    if (torCheckbox) torCheckbox.checked = prefs.useTor || false;
-
-    // Restore engine selections from localStorage
-    if (prefs.engineSelectionSet || (prefs.enabledEngines && prefs.enabledEngines.length > 0)) {
-        document.querySelectorAll('input[name="engines"]').forEach(cb => {
-            cb.checked = prefs.enabledEngines.includes(cb.value);
-        });
-    }
-
-    // Handle form submission
-    form.addEventListener('submit', (e) => {
-        e.preventDefault();
-
-        const engines = [];
-        document.querySelectorAll('input[name="engines"]:checked').forEach(cb => {
-            engines.push(cb.value);
-        });
-
-        const newPrefs = {
-            theme: document.getElementById('theme')?.value || 'auto',
-            gridDensity: document.getElementById('grid-density')?.value || 'default',
-            thumbnailSize: document.getElementById('thumbnail-size')?.value || 'medium',
-            autoplayPreview: document.getElementById('autoplay-preview')?.checked ?? true,
-            previewDelay: parseInt(document.getElementById('preview-delay')?.value ?? 0),
-            resultsPerPage: parseInt(document.getElementById('results-per-page')?.value ?? 0),
-            openNewTab: document.getElementById('open-new-tab')?.checked ?? true,
-            previewFirst: document.getElementById('preview-first')?.checked ?? true,
-            defaultDuration: document.getElementById('default-duration')?.value || '',
-            defaultSort: document.getElementById('default-sort')?.value || '',
-            minDuration: parseInt(document.getElementById('min-duration')?.value ?? 600),
-            useTor: document.getElementById('use-tor')?.checked || false,
-            enabledEngines: engines,
-            engineSelectionSet: true
-        };
-
-        savePreferences(newPrefs);
-        setTheme(newPrefs.theme);
-        mirrorPreferencesToCookies(newPrefs);
-
-        showNotification('Preferences saved!', 'success');
-    });
-}
-
-// Mirrors the two server-authoritative preferences (IDEA.md "Search Settings":
-// resultsPerPage, openNewTab) into their cookies so the server can decide
-// pagination/link-target for both this JS client and any no-JS client that
-// later loads the same browser profile. Same pattern as the theme cookie
-// above (setTheme) — cookie name/values match resultsPerPageCookieName /
-// openNewTabCookieName in src/server/handler/handlers.go.
-function mirrorPreferencesToCookies(prefs) {
-    var maxAge = 31536000;
-    var secure = window.location.protocol === 'https:' ? '; Secure' : '';
-    // Engine selection is a client preference too. Store each enabled engine
-    // as a small cookie so it survives reloads and is available to the
-    // server-rendered preferences page's JavaScript enhancement.
-    if (Array.isArray(prefs.enabledEngines)) {
-        document.cookie.split(';').forEach(function(cookie) {
-            var name = cookie.split('=')[0].trim();
-            if (/^vidveil_pref_engine_[a-z0-9_]+$/.test(name)) {
-                document.cookie = name + '=; path=/; max-age=0; SameSite=Lax' + secure;
-            }
-        });
-        var engines = prefs.enabledEngines.filter(function(engine) {
-            return /^[a-z0-9_]{1,48}$/.test(engine);
-        }).sort();
-        document.cookie = 'vidveil_pref_engines=' + (engines.length ? engines.join('.') : 'none') + '; path=/; max-age=' + maxAge + '; SameSite=Lax' + secure;
-        document.cookie = 'vidveil_pref_engines_selected=1; path=/; max-age=' + maxAge + '; SameSite=Lax' + secure;
-    }
-    Object.keys(prefs).forEach(function(key) {
-        if (key === 'theme' || key === 'enabledEngines' || key === 'engines') return;
-        var value = prefs[key];
-        if (typeof value === 'boolean') value = value ? '1' : '0';
-        if (value === '') value = 'any';
-        value = String(value);
-        if (!/^[A-Za-z0-9_.-]{1,64}$/.test(value)) return;
-        document.cookie = preferenceCookieName(key) + '=' + encodeURIComponent(value) + '; path=/; max-age=' + maxAge + '; SameSite=Lax' + secure;
-    });
-}
-
-// ============================================================================
-// Notifications
-// ============================================================================
-function showNotification(message, type = 'info') {
-    // Remove existing notifications
-    document.querySelectorAll('.notification').forEach(n => n.remove());
-
-    // Create notification element - styles are in common.css per AI.md PART 16
-    const notification = document.createElement('div');
-    notification.className = `notification notification-${type}`;
-    notification.textContent = message;
-
-    document.body.appendChild(notification);
-
-    setTimeout(() => {
-        notification.classList.add('notification-slide-out');
-        setTimeout(() => notification.remove(), 300);
-    }, 3000);
-}
 
 // ============================================================================
 // API Helpers
@@ -597,116 +283,23 @@ function apiURL(path) {
     return base + (path.charAt(0) === '/' ? path : '/' + path);
 }
 
-// Read the csrf_token cookie for the CSRF double-submit pattern (AI.md PART 16)
-function getCsrfToken() {
-    var match = document.cookie.match(/(?:^|;\s*)csrf_token=([^;]*)/);
-    return match ? decodeURIComponent(match[1]) : '';
-}
-
-async function fetchAPI(endpoint, options = {}) {
-    try {
-        var method = (options.method || 'GET').toUpperCase();
-        // Add X-CSRF-Token header on non-GET/HEAD/OPTIONS requests (AI.md PART 16 CSRF)
-        var csrfHeaders = {};
-        if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS') {
-            csrfHeaders['X-CSRF-Token'] = getCsrfToken();
-        }
-        const requestOptions = {
-            ...options,
-            headers: {
-                'Content-Type': 'application/json',
-                ...csrfHeaders,
-                ...options.headers
-            }
-        };
-        var apiPath = endpoint.replace(/^\/v1(?=\/|$)/, '');
-        let response = await fetch(apiURL(apiPath), requestOptions);
-
-        if (!response.ok) {
-            if (!response.ok) throw new Error(`API error: ${response.status}`);
-        }
-
-        const payload = await response.json();
-        return payload && payload.ok === true && Object.prototype.hasOwnProperty.call(payload, 'data') ? payload.data : payload;
-    } catch (error) {
-        console.error('API request failed:', error);
-        throw error;
-    }
-}
-
-async function getEngineCount() {
-    try {
-        const data = await fetchAPI('/engines');
-        return data.engines?.length || 43;
-    } catch {
-        return 43; // Default fallback
-    }
-}
-
 // ============================================================================
 // Initialize
 // ============================================================================
-document.addEventListener('DOMContentLoaded', async function() {
-    document.querySelectorAll('[data-copy-owner-token]').forEach(function(button) {
-        button.addEventListener('click', async function() {
-            var token = button.closest('[data-token-card]')?.querySelector('[data-owner-token-value]');
-            var status = button.parentElement?.querySelector('[role="status"]');
-            if (!token || !status) return;
-            try {
-                if (navigator.clipboard && window.isSecureContext) {
-                    await navigator.clipboard.writeText(token.textContent);
-                } else {
-                    var selection = window.getSelection();
-                    var range = document.createRange();
-                    range.selectNodeContents(token);
-                    selection.removeAllRanges();
-                    selection.addRange(range);
-                    if (!document.execCommand('copy')) throw new Error('copy failed');
-                    selection.removeAllRanges();
-                }
-                status.textContent = button.dataset.copySuccess;
-            } catch (error) {
-                status.textContent = button.dataset.copyFailed;
-            }
-        });
-    });
-
+document.addEventListener('DOMContentLoaded', function() {
     // Set theme
-    setTheme(getTheme());
-
-    // Setup theme selector if present. The preferences page manages its own
-    // #theme select (live preview + persist on save), so skip binding there to
-    // avoid a duplicate change listener that would persist before the user saves.
-    const themeSelect = document.getElementById('theme');
-    if (themeSelect && !document.getElementById('preferences-form')) {
-        themeSelect.value = getTheme();
-        themeSelect.addEventListener('change', function() {
-            setTheme(this.value);
-        });
-    }
+    updateMetaThemeColor(getTheme());
+    initHealthzAutoRefresh();
 
     // Lazy loading uses native loading="lazy" attribute - no JS setup needed
-
-    // Setup keyboard shortcuts
-    setupKeyboardShortcuts();
-
-    // Setup preferences form
-    setupPreferencesForm();
-
-    // Update engine count on home page
-    const engineCountEl = document.getElementById('engine-count');
-    if (engineCountEl) {
-        const count = await getEngineCount();
-        engineCountEl.textContent = count;
-    }
 
     // Animation styles are now in common.css per AI.md PART 16
 
     // Initialize home page features
-    initHomePage();
+    window.Vidveil.Home.init();
 
     // Initialize search page features
-    initSearchPage();
+    window.Vidveil.Search.init();
 });
 
 // ============================================================================
@@ -759,7 +352,7 @@ function showToast(message, type) {
     closeBtn.className = 'toast-close';
     closeBtn.setAttribute('data-action', 'close-toast');
     closeBtn.setAttribute('aria-label', i18n.close || '');
-    closeBtn.innerHTML = '&times;';
+    closeBtn.textContent = '×';
     toast.appendChild(iconSpan);
     toast.appendChild(msgSpan);
     toast.appendChild(closeBtn);
@@ -792,12 +385,6 @@ function dismissToast(toast) {
     setTimeout(function() { toast.remove(); }, 300);
 }
 
-function dismissAllToasts() {
-    var container = document.getElementById('toast-container');
-    if (!container) return;
-    Array.prototype.slice.call(container.children).forEach(dismissToast);
-}
-
 // Escape dismisses the topmost (newest) toast per AI.md PART 16
 document.addEventListener('keydown', function(e) {
     if (e.key === 'Escape') {
@@ -807,11 +394,6 @@ document.addEventListener('keydown', function(e) {
         }
     }
 });
-
-function showSuccess(msg) { showToast(msg, 'success'); }
-function showError(msg) { showToast(msg, 'error'); }
-function showWarning(msg) { showToast(msg, 'warning'); }
-function showInfo(msg) { showToast(msg, 'info'); }
 
 // Reads the #app-i18n data island rendered by partial/public/head.tmpl on every page.
 function getAppI18n() {
@@ -824,292 +406,7 @@ function getAppI18n() {
     }
 }
 
-// Body scroll lock while a modal is open per AI.md PART 16 "Modals".
-// The dialog 'close' event does not bubble, so the release listener is
-// registered in the capture phase on document.
-function lockBodyScroll() {
-    document.body.classList.add('modal-open');
-}
-
-function unlockBodyScroll() {
-    if (!document.querySelector('dialog[open]')) {
-        document.body.classList.remove('modal-open');
-    }
-}
-
-document.addEventListener('close', function(e) {
-    if (e.target && e.target.tagName === 'DIALOG') unlockBodyScroll();
-}, true);
-
-// Confirmation modal per AI.md PART 16 & PART 31 (A11Y)
-var confirmModalCounter = 0;
-function showConfirm(message, onConfirm, onCancel) {
-    var id = 'confirm-modal-' + (++confirmModalCounter);
-    var i18n = getAppI18n();
-    var modal = document.createElement('dialog');
-    // Native dialogs use the top layer and must not inherit the legacy
-    // overlay class, whose hidden state is controlled by `.modal.show`.
-    modal.className = 'modal-dialog confirm-modal';
-    modal.setAttribute('role', 'dialog');
-    modal.setAttribute('aria-modal', 'true');
-    modal.setAttribute('aria-labelledby', id + '-title');
-    modal.setAttribute('aria-describedby', id + '-desc');
-    modal.innerHTML = '<div class="modal-header">' +
-        '<h3 class="modal-title" id="' + id + '-title"></h3>' +
-        '<button type="button" class="modal-close"></button>' +
-        '</div>' +
-        '<div class="modal-body"><p id="' + id + '-desc"></p></div>' +
-        '<div class="modal-footer">' +
-        '<button type="button" class="btn btn-secondary cancel-btn"></button>' +
-        '<button type="button" class="btn btn-primary confirm-btn"></button>' +
-        '</div>';
-    // Labels set via textContent/aria-label so they can never inject HTML
-    modal.querySelector('.modal-title').textContent = i18n.modalConfirmTitle || '';
-    modal.querySelector('.modal-close').setAttribute('aria-label', i18n.close || '');
-    modal.querySelector('.modal-close').textContent = '×';
-    modal.querySelector('.cancel-btn').textContent = i18n.cancel || '';
-    modal.querySelector('.confirm-btn').textContent = i18n.confirm || '';
-    // Message set via textContent so it can never inject HTML
-    modal.querySelector('#' + id + '-desc').textContent = message;
-    document.body.appendChild(modal);
-    var triggerElement = document.activeElement;
-    modal.showModal();
-    lockBodyScroll();
-    // Focus on confirm button per PART 31 (first focusable element)
-    modal.querySelector('.confirm-btn').focus();
-
-    function closeModal(callback) {
-        modal.close();
-        modal.remove();
-        unlockBodyScroll();
-        // Return focus to trigger element per PART 31
-        if (triggerElement && triggerElement.focus) {
-            triggerElement.focus();
-        }
-        if (callback) callback();
-    }
-
-    modal.querySelector('.modal-close').onclick = function() { closeModal(onCancel); };
-    modal.querySelector('.cancel-btn').onclick = function() { closeModal(onCancel); };
-    modal.querySelector('.confirm-btn').onclick = function() { closeModal(onConfirm); };
-    modal.addEventListener('cancel', function() { closeModal(onCancel); });
-    // Backdrop click closes the dialog per AI.md PART 16 — the ::backdrop is
-    // part of the <dialog> element itself, so a click whose target is the
-    // dialog (not its content) landed outside the modal box.
-    modal.addEventListener('click', function(e) {
-        if (e.target === modal) closeModal(onCancel);
-    });
-}
-
-// ============================================================================
-// Download Privacy Warning (IDEA.md: one-time warning for direct downloads)
-// ============================================================================
-var DOWNLOAD_WARNING_KEY = 'vidveil_download_warning_dismissed';
-
-function isDownloadWarningDismissed() {
-    try {
-        return localStorage.getItem(DOWNLOAD_WARNING_KEY) === 'true';
-    } catch (e) {
-        return false;
-    }
-}
-
-function dismissDownloadWarning() {
-    try {
-        localStorage.setItem(DOWNLOAD_WARNING_KEY, 'true');
-    } catch (e) {}
-}
-
-function handleDownloadClick(event, downloadUrl) {
-    if (isDownloadWarningDismissed()) {
-        return true; // Allow navigation
-    }
-    event.preventDefault();
-    event.stopPropagation();
-    showConfirm(
-        'Downloads connect directly to the source site, which exposes your IP address. ' +
-        'Consider using a VPN or Tor Browser for privacy. This warning will not be shown again.',
-        function() {
-            dismissDownloadWarning();
-            window.open(downloadUrl, '_blank', 'noopener,noreferrer');
-        }
-    );
-    return false;
-}
-
-// ============================================================================
-// Favorites are server-owned resources. The owner cookie authorizes browser
-// forms; browser enhancements use the same-origin page route and HttpOnly
-// owner cookie rather than exposing bearer credentials to JavaScript.
-// ============================================================================
-(function() {
-    'use strict';
-    var cache = null;
-    var loadPromise = null;
-    function normalize(list) {
-        var i18n = getAppI18n();
-        return (list || []).map(function(f) {
-            return {
-                id: f.id,
-                url: f.url,
-                title: f.title || i18n.searchCardUntitled || 'Untitled',
-                thumbnail: f.thumbnail || '',
-                preview_url: f.preview_url || '',
-                source: f.source || ''
-            };
-        });
-    }
-
-    function loadFromDataIsland() {
-        var el = document.getElementById('favorites-data');
-        if (!el) {
-            return null;
-        }
-        try {
-            return normalize(JSON.parse(el.textContent || '[]'));
-        } catch (e) {
-            return null;
-        }
-    }
-
-    function webFavoritesRequest(method, fields) {
-        var body = new URLSearchParams(fields || {});
-        var headers = {'Accept': 'application/json'};
-        var csrf = getCsrfToken();
-        if (csrf) {
-            headers['X-CSRF-Token'] = csrf;
-            body.set('csrf_token', csrf);
-        }
-        return fetch('/favorites', {
-            method: method,
-            credentials: 'same-origin',
-            headers: headers,
-            body: method === 'GET' ? undefined : body
-        }).then(function(response) {
-            if (!response.ok) {
-                throw new Error('Favorites request failed: ' + response.status);
-            }
-            return response.json();
-        }).then(function(payload) {
-            if (!payload || payload.ok !== true) {
-                throw new Error('Favorites request returned an invalid response');
-            }
-            return payload.data || {};
-        });
-    }
-
-    function refresh() {
-        loadPromise = webFavoritesRequest('GET').then(function(data) {
-            cache = normalize(data.favorites);
-            return cache;
-        }).catch(function() {
-            cache = cache || [];
-            return cache;
-        });
-        return loadPromise;
-    }
-
-    function ensureLoaded() {
-        if (cache) {
-            return Promise.resolve(cache);
-        }
-        var island = loadFromDataIsland();
-        if (island) {
-            cache = island;
-            return Promise.resolve(cache);
-        }
-        if (loadPromise) {
-            return loadPromise;
-        }
-        return refresh();
-    }
-
-    function isFavorite(url) {
-        return !!(cache && cache.some(function(f) { return f.url === url; }));
-    }
-
-    function findByUrl(url) {
-        return cache ? cache.find(function(f) { return f.url === url; }) : null;
-    }
-
-    function add(video) {
-        var i18n = getAppI18n();
-        var fields = {
-            url: video.url,
-            title: video.title || i18n.searchCardUntitled || 'Untitled',
-            description: video.description || '',
-            thumbnail: video.thumbnail || '',
-            preview_url: video.preview_url || '',
-            source: video.source || ''
-        };
-        // Browser mutations use the same-origin page route so the server sets
-        // and reads the HttpOnly owner cookie. /api/** stays Bearer-only.
-        return webFavoritesRequest('POST', fields).then(function() {
-            return refresh();
-        });
-    }
-
-    function removeByUrl(url) {
-        var existing = findByUrl(url);
-        if (!existing) {
-            return Promise.resolve();
-        }
-        return webFavoritesRequest('POST', {_method: 'DELETE', id: String(existing.id)}).then(function() {
-            return refresh();
-        });
-    }
-
-    function removeById(id) {
-        return webFavoritesRequest('POST', {_method: 'DELETE', id: String(id)}).then(function() {
-            return refresh();
-        });
-    }
-
-    function clear() {
-        return webFavoritesRequest('POST', {_method: 'DELETE'}).then(function() {
-            return refresh();
-        });
-    }
-
-    function toggle(video) {
-        if (isFavorite(video.url)) {
-            return removeByUrl(video.url).then(function() { return false; });
-        }
-        return add(video).then(function() { return true; });
-    }
-
-    // Export to Vidveil namespace
-    window.Vidveil = window.Vidveil || {};
-    window.Vidveil.Favorites = {
-        ensureLoaded: ensureLoaded,
-        isFavorite: isFavorite,
-        toggle: toggle,
-        add: add,
-        removeByUrl: removeByUrl,
-        removeById: removeById,
-        clear: clear,
-        refresh: refresh
-    };
-
-    document.addEventListener('DOMContentLoaded', function() {
-        // The favorites page already contains the authoritative server
-        // rendering. Hydrate the client cache from its data island without
-        // rebuilding the cards; JavaScript should not be able to blank a
-        // working no-JS page during initial load.
-        var island = loadFromDataIsland();
-        if (island) {
-            cache = island;
-            return;
-        }
-        ensureLoaded().then(function(list) {
-            if (typeof window.renderFavoritesGrid === 'function') {
-                window.renderFavoritesGrid(list);
-            }
-        });
-    });
-})();
-
-// ============================================================================
+// IDEA.md JavaScript feature: live search autocomplete, 152 code lines.
 // Autocomplete System - Reusable for all search inputs
 // ============================================================================
 (function() {
@@ -1151,40 +448,24 @@ function handleDownloadClick(event, downloadUrl) {
                 hide();
                 return;
             }
-            var html = state.suggestions.map(function(s, i) {
-                var cls = 'autocomplete-item' + (i === state.selectedIndex ? ' selected' : '');
+            var fragment = document.createDocumentFragment();
+            state.suggestions.forEach(function(suggestion, index) {
+                var isBang = state.suggestionType === 'bang' || state.suggestionType === 'bang_start';
+                var type = isBang ? 'bang' : ((suggestion.type || 'search') === 'performer' ? 'performer' : 'search');
+                var template = document.getElementById('autocomplete-' + type + '-template');
+                if (!template) return;
+                var item = template.content.firstElementChild.cloneNode(true);
+                item.dataset.index = String(index);
+                item.classList.toggle('selected', index === state.selectedIndex);
                 if (state.suggestionType === 'bang' || state.suggestionType === 'bang_start') {
-                    // Bang suggestions (engine shortcuts)
-                    return '<div class="' + cls + '" data-index="' + i + '" role="option">' +
-                           '<svg class="autocomplete-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>' +
-                           '<span class="bang-code">' + escapeHtmlUtil(s.short_code || s.Bang || '') + '</span>' +
-                           '<span class="bang-name">' + escapeHtmlUtil(s.display_name || s.EngineName || '') + '</span>' +
-                           '</div>';
+                    item.querySelector('.bang-code').textContent = suggestion.short_code || suggestion.Bang || '';
+                    item.querySelector('.bang-name').textContent = suggestion.display_name || suggestion.EngineName || '';
                 } else {
-                    // Search or performer suggestions
-                    var term = s.term || s.Term || s;
-                    var suggType = s.type || 'search';
-                    var icon = '';
-                    var typeLabel = '';
-
-                    if (suggType === 'performer') {
-                        // Performer icon (person silhouette)
-                        icon = '<svg class="autocomplete-icon autocomplete-icon--performer" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>';
-                        typeLabel = '<span class="suggestion-type suggestion-type--performer">performer</span>';
-                    } else {
-                        // Search icon (magnifying glass)
-                        icon = '<svg class="autocomplete-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg>';
-                        typeLabel = '';
-                    }
-
-                    return '<div class="' + cls + '" data-index="' + i + '" role="option">' +
-                           icon +
-                           '<span class="search-term">' + escapeHtmlUtil(term) + '</span>' +
-                           typeLabel +
-                           '</div>';
+                    item.querySelector('.search-term').textContent = suggestion.term || suggestion.Term || suggestion;
                 }
-            }).join('');
-            dropdown.innerHTML = html;
+                fragment.appendChild(item);
+            });
+            dropdown.replaceChildren(fragment);
             show();
         }
 
@@ -1298,7 +579,7 @@ function handleDownloadClick(event, downloadUrl) {
 
     // Global click handler to hide all dropdowns
     document.addEventListener('click', function(e) {
-        if (!e.target.closest('.search-wrapper')) {
+        if (!e.target.closest('.search-wrapper, .search-form-row')) {
             autocompleteInstances.forEach(function(inst) { inst.hide(); });
         }
     });
@@ -1311,22 +592,22 @@ function handleDownloadClick(event, downloadUrl) {
 })();
 
 // ============================================================================
+// IDEA.md JavaScript feature: private recent searches, 122 code lines.
 // Home Page Functions
 // ============================================================================
 (function() {
     'use strict';
 
     var homeHistoryDiv = null;
-    var homeAutocomplete = null;
 
     function initHomePage() {
-        var homeInput = document.getElementById('search-input');
+        var homeInput = document.getElementById('homepage-search-q');
         homeHistoryDiv = document.querySelector('[data-home-history]');
 
         if (!homeInput) return; // Not on home page
 
         // Setup autocomplete for home search
-        homeAutocomplete = setupAutocomplete('search-input', 'autocomplete-dropdown');
+        setupAutocomplete('homepage-search-q', 'autocomplete-dropdown');
 
         // Render history on page load
         renderHomeSearchHistory();
@@ -1427,8 +708,8 @@ function handleDownloadClick(event, downloadUrl) {
 
         var history = getHomeSearchHistory();
         if (history.length === 0) {
-            homeHistoryDiv.innerHTML = '';
-            homeHistoryDiv.style.display = 'none';
+            homeHistoryDiv.replaceChildren();
+            homeHistoryDiv.classList.remove('is-visible');
             return;
         }
 
@@ -1444,100 +725,136 @@ function handleDownloadClick(event, downloadUrl) {
         });
         history = deduped;
 
-        var i18n = getAppI18n();
-        var historyLabel = escapeHtmlUtil(i18n.recentSearches || '');
-        var clearLabel = escapeHtmlUtil(i18n.clearHistory || '');
-        var deleteLabel = escapeHtmlUtil(i18n.deleteItem || '');
-        var html = '<div class="history-header"><span class="history-label">' + historyLabel + '</span><button type="button" data-action="home-clear-history" class="history-clear" aria-label="' + clearLabel + '">' + clearLabel + '</button></div>';
-        html += '<div class="history-items">';
-
+        var historyTemplate = document.getElementById('home-history-template');
+        var itemTemplate = document.getElementById('home-history-item-template');
+        if (!historyTemplate || !itemTemplate) return;
+        var fragment = historyTemplate.content.cloneNode(true);
+        var itemsContainer = fragment.querySelector('.history-items');
         history.slice(0, 8).forEach(function(item) {
-            html += '<div class="history-item">';
-            html += '<a href="/search?q=' + encodeURIComponent(item.query) + '" class="history-link" data-action="search-spinner">' + escapeHtmlUtil(item.query) + '</a>';
-            html += '<span class="history-time">' + formatTimeAgo(item.timestamp) + '</span>';
-            html += '<button type="button" data-action="home-remove-history" data-query="' + escapeHtmlUtil(item.query) + '" class="history-remove" aria-label="' + deleteLabel + '">×</button>';
-            html += '</div>';
+            var itemFragment = itemTemplate.content.cloneNode(true);
+            var link = itemFragment.querySelector('.history-link');
+            var time = itemFragment.querySelector('.history-time');
+            var remove = itemFragment.querySelector('[data-action="home-remove-history"]');
+            link.href = '/search?' + new URLSearchParams({q: item.query}).toString();
+            link.textContent = item.query;
+            time.textContent = formatTimeAgo(item.timestamp);
+            remove.dataset.query = item.query;
+            itemsContainer.appendChild(itemFragment);
         });
-
-        html += '</div>';
-        homeHistoryDiv.innerHTML = html;
-        homeHistoryDiv.style.display = 'block';
-    }
-
-    // Show spinner when clicking search history link
-    function showSearchSpinner(link, event) {
-        // Change link text to spinner
-        link.innerHTML = '<span class="btn-spinner"></span> ' + getAppI18n().searchSearching;
-        link.classList.add('searching');
-        // Allow navigation to continue
-        return true;
-    }
-
-    window.showSearchSpinner = showSearchSpinner;
-
-    // Export history to JSON file
-    function exportHistory() {
-        var data = JSON.stringify(getHomeSearchHistory(), null, 2);
-        var blob = new Blob([data], {type: 'application/json'});
-        var url = URL.createObjectURL(blob);
-        var a = document.createElement('a');
-        a.href = url;
-        a.download = 'vidveil-history.json';
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        URL.revokeObjectURL(url);
-        showSuccess('History exported');
-    }
-
-    // Import history from JSON file
-    function importHistory(file) {
-        var reader = new FileReader();
-        reader.onload = function(e) {
-            try {
-                var imported = JSON.parse(e.target.result);
-                if (Array.isArray(imported)) {
-                    localStorage.setItem('vidveil_history', JSON.stringify(imported));
-                    showSuccess('History imported (' + imported.length + ' items)');
-                    renderHomeSearchHistory();
-                } else {
-                    showError('Invalid file format');
-                }
-            } catch (err) {
-                showError('Failed to parse file');
-            }
-        };
-        reader.readAsText(file);
+        homeHistoryDiv.replaceChildren(fragment);
+        homeHistoryDiv.classList.add('is-visible');
     }
 
     // Export home functions
-    window.initHomePage = initHomePage;
     window.handleSearchSubmit = handleSearchSubmit;
     window.Vidveil = window.Vidveil || {};
     window.Vidveil.Home = {
         clearHistory: clearHomeSearchHistory,
+        init: initHomePage,
         removeFromHistory: removeFromHomeHistory,
         saveToHistory: saveHomeSearchToHistory,
-        getHistory: getHomeSearchHistory,
-        exportHistory: exportHistory,
-        importHistory: importHistory
     };
-    window.clearSearchHistory = clearHomeSearchHistory;
-    window.removeFromHistory = removeFromHomeHistory;
 })();
 
+// IDEA.md JavaScript feature: video previews, 78 code lines.
+// Video preview playback is an IDEA-required enhancement: HTML and CSS cannot
+// start and stop media in response to hover or swipe gestures.
+function setupVideoPreview(card) {
+    var container = card.querySelector('.thumb-container[data-preview]');
+    if (!container || container.dataset.previewReady === 'true') return;
+    var video = container.querySelector('.thumb-preview');
+    var image = container.querySelector('.thumb-static');
+    if (!video || !image) return;
+
+    container.dataset.previewReady = 'true';
+    var prefs = getPreferences();
+    var delay = parseInt(prefs.previewDelay, 10);
+    if (Number.isNaN(delay)) delay = 0;
+    var timer;
+    var playing = false;
+    var failed = false;
+    var startX = 0;
+    var startY = 0;
+    var swiped = false;
+
+    function stop() {
+        clearTimeout(timer);
+        video.classList.remove('is-previewing');
+        image.classList.remove('is-previewing');
+        video.pause();
+        video.currentTime = 0;
+        playing = false;
+    }
+
+    function start() {
+        if (failed || playing) return;
+        video.hidden = false;
+        video.classList.add('is-previewing');
+        image.classList.add('is-previewing');
+        playing = true;
+        video.play().catch(function() {
+            failed = true;
+            stop();
+            video.hidden = true;
+            container.removeAttribute('data-preview');
+        });
+    }
+
+    video.addEventListener('error', function() {
+        failed = true;
+        video.hidden = true;
+        container.removeAttribute('data-preview');
+    });
+
+    if (prefs.autoplayPreview !== false) {
+        container.addEventListener('pointerenter', function(event) {
+            if (event.pointerType === 'mouse') timer = setTimeout(start, Math.max(0, delay));
+        });
+        container.addEventListener('pointerleave', function(event) {
+            if (event.pointerType === 'mouse') stop();
+        });
+    }
+
+    container.addEventListener('pointerdown', function(event) {
+        if (event.pointerType !== 'touch') return;
+        startX = event.clientX;
+        startY = event.clientY;
+        swiped = false;
+    }, {passive: true});
+    container.addEventListener('pointerup', function(event) {
+        if (event.pointerType !== 'touch') return;
+        var dx = event.clientX - startX;
+        var dy = Math.abs(event.clientY - startY);
+        if (dy >= 50 || Math.abs(dx) < 50) return;
+        event.preventDefault();
+        swiped = true;
+        if (dx > 0) {
+            start();
+            timer = setTimeout(stop, 8000);
+        } else {
+            stop();
+        }
+    });
+    container.addEventListener('click', function(event) {
+        if (!swiped && !playing) return;
+        event.preventDefault();
+        event.stopPropagation();
+        swiped = false;
+        if (playing) stop();
+    });
+}
+
 // ============================================================================
+// IDEA.md JavaScript feature: streamed search and infinite loading, 503 code lines.
 // Search Page Functions
 // ============================================================================
 (function() {
     'use strict';
 
     var searchQuery = '';
-    var RESULTS_PER_BATCH = 20;
     var allResults = [];
     var totalResults = 0;
     var resultCountFormats = [];
-    var displayedCount = 0;
     // True while a refetchSearchResults() background update is in flight and
     // the still-visible #video-grid content is the OLD (pre-refetch) result
     // set. The grid is only wiped once new data actually arrives (AI.md PART
@@ -1553,20 +870,17 @@ function handleDownloadClick(event, downloadUrl) {
     // back/forward, which is what made the back button "reload results" or
     // transiently show "no results found" mid-refetch.
     var activeEventSource = null;
-    var enginesCompleted = 0;
     // Live tracker, used only while streaming (isSearching)
     var enginesWithResults = new Set();
     // Total engines queried, from the SSE 'done' payload
     var enginesTotal = 0;
     // Authoritative final count, from the SSE 'done' payload
     var enginesWithResultsFinal = null;
-    var sourcesSet = new Set();
     var searchCurrentDurationFilter = '';
     var searchCurrentQualityFilter = '';
     var searchCurrentSourceFilters = new Set(); // Multiple sources allowed
     var searchCurrentSort = '';
     var searchPreviewFirst = false; // Sort priority, not exclusive filter
-    var isTouchDevice = 'ontouchstart' in window || navigator.maxTouchPoints > 0;
     var currentPage = 1;
     var isLoadingMore = false;
     var hasMoreResults = true;
@@ -1610,10 +924,6 @@ function handleDownloadClick(event, downloadUrl) {
         return formatted;
     }
 
-    function formatResultCount(count, displayText) {
-        return fmtI18n(getSearchI18n().resultsCount, formatResultNumber(count, displayText));
-    }
-
     function formatFallbackNumber(value) {
         var locale = document.documentElement.lang || undefined;
         try {
@@ -1621,12 +931,6 @@ function handleDownloadClick(event, downloadUrl) {
         } catch (e) {
             return String(value);
         }
-    }
-
-    function formatSearchNumber(value) {
-        if (!Number.isInteger(value) || value < 0) return String(value);
-        var formatted = resultCountFormats[value];
-        return typeof formatted === 'string' ? formatted : formatFallbackNumber(value);
     }
 
     function initSearchPage() {
@@ -1661,42 +965,10 @@ function handleDownloadClick(event, downloadUrl) {
         var minDuration = parseInt(userPrefs.minDuration) || 0;
 
         // Apply grid density and thumbnail size (skip default values as they use base CSS)
-        var grid = document.getElementById('video-grid');
-        if (grid) {
-            if (userPrefs.gridDensity && userPrefs.gridDensity !== 'default') {
-                grid.classList.add('grid-' + userPrefs.gridDensity);
-            }
-            if (userPrefs.thumbnailSize && userPrefs.thumbnailSize !== 'medium') {
-                grid.classList.add('thumbs-' + userPrefs.thumbnailSize);
-            }
-        }
+        document.querySelectorAll('#video-grid .video-card').forEach(setupVideoPreview);
 
-        // Apply default filters from preferences. Preview-first, duration,
-        // quality, and sort are server-authoritative search options (AI.md
-        // PART 16), and their defaults are stored in app preference cookies.
-        // A saved default takes effect
-        // through an in-place refetch when it was not applied during rendering. A
-        // saved default takes effect via an in-place refetch (same request
-        // parseResultFilterOptions/SearchWithOperators would apply from a
-        // real query param) - never a full-page navigation, which was
-        // causing a visible second page load (grid reset, scroll jump,
-        // "in Xms" flicker) on every search that had a saved default.
         searchPreviewFirst = searchMeta.dataset.previewFirst === 'true';
-        var previewCheckbox = document.getElementById('filter-preview-first');
-        if (previewCheckbox) previewCheckbox.checked = searchPreviewFirst;
         var urlParams = new URLSearchParams(window.location.search);
-        var missingDefaults = new URLSearchParams();
-        var preferencesAppliedByServer = searchMeta.dataset.preferencesApplied === 'true';
-        if (!preferencesAppliedByServer && userPrefs.defaultDuration && !urlParams.has('duration')) {
-            missingDefaults.set('duration', userPrefs.defaultDuration);
-        }
-        if (!preferencesAppliedByServer && userPrefs.defaultSort && !urlParams.has('sort')) {
-            missingDefaults.set('sort', userPrefs.defaultSort);
-        }
-        var hasMissingDefaults = [...missingDefaults.keys()].length > 0;
-        if (hasMissingDefaults) {
-            missingDefaults.forEach(function(value, key) { urlParams.set(key, value); });
-        }
         searchCurrentDurationFilter = urlParams.has('duration') ? (urlParams.get('duration') || '') : (searchMeta.dataset.filterDuration || '');
         searchCurrentQualityFilter = urlParams.has('quality') ? (urlParams.get('quality') || '') : (searchMeta.dataset.filterQuality || '');
         searchCurrentSort = urlParams.has('sort') ? (urlParams.get('sort') || '') : (searchMeta.dataset.filterSort || '');
@@ -1711,85 +983,14 @@ function handleDownloadClick(event, downloadUrl) {
         if (searchQuery) {
             searchSessionID = searchMeta.dataset.searchSession || generateSearchSessionID();
             saveSearchPageHistory(searchQuery);
-            if (hasMissingDefaults) {
-                // The page the server rendered didn't have these defaults
-                // applied yet - refetch once, in place, with them included.
-                refetchSearchResults();
-            } else if (!hydrateServerResults()) {
-                // Hydrate from the server-rendered inline payload (no second
-                // search). If it is missing, fetch from the server using the
-                // selected sort mode instead of sorting records in the browser.
-                if (searchCurrentSort || searchPreviewFirst) {
-                    fallbackToJSONSearch();
-                } else {
-                    streamResults(minDuration);
-                }
+            pendingGridSwap = true;
+            allResults = [];
+            if (searchCurrentSort || searchPreviewFirst) {
+                fallbackToJSONSearch();
+            } else {
+                streamResults(minDuration);
             }
         }
-    }
-
-    // Enhance the server-rendered first page: read the inline JSON payload the
-    // server already computed and rebuild richer cards (preview hover,
-    // favorites, and display attributes). No network round-trip — the search
-    // ran once, server-side. Returns false when no payload is present (e.g. an
-    // old cached page) so the caller can fetch the result set from the server.
-    function hydrateServerResults() {
-        var dataEl = document.getElementById('search-results-data');
-        if (!dataEl) return false;
-
-        var serverResults;
-        try {
-            serverResults = JSON.parse(dataEl.textContent || '[]');
-        } catch (e) {
-            return false;
-        }
-        if (!Array.isArray(serverResults)) return false;
-
-        var searchI18n = getSearchI18n();
-        resultCountFormats = Array.isArray(searchI18n.resultCountFormats) ? searchI18n.resultCountFormats.slice() : [];
-
-        isSearching = false;
-        hideSearchElement('initial-loading');
-
-        // Replace the plain no-JS cards with enhanced cards built from the payload.
-        var grid = document.getElementById('video-grid');
-        if (grid) grid.innerHTML = '';
-
-        if (serverResults.length === 0) {
-            showNoResultsMessage();
-            hasMoreResults = false;
-            showSearchElement('search-meta');
-            announce(getSearchI18n().noResults);
-            updateSearchStatus();
-            return true;
-        }
-
-        hideNoResultsMessage();
-        showSearchElement('search-meta');
-        showSearchElement('filters');
-
-        for (var i = 0; i < serverResults.length; i++) {
-            var r = serverResults[i];
-            allResults.push(r);
-            var source = r.source || '';
-            if (source) enginesWithResults.add(source);
-            addResultCard(r);
-            if (source && !sourcesSet.has(source)) {
-                sourcesSet.add(source);
-                addSourceCheckbox(source, r.source_display || source);
-            }
-        }
-
-        var countEl = document.getElementById('result-count');
-        if (countEl) countEl.textContent = formatResultNumber(totalResults);
-
-        // The server rendered this page; infinite scroll fetches subsequent
-        // pages using the selected server-side search path.
-        setupInfiniteScroll();
-        announce(formatResultCount(totalResults));
-        initRelatedSearchesToggle();
-        updateSearchStatus();
-        return true;
     }
 
     function streamResults(minDuration) {
@@ -1883,37 +1084,32 @@ function handleDownloadClick(event, downloadUrl) {
                     if (pendingGridSwap) {
                         pendingGridSwap = false;
                         var staleGrid = document.getElementById('video-grid');
-                        if (staleGrid) staleGrid.innerHTML = '';
+                        if (staleGrid) staleGrid.replaceChildren();
                         var staleCountEl = document.getElementById('result-count');
                         if (staleCountEl) staleCountEl.textContent = formatResultNumber(0);
                     }
                     showNoResultsMessage();
                     hasMoreResults = false;
                     // A11Y: Announce no results to screen readers
-                    announce(getSearchI18n().noResults);
                 } else {
                     hideNoResultsMessage();
                     // Setup infinite scroll after initial results load
                     setupInfiniteScroll();
                     // Apply default filters from preferences
                     // A11Y: Announce result count to screen readers
-                    announce(formatResultCount(totalResults));
                     // Related searches are server-rendered — just add show-more toggle
-                    initRelatedSearchesToggle();
                 }
                 return;
             }
 
             // Engine completed
             if (data.done) {
-                enginesCompleted++;
                 updateSearchStatus();
                 return;
             }
 
             // Error from engine
             if (data.error) {
-                enginesCompleted++;
                 updateSearchStatus();
                 return;
             }
@@ -1934,7 +1130,7 @@ function handleDownloadClick(event, downloadUrl) {
                     if (pendingGridSwap) {
                         pendingGridSwap = false;
                         var oldGrid = document.getElementById('video-grid');
-                        if (oldGrid) oldGrid.innerHTML = '';
+                        if (oldGrid) oldGrid.replaceChildren();
                         var oldCountEl = document.getElementById('result-count');
                         if (oldCountEl) oldCountEl.textContent = formatResultNumber(0);
                     }
@@ -1951,11 +1147,6 @@ function handleDownloadClick(event, downloadUrl) {
                 if (countEl) countEl.textContent = formatResultNumber(totalResults, streamDisplayCount);
 
                 // Add to source filter if new
-                var source = r.source || '';
-                if (source && !sourcesSet.has(source)) {
-                    sourcesSet.add(source);
-                    addSourceCheckbox(source, r.source_display || source);
-                }
             }
         };
 
@@ -2067,14 +1258,13 @@ function handleDownloadClick(event, downloadUrl) {
                 if (pendingGridSwap) {
                     pendingGridSwap = false;
                     var staleGrid = document.getElementById('video-grid');
-                    if (staleGrid) staleGrid.innerHTML = '';
+                    if (staleGrid) staleGrid.replaceChildren();
                     var staleCountEl = document.getElementById('result-count');
                     if (staleCountEl) staleCountEl.textContent = formatResultNumber(0);
                 }
                 hideSearchElement('initial-loading');
                 showNoResultsMessage();
                 hasMoreResults = false;
-                announce(getSearchI18n().noResults);
                 updateSearchStatus();
                 hideSearchElement('status-bar');
                 return;
@@ -2085,7 +1275,7 @@ function handleDownloadClick(event, downloadUrl) {
             if (pendingGridSwap) {
                 pendingGridSwap = false;
                 var oldGrid = document.getElementById('video-grid');
-                if (oldGrid) oldGrid.innerHTML = '';
+                if (oldGrid) oldGrid.replaceChildren();
                 var oldCountEl = document.getElementById('result-count');
                 if (oldCountEl) oldCountEl.textContent = formatResultNumber(0);
             }
@@ -2106,11 +1296,6 @@ function handleDownloadClick(event, downloadUrl) {
                 addResultCard(r);
 
                 // Add to source filter if new
-                var source = r.source || '';
-                if (source && !sourcesSet.has(source)) {
-                    sourcesSet.add(source);
-                    addSourceCheckbox(source, r.source_display || source);
-                }
             }
 
             var countEl = document.getElementById('result-count');
@@ -2120,14 +1305,13 @@ function handleDownloadClick(event, downloadUrl) {
             if (countEl) countEl.textContent = formatResultNumber(totalResults, displayCount);
 
             setupInfiniteScroll();
-            announce(formatResultCount(totalResults, displayCount));
             updateSearchStatus();
             hideSearchElement('status-bar');
         })
         .catch(function(err) {
             isSearching = false;
             var i18n = getAppI18n();
-            var searchFailedMsg = i18n.searchFailed || 'Search failed - check your connection';
+            var searchFailedMsg = i18n.searchFailed;
             if (pendingGridSwap) {
                 // Background refetch failed - the still-visible old results
                 // are still correct, leave them in place; just notify.
@@ -2136,729 +1320,158 @@ function handleDownloadClick(event, downloadUrl) {
                 showToast(searchFailedMsg, 'error');
                 return;
             }
-            var loadingEl = document.getElementById('initial-loading');
-            if (loadingEl) {
-                var connErrP = document.createElement('p');
-                connErrP.appendChild(document.createTextNode((i18n.searchConnectionError || 'Connection error.') + ' '));
-                var retryBtn = document.createElement('button');
-                retryBtn.type = 'button';
-                retryBtn.setAttribute('data-action', 'reload');
-                retryBtn.className = 'retry-btn';
-                retryBtn.textContent = i18n.retry || 'Retry';
-                connErrP.appendChild(retryBtn);
-                loadingEl.innerHTML = '';
-                loadingEl.appendChild(connErrP);
-            }
+            hideSearchElement('initial-loading');
             showToast(searchFailedMsg, 'error');
             updateSearchStatus();
         });
     }
 
-    function addResultCard(r) {
-        var grid = document.getElementById('video-grid');
-        if (!grid) return;
-
-        var i18n = getAppI18n();
-        var card = document.createElement('article');
-        card.className = 'video-card';
-        card.setAttribute('role', 'listitem');
-        card.setAttribute('aria-label', r.title || i18n.searchCardVideoResultLabel || 'Video result');
-
-        var duration = r.duration || '';
-        if (duration && !duration.includes(':')) {
-            var secs = parseInt(duration);
-            if (!isNaN(secs)) {
-                var mins = Math.floor(secs / 60);
-                var s = secs % 60;
-                duration = mins + ':' + (s < 10 ? '0' : '') + s;
-            }
-        }
-
-        card.dataset.source = r.source || '';
-        card.dataset.duration = r.duration_seconds || 0;
-        card.dataset.views = r.views_count || 0;
-        card.dataset.quality = r.quality || '';
-        card.dataset.title = (r.title || '').toLowerCase();
-        card.dataset.tags = (r.tags || []).join(',').toLowerCase();
-        card.dataset.performer = (r.performer || '').toLowerCase();
-
-        var previewUrl = r.preview_url || '';
-        var hasPreview = previewUrl && previewUrl.length > 0;
-        card.dataset.hasPreview = hasPreview ? '1' : '';
-        // Proxy preview URL to avoid CORS issues
-        var proxiedPreviewUrl = hasPreview ? apiURL('/proxy/videos?url=' + encodeURIComponent(previewUrl)) : '';
-        var downloadUrl = r.download_url || '';
-        var hasDownload = downloadUrl && downloadUrl.length > 0;
-
-        // Check open in new tab preference (default true)
-        var targetAttr = userPrefs.openNewTab !== false ? ' target="_blank"' : '';
-        var html = '<a href="' + escapeHtmlUtil(r.url) + '"' + targetAttr + ' rel="noopener noreferrer nofollow" class="card-link">';
-        html += '<div class="thumb-container"' + (hasPreview ? ' data-preview="' + escapeHtmlUtil(proxiedPreviewUrl) + '"' : '') + '>';
-        var thumbSrc = '/static/images/placeholder.svg';
-        if (r.thumbnail) {
-            thumbSrc = apiURL('/proxy/thumbnails?url=' + encodeURIComponent(r.thumbnail));
-        }
-        html += '<img class="thumb-static" src="' + escapeHtmlUtil(thumbSrc) + '" alt="" loading="lazy" data-fallback="/static/images/placeholder.svg">';
-
-        if (hasPreview) {
-            html += '<video class="thumb-preview" src="' + escapeHtmlUtil(proxiedPreviewUrl) + '" muted loop playsinline preload="none"></video>';
-            if (isTouchDevice) {
-                html += '<div class="swipe-hint">' + escapeHtmlUtil(i18n.searchCardSwipePreview || 'Swipe to preview') + '</div>';
-            }
-        }
-
-        if (duration) html += '<span class="duration">' + escapeHtmlUtil(duration) + '</span>';
-        if (r.quality) html += '<span class="quality-badge">' + escapeHtmlUtil(r.quality) + '</span>';
-        html += '</div></a>';
-
-        // Card menu using HTML5 details/summary (no JS toggle needed)
-        html += '<details class="card-menu-container">';
-        html += '<summary class="card-menu-trigger" aria-label="' + escapeHtmlUtil(i18n.searchCardVideoOptions || 'Video options') + '"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg></summary>';
-        html += '<div class="card-menu">';
-        html += '<button type="button" class="card-menu-item" data-action="newtab" data-url="' + escapeHtmlUtil(r.url) + '"><span>' + escapeHtmlUtil(i18n.searchCardOpenNewTab || 'Open in new tab') + '</span></button>';
-        html += '<button type="button" class="card-menu-item" data-action="copy" data-url="' + escapeHtmlUtil(r.url) + '"><span>' + escapeHtmlUtil(i18n.searchCardCopyLink || 'Copy link') + '</span></button>';
-        html += '<button type="button" class="card-menu-item" data-action="favorite" data-video=\'' + escapeHtmlUtil(JSON.stringify({url: r.url, title: r.title || i18n.searchCardUntitled || 'Untitled', description: r.description || '', thumbnail: r.thumbnail || '', preview_url: r.preview_url || '', source: r.source || ''})) + '\'><span>' + escapeHtmlUtil(i18n.favoritesAdd || 'Add to favorites') + '</span></button>';
-        if (hasDownload) {
-            html += '<button type="button" class="card-menu-item" data-action="newtab" data-url="' + escapeHtmlUtil(downloadUrl) + '"><span>' + escapeHtmlUtil(i18n.searchCardDownload || 'Download') + '</span></button>';
-        }
-        html += '</div></details>';
-
-        html += '<div class="video-info">';
-        html += '<h3 class="video-title"><a href="' + escapeHtmlUtil(r.url) + '"' + targetAttr + ' rel="noopener noreferrer nofollow">' + escapeHtmlUtil(r.title || i18n.searchCardUntitled || 'Untitled') + '</a></h3>';
-        html += '<div class="video-meta"><span class="video-source">' + escapeHtmlUtil(r.source_display || r.source || '') + '</span>';
-        if (r.views) html += '<span class="views">' + escapeHtmlUtil(r.views) + ' ' + escapeHtmlUtil(i18n.timeViews || 'views') + '</span>';
-        html += '</div></div>';
-
-        card.innerHTML = html;
-        grid.appendChild(card);
-
-        // Setup video preview for this card
-        setupSearchCardPreview(card);
-        displayedCount++;
-    }
-
-    function setupSearchCardPreview(card) {
-        var container = card.querySelector('.thumb-container[data-preview]');
-        if (!container) return;
-
-        var video = container.querySelector('.thumb-preview');
-        var staticImg = container.querySelector('.thumb-static');
-        var swipeHint = container.querySelector('.swipe-hint');
-        if (!video) return;
-
-        // Check autoplay preference (default true)
-        var autoplayEnabled = userPrefs.autoplayPreview !== false;
-        var previewDelayRaw = parseInt(userPrefs.previewDelay, 10);
-        var previewDelay = isNaN(previewDelayRaw) ? 0 : previewDelayRaw;
-
-        var isPlaying = false;
-        var videoFailed = false;
-        var hoverTimeout;
-        var touchStartX = 0;
-        var touchStartY = 0;
-
-        // Handle video load errors - hide preview and remove indicator
-        video.addEventListener('error', function() {
-            videoFailed = true;
-            video.style.display = 'none';
-            container.removeAttribute('data-preview');
-            if (swipeHint) swipeHint.style.display = 'none';
-        });
-
-        if (!isTouchDevice && autoplayEnabled) {
-            // Desktop: hover behavior (only if autoplay enabled)
-            container.addEventListener('mouseenter', function() {
-                if (videoFailed) return;
-                hoverTimeout = setTimeout(function() {
-                    if (videoFailed) return;
-                    video.classList.add('is-previewing');
-                    staticImg.classList.add('is-previewing');
-                    video.play().catch(function() {
-                        videoFailed = true;
-                        video.classList.remove('is-previewing');
-                        staticImg.classList.remove('is-previewing');
-                        video.style.display = 'none';
-                        container.removeAttribute('data-preview');
-                    });
-                    isPlaying = true;
-                }, previewDelay);
-            });
-
-            container.addEventListener('mouseleave', function() {
-                clearTimeout(hoverTimeout);
-                video.classList.remove('is-previewing');
-                staticImg.classList.remove('is-previewing');
-                video.pause();
-                video.currentTime = 0;
-                isPlaying = false;
-            });
-        } else if (isTouchDevice) {
-            // Mobile: swipe right to preview
-            var didSwipe = false;
-
-            container.addEventListener('touchstart', function(e) {
-                touchStartX = e.touches[0].clientX;
-                touchStartY = e.touches[0].clientY;
-                didSwipe = false;
-            }, { passive: true });
-
-            container.addEventListener('touchend', function(e) {
-                var touchEndX = e.changedTouches[0].clientX;
-                var touchEndY = e.changedTouches[0].clientY;
-                var deltaX = touchEndX - touchStartX;
-                var deltaY = Math.abs(touchEndY - touchStartY);
-
-                // Swipe right detected - start preview
-                if (deltaX > 50 && deltaY < 50) {
-                    didSwipe = true;
-                    e.preventDefault();
-                    if (!isPlaying && !videoFailed) {
-                        video.classList.add('is-previewing');
-                        staticImg.classList.add('is-previewing');
-                        if (swipeHint) swipeHint.classList.add('hidden');
-                        video.play().catch(function() {
-                            videoFailed = true;
-                            video.classList.remove('is-previewing');
-                            staticImg.classList.remove('is-previewing');
-                            video.style.display = 'none';
-                            container.removeAttribute('data-preview');
-                            if (swipeHint) swipeHint.style.display = 'none';
-                        });
-                        isPlaying = true;
-
-                        // Auto-stop after 8 seconds
-                        setTimeout(function() {
-                            if (isPlaying) {
-                                video.classList.remove('is-previewing');
-                                staticImg.classList.remove('is-previewing');
-                                video.pause();
-                                video.currentTime = 0;
-                                isPlaying = false;
-                            }
-                        }, 8000);
-                    }
-                }
-                // Swipe left to stop preview
-                else if (deltaX < -50 && deltaY < 50 && isPlaying) {
-                    didSwipe = true;
-                    e.preventDefault();
-                    video.classList.remove('is-previewing');
-                    staticImg.classList.remove('is-previewing');
-                    video.pause();
-                    video.currentTime = 0;
-                    isPlaying = false;
-                }
-            }, { passive: false });
-
-            // Prevent click navigation after swipe or when preview is playing
-            container.addEventListener('click', function(e) {
-                if (didSwipe) {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    didSwipe = false;
-                    return;
-                }
-                // If preview is playing, stop it instead of navigating
-                if (isPlaying) {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    video.classList.remove('is-previewing');
-                    staticImg.classList.remove('is-previewing');
-                    video.pause();
-                    video.currentTime = 0;
-                    isPlaying = false;
-                }
-            });
-        }
-    }
-
-    // Duration/quality/sort/source are server-authoritative filters (AI.md
-    // PART 16 "JavaScript enhances, it does not enable") - these setters only
-    // record the requested value; refetchSearchResults() below is what
-    // actually asks the server for the filtered/sorted set. They never
-    // filter or reorder already-rendered cards themselves.
-    function searchFilterByDuration(value) {
-        searchCurrentDurationFilter = value;
-    }
-
-    function searchFilterByQuality(value) {
-        searchCurrentQualityFilter = value;
-    }
-
-    function searchFilterBySource(sources) {
-        // sources can be an array or Set of source names
-        if (Array.isArray(sources)) {
-            searchCurrentSourceFilters = new Set(sources);
-        } else if (sources instanceof Set) {
-            searchCurrentSourceFilters = sources;
-        } else if (sources) {
-            searchCurrentSourceFilters = new Set([sources]);
-        } else {
-            searchCurrentSourceFilters = new Set();
-        }
-    }
-
-    function addSourceCheckbox(source, displayName) {
-        var sourceOptions = document.getElementById('source-options');
-        if (!sourceOptions) return;
-        var existing = sourceOptions.querySelectorAll('input[type="checkbox"][name="engines"]');
-        for (var i = 0; i < existing.length; i++) {
-            if (existing[i].value === source) return;
-        }
-        var label = document.createElement('label');
-        label.className = 'source-option';
-        // name="engines" matches the server's <select>/checkbox parsing
-        // (handlers.go accepts repeated "engines" values) so this checkbox
-        // also submits correctly if the filters form is posted without JS.
-        label.innerHTML = '<input type="checkbox" name="engines" value="' + escapeHtmlUtil(source) + '" checked data-action="source-filter-change"><span>' + escapeHtmlUtil(displayName) + '</span>';
-        sourceOptions.appendChild(label);
-    }
-
-    // toggleSourceFilter removed - now uses HTML5 details/summary
-
-    function toggleAllSources(checked) {
-        var checkboxes = document.querySelectorAll('#source-options input[type="checkbox"]');
-        checkboxes.forEach(function(cb) { cb.checked = checked; });
-        updateSourceFilter();
-    }
-
-    function updateSourceFilter() {
-        var checkboxes = document.querySelectorAll('#source-options input[type="checkbox"]');
-        var allCheckbox = document.getElementById('source-all');
-        var selectedSources = [];
-        var allChecked = true;
-
-        checkboxes.forEach(function(cb) {
-            if (cb.checked) {
-                selectedSources.push(cb.value);
-            } else {
-                allChecked = false;
-            }
-        });
-
-        // Update "All Sources" checkbox state
-        if (allCheckbox) {
-            allCheckbox.checked = allChecked;
-        }
-
-        // Update label
-        var label = document.getElementById('source-filter-label');
-        if (label) {
-            if (allChecked) {
-                label.textContent = getAppI18n().searchAllSources;
-            } else if (selectedSources.length === 0) {
-                label.textContent = getAppI18n().searchNoSourcesSelected;
-            } else if (selectedSources.length === 1) {
-                label.textContent = selectedSources[0];
-            } else {
-                label.textContent = selectedSources.length + ' sources';
-            }
-        }
-
-        searchCurrentSourceFilters = allChecked ? new Set() : new Set(selectedSources.length ? selectedSources : ['__none__']);
-        updateFilterCount();
-        refetchSearchResults();
-    }
-
-    function updatePreviewFirst(checked) {
-        searchPreviewFirst = checked;
-        updateFilterCount();
-        refetchSearchResults();
-    }
-
-    function searchSortResults(value) {
-        searchCurrentSort = value;
-    }
-
-    // Re-runs the search against the server with the current
-    // duration/quality/sort/source filter state (a JS-enhanced equivalent of
-    // submitting #filters-form and letting the browser reload /search with
-    // the same query params - see AI.md PART 16). Never computes the
-    // filtered/sorted result set itself.
-    function refetchSearchResults() {
-        if (!searchQuery) return;
-
-        var params = new URLSearchParams(window.location.search);
-        params.set('page', '1');
-        if (searchCurrentDurationFilter) params.set('duration', searchCurrentDurationFilter); else params.delete('duration');
-        if (searchCurrentQualityFilter) params.set('quality', searchCurrentQualityFilter); else params.delete('quality');
-        if (searchCurrentSort) params.set('sort', searchCurrentSort); else params.delete('sort');
-        params.delete('engines');
-        var allSourcesCheckbox = document.getElementById('source-all');
-        if (allSourcesCheckbox && allSourcesCheckbox.checked) {
-            params.append('engines', '__all__');
-            document.querySelectorAll('#source-options input[type="checkbox"][name="engines"]:checked').forEach(function(checkbox) {
-                params.append('engines', checkbox.value);
-            });
-        } else if (searchCurrentSourceFilters.size > 0) {
-            searchCurrentSourceFilters.forEach(function(s) { params.append('engines', s); });
-        }
-        params.set('preview_first', searchPreviewFirst ? '1' : '0');
-        history.replaceState(null, '', window.location.pathname + '?' + params.toString());
-
-        if (infiniteScrollObserver) {
-            infiniteScrollObserver.disconnect();
-            infiniteScrollObserver = null;
-        }
-        allResults = [];
-        totalResults = 0;
-        sourcesSet = new Set();
-        enginesWithResults = new Set();
-        enginesWithResultsFinal = null;
-        enginesTotal = 0;
-        enginesCompleted = 0;
-        hasMoreResults = true;
-        currentPage = 1;
-        isLoadingMore = false;
-        isSearching = true;
-        searchSessionID = generateSearchSessionID();
-
-        // Do NOT clear #video-grid/#result-count or show the full-page
-        // #initial-loading spinner here - the currently displayed results are
-        // still correct and usable (AI.md PART 16: JS enhances only, never
-        // blocks/replaces working content). Leave them in place and only
-        // swap them out once the background update actually has new data
-        // (see the firstResult/success branches in streamResults() and
-        // fallbackToJSONSearch()). Surface the in-progress update via the
-        // small, non-blocking status bar instead of a full-page spinner.
-        pendingGridSwap = true;
-        var statusText = document.getElementById('status-text');
-        if (statusText) statusText.textContent = getSearchI18n().updatingResults;
-        showSearchElement('status-bar');
-
-        var minDuration = parseInt(userPrefs.minDuration) || 0;
-        if (searchCurrentSort || searchPreviewFirst) {
-            // Global sort requires the synchronous JSON API - the SSE stream
-            // only orders results within each engine's own batch, not globally.
-            fallbackToJSONSearch();
-        } else {
-            streamResults(minDuration);
-        }
-    }
-
     function updateSearchStatus() {
-        var statusText = document.getElementById('status-text');
-        var engineStatus = document.getElementById('engine-status');
-
-        // Load min duration from prefs for display
-        var prefs = getPreferences();
-        var minDuration = parseInt(prefs.minDuration) || 0;
-
-        var appI18n = getAppI18n();
-        var searchI18n = getSearchI18n();
+        var status = document.getElementById('status-text');
+        var engines = document.getElementById('engine-status');
+        var appText = getAppI18n();
         if (isSearching) {
-            // This live tally is a progress indicator, not the final server count.
-            if (statusText) statusText.textContent = formatResultCount(allResults.length) + ' (' + appI18n.searchStreaming + ')';
-            if (engineStatus) engineStatus.textContent = fmtI18n(appI18n.searchEnginesResponding, {count: formatSearchNumber(enginesWithResults.size)});
+            if (status) status.textContent = fmtI18n(getSearchI18n().resultsCount, formatResultNumber(allResults.length)) + ' (' + (appText.searchStreaming || '') + ')';
+            if (engines) engines.textContent = fmtI18n(appText.searchEnginesResponding || '', {count: enginesWithResults.size});
         } else {
-            document.querySelectorAll('form[data-action="filters-submit"][data-submitting]').forEach(function(form) {
-                setSubmitBusy(form, false);
-            });
-            var msg = formatResultCount(totalResults);
-            if (minDuration > 0) {
-                msg += ' ' + fmtI18n(appI18n.searchMinimumDuration, {minutes: formatSearchNumber(Math.floor(minDuration / 60))});
-            }
-            if (statusText) statusText.textContent = msg;
-            // Final state: use server-authoritative counts from the SSE done payload.
-            if (engineStatus) {
-                if (enginesWithResultsFinal != null && enginesTotal > 0) {
-                    engineStatus.textContent = fmtI18n(appI18n.searchEnginesWithResults, {count: formatSearchNumber(enginesWithResultsFinal), total: formatSearchNumber(enginesTotal)});
-                } else {
-                    engineStatus.textContent = fmtI18n(appI18n.searchEnginesCount, {count: formatSearchNumber(enginesWithResults.size)});
-                }
-            }
+            if (status) status.textContent = fmtI18n(getSearchI18n().resultsCount, formatResultNumber(totalResults));
+            if (engines) engines.textContent = fmtI18n(appText.searchEnginesCount || '', {count: enginesWithResults.size});
         }
     }
 
-    // Progressive enhancement for server-rendered related searches.
-    // The tags are already in the DOM from the server. This just adds a
-    // "Show more" toggle button if there are hidden items (class related-tag--hidden).
-    function initRelatedSearchesToggle() {
-        var tagsContainer = document.getElementById('related-tags');
-        if (!tagsContainer) return;
-
-        var hiddenTags = tagsContainer.querySelectorAll('.related-tag--hidden');
-        if (hiddenTags.length === 0) return;
-
-        var showMoreBtn = document.createElement('button');
-        showMoreBtn.type = 'button';
-        showMoreBtn.className = 'related-show-more';
-        showMoreBtn.innerHTML = '<span>' + getAppI18n().searchRelatedShowMore.replace('{count}', formatSearchNumber(hiddenTags.length)) + '</span>';
-        showMoreBtn.onclick = function() {
-            tagsContainer.classList.toggle('related-tags--expanded');
-            var all = tagsContainer.querySelectorAll('.related-tag--hidden');
-            if (tagsContainer.classList.contains('related-tags--expanded')) {
-                showMoreBtn.innerHTML = '<span>' + getAppI18n().searchRelatedShowLess + '</span>';
-                all.forEach(function(t) { t.classList.add('related-tag--visible'); });
-            } else {
-                showMoreBtn.innerHTML = '<span>' + getAppI18n().searchRelatedShowMore.replace('{count}', formatSearchNumber(all.length)) + '</span>';
-                all.forEach(function(t) { t.classList.remove('related-tag--visible'); });
-            }
-        };
-        tagsContainer.appendChild(showMoreBtn);
-    }
-
-    // Infinite scroll - loads more pages as user scrolls.
-    // Server-authoritative per IDEA.md "Search Settings": the server always
-    // decides page size/content; JS only decides *when* to request the next
-    // page, and auto-fetches by default (vidveil_pref_results_per_page cookie "0",
-    // "Infinite scroll") unless the visitor picks 20/50/100 in Preferences.
-    // In that case the server renders real Prev/Next links
-    // (search.tmpl #pagination-container) and this function returns
-    // immediately without touching them.
     function setupInfiniteScroll() {
-        var resultsPerPage = getServerResultsPerPage(userPrefs && userPrefs.resultsPerPage);
-        if (resultsPerPage !== 0) {
-            return;
-        }
-
-        var grid = document.getElementById('video-grid');
-        if (!grid || infiniteScrollObserver) return;
-
-        // Create sentinel element at end of grid
-        var sentinel = document.createElement('div');
-        sentinel.className = 'infinite-scroll-sentinel';
-        sentinel.id = 'scroll-sentinel';
-        grid.parentNode.insertBefore(sentinel, grid.nextSibling);
-
-        // Create load more indicator
-        var loadIndicator = document.createElement('div');
-        loadIndicator.className = 'load-more-indicator hidden';
-        loadIndicator.id = 'load-more-indicator';
-        loadIndicator.innerHTML = '<div class="spinner"></div><span>' + getSearchI18n().loadingMore + '</span>';
-        grid.parentNode.insertBefore(loadIndicator, sentinel);
-
-        // Setup intersection observer
+        var meta = document.getElementById('search-meta');
+        var sentinel = document.getElementById('scroll-sentinel');
+        if (!meta || meta.dataset.infiniteScroll !== 'true' || !sentinel || infiniteScrollObserver) return;
         infiniteScrollObserver = new IntersectionObserver(function(entries) {
-            entries.forEach(function(entry) {
-                if (entry.isIntersecting && !isLoadingMore && hasMoreResults && !isSearching) {
-                    loadMoreResults();
-                }
-            });
-        }, {
-            rootMargin: '200px' // Start loading 200px before sentinel is visible
-        });
-
+            if (entries.some(function(entry) { return entry.isIntersecting; }) && hasMoreResults && !isSearching && !isLoadingMore) {
+                loadMoreResults();
+            }
+        }, {rootMargin: '200px'});
         infiniteScrollObserver.observe(sentinel);
-    }
-
-    function loadMoreResultsJSON() {
-        var params = new URLSearchParams({
-            q: searchQuery,
-            page: String(currentPage),
-            session: searchSessionID,
-            display: 'human'
-        });
-        if (userPrefs.showAIContent) params.set('show_ai', '1');
-        if (userPrefs.minQuality && parseInt(userPrefs.minQuality) > 0) {
-            params.set('min_quality', String(parseInt(userPrefs.minQuality)));
-        }
-        if (userPrefs.minDuration && parseInt(userPrefs.minDuration) > 0) {
-            params.set('min_duration', String(parseInt(userPrefs.minDuration)));
-        }
-        if (searchCurrentDurationFilter) params.set('duration', searchCurrentDurationFilter);
-        if (searchCurrentQualityFilter) params.set('quality', searchCurrentQualityFilter);
-        if (searchCurrentSort) params.set('sort', searchCurrentSort);
-        params.set('preview_first', searchPreviewFirst ? '1' : '0');
-        var selectedEngines = searchCurrentSourceFilters.size > 0
-            ? Array.from(searchCurrentSourceFilters)
-            : (userPrefs.enabledEngines || []);
-        if (selectedEngines.length > 0) {
-            params.set('engines', selectedEngines.join(','));
-        } else if (userPrefs.engineSelectionSet) {
-            params.set('engines', '__none__');
-        }
-
-        var loadIndicator = document.getElementById('load-more-indicator');
-        if (loadIndicator) loadIndicator.classList.remove('hidden');
-
-        fetch(apiURL('/search?' + params.toString()), {
-            headers: { 'Accept': 'application/json' }
-        })
-        .then(function(response) {
-            if (!response.ok) throw new Error('Search request failed');
-            return response.json();
-        })
-        .then(function(data) {
-            var pageResults = data.data && Array.isArray(data.data.results) ? data.data.results : [];
-            var pagination = data.pagination || {};
-            var responsePage = Number(pagination.page);
-            var responseLimit = Number(pagination.limit);
-            if (Number.isInteger(responsePage) && responsePage > 0) currentPage = responsePage;
-
-            if (!data.ok || pageResults.length === 0) {
-                hasMoreResults = false;
-                currentPage = Math.max(1, currentPage - 1);
-                var sentinel = document.getElementById('scroll-sentinel');
-                if (sentinel) {
-                    if (infiniteScrollObserver) infiniteScrollObserver.unobserve(sentinel);
-                    var endMessage = document.createElement('p');
-                    endMessage.className = 'no-more-results';
-                    endMessage.textContent = getAppI18n().searchNoMoreResults;
-                    sentinel.replaceWith(endMessage);
-                }
-                return;
-            }
-
-            pageResults.forEach(function(result) {
-                allResults.push(result);
-                if (result.source) enginesWithResults.add(result.source);
-                addResultCard(result);
-                var source = result.source || '';
-                if (source && !sourcesSet.has(source)) {
-                    sourcesSet.add(source);
-                    addSourceCheckbox(source, result.source_display || source);
-                }
-            });
-
-            var responseTotal = Number(pagination.total);
-            if (Number.isInteger(responseTotal) && responseTotal >= 0) {
-                totalResults = Math.max(totalResults, responseTotal, allResults.length);
-            } else {
-                totalResults = Math.max(totalResults, allResults.length);
-            }
-            hasMoreResults = Number.isInteger(responseLimit) && responseLimit > 0 && pageResults.length >= responseLimit;
-            var countEl = document.getElementById('result-count');
-            if (countEl) countEl.textContent = formatResultNumber(totalResults);
-            updateSearchStatus();
-        })
-        .catch(function() {
-            currentPage = Math.max(1, currentPage - 1);
-            showToast(getSearchI18n().connectionRetry, 'warning');
-        })
-        .finally(function() {
-            isLoadingMore = false;
-            if (loadIndicator) loadIndicator.classList.add('hidden');
-        });
     }
 
     function loadMoreResults() {
         if (isLoadingMore || !hasMoreResults) return;
-
         isLoadingMore = true;
         currentPage++;
-
-        if (searchCurrentSort || searchPreviewFirst) {
-            loadMoreResultsJSON();
-            return;
-        }
-
-        var loadIndicator = document.getElementById('load-more-indicator');
-        if (loadIndicator) loadIndicator.classList.remove('hidden');
-
-        // Stream next page of results (include AI, quality, preview, and engine preferences)
-        var pageUrl = apiURL('/search?q=' + encodeURIComponent(searchQuery) + '&page=' + currentPage + '&session=' + encodeURIComponent(searchSessionID) + '&display_offset=' + allResults.length);
-        if (userPrefs.showAIContent) {
-            pageUrl += '&show_ai=1';
-        }
-        if (userPrefs.minQuality && parseInt(userPrefs.minQuality) > 0) {
-            pageUrl += '&min_quality=' + userPrefs.minQuality;
-        }
-        pageUrl += '&preview_first=' + (searchPreviewFirst ? '1' : '0');
-        if (userPrefs.enabledEngines && (userPrefs.enabledEngines.length > 0 || userPrefs.engineSelectionSet)) {
-            pageUrl += '&engines=' + encodeURIComponent(userPrefs.enabledEngines.length ? userPrefs.enabledEngines.join(',') : '__none__');
-        }
-        if (userPrefs.minDuration && parseInt(userPrefs.minDuration) > 0) {
-            pageUrl += '&min_duration=' + parseInt(userPrefs.minDuration);
-        }
-        var eventSource = new EventSource(pageUrl);
-        activeEventSource = eventSource;
-        var gotResults = false;
-        var streamDone = false;
-
-        eventSource.onmessage = function(event) {
-            var data = JSON.parse(event.data);
-
-            // Final done message
-            if (data.done && data.engine === 'all') {
-                streamDone = true;
-                eventSource.close();
+        var params = new URLSearchParams({q: searchQuery, page: String(currentPage), session: searchSessionID, display: 'human'});
+        if (userPrefs.showAIContent) params.set('show_ai', '1');
+        if (userPrefs.minQuality) params.set('min_quality', userPrefs.minQuality);
+        if (userPrefs.minDuration) params.set('min_duration', String(userPrefs.minDuration));
+        if (searchCurrentDurationFilter) params.set('duration', searchCurrentDurationFilter);
+        if (searchCurrentQualityFilter) params.set('quality', searchCurrentQualityFilter);
+        if (searchCurrentSort) params.set('sort', searchCurrentSort);
+        if (searchPreviewFirst) params.set('preview_first', '1');
+        var engines = Array.from(searchCurrentSourceFilters);
+        if (engines.length) params.set('engines', engines.join(','));
+        var indicator = document.getElementById('load-more-indicator');
+        if (indicator) indicator.classList.remove('hidden');
+        fetch(apiURL('/search?' + params), {headers: {Accept: 'application/json'}})
+            .then(function(response) {
+                if (!response.ok) throw new Error('Search request failed');
+                return response.json();
+            })
+            .then(function(data) {
+                var results = data.data && Array.isArray(data.data.results) ? data.data.results : [];
+                results.forEach(function(result) {
+                    allResults.push(result);
+                    if (result.source) enginesWithResults.add(result.source);
+                    addResultCard(result);
+                });
+                var pagination = data.pagination || {};
+                var page = Number(pagination.page);
+                var limit = Number(pagination.limit);
+                if (Number.isInteger(page) && page > 0) currentPage = page;
+                hasMoreResults = Number.isInteger(limit) && limit > 0 && results.length >= limit;
+                if (!hasMoreResults) {
+                    var message = document.getElementById('no-more-results-message');
+                    if (message) message.classList.remove('hidden');
+                    if (infiniteScrollObserver) infiniteScrollObserver.disconnect();
+                }
+                var count = Number(pagination.total);
+                if (Number.isInteger(count) && count >= 0) totalResults = Math.max(totalResults, count);
+                var countNode = document.getElementById('result-count');
+                if (countNode) countNode.textContent = formatResultNumber(totalResults);
+            })
+            .catch(function() {
+                currentPage = Math.max(1, currentPage - 1);
+                showToast(getSearchI18n().connectionRetry, 'warning');
+            })
+            .finally(function() {
                 isLoadingMore = false;
-                if (loadIndicator) loadIndicator.classList.add('hidden');
+                if (indicator) indicator.classList.add('hidden');
+            });
+    }
 
-                // If no results on this page, stop infinite scroll
-                if (!gotResults) {
-                    hasMoreResults = false;
-                    currentPage--; // revert so a retry would re-try same page
-                    var sentinel = document.getElementById('scroll-sentinel');
-                    if (sentinel) {
-                        if (infiniteScrollObserver) infiniteScrollObserver.unobserve(sentinel);
-                        // Replace sentinel with end-of-results message
-                        var endMsg = document.createElement('p');
-                        endMsg.className = 'no-more-results';
-                        endMsg.textContent = getAppI18n().searchNoMoreResults;
-                        sentinel.replaceWith(endMsg);
-                    }
-                }
-                updateSearchStatus();
-                return;
+    function addResultCard(result) {
+        var grid = document.getElementById('video-grid');
+        var template = document.getElementById('video-result-template');
+        if (!grid || !template) return;
+
+        var card = template.content.firstElementChild.cloneNode(true);
+        var link = card.querySelector('.card-link');
+        var image = card.querySelector('.thumb-static');
+        var preview = card.querySelector('.thumb-preview');
+        var container = card.querySelector('.thumb-container');
+        var durationLabel = card.querySelector('.duration');
+        var qualityLabel = card.querySelector('.quality-badge');
+        var title = result.title || '';
+        var source = result.source_display || result.source || '';
+        var duration = result.duration || '';
+        var previewURL = result.preview_url || '';
+        var thumbnailURL = result.thumbnail || '';
+        var form = card.querySelector('.favorite-toggle-form');
+
+        if (userPrefs.openNewTab !== false) {
+            link.target = '_blank';
+        }
+        link.href = result.url;
+        link.setAttribute('aria-label', [title, duration, source].filter(Boolean).join(' - '));
+        card.dataset.source = result.source || '';
+        card.querySelector('.video-title').textContent = title;
+        card.querySelector('.video-source').textContent = source;
+
+        if (thumbnailURL) {
+            image.src = apiURL('/proxy/thumbnails?url=' + encodeURIComponent(thumbnailURL));
+        }
+        if (previewURL) {
+            var proxiedPreview = apiURL('/proxy/videos?url=' + encodeURIComponent(previewURL));
+            container.dataset.preview = proxiedPreview;
+            preview.src = proxiedPreview;
+            preview.hidden = false;
+        }
+        if (duration) {
+            if (!duration.includes(':')) {
+                var seconds = parseInt(duration, 10);
+                if (!isNaN(seconds)) duration = Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
             }
+            durationLabel.textContent = duration;
+            durationLabel.hidden = false;
+        }
+        if (result.quality) {
+            qualityLabel.textContent = result.quality;
+            qualityLabel.hidden = false;
+        }
+        if (result.views) {
+            var views = card.querySelector('.views');
+            views.textContent = result.views + ' ' + views.dataset.suffix;
+            views.hidden = false;
+        }
 
-            // Skip done/error from individual engines
-            if (data.done || data.error) return;
-
-            // Got a result (already deduplicated server-side)
-            if (data.result && data.result.title) {
-                gotResults = true;
-                var r = data.result;
-
-                allResults.push(r);
-                // Track engine for status display
-                if (data.engine) {
-                    enginesWithResults.add(data.engine);
-                }
-                addResultCard(r);
-
-                var countEl = document.getElementById('result-count');
-                var streamDisplayCount = data.display_count === allResults.length ? data.display_count_text : null;
-                totalResults = Math.max(totalResults, allResults.length);
-                if (countEl) countEl.textContent = formatResultNumber(totalResults, streamDisplayCount);
-            }
+        var fields = {
+            url: result.url,
+            title: title,
+            description: result.description || '',
+            thumbnail: thumbnailURL,
+            preview_url: previewURL,
+            source: result.source || ''
         };
-
-        eventSource.onerror = function(event) {
-            // EventSource fires onerror when server closes connection (normal after done)
-            if (streamDone) {
-                eventSource.close();
-                return;
-            }
-            eventSource.close();
-            isLoadingMore = false;
-            if (loadIndicator) loadIndicator.classList.add('hidden');
-
-            // A named "event: error" SSE frame from the server (the
-            // RATE_LIMITED overload signal) dispatches here with a data
-            // payload; a plain transport drop has no data. Surface the
-            // overload distinctly and revert the page counter so the next
-            // scroll retries this same page.
-            if (event && typeof event.data === 'string') {
-                currentPage--;
-                var overloaded = false;
-                try {
-                    overloaded = JSON.parse(event.data).error === 'RATE_LIMITED';
-                } catch (e) {
-                    overloaded = false;
-                }
-                showToast(overloaded ? getSearchI18n().searchBusy : getSearchI18n().failedLoadMore, 'warning');
-                return;
-            }
-
-            // Transport closed without the final done frame. If this page
-            // already streamed results, finish gracefully instead of showing
-            // the false-positive "error loading results" at end of stream —
-            // keep the page counter so the next scroll requests the next page
-            // (server session dedup prevents repeats either way).
-            if (gotResults) {
-                updateSearchStatus();
-                return;
-            }
-
-            // No results and no done frame: a real failure — revert the page
-            // counter so the next scroll retries this same page.
-            currentPage--;
-            // Show subtle error - don't block the user
-            showToast(getSearchI18n().failedLoadMore, 'warning');
-        };
+        Object.keys(fields).forEach(function(name) {
+            form.elements.namedItem(name).value = fields[name];
+        });
+        grid.appendChild(card);
+        setupVideoPreview(card);
     }
 
     function hideSearchElement(id) {
@@ -2872,55 +1485,10 @@ function handleDownloadClick(event, downloadUrl) {
     }
 
     function saveSearchPageHistory(q) {
-        if (!q || q.trim() === '') return;
-        var key = 'vidveil_history';
-        var history = [];
-        try {
-            history = JSON.parse(localStorage.getItem(key) || '[]');
-        } catch (e) {}
-
-        // Remove if already exists
-        history = history.filter(function(h) { return h.query !== q; });
-
-        // Add to beginning
-        history.unshift({ query: q, timestamp: Date.now() });
-
-        // Keep only last 50
-        if (history.length > 50) history = history.slice(0, 50);
-
-        try {
-            localStorage.setItem(key, JSON.stringify(history));
-        } catch (e) {}
-    }
-
-    // Export search functions
-    window.initSearchPage = initSearchPage;
-    window.Vidveil = window.Vidveil || {};
-    window.Vidveil.Search = {
-        filterByDuration: searchFilterByDuration,
-        filterByQuality: searchFilterByQuality,
-        filterBySource: searchFilterBySource,
-        sortResults: searchSortResults,
-        toggleAllSources: toggleAllSources,
-        updateSourceFilter: updateSourceFilter,
-        updatePreviewFirst: updatePreviewFirst,
-        refetch: refetchSearchResults
-    };
-    window.filterByDuration = searchFilterByDuration;
-    window.filterByQuality = searchFilterByQuality;
-    window.filterBySource = searchFilterBySource;
-    window.sortResults = searchSortResults;
-    window.toggleAllSources = toggleAllSources;
-    window.updateSourceFilter = updateSourceFilter;
-    window.updatePreviewFirst = updatePreviewFirst;
-
-    // Close source filter dropdown when clicking outside (details element)
-    document.addEventListener('click', function(e) {
-        var wrapper = document.getElementById('source-filter-wrapper');
-        if (wrapper && wrapper.open && !wrapper.contains(e.target)) {
-            wrapper.removeAttribute('open');
+        if (q && window.Vidveil && window.Vidveil.Home) {
+            window.Vidveil.Home.saveToHistory(q);
         }
-    });
+    }
 
     // Close any in-flight SSE connection before the page is torn down/hidden.
     // A still-open EventSource makes the search page bfcache-ineligible, so
@@ -2933,232 +1501,10 @@ function handleDownloadClick(event, downloadUrl) {
             activeEventSource = null;
         }
     });
+
+    window.Vidveil = window.Vidveil || {};
+    window.Vidveil.Search = { init: initSearchPage };
 })();
-
-// ============================================================================
-// Shared Utility Functions
-// ============================================================================
-function escapeHtmlUtil(str) {
-    if (!str) return '';
-    return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-}
-
-// ============================================================================
-// Card Menu Functions - uses HTML5 details/summary, minimal JS
-// ============================================================================
-
-// Close all open card menus (details elements)
-function closeAllCardMenus() {
-    document.querySelectorAll('.card-menu-container[open]').forEach(function(d) {
-        d.removeAttribute('open');
-    });
-}
-
-function openCardMenu(details) {
-    if (!details) return;
-    closeAllCardMenus();
-    details.open = true;
-    var trigger = details.querySelector('summary');
-    if (trigger) trigger.focus();
-}
-
-var cardMenuLongPressTimer = null;
-var cardMenuLongPressPoint = null;
-var cardMenuSuppressClickFor = null;
-
-function cancelCardMenuLongPress() {
-    if (cardMenuLongPressTimer !== null) {
-        window.clearTimeout(cardMenuLongPressTimer);
-        cardMenuLongPressTimer = null;
-    }
-    cardMenuLongPressPoint = null;
-}
-
-document.addEventListener('contextmenu', function(e) {
-    var card = e.target.closest('.video-card');
-    if (!card || e.target.closest('.card-menu-container')) return;
-    var details = card.querySelector('.card-menu-container');
-    if (!details) return;
-    e.preventDefault();
-    openCardMenu(details);
-});
-
-document.addEventListener('pointerdown', function(e) {
-    if (!e.isPrimary || (e.pointerType !== 'touch' && e.pointerType !== 'pen')) return;
-    var card = e.target.closest('.video-card');
-    if (!card || e.target.closest('.card-menu-container')) return;
-    var details = card.querySelector('.card-menu-container');
-    if (!details) return;
-    cancelCardMenuLongPress();
-    cardMenuLongPressPoint = {x: e.clientX, y: e.clientY};
-    cardMenuLongPressTimer = window.setTimeout(function() {
-        cardMenuLongPressTimer = null;
-        cardMenuSuppressClickFor = card;
-        openCardMenu(details);
-    }, 550);
-});
-
-document.addEventListener('pointermove', function(e) {
-    if (cardMenuLongPressTimer === null || !cardMenuLongPressPoint) return;
-    var dx = e.clientX - cardMenuLongPressPoint.x;
-    var dy = e.clientY - cardMenuLongPressPoint.y;
-    if (dx * dx + dy * dy > 144) cancelCardMenuLongPress();
-});
-
-document.addEventListener('pointerup', function() {
-    cancelCardMenuLongPress();
-    if (cardMenuSuppressClickFor) {
-        window.setTimeout(function() {
-            cardMenuSuppressClickFor = null;
-        }, 0);
-    }
-});
-
-document.addEventListener('pointercancel', function() {
-    cancelCardMenuLongPress();
-    cardMenuSuppressClickFor = null;
-});
-
-document.addEventListener('click', function(e) {
-    if (!cardMenuSuppressClickFor) return;
-    var card = e.target.closest('.video-card');
-    if (card === cardMenuSuppressClickFor) {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-    }
-    cardMenuSuppressClickFor = null;
-}, true);
-
-document.addEventListener('click', function(e) {
-    var trigger = e.target.closest('.card-menu-container > summary');
-    if (!trigger) return;
-    var current = trigger.parentElement;
-    document.querySelectorAll('.card-menu-container[open]').forEach(function(details) {
-        if (details !== current) details.open = false;
-    });
-}, true);
-
-document.addEventListener('keydown', function(e) {
-    if (e.key !== 'Escape') return;
-    var details = document.querySelector('.card-menu-container[open]');
-    if (!details) return;
-    details.open = false;
-    var trigger = details.querySelector('summary');
-    if (trigger) trigger.focus();
-    e.preventDefault();
-});
-
-// Delegated event handler for card menu actions
-document.addEventListener('click', function(e) {
-    // Generic data-action dispatch (CSP-safe replacement for inline onclick).
-    // Returns true when it handled the action; card-menu actions (newtab/copy/
-    // favorite) are not claimed here and fall through to the logic below.
-    var actionEl = e.target.closest('[data-action]');
-    if (actionEl && dispatchClickAction(actionEl, e)) {
-        return;
-    }
-
-    var btn = e.target.closest('.card-menu-item');
-    if (!btn) {
-        // Click outside - close all menus
-        if (!e.target.closest('.card-menu-container')) {
-            closeAllCardMenus();
-        }
-        return;
-    }
-
-    var i18n = getAppI18n();
-    var action = btn.dataset.action;
-    var details = btn.closest('.card-menu-container');
-    var linkCopiedMsg = i18n.searchCardLinkCopied || 'Link copied to clipboard';
-    var favAddedMsg = i18n.favoritesAdded || 'Added to favorites';
-    var favRemovedMsg = i18n.favoritesRemoved || 'Removed from favorites';
-    var favAddLabel = i18n.favoritesAdd || 'Add to favorites';
-    var favRemoveLabel = i18n.favoritesRemove || 'Remove from favorites';
-
-    if (action === 'newtab') {
-        window.open(btn.dataset.url, '_blank', 'noopener,noreferrer');
-    } else if (action === 'copy') {
-        var url = btn.dataset.url;
-        navigator.clipboard.writeText(url).then(function() {
-            showNotification(linkCopiedMsg, 'success');
-        }).catch(function() {
-            // Fallback for older browsers
-            var input = document.createElement('input');
-            input.value = url;
-            document.body.appendChild(input);
-            input.select();
-            document.execCommand('copy');
-            document.body.removeChild(input);
-            showNotification(linkCopiedMsg, 'success');
-        });
-    } else if (action === 'favorite') {
-        var videoData = JSON.parse(btn.dataset.video);
-        var span = btn.querySelector('span');
-        window.Vidveil.Favorites.toggle(videoData).then(function(added) {
-            showNotification(added ? favAddedMsg : favRemovedMsg, added ? 'success' : 'info');
-            if (span) {
-                span.textContent = added ? favRemoveLabel : favAddLabel;
-            }
-        });
-    }
-
-    // Close menu after action
-    if (details) details.removeAttribute('open');
-});
-
-// Update favorite button text when menu opens
-document.addEventListener('toggle', function(e) {
-    if (!e.target.matches('.card-menu-container') || !e.target.open) return;
-
-    // Close other open menus
-    document.querySelectorAll('.card-menu-container[open]').forEach(function(d) {
-        if (d !== e.target) d.removeAttribute('open');
-    });
-
-    // Update favorite button text
-    var favBtn = e.target.querySelector('[data-action="favorite"] span');
-    if (favBtn) {
-        var toggleI18n = getAppI18n();
-        var videoData = JSON.parse(e.target.querySelector('[data-action="favorite"]').dataset.video);
-        window.Vidveil.Favorites.ensureLoaded().then(function() {
-            favBtn.textContent = window.Vidveil.Favorites.isFavorite(videoData.url) ? (toggleI18n.favoritesRemove || 'Remove from favorites') : (toggleI18n.favoritesAdd || 'Add to favorites');
-        });
-    }
-}, true);
-
-// ============================================================================
-// Export for global access
-// ============================================================================
-window.Vidveil = window.Vidveil || {};
-Object.assign(window.Vidveil, {
-    setTheme: setTheme,
-    getTheme: getTheme,
-    getEffectiveTheme: getEffectiveTheme,
-    getPreferences: getPreferences,
-    savePreferences: savePreferences,
-    resetPreferences: resetPreferences,
-    selectAllEngines: selectAllEngines,
-    selectNoneEngines: selectNoneEngines,
-    selectTier: selectTier,
-    updateSort: window.sortResults,
-    filterBySource: filterBySource,
-    filterByDuration: filterByDuration,
-    showNotification: showNotification,
-    fetchAPI: fetchAPI,
-    announce: announce
-});
-
-window.showToast = showToast;
-window.dismissToast = dismissToast;
-window.dismissAllToasts = dismissAllToasts;
-window.showSuccess = showSuccess;
-window.showError = showError;
-window.showWarning = showWarning;
-window.showInfo = showInfo;
-window.showConfirm = showConfirm;
-window.handleDownloadClick = handleDownloadClick;
-window.announce = announce;
 
 // PWA Service Worker Registration (AI.md PART 16)
 var serviceWorkerUpdateAccepted = false;
@@ -3300,22 +1646,20 @@ window.addEventListener('offline', function() {
     indicator.hidden = false;
 });
 
-// Admin globals — read from data attributes on <body> (set by admin layout template)
-(function() {
-    var body = document.body;
-    if (!body) { return; }
-    var apiBase = body.getAttribute('data-api-base');
-    var adminPath = body.getAttribute('data-admin-path');
-    if (apiBase)   { window.API_BASE   = apiBase; }
-    if (adminPath) { window.ADMIN_PATH = adminPath; }
-}());
-
 // Copy button handler (AI.md PART 16: code-block copy button)
 // Handles data-js-copy controls with data-copy or preceding .code-content value.
 document.addEventListener('click', function(e) {
-    var btn = e.target.closest('[data-js-copy]');
+    var btn = e.target.closest('[data-js-copy], [data-copy-owner-token]');
     if (!btn) { return; }
     var text = btn.dataset.copy;
+    if (!text && btn.dataset.copyTarget) {
+        var target = document.getElementById(btn.dataset.copyTarget);
+        text = target ? (target.value || target.textContent) : '';
+    }
+    if (!text && btn.hasAttribute('data-copy-owner-token')) {
+        var token = btn.closest('[data-token-card]')?.querySelector('[data-owner-token-value]');
+        text = token ? token.textContent : '';
+    }
     if (!text) {
         var prev = btn.previousElementSibling;
         if (prev) { text = prev.textContent; }
@@ -3327,8 +1671,8 @@ document.addEventListener('click', function(e) {
     var originalLabel = label ? label.textContent : '';
     var originalIcon = icon ? icon.textContent : '';
     var originalButtonText = btn.textContent;
-    var copiedLabel = btn.dataset.copySuccess || i18n.copySuccess || 'Copied!';
-    var failedLabel = btn.dataset.copyFailed || i18n.copyFailed || 'Copy failed';
+    var copiedLabel = btn.dataset.copySuccess || i18n.copySuccess;
+    var failedLabel = btn.dataset.copyFailed || i18n.copyFailed;
 
     function finishCopy(success) {
         if (label) { label.textContent = success ? copiedLabel : failedLabel; }
@@ -3367,18 +1711,25 @@ document.addEventListener('click', function(e) {
 });
 
 // PWA install prompt (AI.md PART 16)
-var deferredPrompt = null;
-window.addEventListener('beforeinstallprompt', function(e) {
-    e.preventDefault();
-    deferredPrompt = e;
-    var installBtn = document.getElementById('pwa-install-btn');
-    if (installBtn) { installBtn.hidden = false; }
-});
-window.addEventListener('appinstalled', function() {
-    deferredPrompt = null;
-    var installBtn = document.getElementById('pwa-install-btn');
-    if (installBtn) { installBtn.hidden = true; }
-});
+var installButton = document.querySelector('[data-install-action]');
+if (installButton) {
+    var deferredInstallPrompt = null;
+    window.addEventListener('beforeinstallprompt', function(event) {
+        event.preventDefault();
+        deferredInstallPrompt = event;
+        installButton.hidden = false;
+    });
+    installButton.addEventListener('click', function() {
+        if (!deferredInstallPrompt) { return; }
+        deferredInstallPrompt.prompt();
+        deferredInstallPrompt = null;
+        installButton.hidden = true;
+    });
+    window.addEventListener('appinstalled', function() {
+        deferredInstallPrompt = null;
+        installButton.hidden = true;
+    });
+}
 
 // App update notification (AI.md PART 16: service worker update flow)
 function showUpdateNotification() {
@@ -3437,8 +1788,6 @@ if ('serviceWorker' in navigator) {
     });
 }
 
-window.showUpdateNotification = showUpdateNotification;
-window.updateApp = updateApp;
 
 // ============================================================================
 // Announcement Banner Dismissal (AI.md PART 16)
@@ -3452,18 +1801,13 @@ window.updateApp = updateApp;
     document.querySelectorAll('.site-banner .site-banner-dismiss').forEach(function(form) {
         form.addEventListener('submit', function(event) {
             event.preventDefault();
-            var banner = form.closest('.site-banner');
-            if (!banner) return;
-            var id = banner.dataset.announcementId;
-            if (!id) return;
-            var match = document.cookie.match(/(?:^|;\s*)dismissed_announcements=([^;]*)/);
-            var ids = match ? decodeURIComponent(match[1]).split(',').filter(Boolean) : [];
-            if (ids.indexOf(id) === -1) {
-                ids.push(id);
-            }
-            document.cookie = 'dismissed_announcements=' + encodeURIComponent(ids.join(',')) +
-                '; path=/; max-age=31536000; SameSite=Lax; Secure';
-            banner.remove();
+            fetch(form.action, {method: 'POST', body: new FormData(form), credentials: 'same-origin'})
+                .then(function(response) {
+                    if (!response.ok) throw new Error('Announcement dismissal failed');
+                    var banner = form.closest('.site-banner');
+                    if (banner) banner.remove();
+                })
+                .catch(function() { form.submit(); });
         });
     });
 })();
@@ -3489,40 +1833,14 @@ function onReady(fn) {
 // Deterministic by design: window.history.back() was tried here previously
 // but silently did nothing useful when history.length was 1 (direct URL,
 // bookmark, new tab) or when the prior entry was /server/preferences itself.
-function preferencesReturnTo() {
-    var form = document.getElementById('preferences-form');
-    var target = form && form.dataset.returnTo;
-    return target || '/';
-}
-
-// Delegated click actions. Returns true when handled. Card-menu actions
-// (newtab/copy/favorite) are intentionally not claimed here so the existing
-// card-menu dispatcher handles them.
+// Delegated click actions for behaviors that need JavaScript.
 function dispatchClickAction(el, e) {
     switch (el.dataset.action) {
-        case 'leave-site':
-            window.location.href = 'https://www.google.com';
-            return true;
-        case 'close-dialog': {
-            var dlg = el.closest('dialog');
-            if (dlg) dlg.close();
-            return true;
-        }
         case 'close-toast': {
             var toast = el.closest('.toast');
             if (toast) dismissToast(toast);
             return true;
         }
-        case 'back':
-            if (window.history.length > 1) {
-                window.history.back();
-            } else {
-                window.location.href = '/';
-            }
-            return true;
-        case 'reload':
-            location.reload();
-            return true;
         case 'update-app':
             updateApp();
             return true;
@@ -3536,72 +1854,10 @@ function dispatchClickAction(el, e) {
             e.preventDefault();
             if (window.Vidveil && window.Vidveil.Home) window.Vidveil.Home.removeFromHistory(el.dataset.query || '');
             return true;
-        case 'search-spinner':
-            // On a history <a>: show spinner, allow navigation to continue.
-            showSearchSpinner(el, e);
-            return true;
-        case 'close-prefs':
-            window.location.href = preferencesReturnTo();
-            return true;
-        case 'export-history':
-            if (typeof window.exportHistory === 'function') window.exportHistory();
-            return true;
-        case 'clear-history':
-            if (typeof window.clearHistory === 'function') window.clearHistory();
-            return true;
-        case 'select-all-engines':
-            if (typeof window.selectAllEngines === 'function') window.selectAllEngines();
-            return true;
-        case 'select-none-engines':
-            if (typeof window.selectNoneEngines === 'function') window.selectNoneEngines();
-            return true;
-        case 'reset-preferences':
-            if (typeof window.resetPreferences === 'function') window.resetPreferences();
-            return true;
-        case 'copy-field': {
-            var targetId = el.dataset.target;
-            var field = targetId ? document.getElementById(targetId) : null;
-            var copyMsg = 'Copied!';
-            var copyIsland = document.getElementById('preferences-export-i18n');
-            if (copyIsland) {
-                try { copyMsg = JSON.parse(copyIsland.textContent).copied || copyMsg; } catch (e) {}
-            }
-            if (field && navigator.clipboard && navigator.clipboard.writeText) {
-                navigator.clipboard.writeText(field.value).then(function() {
-                    showNotification(copyMsg, 'success');
-                });
-            } else if (field) {
-                field.select();
-            }
-            return true;
-        }
         default:
             return false;
     }
 }
-
-// Delegated change actions (no pre-existing change dispatcher to extend).
-document.addEventListener('change', function(e) {
-    var el = e.target.closest('[data-action]');
-    if (!el) return;
-    switch (el.dataset.action) {
-        case 'filter-change':
-            handleFilterChange();
-            break;
-        case 'preview-first':
-            updatePreviewFirst(el.checked);
-            break;
-        case 'toggle-all-sources':
-            toggleAllSources(el.checked);
-            break;
-        case 'source-filter-change':
-            updateSourceFilter();
-            break;
-        case 'import-history':
-            if (typeof window.importHistory === 'function') window.importHistory(el.files[0]);
-            break;
-    }
-});
 
 // Reads the #search-i18n data island rendered by search.tmpl.
 function getSearchI18n() {
@@ -3634,243 +1890,21 @@ function fmtI18n(tpl, values) {
     });
 }
 
-// Shows the in-body "no results" state. Reuses the server-rendered
-// #no-results-message element when present (initial zero-result page load);
-// creates it in place, right after #search-meta, when a later client-side
-// re-search (filter/sort change) finds zero results and the element was
-// never server-rendered. Always lands inside <main>, never near the footer.
+// The server-rendered empty state is present on every search page.
 function showNoResultsMessage() {
-    var i18n = getSearchI18n();
     var el = document.getElementById('no-results-message');
-    if (!el) {
-        el = document.createElement('div');
-        el.id = 'no-results-message';
-        el.className = 'empty-state no-results';
-        el.setAttribute('role', 'status');
-        el.setAttribute('aria-live', 'polite');
-        var meta = document.getElementById('search-meta');
-        if (meta && meta.parentNode) {
-            meta.parentNode.insertBefore(el, meta.nextSibling);
-        } else {
-            var main = document.getElementById('main-content');
-            if (main) main.appendChild(el);
-        }
-    }
-    // Rebuild the documented empty-state structure (icon + title + message)
-    // so the client-rendered state matches the server-rendered one exactly.
-    el.textContent = '';
-    var icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    icon.setAttribute('class', 'empty-state-icon');
-    icon.setAttribute('viewBox', '0 0 24 24');
-    icon.setAttribute('fill', 'none');
-    icon.setAttribute('stroke', 'currentColor');
-    icon.setAttribute('stroke-width', '2');
-    icon.setAttribute('aria-hidden', 'true');
-    var circle = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
-    circle.setAttribute('cx', '11');
-    circle.setAttribute('cy', '11');
-    circle.setAttribute('r', '8');
-    var line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
-    line.setAttribute('x1', '21');
-    line.setAttribute('y1', '21');
-    line.setAttribute('x2', '16.65');
-    line.setAttribute('y2', '16.65');
-    icon.appendChild(circle);
-    icon.appendChild(line);
-    var title = document.createElement('h3');
-    title.className = 'empty-state-title';
-    title.textContent = i18n.noResults || '';
-    var hint = document.createElement('p');
-    hint.className = 'empty-state-message';
-    hint.textContent = i18n.noResultsHint || '';
-    el.appendChild(icon);
-    el.appendChild(title);
-    el.appendChild(hint);
-    el.classList.remove('hidden');
+    if (el) el.classList.remove('hidden');
 }
 
-// Hides/clears the "no results" state left over from a previous search.
 function hideNoResultsMessage() {
     var el = document.getElementById('no-results-message');
     if (el) el.classList.add('hidden');
 }
 
 // Delegated submit actions.
-function getFavoritesI18n() {
-    var el = document.getElementById('favorites-i18n') || document.getElementById('preferences-i18n');
-    if (!el) return {};
-    try {
-        return JSON.parse(el.textContent || '{}');
-    } catch (e) {
-        return {};
-    }
-}
-
-function updateFavoritesCountLabel(count) {
-    var i18n = getFavoritesI18n();
-    // /favorites page label.
-    var label = document.getElementById('favorites-count-label');
-    if (label) {
-        label.textContent = count === 1 ? (i18n.countSingular || i18n.favCountSingular || String(count)) :
-            i18n.countPlural.replace('{count}', count);
-    }
-    // Preferences page count span (server-supplied data-format, e.g. "{count} favorites").
-    var prefsCount = document.getElementById('favorites-count');
-    if (prefsCount) {
-        var fmt = prefsCount.getAttribute('data-format') || '{count}';
-        prefsCount.textContent = fmt.replace('{count}', count);
-    }
-}
-
-// Rebuilds the /favorites page grid from the resolved favorites list.
-// Called after ensureLoaded() to refresh the server-rendered list after an
-// API mutation without requiring a page reload.
-function renderFavoritesGrid(list) {
-    var grid = document.getElementById('favorites-grid');
-    if (!grid) {
-        return;
-    }
-    list = list || [];
-
-    // Skip the rebuild when the server-rendered grid already matches —
-    // avoids flicker (thumbnail reload, lost scroll position) on the common
-    // case where nothing needed restoring.
-    var rendered = {};
-    var renderedCount = 0;
-    // Each server-rendered favorite also puts data-fav-id on its remove
-    // button. Count cards only, or the matching check always fails and
-    // needlessly destroys the server-rendered grid during enhancement.
-    grid.querySelectorAll('.video-card[data-fav-id]').forEach(function(card) {
-        rendered[card.getAttribute('data-fav-id')] = true;
-        renderedCount++;
-    });
-    var same = list.length === renderedCount &&
-        list.every(function(f) { return rendered[String(f.id)]; });
-    if (same) {
-        grid.querySelectorAll('.video-card').forEach(setupFavoriteCardPreview);
-        return;
-    }
-
-    var i18n = getFavoritesI18n();
-    var removeLabel = i18n.remove;
-    var untitledLabel = i18n.untitled || 'Untitled';
-    var csrf = getCsrfToken();
-    grid.innerHTML = '';
-    list.forEach(function(f) {
-        var card = document.createElement('div');
-        card.className = 'video-card';
-        card.setAttribute('role', 'listitem');
-        card.setAttribute('data-source', f.source || '');
-        card.setAttribute('data-fav-id', f.id);
-        var targetAttr = userPrefs.openNewTab !== false ? ' target="_blank"' : '';
-        var html = '<a href="' + escapeHtmlUtil(f.url) + '"' + targetAttr + ' rel="noopener noreferrer nofollow" aria-label="' +
-            escapeHtmlUtil((f.title || untitledLabel) + ' - ' + (f.source || '')) + '">';
-        var favoriteThumb = f.thumbnail ? apiURL('/proxy/thumbnails?url=' + encodeURIComponent(f.thumbnail)) : '/static/images/placeholder.svg';
-        var favoritePreview = f.preview_url ? apiURL('/proxy/videos?url=' + encodeURIComponent(f.preview_url)) : '';
-        html += '<div class="thumb-container"' + (favoritePreview ? ' data-preview="' + escapeHtmlUtil(favoritePreview) + '"' : '') + '>';
-        html += '<img class="thumb-static" src="' + escapeHtmlUtil(favoriteThumb) + '" alt="" loading="lazy" data-fallback="/static/images/placeholder.svg">';
-        if (favoritePreview) {
-            html += '<video class="thumb-preview" src="' + escapeHtmlUtil(favoritePreview) + '" muted loop playsinline preload="none"></video>';
-        }
-        html += '</div>';
-        html += '<div class="video-info"><h3 class="video-title">' + escapeHtmlUtil(f.title || untitledLabel) +
-            '</h3><p class="video-source">' + escapeHtmlUtil(f.source || '') + '</p></div></a>';
-        html += '<form action="/favorites" method="post" class="favorite-remove-form" data-action="remove-fav-form">';
-        if (csrf) {
-            html += '<input type="hidden" name="csrf_token" value="' + escapeHtmlUtil(csrf) + '">';
-        }
-        html += '<input type="hidden" name="_method" value="DELETE">';
-        html += '<input type="hidden" name="id" value="' + escapeHtmlUtil(String(f.id)) + '">';
-        html += '<button type="submit" class="video-card-fav-btn video-card-fav-btn--active" data-fav-id="' +
-            escapeHtmlUtil(String(f.id)) + '" aria-label="' + escapeHtmlUtil(removeLabel) + '" title="' +
-            escapeHtmlUtil(removeLabel) + '">&#9733;</button></form>';
-        card.innerHTML = html;
-        grid.appendChild(card);
-        setupFavoriteCardPreview(card);
-    });
-
-    var empty = document.getElementById('favorites-empty');
-    if (empty) {
-        empty.hidden = list.length > 0;
-    }
-    updateFavoritesCountLabel(list.length);
-}
-window.renderFavoritesGrid = renderFavoritesGrid;
-
-function setupFavoriteCardPreview(card) {
-    var container = card.querySelector('.thumb-container[data-preview]');
-    if (!container || container.dataset.previewReady === 'true') return;
-    var video = container.querySelector('.thumb-preview');
-    var image = container.querySelector('.thumb-static');
-    if (!video || !image) return;
-
-    container.dataset.previewReady = 'true';
-    var prefs = getPreferences();
-    var hoverCapable = window.matchMedia('(hover: hover) and (pointer: fine)').matches;
-    var failed = false;
-    var timer;
-    var playing = false;
-
-    function stopPreview() {
-        clearTimeout(timer);
-        video.classList.remove('is-previewing');
-        image.classList.remove('is-previewing');
-        video.pause();
-        video.currentTime = 0;
-        playing = false;
-    }
-
-    function startPreview() {
-        if (failed || playing) return;
-        video.classList.add('is-previewing');
-        image.classList.add('is-previewing');
-        video.play().then(function() {
-            playing = true;
-        }).catch(function() {
-            failed = true;
-            stopPreview();
-            video.style.display = 'none';
-            container.removeAttribute('data-preview');
-        });
-    }
-
-    video.addEventListener('error', function() {
-        failed = true;
-        video.style.display = 'none';
-        container.removeAttribute('data-preview');
-    });
-
-    if (hoverCapable && prefs.autoplayPreview !== false) {
-        var delay = parseInt(prefs.previewDelay, 10);
-        if (Number.isNaN(delay)) delay = 0;
-        container.addEventListener('mouseenter', function() {
-            if (!failed) timer = setTimeout(startPreview, Math.max(0, delay));
-        });
-        container.addEventListener('mouseleave', stopPreview);
-        return;
-    }
-
-    if (!hoverCapable) {
-        var startX = 0;
-        var startY = 0;
-        container.addEventListener('touchstart', function(event) {
-            startX = event.touches[0].clientX;
-            startY = event.touches[0].clientY;
-        }, {passive: true});
-        container.addEventListener('touchend', function(event) {
-            var dx = event.changedTouches[0].clientX - startX;
-            var dy = Math.abs(event.changedTouches[0].clientY - startY);
-            if (dy < 50 && dx > 50) {
-                event.preventDefault();
-                startPreview();
-                timer = setTimeout(stopPreview, 8000);
-            } else if (dy < 50 && dx < -50) {
-                event.preventDefault();
-                stopPreview();
-            }
-        });
-    }
-}
+document.addEventListener('DOMContentLoaded', function() {
+    document.querySelectorAll('#favorites-grid .video-card').forEach(setupVideoPreview);
+});
 
 // Every native form submits once; buttons remain enabled so their name/value
 // stays in FormData and the browser can complete native navigation.
@@ -3878,35 +1912,18 @@ function setSubmitBusy(form, busy) {
     if (!form || !form.elements) return;
     if (busy) form.dataset.submitting = 'true';
     else delete form.dataset.submitting;
-    Array.from(form.elements).filter(function(element) { return element.type === 'submit'; }).forEach(function(button) {
+    Array.from(form.elements).filter(function(element) { return element.tagName === 'BUTTON' && element.type === 'submit'; }).forEach(function(button) {
         if (busy) {
             if (button.dataset.idleText === undefined) {
                 button.dataset.idleText = button.textContent;
                 if (button.hasAttribute('aria-label')) button.dataset.idleAriaLabel = button.getAttribute('aria-label');
             }
-            button.style.minWidth = button.getBoundingClientRect().width + 'px';
+            button.style.setProperty('--btn-hold-width', button.getBoundingClientRect().width + 'px');
             button.setAttribute('aria-busy', 'true');
             button.setAttribute('aria-disabled', 'true');
-            var loadingText = button.dataset.loadingText || getAppI18n().submitting || 'Submitting...';
+            var loadingText = button.dataset.loadingText || getAppI18n().submitting;
             button.setAttribute('aria-label', loadingText);
-            if (button.tagName === 'INPUT') {
-                var indicator = button.nextElementSibling;
-                if (!indicator || indicator.dataset.submitStatus !== 'true') {
-                    indicator = document.createElement('span');
-                    indicator.className = 'status-text';
-                    indicator.setAttribute('role', 'status');
-                    indicator.dataset.submitStatus = 'true';
-                    var spinner = document.createElement('span');
-                    spinner.className = 'btn-spinner';
-                    spinner.setAttribute('aria-hidden', 'true');
-                    indicator.appendChild(spinner);
-                    button.insertAdjacentElement('afterend', indicator);
-                }
-                var spinner = indicator.querySelector('.btn-spinner');
-                indicator.replaceChildren(document.createTextNode(loadingText), spinner);
-            } else {
-                button.textContent = loadingText;
-            }
+            button.textContent = loadingText;
         } else {
             button.removeAttribute('aria-busy');
             button.removeAttribute('aria-disabled');
@@ -3916,20 +1933,14 @@ function setSubmitBusy(form, busy) {
             } else {
                 button.removeAttribute('aria-label');
             }
-            var indicator = button.nextElementSibling;
-            if (button.tagName === 'INPUT' && indicator && indicator.dataset.submitStatus === 'true') indicator.remove();
             if (button.dataset.idleText !== undefined) {
-                if (button.tagName !== 'INPUT') button.textContent = button.dataset.idleText;
+                button.textContent = button.dataset.idleText;
                 delete button.dataset.idleText;
             }
-            button.style.minWidth = '';
+            button.style.removeProperty('--btn-hold-width');
         }
     });
 }
-window.restoreSubmitButton = function(button) {
-    if (button && button.form) setSubmitBusy(button.form, false);
-};
-
 document.addEventListener('submit', function(event) {
     var form = event.target;
     if (!form || !form.elements || form.method === 'dialog') return;
@@ -3947,496 +1958,13 @@ window.addEventListener('pageshow', function(event) {
     });
 });
 
-document.addEventListener('submit', function(e) {
-    var form = e.target;
-    var el = e.target.closest('[data-action]');
-    if (!el) return;
-    if (el.dataset.action === 'search-submit') {
-        if (handleSearchSubmit(el) === false) {
-            e.preventDefault();
-        }
-    }
-    if (el.dataset.action === 'filters-submit') {
-        // #filters-form (search-results page only) posts GET /search with
-        // duration/quality/sort/engines - works with JS disabled. With JS,
-        // intercept and re-fetch via the same server-authoritative path
-        // (refetchSearchResults) instead of a full page reload.
-        if (window.Vidveil && window.Vidveil.Search && window.Vidveil.Search.refetch) {
-            e.preventDefault();
-            window.Vidveil.Search.refetch();
-        }
-    }
-    if (el.dataset.action === 'remove-fav-form') {
-        // Server-rendered form works without JS via a full POST + redirect.
-        // With JS, intercept and remove the card in place (no reload).
-        e.preventDefault();
-        var idInput = el.querySelector('input[name="id"]');
-        var id = idInput ? idInput.value : '';
-        if (!id) {
-            el.submit();
-            return;
-        }
-        window.Vidveil.Favorites.removeById(id).then(function() {
-            var card = el.closest('.video-card');
-            if (card) card.remove();
-            var grid = document.getElementById('favorites-grid');
-            var count = grid ? grid.querySelectorAll('.video-card').length : 0;
-            updateFavoritesCountLabel(count);
-            if (grid && count === 0) {
-                var empty = document.getElementById('favorites-empty');
-                if (empty) empty.hidden = false;
-            }
-        }).catch(function() {
-            el.submit();
-        }).finally(function() {
-            setSubmitBusy(el, false);
-        });
-    }
-    if (el.dataset.action === 'favorite-toggle-form') {
-        // Server-rendered form on the search results page works without JS
-        // via a full POST + redirect back to the same results page. With JS,
-        // intercept and toggle the star in place (no reload).
-        e.preventDefault();
-        var urlInput = el.querySelector('input[name="url"]');
-        var titleInput = el.querySelector('input[name="title"]');
-        var thumbInput = el.querySelector('input[name="thumbnail"]');
-        var previewInput = el.querySelector('input[name="preview_url"]');
-        var sourceInput = el.querySelector('input[name="source"]');
-        if (!urlInput) {
-            el.submit();
-            return;
-        }
-        var video = {
-            url: urlInput.value,
-            title: titleInput ? titleInput.value : '',
-            thumbnail: thumbInput ? thumbInput.value : '',
-            preview_url: previewInput ? previewInput.value : '',
-            source: sourceInput ? sourceInput.value : ''
-        };
-        var btn = el.querySelector('button[type="submit"]');
-        window.Vidveil.Favorites.toggle(video).then(function(added) {
-            var i18n = getFavoritesI18n();
-            if (btn) {
-                btn.classList.toggle('video-card-fav-btn--active', added);
-                var label = added ? i18n.remove : i18n.add;
-                btn.setAttribute('aria-label', label);
-                btn.setAttribute('title', label);
-            }
-            var methodInput = el.querySelector('input[name="_method"]');
-            if (added) {
-                if (!methodInput) {
-                    methodInput = document.createElement('input');
-                    methodInput.type = 'hidden';
-                    methodInput.name = '_method';
-                    el.appendChild(methodInput);
-                }
-                methodInput.value = 'DELETE';
-            } else if (methodInput) {
-                methodInput.remove();
-            }
-        }).catch(function() {
-            el.submit();
-        }).finally(function() {
-            setSubmitBusy(el, false);
-        });
-    }
+document.addEventListener('submit', function(event) {
+    var form = event.target.closest('[data-action="search-submit"]');
+    if (form && handleSearchSubmit(form) === false) event.preventDefault();
 });
 
-// Image fallback (replaces inline onerror; error does not bubble, use capture).
-document.addEventListener('error', function(e) {
-    var img = e.target;
-    if (!img || img.tagName !== 'IMG') return;
-    var fb = img.getAttribute('data-fallback');
-    if (!fb || img.getAttribute('data-fallback-applied') === '1') return;
-    img.setAttribute('data-fallback-applied', '1');
-    img.src = fb;
-}, true);
-
-// ============================================================================
-// JS-only controls. Elements marked data-js-only ship hidden in the server
-// -rendered HTML and are revealed here, so a no-JS visitor never sees a
-// control that cannot work (e.g. the error page "Go Back" button).
-// ============================================================================
-(function() {
-    onReady(function() {
-        var controls = document.querySelectorAll('[data-js-only]');
-        for (var i = 0; i < controls.length; i++) {
-            controls[i].removeAttribute('hidden');
-        }
-    });
-})();
-
-// ============================================================================
-// Health page auto-refresh (moved from healthz.tmpl) — runs only on /healthz
-// ============================================================================
-(function() {
-    onReady(function() {
-        var countdown = document.getElementById('countdown');
-        if (!countdown) return;
-        var seconds = 30;
-
-        function statusClass(val) { return val === 'ok' ? 'status-ok' : 'status-error'; }
-        function statusLabel(val) { return val === 'ok' ? '✅ OK' : '❌ Error'; }
-
-        function applyUpdate(d) {
-            var banner = document.querySelector('.status-banner');
-            if (banner) {
-                banner.className = 'status-banner status-' + (d.status === 'healthy' ? 'healthy' : d.status === 'unhealthy' ? 'unhealthy' : 'degraded');
-                var icon = banner.querySelector('.status-icon');
-                var text = banner.querySelector('.status-text');
-                if (icon) icon.textContent = d.status === 'healthy' ? '✅' : d.status === 'unhealthy' ? '🔴' : '⚠️';
-                if (text) text.textContent = d.status === 'healthy' ? 'All Systems Operational' : d.status === 'unhealthy' ? 'System Unhealthy' : 'System Degraded';
-            }
-            var checks = d.checks || {};
-            var checkMap = {database: '🗄️ Database', cache: '💾 Cache', disk: '💿 Disk', scheduler: '⏰ Scheduler'};
-            document.querySelectorAll('.checks-table tbody tr').forEach(function(row) {
-                var label = row.cells[0] && row.cells[0].textContent.trim();
-                for (var key in checkMap) {
-                    if (checkMap.hasOwnProperty(key) && label === checkMap[key] && row.cells[1]) {
-                        row.cells[1].className = statusClass(checks[key]);
-                        row.cells[1].textContent = statusLabel(checks[key]);
-                    }
-                }
-            });
-            var stats = d.stats || {};
-            var statRows = document.querySelectorAll('.stats-grid dd');
-            if (statRows[0]) statRows[0].textContent = stats.requests_total || 0;
-            if (statRows[1]) statRows[1].textContent = stats.requests_24h || 0;
-            if (statRows[2]) statRows[2].textContent = stats.active_connections || 0;
-            var ts = document.getElementById('hz-timestamp');
-            if (ts && d.timestamp) {
-                var dt = new Date(d.timestamp);
-                ts.setAttribute('datetime', d.timestamp);
-                ts.textContent = dt.toLocaleString();
-            }
-        }
-
-        setInterval(function() {
-            seconds--;
-            if (countdown) countdown.textContent = seconds;
-            if (seconds <= 0) {
-                seconds = 30;
-                fetch('/healthz', {cache: 'no-store', headers: {'Accept': 'application/json'}})
-                    .then(function(r) { return r.json(); })
-                    .then(applyUpdate)
-                    .catch(function() { location.reload(); });
-            }
-        }, 1000);
-    });
-})();
-
-// ============================================================================
-// Preferences page (moved from preferences.tmpl) — runs only on /server/preferences
-// i18n strings come from the #preferences-i18n data island.
-// ============================================================================
-(function() {
-    onReady(function() {
-        var form = document.getElementById('preferences-form');
-        if (!form) return;
-
-        var i18n = {};
-        var island = document.getElementById('preferences-i18n');
-        if (island) {
-            try { i18n = JSON.parse(island.textContent); } catch (e) { i18n = {}; }
-        }
-
-        var HISTORY_KEY = 'vidveil_history';
-
-        var defaults = {
-            theme: 'auto',
-            gridDensity: 'default',
-            thumbnailSize: 'medium',
-            autoplayPreview: true,
-            previewDelay: '0',
-            resultsPerPage: '0',
-            openNewTab: true,
-            previewFirst: true,
-            showAIContent: false,
-            defaultDuration: '',
-            minQuality: '360',
-            defaultSort: '',
-            minDuration: '600',
-            maxHistory: '0',
-            autoClearHistory: '0',
-            useTor: false,
-            engines: []
-        };
-
-        function loadPreferences() {
-            var prefs = readPreferenceCookies(defaults);
-
-            document.cookie.split(';').forEach(function(cookie) {
-                var name = cookie.split('=')[0].trim();
-                if (/^vidveil_pref_engine_[a-z0-9_]+$/.test(name)) {
-                    document.cookie = name + '=; path=/; max-age=0; SameSite=Lax' + (window.location.protocol === 'https:' ? '; Secure' : '');
-                }
-            });
-
-            document.getElementById('theme').value = prefs.theme;
-            document.documentElement.classList.remove('theme-dark', 'theme-light', 'theme-auto');
-            document.documentElement.classList.add('theme-' + prefs.theme);
-            document.getElementById('grid-density').value = prefs.gridDensity;
-            document.getElementById('thumbnail-size').value = prefs.thumbnailSize;
-
-            document.getElementById('autoplay-preview').checked = prefs.autoplayPreview;
-            document.getElementById('preview-delay').value = prefs.previewDelay;
-
-            document.getElementById('results-per-page').value = getServerResultsPerPage(prefs.resultsPerPage);
-            document.getElementById('open-new-tab').checked = prefs.openNewTab;
-
-            document.getElementById('preview-first').checked = prefs.previewFirst;
-            document.getElementById('show-ai-content').checked = prefs.showAIContent;
-            document.getElementById('default-duration').value = prefs.defaultDuration;
-            document.getElementById('min-quality').value = prefs.minQuality;
-            document.getElementById('default-sort').value = prefs.defaultSort;
-            document.getElementById('min-duration').value = prefs.minDuration;
-
-            document.getElementById('max-history').value = prefs.maxHistory;
-            document.getElementById('auto-clear-history').value = prefs.autoClearHistory;
-
-            var torPreference = document.getElementById('use-tor');
-            if (torPreference) torPreference.checked = prefs.useTor;
-
-        }
-
-        // Single-submit-only guard (AI.md PART 16: "Never let a single-submit
-        // form button be clickable twice"). Without this, rapid repeat clicks
-        // on Save each independently queue their own delayed navigate-away
-        // call, so the redirect fires once per click instead of once total.
-        var saving = false;
-
-        function preparePreferencesSubmit(e) {
-            if (e.submitter && e.submitter.name === 'action' && e.submitter.value === 'reset') return;
-            if (saving) return;
-            saving = true;
-
-            var saveBtn = document.getElementById('preferences-save-btn');
-            if (saveBtn) {
-                saveBtn.disabled = true;
-                saveBtn.textContent = i18n.saving;
-            }
-
-        }
-
-        window.resetPreferences = function() {
-            document.cookie.split(';').forEach(function(cookie) {
-                var name = cookie.split('=')[0].trim();
-                if (name === 'theme' || name === 'lang' || name.indexOf('vidveil_pref_') === 0) {
-                    document.cookie = name + '=; path=/; max-age=0; SameSite=Lax';
-                }
-            });
-            loadPreferences();
-            showToast(i18n.resetDone, 'info');
-        };
-
-        window.selectAllEngines = function() {
-            document.querySelectorAll('input[name="engines"]').forEach(function(cb) { cb.checked = true; });
-            document.querySelectorAll('.tier-toggle input').forEach(function(cb) { cb.checked = true; });
-        };
-        window.selectNoneEngines = function() {
-            document.querySelectorAll('input[name="engines"]').forEach(function(cb) { cb.checked = false; });
-            document.querySelectorAll('.tier-toggle input').forEach(function(cb) { cb.checked = false; });
-        };
-
-        window.exportHistory = function() {
-            var history = JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]');
-            downloadJSON(history, 'vidveil-history.json');
-            showToast(i18n.historyExported, 'success');
-        };
-
-        window.importHistory = function(file) {
-            if (!file) return;
-            var reader = new FileReader();
-            reader.onload = function(e) {
-                try {
-                    var data = JSON.parse(e.target.result);
-                    if (Array.isArray(data)) {
-                        localStorage.setItem(HISTORY_KEY, JSON.stringify(data));
-                        showToast(i18n.historyImported.replace('{count}', data.length), 'success');
-                    } else {
-                        showToast(i18n.historyInvalidFile, 'error');
-                    }
-                } catch (err) {
-                    showToast(i18n.historyParseFailed, 'error');
-                }
-            };
-            reader.readAsText(file);
-        };
-
-        window.clearHistory = function() {
-            showConfirm(i18n.historyClearConfirm, function () {
-                localStorage.removeItem(HISTORY_KEY);
-                showToast(i18n.historyCleared, 'info');
-            });
-        };
-
-        function downloadJSON(data, filename) {
-            var blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
-            var url = URL.createObjectURL(blob);
-            var a = document.createElement('a');
-            a.href = url;
-            a.download = filename;
-            document.body.appendChild(a);
-            a.click();
-            document.body.removeChild(a);
-            URL.revokeObjectURL(url);
-        }
-
-        document.getElementById('theme').addEventListener('change', function() {
-            document.documentElement.classList.remove('theme-dark', 'theme-light', 'theme-auto');
-            document.documentElement.classList.add('theme-' + this.value);
-        });
-
-        function initEngineTiers() {
-            var container = document.getElementById('engine-tiers');
-            var engines = container.querySelectorAll('.engine-toggle[data-tier]');
-
-            var tiers = {};
-            var tierNames = {
-                1: i18n.tier1,
-                2: i18n.tier2,
-                3: i18n.tier3,
-                4: i18n.tier4,
-                5: i18n.tier5,
-                6: i18n.tier6
-            };
-
-            engines.forEach(function(eng) {
-                var tier = eng.dataset.tier;
-                if (!tiers[tier]) tiers[tier] = [];
-                tiers[tier].push(eng);
-            });
-
-            container.innerHTML = '';
-
-            var sortedTiers = Object.keys(tiers).sort(function(a, b) { return parseInt(a) - parseInt(b); });
-
-            sortedTiers.forEach(function(tier) {
-                var tierEngines = tiers[tier];
-                var tierName = tierNames[tier] || 'Tier ' + tier;
-
-                var group = document.createElement('details');
-                group.className = 'tier-group';
-                group.dataset.tier = tier;
-
-                var header = document.createElement('summary');
-                header.className = 'tier-header';
-                var toggleLabel = document.createElement('label');
-                toggleLabel.className = 'toggle tier-toggle';
-                var tierToggle = document.createElement('input');
-                tierToggle.type = 'checkbox';
-                tierToggle.dataset.tier = tier;
-                var slider = document.createElement('span');
-                slider.className = 'slider';
-                var title = document.createElement('span');
-                title.className = 'toggle-label';
-                title.textContent = tierName + ' (' + tierEngines.length + ' ' + i18n.tierEngines + ')';
-                toggleLabel.appendChild(tierToggle);
-                toggleLabel.appendChild(slider);
-                toggleLabel.appendChild(title);
-                header.appendChild(toggleLabel);
-                group.appendChild(header);
-
-                var list = document.createElement('div');
-                list.className = 'tier-engines';
-                tierEngines.forEach(function(eng) {
-                    eng.hidden = false;
-                    list.appendChild(eng);
-                });
-                group.appendChild(list);
-
-                container.appendChild(group);
-
-                tierToggle.addEventListener('change', function() {
-                    var checked = this.checked;
-                    tierEngines.forEach(function(eng) {
-                        eng.querySelector('input').checked = checked;
-                    });
-                });
-
-                tierEngines.forEach(function(eng) {
-                    eng.querySelector('input').addEventListener('change', function() {
-                        var allChecked = tierEngines.every(function(en) { return en.querySelector('input').checked; });
-                        var someChecked = tierEngines.some(function(en) { return en.querySelector('input').checked; });
-                        tierToggle.checked = allChecked;
-                        tierToggle.indeterminate = someChecked && !allChecked;
-                    });
-                });
-
-                var allChecked = tierEngines.every(function(eng) { return eng.querySelector('input').checked; });
-                var someChecked = tierEngines.some(function(eng) { return eng.querySelector('input').checked; });
-                tierToggle.checked = allChecked;
-                tierToggle.indeterminate = someChecked && !allChecked;
-            });
-        }
-
-        form.dataset.managed = 'true';
-        loadPreferences();
-        initEngineTiers();
-        form.addEventListener('submit', preparePreferencesSubmit);
-    });
-})();
-
-// Optional enhancement per AI.md PART 16 — mirror the browser's native
-// validationMessage into the styled .field-error element. Styling and
-// submit-blocking already work with JS disabled via HTML5 + :user-invalid,
-// so this only adds the message text. The 'invalid' and 'blur' events do not
-// bubble, which is why these listeners are registered in the capture phase.
-(function() {
-    'use strict';
-
-    var FIELD_SELECTOR = '.form-group input, .form-group select, .form-group textarea';
-
-    function isField(el) {
-        return el && el.matches && el.matches(FIELD_SELECTOR);
-    }
-
-    function fieldErrorFor(el) {
-        if (!el || !el.id) return null;
-        return document.getElementById(el.id + '-error');
-    }
-
-    function showError(el) {
-        el.setAttribute('aria-invalid', 'true');
-        var error = fieldErrorFor(el);
-        if (!error) return;
-        error.hidden = false;
-        error.textContent = el.validationMessage;
-    }
-
-    function clearError(el) {
-        el.setAttribute('aria-invalid', 'false');
-        var error = fieldErrorFor(el);
-        if (!error) return;
-        error.hidden = true;
-        error.textContent = '';
-    }
-
-    document.addEventListener('invalid', function(e) {
-        if (!isField(e.target)) return;
-        showError(e.target);
-    }, true);
-
-    // Validate on blur only — never while the user is still typing.
-    document.addEventListener('blur', function(e) {
-        var el = e.target;
-        if (!isField(el) || !el.checkValidity) return;
-        if (el.checkValidity()) {
-            clearError(el);
-        } else {
-            showError(el);
-        }
-    }, true);
-
-    // Clear the mirrored message as soon as the field becomes valid again.
-    document.addEventListener('input', function(e) {
-        var el = e.target;
-        if (!isField(el) || !el.checkValidity) return;
-        if (el.checkValidity()) clearError(el);
-    }, true);
-})();
-
-// The native theme form is complete without JS; this sends the same POST in the background when JS is available.
+// The native theme form is complete without JS. This enhancement changes the
+// current page only after the server confirms that the preference was stored.
 onReady(function() {
     var themes = ['dark', 'light', 'auto'];
     function nextTheme(current) {
@@ -4455,37 +1983,24 @@ onReady(function() {
                     method: 'POST',
                     body: new FormData(form),
                     credentials: 'same-origin',
-                    redirect: 'manual'
+                    redirect: 'follow'
                 });
-                if (!response.ok && response.type !== 'opaqueredirect') {
-                    throw new Error('theme preference request failed');
+                if (!response.ok) throw new Error('theme preference request failed');
+                var landing = new URL(response.url, window.location.href);
+                if (landing.searchParams.has('consent_required')) {
+                    window.location.assign(landing.href);
+                    return;
                 }
                 themes.forEach(function(theme) { html.classList.remove('theme-' + theme); });
                 html.classList.add('theme-' + next);
                 form.elements.theme.value = nextTheme(next);
+                notifyOfflineVariant();
+                updateMetaThemeColor(next);
             } catch (error) {
                 form.submit();
             } finally {
                 setSubmitBusy(form, false);
             }
         });
-    });
-
-});
-
-onReady(function() {
-    var locale = document.documentElement.lang;
-    if (!locale) return;
-    fetch('/locales/' + encodeURIComponent(locale) + '.json', {
-        headers: { Accept: 'application/json' },
-        credentials: 'same-origin'
-    }).then(function(response) {
-        if (!response.ok) throw new Error('locale catalog request failed');
-        return response.json();
-    }).then(function(catalog) {
-        window.VidveilLocale = Object.freeze(catalog);
-        document.dispatchEvent(new CustomEvent('vidveil:locale-ready', { detail: catalog }));
-    }).catch(function(error) {
-        console.warn('Unable to load the embedded locale catalog', error);
     });
 });

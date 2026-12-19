@@ -15,6 +15,7 @@
             <h1 class="page-title">{{ t "prefs.title" }}</h1>
             <p class="page-lead">{{ t "help.preferences_storage" }}</p>
         </header>
+        {{if .ConsentRequiredNotice}}<div class="alert alert-info" role="status" aria-live="polite">{{ t "prefs.consent_required" }} <a href="#consent-heading">{{ t "privacy.cookie_preferences" }}</a></div>{{end}}
         {{/* The native form is the source of preference writes and works without JavaScript. */}}
         <form id="preferences-form" method="post" action="{{ path "/server/preferences" }}" data-managed="true" data-return-to="{{.ReturnTo}}"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
             {{if .ReturnTo}}<input type="hidden" name="redirect" value="{{.ReturnTo}}">{{end}}
@@ -222,16 +223,20 @@
             </section>
 
             <div class="form-actions">
-                <button type="submit" class="primary" id="preferences-save-btn">{{ t "prefs.save" }}</button>
-                <a class="btn-secondary" href="{{.CancelURL}}">{{ t "action.cancel" }}</a>
-                <button type="button" popovertarget="reset-preferences-popover">{{ t "prefs.reset" }}</button>
+                <a class="btn btn-secondary" href="{{.CancelURL}}">{{ t "action.cancel" }}</a>
+                <button type="submit" class="btn btn-primary" id="preferences-save-btn" data-loading-text="{{ t "prefs.saving" }}">{{ t "prefs.save" }}</button>
+            </div>
+            <div class="preferences-reset-action">
+                <button type="button" class="btn btn-ghost" popovertarget="reset-preferences-popover">{{ t "prefs.reset" }}</button>
             </div>
             <div id="reset-preferences-popover" popover class="preferences-reset-popover">
                 <section class="section-card" aria-labelledby="reset-preferences-heading">
                     <h2 class="section-card-title" id="reset-preferences-heading">{{ t "prefs.reset_confirm_title" }}</h2>
                     <p>{{ t "prefs.reset_confirm_body" }}</p>
-                    <button type="button" popovertarget="reset-preferences-popover" popovertargetaction="hide">{{ t "action.cancel" }}</button>
-                    <button type="submit" name="action" value="reset" class="btn-danger">{{ t "prefs.reset_confirm_action" }}</button>
+                    <div class="form-actions">
+                        <button type="button" class="btn btn-secondary" popovertarget="reset-preferences-popover" popovertargetaction="hide">{{ t "action.cancel" }}</button>
+                        <button type="submit" name="action" value="reset" class="btn btn-danger">{{ t "prefs.reset_confirm_action" }}</button>
+                    </div>
                 </section>
             </div>
         </form>
@@ -244,28 +249,6 @@
       </div>
     </main>
     {{template "public/footer" .}}
-    {{/* i18n strings for the preferences logic in app.js. type="application/json" is
-         a non-executable data island (CSP script-src does not block it). */}}
-    <script type="application/json" id="preferences-i18n">{
-        "saving": "{{ t "prefs.saving" }}",
-        "saved": "{{ t "prefs.saved" }}",
-        "resetDone": "{{ t "prefs.reset_done" }}",
-        "favCleared": "{{ t "favorites.cleared" }}",
-        "tier1": "{{ t "tier.1" }}",
-        "tier2": "{{ t "tier.2" }}",
-        "tier3": "{{ t "tier.3" }}",
-        "tier4": "{{ t "tier.4" }}",
-        "tier5": "{{ t "tier.5" }}",
-        "tier6": "{{ t "tier.6" }}",
-        "tierEngines": "{{ t "tier.engines" }}",
-        "expandTier": "{{ t "a11y.expand_tier" }}",
-        "historyExported": "{{ t "history.exported" }}",
-        "historyImported": "{{ t "history.imported" }}",
-        "historyInvalidFile": "{{ t "history.invalid_file" }}",
-        "historyParseFailed": "{{ t "history.parse_failed" }}",
-        "historyClearConfirm": "{{ t "history.clear_confirm" }}",
-        "historyCleared": "{{ t "history.cleared" }}"
-    }</script>
     {{template "public/scripts" .}}
 </body>
 </html>

@@ -24,8 +24,8 @@ func trackingConfigured(cfg config.TrackingConfig) bool {
 
 func (h *ServerHandler) privacyConfigForDisplay() config.PrivacyConfig {
 	privacy := h.appConfig.Server.Privacy
-	privacy.Cookies.Analytics.Enabled = trackingConfigured(h.appConfig.Server.Tracking)
-	if privacy.Cookies.Analytics.Enabled {
+	privacy.Cookies.AnalyticsEnabled = privacy.Cookies.AnalyticsEnabled && trackingConfigured(h.appConfig.Server.Tracking)
+	if privacy.Cookies.AnalyticsEnabled {
 		found := false
 		for _, service := range privacy.ThirdParty.Services {
 			if strings.EqualFold(service.Name, trackingTypeName(h.appConfig.Server.Tracking.Type)) {

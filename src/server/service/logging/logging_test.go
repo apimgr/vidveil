@@ -621,6 +621,31 @@ func TestNewAppLogger(t *testing.T) {
 	logger.Close()
 }
 
+func TestLogCompressionUsesGlobalDefaultAndAuditOverride(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.DefaultAppConfig()
+	if err := config.UnmarshalConfigYAML([]byte("log:\n  compress: true\n  access:\n    enabled: true\n    file: "+filepath.Join(dir, "access.log")+"\n  server:\n    enabled: true\n    file: "+filepath.Join(dir, "server.log")+"\n  audit:\n    compress: false\n    file: "+filepath.Join(dir, "audit.log")+"\n"), cfg); err != nil {
+		t.Fatalf("UnmarshalConfigYAML(): %v", err)
+	}
+	if !cfg.Server.Logs.Compress || cfg.Server.Logs.Audit.Compress != "false" {
+		t.Fatalf("compression config = global %t, audit override %q", cfg.Server.Logs.Compress, cfg.Server.Logs.Audit.Compress)
+	}
+	logger, err := NewAppLogger(cfg)
+	if err != nil {
+		t.Fatalf("NewAppLogger(): %v", err)
+	}
+	t.Cleanup(func() { logger.Close() })
+	if !logger.outputs["server"].(*RotatingFile).compress {
+		t.Fatal("global compression was not applied to the server log")
+	}
+	if !logger.outputs["access"].(*RotatingFile).compress {
+		t.Fatal("global compression was not applied to the access log")
+	}
+	if logger.outputs["audit"].(*RotatingFile).compress {
+		t.Fatal("explicit audit compression setting did not override the global value")
+	}
+}
+
 // NewAppLogger with a path that is a file (not a directory) blocks dir creation
 func TestNewAppLoggerBadPath(t *testing.T) {
 	dir := t.TempDir()
@@ -645,27 +670,30 @@ func TestNewAppLoggerBadPath(t *testing.T) {
 func TestNewAppLoggerLevelParsing(t *testing.T) {
 	levels := []struct {
 		levelStr string
+		mode     string
 		expected Level
 	}{
-		{"debug", LevelDebug},
-		{"info", LevelInfo},
-		{"warn", LevelWarn},
-		{"error", LevelError},
-		// Unknown falls back to info
-		{"", LevelInfo},
-		{"verbose", LevelInfo},
+		{levelStr: "debug", mode: "production", expected: LevelDebug},
+		{levelStr: "info", mode: "development", expected: LevelInfo},
+		{levelStr: "warn", mode: "production", expected: LevelWarn},
+		{levelStr: "error", mode: "production", expected: LevelError},
+		{levelStr: "", mode: "production", expected: LevelInfo},
+		{levelStr: "", mode: "development", expected: LevelDebug},
+		{levelStr: "", mode: "debug", expected: LevelDebug},
+		{levelStr: "verbose", mode: "production", expected: LevelInfo},
 	}
 
 	for _, tt := range levels {
 		cfg := config.DefaultAppConfig()
 		cfg.Server.Logs.Level = tt.levelStr
+		cfg.Server.Mode = tt.mode
 
 		logger, err := NewAppLogger(cfg)
 		if err != nil {
-			t.Fatalf("NewAppLogger(%q) error: %v", tt.levelStr, err)
+			t.Fatalf("NewAppLogger(level=%q, mode=%q) error: %v", tt.levelStr, tt.mode, err)
 		}
 		if logger.level != tt.expected {
-			t.Errorf("level %q: logger.level = %v, want %v", tt.levelStr, logger.level, tt.expected)
+			t.Errorf("level %q in mode %q: logger.level = %v, want %v", tt.levelStr, tt.mode, logger.level, tt.expected)
 		}
 		logger.Close()
 	}

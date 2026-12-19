@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // AI.md PART 28: Coverage tests for pure-output cmd functions.
-// Covers printSearchCommandHelp, OutputSearchResultsAs*, printProbeCommandHelp,
-// OutputProbeResultsAs*, RunShellCommand, printShellCommandHelp,
+// Covers printSearchCommandHelp, JSON/plain/table search output, printProbeCommandHelp,
+// JSON/plain/table probe output, RunShellCommand, printShellCommandHelp,
 // OutputShellCompletionScript, OutputShellInitSnippet, and all shell-specific
 // completion script generators. No network calls are made.
 package cmd
@@ -125,10 +125,13 @@ func TestOutputProbeResultsAsJSON_NoPanic(t *testing.T) {
 	}
 }
 
-func TestOutputProbeResultsAsYAML_NoPanic(t *testing.T) {
-	results := makeProbeResults()
-	if err := OutputProbeResultsAsYAML(results); err != nil {
-		t.Errorf("OutputProbeResultsAsYAML: %v", err)
+func TestOutputProbeResultsAsPlainIsLineOriented(t *testing.T) {
+	results := []EngineProbeResult{{Name: "ph", Available: true}, {Name: "xv", Available: false}}
+	output := captureStdoutForTest(t, func() error {
+		return OutputProbeResultsAsPlain(results)
+	})
+	if output != "ph: available\nxv: unavailable\n" {
+		t.Fatalf("plain probe output = %q", output)
 	}
 }
 
@@ -171,31 +174,6 @@ func TestOutputProbeResultsAsTable_WithCapabilities_NoPanic(t *testing.T) {
 	defer func() { probeVerboseMode = false }()
 	if err := OutputProbeResultsAsTable(results); err != nil {
 		t.Errorf("OutputProbeResultsAsTable with caps: %v", err)
-	}
-}
-
-func TestOutputProbeResultsAsCSV_NoPanic(t *testing.T) {
-	results := makeProbeResults()
-	if err := OutputProbeResultsAsCSV(results); err != nil {
-		t.Errorf("OutputProbeResultsAsCSV: %v", err)
-	}
-}
-
-func TestOutputProbeResultsAsCSV_WithCapabilitiesAndStats_NoPanic(t *testing.T) {
-	results := []EngineProbeResult{
-		{
-			Name:        "ph",
-			DisplayName: "PornHub",
-			Capabilities: map[string]interface{}{
-				"has_preview": true,
-			},
-			FieldStats: map[string]int{
-				ProbeFieldStatHasThumbnail: 3,
-			},
-		},
-	}
-	if err := OutputProbeResultsAsCSV(results); err != nil {
-		t.Errorf("OutputProbeResultsAsCSV with data: %v", err)
 	}
 }
 
@@ -292,6 +270,153 @@ func TestOutputShellCompletionScript_Powershell_NoPanic(t *testing.T) {
 func TestOutputShellCompletionScript_Pwsh_NoPanic(t *testing.T) {
 	if err := OutputShellCompletionScript("pwsh"); err != nil {
 		t.Errorf("OutputShellCompletionScript pwsh: %v", err)
+	}
+}
+
+func TestOutputCompletionCandidatesSupportsOrderValuesAndNoRepeats(t *testing.T) {
+	cases := []struct {
+		name  string
+		words []string
+		want  []string
+		avoid []string
+	}{
+		{name: "command before flag", words: []string{"search", "--format", ""}, want: []string{"table", "json", "plain"}},
+		{name: "flag before command", words: []string{"--format", "json", "search", ""}, want: []string{"--server"}, avoid: []string{"--format"}},
+		{name: "dynamic shell values", words: []string{"--shell", "completions", ""}, want: []string{"bash", "zsh", "fish", "powershell", "pwsh"}},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			got := captureStdoutForTest(t, func() error {
+				OutputCompletionCandidates(testCase.words)
+				return nil
+			})
+			for _, value := range testCase.want {
+				if !strings.Contains("\n"+got, "\n"+value+"\n") {
+					t.Errorf("completion candidates %q missing %q", got, value)
+				}
+			}
+			for _, value := range testCase.avoid {
+				if strings.Contains("\n"+got, "\n"+value+"\n") {
+					t.Errorf("completion candidates %q unexpectedly include %q", got, value)
+				}
+			}
+		})
+	}
+}
+
+func TestShellCompletionScriptsDelegateToBinaryDefinitions(t *testing.T) {
+	outputs := []struct {
+		name string
+		fn   func() error
+	}{
+		{name: "bash", fn: func() error { return outputBashCompletionScript() }},
+		{name: "zsh", fn: OutputZshCompletionScript},
+		{name: "fish", fn: OutputFishCompletionScript},
+		{name: "powershell", fn: OutputPowershellCompletionScript},
+	}
+	for _, output := range outputs {
+		t.Run(output.name, func(t *testing.T) {
+			script := captureStdoutForTest(t, output.fn)
+			if !strings.Contains(script, "--shell complete") {
+				t.Errorf("%s completion script does not query the binary for candidates", output.name)
+			}
+		})
+	}
+}
+
+func TestCLIHelpAndCompletionShareDefinitions(t *testing.T) {
+	help := captureStdoutForTest(t, func() error {
+		printCLIHelpMessage()
+		return nil
+	})
+	offers := captureStdoutForTest(t, func() error {
+		OutputCompletionCandidates([]string{""})
+		return nil
+	})
+	for _, definition := range cliCompletionGlobalFlags {
+		if !strings.Contains(help, definition.name) {
+			t.Errorf("CLI help is missing completion flag definition %q", definition.name)
+		}
+		if !strings.Contains("\n"+offers, "\n"+definition.name+"\n") {
+			t.Errorf("completion offers are missing flag definition %q", definition.name)
+		}
+		if len(definition.values) > 0 {
+			valueHelp := definition.helpValues
+			if len(valueHelp) == 0 {
+				valueHelp = definition.values
+			}
+			if definition.name == "--update" {
+				continue
+			}
+			valueOffers := captureStdoutForTest(t, func() error {
+				OutputCompletionCandidates([]string{definition.name, ""})
+				return nil
+			})
+			for _, value := range valueHelp {
+				if !strings.Contains(help, value) || !strings.Contains("\n"+valueOffers, "\n"+value+"\n") {
+					t.Errorf("help/completion definition %q is missing value %q", definition.name, value)
+				}
+			}
+		}
+	}
+	for _, definition := range cliCompletionCommands {
+		if !strings.Contains(help, definition.name) {
+			t.Errorf("CLI help is missing completion command definition %q", definition.name)
+		}
+		if !strings.Contains("\n"+offers, "\n"+definition.name+"\n") {
+			t.Errorf("completion offers are missing command definition %q", definition.name)
+		}
+	}
+}
+
+func TestCLIHasNoTimeoutFlag(t *testing.T) {
+	root := newCLICommandTree(nil)
+	if root.PersistentFlags().Lookup("timeout") != nil {
+		t.Fatal("CLI command tree exposes an undocumented timeout flag")
+	}
+	if strings.Contains(captureStdoutForTest(t, func() error {
+		printCLIHelpMessage()
+		return nil
+	}), "--timeout") {
+		t.Fatal("CLI help advertises an undocumented timeout flag")
+	}
+}
+
+func TestCompletionCandidatesPreservePathCompletionSignal(t *testing.T) {
+	got := captureStdoutForTest(t, func() error {
+		OutputCompletionCandidates([]string{"--token-file", "/tmp/vidveil-fi"})
+		return nil
+	})
+	if !strings.Contains(got, "__complete_path__") {
+		t.Fatalf("path completion signal was filtered by the typed path prefix: %q", got)
+	}
+}
+
+func TestCommandHelpUsesCommandCompletionDefinitions(t *testing.T) {
+	helps := map[string]func(){
+		"search":    printSearchCommandHelp,
+		"engines":   PrintEnginesCommandHelp,
+		"bangs":     PrintBangsCommandHelp,
+		"probe":     printProbeCommandHelp,
+		"favorites": printFavoritesHelp,
+		"api":       printAPICommandHelp,
+		"login":     printLoginCommandHelp,
+	}
+	for command, printHelp := range helps {
+		help := captureStdoutForTest(t, func() error {
+			printHelp()
+			return nil
+		})
+		for _, definition := range cliCompletionCommands {
+			if definition.name != command {
+				continue
+			}
+			for _, flag := range definition.flags {
+				if !strings.Contains(help, flag.name) {
+					t.Errorf("%s help is missing shared flag definition %q", command, flag.name)
+				}
+			}
+		}
 	}
 }
 

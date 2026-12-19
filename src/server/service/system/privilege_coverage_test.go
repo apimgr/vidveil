@@ -78,30 +78,36 @@ func TestDetectServiceManagerReturnsKnownValue(t *testing.T) {
 
 func TestShouldDaemonizeServiceStartForeground(t *testing.T) {
 	// isServiceStart=true with a container/systemd service manager → false
-	result := ShouldDaemonize(true, false, false)
+	result := ShouldDaemonize(true, false, false, false)
 	_ = result
 }
 
 func TestShouldDaemonizeDaemonFlagTrue(t *testing.T) {
-	if got := ShouldDaemonize(false, true, false); !got {
+	if got := ShouldDaemonize(false, true, true, false); !got {
 		t.Error("ShouldDaemonize(false, daemonFlag=true, false) = false, want true")
 	}
 }
 
 func TestShouldDaemonizeConfigDaemonizeTrue(t *testing.T) {
-	if got := ShouldDaemonize(false, false, true); !got {
+	if got := ShouldDaemonize(false, false, false, true); !got {
 		t.Error("ShouldDaemonize(false, false, configDaemonize=true) = false, want true")
 	}
 }
 
 func TestShouldDaemonizeFalseByDefault(t *testing.T) {
-	if got := ShouldDaemonize(false, false, false); got {
+	if got := ShouldDaemonize(false, false, false, false); got {
 		t.Error("ShouldDaemonize(false, false, false) = true, want false")
+	}
+}
+
+func TestShouldDaemonizeExplicitFalseOverridesConfig(t *testing.T) {
+	if got := ShouldDaemonize(false, false, true, true); got {
+		t.Error("ShouldDaemonize with explicit false flag and true config = true, want false")
 	}
 }
 
 // TestShouldDaemonizeServiceStartSysV exercises the sysv/rcd branch.
 // We can't control the environment manager, so we only verify no panic.
 func TestShouldDaemonizeServiceStartNoPanic(t *testing.T) {
-	_ = ShouldDaemonize(true, true, true)
+	_ = ShouldDaemonize(true, true, true, true)
 }

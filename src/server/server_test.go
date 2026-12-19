@@ -15,7 +15,10 @@ import (
 
 func TestPermissionsPolicyOmitsUnsupportedFeatures(t *testing.T) {
 	header := permissionsPolicyHeader()
-	for _, feature := range []string{"ambient-light-sensor", "battery", "web-share", "interest-cohort"} {
+	for _, feature := range []string{
+		"ambient-light-sensor", "battery", "web-share", "interest-cohort",
+		"attribution-reporting", "browsing-topics",
+	} {
 		if strings.Contains(header, feature+"=") {
 			t.Errorf("Permissions-Policy contains unsupported feature %q: %s", feature, header)
 		}

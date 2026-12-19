@@ -48,9 +48,30 @@ var fakeJPEG = []byte{0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 'J', 'F', 'I', 'F'}
 // fakeGIF89a is a GIF magic header.
 var fakeGIF89a = []byte("GIF89a\x01\x00\x01\x00\x00\xff\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x00;")
 
+func TestCacheThumbnailReportsReplaceFailureAndRemovesTemporaryFile(t *testing.T) {
+	cacheDir := t.TempDir()
+	cacheFile := filepath.Join(cacheDir, "thumbnail")
+	if err := os.Mkdir(cacheFile, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cacheFile, "existing"), []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	temporaryFile := cacheFile + ".tmp"
+
+	err := cacheThumbnail(cacheDir, cacheFile, fakeJPEG)
+	if err == nil {
+		t.Fatal("cacheThumbnail() error = nil, want replacement failure")
+	}
+	if _, statErr := os.Stat(temporaryFile); !os.IsNotExist(statErr) {
+		t.Fatalf("temporary cache file remains after replacement failure: %v", statErr)
+	}
+}
+
 // ── ProxyThumbnail — cache-hit path ──────────────────────────────────────────
 
 func TestProxyThumbnail_CacheHit_JPEG_Returns200(t *testing.T) {
+	usePublicProxyDNS(t)
 	dataDir := t.TempDir()
 	cfg := createTestConfig()
 	h := &SearchHandler{appConfig: cfg}
@@ -69,6 +90,7 @@ func TestProxyThumbnail_CacheHit_JPEG_Returns200(t *testing.T) {
 }
 
 func TestProxyThumbnail_CacheHit_GIF_DetectedContentType(t *testing.T) {
+	usePublicProxyDNS(t)
 	dataDir := t.TempDir()
 	cfg := createTestConfig()
 	h := &SearchHandler{appConfig: cfg}
@@ -90,6 +112,7 @@ func TestProxyThumbnail_CacheHit_GIF_DetectedContentType(t *testing.T) {
 }
 
 func TestProxyThumbnail_CacheHit_StaleFile_NotServedFromCache(t *testing.T) {
+	usePublicProxyDNS(t)
 	dataDir := t.TempDir()
 	cfg := createTestConfig()
 	// ThumbnailCacheTTL = 1 minute
@@ -117,6 +140,7 @@ func TestProxyThumbnail_CacheHit_StaleFile_NotServedFromCache(t *testing.T) {
 }
 
 func TestProxyThumbnail_ETag_With304_CachePath(t *testing.T) {
+	usePublicProxyDNS(t)
 	dataDir := t.TempDir()
 	cfg := createTestConfig()
 	h := &SearchHandler{appConfig: cfg}

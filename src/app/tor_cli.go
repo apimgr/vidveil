@@ -57,48 +57,7 @@ func handleTorCommand(args []string, configDir, dataDir string) int {
 	case "regenerate":
 		return torRegenerate(configDir, dataDir, yes)
 	case "vanity":
-		if len(args) < 2 {
-			fmt.Fprintln(os.Stderr, "Usage: tor vanity {start <prefix>|apply}")
-			return 1
-		}
-		switch args[1] {
-		case "start":
-			if len(args) < 3 {
-				fmt.Fprintln(os.Stderr, "Usage: tor vanity start <prefix> [--workers N]")
-				return 1
-			}
-			workers := 0
-			for index := 3; index < len(args); index++ {
-				value := ""
-				if strings.HasPrefix(args[index], "--workers=") {
-					value = strings.TrimPrefix(args[index], "--workers=")
-				} else if args[index] == "--workers" && index+1 < len(args) {
-					index++
-					value = args[index]
-				} else {
-					fmt.Fprintf(os.Stderr, "Unknown vanity start option: %s\n", args[index])
-					return 2
-				}
-				parsed, err := strconv.Atoi(value)
-				if err != nil || parsed < 1 {
-					fmt.Fprintln(os.Stderr, "workers must be a positive integer")
-					return 2
-				}
-				workers = parsed
-			}
-			return torVanityStart(configDir, dataDir, args[2], workers)
-		case "apply":
-			address := ""
-			if len(args) > 2 {
-				address = args[2]
-			}
-			return torVanityApply(configDir, dataDir, yes, address)
-		case "stop":
-			return torVanityStop(configDir, dataDir)
-		default:
-			fmt.Fprintf(os.Stderr, "Unknown vanity command: %s\nUsage: tor vanity {start <prefix>|apply}\n", args[1])
-			return 1
-		}
+		return handleTorVanityCommand(args[1:], configDir, dataDir, yes)
 	case "import-keys":
 		if len(args) < 2 {
 			fmt.Fprintln(os.Stderr, "Usage: tor import-keys <path>")
@@ -113,6 +72,55 @@ func handleTorCommand(args []string, configDir, dataDir string) int {
 		printTorHelp()
 		return 1
 	}
+}
+
+func handleTorVanityCommand(args []string, configDir, dataDir string, yes bool) int {
+	if len(args) == 0 {
+		fmt.Fprintln(os.Stderr, "Usage: tor vanity {start <prefix>|apply}")
+		return 1
+	}
+	switch args[0] {
+	case "start":
+		return handleTorVanityStart(args[1:], configDir, dataDir)
+	case "apply":
+		address := ""
+		if len(args) > 1 {
+			address = args[1]
+		}
+		return torVanityApply(configDir, dataDir, yes, address)
+	case "stop":
+		return torVanityStop(configDir, dataDir)
+	default:
+		fmt.Fprintf(os.Stderr, "Unknown vanity command: %s\nUsage: tor vanity {start <prefix>|apply}\n", args[0])
+		return 1
+	}
+}
+
+func handleTorVanityStart(args []string, configDir, dataDir string) int {
+	if len(args) == 0 {
+		fmt.Fprintln(os.Stderr, "Usage: tor vanity start <prefix> [--workers N]")
+		return 1
+	}
+	workers := 0
+	for index := 1; index < len(args); index++ {
+		value := ""
+		if strings.HasPrefix(args[index], "--workers=") {
+			value = strings.TrimPrefix(args[index], "--workers=")
+		} else if args[index] == "--workers" && index+1 < len(args) {
+			index++
+			value = args[index]
+		} else {
+			fmt.Fprintf(os.Stderr, "Unknown vanity start option: %s\n", args[index])
+			return 2
+		}
+		parsed, err := strconv.Atoi(value)
+		if err != nil || parsed < 1 {
+			fmt.Fprintln(os.Stderr, "workers must be a positive integer")
+			return 2
+		}
+		workers = parsed
+	}
+	return torVanityStart(configDir, dataDir, args[0], workers)
 }
 
 // printTorHelp prints the tor command usage per AI.md PART 31 CLI table
@@ -371,21 +379,27 @@ func torStatus(configDir, dataDir string) int {
 // channel.
 func torValidate(configDir, dataDir string) int {
 	torDir, siteDir := torDirs(configDir, dataDir)
-	failures := 0
-
 	cfg, configPath, err := config.LoadAppConfig(configDir, dataDir)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Config: failed to load: %v\n", err)
 		return 1
 	}
 	fmt.Printf(terminal.StatusIcon(true)+" Config: %s\n", configPath)
+	failures := validateTorBinary(cfg.Server.Tor.Binary)
+	failures += validateTorKeyMaterial(torDir, siteDir)
+	failures += validateTorLiveConnection(configDir, dataDir)
+	if failures > 0 {
+		return 1
+	}
+	fmt.Println("Tor configuration is valid")
+	return 0
+}
 
-	// Tor binary: explicit path from config or auto-detect from PATH
-	binary := cfg.Server.Tor.Binary
+func validateTorBinary(binary string) int {
 	if binary != "" {
 		if _, err := os.Stat(binary); err != nil {
 			fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Tor binary: %s not found\n", binary)
-			failures++
+			return 1
 		} else {
 			fmt.Printf(terminal.StatusIcon(true)+" Tor binary: %s\n", binary)
 		}
@@ -394,28 +408,34 @@ func torValidate(configDir, dataDir string) int {
 	} else {
 		fmt.Printf(terminal.StatusIcon(true)+" Tor binary: %s (auto-detected)\n", path)
 	}
+	return 0
+}
 
-	// Data directory and key material
+func validateTorKeyMaterial(torDir, siteDir string) int {
 	if _, err := os.Stat(torDir); err != nil {
 		fmt.Printf(terminal.WarningIcon()+" Tor data dir: %s (created on first server start)\n", torDir)
+		return 0
 	} else {
 		fmt.Printf(terminal.StatusIcon(true)+" Tor data dir: %s\n", torDir)
 		if _, err := os.Stat(filepath.Join(siteDir, "hs_ed25519_secret_key")); err != nil {
 			fmt.Println(terminal.WarningIcon() + " Keys: not generated yet")
+			return 0
 		} else if hostname := readHostnameFile(siteDir); hostname == "" {
 			fmt.Fprintln(os.Stderr, terminal.StatusIcon(false)+" Keys: secret key exists but hostname file is missing")
-			failures++
+			return 1
 		} else {
 			fmt.Printf(terminal.StatusIcon(true)+" Keys: %s\n", hostname)
 		}
 	}
+	return 0
+}
 
-	// Live connection cross-check when a server is running
+func validateTorLiveConnection(configDir, dataDir string) int {
 	if addr := resolveServerAddr(configDir, dataDir); serverReachable(addr) {
 		data, err := torControlRequest(http.MethodPost, addr, "/server/tor/validate", nil)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Live connection test: %v\n", err)
-			failures++
+			return 1
 		} else {
 			connected, _ := data["connected"].(bool)
 			message, _ := data["message"].(string)
@@ -426,11 +446,6 @@ func torValidate(configDir, dataDir string) int {
 			}
 		}
 	}
-
-	if failures > 0 {
-		return 1
-	}
-	fmt.Println("Tor configuration is valid")
 	return 0
 }
 
@@ -488,57 +503,70 @@ func torVanityStart(configDir, dataDir, prefix string, requestedWorkers ...int) 
 	if len(requestedWorkers) > 0 {
 		workers = requestedWorkers[0]
 	}
-	if _, err := torControlRequest(http.MethodPost, addr, "/server/tor/vanity/start", map[string]interface{}{
-		"prefix":  prefix,
-		"workers": workers,
-	}); err != nil {
+	if err := requestTorVanityStart(addr, prefix, workers); err != nil {
 		fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" %v\n", err)
 		return 1
 	}
 
 	fmt.Printf("Searching for .onion address with prefix %q (Ctrl+C to cancel)...\n", prefix)
-	pendingAddress := ""
+	pendingAddress, err := pollTorVanitySearch(addr)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Lost contact with server: %v\n", err)
+		return 1
+	}
+	if pendingAddress == "" {
+		torDir, _ := torDirs(configDir, dataDir)
+		pendingAddress = readHostnameFile(filepath.Join(torDir, "vanity_pending"))
+	}
+	if pendingAddress == "" {
+		fmt.Fprintln(os.Stderr, terminal.StatusIcon(false)+" Vanity generation finished without a pending address")
+		return 1
+	}
+
+	fmt.Printf(terminal.StatusIcon(true)+" Found vanity address: %s\n", pendingAddress)
+	fmt.Printf("Run '%s --maintenance tor vanity apply' to activate it\n", filepath.Base(os.Args[0]))
+	return 0
+}
+
+func requestTorVanityStart(addr, prefix string, workers int) error {
+	_, err := torControlRequest(http.MethodPost, addr, "/server/tor/vanity/start", map[string]interface{}{
+		"prefix": prefix, "workers": workers,
+	})
+	return err
+}
+
+func pollTorVanitySearch(addr string) (string, error) {
 	for {
 		time.Sleep(2 * time.Second)
 
 		data, err := torControlRequest(http.MethodGet, addr, "/server/tor/status", nil)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Lost contact with server: %v\n", err)
-			return 1
+			return "", err
 		}
-
-		vanity, _ := data["vanity"].(map[string]interface{})
-		if vanity == nil {
-			info, _ := data["info"].(map[string]interface{})
-			vanity, _ = info["vanity"].(map[string]interface{})
-		}
-		active, _ := vanity["active"].(bool)
-		if state, _ := vanity["state"].(string); state != "" {
-			active = state == "running"
-		}
-		attempts, _ := vanity["attempts"].(float64)
-		if candidates, ok := vanity["candidates"].([]interface{}); ok && len(candidates) > 0 {
-			pendingAddress, _ = candidates[0].(string)
-		}
+		active, attempts, pendingAddress := torVanityStatus(data)
 		if !active {
-			break
+			return pendingAddress, nil
 		}
 		fmt.Printf("  %.0f attempts\n", attempts)
 	}
+}
 
-	torDir, _ := torDirs(configDir, dataDir)
-	pending := pendingAddress
-	if pending == "" {
-		pending = readHostnameFile(filepath.Join(torDir, "vanity_pending"))
+func torVanityStatus(data map[string]interface{}) (bool, float64, string) {
+	vanity, _ := data["vanity"].(map[string]interface{})
+	if vanity == nil {
+		info, _ := data["info"].(map[string]interface{})
+		vanity, _ = info["vanity"].(map[string]interface{})
 	}
-	if pending == "" {
-		fmt.Fprintln(os.Stderr, terminal.StatusIcon(false)+" Vanity generation finished without a pending address")
-		return 1
+	active, _ := vanity["active"].(bool)
+	if state, _ := vanity["state"].(string); state != "" {
+		active = state == "running"
 	}
-
-	fmt.Printf(terminal.StatusIcon(true)+" Found vanity address: %s\n", pending)
-	fmt.Printf("Run '%s --maintenance tor vanity apply' to activate it\n", filepath.Base(os.Args[0]))
-	return 0
+	attempts, _ := vanity["attempts"].(float64)
+	pending := ""
+	if candidates, ok := vanity["candidates"].([]interface{}); ok && len(candidates) > 0 {
+		pending, _ = candidates[0].(string)
+	}
+	return active, attempts, pending
 }
 
 // torVanityApply implements `tor vanity apply` per AI.md PART 31. Requires a

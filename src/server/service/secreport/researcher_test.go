@@ -3,9 +3,19 @@
 package secreport
 
 import (
+	"context"
+	"io"
+	"net"
+	"net/http"
 	"strings"
 	"testing"
 )
+
+type researcherKeyRoundTripper func(*http.Request) (*http.Response, error)
+
+func (roundTrip researcherKeyRoundTripper) RoundTrip(request *http.Request) (*http.Response, error) {
+	return roundTrip(request)
+}
 
 func TestResolveResearcherKey_EmptyReturnsNil(t *testing.T) {
 	key, err := ResolveResearcherKey("")
@@ -48,14 +58,37 @@ func TestResolveResearcherKey_RejectsMalformedURL(t *testing.T) {
 	}
 }
 
-func TestResolveResearcherKey_RejectsNonAllowlistedHost(t *testing.T) {
-	// Not a pasted key and not one of the allowlisted keyserver hostnames —
-	// must be rejected before any network fetch is attempted (SSRF guard).
-	_, err := ResolveResearcherKey("https://evil.example.com/steal-internal-metadata")
-	if err == nil {
-		t.Fatalf("ResolveResearcherKey: expected error for non-allowlisted host")
+func TestResolveResearcherKey_AcceptsAnyHTTPSHost(t *testing.T) {
+	const armored = "-----BEGIN PGP PUBLIC KEY BLOCK-----\nfixture\n-----END PGP PUBLIC KEY BLOCK-----"
+	var gotURL string
+	client := &http.Client{Transport: researcherKeyRoundTripper(func(request *http.Request) (*http.Response, error) {
+		gotURL = request.URL.String()
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(armored)), Header: make(http.Header)}, nil
+	})}
+	got, err := resolveResearcherKey("https://keys.example.net/keys/researcher.asc", client)
+	if err != nil {
+		t.Fatalf("resolveResearcherKey: %v", err)
 	}
-	if !strings.Contains(err.Error(), "not an allowlisted keyserver") {
-		t.Fatalf("ResolveResearcherKey: unexpected error message %q", err.Error())
+	if string(got) != armored || gotURL != "https://keys.example.net/keys/researcher.asc" {
+		t.Fatalf("resolved key/url = (%q, %q), want requested armored key and arbitrary HTTPS URL", got, gotURL)
+	}
+}
+
+func TestValidateResearcherKeyIPsRejectsPrivateAndLocalAddresses(t *testing.T) {
+	for _, address := range []string{"127.0.0.1", "10.0.0.1", "169.254.1.1", "::1", "fc00::1"} {
+		if err := validateResearcherKeyIPs([]net.IP{net.ParseIP(address)}); err == nil {
+			t.Errorf("validateResearcherKeyIPs(%q) accepted a private/local address", address)
+		}
+	}
+	if err := validateResearcherKeyIPs([]net.IP{net.ParseIP("8.8.8.8")}); err != nil {
+		t.Errorf("validateResearcherKeyIPs(public address): %v", err)
+	}
+}
+
+func TestResearcherKeyDialRejectsLoopbackBeforeConnecting(t *testing.T) {
+	for _, address := range []string{"127.0.0.1:443", "localhost:443"} {
+		if _, err := dialPublicResearcherKeyHost(context.Background(), "tcp", address); err == nil {
+			t.Errorf("dialPublicResearcherKeyHost(%q) accepted a loopback destination", address)
+		}
 	}
 }

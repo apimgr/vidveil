@@ -116,14 +116,14 @@ func TestTUIErrorMessageUsesSafeAPIMessage(t *testing.T) {
 		StatusCode: http.StatusBadRequest,
 		Body:       `{"ok":false,"message":"Invalid request","data":{"owner_token":"secret-value"}}`,
 	}
-	if got := tuiErrorMessage(statusError); got != "Invalid request" {
+	if got := tuiErrorMessage("en", statusError); got != "Invalid request" {
 		t.Fatalf("tuiErrorMessage() = %q, want API message", got)
 	}
 }
 
 func TestTUIErrorMessageDoesNotRenderRawAPIErrorBody(t *testing.T) {
 	statusError := &api.StatusError{StatusCode: http.StatusInternalServerError, Body: "internal details and secret-value"}
-	if got := tuiErrorMessage(statusError); got != "server returned 500" {
+	if got := tuiErrorMessage("en", statusError); got != "Server returned status 500." {
 		t.Fatalf("tuiErrorMessage() = %q, want a safe status fallback", got)
 	}
 }

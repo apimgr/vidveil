@@ -98,6 +98,8 @@ jobs:
           go run ./src/specgen --check --output-dir "$RUN_DIR/generated-api"
 
       - name: Set build info
+        env:
+          SECRET_OFFICIAL_SITE: ${{ secrets.OFFICIAL_SITE }}
         run: |
           echo "VERSION=${{ needs.version.outputs.version }}" >> "$GITEA_ENV"
           echo "COMMIT_ID=$(git rev-parse --short=7 HEAD)" >> "$GITEA_ENV"
@@ -107,11 +109,17 @@ jobs:
           echo "BUILD_DATE=$BUILD_DATE" >> "$GITEA_ENV"
           # OFFICIAL_SITE (optional): site.txt wins; otherwise use repository secrets or leave empty
           # Never guess or assume - must be explicitly defined by user
-          if [ -f site.txt ]; then
-            echo "OFFICIAL_SITE=$(cat site.txt)" >> "$GITEA_ENV"
-          else
-            echo "OFFICIAL_SITE=${{ secrets.OFFICIAL_SITE }}" >> "$GITEA_ENV"
+          if [ -f site.txt ]; then SITE="$(head -n 1 site.txt)"; else SITE="${SECRET_OFFICIAL_SITE}"; fi
+          # One line, empty or an http(s) URL without quotes, spaces or shell characters.
+          # Treat the value as data for -ldflags and the environment file, never shell source.
+          case "$SITE" in
+            ""|http://*|https://*) ;;
+            *) echo "::error::OFFICIAL_SITE must be an http(s) URL"; exit 1 ;;
+          esac
+          if printf '%s' "$SITE" | grep -q '[^A-Za-z0-9._~:/?#@!&()*+,;=%-]'; then
+            echo "::error::OFFICIAL_SITE has characters outside a URL"; exit 1
           fi
+          printf 'OFFICIAL_SITE=%s\n' "$SITE" >> "$GITEA_ENV"
 
       - name: Build server
         env:
@@ -119,7 +127,7 @@ jobs:
           GOARCH: ${{ matrix.goarch }}
           CGO_ENABLED: 0
         run: |
-          LDFLAGS="-s -w -X 'main.Version=${{ env.VERSION }}' -X 'main.CommitID=${{ env.COMMIT_ID }}' -X 'main.BuildEpoch=${{ env.BUILD_EPOCH }}' -X 'main.OfficialSite=${{ env.OFFICIAL_SITE }}'"
+          LDFLAGS="-s -w -X 'main.Version=${{ env.VERSION }}' -X 'main.CommitID=${{ env.COMMIT_ID }}' -X 'main.BuildEpoch=${{ env.BUILD_EPOCH }}' -X 'main.OfficialSite=$OFFICIAL_SITE'"
           go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "${{ env.PROJECT_TMP_DIR }}/go/release/${{ env.PROJECT_NAME }}-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}" ./src
 
       # CLI build - only if src/client/ directory exists
@@ -130,7 +138,7 @@ jobs:
           GOARCH: ${{ matrix.goarch }}
           CGO_ENABLED: 0
         run: |
-          LDFLAGS="-s -w -X 'main.Version=${{ env.VERSION }}' -X 'main.CommitID=${{ env.COMMIT_ID }}' -X 'main.BuildEpoch=${{ env.BUILD_EPOCH }}' -X 'main.OfficialSite=${{ env.OFFICIAL_SITE }}'"
+          LDFLAGS="-s -w -X 'main.Version=${{ env.VERSION }}' -X 'main.CommitID=${{ env.COMMIT_ID }}' -X 'main.BuildEpoch=${{ env.BUILD_EPOCH }}' -X 'main.OfficialSite=$OFFICIAL_SITE'"
           go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "${{ env.PROJECT_TMP_DIR }}/go/release/${{ env.PROJECT_NAME }}-cli-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}" ./src/client
 
       - name: Build GUI client
@@ -140,7 +148,7 @@ jobs:
           GOARCH: ${{ matrix.goarch }}
           CGO_ENABLED: 0
         run: |
-          LDFLAGS="-s -w -X 'main.Version=${{ env.VERSION }}' -X 'main.CommitID=${{ env.COMMIT_ID }}' -X 'main.BuildEpoch=${{ env.BUILD_EPOCH }}' -X 'main.OfficialSite=${{ env.OFFICIAL_SITE }}'"
+          LDFLAGS="-s -w -X 'main.Version=${{ env.VERSION }}' -X 'main.CommitID=${{ env.COMMIT_ID }}' -X 'main.BuildEpoch=${{ env.BUILD_EPOCH }}' -X 'main.OfficialSite=$OFFICIAL_SITE'"
           go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o "${{ env.PROJECT_TMP_DIR }}/go/release/${{ env.PROJECT_NAME }}-cli-gui-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}" ./src/client
 
       - name: Upload server artifact
@@ -168,11 +176,17 @@ jobs:
           if [ -n "$RUN_DIR" ] && [ -d "$RUN_DIR" ]; then
             rm -r -- "$RUN_DIR"
           fi
+          if [ -n "$PROJECT_TMP_DIR" ] && [ -d "$PROJECT_TMP_DIR/go/release" ]; then
+            rm -r -- "$PROJECT_TMP_DIR/go/release"
+          fi
 
 
   release:
     needs: [version, build]
     runs-on: ubuntu-26.04
+    container:
+      image: casjaysdev/go:latest
+      options: "--user 0:0"
     permissions:
       contents: write
 
@@ -220,10 +234,7 @@ jobs:
       - name: Generate SBOM (CycloneDX)
         run: |
           SBOM_FILE="${PROJECT_NAME}-${VERSION}-sbom.cdx.json"
-          docker run --rm -v "$PWD":/app -v "$PROJECT_TMP_DIR:$PROJECT_TMP_DIR" -w /app \
-            -e GOMODCACHE="$PROJECT_TMP_DIR/go/mod" -e GOCACHE="$PROJECT_TMP_DIR/go/build" \
-            -e GOFLAGS=-buildvcs=false casjaysdev/go:latest \
-            cyclonedx-gomod mod -json -output "$PROJECT_TMP_DIR/go/release/$SBOM_FILE"
+          cyclonedx-gomod mod -json -output "$PROJECT_TMP_DIR/go/release/$SBOM_FILE"
 
       - name: Generate checksums
         run: |

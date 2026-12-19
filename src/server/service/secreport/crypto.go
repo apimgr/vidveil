@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // AI.md PART 11: Security Reports — encryption at rest for report bodies.
 // PGP is used when a project keypair exists; otherwise AES-256-GCM under
-// server.security.encryption_key (the spec's canonical at-rest AES key).
+// security.encryption_key (the spec's canonical at-rest AES key).
 // Plaintext is NEVER persisted to disk.
 package secreport
 
@@ -41,7 +41,7 @@ type encryptionKeyQueryer interface {
 // in-memory key no longer matches the database's committed key generation.
 func ValidateCurrentEncryptionKey(ctx context.Context, queryer encryptionKeyQueryer, key string) error {
 	var expected string
-	err := queryer.QueryRowContext(ctx, `SELECT value FROM app_secrets WHERE key = ?`, EncryptionKeyCurrentFingerprint).Scan(&expected)
+	err := queryer.QueryRowContext(ctx, `SELECT value FROM app_secrets WHERE name = ?`, EncryptionKeyCurrentFingerprint).Scan(&expected)
 	if err == sql.ErrNoRows {
 		return nil
 	}
@@ -62,13 +62,13 @@ const (
 	// public key.
 	EncryptionMethodPGP EncryptionMethod = "pgp"
 	// EncryptionMethodAES means the body was encrypted with AES-256-GCM
-	// under server.security.encryption_key (no PGP keypair configured).
+	// under security.encryption_key (no PGP keypair configured).
 	EncryptionMethodAES EncryptionMethod = "aes-256-gcm"
 )
 
 // EncryptReportBody encrypts body with the project's PGP public key when one
 // exists under configDir; otherwise falls back to AES-256-GCM using
-// encryptionKeyHex (server.security.encryption_key).
+// encryptionKeyHex (security.encryption_key).
 func EncryptReportBody(configDir, encryptionKeyHex string, body []byte) ([]byte, EncryptionMethod, error) {
 	if pub, err := pgp.LoadPublicKey(configDir); err == nil && len(pub) > 0 {
 		encrypted, encErr := pgp.EncryptMessageToPublicKey(pub, body)

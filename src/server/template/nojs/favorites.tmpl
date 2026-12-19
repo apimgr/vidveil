@@ -25,7 +25,6 @@
             <section class="section-card stack favorites-token-reveal" aria-labelledby="favorites-token-reveal-heading" data-token-card>
                 <h2 class="section-card-title" id="favorites-token-reveal-heading">{{ t "owner_tokens.primary_token" }}</h2>
                 <code class="copy-value api-token long-string" data-owner-token-value>{{.TokenReveal}}</code>
-                <p><button type="button" class="btn btn-secondary" data-copy-owner-token data-copy-success="{{ t "owner_tokens.copy_success" }}" data-copy-failed="{{ t "owner_tokens.copy_failed" }}">{{ t "owner_tokens.copy" }}</button> <span role="status" aria-live="polite"></span></p>
                 <p>{{ t "owner_tokens.shown_once" }}</p>
             </section>
             {{end}}

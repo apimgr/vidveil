@@ -283,86 +283,105 @@ func MatchesAnyTerm(text string, expandedTerms map[string][]string) bool {
 func GenerateSmartRelated(query string, maxResults int) []string {
 	query = strings.ToLower(strings.TrimSpace(query))
 	words := strings.Fields(query)
-
 	if len(words) == 0 {
 		return nil
 	}
+	builder := newRelatedTermBuilder(query, words)
+	builder.addSynonymVariations(words)
+	builder.addRelatedWordVariations(words)
+	builder.addQualityModifiers(words)
+	builder.addWordPairs(words)
+	return builder.results(maxResults)
+}
 
-	// Build a set of query words for fast lookup
-	queryWordSet := make(map[string]bool, len(words))
-	for _, w := range words {
-		queryWordSet[w] = true
+type relatedTermBuilder struct {
+	query      string
+	queryWords map[string]bool
+	seen       map[string]bool
+	terms      []string
+}
+
+func newRelatedTermBuilder(query string, words []string) *relatedTermBuilder {
+	builder := &relatedTermBuilder{
+		query: query, queryWords: make(map[string]bool, len(words)),
+		seen: map[string]bool{query: true},
 	}
-
-	var related []string
-	seen := make(map[string]bool)
-	// Never include the original query itself
-	seen[query] = true
-
-	// Helper: only add multi-word terms or meaningful single terms not in query
-	addUnique := func(term string) {
-		term = strings.TrimSpace(term)
-		if term == "" || seen[term] {
-			return
-		}
-		seen[term] = true
-		related = append(related, term)
-	}
-
-	// 1. Swap synonyms — keeps the full query structure, just swaps one word
-	for i, word := range words {
-		synonyms := GetSynonyms(word)
-		for _, syn := range synonyms {
-			if syn != word {
-				newWords := make([]string, len(words))
-				copy(newWords, words)
-				newWords[i] = syn
-				addUnique(strings.Join(newWords, " "))
-			}
-		}
-	}
-
-	// 2. Related terms combined with query words — always anchor to context
 	for _, word := range words {
-		relatedTerms := GetRelatedTerms(word)
-		for _, rt := range relatedTerms {
-			rtLower := strings.ToLower(rt)
-			// Combine with other query words to keep context
-			for _, other := range words {
-				if other != word {
-					addUnique(rtLower + " " + other)
-					addUnique(other + " " + rtLower)
-				}
+		builder.queryWords[word] = true
+	}
+	return builder
+}
+
+func (builder *relatedTermBuilder) add(term string) {
+	term = strings.TrimSpace(term)
+	if term == "" || builder.seen[term] {
+		return
+	}
+	builder.seen[term] = true
+	builder.terms = append(builder.terms, term)
+}
+
+func (builder *relatedTermBuilder) addSynonymVariations(words []string) {
+	for i, word := range words {
+		for _, synonym := range GetSynonyms(word) {
+			if synonym == word {
+				continue
 			}
-			// Single-word queries: the related term alone is acceptable
-			if len(words) == 1 {
-				addUnique(rtLower)
-			}
+			variation := append([]string(nil), words...)
+			variation[i] = synonym
+			builder.add(strings.Join(variation, " "))
 		}
 	}
+}
 
-	// 3. Quality/style modifiers appended to full query (skip if already present)
-	qualityMods := []string{"hd", "4k", "amateur", "homemade", "pov"}
-	for _, mod := range qualityMods {
-		if !queryWordSet[mod] {
-			addUnique(query + " " + mod)
+func (builder *relatedTermBuilder) addRelatedWordVariations(words []string) {
+	for _, word := range words {
+		for _, related := range GetRelatedTerms(word) {
+			builder.addRelatedWithContext(word, strings.ToLower(related), words)
 		}
 	}
+}
 
-	// 4. Sub-combinations for 3+ word queries — word pairs (no singles)
-	if len(words) >= 3 {
-		for i := 0; i < len(words)-1; i++ {
-			for j := i + 1; j < len(words); j++ {
-				addUnique(words[i] + " " + words[j])
-			}
+func (builder *relatedTermBuilder) addRelatedWithContext(word, related string, words []string) {
+	for _, other := range words {
+		if other == word {
+			continue
+		}
+		builder.add(related + " " + other)
+		builder.add(other + " " + related)
+	}
+	if len(words) == 1 {
+		builder.add(related)
+	}
+}
+
+func (builder *relatedTermBuilder) addQualityModifiers(words []string) {
+	for _, modifier := range []string{"hd", "4k", "amateur", "homemade", "pov"} {
+		if !builder.queryWords[modifier] {
+			builder.add(builder.query + " " + modifier)
 		}
 	}
+}
 
-	if len(related) > maxResults {
-		related = related[:maxResults]
+func (builder *relatedTermBuilder) addWordPairs(words []string) {
+	if len(words) < 3 {
+		return
 	}
+	for i := 0; i < len(words)-1; i++ {
+		for j := i + 1; j < len(words); j++ {
+			builder.add(words[i] + " " + words[j])
+		}
+	}
+}
 
-	return related
+func (builder *relatedTermBuilder) results(maxResults int) []string {
+	if maxResults <= 0 {
+		return []string{}
+	}
+	if len(builder.terms) > maxResults {
+		return builder.terms[:maxResults]
+	}
+	return builder.terms
 }
 
 // QueryIntent holds the detected semantic intent of a search query.
@@ -454,54 +473,56 @@ func isWordChar(r rune) bool {
 // DetectQueryIntent analyses the search query and returns its semantic intent.
 func DetectQueryIntent(query string) QueryIntent {
 	lower := strings.ToLower(query)
-	intent := QueryIntent{}
+	return QueryIntent{
+		IsFemaleOnly: isFemaleOnlyQuery(lower),
+		HasAgeTypes:  queryAgeTypes(lower),
+	}
+}
 
+func isFemaleOnlyQuery(query string) bool {
 	for _, term := range femaleOnlyTerms {
-		if strings.Contains(lower, term) {
-			intent.IsFemaleOnly = true
-			break
+		if strings.Contains(query, term) {
+			return true
 		}
 	}
+	return hasFemaleFamilyCombination(query)
+}
 
-	// Generalized family-combo detection: 2+ distinct female family-relation
-	// terms with no male family-relation term implies a female-only cast
-	// (e.g. "mom daughter", "stepmom stepdaughter") without hardcoding every
-	// such phrase individually — per the general "these are just examples"
-	// requirement.
-	if !intent.IsFemaleOnly {
-		matchedFamily := map[string]bool{}
-		for _, w := range familyFemaleWords {
-			if containsWholeWord(lower, w) {
-				matchedFamily[w] = true
-			}
-		}
-		hasMaleFamily := false
-		for _, w := range familyMaleWords {
-			if containsWholeWord(lower, w) {
-				hasMaleFamily = true
-				break
-			}
-		}
-		if len(matchedFamily) >= 2 && !hasMaleFamily {
-			intent.IsFemaleOnly = true
+func hasFemaleFamilyCombination(query string) bool {
+	matched := make(map[string]bool)
+	for _, word := range familyFemaleWords {
+		if containsWholeWord(query, word) {
+			matched[word] = true
 		}
 	}
+	if len(matched) < 2 {
+		return false
+	}
+	for _, word := range familyMaleWords {
+		if containsWholeWord(query, word) {
+			return false
+		}
+	}
+	return true
+}
 
+func queryAgeTypes(query string) []string {
 	ageGroups := map[string][]string{
 		"teen":   {"teen", "teens", "18yo", "19yo", "young girl", "young adult", "barely legal"},
 		"milf":   {"milf", "milfs", "cougar", "mommy", "mom", "mother", "mature woman", "stepmom", "step mom"},
 		"mature": {"mature", "granny", "gilf", "older woman", "grandma"},
 	}
+	var types []string
 	for age, synonyms := range ageGroups {
 		for _, syn := range synonyms {
-			if strings.Contains(lower, syn) {
-				intent.HasAgeTypes = append(intent.HasAgeTypes, age)
+			if strings.Contains(query, syn) {
+				types = append(types, age)
 				break
 			}
 		}
 	}
 
-	return intent
+	return types
 }
 
 // ResultMatchesIntent returns false if a result semantically contradicts the query intent.

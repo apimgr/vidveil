@@ -27,19 +27,18 @@ var (
 	// ThemePaletteDark is the default dark color palette.
 	ThemePaletteDark = ThemePalette{
 		Background: "#282a36", Foreground: "#f8f8f2",
-		Primary: "#bd93f9", Secondary: "#50fa7b", Accent: "#ff79c6",
-		Success: "#50fa7b", Warning: "#ffb86c", Error: "#ff5555", Info: "#8be9fd",
-		Surface: "#2b2d3a", SurfaceAlt: "#21222c", Border: "#44475a", Muted: "#939fcc",
+		Primary: "#e0c7ff", Secondary: "#50fa7b", Accent: "#ffb3d9",
+		Success: "#50fa7b", Warning: "#ffb86c", Error: "#ffb3b3", Info: "#8be9fd",
+		Surface: "#2b2d3a", SurfaceAlt: "#21222c", Border: "#959bad", Muted: "#b8c0e0",
 	}
 
 	// ThemePaletteLight is the light color palette.
 	ThemePaletteLight = ThemePalette{
 		Background: "#ffffff", Foreground: "#1f2328",
 		Primary: "#0969da", Secondary: "#1a7f37", Accent: "#8250df",
-		Success: "#1a7f37", Warning: "#9a6700", Error: "#d1242f", Info: "#0969da",
-		Surface: "#ffffff", SurfaceAlt: "#f6f8fa", Border: "#d1d9e0", Muted: "#59636e",
+		Success: "#1a7f37", Warning: "#7d4e00", Error: "#d1242f", Info: "#0969da",
+		Surface: "#ffffff", SurfaceAlt: "#f6f8fa", Border: "#818b98", Muted: "#59636e",
 	}
-
 )
 
 // GetThemePalette returns the canonical palette for the requested theme mode.
@@ -47,8 +46,8 @@ func GetThemePalette(mode string) ThemePalette {
 	switch mode {
 	case "light":
 		return ThemePaletteLight
-	case "auto":
-		if DetectSystemDark() {
+	case "system":
+		if DetectTerminalDark() {
 			return ThemePaletteDark
 		}
 		return ThemePaletteLight
@@ -67,8 +66,8 @@ func GetColorPaletteName(mode string) string {
 	switch mode {
 	case "light":
 		return "light"
-	case "auto":
-		if DetectSystemDark() {
+	case "system":
+		if DetectTerminalDark() {
 			return "dark"
 		}
 		return "light"
@@ -111,13 +110,13 @@ var (
 )
 
 // GetTerminalPalette returns the ANSI-mapped baseline palette based on mode.
-// Supported modes: "dark", "light", "auto"
+// Supported modes: "dark", "light", "system"
 func GetTerminalPalette(mode string) TerminalPalette {
 	switch mode {
 	case "light":
 		return TerminalPaletteLight
-	case "auto":
-		if DetectSystemDark() {
+	case "system":
+		if DetectTerminalDark() {
 			return TerminalPaletteDark
 		}
 		return TerminalPaletteLight

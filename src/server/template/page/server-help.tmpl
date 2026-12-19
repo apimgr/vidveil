@@ -42,7 +42,7 @@
         <section class="section-card" aria-labelledby="help-available_bangs-heading">
         <h2 class="section-card-title" id="help-available_bangs-heading">{{ t "help.available_bangs" }}</h2>
         <p>{{ t "help.available_bangs_intro_1" }} <a href="{{ path "/search" }}?q=!">{{ t "help.search_page_link" }}</a> {{ t "help.available_bangs_intro_2" }}</p>
-        <div class="code-block"><pre><code>{{$bangsCommand}}</code></pre>
+        <div class="code-block"><pre tabindex="0"><code>{{$bangsCommand}}</code></pre>
             <button type="button" class="copy-btn" data-js-copy data-copy="{{$bangsCommand}}" aria-label="{{ t "action.copy" }}"><span aria-live="polite">{{ t "action.copy" }}</span></button>
         </div>
 
@@ -50,7 +50,7 @@
         <section class="section-card" aria-labelledby="help-autocomplete-heading">
         <h2 class="section-card-title" id="help-autocomplete-heading">{{ t "help.autocomplete" }}</h2>
         <p>{{ t "help.autocomplete_body" }}</p>
-        <div class="code-block"><pre><code>{{$autocompleteCommand}}</code></pre>
+        <div class="code-block"><pre tabindex="0"><code>{{$autocompleteCommand}}</code></pre>
             <button type="button" class="copy-btn" data-js-copy data-copy="{{$autocompleteCommand}}" aria-label="{{ t "action.copy" }}"><span aria-live="polite">{{ t "action.copy" }}</span></button>
         </div>
 
@@ -94,7 +94,7 @@
                 </button>
             </div>
             <ol>
-                <li>{{ t "help.tor_download" }} <a href="https://www.torproject.org/download/" target="_blank" rel="noopener noreferrer">Tor Browser</a>.</li>
+                <li>{{ t "help.tor_download" }} {{if overlayRequest}}Tor Browser{{else}}<a href="https://www.torproject.org/download/" target="_blank" rel="noopener noreferrer">Tor Browser</a>{{end}}.</li>
                 <li>{{ t "help.tor_connect" }}</li>
             </ol>
             <p>{{ t "help.tor_privacy_note" }}</p>
@@ -114,7 +114,7 @@
                 </button>
             </div>
             <ol>
-                <li>{{ t "help.i2p_install_prefix" }} <a href="https://geti2p.net/en/download" target="_blank" rel="noopener noreferrer">I2P</a> {{ t "help.i2p_or" }} <a href="https://i2pd.website/" target="_blank" rel="noopener noreferrer">i2pd</a> {{ t "help.i2p_install_suffix" }}</li>
+                <li>{{ t "help.i2p_install_prefix" }} {{if overlayRequest}}I2P{{else}}<a href="https://geti2p.net/en/download" target="_blank" rel="noopener noreferrer">I2P</a>{{end}} {{ t "help.i2p_or" }} {{if overlayRequest}}i2pd{{else}}<a href="https://i2pd.website/" target="_blank" rel="noopener noreferrer">i2pd</a>{{end}} {{ t "help.i2p_install_suffix" }}</li>
                 <li>{{ t "help.i2p_proxy" }}</li>
                 <li>{{ t "help.i2p_open_address" }}</li>
             </ol>
@@ -124,15 +124,6 @@
         <section class="section-card" aria-labelledby="help-age_verification-heading">
         <h2 class="section-card-title" id="help-age_verification-heading">{{ t "help.age_verification" }}</h2>
         <p>{{ t "help.age_verification_body" }}</p>
-
-        </section>
-        <section class="section-card" aria-labelledby="help-keyboard_shortcuts-heading">
-        <h2 class="section-card-title" id="help-keyboard_shortcuts-heading">{{ t "help.keyboard_shortcuts" }}</h2>
-        <ul>
-            <li><kbd>/</kbd> - {{ t "help.kbd_focus_search" }}</li>
-            <li><kbd>Esc</kbd> - {{ t "help.kbd_close" }}</li>
-            <li><kbd>?</kbd> - {{ t "help.kbd_show_help" }}</li>
-        </ul>
 
         </section>
         <section class="section-card" aria-labelledby="help-api_access-heading">
@@ -158,7 +149,7 @@
         </table></div>
 
         <h3>{{ t "help.examples" }}</h3>
-        <div class="code-block"><pre><code>{{$apiExamples}}</code></pre>
+        <div class="code-block"><pre tabindex="0"><code>{{$apiExamples}}</code></pre>
             <button type="button" class="copy-btn" data-js-copy data-copy="{{$apiExamples}}" aria-label="{{ t "action.copy" }}"><span aria-live="polite">{{ t "action.copy" }}</span></button>
         </div>
 
@@ -228,8 +219,22 @@
         </section>
         <section class="section-card" aria-labelledby="help-need_more_help-heading">
         <h2 class="section-card-title" id="help-need_more_help-heading">{{ t "help.need_more_help" }}</h2>
-        <p>{{ t "help.need_more_help_body_1" }} <a href="https://github.com/apimgr/vidveil" target="_blank" rel="noopener">{{ t "help.github_link" }}</a> {{ t "help.need_more_help_body_2" }} <a href="{{ path "/server/security" }}">{{ t "security.title" }}</a>.</p>
+        <p>{{ t "help.need_more_help_body_1" }} {{if overlayRequest}}{{ t "help.github_link" }}{{else}}<a href="https://github.com/apimgr/vidveil" target="_blank" rel="noopener">{{ t "help.github_link" }}</a>{{end}} {{ t "help.need_more_help_body_2" }} <a href="{{ path "/server/security" }}">{{ t "security.title" }}</a>.</p>
         {{ with .PageContent }}<div>{{ . | markdownToHTML }}</div>{{ end }}
+        </section>
+        <section class="section-card install-card" id="install" aria-labelledby="install-heading">
+            <h2 class="section-card-title" id="install-heading">{{ t "help.install_app" }}</h2>
+            <p>{{ t "help.install_why" }}</p>
+            <p>{{ t "help.install_limits" }}</p>
+            <h3>{{ t "help.install_how" }}</h3>
+            <ul class="install-steps">
+                <li>{{ t "help.install_chrome_edge" }}</li>
+                <li>{{ t "help.install_safari_ios" }}</li>
+                <li>{{ t "help.install_safari_macos" }}</li>
+                <li>{{ t "help.install_firefox_android" }}</li>
+                <li>{{ t "help.install_firefox_desktop" }}</li>
+            </ul>
+            <button type="button" class="btn btn-primary" data-install-action hidden>{{ t "action.install" }}</button>
         </section>
         <section class="section-card" aria-labelledby="more-help-heading">
             <h2 class="section-card-title" id="more-help-heading">{{ t "help.more" }}</h2>

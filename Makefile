@@ -29,7 +29,6 @@ COMMIT_ID   := $(shell git rev-parse --short=7 HEAD 2>/dev/null || echo "N/A")
 OFFICIAL_SITE := $(shell [ -f site.txt ] && cat site.txt || echo "$${OFFICIAL_SITE:-}")
 
 # Production go build flags (AI.md PART 25; debug builds preserve source paths)
-BUILD_FLAGS := -trimpath -buildvcs=false
 
 # Linker flags to embed build info into server binary (AI.md PART 7/25)
 # BuildDate is NOT embedded - it is derived from BuildEpoch at process start
@@ -76,7 +75,6 @@ GO_CACHE ?= $(PROJECT_TMP_DIR)/go/mod
 GO_BUILD ?= $(PROJECT_TMP_DIR)/go/build
 BINDIR_IN_CONTAINER := $(BINDIR)
 RELDIR_IN_CONTAINER := $(RELDIR)
-DOCKER_TMPFS_SIZE ?= 16g
 
 # Build targets — all 8 platforms (space-separated for for-loop)
 PLATFORMS ?= linux/amd64,linux/arm64,darwin/amd64,darwin/arm64,windows/amd64,windows/arm64,freebsd/amd64,freebsd/arm64
@@ -130,8 +128,8 @@ clean:
 # BUILD — Compile local server/CLI binaries and all 8 platform pairs via Docker (AI.md PART 25)
 # =============================================================================
 build: clean
-	@set -eu; \
-	mkdir -p "$(BINDIR)" "$(GO_CACHE)" "$(GO_BUILD)" "$(PROJECT_TMP_DIR)/runs"; \
+	@mkdir -p "$(BINDIR)" "$(GO_CACHE)" "$(GO_BUILD)" "$(PROJECT_TMP_DIR)/runs" || exit; \
+	set -eu; \
 	RUN_DIR=$$(mktemp -d "$(PROJECT_TMP_DIR)/runs/$(INTERNAL_NAME)-XXXXXX"); \
 	trap 'rm -r -- "$$RUN_DIR"' EXIT; \
 	echo "Building debug binaries, version $(VERSION)..."; \
@@ -149,20 +147,21 @@ build: clean
 # RELEASE — Production binaries, source archive and checksums; CI owns publishing
 # =============================================================================
 release:
-	@set -eu; \
+	@mkdir -p "$(GO_CACHE)" "$(GO_BUILD)" "$(PROJECT_TMP_DIR)/runs" || exit; \
+	set -eu; \
 	if [ -d "$(RELDIR)" ]; then rm -r -- "$(RELDIR)"; fi; \
-	mkdir -p "$(RELDIR)" "$(GO_CACHE)" "$(GO_BUILD)" "$(PROJECT_TMP_DIR)/runs"; \
+	mkdir -p "$(RELDIR)"; \
 	RUN_DIR=$$(mktemp -d "$(PROJECT_TMP_DIR)/runs/$(INTERNAL_NAME)-XXXXXX"); \
 	trap 'rm -r -- "$$RUN_DIR"' EXIT; \
 	echo "Building production binaries, version $(VERSION)..."; \
 	$(GO_DOCKER_RUN) -e BUILD_LDFLAGS="$(LDFLAGS)" -e CLI_LDFLAGS="$(CLI_LDFLAGS)" casjaysdev/go:latest sh -c 'set -eu; go mod download; go run ./src/specgen --check --output-dir "$$RUN_DIR/generated-api"; \
 		for platform in $$(echo "$(PLATFORMS)" | tr "," " "); do OS=$${platform%/*}; ARCH=$${platform#*/}; EXT=""; \
 			if [ "$$OS" = windows ]; then EXT=.exe; fi; \
-			GOOS=$$OS GOARCH=$$ARCH go build $(BUILD_FLAGS) -ldflags "$$BUILD_LDFLAGS" -o $(RELDIR_IN_CONTAINER)/$(PROJECT_NAME)-$$OS-$$ARCH$$EXT ./src; \
-			if [ -d src/client ]; then GOOS=$$OS GOARCH=$$ARCH go build $(BUILD_FLAGS) -ldflags "$$CLI_LDFLAGS" -o $(RELDIR_IN_CONTAINER)/$(PROJECT_NAME)-cli-$$OS-$$ARCH$$EXT ./src/client; fi; \
+			GOOS=$$OS GOARCH=$$ARCH go build -buildvcs=false -trimpath -ldflags "$$BUILD_LDFLAGS" -o $(RELDIR_IN_CONTAINER)/$(PROJECT_NAME)-$$OS-$$ARCH$$EXT ./src; \
+			if [ -d src/client ]; then GOOS=$$OS GOARCH=$$ARCH go build -buildvcs=false -trimpath -ldflags "$$CLI_LDFLAGS" -o $(RELDIR_IN_CONTAINER)/$(PROJECT_NAME)-cli-$$OS-$$ARCH$$EXT ./src/client; fi; \
 		done'; \
 	echo "$(VERSION)" > "$(RELDIR)/version.txt"; \
-	tar --exclude='.git' --exclude='.github' --exclude='.gitea' --exclude='.forgejo' \
+	tar --exclude='.git' --exclude='.github' --exclude='.gitea' --exclude='.forgejo' --exclude='.ci-tmp' \
 		--exclude='binaries' --exclude='releases' \
 		--exclude='*.tar.gz' \
 		-C "$(PWD)" -czf "$(RELDIR)/$(PROJECT_NAME)-$(VERSION)-source.tar.gz" .; \
@@ -226,31 +225,38 @@ docker:
 		container="$(PROJECT_NAME)-$$suffix"; \
 		created=false; \
 		cleanup_image_check() { \
+			status=$$?; \
 			if [ "$$created" = true ] || [ "$$(docker inspect --format '{{ index .Config.Labels "vidveil.image-check" }}' "$$container" 2>/dev/null || true)" = "$$suffix" ]; then \
+				if [ "$$status" -ne 0 ]; then \
+					echo "Docker image check logs (last 100 lines):" >&2; \
+					docker logs --tail 100 "$$container" 2>&1 | sed -E -e 's/((Admin )?[Tt]oken[^:]*: ).*/\1xxxxx/' -e 's/(Bearer[[:space:]]+)[^[:space:]]+/\1xxxxx/Ig' -e 's/((token|password|secret)[=:][[:space:]]*)[^[:space:],"]+/\1xxxxx/Ig' -e 's/(adm|own)_[A-Za-z0-9]+/xxxxx/g' >&2 || true; \
+				fi; \
 				docker stop "$$container" >/dev/null 2>&1 || true; \
+				docker rm "$$container" >/dev/null 2>&1 || true; \
 			fi; \
+			return "$$status"; \
 		}; \
 		trap cleanup_image_check EXIT; \
 		trap 'exit 130' INT; \
 		trap 'exit 143' TERM; \
 		if docker container inspect "$$container" >/dev/null 2>&1; then echo "ERROR: refusing to replace existing container $$container" >&2; exit 73; fi; \
 		timeout -k 30 $(DOCKER_TIMEOUT) docker run --rm --no-healthcheck --name "$(PROJECT_NAME)-$$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" --memory=$(DOCKER_MEM) --cpus=$(DOCKER_CPUS) --cpu-shares=$(DOCKER_CPU_SHARES) --entrypoint sh "$$image" -c 'for c in bash curl tor i2pd tini; do command -v "$$c" || exit 1; done'; \
-		timeout -k 30 $(DOCKER_TIMEOUT) docker run -d --rm --no-healthcheck --name "$$container" --label "vidveil.image-check=$$suffix" --memory=$(DOCKER_MEM) --cpus=$(DOCKER_CPUS) --cpu-shares=$(DOCKER_CPU_SHARES) "$$image" >/dev/null; \
+		timeout -k 30 $(DOCKER_TIMEOUT) docker run -d --no-healthcheck --name "$$container" --label "vidveil.image-check=$$suffix" --memory=$(DOCKER_MEM) --cpus=$(DOCKER_CPUS) --cpu-shares=$(DOCKER_CPU_SHARES) "$$image" >/dev/null; \
 		created=true; \
 		wait_seconds=180; \
 		outbound=true; \
 		if ! timeout -k 5 10 docker exec "$$container" curl -q -LSsf --connect-timeout 3 --max-time 5 https://check.torproject.org/ -o /dev/null >/dev/null 2>&1; then outbound=false; fi; \
 		tor_status=""; \
 		while [ "$$wait_seconds" -gt 0 ]; do \
-			health_json=$$(timeout -k 5 15 docker exec "$$container" curl -q -LSs --max-time 10 -H 'Accept: application/json' http://localhost/api/v1/server/healthz 2>/dev/null || true); \
-			tor_status=$$(printf '%s\n' "$$health_json" | awk '/"tor"[[:space:]]*:[[:space:]]*[{]/ { inside=1 } inside && /"status"[[:space:]]*:/ { sub(/^.*"status"[[:space:]]*:[[:space:]]*"/, ""); sub(/".*$$/, ""); print; exit } inside && /[}]/ { inside=0 }'); \
+			health_json=$$(timeout -k 5 15 docker exec "$$container" curl -q -LSsf --max-time 10 -H 'Accept: application/json' http://localhost/api/v1/server/healthz 2>/dev/null || true); \
+		tor_status=$$(printf '%s\n' "$$health_json" | awk '/"tor"[[:space:]]*:[[:space:]]*[{]/ { inside=1 } inside && /"status"[[:space:]]*:/ { sub(/^.*"status"[[:space:]]*:[[:space:]]*"/, ""); sub(/".*$$/, ""); print; exit } inside && /[}]/ { inside=0 }'); \
 			if [ "$$tor_status" = healthy ]; then break; fi; \
 			if [ "$$tor_status" = error ]; then echo "ERROR: shipped image reports Tor status error" >&2; exit 1; fi; \
 			if [ "$$outbound" = false ] && { [ "$$tor_status" = starting ] || [ "$$tor_status" = unavailable ]; }; then \
 				if [ "$${REQUIRE_OVERLAY:-0}" = 1 ]; then echo "ERROR: Tor cannot bootstrap because outbound network access is unavailable" >&2; exit 1; fi; \
 				echo "SKIP: no outbound network; shipped image Tor status is $$tor_status" >&2; break; \
 			fi; \
-			sleep 1; wait_seconds=$$((wait_seconds - 1)); \
+			sleep 5; wait_seconds=$$((wait_seconds - 5)); \
 		done; \
 		if [ "$$tor_status" != healthy ] && [ "$$outbound" = true ]; then echo "ERROR: shipped image Tor status did not become healthy before bootstrap timeout (status: $${tor_status:-missing})" >&2; exit 1; fi
 	@echo "Docker build complete: $(REGISTRY):$(VERSION)"
@@ -262,8 +268,8 @@ docker:
 # One bounded toolchain container runs checks and coverage together.
 # =============================================================================
 test:
-	@set -eu; \
-	mkdir -p "$(GO_CACHE)" "$(GO_BUILD)" "$(PROJECT_TMP_DIR)/runs"; \
+	@mkdir -p "$(GO_CACHE)" "$(GO_BUILD)" "$(PROJECT_TMP_DIR)/runs" || exit; \
+	set -eu; \
 	RUN_DIR=$$(mktemp -d "$(PROJECT_TMP_DIR)/runs/$(INTERNAL_NAME)-XXXXXX"); \
 	trap 'rm -r -- "$$RUN_DIR"' EXIT; \
 	echo "Running tests with coverage..."; \
@@ -275,6 +281,7 @@ test:
 		COVERAGE=$$(go tool cover -func="$$COVDIR/coverage.out" | awk '\''/^total:/ {gsub("%", "", $$3); print $$3}'\''); \
 		awk -v coverage="$$COVERAGE" '\''BEGIN { if (coverage < 60) { printf "coverage %.1f%% is below the 60%% minimum\\n", coverage; exit 1 } }'\''; \
 		printf "Coverage: %s%%\\n" "$$COVERAGE"'; \
+	sh tests/test_log_redaction.sh; \
 	./tests/run_tests.sh
 
 # =============================================================================

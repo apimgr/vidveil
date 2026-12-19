@@ -21,6 +21,21 @@ import (
 )
 
 func (m *MaintenanceManager) prepareRestoredSecrets(files []restoreFileEntry, tempDir string, manifest BackupManifest) ([]restoreFileEntry, func() error, error) {
+	secrets, encodedInstallationSecret, err := decodeRestoreSecrets(files)
+	if err != nil {
+		return nil, nil, err
+	}
+	archiveFingerprint, err := restoreArchivePGPFingerprint(files, tempDir)
+	if err != nil {
+		return nil, nil, err
+	}
+	if m.appDB != nil && m.appDB.Driver() != database.DriverSQLite {
+		return m.prepareRemoteRestoreSecrets(withoutRestoreSecretFile(files), secrets, encodedInstallationSecret, archiveFingerprint, manifest)
+	}
+	return m.prepareSQLiteRestoreSecrets(withoutRestoreSecretFile(files), secrets)
+}
+
+func decodeRestoreSecrets(files []restoreFileEntry) (map[string]string, string, error) {
 	var secretFile *restoreFileEntry
 	for i := range files {
 		if files[i].name == "app_secrets.json" {
@@ -29,78 +44,89 @@ func (m *MaintenanceManager) prepareRestoredSecrets(files []restoreFileEntry, te
 		}
 	}
 	if secretFile == nil {
-		return nil, nil, fmt.Errorf("backup is missing app_secrets.json")
+		return nil, "", fmt.Errorf("backup is missing app_secrets.json")
 	}
 	secretBytes, err := restoreEntryBytes(*secretFile)
 	if err != nil {
-		return nil, nil, fmt.Errorf("read backed up app_secrets.json: %w", err)
+		return nil, "", fmt.Errorf("read backed up app_secrets.json: %w", err)
 	}
 	var secrets map[string]string
 	if err := json.Unmarshal(secretBytes, &secrets); err != nil {
-		return nil, nil, fmt.Errorf("decode backed up app_secrets.json: %w", err)
+		return nil, "", fmt.Errorf("decode backed up app_secrets.json: %w", err)
 	}
-	encodedInstallationSecret := strings.TrimSpace(secrets["installation_secret"])
-	if encodedInstallationSecret == "" {
-		return nil, nil, fmt.Errorf("backed up app_secrets.json is missing installation_secret")
+	encoded := strings.TrimSpace(secrets["installation_secret"])
+	if encoded == "" {
+		return nil, "", fmt.Errorf("backed up app_secrets.json is missing installation_secret")
 	}
-	if _, err := base64.StdEncoding.DecodeString(encodedInstallationSecret); err != nil {
-		return nil, nil, fmt.Errorf("backed up installation_secret is invalid")
+	if _, err := base64.StdEncoding.DecodeString(encoded); err != nil {
+		return nil, "", fmt.Errorf("backed up installation_secret is invalid")
 	}
+	return secrets, encoded, nil
+}
 
-	archiveFingerprint, err := restoreArchivePGPFingerprint(files, tempDir)
-	if err != nil {
-		return nil, nil, err
-	}
+func withoutRestoreSecretFile(files []restoreFileEntry) []restoreFileEntry {
 	filtered := make([]restoreFileEntry, 0, len(files))
 	for _, file := range files {
-		if file.name == "app_secrets.json" {
+		if file.name != "app_secrets.json" {
+			filtered = append(filtered, file)
+		}
+	}
+	return filtered
+}
+
+func (m *MaintenanceManager) prepareRemoteRestoreSecrets(files []restoreFileEntry, secrets map[string]string, encodedInstallationSecret, archiveFingerprint string, manifest BackupManifest) ([]restoreFileEntry, func() error, error) {
+	snapshot, remoteFiles := splitRemoteRestoreFiles(files, manifestUsesSQLiteSource(manifest))
+	currentSecrets, err := readApplicationSecrets(m.appDB)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read live remote application secrets: %w", err)
+	}
+	empty, err := remoteDatabaseIsEmpty(m.appDB)
+	if err != nil {
+		return nil, nil, fmt.Errorf("check live remote database before restore: %w", err)
+	}
+	if empty {
+		return remoteFiles, m.seedEmptyRemoteRestore(snapshot, secrets), nil
+	}
+	if len(currentSecrets) == 0 {
+		filtered, err := preserveLiveRestoreKeyMaterial(filterRestoreKeyMaterial(remoteFiles), m.paths.Config)
+		if err != nil {
+			return nil, nil, err
+		}
+		return filtered, func() error { return nil }, nil
+	}
+	return m.preserveRemoteKeyMaterial(remoteFiles, currentSecrets, archiveFingerprint, encodedInstallationSecret)
+}
+
+func splitRemoteRestoreFiles(files []restoreFileEntry, seedSQLiteSnapshot bool) (*restoreFileEntry, []restoreFileEntry) {
+	var snapshot *restoreFileEntry
+	remoteFiles := make([]restoreFileEntry, 0, len(files))
+	for index := range files {
+		file := &files[index]
+		if file.name == "data/db/server.db" || file.name == "config/server.db" {
+			if seedSQLiteSnapshot {
+				snapshot = file
+			}
 			continue
 		}
-		filtered = append(filtered, file)
+		remoteFiles = append(remoteFiles, *file)
 	}
+	return snapshot, remoteFiles
+}
 
-	if m.appDB != nil && m.appDB.Driver() != database.DriverSQLite {
-		seedSQLiteSnapshot := manifestUsesSQLiteSource(manifest)
-		var snapshot *restoreFileEntry
-		remoteFiles := make([]restoreFileEntry, 0, len(filtered))
-		for i := range filtered {
-			if filtered[i].name == "data/db/server.db" || filtered[i].name == "config/server.db" {
-				if seedSQLiteSnapshot {
-					snapshot = &filtered[i]
-				}
-				continue
-			}
-			remoteFiles = append(remoteFiles, filtered[i])
-		}
-		filtered = remoteFiles
-		currentSecrets, err := readApplicationSecrets(m.appDB)
-		if err != nil {
-			return nil, nil, fmt.Errorf("read live remote application secrets: %w", err)
-		}
-		empty, err := remoteDatabaseIsEmpty(m.appDB)
-		if err != nil {
-			return nil, nil, fmt.Errorf("check live remote database before restore: %w", err)
-		}
-		if empty {
-			return filtered, func() error {
-				if snapshot != nil {
-					if err := seedRemoteDatabaseFromSQLite(m.appDB, snapshot.contentPath); err != nil {
-						return err
-					}
-				}
-				_, err := writeApplicationSecrets(m.appDB, secrets, true)
+func (m *MaintenanceManager) seedEmptyRemoteRestore(snapshot *restoreFileEntry, secrets map[string]string) func() error {
+	return func() error {
+		if snapshot != nil {
+			if err := seedRemoteDatabaseFromSQLite(m.appDB, snapshot.contentPath); err != nil {
 				return err
-			}, nil
-		}
-		if len(currentSecrets) == 0 {
-			// The remote database has rows but no app_secrets. Keep it authoritative
-			// rather than importing an archive into an already-used database.
-			filtered, err = preserveLiveRestoreKeyMaterial(filterRestoreKeyMaterial(filtered), m.paths.Config)
-			if err != nil {
-				return nil, nil, err
 			}
-			return filtered, func() error { return nil }, nil
 		}
+		_, err := writeApplicationSecrets(m.appDB, secrets, true)
+		return err
+	}
+}
+
+func (m *MaintenanceManager) preserveRemoteKeyMaterial(files []restoreFileEntry, currentSecrets map[string]string, archiveFingerprint, encodedInstallationSecret string) ([]restoreFileEntry, func() error, error) {
+	if len(currentSecrets) > 0 {
 		currentMeta, err := pgp.GetKeypairMeta(m.appDB)
 		if err != nil {
 			return nil, nil, fmt.Errorf("read live remote PGP fingerprint: %w", err)
@@ -109,20 +135,21 @@ func (m *MaintenanceManager) prepareRestoredSecrets(files []restoreFileEntry, te
 		if currentMeta != nil {
 			currentFingerprint = currentMeta.Fingerprint
 		}
-		if currentSecrets["installation_secret"] != encodedInstallationSecret || currentFingerprint != archiveFingerprint {
-			filtered, err = preserveLiveRestoreKeyMaterial(filterRestoreKeyMaterial(filtered), m.paths.Config)
-			if err != nil {
-				return nil, nil, err
-			}
-			m.audit("restore.key_material_kept", "failure", map[string]interface{}{
-				"reason": "installation_secret_or_pgp_fingerprint_mismatch",
-			})
-			fmt.Println("WARN restore.key_material_kept: remote application secrets or PGP fingerprint differ; archived key material was not installed")
+		if currentSecrets["installation_secret"] == encodedInstallationSecret && currentFingerprint == archiveFingerprint {
+			return files, func() error { return nil }, nil
 		}
-		return filtered, func() error { return nil }, nil
+		m.audit("restore.key_material_kept", "failure", map[string]interface{}{"reason": "installation_secret_or_pgp_fingerprint_mismatch"})
+		fmt.Println("WARN restore.key_material_kept: remote application secrets or PGP fingerprint differ; archived key material was not installed")
 	}
+	filtered, err := preserveLiveRestoreKeyMaterial(filterRestoreKeyMaterial(files), m.paths.Config)
+	if err != nil {
+		return nil, nil, err
+	}
+	return filtered, func() error { return nil }, nil
+}
 
-	for _, file := range filtered {
+func (m *MaintenanceManager) prepareSQLiteRestoreSecrets(files []restoreFileEntry, secrets map[string]string) ([]restoreFileEntry, func() error, error) {
+	for _, file := range files {
 		if file.name != "data/db/server.db" && file.name != "config/server.db" {
 			continue
 		}
@@ -137,23 +164,23 @@ func (m *MaintenanceManager) prepareRestoredSecrets(files []restoreFileEntry, te
 		if writeErr != nil || closeErr != nil {
 			return nil, nil, fmt.Errorf("restore application secrets into SQLite snapshot: %w", errors.Join(writeErr, closeErr))
 		}
-		return filtered, func() error { return nil }, nil
+		return files, func() error { return nil }, nil
 	}
 	dataRootReplaced := false
-	for _, file := range filtered {
+	for _, file := range files {
 		if strings.HasPrefix(file.name, "data/") {
 			dataRootReplaced = true
 			break
 		}
 	}
 	if !dataRootReplaced && m.appDB != nil && m.appDB.Driver() == database.DriverSQLite {
-		return filtered, func() error {
+		return files, func() error {
 			_, err := writeApplicationSecrets(m.appDB, secrets, false)
 			return err
 		}, nil
 	}
 
-	return filtered, func() error {
+	return files, func() error {
 		manager, err := openRestoredDatabase(m.paths.Config, m.paths.Data)
 		if err != nil {
 			return err
@@ -185,7 +212,7 @@ const restoreDatabaseBatchSize = 500
 var restoreDatabaseTables = []string{
 	"rate_limits", "ip_blocks", "server_state", "settings", "update_check_state",
 	"owners", "scheduler_tasks", "scheduler_history", "captcha_challenges",
-	"notifications", "pgp_keypair", "security_reports", "security_thanks", "favorites",
+	"notifications", "pgp_keypair", "security_pgp_key_metadata", "security_reports", "security_thanks", "favorites",
 	"api_tokens", "health_stats", "health_request_buckets", "audit_log",
 }
 
@@ -401,25 +428,7 @@ func restoreEntryBytes(file restoreFileEntry) ([]byte, error) {
 }
 
 func readApplicationSecrets(db *database.AppDatabase) (map[string]string, error) {
-	secrets := make(map[string]string)
-	if err := db.Read(context.Background(), func(ctx context.Context, reader dbstore.Reader) error {
-		rows, err := reader.QueryContext(ctx, "SELECT key, value FROM app_secrets ORDER BY key")
-		if err != nil {
-			return err
-		}
-		defer func() { _ = rows.Close() }()
-		for rows.Next() {
-			var key, value string
-			if err := rows.Scan(&key, &value); err != nil {
-				return err
-			}
-			secrets[key] = value
-		}
-		return rows.Err()
-	}); err != nil {
-		return nil, err
-	}
-	return secrets, nil
+	return db.ReadApplicationSecrets(context.Background())
 }
 
 func writeApplicationSecrets(db *database.AppDatabase, secrets map[string]string, onlyIfEmpty bool) (bool, error) {
@@ -433,6 +442,10 @@ func writeApplicationSecrets(db *database.AppDatabase, secrets map[string]string
 	sort.Strings(keys)
 	inserted := false
 	err := db.Write(context.Background(), func(tx *sql.Tx) error {
+		legacyKey, err := dbstore.ApplicationSecretsUseLegacyKey(context.Background(), tx)
+		if err != nil {
+			return fmt.Errorf("inspect application-secret columns: %w", err)
+		}
 		if onlyIfEmpty {
 			var count int
 			if err := tx.QueryRowContext(context.Background(), "SELECT COUNT(*) FROM app_secrets").Scan(&count); err != nil {
@@ -443,8 +456,17 @@ func writeApplicationSecrets(db *database.AppDatabase, secrets map[string]string
 			}
 		}
 		for _, key := range keys {
-			if _, err := tx.ExecContext(context.Background(), `INSERT INTO app_secrets (key, value, created_at)
-				VALUES (?, ?, CURRENT_TIMESTAMP) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, key, secrets[key]); err != nil {
+			var count int
+			if err := tx.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM app_secrets WHERE name = ?`, key).Scan(&count); err != nil {
+				return err
+			}
+			if count > 0 {
+				if _, err := tx.ExecContext(context.Background(), `UPDATE app_secrets SET value = ?, updated_at = ? WHERE name = ?`, secrets[key], time.Now().UTC().Format(time.RFC3339Nano), key); err != nil {
+					return err
+				}
+				continue
+			}
+			if err := dbstore.InsertApplicationSecretRow(context.Background(), tx, legacyKey, key, secrets[key], time.Now().UTC().Format(time.RFC3339Nano), false); err != nil {
 				return err
 			}
 		}

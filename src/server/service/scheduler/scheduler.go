@@ -147,8 +147,8 @@ func (s *Scheduler) logTaskAudit(task *ScheduledTask, history TaskHistory) {
 		return
 	}
 	result := "success"
-	if history.Result == "failed" {
-		result = "failed"
+	if history.Result != "success" {
+		result = "failure"
 	}
 	details := map[string]interface{}{
 		"task_id":     task.ID,
@@ -738,7 +738,16 @@ func (s *Scheduler) LoadHistoryFromDB(limit int) error {
 	// that returns before Scan runs) per AI.md PART 10.
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	history, err := s.readHistoryRows(ctx, limit)
+	if err != nil {
+		return fmt.Errorf("failed to load history: %w", err)
+	}
+	reverseTaskHistory(history)
+	s.history = history
+	return nil
+}
 
+func (s *Scheduler) readHistoryRows(ctx context.Context, limit int) ([]TaskHistory, error) {
 	var history []TaskHistory
 	err := s.db.Read(ctx, func(readCtx context.Context, db dbstore.Reader) error {
 		rows, err := db.QueryContext(readCtx, `
@@ -751,38 +760,42 @@ func (s *Scheduler) LoadHistoryFromDB(limit int) error {
 		}
 		defer func() { _ = rows.Close() }()
 		for rows.Next() {
-			var h TaskHistory
-			var durationMs int64
-			var startedAt, finishedAt sql.NullInt64
-			var errStr sql.NullString
-			if err := rows.Scan(&h.TaskID, &startedAt, &finishedAt, &durationMs, &h.Result, &errStr); err != nil {
-				return fmt.Errorf("failed to scan history row: %w", err)
+			entry, err := scanTaskHistoryRow(rows)
+			if err != nil {
+				return err
 			}
-			if startedAt.Valid {
-				h.StartTime = time.Unix(startedAt.Int64, 0)
-			}
-			if finishedAt.Valid {
-				h.EndTime = time.Unix(finishedAt.Int64, 0)
-			}
-			h.Duration = time.Duration(durationMs) * time.Millisecond
-			if errStr.Valid {
-				h.Error = errStr.String
-			}
-			history = append(history, h)
+			history = append(history, entry)
 		}
 		return rows.Err()
 	})
-	if err != nil {
-		return fmt.Errorf("failed to load history: %w", err)
-	}
+	return history, err
+}
 
-	// Reverse to get chronological order (oldest first)
+func scanTaskHistoryRow(rows *sql.Rows) (TaskHistory, error) {
+	var history TaskHistory
+	var durationMs int64
+	var startedAt, finishedAt sql.NullInt64
+	var errText sql.NullString
+	if err := rows.Scan(&history.TaskID, &startedAt, &finishedAt, &durationMs, &history.Result, &errText); err != nil {
+		return TaskHistory{}, fmt.Errorf("failed to scan history row: %w", err)
+	}
+	if startedAt.Valid {
+		history.StartTime = time.Unix(startedAt.Int64, 0)
+	}
+	if finishedAt.Valid {
+		history.EndTime = time.Unix(finishedAt.Int64, 0)
+	}
+	history.Duration = time.Duration(durationMs) * time.Millisecond
+	if errText.Valid {
+		history.Error = errText.String
+	}
+	return history, nil
+}
+
+func reverseTaskHistory(history []TaskHistory) {
 	for i, j := 0, len(history)-1; i < j; i, j = i+1, j-1 {
 		history[i], history[j] = history[j], history[i]
 	}
-
-	s.history = history
-	return nil
 }
 
 // RegisterTask registers a new scheduled task
@@ -798,6 +811,19 @@ func (s *Scheduler) RegisterTask(id, name, description, schedule string, fn Task
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	task, err := s.newScheduledTask(id, name, description, schedule, fn)
+	if err != nil {
+		return err
+	}
+	s.restoreScheduledTaskState(task, existingState)
+	if err := s.saveTaskStateToDB(task); err != nil {
+		return fmt.Errorf("persist initial state for task %q: %w", id, err)
+	}
+	s.tasks[id] = task
+	return nil
+}
+
+func (s *Scheduler) newScheduledTask(id, name, description, schedule string, fn TaskFunc) (*ScheduledTask, error) {
 	task := &ScheduledTask{
 		ID:          id,
 		Name:        name,
@@ -817,12 +843,15 @@ func (s *Scheduler) RegisterTask(id, name, description, schedule string, fn Task
 		// Fall back to simple interval
 		interval, err := parseInterval(schedule)
 		if err != nil {
-			return fmt.Errorf("invalid schedule '%s': %w", schedule, err)
+			return nil, fmt.Errorf("invalid schedule '%s': %w", schedule, err)
 		}
 		task.Interval = interval
 		task.NextRun = s.now().Add(interval)
 	}
+	return task, nil
+}
 
+func (s *Scheduler) restoreScheduledTaskState(task, existingState *ScheduledTask) {
 	// Merge persisted state from database per AI.md PART 18
 	// This ensures run_count, fail_count, last_run survive restarts
 	if existingState != nil {
@@ -856,14 +885,6 @@ func (s *Scheduler) RegisterTask(id, name, description, schedule string, fn Task
 			task.NextRun = s.now()
 		}
 	}
-
-	// Persist initial state to database
-	if err := s.saveTaskStateToDB(task); err != nil {
-		return fmt.Errorf("persist initial state for task %q: %w", id, err)
-	}
-	s.tasks[id] = task
-
-	return nil
 }
 
 // cronSchedule is the interface for cron-expression schedules (replaces robfig/cron dependency)
@@ -1060,7 +1081,10 @@ func parseInterval(schedule string) (time.Duration, error) {
 	// @every <duration> per AI.md PART 18 ("@every 15m", "@every 5m", "@every 1h", …)
 	if strings.HasPrefix(schedule, "@every ") {
 		d, err := time.ParseDuration(strings.TrimPrefix(schedule, "@every "))
-		if err != nil {
+		if err != nil || d < 10*time.Second {
+			if err == nil {
+				err = fmt.Errorf("duration must be at least 10 seconds")
+			}
 			return 0, fmt.Errorf("invalid @every duration %q: %w", schedule, err)
 		}
 		return d, nil
@@ -1281,6 +1305,28 @@ func (s *Scheduler) runTask(task *ScheduledTask) {
 }
 
 func (s *Scheduler) runTaskWithOwner(task *ScheduledTask, owner string) {
+	startTime, previousResult, previousError, started := s.reserveTaskRun(task)
+	if !started {
+		return
+	}
+	if !s.acquireTaskExecution(task, owner, startTime, previousResult, previousError) {
+		return
+	}
+	defer s.finishTaskReservation(task)
+	metric.SchedulerTasksRunning.WithLabelValues(task.ID).Inc()
+	metric.SchedulerLastRunTimestamp.WithLabelValues(task.ID).Set(float64(startTime.Unix()))
+	defer metric.SchedulerTasksRunning.WithLabelValues(task.ID).Dec()
+
+	ctx, cancel := s.taskExecutionContext(task)
+	defer cancel()
+	runErr := invokeTask(ctx, task.fn)
+	if s.finishInterruptedTaskRun(task, owner) {
+		return
+	}
+	s.finishTaskExecution(task, owner, startTime, runErr)
+}
+
+func (s *Scheduler) reserveTaskRun(task *ScheduledTask) (time.Time, string, string, bool) {
 	s.mu.Lock()
 	// Overlap guard per AI.md PART 18: if a prior execution of this task is
 	// still in flight, do not run it again — record a skipped result and move
@@ -1288,11 +1334,11 @@ func (s *Scheduler) runTaskWithOwner(task *ScheduledTask, owner string) {
 	if task.running {
 		s.mu.Unlock()
 		s.recordSkip(task)
-		return
+		return time.Time{}, "", "", false
 	}
 	if s.stopping {
 		s.mu.Unlock()
-		return
+		return time.Time{}, "", "", false
 	}
 	task.running = true
 	s.taskWG.Add(1)
@@ -1301,6 +1347,10 @@ func (s *Scheduler) runTaskWithOwner(task *ScheduledTask, owner string) {
 	task.interruptionRequested = false
 	startTime := s.now()
 	s.mu.Unlock()
+	return startTime, previousResult, previousError, true
+}
+
+func (s *Scheduler) acquireTaskExecution(task *ScheduledTask, owner string, startTime time.Time, previousResult, previousError string) bool {
 	locked, lockErr := s.acquireTaskLock(task, owner, startTime)
 	if lockErr != nil || !locked {
 		s.mu.Lock()
@@ -1314,7 +1364,7 @@ func (s *Scheduler) runTaskWithOwner(task *ScheduledTask, owner string) {
 		} else {
 			s.logSchedulerInfo("scheduled task is locked by another process", map[string]interface{}{"task_id": task.ID})
 		}
-		return
+		return false
 	}
 	s.mu.Lock()
 	task.lockedBy = owner
@@ -1325,22 +1375,19 @@ func (s *Scheduler) runTaskWithOwner(task *ScheduledTask, owner string) {
 	if err := s.saveTaskStateToDB(&startingState); err != nil {
 		s.logSchedulerError("failed to persist running scheduled task", map[string]interface{}{"task_id": task.ID, "error": err.Error()})
 	}
+	return true
+}
 
+func (s *Scheduler) finishTaskReservation(task *ScheduledTask) {
 	// Always clear the in-flight flag, even on panic, so a crashed task never
 	// permanently blocks its own future triggers.
-	defer func() {
-		s.mu.Lock()
-		task.running = false
-		s.mu.Unlock()
-		s.taskWG.Done()
-	}()
+	s.mu.Lock()
+	task.running = false
+	s.mu.Unlock()
+	s.taskWG.Done()
+}
 
-	// Emit Prometheus scheduler metrics per AI.md PART 20
-	metric.SchedulerTasksRunning.WithLabelValues(task.ID).Inc()
-	metric.SchedulerLastRunTimestamp.WithLabelValues(task.ID).Set(float64(startTime.Unix()))
-	defer metric.SchedulerTasksRunning.WithLabelValues(task.ID).Dec()
-
-	// Create task context with timeout
+func (s *Scheduler) taskExecutionContext(task *ScheduledTask) (context.Context, context.CancelFunc) {
 	parentCtx := s.taskCtx
 	if parentCtx == nil {
 		parentCtx = context.Background()
@@ -1349,133 +1396,157 @@ func (s *Scheduler) runTaskWithOwner(task *ScheduledTask, owner string) {
 	if timeout <= 0 {
 		timeout = time.Hour
 	}
-	ctx, cancel := context.WithTimeout(parentCtx, timeout)
-	defer cancel()
+	return context.WithTimeout(parentCtx, timeout)
+}
 
-	err := invokeTask(ctx, task.fn)
-
+func (s *Scheduler) finishInterruptedTaskRun(task *ScheduledTask, owner string) bool {
 	s.mu.Lock()
-	if task.interruptionRequested {
-		task.LastResult = "interrupted"
-		task.running = false
-		taskCopy := *task
+	if !task.interruptionRequested {
 		s.mu.Unlock()
-		if err := s.saveTaskStateAndRelease(&taskCopy, owner); err != nil {
-			s.logSchedulerError("failed to persist interrupted scheduled task", map[string]interface{}{"task_id": task.ID, "error": err.Error()})
-		}
-		s.mu.Lock()
-		task.lockedBy = ""
-		task.lockedAt = time.Time{}
-		s.mu.Unlock()
-		return
+		return false
 	}
-	endTime := time.Now()
-	duration := endTime.Sub(startTime)
-
-	task.LastRun = startTime
-	// Calculate next run: use cron schedule if available, else use interval
-	if task.cronSched != nil {
-		task.NextRun = nextTaskRun(task, startTime)
-	} else {
-		task.NextRun = startTime.Add(task.Interval)
-	}
-
-	hist := TaskHistory{
-		TaskID:    task.ID,
-		StartTime: startTime,
-		EndTime:   endTime,
-		Duration:  duration,
-	}
-
-	status := "success"
-	var retryLog map[string]interface{}
-	retriesExhausted := false
-	if err != nil {
-		status = "error"
-		task.LastResult = "failed"
-		task.LastError = err.Error()
-		task.FailCount++
-		hist.Result = "failed"
-		hist.Error = err.Error()
-		// Retry policy per AI.md PART 18: schedule a retry with exponential
-		// backoff (5m, 10m, 20m) until max_retries is reached, then fall back
-		// to the task's normal schedule computed above.
-		if task.retryOnFail && task.retryCount < schedulerMaxRetries {
-			task.retryCount++
-			baseDelay := task.retryDelay
-			if baseDelay <= 0 {
-				baseDelay = schedulerRetryDelay
-			}
-			backoff := baseDelay * time.Duration(1<<(task.retryCount-1))
-			task.NextRun = startTime.Add(backoff)
-			retryLog = map[string]interface{}{
-				"task_id":     task.ID,
-				"retry":       task.retryCount,
-				"max_retries": schedulerMaxRetries,
-				"retry_delay": backoff.String(),
-				"error":       err.Error(),
-			}
-		} else {
-			retriesExhausted = task.retryOnFail
-			task.retryCount = 0
-		}
-	} else {
-		task.LastResult = "success"
-		task.LastError = ""
-		hist.Result = "success"
-		task.RunCount++
-		task.retryCount = 0
-	}
-
-	// Record execution count and duration per AI.md PART 20
-	metric.SchedulerTasksTotal.WithLabelValues(task.ID, status).Inc()
-	metric.SchedulerTaskDuration.WithLabelValues(task.ID).Observe(duration.Seconds())
-
-	// Add to in-memory history
-	s.history = append(s.history, hist)
-	// Trim in-memory history if needed
-	if len(s.history) > s.maxHist {
-		s.history = s.history[len(s.history)-s.maxHist:]
-	}
-
-	// Make a copy of task for DB operations outside lock
+	task.LastResult = "interrupted"
+	task.running = false
 	taskCopy := *task
 	s.mu.Unlock()
-	if hist.Result == "success" {
-		s.logSchedulerDebug("scheduled task completed", map[string]interface{}{
-			"task_id": task.ID, "task_name": task.Name, "duration_ms": duration.Milliseconds(),
-		})
-	} else if retryLog != nil {
-		s.logSchedulerWarn("scheduled task failed; retry scheduled", retryLog)
-	} else if retriesExhausted {
-		s.logSchedulerError("scheduled task failed; retries exhausted", map[string]interface{}{
-			"task_id": task.ID, "task_name": task.Name, "error": hist.Error,
-		})
-	} else {
-		s.logSchedulerWarn("scheduled task failed", map[string]interface{}{
-			"task_id": task.ID, "task_name": task.Name, "error": hist.Error,
-		})
-	}
-
-	// Persist state to database per AI.md PART 18
-	// Done outside lock to avoid blocking other operations
 	if err := s.saveTaskStateAndRelease(&taskCopy, owner); err != nil {
-		s.logSchedulerError("failed to persist scheduled task state", map[string]interface{}{"task_id": task.ID, "error": err.Error()})
+		s.logSchedulerError("failed to persist interrupted scheduled task", map[string]interface{}{"task_id": task.ID, "error": err.Error()})
 	}
 	s.mu.Lock()
 	task.lockedBy = ""
 	task.lockedAt = time.Time{}
 	s.mu.Unlock()
-	if err := s.saveHistoryToDB(hist); err != nil {
-		s.logSchedulerError("failed to persist scheduled task history", map[string]interface{}{"task_id": task.ID, "error": err.Error()})
+	return true
+}
+
+type taskRunCompletion struct {
+	task             ScheduledTask
+	history          TaskHistory
+	status           string
+	retryLog         map[string]interface{}
+	retriesExhausted bool
+}
+
+func (s *Scheduler) finishTaskExecution(task *ScheduledTask, owner string, startTime time.Time, runErr error) {
+	completion := s.captureTaskCompletion(task, startTime, runErr)
+	s.logTaskRunCompletion(completion)
+	s.persistTaskCompletion(completion, owner)
+}
+
+func (s *Scheduler) captureTaskCompletion(task *ScheduledTask, startTime time.Time, runErr error) taskRunCompletion {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	endTime := time.Now()
+	duration := endTime.Sub(startTime)
+	task.LastRun = startTime
+	completion := taskRunCompletion{
+		history: TaskHistory{TaskID: task.ID, StartTime: startTime, EndTime: endTime, Duration: duration},
+		status:  "success",
 	}
-	s.logTaskAudit(&taskCopy, hist)
-	if hist.Result == "failed" {
+	s.scheduleNextTaskRun(task, startTime)
+	if runErr != nil {
+		s.applyTaskRunFailure(task, runErr, startTime, &completion)
+	} else {
+		s.applyTaskRunSuccess(task, &completion)
+	}
+	metric.SchedulerTasksTotal.WithLabelValues(task.ID, completion.status).Inc()
+	metric.SchedulerTaskDuration.WithLabelValues(task.ID).Observe(duration.Seconds())
+	s.appendTaskHistory(completion.history)
+	completion.task = *task
+	return completion
+}
+
+func (s *Scheduler) scheduleNextTaskRun(task *ScheduledTask, startTime time.Time) {
+	if task.cronSched != nil {
+		task.NextRun = nextTaskRun(task, startTime)
+		return
+	}
+	task.NextRun = startTime.Add(task.Interval)
+}
+
+func (s *Scheduler) applyTaskRunFailure(task *ScheduledTask, runErr error, startTime time.Time, completion *taskRunCompletion) {
+	completion.status = "error"
+	completion.history.Result = "failed"
+	completion.history.Error = runErr.Error()
+	task.LastResult = "failed"
+	task.LastError = runErr.Error()
+	task.FailCount++
+	if !task.retryOnFail || task.retryCount >= schedulerMaxRetries {
+		completion.retriesExhausted = task.retryOnFail
+		task.retryCount = 0
+		return
+	}
+	task.retryCount++
+	baseDelay := task.retryDelay
+	if baseDelay <= 0 {
+		baseDelay = schedulerRetryDelay
+	}
+	backoff := baseDelay * time.Duration(1<<(task.retryCount-1))
+	task.NextRun = startTime.Add(backoff)
+	completion.retryLog = map[string]interface{}{
+		"task_id": task.ID, "retry": task.retryCount, "max_retries": schedulerMaxRetries,
+		"retry_delay": backoff.String(), "error": runErr.Error(),
+	}
+}
+
+func (s *Scheduler) applyTaskRunSuccess(task *ScheduledTask, completion *taskRunCompletion) {
+	task.LastResult = "success"
+	task.LastError = ""
+	task.RunCount++
+	task.retryCount = 0
+	completion.history.Result = "success"
+}
+
+func (s *Scheduler) appendTaskHistory(history TaskHistory) {
+	s.history = append(s.history, history)
+	if len(s.history) > s.maxHist {
+		s.history = s.history[len(s.history)-s.maxHist:]
+	}
+}
+
+func (s *Scheduler) logTaskRunCompletion(completion taskRunCompletion) {
+	if completion.history.Result == "success" {
+		s.logSchedulerDebug("scheduled task completed", map[string]interface{}{
+			"task_id": completion.task.ID, "task_name": completion.task.Name,
+			"duration_ms": completion.history.Duration.Milliseconds(),
+		})
+		return
+	}
+	if completion.retryLog != nil {
+		s.logSchedulerWarn("scheduled task failed; retry scheduled", completion.retryLog)
+	} else if completion.retriesExhausted {
+		s.logSchedulerError("scheduled task failed; retries exhausted", map[string]interface{}{
+			"task_id": completion.task.ID, "task_name": completion.task.Name,
+			"error": completion.history.Error,
+		})
+	} else {
+		s.logSchedulerWarn("scheduled task failed", map[string]interface{}{
+			"task_id": completion.task.ID, "task_name": completion.task.Name,
+			"error": completion.history.Error,
+		})
+	}
+}
+
+func (s *Scheduler) persistTaskCompletion(completion taskRunCompletion, owner string) {
+	if err := s.saveTaskStateAndRelease(&completion.task, owner); err != nil {
+		s.logSchedulerError("failed to persist scheduled task state", map[string]interface{}{"task_id": completion.task.ID, "error": err.Error()})
+	}
+	s.mu.Lock()
+	if task := s.tasks[completion.task.ID]; task != nil {
+		task.lockedBy = ""
+		task.lockedAt = time.Time{}
+	}
+	s.mu.Unlock()
+	if err := s.saveHistoryToDB(completion.history); err != nil {
+		s.logSchedulerError("failed to persist scheduled task history", map[string]interface{}{"task_id": completion.task.ID, "error": err.Error()})
+	}
+	s.logTaskAudit(&completion.task, completion.history)
+	if completion.history.Result == "failed" {
 		s.mu.RLock()
 		notifyFailure := s.failureNotifier
 		s.mu.RUnlock()
 		if notifyFailure != nil {
-			notifyFailure(taskCopy, hist)
+			notifyFailure(completion.task, completion.history)
 		}
 	}
 }
@@ -1524,7 +1595,6 @@ func (s *Scheduler) recordSkip(task *ScheduledTask) {
 	if err := s.saveHistoryToDB(hist); err != nil {
 		s.logSchedulerError("failed to persist skipped task history", map[string]interface{}{"task_id": task.ID, "error": err.Error()})
 	}
-	s.logTaskAudit(&taskCopy, hist)
 }
 
 // RunTaskNow manually triggers a task
@@ -1817,123 +1887,59 @@ func (s *Scheduler) RegisterBuiltinTasks(funcs BuiltinTaskFuncs) error {
 	if err := s.migrateLegacyTaskIDs(); err != nil {
 		return err
 	}
-	register := func(id, name, description, schedule string, fn TaskFunc) error {
-		if fn == nil {
-			return nil
+	if err := s.registerBuiltinTaskGroup(builtinTaskGroup{
+		{"ssl_renewal", "SSL Certificate Renewal", "Check and renew SSL certificates when 30 days or fewer remain", "0 3 * * *", funcs.SSLRenewal},
+		{"geoip_update", "GeoIP Database Update", "Download and update GeoIP databases from sapics/ip-location-db", "0 3 * * 0", funcs.GeoIPUpdate},
+		{"blocklist_update", "Blocklist Update", "Download and update IP/domain blocklists", "0 4 * * *", funcs.BlocklistUpdate},
+		{"cve_update", "CVE Database Update", "Download and update CVE/security vulnerability databases", "0 5 * * *", funcs.CVEUpdate},
+		{"token_cleanup", "Token Cleanup", "Remove expired API tokens and reset tokens", "@every 15m", funcs.TokenCleanup},
+		{"ip_block_cleanup", "IP Block Cleanup", "Lift temporary IP blocks whose duration has expired", "@every 1m", funcs.IPBlockCleanup},
+		{"log_rotation", "Log Rotation", "Rotate and compress old log files", "0 0 * * *", funcs.LogRotation},
+		{"backup_daily", "Daily Backup", "Create daily full backup of configuration and databases", "0 2 * * *", funcs.BackupDaily},
+	}); err != nil {
+		return err
+	}
+	if err := s.registerHourlyBackup(funcs.BackupHourly); err != nil {
+		return err
+	}
+	return s.registerBuiltinTaskGroup(builtinTaskGroup{
+		{"healthcheck_self", "Self Health Check", "Perform internal health verification", "@every 5m", funcs.HealthcheckSelf},
+		{"health_probe", "Health Probe", "Refresh cached core and dataset health checks", "@every 30s", funcs.HealthProbe},
+		{"tor_health", "Tor Health Check", "Check Tor connectivity and restart if needed", "@every 10m", funcs.TorHealth},
+		{"i2p_health", "I2P Health Check", "Check I2P connectivity and restart if needed", "@every 10m", funcs.I2PHealth},
+		{"update_check", "Update Check", "Check release channel for a newer version; notify or auto-install per config", "0 6 * * *", funcs.UpdateCheck},
+		{"keyserver_retry", "PGP Keyserver Retry", "Retry due public key submissions to configured keyservers", "@every 15m", funcs.KeyserverRetry},
+		{"public_ip_refresh", "Public IP Refresh", "Refresh externally detected IPv4 and IPv6 addresses", "@every 12h", funcs.PublicIPRefresh},
+	})
+}
+
+type builtinTask struct {
+	id, name, description, schedule string
+	fn                              TaskFunc
+}
+
+type builtinTaskGroup []builtinTask
+
+func (s *Scheduler) registerBuiltinTaskGroup(tasks builtinTaskGroup) error {
+	for _, task := range tasks {
+		if task.fn == nil {
+			continue
 		}
-		if err := s.RegisterTask(id, name, description, schedule, fn); err != nil {
-			return fmt.Errorf("register scheduled task %s: %w", id, err)
+		if err := s.RegisterTask(task.id, task.name, task.description, task.schedule, task.fn); err != nil {
+			return fmt.Errorf("register scheduled task %s: %w", task.id, err)
 		}
-		return nil
-	}
-
-	// ssl_renewal - Daily at 03:00 per AI.md PART 18 (30-day renewal window)
-	if err := register("ssl_renewal", "SSL Certificate Renewal",
-		"Check and renew SSL certificates when 30 days or fewer remain",
-		"0 3 * * *", funcs.SSLRenewal); err != nil {
-		return err
-	}
-
-	// geoip_update - Weekly (Sunday 03:00) per AI.md PART 18
-	if err := register("geoip_update", "GeoIP Database Update",
-		"Download and update GeoIP databases from sapics/ip-location-db",
-		"0 3 * * 0", funcs.GeoIPUpdate); err != nil {
-		return err
-	}
-
-	// blocklist_update - Daily at 04:00 per AI.md PART 18
-	if err := register("blocklist_update", "Blocklist Update",
-		"Download and update IP/domain blocklists",
-		"0 4 * * *", funcs.BlocklistUpdate); err != nil {
-		return err
-	}
-
-	// cve_update - Daily at 05:00 per AI.md PART 18
-	if err := register("cve_update", "CVE Database Update",
-		"Download and update CVE/security vulnerability databases",
-		"0 5 * * *", funcs.CVEUpdate); err != nil {
-		return err
-	}
-
-	// token_cleanup - Every 15 minutes per AI.md PART 18
-	if err := register("token_cleanup", "Token Cleanup",
-		"Remove expired API tokens and reset tokens",
-		"@every 15m", funcs.TokenCleanup); err != nil {
-		return err
-	}
-	if err := register("ip_block_cleanup", "IP Block Cleanup",
-		"Lift temporary IP blocks whose duration has expired",
-		"@every 1m", funcs.IPBlockCleanup); err != nil {
-		return err
-	}
-
-	// log_rotation - Daily at 00:00 per AI.md PART 18
-	if err := register("log_rotation", "Log Rotation",
-		"Rotate and compress old log files",
-		"0 0 * * *", funcs.LogRotation); err != nil {
-		return err
-	}
-
-	// backup_daily - Per AI.md PART 18: Daily at 02:00, enabled by default
-	if err := register("backup_daily", "Daily Backup",
-		"Create daily full backup of configuration and databases",
-		"0 2 * * *", funcs.BackupDaily); err != nil {
-		return err
-	}
-
-	// backup_hourly - Per AI.md PART 18: Hourly incremental, disabled by default
-	if funcs.BackupHourly != nil {
-		if err := register("backup_hourly", "Hourly Backup",
-			"Create hourly incremental backup (disabled by default)",
-			"@hourly", funcs.BackupHourly); err != nil {
-			return err
-		}
-		// Disabled by default per AI.md PART 18
-		if err := s.DisableTask("backup_hourly"); err != nil {
-			return err
-		}
-	}
-
-	// healthcheck_self - Every 5 minutes
-	if err := register("healthcheck_self", "Self Health Check",
-		"Perform internal health verification",
-		"@every 5m", funcs.HealthcheckSelf); err != nil {
-		return err
-	}
-	if err := register("health_probe", "Health Probe",
-		"Refresh cached core and dataset health checks",
-		"@every 30s", funcs.HealthProbe); err != nil {
-		return err
-	}
-
-	// tor_health - Every 10 minutes (only when Tor is installed/enabled)
-	if err := register("tor_health", "Tor Health Check",
-		"Check Tor connectivity and restart if needed",
-		"@every 10m", funcs.TorHealth); err != nil {
-		return err
-	}
-	if err := register("i2p_health", "I2P Health Check",
-		"Check I2P connectivity and restart if needed",
-		"@every 10m", funcs.I2PHealth); err != nil {
-		return err
-	}
-
-	// update_check - Daily at 06:00 per AI.md PART 18/22
-	// Notify-only unless update.auto_install is true; honors update.defer_days
-	if err := register("update_check", "Update Check",
-		"Check release channel for a newer version; notify or auto-install per config",
-		"0 6 * * *", funcs.UpdateCheck); err != nil {
-		return err
-	}
-	if err := register("keyserver_retry", "PGP Keyserver Retry",
-		"Retry due public key submissions to configured keyservers", "@every 15m", funcs.KeyserverRetry); err != nil {
-		return err
-	}
-	if err := register("public_ip_refresh", "Public IP Refresh",
-		"Refresh externally detected IPv4 and IPv6 addresses", "@every 12h", funcs.PublicIPRefresh); err != nil {
-		return err
 	}
 	return nil
+}
+
+func (s *Scheduler) registerHourlyBackup(fn TaskFunc) error {
+	if fn == nil {
+		return nil
+	}
+	if err := s.registerBuiltinTaskGroup(builtinTaskGroup{{"backup_hourly", "Hourly Backup", "Create hourly incremental backup (disabled by default)", "@hourly", fn}}); err != nil {
+		return err
+	}
+	return s.DisableTask("backup_hourly")
 }
 
 // migrateLegacyTaskIDs renames built-in task IDs from the old "xxx.yyy"

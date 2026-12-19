@@ -22,7 +22,6 @@ type mockTorProvider struct {
 func (m *mockTorProvider) GetHTTPClient(_ bool) *http.Client { return &http.Client{} }
 func (m *mockTorProvider) OutboundEnabled() bool             { return m.outboundEnabled }
 func (m *mockTorProvider) UseNetworkEnabled() bool           { return m.outboundEnabled }
-func (m *mockTorProvider) AllowUserIPForward() bool          { return false }
 
 // testCfg returns a default AppConfig suitable for engine construction in tests.
 func testCfg() *config.AppConfig {

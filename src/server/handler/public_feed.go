@@ -16,114 +16,134 @@ import (
 	"github.com/apimgr/vidveil/src/server/service/urlvar"
 )
 
+type rssFeedItem struct {
+	Title       string `xml:"title"`
+	Description string `xml:"description"`
+	Link        string `xml:"link"`
+	GUID        string `xml:"guid"`
+	Date        string `xml:"pubDate"`
+}
+
+type rssFeed struct {
+	XMLName xml.Name `xml:"rss"`
+	Version string   `xml:"version,attr"`
+	Channel struct {
+		Title         string        `xml:"title"`
+		Link          string        `xml:"link"`
+		Description   string        `xml:"description"`
+		LastBuildDate string        `xml:"lastBuildDate,omitempty"`
+		Items         []rssFeedItem `xml:"item"`
+	} `xml:"channel"`
+}
+
 func (h *SearchHandler) PublicFeed(w http.ResponseWriter, r *http.Request, atom bool) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		w.Header().Set("Allow", "GET, HEAD")
 		http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.method_not_allowed"), http.StatusMethodNotAllowed)
 		return
 	}
-	cfg := h.appConfig
-	if cfg == nil {
-		cfg = config.DefaultAppConfig()
-	}
-	title := strings.TrimSpace(cfg.Server.SEO.Feed.Title)
-	if title == "" {
-		title = cfg.Server.Branding.Title
-	}
-	if title == "" {
-		title = "vidveil"
-	}
-	items := h.recentSearchSnapshot()
-	if cfg.Server.SEO.Feed.MaxItems >= 1 && cfg.Server.SEO.Feed.MaxItems <= 200 && len(items) > cfg.Server.SEO.Feed.MaxItems {
-		items = items[:cfg.Server.SEO.Feed.MaxItems]
-	}
-	updated := time.Now().UTC().Truncate(24 * time.Hour)
+	config := h.publicFeedConfig()
+	title := publicFeedTitle(config)
+	items := h.publicFeedItems(config.Server.SEO.Feed.MaxItems)
+	generatedAt := time.Now().UTC().Truncate(time.Second)
+	data, contentType := marshalPublicFeed(r, atom, title, items, generatedAt)
+	lastModified := generatedAt
 	if len(items) > 0 {
-		updated = items[0].At
+		lastModified = items[0].At.UTC().Truncate(time.Second)
 	}
-	updated = updated.Truncate(time.Second)
-	var data []byte
+	writePublicFeed(w, r, data, contentType, lastModified)
+}
+
+func (h *SearchHandler) publicFeedConfig() *config.AppConfig {
+	if h.appConfig != nil {
+		return h.appConfig
+	}
+	return config.DefaultAppConfig()
+}
+
+func publicFeedTitle(appConfig *config.AppConfig) string {
+	title := strings.TrimSpace(appConfig.Server.SEO.Feed.Title)
+	if title == "" {
+		title = strings.TrimSpace(appConfig.Server.Branding.Title)
+	}
+	if title == "" {
+		return "vidveil"
+	}
+	return title
+}
+
+func (h *SearchHandler) publicFeedItems(maxItems int) []recentSearch {
+	items := h.recentSearchSnapshot()
+	if maxItems >= 1 && maxItems <= 200 && len(items) > maxItems {
+		return items[:maxItems]
+	}
+	return items
+}
+
+func marshalPublicFeed(r *http.Request, atom bool, title string, items []recentSearch, generatedAt time.Time) ([]byte, string) {
 	if atom {
-		feed := struct {
-			XMLName xml.Name `xml:"feed"`
-			XMLNS   string   `xml:"xmlns,attr"`
-			Title   string   `xml:"title"`
-			ID      string   `xml:"id"`
-			Updated string   `xml:"updated"`
-			Link    struct {
-				Href string `xml:"href,attr"`
-				Rel  string `xml:"rel,attr"`
-				Type string `xml:"type,attr"`
-			} `xml:"link"`
-			Entries []struct {
-				Title   string `xml:"title"`
-				Summary string `xml:"summary"`
-				ID      string `xml:"id"`
-				Updated string `xml:"updated"`
-				Link    struct {
-					Href string `xml:"href,attr"`
-				} `xml:"link"`
-			} `xml:"entry"`
-		}{XMLNS: "http://www.w3.org/2005/Atom", Title: title, ID: urlvar.BuildURL(r, "/feed.xml"), Updated: updated.Format(time.RFC3339)}
-		feed.Link.Href, feed.Link.Rel, feed.Link.Type = urlvar.BuildURL(r, "/feed.xml"), "self", "application/atom+xml"
-		for _, item := range items {
-			permalink := urlvar.BuildURL(r, "/search?q="+url.QueryEscape(item.Query))
-			title := truncateRunes(cleanXMLText(item.Query), 140)
-			summary := truncateRunes(cleanXMLText(item.Query), 280)
-			entry := struct {
-				Title   string `xml:"title"`
-				Summary string `xml:"summary"`
-				ID      string `xml:"id"`
-				Updated string `xml:"updated"`
-				Link    struct {
-					Href string `xml:"href,attr"`
-				} `xml:"link"`
-			}{Title: title, Summary: summary, ID: permalink, Updated: item.At.Format(time.RFC3339)}
-			entry.Link.Href = permalink
-			feed.Entries = append(feed.Entries, entry)
-		}
-		data, _ = xml.Marshal(feed)
-		w.Header().Set("Content-Type", "application/atom+xml; charset=utf-8")
-	} else {
-		feed := struct {
-			XMLName xml.Name `xml:"rss"`
-			Version string   `xml:"version,attr"`
-			Channel struct {
-				Title string `xml:"title"`
-				Link  string `xml:"link"`
-				Desc  string `xml:"description"`
-				Date  string `xml:"lastBuildDate"`
-				Items []struct {
-					Title       string `xml:"title"`
-					Description string `xml:"description"`
-					Link        string `xml:"link"`
-					GUID        string `xml:"guid"`
-					Date        string `xml:"pubDate"`
-				} `xml:"item"`
-			} `xml:"channel"`
-		}{Version: "2.0"}
-		feed.Channel.Title, feed.Channel.Link = title, urlvar.BuildURL(r, "/rss.xml")
-		feed.Channel.Desc, feed.Channel.Date = title, updated.Format(time.RFC822Z)
-		for _, item := range items {
-			permalink := urlvar.BuildURL(r, "/search?q="+url.QueryEscape(item.Query))
-			feed.Channel.Items = append(feed.Channel.Items, struct {
-				Title       string `xml:"title"`
-				Description string `xml:"description"`
-				Link        string `xml:"link"`
-				GUID        string `xml:"guid"`
-				Date        string `xml:"pubDate"`
-			}{Title: truncateRunes(cleanXMLText(item.Query), 140), Description: truncateRunes(cleanXMLText(item.Query), 280), Link: permalink, GUID: permalink, Date: item.At.Format(time.RFC822Z)})
-		}
-		data, _ = xml.Marshal(feed)
-		w.Header().Set("Content-Type", "application/rss+xml; charset=utf-8")
+		return marshalAtomFeed(r, title, items, generatedAt), "application/atom+xml; charset=utf-8"
 	}
+	return marshalRSSFeed(r, title, items), "application/rss+xml; charset=utf-8"
+}
+
+func marshalAtomFeed(r *http.Request, title string, items []recentSearch, generatedAt time.Time) []byte {
+	permalink := urlvar.BuildURL(r, "/feed.xml")
+	feed := atomFeed{
+		XMLNS: "http://www.w3.org/2005/Atom", Title: title, ID: permalink,
+		Updated: generatedAt.Format(time.RFC3339),
+		Link:    atomLink{Href: permalink, Rel: "self", Type: "application/atom+xml"},
+	}
+	for _, item := range items {
+		itemPermalink := publicFeedItemURL(r, item.Query)
+		entryTitle, summary := publicFeedItemText(item.Query)
+		feed.Entries = append(feed.Entries, atomEntry{
+			Title: entryTitle, Summary: summary, ID: itemPermalink,
+			Updated: item.At.Format(time.RFC3339), Link: atomLink{Href: itemPermalink},
+		})
+	}
+	data, _ := xml.Marshal(feed)
+	return data
+}
+
+func marshalRSSFeed(r *http.Request, title string, items []recentSearch) []byte {
+	feed := rssFeed{Version: "2.0"}
+	feed.Channel.Title = title
+	feed.Channel.Link = urlvar.BuildURL(r, "/rss.xml")
+	feed.Channel.Description = title
+	if len(items) > 0 {
+		feed.Channel.LastBuildDate = items[0].At.UTC().Format(time.RFC822Z)
+	}
+	for _, item := range items {
+		itemPermalink := publicFeedItemURL(r, item.Query)
+		entryTitle, summary := publicFeedItemText(item.Query)
+		feed.Channel.Items = append(feed.Channel.Items, rssFeedItem{
+			Title: entryTitle, Description: summary, Link: itemPermalink,
+			GUID: itemPermalink, Date: item.At.UTC().Format(time.RFC822Z),
+		})
+	}
+	data, _ := xml.Marshal(feed)
+	return data
+}
+
+func publicFeedItemURL(r *http.Request, query string) string {
+	return urlvar.BuildURL(r, "/search?q="+url.QueryEscape(query))
+}
+
+func publicFeedItemText(query string) (string, string) {
+	plainText := cleanXMLText(query)
+	return truncateRunes(plainText, 140), truncateRunes(plainText, 280)
+}
+
+func writePublicFeed(w http.ResponseWriter, r *http.Request, data []byte, contentType string, lastModified time.Time) {
 	body := append([]byte(xml.Header), data...)
 	tag := sha256.Sum256(body)
 	etag := `"` + hex.EncodeToString(tag[:]) + `"`
+	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Cache-Control", "public, max-age=300")
 	w.Header().Set("ETag", etag)
-	w.Header().Set("Last-Modified", updated.Format(http.TimeFormat))
-	if etagListMatches(r.Header.Get("If-None-Match"), etag) || (r.Header.Get("If-None-Match") == "" && r.Header.Get("If-Modified-Since") != "" && !updated.After(parseHTTPDate(r.Header.Get("If-Modified-Since")))) {
+	w.Header().Set("Last-Modified", lastModified.Format(http.TimeFormat))
+	if etagListMatches(r.Header.Get("If-None-Match"), etag) || (r.Header.Get("If-None-Match") == "" && r.Header.Get("If-Modified-Since") != "" && !lastModified.After(parseHTTPDate(r.Header.Get("If-Modified-Since")))) {
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
@@ -131,7 +151,9 @@ func (h *SearchHandler) PublicFeed(w http.ResponseWriter, r *http.Request, atom 
 	if r.Method == http.MethodHead {
 		return
 	}
-	_, _ = w.Write(body)
+	if _, err := w.Write(body); err != nil {
+		return
+	}
 }
 
 func etagListMatches(header, etag string) bool {

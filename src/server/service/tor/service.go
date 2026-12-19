@@ -107,6 +107,21 @@ const (
 	TorServiceStatusNoTorBinary TorServiceStatus = "no_tor_binary"
 )
 
+const (
+	torMaxCircuits            = 32
+	torStartupTimeout         = 60
+	torCircuitTimeout         = 60
+	torBootstrapTimeout       = 180
+	torSafeLogging            = "1"
+	torMaxStreamsPerCircuit   = 100
+	torMaxStreamsCloseCircuit = 1
+	torBandwidthRate          = "1 MB"
+	torBandwidthBurst         = "2 MB"
+	torMaxMonthlyBandwidth    = "100 GB"
+	torNumIntroPoints         = 3
+	torVirtualPort            = 80
+)
+
 // VanityStatus tracks vanity address generation progress
 type VanityStatus struct {
 	Active         bool      `json:"active"`
@@ -119,8 +134,8 @@ type VanityStatus struct {
 	ElapsedSeconds float64   `json:"elapsed_seconds"`
 }
 
-// NewTorService creates a new Tor service instance
-// Per PART 31: Tor auto-enables if binary is found - no enable flag needed
+// NewTorService creates a Tor service instance.
+// PART 31 defaults tor.enabled to true; SetConfig supplies the resolved value.
 func NewTorService(dataDir string, logger *logging.AppLogger) *TorService {
 	return &TorService{
 		cfg: &TorServiceConfig{
@@ -195,15 +210,6 @@ func (s *TorService) UseNetworkEnabled() bool {
 	return s.torConfig != nil && s.torConfig.UseNetwork
 }
 
-// AllowUserIPForward returns true if admin allows users to forward their IP
-// When true, users can opt-in (via cookie) to have their IP passed to video sites
-// in X-Forwarded-For header for geo-targeted content
-func (s *TorService) AllowUserIPForward() bool {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.torConfig != nil && s.torConfig.AllowUserIPForward
-}
-
 // Start initializes the Tor hidden service using its own dedicated process.
 // Per AI.md PART 31: bine is used only for the Tor control protocol.
 // Auto-enabled if tor binary is found - no enable flag needed
@@ -213,10 +219,14 @@ func (s *TorService) Start(ctx context.Context, serverPort int) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-
 	s.serverPort = serverPort
-
-	// Confirm the provider before creating files or allocating a listener.
+	if s.torConfig != nil && !s.torConfig.Enabled {
+		s.status = TorServiceStatusDisabled
+		if s.logger != nil {
+			s.logger.Info("Tor hidden service disabled by configuration", nil)
+		}
+		return nil
+	}
 	torPath := findTorBinary(s.torConfig)
 	if torPath == "" {
 		s.status = TorServiceStatusNoTorBinary
@@ -226,113 +236,123 @@ func (s *TorService) Start(ctx context.Context, serverPort int) error {
 	s.status = TorServiceStatusStarting
 	s.startTime = time.Now()
 	s.bootstrapPercent = 0
-
-	// Ensure data directories exist per AI.md PART 31 spec.
-	// DataDir = {data_dir}/tor/ (s.dataDir); siteDir = {data_dir}/tor/site/
-	torDataDir := s.dataDir
-	siteDir := filepath.Join(s.dataDir, "site")
-	if err := os.MkdirAll(torDataDir, 0700); err != nil {
+	if err := s.prepareTorDirectories(); err != nil {
 		s.status = TorServiceStatusError
-		return fmt.Errorf("failed to create tor data directory: %w", err)
-	}
-	if err := os.MkdirAll(siteDir, 0700); err != nil {
-		s.status = TorServiceStatusError
-		return fmt.Errorf("failed to create tor site directory: %w", err)
-	}
-
-	// Per AI.md PART 31: Enforce ownership (current user) on all Tor directories recursively
-	// This fixes "is not owned by this user" errors when directories were created by different user
-	// Must be recursive because Tor creates subdirectories (e.g., keys/, site/)
-	if runtime.GOOS != "windows" {
-		currentUID := os.Getuid()
-		currentGID := os.Getgid()
-		for _, dir := range []string{torDataDir, siteDir} {
-			err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
-				if err != nil {
-					return err
-				}
-				if d.Type()&os.ModeSymlink != 0 {
-					return fmt.Errorf("refusing Tor symlink path %s", path)
-				}
-				if err := os.Chown(path, currentUID, currentGID); err != nil {
-					return err
-				}
-				return enforceTorPrivatePath(path, d.IsDir())
-			})
-			if err != nil {
-				s.status = TorServiceStatusError
-				return fmt.Errorf("chown tor dir %s: %w", dir, err)
-			}
-			if err := os.Chmod(dir, 0700); err != nil {
-				s.status = TorServiceStatusError
-				return fmt.Errorf("chmod tor dir %s: %w", dir, err)
-			}
-		}
+		return err
 	}
 	s.logger.Info("Found Tor binary", map[string]interface{}{"path": torPath})
-
-	// Allocate the dedicated PROXY-protocol-aware loopback listener the hidden
-	// service will forward to (torrc HiddenServicePort). Never persisted — a
-	// fresh random 64000-64999 port is chosen on every process start.
 	proxyLn, torBackendPort, err := newTorBackendListener()
 	if err != nil {
 		s.status = TorServiceStatusError
 		return fmt.Errorf("failed to allocate tor backend listener: %w", err)
 	}
+	return s.startTorWithListener(ctx, torPath, proxyLn, torBackendPort)
+}
 
-	// Generate torrc from config and write to configDir (per PART 31).
-	// The hidden service itself is declared HERE via HiddenServiceDir/
-	// HiddenServicePort/HiddenServiceExportCircuitID — NOT via ADD_ONION.
-	// Regenerated every startup: torrc is derived state from TorConfig plus
-	// the current backend port; the .onion identity persists via the keys
-	// under HiddenServiceDir, so overwriting torrc is always safe.
-	if s.configDir == "" {
+func (s *TorService) prepareTorDirectories() error {
+	torDataDir := s.dataDir
+	siteDir := filepath.Join(s.dataDir, "site")
+	if err := os.MkdirAll(torDataDir, 0700); err != nil {
+		return fmt.Errorf("failed to create tor data directory: %w", err)
+	}
+	if err := os.MkdirAll(siteDir, 0700); err != nil {
+		return fmt.Errorf("failed to create tor site directory: %w", err)
+	}
+	if runtime.GOOS != "windows" {
+		if err := enforceTorDirectoryOwnership(torDataDir, siteDir); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func enforceTorDirectoryOwnership(directories ...string) error {
+	for _, dir := range directories {
+		err := filepath.WalkDir(dir, func(path string, entry os.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			if entry.Type()&os.ModeSymlink != 0 {
+				return fmt.Errorf("refusing Tor symlink path %s", path)
+			}
+			if err := os.Chown(path, os.Getuid(), os.Getgid()); err != nil {
+				return err
+			}
+			return enforceTorPrivatePath(path, entry.IsDir())
+		})
+		if err != nil {
+			return fmt.Errorf("chown tor dir %s: %w", dir, err)
+		}
+		if err := os.Chmod(dir, 0700); err != nil {
+			return fmt.Errorf("chmod tor dir %s: %w", dir, err)
+		}
+	}
+	return nil
+}
+
+func (s *TorService) startTorWithListener(ctx context.Context, torPath string, proxyLn net.Listener, backendPort int) error {
+	process, controlConn, eventControl, err := s.startTorProcess(ctx, torPath, backendPort)
+	if err != nil {
 		_ = proxyLn.Close()
 		s.status = TorServiceStatusError
-		return fmt.Errorf("tor config directory not set, cannot write torrc")
+		return err
 	}
+	s.torProcess, s.torControl = process, controlConn
+	events, dialCtx, cancel, err := s.bootstrapTorProcess(ctx, process, controlConn, eventControl)
+	if err != nil {
+		s.failTorStart(process, proxyLn)
+		return err
+	}
+	defer cancel()
+	onionAddress, err := s.loadTorHiddenService(dialCtx, events)
+	if err != nil {
+		s.failTorStart(process, proxyLn)
+		return err
+	}
+	if err := s.finishTorStartup(process, controlConn, proxyLn, backendPort, onionAddress); err != nil {
+		s.failTorStart(process, proxyLn)
+		return err
+	}
+	return nil
+}
+
+func (s *TorService) startTorProcess(ctx context.Context, torPath string, backendPort int) (*torProcess, *control.Conn, *control.Conn, error) {
+	torrcFile, err := s.writeTorConfiguration(backendPort)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	s.logger.Info("Starting dedicated Tor process...", nil)
+	process, controlConn, eventControl, err := startTorProcess(ctx, torPath, torrcFile, s.dataDir, torStartupTimeout*time.Second)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("failed to start dedicated tor: %w", err)
+	}
+	return process, controlConn, eventControl, nil
+}
+
+func (s *TorService) writeTorConfiguration(backendPort int) (string, error) {
+	if s.configDir == "" {
+		return "", fmt.Errorf("tor config directory not set, cannot write torrc")
+	}
+	siteDir := filepath.Join(s.dataDir, "site")
 	torrcFile := filepath.Join(s.configDir, "torrc")
-	// Per PART 31 storage table, Tor logs to {log_dir}/tor.log — never a hardcoded path
 	torLogFile := ""
 	if s.logDir != "" {
 		torLogFile = filepath.Join(s.logDir, "tor.log")
 		if err := ensureTorLog(torLogFile); err != nil {
-			_ = proxyLn.Close()
-			s.status = TorServiceStatusError
-			return fmt.Errorf("failed to secure tor log file: %w", err)
+			return "", fmt.Errorf("failed to secure tor log file: %w", err)
 		}
 	}
-	torrcContent := buildTorrc(s.torConfig, siteDir, torBackendPort, torLogFile)
+	torrcContent := buildTorrc(s.torConfig, siteDir, backendPort, torLogFile)
 	if _, err := ensureTorrc(torrcFile, torrcContent); err != nil {
-		_ = proxyLn.Close()
-		s.status = TorServiceStatusError
-		return fmt.Errorf("failed to write torrc: %w", err)
+		return "", fmt.Errorf("failed to write torrc: %w", err)
 	}
-	s.logger.Info("Regenerated torrc", map[string]interface{}{"path": torrcFile, "backend_port": torBackendPort})
+	s.logger.Info("Regenerated torrc", map[string]interface{}{"path": torrcFile, "backend_port": backendPort})
+	return torrcFile, nil
+}
 
-	s.logger.Info("Starting dedicated Tor process...", nil)
-	startupTimeout := 60 * time.Second
-	if s.torConfig != nil && s.torConfig.StartupTimeout > 0 {
-		startupTimeout = time.Duration(s.torConfig.StartupTimeout) * time.Second
-	}
-	process, controlConn, eventControl, err := startTorProcess(ctx, torPath, torrcFile, torDataDir, startupTimeout)
-	if err != nil {
-		_ = proxyLn.Close()
-		s.status = TorServiceStatusError
-		return fmt.Errorf("failed to start dedicated tor: %w", err)
-	}
-	s.torProcess = process
-	s.torControl = controlConn
-
-	// Wait for Tor to bootstrap using configurable timeout (default 180s per PART 31)
+func (s *TorService) bootstrapTorProcess(ctx context.Context, process *torProcess, controlConn, eventControl *control.Conn) (<-chan control.Event, context.Context, context.CancelFunc, error) {
 	s.logger.Info("Waiting for Tor to bootstrap...", nil)
-	bootstrapTimeout := 180 * time.Second
-	if s.torConfig != nil && s.torConfig.BootstrapTimeout > 0 {
-		bootstrapTimeout = time.Duration(s.torConfig.BootstrapTimeout) * time.Second
-	}
-	dialCtx, cancel := context.WithTimeout(ctx, bootstrapTimeout)
-	defer cancel()
-
+	dialCtx, cancel := context.WithTimeout(ctx, torBootstrapTimeout*time.Second)
 	events, eventCancel, err := bootstrapTor(controlConn, eventControl)
 	process.eventCancel = eventCancel
 	if err == nil {
@@ -343,109 +363,94 @@ func (s *TorService) Start(ctx context.Context, serverPort int) error {
 		})
 	}
 	if err != nil {
-		_ = stopTor(process)
-		s.torProcess = nil
-		s.torControl = nil
-		_ = proxyLn.Close()
-		s.status = TorServiceStatusError
-		return fmt.Errorf("failed to bootstrap tor: %w: %s", err, process.output.String())
+		cancel()
+		return nil, nil, nil, fmt.Errorf("failed to bootstrap tor: %w: %s", err, process.output.String())
 	}
+	return events, dialCtx, cancel, nil
+}
 
-	// The hidden service is declared entirely via torrc (HiddenServiceDir/
-	// HiddenServicePort/HiddenServiceExportCircuitID) — Tor itself generates
-	// and persists the v3 ed25519 key + hostname under siteDir once the
-	// network is enabled and the service is published. Read it back here.
-	hostnamePath := filepath.Join(siteDir, "hostname")
-	onionAddress, err := waitHostname(dialCtx, hostnamePath)
+func (s *TorService) loadTorHiddenService(ctx context.Context, events <-chan control.Event) (string, error) {
+	siteDir := filepath.Join(s.dataDir, "site")
+	onionAddress, err := waitHostname(ctx, filepath.Join(siteDir, "hostname"))
 	if err != nil {
-		_ = stopTor(process)
-		s.torProcess = nil
-		s.torControl = nil
-		_ = proxyLn.Close()
-		s.status = TorServiceStatusError
-		return fmt.Errorf("failed waiting for onion hostname: %w: %s", err, process.output.String())
+		return "", fmt.Errorf("failed waiting for onion hostname: %w: %s", err, s.torProcess.output.String())
 	}
 	s.onionAddress = onionAddress
 	if runtime.GOOS != "windows" {
-		if err := filepath.WalkDir(siteDir, func(path string, d os.DirEntry, walkErr error) error {
-			if walkErr != nil {
-				return walkErr
-			}
-			return enforceTorPrivatePath(path, d.IsDir())
-		}); err != nil {
-			_ = stopTor(process)
-			s.torProcess = nil
-			s.torControl = nil
-			_ = proxyLn.Close()
-			s.status = TorServiceStatusError
-			return fmt.Errorf("secure Tor site files: %w", err)
+		if err := secureTorSiteFiles(siteDir); err != nil {
+			return "", fmt.Errorf("secure Tor site files: %w", err)
 		}
 	}
-
-	// Descriptor publication follows bootstrap asynchronously. A timeout or
-	// failed publication is diagnostic only; the hostname is already valid.
-	uploadCtx, uploadCancel := context.WithTimeout(ctx, 60*time.Second)
-	err = waitDescriptorUpload(uploadCtx, events, onionAddress, func(reason string) {
-		s.logger.Warn("Tor hidden service descriptor upload failed", map[string]interface{}{"reason": reason})
-	})
-	uploadCancel()
-	if err != nil {
-		s.logger.Warn("Tor hidden service descriptor upload was not confirmed", map[string]interface{}{"error": err.Error()})
-	}
-
-	// Best-effort: load the Tor-generated key pair from disk purely for
-	// display (GetPublicKeyHex); never fatal if this fails.
+	s.waitTorDescriptorUpload(ctx, events, onionAddress)
 	if err := s.loadKeysFromDisk(siteDir); err != nil {
 		s.logger.Warn("Failed to load Tor-generated key pair for display", map[string]interface{}{"error": err.Error()})
 	}
+	return onionAddress, nil
+}
 
-	s.torBackendPort = torBackendPort
-	s.proxyListener = proxyLn
+func secureTorSiteFiles(siteDir string) error {
+	return filepath.WalkDir(siteDir, func(path string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		return enforceTorPrivatePath(path, entry.IsDir())
+	})
+}
+
+func (s *TorService) waitTorDescriptorUpload(ctx context.Context, events <-chan control.Event, onionAddress string) {
+	uploadCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	err := waitDescriptorUpload(uploadCtx, events, onionAddress, func(reason string) {
+		s.logger.Warn("Tor hidden service descriptor upload failed", map[string]interface{}{"reason": reason})
+	})
+	cancel()
+	if err != nil {
+		s.logger.Warn("Tor hidden service descriptor upload was not confirmed", map[string]interface{}{"error": err.Error()})
+	}
+}
+
+func (s *TorService) finishTorStartup(process *torProcess, controlConn *control.Conn, proxyLn net.Listener, backendPort int, onionAddress string) error {
+	s.torBackendPort, s.proxyListener = backendPort, proxyLn
 	s.status = TorServiceStatusConnected
 	s.logger.Info("Hidden service started", map[string]interface{}{
-		"onion_address": s.onionAddress,
-		"target":        fmt.Sprintf("127.0.0.1:%d", torBackendPort),
+		"onion_address": onionAddress,
+		"target":        fmt.Sprintf("127.0.0.1:%d", backendPort),
 	})
-
-	// Per AI.md PART 31 file table: write {data_dir}/tor/tor.pid (0600)
 	if err := s.writePIDFile(process.cmd.Process.Pid); err != nil {
-		_ = stopTor(process)
-		s.torProcess = nil
-		s.torControl = nil
-		_ = proxyLn.Close()
-		s.status = TorServiceStatusError
 		return fmt.Errorf("write Tor pid file: %w", err)
 	}
-
-	// Initialize the outbound dialer only when server-wide Tor routing is enabled.
-	if s.torConfig != nil && s.torConfig.UseNetwork {
-		socksAddress, err := socksListener(controlConn)
-		var dialer proxy.Dialer
-		if err == nil {
-			dialer, err = proxy.SOCKS5("tcp", socksAddress, nil, proxy.Direct)
-		}
-		if err != nil {
-			s.logger.Warn("Failed to create Tor dialer for outbound connections", map[string]interface{}{
-				"error": err.Error(),
-			})
-			// Continue without outbound - hidden service still works
-		} else {
-			if contextDialer, ok := dialer.(proxy.ContextDialer); ok {
-				s.dialer = contextDialer
-			}
-			if s.torConfig.UseNetwork {
-				s.logger.Info("Tor outbound network enabled - engine queries will be anonymized", nil)
-			} else {
-				s.logger.Info("Tor outbound dialer ready - users may enable per-request Tor routing", nil)
-			}
-		}
-	}
-
-	// Start process monitoring per PART 31
+	s.initializeTorOutbound(controlConn)
 	s.monitorCtx, s.monitorCancel = context.WithCancel(context.Background())
 	go s.monitorProcess()
-
 	return nil
+}
+
+func (s *TorService) initializeTorOutbound(controlConn *control.Conn) {
+	if s.torConfig == nil || !s.torConfig.UseNetwork {
+		return
+	}
+	socksAddress, err := socksListener(controlConn)
+	var dialer proxy.Dialer
+	if err == nil {
+		dialer, err = proxy.SOCKS5("tcp", socksAddress, nil, proxy.Direct)
+	}
+	if err != nil {
+		s.logger.Warn("Failed to create Tor dialer for outbound connections", map[string]interface{}{"error": err.Error()})
+		return
+	}
+	if contextDialer, ok := dialer.(proxy.ContextDialer); ok {
+		s.dialer = contextDialer
+	}
+	s.logger.Info("Tor outbound network enabled - engine queries will be anonymized", nil)
+}
+
+func (s *TorService) failTorStart(process *torProcess, proxyLn net.Listener) {
+	if process != nil {
+		_ = stopTor(process)
+	}
+	s.torProcess = nil
+	s.torControl = nil
+	_ = proxyLn.Close()
+	s.status = TorServiceStatusError
 }
 
 // writePIDFile queries the Tor control port for the process PID and writes it
@@ -632,31 +637,11 @@ func (s *TorService) loadOrGenerateKeys() error {
 	siteDir := filepath.Join(s.dataDir, "site")
 	secretKeyPath := filepath.Join(siteDir, "hs_ed25519_secret_key")
 	publicKeyPath := filepath.Join(siteDir, "hs_ed25519_public_key")
-
-	// Try to load existing keys
-	if _, err := os.Stat(secretKeyPath); err == nil {
-		secretData, err := os.ReadFile(secretKeyPath)
-		if err != nil {
-			return fmt.Errorf("failed to read secret key: %w", err)
-		}
-
-		// Tor stores keys with a header "== ed25519v1-secret: type0 ==" (32 bytes) + expanded key
-		if len(secretData) >= 64 {
-			// Extract the key part (skip header if present)
-			var seed []byte
-			if len(secretData) == 64 {
-				seed = secretData[:32]
-			} else if len(secretData) >= 96 {
-				// Standard Tor format with header
-				seed = secretData[32:64]
-			} else {
-				return fmt.Errorf("invalid secret key format")
-			}
-
-			s.privateKey = ed25519.NewKeyFromSeed(seed)
-			s.publicKey = s.privateKey.Public().(ed25519.PublicKey)
-			return nil
-		}
+	if err := s.loadExistingKeys(secretKeyPath); err != nil {
+		return err
+	}
+	if len(s.privateKey) != 0 {
+		return nil
 	}
 
 	// Generate new keys
@@ -693,6 +678,36 @@ func (s *TorService) loadOrGenerateKeys() error {
 	}
 
 	return nil
+}
+
+func (s *TorService) loadExistingKeys(secretKeyPath string) error {
+	if _, err := os.Stat(secretKeyPath); err != nil {
+		return nil
+	}
+	secretData, err := os.ReadFile(secretKeyPath)
+	if err != nil {
+		return fmt.Errorf("failed to read secret key: %w", err)
+	}
+	if len(secretData) < 64 {
+		return nil
+	}
+	seed, err := torSecretKeySeed(secretData)
+	if err != nil {
+		return err
+	}
+	s.privateKey = ed25519.NewKeyFromSeed(seed)
+	s.publicKey = s.privateKey.Public().(ed25519.PublicKey)
+	return nil
+}
+
+func torSecretKeySeed(secretData []byte) ([]byte, error) {
+	if len(secretData) == 64 {
+		return secretData[:32], nil
+	}
+	if len(secretData) >= 96 {
+		return secretData[32:64], nil
+	}
+	return nil, fmt.Errorf("invalid secret key format")
 }
 
 // generateOnionAddress generates .onion address from public key
@@ -768,12 +783,13 @@ func (s *TorService) GetUptime() string {
 	return fmt.Sprintf("%dh %dm %ds", hours, minutes, seconds)
 }
 
-// IsEnabled returns whether Tor hidden service is active
-// Per PART 31: Tor auto-enables if binary found and connected
+// IsEnabled reports whether Tor is configured and a Tor executable is available.
+// It is independent of the asynchronous startup state.
 func (s *TorService) IsEnabled() bool {
 	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.status != TorServiceStatusDisabled && s.status != TorServiceStatusNoTorBinary
+	cfg := s.torConfig
+	s.mu.RUnlock()
+	return cfg != nil && cfg.Enabled && findTorBinary(cfg) != ""
 }
 
 // IsAvailable reports whether a Tor executable can be found for this service.
@@ -868,20 +884,24 @@ func (s *TorService) RegenerateAddress() error {
 // GenerateVanityAddress starts background generation of a vanity address
 // maxPrefixLength is limited to 6 characters per AI.md PART 31
 func (s *TorService) GenerateVanityAddress(prefix string, requestedWorkers ...int) error {
+	prefix, workers, err := validateVanityGeneration(prefix, requestedWorkers)
+	if err != nil {
+		return err
+	}
+	return s.startVanityGeneration(prefix, workers)
+}
+
+func validateVanityGeneration(prefix string, requestedWorkers []int) (string, int, error) {
 	prefix = strings.ToLower(prefix)
 	if len(prefix) == 0 {
-		return fmt.Errorf("prefix is required")
+		return "", 0, fmt.Errorf("prefix is required")
 	}
-
-	// Validate prefix
 	if len(prefix) > 6 {
-		return fmt.Errorf("prefix too long (max 6 characters for built-in generation)")
+		return "", 0, fmt.Errorf("prefix too long (max 6 characters for built-in generation)")
 	}
-
-	// Check for valid base32 characters only
 	for _, c := range prefix {
 		if !strings.ContainsRune("abcdefghijklmnopqrstuvwxyz234567", c) {
-			return fmt.Errorf("invalid character '%c' in prefix (must be a-z or 2-7)", c)
+			return "", 0, fmt.Errorf("invalid character '%c' in prefix (must be a-z or 2-7)", c)
 		}
 	}
 	workers := runtime.NumCPU() - 1
@@ -891,12 +911,15 @@ func (s *TorService) GenerateVanityAddress(prefix string, requestedWorkers ...in
 	if len(requestedWorkers) > 0 && requestedWorkers[0] > 0 {
 		workers = requestedWorkers[0]
 	} else if len(requestedWorkers) > 0 && requestedWorkers[0] < 0 {
-		return fmt.Errorf("workers must be between 1 and %d", runtime.NumCPU())
+		return "", 0, fmt.Errorf("workers must be between 1 and %d", runtime.NumCPU())
 	}
 	if workers > runtime.NumCPU() {
-		return fmt.Errorf("workers must be between 1 and %d", runtime.NumCPU())
+		return "", 0, fmt.Errorf("workers must be between 1 and %d", runtime.NumCPU())
 	}
+	return prefix, workers, nil
+}
 
+func (s *TorService) startVanityGeneration(prefix string, workers int) error {
 	s.mu.Lock()
 	if s.vanityStatus != nil && s.vanityStatus.Active {
 		activePrefix := s.vanityStatus.Prefix
@@ -930,121 +953,124 @@ func (s *TorService) runVanityGeneration(ctx context.Context, prefix string) {
 	for {
 		select {
 		case <-ctx.Done():
-			s.mu.Lock()
-			if s.vanityStatus != nil {
-				s.vanityStatus.Active = false
-			}
-			s.mu.Unlock()
+			s.finishVanityGeneration(0)
 			return
 		default:
-			// Generate random key pair
 			pub, priv, err := ed25519.GenerateKey(rand.Reader)
 			if err != nil {
 				continue
 			}
-
-			// Calculate address
-			version := byte(0x03)
-			checksumInput := append([]byte(".onion checksum"), pub...)
-			checksumInput = append(checksumInput, version)
-			checksumSum := sha3.Sum256(checksumInput)
-			checksum := checksumSum[:2]
-
-			addressBytes := append([]byte{}, pub...)
-			addressBytes = append(addressBytes, checksum...)
-			addressBytes = append(addressBytes, version)
-
-			address := strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(addressBytes))
-
+			address := vanityAddress(pub)
 			attempts++
-
-			// Update status periodically
 			if attempts%10000 == 0 {
-				s.mu.Lock()
-				if s.vanityStatus != nil {
-					elapsed := time.Since(s.vanityStatus.StartTime).Seconds()
-					s.vanityStatus.Attempts += 10000
-					s.vanityStatus.ElapsedTime = time.Duration(elapsed * float64(time.Second)).Round(time.Second).String()
-					s.vanityStatus.ElapsedSeconds = elapsed
-					if elapsed > 0 {
-						s.vanityStatus.Rate = float64(s.vanityStatus.Attempts) / elapsed
-					}
-				}
-				s.mu.Unlock()
+				s.updateVanityProgress(10000)
 			}
-
-			// Check if address matches prefix
-			if strings.HasPrefix(address, prefix) {
-				// Found a match! Persist the candidate in a temporary directory and rename it atomically.
-				s.mu.Lock()
-				if s.vanityStatus == nil || !s.vanityStatus.Active {
-					s.mu.Unlock()
-					return
-				}
-
-				candidateRoot := filepath.Join(s.dataDir, "vanity")
-				if err := os.MkdirAll(candidateRoot, 0700); err != nil {
-					s.mu.Unlock()
-					return
-				}
-				candidateDir, err := os.MkdirTemp(candidateRoot, ".candidate-")
-				if err != nil {
-					s.mu.Unlock()
-					return
-				}
-				_ = os.Chmod(candidateDir, 0700)
-				candidatePublished := false
-				defer func() {
-					if !candidatePublished {
-						_ = os.RemoveAll(candidateDir)
-					}
-				}()
-
-				// Save keys to pending directory
-				header := []byte("== ed25519v1-secret: type0 ==\x00\x00\x00")
-				secretData := append(header, priv.Seed()...)
-				secretData = append(secretData, priv[32:]...)
-				if err := os.WriteFile(filepath.Join(candidateDir, "hs_ed25519_secret_key"), secretData, 0600); err != nil {
-					s.mu.Unlock()
-					return
-				}
-
-				pubHeader := []byte("== ed25519v1-public: type0 ==\x00\x00\x00")
-				pubData := append(pubHeader, pub...)
-				if err := os.WriteFile(filepath.Join(candidateDir, "hs_ed25519_public_key"), pubData, 0600); err != nil {
-					s.mu.Unlock()
-					return
-				}
-
-				hostname := address + ".onion\n"
-				if err := os.WriteFile(filepath.Join(candidateDir, "hostname"), []byte(hostname), 0600); err != nil {
-					s.mu.Unlock()
-					return
-				}
-				if err := os.Rename(candidateDir, filepath.Join(candidateRoot, address+".onion")); err != nil {
-					s.mu.Unlock()
-					return
-				}
-				candidatePublished = true
-
-				if s.vanityStatus != nil {
-					s.vanityStatus.Active = false
-					elapsed := time.Since(s.vanityStatus.StartTime).Seconds()
-					s.vanityStatus.Attempts += attempts % 10000
-					s.vanityStatus.ElapsedTime = time.Duration(elapsed * float64(time.Second)).Round(time.Second).String()
-					s.vanityStatus.ElapsedSeconds = elapsed
-					if elapsed > 0 {
-						s.vanityStatus.Rate = float64(s.vanityStatus.Attempts) / elapsed
-					}
-					if s.vanityCancel != nil {
-						s.vanityCancel()
-					}
-				}
-
-				s.mu.Unlock()
+			if strings.HasPrefix(address, prefix) && s.saveVanityCandidate(address, pub, priv, attempts) {
 				return
 			}
 		}
+	}
+}
+
+func vanityAddress(publicKey ed25519.PublicKey) string {
+	version := byte(0x03)
+	checksumInput := append([]byte(".onion checksum"), publicKey...)
+	checksumSum := sha3.Sum256(append(checksumInput, version))
+	addressBytes := append([]byte{}, publicKey...)
+	addressBytes = append(addressBytes, checksumSum[:2]...)
+	addressBytes = append(addressBytes, version)
+	return strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(addressBytes))
+}
+
+func (s *TorService) updateVanityProgress(attempts int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.vanityStatus == nil {
+		return
+	}
+	elapsed := time.Since(s.vanityStatus.StartTime).Seconds()
+	s.vanityStatus.Attempts += attempts
+	s.vanityStatus.ElapsedTime = time.Duration(elapsed * float64(time.Second)).Round(time.Second).String()
+	s.vanityStatus.ElapsedSeconds = elapsed
+	if elapsed > 0 {
+		s.vanityStatus.Rate = float64(s.vanityStatus.Attempts) / elapsed
+	}
+}
+
+func (s *TorService) saveVanityCandidate(address string, publicKey ed25519.PublicKey, privateKey ed25519.PrivateKey, attempts int64) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.vanityStatus == nil || !s.vanityStatus.Active {
+		return true
+	}
+	if err := writeVanityCandidate(s.dataDir, address, publicKey, privateKey); err != nil {
+		return false
+	}
+	s.finishVanityGenerationLocked(attempts % 10000)
+	return true
+}
+
+func writeVanityCandidate(dataDir, address string, publicKey ed25519.PublicKey, privateKey ed25519.PrivateKey) error {
+	candidateRoot := filepath.Join(dataDir, "vanity")
+	if err := os.MkdirAll(candidateRoot, 0700); err != nil {
+		return err
+	}
+	candidateDir, err := os.MkdirTemp(candidateRoot, ".candidate-")
+	if err != nil {
+		return err
+	}
+	published := false
+	defer func() {
+		if !published {
+			_ = os.RemoveAll(candidateDir)
+		}
+	}()
+	if err := os.Chmod(candidateDir, 0700); err != nil {
+		return err
+	}
+	if err := writeVanityKeyFiles(candidateDir, address, publicKey, privateKey); err != nil {
+		return err
+	}
+	if err := os.Rename(candidateDir, filepath.Join(candidateRoot, address+".onion")); err != nil {
+		return err
+	}
+	published = true
+	return nil
+}
+
+func writeVanityKeyFiles(directory, address string, publicKey ed25519.PublicKey, privateKey ed25519.PrivateKey) error {
+	secretData := append([]byte("== ed25519v1-secret: type0 ==\x00\x00\x00"), privateKey.Seed()...)
+	secretData = append(secretData, privateKey[32:]...)
+	if err := os.WriteFile(filepath.Join(directory, "hs_ed25519_secret_key"), secretData, 0600); err != nil {
+		return err
+	}
+	publicData := append([]byte("== ed25519v1-public: type0 ==\x00\x00\x00"), publicKey...)
+	if err := os.WriteFile(filepath.Join(directory, "hs_ed25519_public_key"), publicData, 0600); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(directory, "hostname"), []byte(address+".onion\n"), 0600)
+}
+
+func (s *TorService) finishVanityGeneration(attempts int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.finishVanityGenerationLocked(attempts)
+}
+
+func (s *TorService) finishVanityGenerationLocked(attempts int64) {
+	if s.vanityStatus == nil {
+		return
+	}
+	s.vanityStatus.Active = false
+	s.vanityStatus.Attempts += attempts
+	elapsed := time.Since(s.vanityStatus.StartTime).Seconds()
+	s.vanityStatus.ElapsedTime = time.Duration(elapsed * float64(time.Second)).Round(time.Second).String()
+	s.vanityStatus.ElapsedSeconds = elapsed
+	if elapsed > 0 {
+		s.vanityStatus.Rate = float64(s.vanityStatus.Attempts) / elapsed
+	}
+	if s.vanityCancel != nil {
+		s.vanityCancel()
 	}
 }
 
@@ -1119,6 +1145,13 @@ func (s *TorService) GetControlStatus() map[string]interface{} {
 	}
 	s.mu.RUnlock()
 
+	result := newTorControlStatus(process, status, bootstrap, address)
+	addTorControlConnectionStatus(result, connection)
+	addTorVanityStatus(result, vanity, s.GetVanityCandidates)
+	return result
+}
+
+func newTorControlStatus(process *torProcess, status TorServiceStatus, bootstrap int, address string) map[string]interface{} {
 	running := process != nil && process.cmd != nil && process.cmd.Process != nil && status == TorServiceStatusConnected
 	if running {
 		bootstrap = 100
@@ -1138,6 +1171,10 @@ func (s *TorService) GetControlStatus() map[string]interface{} {
 			result["onion_address"] = address
 		}
 	}
+	return result
+}
+
+func addTorControlConnectionStatus(result map[string]interface{}, connection *control.Conn) {
 	if connection != nil {
 		if versionInfo, err := connection.GetInfo("version"); err == nil {
 			for _, item := range versionInfo {
@@ -1156,11 +1193,14 @@ func (s *TorService) GetControlStatus() map[string]interface{} {
 			}
 		}
 	}
+}
+
+func addTorVanityStatus(result map[string]interface{}, vanity *VanityStatus, getCandidates func() []string) {
 	if vanity != nil {
 		state := "idle"
 		if vanity.Active {
 			state = "running"
-		} else if len(s.GetVanityCandidates()) > 0 {
+		} else if len(getCandidates()) > 0 {
 			state = "found"
 		}
 		result["vanity"] = map[string]interface{}{
@@ -1170,16 +1210,30 @@ func (s *TorService) GetControlStatus() map[string]interface{} {
 			"attempts":        vanity.Attempts,
 			"rate":            vanity.Rate,
 			"elapsed_seconds": vanity.ElapsedSeconds,
-			"candidates":      s.GetVanityCandidates(),
+			"candidates":      getCandidates(),
 		}
-	} else if candidates := s.GetVanityCandidates(); len(candidates) > 0 {
+	} else if candidates := getCandidates(); len(candidates) > 0 {
 		result["vanity"] = map[string]interface{}{"state": "found", "candidates": candidates}
 	}
-	return result
 }
 
 // ApplyVanityAddress atomically activates a unique candidate address.
 func (s *TorService) ApplyVanityAddress(requestedAddress ...string) error {
+	candidate, sourceDir, err := s.resolveVanityCandidate(requestedAddress)
+	if err != nil {
+		return err
+	}
+	wasRunning, err := s.stopTorBeforeVanityApply()
+	if err != nil {
+		return err
+	}
+	if err := s.replaceVanityKeys(sourceDir); err != nil {
+		return err
+	}
+	return s.restartTorWithVanityAddress(wasRunning, candidate)
+}
+
+func (s *TorService) resolveVanityCandidate(requestedAddress []string) (string, string, error) {
 	candidates := s.GetVanityCandidates()
 	wanted := ""
 	if len(requestedAddress) > 0 {
@@ -1193,10 +1247,10 @@ func (s *TorService) ApplyVanityAddress(requestedAddress ...string) error {
 		}
 	}
 	if len(matches) == 0 {
-		return fmt.Errorf("no matching vanity candidate found; candidates: %s", strings.Join(candidates, ", "))
+		return "", "", fmt.Errorf("no matching vanity candidate found; candidates: %s", strings.Join(candidates, ", "))
 	}
 	if len(matches) > 1 {
-		return fmt.Errorf("vanity candidate prefix is ambiguous; candidates: %s", strings.Join(matches, ", "))
+		return "", "", fmt.Errorf("vanity candidate prefix is ambiguous; candidates: %s", strings.Join(matches, ", "))
 	}
 	candidate := matches[0]
 	sourceDir := filepath.Join(s.dataDir, "vanity", candidate)
@@ -1204,19 +1258,25 @@ func (s *TorService) ApplyVanityAddress(requestedAddress ...string) error {
 		if _, legacyErr := os.Stat(filepath.Join(s.dataDir, "vanity_pending", "hs_ed25519_secret_key")); legacyErr == nil {
 			sourceDir = filepath.Join(s.dataDir, "vanity_pending")
 		} else {
-			return fmt.Errorf("vanity candidate keys are unavailable: %w", err)
+			return "", "", fmt.Errorf("vanity candidate keys are unavailable: %w", err)
 		}
 	}
+	return candidate, sourceDir, nil
+}
 
+func (s *TorService) stopTorBeforeVanityApply() (bool, error) {
 	s.mu.RLock()
 	wasRunning := s.torProcess != nil && s.serverPort > 0
 	s.mu.RUnlock()
 	if wasRunning {
 		if err := s.Stop(); err != nil {
-			return fmt.Errorf("stop Tor before applying vanity address: %w", err)
+			return false, fmt.Errorf("stop Tor before applying vanity address: %w", err)
 		}
 	}
+	return wasRunning, nil
+}
 
+func (s *TorService) replaceVanityKeys(sourceDir string) error {
 	s.mu.Lock()
 	siteDir := filepath.Join(s.dataDir, "site")
 	backupDir := filepath.Join(s.dataDir, "backup_"+time.Now().Format("20060102150405"))
@@ -1243,7 +1303,10 @@ func (s *TorService) ApplyVanityAddress(requestedAddress ...string) error {
 		return fmt.Errorf("load applied vanity keys: %w", err)
 	}
 	s.mu.Unlock()
+	return nil
+}
 
+func (s *TorService) restartTorWithVanityAddress(wasRunning bool, candidate string) error {
 	if wasRunning {
 		if err := s.Start(context.Background(), s.serverPort); err != nil {
 			return fmt.Errorf("restart Tor after applying vanity address: %w", err)
@@ -1429,7 +1492,7 @@ func copyFile(src, dst string) error {
 }
 
 // findTorBinary locates the Tor executable per AI.md PART 31 in priority order:
-// 1) the configured server.tor.binary path, 2) the PATH, 3) OS common locations.
+// 1) the configured tor.binary path, 2) the PATH, 3) OS common locations.
 // Returns an empty string when Tor is not found (caller falls back to key-only mode).
 func findTorBinary(cfg *config.TorConfig) string {
 	if cfg != nil && cfg.Binary != "" {
@@ -1467,69 +1530,8 @@ func findTorBinary(cfg *config.TorConfig) string {
 // NOT via the ADD_ONION control command. Tor generates and persists the
 // v3 ed25519 key + hostname file under hsDir on its own.
 // ControlPort is explicit `127.0.0.1:auto` — never a fixed/default port.
-func buildTorrc(cfg *config.TorConfig, hsDir string, torBackendPort int, logFile string) string {
-	if cfg == nil {
-		cfg = &config.TorConfig{}
-		*cfg = config.DefaultTorConfig()
-	}
-
-	// SocksPort is enabled only for server-wide outbound routing.
-	// "auto" = Tor picks available high port at runtime (never saved)
-	var socksConfig string
-	if cfg.UseNetwork {
-		socksConfig = "SocksPort 127.0.0.1:auto\nSocksPolicy accept 127.0.0.1"
-	} else {
-		socksConfig = "SocksPort 0"
-	}
-
-	// SafeLogging
-	safeLogging := "1"
-	if !cfg.SafeLogging {
-		safeLogging = "0"
-	}
-
-	// Virtual port for the hidden service (what .onion visitors connect to)
-	virtualPort := 80
-	if cfg.VirtualPort > 0 {
-		virtualPort = cfg.VirtualPort
-	}
-	maxCircuits := cfg.MaxCircuits
-	if maxCircuits < 1 {
-		maxCircuits = 32
-	}
-	circuitTimeout := cfg.CircuitTimeout
-	if circuitTimeout < 1 {
-		circuitTimeout = 60
-	}
-	maxStreams := cfg.MaxStreamsPerCircuit
-	if maxStreams < 1 {
-		maxStreams = 100
-	}
-	introPoints := cfg.NumIntroPoints
-	if introPoints < 1 {
-		introPoints = 3
-	}
-	closeCircuitOnLimit := 0
-	if cfg.CloseCircuitOnStreamLimit {
-		closeCircuitOnLimit = 1
-	}
-
-	// Tor log file per AI.md PART 31 storage table: {log_dir}/tor.log
-	var logConfig string
-	if logFile != "" {
-		logConfig = fmt.Sprintf("\n# Tor log file — always {log_dir}/tor.log, never a hardcoded path\nLog notice file %s", logFile)
-	}
-
-	// Monthly bandwidth accounting
-	var accountingConfig string
-	if cfg.MaxMonthlyBandwidth != "" && cfg.MaxMonthlyBandwidth != "unlimited" {
-		accountingConfig = fmt.Sprintf(`
-# Monthly bandwidth limit
-AccountingStart month 1 00:00
-AccountingMax %s`, cfg.MaxMonthlyBandwidth)
-	}
-
-	return fmt.Sprintf(`# ============================================================
+// torrcTemplate contains the fixed ordered directives required by AI.md PART 31.
+const torrcTemplate = `# ============================================================
 # Tor Configuration - Generated by vidveil server binary
 # Per AI.md PART 31: NEVER uses default ports 9050/9051
 # ControlPort uses 127.0.0.1:auto — never a fixed/default control port
@@ -1592,23 +1594,51 @@ FetchDirInfoExtraEarly 1
 
 # Security hardening
 DisableDebuggerAttachment 1
-`,
+`
+
+func buildTorrc(cfg *config.TorConfig, hsDir string, torBackendPort int, logFile string) string {
+	if cfg == nil {
+		cfg = &config.TorConfig{}
+		*cfg = config.DefaultTorConfig()
+	}
+
+	// SocksPort is enabled only for server-wide outbound routing.
+	// "auto" = Tor picks available high port at runtime (never saved)
+	var socksConfig string
+	if cfg.UseNetwork {
+		socksConfig = "SocksPort 127.0.0.1:auto\nSocksPolicy accept 127.0.0.1"
+	} else {
+		socksConfig = "SocksPort 0"
+	}
+
+	// Tor log file per AI.md PART 31 storage table: {log_dir}/tor.log
+	var logConfig string
+	if logFile != "" {
+		logConfig = fmt.Sprintf("\n# Tor log file — always {log_dir}/tor.log, never a hardcoded path\nLog notice file %s", logFile)
+	}
+
+	accountingConfig := fmt.Sprintf(`
+# Monthly bandwidth limit
+AccountingStart month 1 00:00
+AccountingMax %s`, torMaxMonthlyBandwidth)
+
+	return fmt.Sprintf(torrcTemplate,
 		filepath.Dir(hsDir),
 		filepath.Join(filepath.Dir(hsDir), "control_port"),
 		os.Getpid(),
 		socksConfig,
-		safeLogging,
+		torSafeLogging,
 		logConfig,
-		maxCircuits,
-		circuitTimeout,
-		cfg.BandwidthRate,
-		cfg.BandwidthBurst,
+		torMaxCircuits,
+		torCircuitTimeout,
+		torBandwidthRate,
+		torBandwidthBurst,
 		accountingConfig,
 		hsDir,
-		introPoints,
-		maxStreams,
-		closeCircuitOnLimit,
-		virtualPort,
+		torNumIntroPoints,
+		torMaxStreamsPerCircuit,
+		torMaxStreamsCloseCircuit,
+		torVirtualPort,
 		torBackendPort,
 	)
 }

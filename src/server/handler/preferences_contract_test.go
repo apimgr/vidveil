@@ -35,6 +35,15 @@ func TestPreferencesPageRendersPreferencesHubAndNativeActions(t *testing.T) {
 		if !strings.Contains(body, `popovertarget="`) || !strings.Contains(body, `value="reset"`) || !strings.Contains(body, `href="/"`) {
 			t.Errorf("PreferencesPage(%q) omitted native reset or Cancel controls", userAgent)
 		}
+		for _, contract := range []string{
+			`id="preferences-save-btn"`, `class="btn btn-primary"`,
+			`class="btn btn-secondary"`, `class="preferences-reset-action"`,
+			`class="btn btn-danger"`,
+		} {
+			if !strings.Contains(body, contract) {
+				t.Errorf("PreferencesPage(%q) omitted action styling contract %q", userAgent, contract)
+			}
+		}
 		if !strings.Contains(body, `href="/server/preferences/sync"`) {
 			t.Errorf("PreferencesPage(%q) omitted the sync child page", userAgent)
 		}
@@ -89,6 +98,8 @@ func TestPreferencesSaveInvalidCodeValueKeepsSubmittedValue(t *testing.T) {
 	h := newRenderTestHandler()
 	code := base64.RawURLEncoding.EncodeToString([]byte("theme=neon&lang=not-a-locale"))
 	form := url.Values{"code": {code}, "theme": {"light"}, "lang": {"fr"}}
+	form.Set("consent_form", "1")
+	form.Set("consent_preferences", "1")
 	req := httptest.NewRequest(http.MethodPost, "/server/preferences", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	response := httptest.NewRecorder()
@@ -113,6 +124,8 @@ func TestPreferencesSaveCodeDoesNotOverrideEngineSelection(t *testing.T) {
 		"code":                  {code},
 		"engines_selection_set": {"1"},
 		"engines":               {"pornhub"},
+		"consent_form":          {"1"},
+		"consent_preferences":   {"1"},
 	}
 	req := httptest.NewRequest(http.MethodPost, "/server/preferences", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -139,7 +152,7 @@ func TestPreferencesSaveCodeDoesNotOverrideCompactEngineSelection(t *testing.T) 
 	engines := h.engineMgr.ListEngines()
 	packed := encodeEngineSelection(map[string]struct{}{"pornhub": {}}, engines)
 	code := base64.RawURLEncoding.EncodeToString([]byte(engineSelectionValueCookieName + "=" + packed + "&" + engineSelectionCookieName + "=1"))
-	form := url.Values{"code": {code}, "engines_selection_set": {"1"}, "engines": {"xvideos"}}
+	form := url.Values{"code": {code}, "engines_selection_set": {"1"}, "engines": {"xvideos"}, "consent_form": {"1"}, "consent_preferences": {"1"}}
 	req := httptest.NewRequest(http.MethodPost, "/server/preferences", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	response := httptest.NewRecorder()
@@ -166,7 +179,7 @@ func TestPreferencesResetDeletesAppCookiesAndPreservesCredentials(t *testing.T) 
 	form := url.Values{"action": {"reset"}, "redirect": {"/search?q=hello"}}
 	req := httptest.NewRequest(http.MethodPost, "/server/preferences", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	for _, name := range []string{"theme", "lang", "vidveil_pref_results_per_page", engineSelectionCookieName, engineSelectionValueCookieName, "cookie_consent", "ccpa_opt_out", "vidveil_build", "content_ack", "age_verified", "dismissed_announcements", "forward_ip", "csrf_token", "vidveil_owner_token_ab5213f6"} {
+	for _, name := range []string{"theme", "lang", "vidveil_pref_results_per_page", engineSelectionCookieName, engineSelectionValueCookieName, "cookie_consent", "ccpa_opt_out", "vidveil_build", "content_ack", "age_verified", "dismissed_announcements", "csrf_token", "vidveil_owner_token_ab5213f6"} {
 		req.AddCookie(&http.Cookie{Name: name, Value: "present"})
 	}
 	response := httptest.NewRecorder()
@@ -175,14 +188,21 @@ func TestPreferencesResetDeletesAppCookiesAndPreservesCredentials(t *testing.T) 
 		t.Fatalf("reset response = %d, Clear-Site-Data %q, body %q", response.Code, response.Header().Get("Clear-Site-Data"), response.Body.String())
 	}
 	deleted := map[string]bool{}
+	deletedHTTPOnly := map[string]bool{}
 	for _, cookie := range response.Result().Cookies() {
 		if cookie.MaxAge < 0 {
 			deleted[cookie.Name] = true
+			deletedHTTPOnly[cookie.Name] = cookie.HttpOnly
 		}
 	}
-	for _, name := range []string{"theme", "lang", "vidveil_pref_results_per_page", engineSelectionCookieName, engineSelectionValueCookieName, "cookie_consent", "ccpa_opt_out", "vidveil_build", "content_ack", "age_verified", "dismissed_announcements", "forward_ip"} {
+	for _, name := range []string{"theme", "lang", "vidveil_pref_results_per_page", engineSelectionCookieName, engineSelectionValueCookieName, "cookie_consent", "ccpa_opt_out", "vidveil_build", "content_ack", "age_verified", "dismissed_announcements"} {
 		if !deleted[name] {
 			t.Errorf("reset did not delete %q", name)
+		}
+	}
+	for _, name := range []string{"theme", "lang", "vidveil_pref_results_per_page", engineSelectionCookieName, engineSelectionValueCookieName, "cookie_consent"} {
+		if !deletedHTTPOnly[name] {
+			t.Errorf("reset did not preserve HttpOnly on %q deletion", name)
 		}
 	}
 	if deleted["csrf_token"] || deleted["vidveil_owner_token_ab5213f6"] {

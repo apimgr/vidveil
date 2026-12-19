@@ -8,8 +8,8 @@ on:
       - 'docs/**'
       - '.claude/**'
     tags:
-      - 'v*'
-      - '*.*.*'
+      - '[vV][0-9]*'
+      - '[0-9]*'
       - '*-beta'
   schedule:
     - cron: '0 4 * * *'
@@ -32,7 +32,7 @@ env:
 jobs:
   build-standard:
     runs-on: ubuntu-26.04
-    if: gitea.ref == 'refs/heads/main' || startsWith(gitea.ref, 'refs/tags/v') || endsWith(gitea.ref, '-beta')
+    if: gitea.event_name != 'schedule' && (gitea.ref == 'refs/heads/main' || startsWith(gitea.ref, 'refs/tags/'))
     permissions:
       contents: read
       packages: write
@@ -63,21 +63,35 @@ jobs:
           password: ${{ secrets.GITEA_TOKEN }}
 
       - name: Set build info
+        env:
+          SECRET_OFFICIAL_SITE: ${{ secrets.OFFICIAL_SITE }}
         run: |
           echo "COMMIT_ID=$(git rev-parse --short=7 HEAD)" >> "$GITEA_ENV"
           echo "VERSION=$(git rev-parse --short=7 HEAD)" >> "$GITEA_ENV"
           # OFFICIAL_SITE (optional): site.txt wins; otherwise use repository secrets or leave empty
-          if [ -f site.txt ]; then
-            echo "OFFICIAL_SITE=$(cat site.txt)" >> "$GITEA_ENV"
-          else
-            echo "OFFICIAL_SITE=${{ secrets.OFFICIAL_SITE }}" >> "$GITEA_ENV"
+          if [ -f site.txt ]; then SITE="$(head -n 1 site.txt)"; else SITE="${SECRET_OFFICIAL_SITE}"; fi
+          # One line, empty or an http(s) URL without quotes, spaces or shell characters.
+          # Treat the value as data for -ldflags and the environment file, never shell source.
+          case "$SITE" in
+            ""|http://*|https://*) ;;
+            *) echo "::error::OFFICIAL_SITE must be an http(s) URL"; exit 1 ;;
+          esac
+          if printf '%s' "$SITE" | grep -q '[^A-Za-z0-9._~:/?#@!&()*+,;=%-]'; then
+            echo "::error::OFFICIAL_SITE has characters outside a URL"; exit 1
           fi
+          printf 'OFFICIAL_SITE=%s\n' "$SITE" >> "$GITEA_ENV"
           YYMM=$(date +"%y%m")
           echo "YYMM=$YYMM" >> "$GITEA_ENV"
           if [[ "$GITEA_REF" == refs/tags/* ]]; then
+            TAG="$GITEA_REF_NAME"
+            if [[ "$TAG" == *-beta ]]; then
+              [[ "$TAG" =~ ^([0-9]{14}|[vV]?[0-9]+\.[0-9]+\.[0-9]+)-beta$ ]] || { echo "::error::Beta tags must be YYYYMMDDHHMMSS-beta or MAJOR.MINOR.PATCH-beta with an optional v or V."; exit 1; }
+            else
+              [[ "$TAG" =~ ^[vV]?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || { echo "::error::Stable tags must be MAJOR.MINOR.PATCH with an optional leading v or V and no leading zeroes."; exit 1; }
+            fi
             VERSION="${GITEA_REF_NAME}"
             # Strip 'v' prefix
-            echo "VERSION=${VERSION#v}" >> "$GITEA_ENV"
+            echo "VERSION=${VERSION#[vV]}" >> "$GITEA_ENV"
             echo "IS_TAG=true" >> "$GITEA_ENV"
           else
             echo "VERSION=$(git rev-parse --short=7 HEAD)" >> "$GITEA_ENV"
@@ -191,14 +205,22 @@ jobs:
           password: ${{ secrets.GITEA_TOKEN }}
 
       - name: Set build info
+        env:
+          SECRET_OFFICIAL_SITE: ${{ secrets.OFFICIAL_SITE }}
         run: |
           echo "COMMIT_ID=$(git rev-parse --short=7 HEAD)" >> "$GITEA_ENV"
           # OFFICIAL_SITE (optional): site.txt wins; otherwise use repository secrets or leave empty
-          if [ -f site.txt ]; then
-            echo "OFFICIAL_SITE=$(cat site.txt)" >> "$GITEA_ENV"
-          else
-            echo "OFFICIAL_SITE=${{ secrets.OFFICIAL_SITE }}" >> "$GITEA_ENV"
+          if [ -f site.txt ]; then SITE="$(head -n 1 site.txt)"; else SITE="${SECRET_OFFICIAL_SITE}"; fi
+          # One line, empty or an http(s) URL without quotes, spaces or shell characters.
+          # Treat the value as data for -ldflags and the environment file, never shell source.
+          case "$SITE" in
+            ""|http://*|https://*) ;;
+            *) echo "::error::OFFICIAL_SITE must be an http(s) URL"; exit 1 ;;
+          esac
+          if printf '%s' "$SITE" | grep -q '[^A-Za-z0-9._~:/?#@!&()*+,;=%-]'; then
+            echo "::error::OFFICIAL_SITE has characters outside a URL"; exit 1
           fi
+          printf 'OFFICIAL_SITE=%s\n' "$SITE" >> "$GITEA_ENV"
           BUILD_EPOCH=$(date -u +%s)
           echo "BUILD_EPOCH=${BUILD_EPOCH}" >> "$GITEA_ENV"
           BUILD_DATE=$(date -u -d "@$BUILD_EPOCH" +"%Y-%m-%dT%H:%M:%SZ")

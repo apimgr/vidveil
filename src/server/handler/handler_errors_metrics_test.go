@@ -24,6 +24,7 @@ import (
 	"github.com/apimgr/vidveil/src/server/service/database"
 	"github.com/apimgr/vidveil/src/server/service/engine"
 	"github.com/apimgr/vidveil/src/server/service/maintenance"
+	"github.com/apimgr/vidveil/src/server/service/urlvar"
 )
 
 // newChiCtx returns a context with a chi route parameter set.
@@ -617,7 +618,7 @@ func TestMaintenanceModeMiddleware_OfflineCacheMissReturnsMaintenance(t *testing
 		Driver: database.DriverLibSQL,
 		URL:    "libsql://127.0.0.1:1",
 		Cache: database.ReadCacheConfig{
-			Enabled: true, Path: filepath.Join(cacheDir, "cache.db"), OfflineMode: true,
+			Path: filepath.Join(cacheDir, "cache.db"),
 		},
 	})
 	if err != nil {
@@ -787,7 +788,7 @@ func TestMaintenanceModeMiddleware_HealthzPath_PassesThrough(t *testing.T) {
 
 func TestSecurityTxt_ContactWithMailto_SkipsPrefix(t *testing.T) {
 	cfg := createTestConfig()
-	cfg.Web.Security.Contact = "mailto:security@example.com"
+	cfg.Server.Contact.Security.Email = "mailto:security@example.com"
 	cfg.Web.Security.Expires = "2026-01-01T00:00:00Z"
 	h := NewSearchHandler(cfg, nil)
 
@@ -805,7 +806,7 @@ func TestSecurityTxt_ContactWithMailto_SkipsPrefix(t *testing.T) {
 
 func TestSecurityTxt_ContactWithoutMailto_AddsPrefix(t *testing.T) {
 	cfg := createTestConfig()
-	cfg.Web.Security.Contact = "security@example.com"
+	cfg.Server.Contact.Security.Email = "security@example.com"
 	cfg.Web.Security.Expires = ""
 	h := NewSearchHandler(cfg, nil)
 
@@ -846,10 +847,11 @@ func TestSearchPage_WithMetrics_IncrementsCounter(t *testing.T) {
 
 // ── SecurityTxt — empty contact path (line 1478-1479) ────────────────────────
 
-func TestSecurityTxt_EmptyContact_UsesDefaultFQDN(t *testing.T) {
+func TestSecurityTxt_EmptySecurityContactDoesNotInventAddress(t *testing.T) {
 	t.Setenv("DOMAIN", "vidveil.example.com")
 	cfg := createTestConfig()
-	cfg.Web.Security.Contact = ""
+	cfg.Server.Contact.Security.Email = ""
+	cfg.Server.Contact.Admin.Email = ""
 	cfg.Server.FQDN = "vidveil.example.com"
 	h := NewSearchHandler(cfg, nil)
 
@@ -861,8 +863,8 @@ func TestSecurityTxt_EmptyContact_UsesDefaultFQDN(t *testing.T) {
 		t.Errorf("SecurityTxt(empty contact): status = %d, want 200", rr.Code)
 	}
 	body := rr.Body.String()
-	if !strings.Contains(body, "security@vidveil.example.com") {
-		t.Errorf("SecurityTxt(empty contact): expected default contact in body, got %q", body)
+	if strings.Contains(body, "security@vidveil.example.com") {
+		t.Errorf("SecurityTxt(empty security contact): invented an address: %q", body)
 	}
 }
 
@@ -970,5 +972,32 @@ func TestLlmsTxtAlwaysServed(t *testing.T) {
 	h.LlmsTxt(rr, httptest.NewRequest(http.MethodGet, "/llms.txt", nil))
 	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "# Test Vidveil") {
 		t.Fatalf("llms status/body = %d/%q, want an always-served discovery document", rr.Code, rr.Body.String())
+	}
+}
+
+func TestLlmsTxtIgnoresClearnetOverrideOnTor(t *testing.T) {
+	cfg := createTestConfig()
+	overrideDir := t.TempDir()
+	onionAddress := "abcdefghijklmnopabcdefghijklmnopabcdefghijklmnopabcdefgh.onion"
+	cfg.Server.Tor.OnionAddress = onionAddress
+	urlvar.GlobalResolver().SetAppConfig(cfg)
+	t.Cleanup(func() { urlvar.GlobalResolver().SetAppConfig(nil) })
+	cfg.Runtime.DataDir = overrideDir
+	wellKnownDir := filepath.Join(overrideDir, "web", ".well-known")
+	if err := os.MkdirAll(wellKnownDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wellKnownDir, "llms.txt"), []byte("clearnet override"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	h := NewSearchHandler(cfg, nil)
+	rr := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "http://"+onionAddress+"/llms.txt", nil)
+	h.LlmsTxt(rr, req)
+	if strings.Contains(rr.Body.String(), "clearnet override") {
+		t.Fatalf("Tor llms.txt used the clearnet override: %q", rr.Body.String())
+	}
+	if !strings.Contains(rr.Body.String(), "# ") {
+		t.Fatalf("Tor llms.txt did not serve generated content: %q", rr.Body.String())
 	}
 }

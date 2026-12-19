@@ -12,6 +12,7 @@ Jenkinsfile
 
 # Runtime volume data (NEVER include in image)
 volumes/
+.ci-tmp/
 
 # Build output (container builds from source)
 binaries/

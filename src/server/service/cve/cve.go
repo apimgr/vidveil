@@ -172,7 +172,8 @@ func (s *CVEService) loadCVEData(filename string) error {
 	if err != nil {
 		return fmt.Errorf("read NVD data: %w", err)
 	}
-	records, items, err := decodeNVDRecords(data)
+	records, items, skipped, err := decodeNVDRecords(data)
+	s.warnSkippedNVDRecords(skipped)
 	if err != nil {
 		return err
 	}
@@ -185,25 +186,30 @@ func (s *CVEService) loadCVEData(filename string) error {
 	return nil
 }
 
-func decodeNVDRecords(data []byte) (map[string]json.RawMessage, map[string]CVEItem, error) {
+func decodeNVDRecords(data []byte) (map[string]json.RawMessage, map[string]CVEItem, nvdSkippedRecords, error) {
 	var rawRecords []json.RawMessage
 	if err := json.Unmarshal(data, &rawRecords); err != nil {
-		return nil, nil, fmt.Errorf("parse NVD CVE array: %w", err)
+		return nil, nil, nvdSkippedRecords{}, fmt.Errorf("parse NVD CVE array: %w", err)
 	}
 	if len(rawRecords) == 0 {
-		return nil, nil, fmt.Errorf("NVD CVE array is empty")
+		return nil, nil, nvdSkippedRecords{}, fmt.Errorf("NVD CVE array is empty")
 	}
 	records := make(map[string]json.RawMessage, len(rawRecords))
 	items := make(map[string]CVEItem, len(rawRecords))
-	for index, raw := range rawRecords {
+	var skipped nvdSkippedRecords
+	for _, raw := range rawRecords {
 		item, err := parseNVDRecord(raw)
 		if err != nil {
-			return nil, nil, fmt.Errorf("parse NVD record %d: %w", index, err)
+			skipped.add(raw)
+			continue
 		}
 		records[item.ID] = append(json.RawMessage(nil), raw...)
 		items[item.ID] = item
 	}
-	return records, items, nil
+	if len(records) == 0 {
+		return nil, nil, skipped, fmt.Errorf("NVD CVE array contains no valid records")
+	}
+	return records, items, skipped, nil
 }
 
 // calculateSeverity maps a CVSS base score to its severity label.

@@ -6,11 +6,15 @@ package handler
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -20,11 +24,25 @@ import (
 
 	"github.com/apimgr/vidveil/src/common/authpad"
 	"github.com/apimgr/vidveil/src/config"
+	"github.com/apimgr/vidveil/src/notify"
+	"github.com/apimgr/vidveil/src/paths"
 	"github.com/apimgr/vidveil/src/server/service/database"
 	"github.com/apimgr/vidveil/src/server/service/email"
+	"github.com/apimgr/vidveil/src/server/service/pgp"
 	"github.com/apimgr/vidveil/src/server/service/secreport"
 	"github.com/apimgr/vidveil/src/server/service/secret"
 )
+
+func TestSanitizedSecurityReportErrorRedactsCredentials(t *testing.T) {
+	err := errors.New("SMTP server rejected password=security-mail-secret")
+	got := sanitizedSecurityReportError(err)
+	if strings.Contains(got, "security-mail-secret") {
+		t.Fatalf("security report error leaked credentials: %q", got)
+	}
+	if !strings.Contains(got, "password=[REDACTED]") {
+		t.Fatalf("security report error did not retain a redacted diagnostic: %q", got)
+	}
+}
 
 type securityReportEmailCall struct {
 	template string
@@ -53,9 +71,26 @@ func TestSecurityResearcherLanguageUsesCookieAcceptLanguageAndConfiguredDefault(
 }
 
 type recordingSecurityReportEmailSender struct {
-	calls       []securityReportEmailCall
-	acknowledge error
-	contactErr  error
+	calls         []securityReportEmailCall
+	acknowledge   error
+	contactErr    error
+	rawErr        error
+	attachmentErr error
+	renderSubject string
+	renderBody    string
+	renderVars    map[string]string
+	renderErr     error
+}
+
+func (s *recordingSecurityReportEmailSender) Render(templateName string, vars map[string]string) (string, string, error) {
+	if templateName != "security_report_ack" {
+		return "", "", errors.New("unexpected email template")
+	}
+	s.renderVars = make(map[string]string, len(vars))
+	for key, value := range vars {
+		s.renderVars[key] = value
+	}
+	return s.renderSubject, s.renderBody, s.renderErr
 }
 
 func (s *recordingSecurityReportEmailSender) Send(templateName, to string, vars map[string]string) error {
@@ -72,14 +107,128 @@ func (s *recordingSecurityReportEmailSender) Send(templateName, to string, vars 
 
 func (s *recordingSecurityReportEmailSender) SendRaw(to, subject, body string) error {
 	s.calls = append(s.calls, securityReportEmailCall{template: "raw:" + subject, to: to, vars: map[string]string{"body": body}})
-	return nil
+	return s.rawErr
 }
 
 func (s *recordingSecurityReportEmailSender) SendRawAttachment(to, subject, body, filename, contentType string, payload []byte) error {
 	s.calls = append(s.calls, securityReportEmailCall{template: "attachment:" + subject, to: to, vars: map[string]string{
 		"body": body, "filename": filename, "content_type": contentType, "payload": string(payload),
 	}})
-	return nil
+	return s.attachmentErr
+}
+
+func TestInvalidSecurityIDLogDetailsContainOnlyUserAgentAndHashPrefix(t *testing.T) {
+	const suppliedID = "researcher-secret-id"
+	const userAgent = "Researcher Browser/1.0 researcher-secret-id"
+	details := invalidSecurityIDLogDetails(suppliedID, userAgent)
+	digest := sha256.Sum256([]byte(suppliedID))
+	wantHash := hex.EncodeToString(digest[:])[:8]
+	if len(details) != 2 || details["user_agent"] != "Researcher Browser/1.0 [REDACTED]" || details["supplied_id_hash"] != wantHash {
+		t.Fatalf("invalid security ID details = %#v, want only user_agent and SHA-256 prefix", details)
+	}
+	if details["user_agent"] == suppliedID || details["supplied_id_hash"] == suppliedID {
+		t.Fatal("invalid security ID details contain the supplied ID")
+	}
+}
+
+func TestSecurityReportNotificationHandoffAndAdminSummary(t *testing.T) {
+	h := NewServerHandler(config.DefaultAppConfig())
+	submission := &secreport.Submission{
+		TrackingID:    "sec_0123456789abcdef",
+		EncryptedBody: []byte("ciphertext-only"),
+		BodyAlgorithm: secreport.EncryptionMethodAES,
+	}
+
+	adminSender := &recordingSecurityReportEmailSender{}
+	h.appConfig.Server.Contact.Admin.Email = "admin@example.test"
+	h.appConfig.Server.Contact.Security.Email = ""
+	h.SetEmailService(adminSender)
+	if !h.notifyMaintainer(nil, submission, "high", "API") {
+		t.Fatal("successful admin summary transport was not reported as notified")
+	}
+	if len(adminSender.calls) != 1 || !strings.HasPrefix(adminSender.calls[0].template, "raw:") {
+		t.Fatalf("admin fallback calls = %#v, want one summary email", adminSender.calls)
+	}
+	adminBody := adminSender.calls[0].vars["body"]
+	if strings.Contains(adminBody, "ciphertext-only") || !strings.Contains(adminBody, submission.TrackingID) || !strings.Contains(adminBody, "Component: API") {
+		t.Fatalf("admin fallback body is not a safe summary: %q", adminBody)
+	}
+
+	failedSender := &recordingSecurityReportEmailSender{attachmentErr: errors.New("mail transport unavailable")}
+	h.appConfig.Server.Contact.Security.Email = "security@example.test"
+	h.SetEmailService(failedSender)
+	if h.notifyMaintainer(nil, submission, "high", "API") {
+		t.Fatal("failed security-recipient transport was reported as notified")
+	}
+}
+
+func TestSecurityReportWebhookSummaryHandoffAndRoleFallback(t *testing.T) {
+	received := make(chan notify.Payload, 1)
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Cleanup(func() {
+			if err := r.Body.Close(); err != nil {
+				t.Errorf("close webhook request body: %v", err)
+			}
+		})
+		var payload notify.Payload
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Errorf("decode webhook payload: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		received <- payload
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer ts.Close()
+
+	h := NewServerHandler(config.DefaultAppConfig())
+	dispatcher := notify.NewDispatcher(&config.ContactConfig{
+		Admin:    config.ContactRoleConfig{Webhooks: map[string]string{"generic": ts.URL}},
+		Security: config.ContactRoleConfig{Webhooks: map[string]string{"generic": ""}},
+	}, "vidveil", "1.0.0", "https://example.test")
+	dispatcher.SetHTTPClient(ts.Client())
+	h.SetNotifyDispatcher(dispatcher)
+	submission := &secreport.Submission{
+		TrackingID:    "sec_0123456789abcdef",
+		EncryptedBody: []byte("report-ciphertext-must-not-leak"),
+		BodyAlgorithm: secreport.EncryptionMethodAES,
+	}
+	request := httptest.NewRequest(http.MethodPost, "https://example.test/server/contact", nil)
+	if !h.notifyMaintainer(request, submission, "high", "API") {
+		t.Fatal("webhook handoff was not included in notified")
+	}
+	select {
+	case payload := <-received:
+		if payload.Role != notify.RoleSecurity || payload.Event != "security.report_received" || payload.Severity != notify.Severity("high") || payload.TrackingID != submission.TrackingID {
+			t.Fatalf("webhook summary metadata = %#v", payload)
+		}
+		if payload.Subject != "Security report received: API" || payload.Body != paths.ProjectName+" --maintenance security export sec_0123456789abcdef --output FILE" || payload.Component != "API" {
+			t.Fatalf("webhook summary = %#v", payload)
+		}
+		serialized, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatalf("marshal webhook summary: %v", err)
+		}
+		if strings.Contains(string(serialized), "report-ciphertext") || strings.Contains(string(serialized), "@") {
+			t.Fatalf("webhook payload contains report or contact data: %s", serialized)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("security webhook was not dispatched")
+	}
+}
+
+func TestSecurityLogComponentReducesFreeTextToCategory(t *testing.T) {
+	h := NewServerHandler(config.DefaultAppConfig())
+	if got := h.securityLogComponent("API"); got != "API" {
+		t.Fatalf("known component log value = %q, want API", got)
+	}
+	if got := h.securityLogComponent("Researcher name alice@example.test\nsecond line"); got != "other" {
+		t.Fatalf("free-text component log value = %q, want other", got)
+	}
+	details := h.securityReportReceivedDetails("sec_0123456789abcdef", true, "high", "Researcher name alice@example.test\nsecond line")
+	if len(details) != 4 || details["notified"] != true || details["component"] != "other" || details["tracking_id"] != "sec_0123456789abcdef" {
+		t.Fatalf("report-received log fields = %#v, want tracking id, handoff, severity and sanitized category", details)
+	}
 }
 
 func (s *recordingSecurityReportEmailSender) SendContact(to, replyTo, subject, body string) error {
@@ -208,7 +357,7 @@ func TestAPISecurityReturnsPublicOverviewContract(t *testing.T) {
 	t.Setenv("DOMAIN", "example.com")
 	h, _ := newSecurityTestHandler(t)
 	h.appConfig.Web.Security.ReportURL = "https://github.com/apimgr/vidveil/security/advisories/new"
-	h.appConfig.Web.Security.Contact = "mailto:security@example.test"
+	h.appConfig.Server.Contact.Security.Email = "mailto:security@example.test"
 	h.appConfig.Server.Pages.Contact.Enabled = true
 	h.appConfig.Web.Security.Expires = "2030-01-01T00:00:00Z"
 	request := httptest.NewRequest(http.MethodGet, "https://example.com/api/v1/server/security", nil)
@@ -250,6 +399,33 @@ func TestAPISecurityReturnsPublicOverviewContract(t *testing.T) {
 	}
 }
 
+func TestSecurityOverviewPublishesExistingPGPKeyWithoutToggle(t *testing.T) {
+	t.Setenv("DOMAIN", "example.com")
+	h, _ := newSecurityTestHandler(t)
+	h.appConfig.Web.Security.PublishPGPKey = false
+	securityDir := filepath.Join(h.configDir, "security")
+	if err := os.MkdirAll(securityDir, 0o700); err != nil {
+		t.Fatalf("create security key directory: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(securityDir, pgp.PublicKeyFile), []byte("public key"), 0o600); err != nil {
+		t.Fatalf("write public key fixture: %v", err)
+	}
+	if err := pgp.SaveKeypairMeta(h.db, &pgp.Keypair{
+		Fingerprint: "0123456789ABCDEF0123456789ABCDEF01234567",
+		CreatedAt:   time.Now().UTC(),
+		ExpiresAt:   time.Now().Add(time.Hour).UTC(),
+	}); err != nil {
+		t.Fatalf("save PGP metadata fixture: %v", err)
+	}
+
+	request := httptest.NewRequest(http.MethodGet, "https://example.com/server/security", nil)
+	request.Host = "example.com"
+	details := h.securityOverview(request)
+	if !details.pgpAvailable || details.pgpURL == nil || *details.pgpURL != "https://example.com/.well-known/pgp-key.asc" {
+		t.Fatalf("existing PGP key was not advertised with toggle disabled: %#v", details)
+	}
+}
+
 func TestAPISecurityPolicyReturnsMarkdownSource(t *testing.T) {
 	h, _ := newSecurityTestHandler(t)
 	h.appConfig.Web.Security.PolicyText = "# Operator policy\n\nReport privately."
@@ -285,7 +461,7 @@ func TestAPISecurityThanksReturnsEmptyAndOrderedRows(t *testing.T) {
 	if response.Code != http.StatusOK || !empty.OK || empty.Data.Entries == nil || len(empty.Data.Entries) != 0 {
 		t.Fatalf("empty thanks response = %d %#v", response.Code, empty)
 	}
-	if _, err := h.db.Exec(`INSERT INTO security_thanks (tracking_id, credit, handle, severity, disclosed_on) VALUES (?, ?, ?, ?, ?)`, "sec_0123456789abcdef", "Researcher", "researcher-handle", "high", "2026-10-15"); err != nil {
+	if _, err := h.db.Exec(`INSERT INTO security_thanks (tracking_id, credit, severity, disclosed_on) VALUES (?, ?, ?, ?)`, "sec_0123456789abcdef", "researcher-handle", "high", "2026-10-15"); err != nil {
 		t.Fatalf("insert thanks fixture: %v", err)
 	}
 	if _, err := h.db.Exec(`INSERT INTO security_thanks (tracking_id, credit, severity, disclosed_on, visible) VALUES (?, ?, ?, ?, FALSE)`, "sec_abcdef0123456789", "Hidden Researcher", "low", "2026-10-16"); err != nil {
@@ -301,7 +477,7 @@ func TestAPISecurityThanksReturnsEmptyAndOrderedRows(t *testing.T) {
 	if err := json.Unmarshal(response.Body.Bytes(), &populated); err != nil {
 		t.Fatalf("decode populated thanks response: %v", err)
 	}
-	if response.Code != http.StatusOK || len(populated.Data.Entries) != 1 || populated.Data.Entries[0]["credit"] != "Researcher" || populated.Data.Entries[0]["handle"] != "researcher-handle" || populated.Data.Entries[0]["date"] != "2026-10-15" || populated.Data.Entries[0]["severity"] != "high" {
+	if response.Code != http.StatusOK || len(populated.Data.Entries) != 1 || populated.Data.Entries[0]["credit"] != "researcher-handle" || populated.Data.Entries[0]["handle"] != "" || populated.Data.Entries[0]["date"] != "2026-10-15" || populated.Data.Entries[0]["severity"] != "high" {
 		t.Fatalf("populated thanks response = %d %#v", response.Code, populated)
 	}
 }
@@ -321,7 +497,7 @@ func TestValidSecurityIDRejectsExpiredPreviousInstallationSecret(t *testing.T) {
 	if err := h.secretsMgr.Rotate(context.Background(), secret.InstallationSecret); err != nil {
 		t.Fatalf("rotate installation secret: %v", err)
 	}
-	if _, err := h.db.Exec(`UPDATE app_secrets SET expires_at = ? WHERE key = ?`, time.Now().Add(-time.Hour), string(secret.InstallationSecret)); err != nil {
+	if _, err := h.db.Exec(`UPDATE app_secrets SET value = ? WHERE name = ?`, time.Now().Add(-time.Hour).UTC().Format(time.RFC3339Nano), string(secret.InstallationSecret)+"_previous_until"); err != nil {
 		t.Fatalf("expire previous installation secret: %v", err)
 	}
 	if h.validSecurityID(httptest.NewRequest(http.MethodGet, "/", nil), previousID) {
@@ -401,15 +577,16 @@ func TestHandleSecurityReportSubmit_DropdownComponent_Succeeds(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("handleSecurityReportSubmit dropdown: status=%d want 200; body=%s", rr.Code, rr.Body.String())
 	}
-	if !strings.Contains(rr.Body.String(), "Tracking ID") {
+	if !strings.Contains(rr.Body.String(), "tracking ID") {
 		t.Errorf("handleSecurityReportSubmit dropdown: expected success message with tracking id, got body=%s", rr.Body.String())
 	}
-	if strings.Contains(rr.Body.String(), "Check your email") {
+	if strings.Contains(rr.Body.String(), "A confirmation email is on its way") {
 		t.Errorf("failed acknowledgment must not promise email delivery, got body=%s", rr.Body.String())
 	}
 }
 
 func TestSecurityReportSendsSingleMaintainerNoticeAndOptionalAcknowledgment(t *testing.T) {
+	t.Setenv("DOMAIN", "example.com")
 	for _, tc := range []struct {
 		name        string
 		acknowledge error
@@ -441,13 +618,45 @@ func TestSecurityReportSendsSingleMaintainerNoticeAndOptionalAcknowledgment(t *t
 			if ack.template != "security_report_ack" || ack.to != "researcher@example.com" {
 				t.Errorf("researcher acknowledgment = %+v", ack)
 			}
-			if len(ack.vars) != 2 || ack.vars["tracking_id"] == "" || !strings.Contains(ack.vars["status_url"], "/server/security/report/") {
-				t.Errorf("acknowledgment variables must contain only tracking_id and status URL: %+v", ack.vars)
+			if len(ack.vars) != 3 || ack.vars["tracking_id"] == "" || !strings.Contains(ack.vars["status_url"], "/server/security/report/") || ack.vars["locale"] == "" {
+				t.Errorf("acknowledgment variables must contain tracking_id, status URL, and resolved locale: %+v", ack.vars)
 			}
-			if got := strings.Contains(rr.Body.String(), "Check your email"); got != tc.wantEmail {
+			if got := strings.Contains(rr.Body.String(), "A confirmation email is on its way"); got != tc.wantEmail {
 				t.Errorf("email delivery message present = %t, want %t; body=%s", got, tc.wantEmail, rr.Body.String())
 			}
 		})
+	}
+}
+
+func TestResearcherAcknowledgmentEncryptsRenderedTemplate(t *testing.T) {
+	t.Setenv("DOMAIN", "example.com")
+	h, _ := newSecurityTestHandler(t)
+	keypair, err := pgp.GenerateKeypair("Researcher", "researcher@example.com", pgp.DefaultValidity)
+	if err != nil {
+		t.Fatalf("generate researcher keypair: %v", err)
+	}
+	sender := &recordingSecurityReportEmailSender{
+		renderSubject: "Localized acknowledgment",
+		renderBody:    "Localized body with tracking sec_0123456789abcdef",
+	}
+	h.SetEmailService(sender)
+	request := httptest.NewRequest(http.MethodPost, "https://example.com/server/contact", nil)
+	request.AddCookie(&http.Cookie{Name: "lang", Value: "es"})
+	if !h.acknowledgeResearcher(request, "researcher@example.com", keypair.PublicArmored, "sec_0123456789abcdef", "status-token") {
+		t.Fatal("acknowledgment should be sent")
+	}
+	if len(sender.calls) != 1 {
+		t.Fatalf("email calls = %d, want 1", len(sender.calls))
+	}
+	call := sender.calls[0]
+	if call.template != "raw:Localized acknowledgment" || call.to != "researcher@example.com" {
+		t.Fatalf("encrypted acknowledgment headers = %+v", call)
+	}
+	if sender.renderVars["locale"] != "es" {
+		t.Fatalf("acknowledgment locale = %q, want es", sender.renderVars["locale"])
+	}
+	if !strings.Contains(call.vars["body"], "BEGIN PGP MESSAGE") || strings.Contains(call.vars["body"], "Localized body") {
+		t.Fatalf("acknowledgment body was not encrypted rendered content: %q", call.vars["body"])
 	}
 }
 
@@ -564,7 +773,7 @@ func TestSecurityPolicyPage_RendersConfiguredMarkdownSafely(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200: %s", rr.Code, body)
 	}
-	for _, want := range []string{"<h4>Testing policy</h4>", "<ul>", "<li>Report privately</li>"} {
+	for _, want := range []string{"<h3>Testing policy</h3>", "<ul>", "<li>Report privately</li>"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("rendered policy omits %q: %s", want, body)
 		}
@@ -631,6 +840,10 @@ func addContactOriginEvidence(req *http.Request) {
 }
 
 func submitAndConfirmHTMLContact(t *testing.T, h *ServerHandler, path string, form url.Values) *httptest.ResponseRecorder {
+	return submitAndConfirmHTMLContactWithConfirmation(t, h, path, form, "true")
+}
+
+func submitAndConfirmHTMLContactWithConfirmation(t *testing.T, h *ServerHandler, path string, form url.Values, confirmed string) *httptest.ResponseRecorder {
 	t.Helper()
 	h.appConfig.Server.Pages.Contact.Antispam.ReviewMinSeconds = 0
 	addSimpleCaptcha(t, h, form)
@@ -648,7 +861,7 @@ func submitAndConfirmHTMLContact(t *testing.T, h *ServerHandler, path string, fo
 		t.Fatalf("review response did not contain a token: %s", submitResponse.Body.String())
 	}
 	form.Set("step", "confirm")
-	form.Set("confirmed", "true")
+	form.Set("confirmed", confirmed)
 	form.Set("review_token", string(reviewToken[1]))
 	confirm := httptest.NewRequest(http.MethodPost, path, strings.NewReader(form.Encode()))
 	confirm.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -656,4 +869,30 @@ func submitAndConfirmHTMLContact(t *testing.T, h *ServerHandler, path string, fo
 	response := httptest.NewRecorder()
 	h.ContactPage(response, confirm)
 	return response
+}
+
+func TestSecurityReportConfirmationUsesSharedBooleanValues(t *testing.T) {
+	h, securityID := newSecurityTestHandler(t)
+	form := securityFormValues("API", "")
+	response := submitAndConfirmHTMLContactWithConfirmation(t, h, "/server/contact?security_id="+securityID, form, "oui")
+	if response.Code != http.StatusOK {
+		t.Fatalf("security report confirmation status = %d, want 200; body=%s", response.Code, response.Body.String())
+	}
+	var count int
+	if err := h.db.QueryRow(`SELECT COUNT(*) FROM security_reports`).Scan(&count); err != nil {
+		t.Fatalf("count security reports: %v", err)
+	}
+	if count != 1 {
+		t.Fatalf("security report count = %d, want 1 after affirmative confirmation", count)
+	}
+}
+
+func TestValidateResearcherAcknowledgmentKeyRejectsInvalidPublicKeyBeforeStorage(t *testing.T) {
+	if key, err := validateResearcherAcknowledgmentKey(""); err != nil || key != nil {
+		t.Fatalf("empty researcher key = (%q, %v), want (nil, nil)", key, err)
+	}
+	invalid := "-----BEGIN PGP PUBLIC KEY BLOCK-----\nnot a key\n-----END PGP PUBLIC KEY BLOCK-----"
+	if _, err := validateResearcherAcknowledgmentKey(invalid); err == nil {
+		t.Fatal("invalid researcher key was accepted before report storage")
+	}
 }

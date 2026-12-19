@@ -94,6 +94,35 @@ func TestGetDefaultConfigDirLinuxUser(t *testing.T) {
 	}
 }
 
+func TestDefaultWindowsConfigDir(t *testing.T) {
+	tests := []struct {
+		name        string
+		systemMode  bool
+		programData string
+		appData     string
+		want        string
+	}{
+		{
+			name:        "system config has dedicated directory",
+			systemMode:  true,
+			programData: `C:\ProgramData`,
+			want:        filepath.Join(`C:\ProgramData`, ProjectOrg, ProjectName, "config"),
+		},
+		{
+			name:    "user config remains under roaming app data",
+			appData: `C:\Users\operator\AppData\Roaming`,
+			want:    filepath.Join(`C:\Users\operator\AppData\Roaming`, ProjectOrg, ProjectName),
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := defaultWindowsConfigDir(test.systemMode, test.programData, test.appData); got != test.want {
+				t.Errorf("defaultWindowsConfigDir() = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
 // --- GetDefaultDataDir ---
 
 func TestGetDefaultDataDirNonEmpty(t *testing.T) {
@@ -433,6 +462,33 @@ func TestGetAppPathsAllEnvVarOverrides(t *testing.T) {
 	}
 	if p.Security != "/env/security" {
 		t.Errorf("Security = %q, want /env/security", p.Security)
+	}
+}
+
+func TestGetAppPathsDirectoryPrecedence(t *testing.T) {
+	t.Setenv("CONFIG_DIR", "/env/config")
+	t.Setenv("DATA_DIR", "/env/data")
+	t.Setenv("CACHE_DIR", "/env/cache")
+	t.Setenv("LOG_DIR", "/env/log")
+	t.Setenv("BACKUP_DIR", "/env/backup")
+
+	got := GetAppPathsWithKeys("", "", "/key/data", "/key/cache", "/key/log", "/key/backup", "/key/config")
+	if got.Config != "/env/config" || got.Data != "/env/data" || got.Cache != "/env/cache" || got.Log != "/env/log" || got.Backup != "/env/backup" {
+		t.Fatalf("environment precedence/config informational behavior = %+v", got)
+	}
+	got = GetAppPathsWithOverrides("/flag/config", "/flag/data", "/flag/cache", "/flag/log", "/flag/backup", "/key/data", "/key/cache", "/key/log", "/key/backup", "/key/config")
+	if got.Config != "/flag/config" || got.Data != "/flag/data" || got.Cache != "/flag/cache" || got.Log != "/flag/log" || got.Backup != "/flag/backup" {
+		t.Fatalf("flag precedence = %+v", got)
+	}
+}
+
+func TestGetAppPathsUsesYAMLKeysBeforeDefaults(t *testing.T) {
+	for _, name := range []string{"CONFIG_DIR", "DATA_DIR", "CACHE_DIR", "LOG_DIR", "BACKUP_DIR"} {
+		t.Setenv(name, "")
+	}
+	got := GetAppPathsWithKeys("", "", "/key/data", "/key/cache", "/key/log", "/key/backup", "/key/config")
+	if got.Config == "/key/config" || got.Data != "/key/data" || got.Cache != "/key/cache" || got.Log != "/key/log" || got.Backup != "/key/backup" {
+		t.Fatalf("YAML key/default resolution = %+v", got)
 	}
 }
 

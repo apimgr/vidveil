@@ -13,12 +13,17 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/apimgr/vidveil/src/common/dbstore"
 	"github.com/apimgr/vidveil/src/server/service/logging"
+	mysql "github.com/go-sql-driver/mysql"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
+	mssql "github.com/microsoft/go-mssqldb"
 )
 
 // SchemaManager handles database schema creation per AI.md PART 10
@@ -31,6 +36,8 @@ type SchemaManager struct {
 	dbPath string
 	driver Driver
 }
+
+const securityReportWindowSeconds int64 = 172800
 
 // NewStartupSchemaManagerWithConfig retains the configured database target
 // when it is unavailable so the server can start in maintenance and retry it.
@@ -63,7 +70,10 @@ func (sm *SchemaManager) RefreshHandles(ctx context.Context) error {
 func (sm *SchemaManager) writeExec(ctx context.Context, query string, args ...any) error {
 	return sm.appDB.Write(ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, query, args...)
-		return err
+		if err != nil {
+			return fmt.Errorf("execute database statement %q: %w", query, err)
+		}
+		return nil
 	})
 }
 
@@ -103,32 +113,45 @@ func NewSchemaManagerWithConfig(cfg DatabaseConfig) (*SchemaManager, error) {
 func (sm *SchemaManager) EnsureSchema() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
+	indexes, err := sm.ensureTables(ctx)
+	if err != nil {
+		return err
+	}
+	if err := sm.ensureSchemaColumns(ctx); err != nil {
+		return err
+	}
+	if err := sm.ensureSchemaIndexes(ctx, indexes); err != nil {
+		return err
+	}
+	sm.initializeSchemaReadCache(ctx)
+	return nil
+}
 
+func (sm *SchemaManager) ensureTables(ctx context.Context) ([]string, error) {
 	// Get tables DDL for the current driver
 	tables := sm.getTablesDDL()
-	var deferredSchedulerIndexes []string
+	var deferredIndexes []string
 
 	// Execute all table creation statements
 	for _, ddl := range tables {
-		if strings.Contains(ddl, "idx_scheduler_history_") {
-			deferredSchedulerIndexes = append(deferredSchedulerIndexes, ddl)
+		if isCreateIndexStatement(ddl) {
+			deferredIndexes = append(deferredIndexes, ddl)
 			continue
 		}
 		if err := sm.writeExec(ctx, ddl); err != nil {
-			return fmt.Errorf("failed to create table: %w", err)
+			return nil, fmt.Errorf("failed to create schema object %q: %w", ddl, err)
 		}
 	}
 	if err := sm.migrateSchedulerSchema(ctx); err != nil {
-		return err
-	}
-	for _, ddl := range deferredSchedulerIndexes {
-		if err := sm.writeExec(ctx, ddl); err != nil {
-			return fmt.Errorf("create scheduler history index: %w", err)
-		}
+		return nil, err
 	}
 	if err := sm.writeExec(ctx, `INSERT OR IGNORE INTO owners(id) VALUES ('system')`); err != nil {
-		return fmt.Errorf("create reserved system owner: %w", err)
+		return nil, fmt.Errorf("create reserved system owner: %w", err)
 	}
+	return deferredIndexes, nil
+}
+
+func (sm *SchemaManager) ensureSchemaColumns(ctx context.Context) error {
 	if err := sm.ensureOwnerTokenColumns(ctx); err != nil {
 		return err
 	}
@@ -147,12 +170,169 @@ func (sm *SchemaManager) EnsureSchema() error {
 	if err := sm.ensureSecurityThanksColumns(ctx); err != nil {
 		return err
 	}
+	if err := sm.ensureApplicationSecretColumns(ctx); err != nil {
+		return err
+	}
 	if err := sm.ensureSecurityReportLanguageColumn(ctx); err != nil {
 		return err
 	}
 	if err := sm.ensureSecurityReportCVEColumn(ctx); err != nil {
 		return err
 	}
+	if err := sm.ensureSecurityReportWindowColumn(ctx); err != nil {
+		return err
+	}
+	if err := sm.ensureSecurityReportCreditUnicodeColumns(ctx); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (sm *SchemaManager) ensureSecurityReportCreditUnicodeColumns(ctx context.Context) error {
+	if sm.driver != DriverMSSQL {
+		return nil
+	}
+	return sm.appDB.Write(ctx, func(tx *sql.Tx) error {
+		for _, column := range []struct {
+			table, name, alter string
+			limit              int64
+		}{
+			{"srv_security_reports", "credit_name", `ALTER TABLE security_reports ALTER COLUMN credit_name NVARCHAR(200) NULL`, 200},
+			{"srv_security_thanks", "credit", `ALTER TABLE security_thanks ALTER COLUMN credit NVARCHAR(240) NOT NULL`, 240},
+		} {
+			var dataType string
+			var capacity int64
+			err := tx.QueryRowContext(ctx, `SELECT DATA_TYPE, CHARACTER_MAXIMUM_LENGTH FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = N'dbo' AND TABLE_NAME = ? AND COLUMN_NAME = ?`, column.table, column.name).Scan(&dataType, &capacity)
+			if err != nil {
+				return fmt.Errorf("inspect MSSQL %s.%s credit column: %w", column.table, column.name, err)
+			}
+			if mssqlUnicodeColumnHasCapacity(dataType, capacity, column.limit) {
+				continue
+			}
+			if _, err := tx.ExecContext(ctx, column.alter); err != nil {
+				return fmt.Errorf("widen MSSQL %s.%s for Unicode credit: %w", column.table, column.name, err)
+			}
+		}
+		return nil
+	})
+}
+
+func mssqlUnicodeColumnHasCapacity(dataType string, capacity, required int64) bool {
+	return strings.EqualFold(dataType, "nvarchar") && (capacity < 0 || capacity >= required)
+}
+
+func (sm *SchemaManager) ensureApplicationSecretColumns(ctx context.Context) error {
+	columns, err := sm.tableColumns(ctx, "app_secrets")
+	if err != nil {
+		return fmt.Errorf("inspect application-secret schema: %w", err)
+	}
+	for column, definition := range map[string]string{"name": `VARCHAR(255)`, "updated_at": `VARCHAR(64)`} {
+		if columns[column] {
+			continue
+		}
+		if err := sm.writeExec(ctx, `ALTER TABLE app_secrets ADD COLUMN "`+column+`" `+definition); err != nil {
+			return fmt.Errorf("add application-secret column %s: %w", column, err)
+		}
+		columns[column] = true
+	}
+	if columns["key"] {
+		if err := sm.writeExec(ctx, `UPDATE app_secrets SET name = key WHERE name IS NULL OR name = ''`); err != nil {
+			return fmt.Errorf("migrate application-secret names: %w", err)
+		}
+	}
+	if columns["created_at"] {
+		if err := sm.writeExec(ctx, `UPDATE app_secrets SET updated_at = COALESCE(CAST(created_at AS VARCHAR(64)), CURRENT_TIMESTAMP) WHERE updated_at IS NULL OR updated_at = ''`); err != nil {
+			return fmt.Errorf("migrate application-secret timestamps: %w", err)
+		}
+	}
+	if columns["previous_value"] && columns["key"] && columns["expires_at"] {
+		if err := sm.migratePreviousApplicationSecrets(ctx); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (sm *SchemaManager) migratePreviousApplicationSecrets(ctx context.Context) error {
+	type previousSecret struct {
+		key, value, until string
+	}
+	previous := make([]previousSecret, 0)
+	if err := sm.appDB.Read(ctx, func(readCtx context.Context, reader dbstore.Reader) error {
+		rows, err := reader.QueryContext(readCtx, `SELECT key, previous_value, expires_at FROM app_secrets WHERE previous_value IS NOT NULL AND previous_value <> ''`)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var item previousSecret
+			if err := rows.Scan(&item.key, &item.value, &item.until); err != nil {
+				return err
+			}
+			previous = append(previous, item)
+		}
+		return rows.Err()
+	}); err != nil {
+		return fmt.Errorf("read legacy previous application secrets: %w", err)
+	}
+	for _, item := range previous {
+		name := item.key + "_previous"
+		if err := sm.insertApplicationSecretIfMissing(ctx, name, item.value); err != nil {
+			return err
+		}
+		if item.until != "" {
+			if err := sm.insertApplicationSecretIfMissing(ctx, item.key+"_previous_until", item.until); err != nil {
+				return err
+			}
+		}
+	}
+	if err := sm.writeExec(ctx, `UPDATE app_secrets SET previous_value = NULL WHERE previous_value IS NOT NULL`); err != nil {
+		return fmt.Errorf("clear migrated previous application secrets: %w", err)
+	}
+	return nil
+}
+
+func (sm *SchemaManager) insertApplicationSecretIfMissing(ctx context.Context, name, value string) error {
+	return sm.appDB.Write(ctx, func(tx *sql.Tx) error {
+		var count int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM app_secrets WHERE name = ?`, name).Scan(&count); err != nil {
+			return err
+		}
+		if count > 0 {
+			return nil
+		}
+		legacyKey, err := dbstore.ApplicationSecretsUseLegacyKey(ctx, tx)
+		if err != nil {
+			return fmt.Errorf("inspect application-secret columns: %w", err)
+		}
+		if err := dbstore.InsertApplicationSecretRow(ctx, tx, legacyKey, name, value, time.Now().UTC().Format(time.RFC3339Nano), false); err != nil {
+			return fmt.Errorf("migrate previous application secret %s: %w", name, err)
+		}
+		return nil
+	})
+}
+
+func (sm *SchemaManager) ensureSchemaIndexes(ctx context.Context, indexes []string) error {
+	for _, ddl := range indexes {
+		if err := sm.writeExec(ctx, ddl); err != nil {
+			if isIndexExistsError(err) {
+				continue
+			}
+			return fmt.Errorf("create schema index %q: %w", ddl, err)
+		}
+	}
+	if err := sm.ensureFavoriteOwnerIndex(ctx); err != nil {
+		return err
+	}
+	return sm.ensureOwnerTokenIndexes(ctx)
+}
+
+func isCreateIndexStatement(statement string) bool {
+	statement = strings.Join(strings.Fields(strings.ToUpper(strings.TrimSpace(statement))), " ")
+	return strings.HasPrefix(statement, "CREATE INDEX") || strings.HasPrefix(statement, "CREATE UNIQUE INDEX") || strings.HasPrefix(statement, "IF NOT EXISTS (SELECT 1 FROM SYS.INDEXES")
+}
+
+func (sm *SchemaManager) initializeSchemaReadCache(ctx context.Context) {
 	if sm.appDB.cache != nil {
 		cacheCtx, cacheCancel := context.WithTimeout(ctx, TimeoutBulk)
 		if err := sm.appDB.SyncReadCache(cacheCtx); err != nil {
@@ -165,8 +345,6 @@ func (sm *SchemaManager) EnsureSchema() error {
 		cacheCancel()
 		sm.appDB.EnableReadCacheWrites()
 	}
-
-	return nil
 }
 
 func (sm *SchemaManager) ensureSecurityThanksColumns(ctx context.Context) error {
@@ -174,16 +352,11 @@ func (sm *SchemaManager) ensureSecurityThanksColumns(ctx context.Context) error 
 	if err != nil {
 		return fmt.Errorf("inspect security thanks schema: %w", err)
 	}
-	for name, definition := range map[string]string{
-		"handle":  `TEXT`,
-		"visible": `BOOLEAN NOT NULL DEFAULT TRUE`,
-	} {
-		if columns[name] {
-			continue
-		}
-		if err := sm.writeExec(ctx, `ALTER TABLE security_thanks ADD COLUMN "`+name+`" `+definition); err != nil {
-			return fmt.Errorf("add security thanks column %s: %w", name, err)
-		}
+	if columns["visible"] {
+		return nil
+	}
+	if err := sm.writeExec(ctx, `ALTER TABLE security_thanks ADD COLUMN "visible" BOOLEAN NOT NULL DEFAULT TRUE`); err != nil {
+		return fmt.Errorf("add security thanks visible column: %w", err)
 	}
 	return nil
 }
@@ -216,6 +389,108 @@ func (sm *SchemaManager) ensureSecurityReportCVEColumn(ctx context.Context) erro
 	return nil
 }
 
+func (sm *SchemaManager) ensureSecurityReportWindowColumn(ctx context.Context) error {
+	columns, err := sm.tableColumns(ctx, "security_reports")
+	if err != nil {
+		return fmt.Errorf("inspect security report window schema: %w", err)
+	}
+	return sm.appDB.Write(ctx, func(tx *sql.Tx) error {
+		if !columns["id_window"] {
+			statement := `ALTER TABLE security_reports ADD COLUMN id_window BIGINT NULL`
+			if sm.driver == DriverPostgres {
+				statement = `ALTER TABLE security_reports ADD COLUMN IF NOT EXISTS id_window BIGINT NULL`
+			}
+			if _, err := tx.ExecContext(ctx, statement); err != nil && !isColumnExistsError(err) {
+				return fmt.Errorf("add security report id_window: %w", err)
+			}
+		}
+		return backfillSecurityReportWindows(ctx, tx)
+	})
+}
+
+type securityReportWindow struct {
+	trackingID string
+	createdAt  time.Time
+}
+
+func backfillSecurityReportWindows(ctx context.Context, tx *sql.Tx) error {
+	updates, err := readSecurityReportWindows(ctx, tx)
+	if err != nil {
+		return err
+	}
+	for _, update := range updates {
+		window := securityReportWindowIndex(update.createdAt)
+		if _, err := tx.ExecContext(ctx, `UPDATE security_reports SET id_window = ? WHERE tracking_id = ? AND id_window IS NULL`, window, update.trackingID); err != nil {
+			return fmt.Errorf("backfill security report %s id_window: %w", update.trackingID, err)
+		}
+	}
+	return nil
+}
+
+func readSecurityReportWindows(ctx context.Context, tx *sql.Tx) ([]securityReportWindow, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT tracking_id, created_at FROM security_reports WHERE id_window IS NULL`)
+	if err != nil {
+		return nil, fmt.Errorf("read security report creation times for id_window: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var updates []securityReportWindow
+	for rows.Next() {
+		var update securityReportWindow
+		var rawCreatedAt any
+		if err := rows.Scan(&update.trackingID, &rawCreatedAt); err != nil {
+			return nil, fmt.Errorf("read security report creation time: %w", err)
+		}
+		update.createdAt, err = parseSecurityReportCreatedAt(rawCreatedAt)
+		if err != nil {
+			return nil, fmt.Errorf("parse security report %s created_at: %w", update.trackingID, err)
+		}
+		updates = append(updates, update)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read security report creation times: %w", err)
+	}
+	return updates, nil
+}
+
+func securityReportWindowIndex(createdAt time.Time) int64 {
+	seconds := createdAt.UTC().Unix()
+	window := seconds / securityReportWindowSeconds
+	if seconds < 0 && seconds%securityReportWindowSeconds != 0 {
+		window--
+	}
+	return window
+}
+
+func parseSecurityReportCreatedAt(value any) (time.Time, error) {
+	switch typed := value.(type) {
+	case time.Time:
+		return typed.UTC(), nil
+	case int64:
+		return time.Unix(typed, 0).UTC(), nil
+	case []byte:
+		return parseSecurityReportCreatedAt(string(typed))
+	case string:
+		if seconds, err := strconv.ParseInt(typed, 10, 64); err == nil {
+			return time.Unix(seconds, 0).UTC(), nil
+		}
+		for _, layout := range []string{time.RFC3339Nano, "2006-01-02 15:04:05.999999999Z07:00", "2006-01-02 15:04:05.999999999", "2006-01-02 15:04:05", "2006-01-02"} {
+			var parsed time.Time
+			var err error
+			if strings.Contains(layout, "Z07:00") {
+				parsed, err = time.Parse(layout, typed)
+			} else {
+				parsed, err = time.ParseInLocation(layout, typed, time.UTC)
+			}
+			if err == nil {
+				return parsed.UTC(), nil
+			}
+		}
+		return time.Time{}, fmt.Errorf("unsupported timestamp format")
+	default:
+		return time.Time{}, fmt.Errorf("unsupported timestamp type %T", value)
+	}
+}
+
 func (sm *SchemaManager) ensureFavoriteOwnerColumn(ctx context.Context) error {
 	var count int
 	if err := sm.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('favorites') WHERE name = 'owner_id'`).Scan(&count); err != nil {
@@ -229,7 +504,14 @@ func (sm *SchemaManager) ensureFavoriteOwnerColumn(ctx context.Context) error {
 	if err := sm.writeExec(ctx, `UPDATE favorites SET owner_id = 'system' WHERE owner_id IS NULL`); err != nil {
 		return fmt.Errorf("assign legacy favorites to system owner: %w", err)
 	}
+	return nil
+}
+
+func (sm *SchemaManager) ensureFavoriteOwnerIndex(ctx context.Context) error {
 	if err := sm.writeExec(ctx, `CREATE INDEX IF NOT EXISTS idx_favorites_owner_id ON favorites(owner_id)`); err != nil {
+		if isIndexExistsError(err) {
+			return nil
+		}
 		return fmt.Errorf("index favorite owners: %w", err)
 	}
 	return nil
@@ -357,7 +639,7 @@ func (sm *SchemaManager) ensureOwnerTokenColumns(ctx context.Context) error {
 	if !columns["id"] {
 		return fmt.Errorf("api_tokens is missing its existing id column")
 	}
-	legacyID := !strings.EqualFold(idType, "TEXT")
+	legacyID := !isTextDatabaseType(idType)
 	definitions := map[string]string{
 		"owner_id":       `TEXT REFERENCES owners(id)`,
 		"kind":           `TEXT NOT NULL DEFAULT 'linked'`,
@@ -391,8 +673,22 @@ func (sm *SchemaManager) ensureOwnerTokenColumns(ctx context.Context) error {
 			return err
 		}
 	}
+	if sm.driver == DriverMySQL && !columns["active_primary_owner"] {
+		if err := sm.writeExec(ctx, `ALTER TABLE api_tokens ADD COLUMN active_primary_owner VARCHAR(255) GENERATED ALWAYS AS (CASE WHEN kind = 'primary' AND revoked_at IS NULL THEN owner_id ELSE NULL END) STORED`); err != nil {
+			return fmt.Errorf("add API-token active primary owner column: %w", err)
+		}
+		columns["active_primary_owner"] = true
+	}
 	if err := sm.writeExec(ctx, `UPDATE api_tokens SET scope = 'global' WHERE kind = 'primary' AND scope <> 'global'`); err != nil {
 		return fmt.Errorf("set primary API-token scope: %w", err)
+	}
+	return nil
+}
+
+func (sm *SchemaManager) ensureOwnerTokenIndexes(ctx context.Context) error {
+	_, idType, err := apiTokenColumns(ctx, sm.db)
+	if err != nil {
+		return err
 	}
 	indexes := []string{
 		`CREATE UNIQUE INDEX IF NOT EXISTS idx_api_tokens_primary ON api_tokens(owner_id) WHERE kind = 'primary' AND revoked_at IS NULL`,
@@ -401,12 +697,18 @@ func (sm *SchemaManager) ensureOwnerTokenColumns(ctx context.Context) error {
 		`CREATE INDEX IF NOT EXISTS idx_api_tokens_owner ON api_tokens(owner_id)`,
 		`CREATE INDEX IF NOT EXISTS idx_api_tokens_active ON api_tokens(revoked_at) WHERE revoked_at IS NULL`,
 	}
-	if legacyID {
+	if sm.driver == DriverMySQL {
+		indexes[0] = `CREATE UNIQUE INDEX IF NOT EXISTS idx_api_tokens_primary ON api_tokens(active_primary_owner)`
+	}
+	if !isTextDatabaseType(idType) {
 		indexes = append(indexes, `CREATE UNIQUE INDEX IF NOT EXISTS idx_api_tokens_public_id ON api_tokens(public_id) WHERE public_id IS NOT NULL`)
 	}
 	for _, ddl := range indexes {
 		if err := sm.writeExec(ctx, ddl); err != nil {
-			return fmt.Errorf("create owner-token index: %w", err)
+			if isIndexExistsError(err) {
+				continue
+			}
+			return fmt.Errorf("create owner-token index %q: %w", ddl, err)
 		}
 	}
 	return nil
@@ -496,25 +798,35 @@ func apiTokenColumns(ctx context.Context, db *sql.DB) (map[string]bool, string, 
 // SQLite and libsql share the same DDL dialect per AI.md PART 10.
 func (sm *SchemaManager) getTablesDDL() []string {
 	statements := sm.getSQLiteDDL()
+	ownerTable := -1
+	for index, statement := range statements {
+		if strings.Contains(strings.ToLower(statement), "create table if not exists owners (") {
+			ownerTable = index
+			break
+		}
+	}
+	if ownerTable > 0 {
+		owners := statements[ownerTable]
+		copy(statements[1:ownerTable+1], statements[:ownerTable])
+		statements[0] = owners
+	}
 	for index := range statements {
 		statements[index] = translateDatabaseQuery(statements[index], sm.driver)
 	}
 	return statements
 }
 
-// getSQLiteDDL returns SQLite/libsql DDL
-func (sm *SchemaManager) getSQLiteDDL() []string {
-	return []string{
-		`CREATE TABLE IF NOT EXISTS rate_limits (
+// sqliteSchemaDDL defines the SQLite/libsql schema without deleting existing data.
+var sqliteSchemaDDL = []string{
+	`CREATE TABLE IF NOT EXISTS rate_limits (
 			key TEXT PRIMARY KEY,
 			count INTEGER NOT NULL DEFAULT 1,
 			prev_count INTEGER NOT NULL DEFAULT 0,
 			window_start INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
 			updated_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now'))
 		)`,
-		`CREATE INDEX IF NOT EXISTS idx_rate_limits_window ON rate_limits(window_start)`,
-		`DROP TABLE IF EXISTS rate_limit_counters`,
-		`CREATE TABLE IF NOT EXISTS ip_blocks (
+	`CREATE INDEX IF NOT EXISTS idx_rate_limits_window ON rate_limits(window_start)`,
+	`CREATE TABLE IF NOT EXISTS ip_blocks (
 			ip TEXT PRIMARY KEY,
 			reason TEXT NOT NULL,
 			blocked_at INTEGER NOT NULL,
@@ -522,9 +834,9 @@ func (sm *SchemaManager) getSQLiteDDL() []string {
 			offense_count INTEGER NOT NULL DEFAULT 1,
 			auto_blocked INTEGER NOT NULL DEFAULT 1
 		)`,
-		`CREATE INDEX IF NOT EXISTS idx_ip_blocks_expires_at ON ip_blocks(expires_at)`,
-		// Audit log table for tracking actions
-		`CREATE TABLE IF NOT EXISTS audit_log (
+	`CREATE INDEX IF NOT EXISTS idx_ip_blocks_expires_at ON ip_blocks(expires_at)`,
+	// Audit log table for tracking actions
+	`CREATE TABLE IF NOT EXISTS audit_log (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			timestamp INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
 			level TEXT NOT NULL DEFAULT 'info',
@@ -536,18 +848,18 @@ func (sm *SchemaManager) getSQLiteDDL() []string {
 			details TEXT,
 			success INTEGER NOT NULL DEFAULT 1
 		)`,
-		`CREATE INDEX IF NOT EXISTS idx_audit_timestamp ON audit_log(timestamp)`,
-		`CREATE INDEX IF NOT EXISTS idx_audit_category ON audit_log(category)`,
-		`CREATE INDEX IF NOT EXISTS idx_audit_actor_ip ON audit_log(actor_ip)`,
-		`CREATE INDEX IF NOT EXISTS idx_audit_target ON audit_log(target_type, target_id)`,
-		`CREATE TABLE IF NOT EXISTS server_state (
+	`CREATE INDEX IF NOT EXISTS idx_audit_timestamp ON audit_log(timestamp)`,
+	`CREATE INDEX IF NOT EXISTS idx_audit_category ON audit_log(category)`,
+	`CREATE INDEX IF NOT EXISTS idx_audit_actor_ip ON audit_log(actor_ip)`,
+	`CREATE INDEX IF NOT EXISTS idx_audit_target ON audit_log(target_type, target_id)`,
+	`CREATE TABLE IF NOT EXISTS server_state (
 			key TEXT PRIMARY KEY,
 			value TEXT NOT NULL,
 			updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 		)`,
 
-		// Settings table for runtime config
-		`CREATE TABLE IF NOT EXISTS settings (
+	// Settings table for runtime config
+	`CREATE TABLE IF NOT EXISTS settings (
 			key TEXT PRIMARY KEY,
 			value TEXT,
 			type TEXT DEFAULT 'string',
@@ -555,8 +867,8 @@ func (sm *SchemaManager) getSQLiteDDL() []string {
 			updated_by TEXT
 		)`,
 
-		// Scheduler task state per AI.md PART 10 / PART 18.
-		`CREATE TABLE IF NOT EXISTS scheduler_tasks (
+	// Scheduler task state per AI.md PART 10 / PART 18.
+	`CREATE TABLE IF NOT EXISTS scheduler_tasks (
 			id TEXT PRIMARY KEY,
 			name TEXT NOT NULL,
 			enabled INTEGER NOT NULL DEFAULT 1,
@@ -571,8 +883,8 @@ func (sm *SchemaManager) getSQLiteDDL() []string {
 			locked_at INTEGER
 		)`,
 
-		// Scheduler execution history per AI.md PART 10 / PART 18.
-		`CREATE TABLE IF NOT EXISTS scheduler_history (
+	// Scheduler execution history per AI.md PART 10 / PART 18.
+	`CREATE TABLE IF NOT EXISTS scheduler_history (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			task_id TEXT NOT NULL REFERENCES scheduler_tasks(id),
 			started_at INTEGER NOT NULL,
@@ -581,9 +893,9 @@ func (sm *SchemaManager) getSQLiteDDL() []string {
 			error TEXT,
 			duration_ms INTEGER
 		)`,
-		`CREATE INDEX IF NOT EXISTS idx_scheduler_history_task ON scheduler_history(task_id)`,
-		`CREATE INDEX IF NOT EXISTS idx_scheduler_history_started ON scheduler_history(started_at)`,
-		`CREATE TABLE IF NOT EXISTS update_check_state (
+	`CREATE INDEX IF NOT EXISTS idx_scheduler_history_task ON scheduler_history(task_id)`,
+	`CREATE INDEX IF NOT EXISTS idx_scheduler_history_started ON scheduler_history(started_at)`,
+	`CREATE TABLE IF NOT EXISTS update_check_state (
 			id TEXT PRIMARY KEY,
 			channel TEXT NOT NULL,
 			current_version TEXT NOT NULL,
@@ -592,36 +904,34 @@ func (sm *SchemaManager) getSQLiteDDL() []string {
 			checked_at INTEGER NOT NULL
 		)`,
 
-		// App secrets table per AI.md PART 11
-		// Stores installation_secret, cookie_signing_key, csrf_token_secret
-		`CREATE TABLE IF NOT EXISTS app_secrets (
-			key TEXT PRIMARY KEY,
+	// App secrets table per AI.md PART 11
+	// Stores installation_secret, cookie_signing_key, csrf_token_secret
+	`CREATE TABLE IF NOT EXISTS app_secrets (
+			name TEXT PRIMARY KEY,
 			value TEXT NOT NULL,
-			created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-			rotated_at DATETIME,
-			expires_at DATETIME,
-			previous_value TEXT
+			updated_at TEXT NOT NULL
 		)`,
-		`CREATE TABLE IF NOT EXISTS token_view_nonces (
+	`CREATE UNIQUE INDEX IF NOT EXISTS idx_app_secrets_name ON app_secrets(name)`,
+	`CREATE TABLE IF NOT EXISTS token_view_nonces (
 			nonce TEXT PRIMARY KEY,
 			expires_at INTEGER NOT NULL
 		)`,
-		// Remote snapshot restore uses this lease to pause ordinary writes while
-		// it copies the archive in bounded transactions.
-		`CREATE TABLE IF NOT EXISTS restore_seed_locks (
+	// Remote snapshot restore uses this lease to pause ordinary writes while
+	// it copies the archive in bounded transactions.
+	`CREATE TABLE IF NOT EXISTS restore_seed_locks (
 			lock_id TEXT PRIMARY KEY,
 			lease_until DATETIME NOT NULL
 		)`,
-		`CREATE TABLE IF NOT EXISTS captcha_challenges (
+	`CREATE TABLE IF NOT EXISTS captcha_challenges (
 			id VARCHAR(32) PRIMARY KEY,
 			answer_hash VARCHAR(64) NOT NULL,
 			expires_at TIMESTAMP NOT NULL
 		)`,
-		`CREATE INDEX IF NOT EXISTS idx_captcha_challenges_expires ON captcha_challenges(expires_at)`,
+	`CREATE INDEX IF NOT EXISTS idx_captcha_challenges_expires ON captcha_challenges(expires_at)`,
 
-		// Notifications table per AI.md PART 17
-		// Stores notification center history (toast/banner are real-time only)
-		`CREATE TABLE IF NOT EXISTS notifications (
+	// Notifications table per AI.md PART 17
+	// Stores notification center history (toast/banner are real-time only)
+	`CREATE TABLE IF NOT EXISTS notifications (
 			id TEXT PRIMARY KEY,
 			type TEXT NOT NULL,
 			title TEXT NOT NULL,
@@ -632,10 +942,10 @@ func (sm *SchemaManager) getSQLiteDDL() []string {
 			details TEXT
 		)`,
 
-		// PGP keypair metadata per AI.md PART 12 "GPG Keypair Management".
-		// The keys themselves live on disk under {config_dir}/security/; this
-		// table stores only metadata. Single logical row (id=1).
-		`CREATE TABLE IF NOT EXISTS pgp_keypair (
+	// PGP keypair metadata per AI.md PART 12 "GPG Keypair Management".
+	// The keys themselves live on disk under {config_dir}/security/; this
+	// table stores only metadata. Single logical row (id=1).
+	`CREATE TABLE IF NOT EXISTS pgp_keypair (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			fingerprint TEXT NOT NULL,
 			created_at DATETIME NOT NULL,
@@ -644,15 +954,24 @@ func (sm *SchemaManager) getSQLiteDDL() []string {
 			keyservers_published TEXT DEFAULT '[]',
 			revoked INTEGER DEFAULT 0
 		)`,
+	`CREATE TABLE IF NOT EXISTS security_pgp_key_metadata (
+			id INTEGER PRIMARY KEY CHECK (id = 1),
+			fingerprint VARCHAR(40) NOT NULL,
+			created_at TIMESTAMP NOT NULL,
+			expires_at TIMESTAMP,
+			last_rotated_at TIMESTAMP,
+			keyservers_published TEXT NOT NULL DEFAULT '[]',
+			revoked BOOLEAN NOT NULL DEFAULT FALSE
+		)`,
 
-		// Security reports table per AI.md PART 11 "Security Reports —
-		// Coordinated Disclosure Pipeline". Tracking metadata only; the
-		// report body is encrypted at rest (PGP if a keypair exists, else
-		// AES-256-GCM under server.security.encryption_key) and plaintext is
-		// NEVER persisted. No admin web UI/API exists for this table per
-		// PART 11 "Security Administration" — status/comments are set by
-		// out-of-band maintainer tooling.
-		`CREATE TABLE IF NOT EXISTS security_reports (
+	// Security reports table per AI.md PART 11 "Security Reports —
+	// Coordinated Disclosure Pipeline". Tracking metadata only; the
+	// report body is encrypted at rest (PGP if a keypair exists, else
+	// AES-256-GCM under security.encryption_key) and plaintext is
+	// NEVER persisted. No admin web UI/API exists for this table per
+	// PART 11 "Security Administration" — status/comments are set by
+	// out-of-band maintainer tooling.
+	`CREATE TABLE IF NOT EXISTS security_reports (
 			tracking_id VARCHAR(32) PRIMARY KEY,
 			id_window BIGINT NOT NULL,
 			severity VARCHAR(16) NOT NULL,
@@ -660,7 +979,7 @@ func (sm *SchemaManager) getSQLiteDDL() []string {
 			status VARCHAR(16) NOT NULL DEFAULT 'received',
 			body_enc BLOB NOT NULL,
 			body_alg VARCHAR(16) NOT NULL,
-			contact_enc BLOB,
+			contact_enc BLOB NOT NULL,
 			researcher_language VARCHAR(255) NOT NULL DEFAULT 'en',
 			credit_pref VARCHAR(8) NOT NULL DEFAULT 'no',
 			credit_name VARCHAR(100),
@@ -674,22 +993,21 @@ func (sm *SchemaManager) getSQLiteDDL() []string {
 			updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
 			closed_at TIMESTAMP
 		)`,
-		`CREATE INDEX IF NOT EXISTS idx_security_reports_status ON security_reports(status, created_at)`,
-		`CREATE TABLE IF NOT EXISTS security_thanks (
+	`CREATE INDEX IF NOT EXISTS idx_security_reports_status ON security_reports(status, created_at)`,
+	`CREATE TABLE IF NOT EXISTS security_thanks (
 			tracking_id VARCHAR(32) PRIMARY KEY,
 			credit VARCHAR(120) NOT NULL,
-			handle VARCHAR(120),
 			visible BOOLEAN NOT NULL DEFAULT TRUE,
 			severity VARCHAR(16) NOT NULL,
 			disclosed_on DATE NOT NULL
 		)`,
 
-		// Favorites table per AI.md PART 16 progressive-enhancement rule
-		// ("core functionality MUST work without JS") and PART 32's
-		// cookie-vs-localStorage split (cookies are server-read/authoritative;
-		// localStorage is JS-only, never load-bearing). owner_id binds each
-		// favorite to its anonymous primary-token owner.
-		`CREATE TABLE IF NOT EXISTS favorites (
+	// Favorites table per AI.md PART 16 progressive-enhancement rule
+	// ("core functionality MUST work without JS") and PART 32's
+	// cookie-vs-localStorage split (cookies are server-read/authoritative;
+	// localStorage is JS-only, never load-bearing). owner_id binds each
+	// favorite to its anonymous primary-token owner.
+	`CREATE TABLE IF NOT EXISTS favorites (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			owner_id TEXT NOT NULL REFERENCES owners(id),
 			visitor_id TEXT NOT NULL,
@@ -703,28 +1021,32 @@ func (sm *SchemaManager) getSQLiteDDL() []string {
 			UNIQUE(visitor_id, url)
 		)`,
 
-		`CREATE INDEX IF NOT EXISTS idx_favorites_visitor_id ON favorites(visitor_id)`,
+	`CREATE INDEX IF NOT EXISTS idx_favorites_visitor_id ON favorites(visitor_id)`,
 
-		// API tokens per AI.md PART 11: token_hash stores the SHA-256 digest;
-		// token_enc stores the AES-256-GCM encrypted raw owner token for reveal.
-		// The operator server.token is never stored in this table.
-		ownerTokenTableDDL("api_tokens"),
+	// API tokens per AI.md PART 11: token_hash stores the SHA-256 digest;
+	// token_enc stores the AES-256-GCM encrypted raw owner token for reveal.
+	// The operator server.token is never stored in this table.
+	ownerTokenTableDDL("api_tokens"),
 
-		`CREATE TABLE IF NOT EXISTS owners (
+	`CREATE TABLE IF NOT EXISTS owners (
 			id TEXT PRIMARY KEY,
 			created_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
 			last_seen_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now'))
 		)`,
-		`CREATE TABLE IF NOT EXISTS health_stats (
+	`CREATE TABLE IF NOT EXISTS health_stats (
 			name TEXT PRIMARY KEY,
 			value INTEGER NOT NULL DEFAULT 0,
 			updated_at INTEGER NOT NULL DEFAULT 0
 		)`,
-		`CREATE TABLE IF NOT EXISTS health_request_buckets (
+	`CREATE TABLE IF NOT EXISTS health_request_buckets (
 			bucket_hour INTEGER PRIMARY KEY,
 			request_count INTEGER NOT NULL DEFAULT 0
 		)`,
-	}
+}
+
+// getSQLiteDDL returns a copy so driver translation cannot mutate the shared schema.
+func (sm *SchemaManager) getSQLiteDDL() []string {
+	return append([]string(nil), sqliteSchemaDDL...)
 }
 
 // GetAppDatabase returns the transaction-aware database store for service
@@ -792,6 +1114,22 @@ func (sm *SchemaManager) GetMigrationStatus() ([]map[string]interface{}, error) 
 }
 
 func (sm *SchemaManager) migrateSchedulerSchema(ctx context.Context) error {
+	if err := sm.renameSchedulerSchemaColumns(ctx); err != nil {
+		return err
+	}
+	if err := sm.ensureSchedulerColumns(ctx); err != nil {
+		return err
+	}
+	if err := sm.normalizeSchedulerTimestamps(ctx); err != nil {
+		return err
+	}
+	if err := sm.normalizeSchedulerStatuses(ctx); err != nil {
+		return err
+	}
+	return sm.copyLegacySchedulerTables(ctx)
+}
+
+func (sm *SchemaManager) renameSchedulerSchemaColumns(ctx context.Context) error {
 	if err := sm.renameSchedulerColumns(ctx, "scheduler_tasks", map[string]string{
 		"task_id":     "id",
 		"task_name":   "name",
@@ -805,8 +1143,12 @@ func (sm *SchemaManager) migrateSchedulerSchema(ctx context.Context) error {
 	}); err != nil {
 		return err
 	}
-	if err := sm.ensureSchedulerColumns(ctx); err != nil {
-		return err
+	return nil
+}
+
+func (sm *SchemaManager) normalizeSchedulerTimestamps(ctx context.Context) error {
+	if sm.driver != DriverSQLite && sm.driver != DriverLibSQL {
+		return nil
 	}
 	for _, column := range []struct{ table, name string }{
 		{"scheduler_tasks", "last_run"}, {"scheduler_tasks", "next_run"},
@@ -816,6 +1158,10 @@ func (sm *SchemaManager) migrateSchedulerSchema(ctx context.Context) error {
 			return fmt.Errorf("normalize scheduler timestamp %s.%s: %w", column.table, column.name, err)
 		}
 	}
+	return nil
+}
+
+func (sm *SchemaManager) normalizeSchedulerStatuses(ctx context.Context) error {
 	for _, table := range []string{"scheduler_tasks", "scheduler_history"} {
 		column := "last_status"
 		if table == "scheduler_history" {
@@ -824,9 +1170,6 @@ func (sm *SchemaManager) migrateSchedulerSchema(ctx context.Context) error {
 		if err := sm.writeExec(ctx, `UPDATE "`+table+`" SET "`+column+`" = 'failed' WHERE lower("`+column+`") = 'failure'`); err != nil {
 			return fmt.Errorf("normalize scheduler status %s.%s: %w", table, column, err)
 		}
-	}
-	if err := sm.copyLegacySchedulerTables(ctx); err != nil {
-		return err
 	}
 	return nil
 }
@@ -936,42 +1279,58 @@ func (sm *SchemaManager) copyLegacySchedulerTables(ctx context.Context) error {
 	}
 	return sm.appDB.Write(ctx, func(tx *sql.Tx) error {
 		if legacyTasks {
-			lastRun := legacyUnixColumn(taskColumns, "last_run")
-			nextRun := legacyUnixColumn(taskColumns, "next_run")
-			lastStatus := legacyColumn(taskColumns, "last_result", "NULL")
-			lastError := legacyColumn(taskColumns, "last_error", "NULL")
-			runCount := legacyColumn(taskColumns, "run_count", "0")
-			failCount := legacyColumn(taskColumns, "fail_count", "0")
-			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO scheduler_tasks
-			(id, name, enabled, schedule, last_run, last_status, last_error, next_run, run_count, fail_count)
-			SELECT id, name, COALESCE(enabled, 1), schedule, `+lastRun+`,
-			CASE lower(COALESCE(`+lastStatus+`, '')) WHEN 'failure' THEN 'failed' ELSE `+lastStatus+` END,
-			`+lastError+`, `+nextRun+`, COALESCE(`+runCount+`, 0), COALESCE(`+failCount+`, 0)
-			FROM scheduled_tasks`); err != nil {
-				return fmt.Errorf("copy legacy scheduler tasks: %w", err)
+			if err := sm.copyLegacySchedulerTasks(ctx, tx, taskColumns); err != nil {
+				return err
 			}
 		}
 		if legacyHistory {
-			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO scheduler_tasks(id, name, enabled, schedule)
-			SELECT DISTINCT h.task_id, h.task_id, 0, '' FROM task_history h
-			WHERE NOT EXISTS (SELECT 1 FROM scheduler_tasks t WHERE t.id = h.task_id)`); err != nil {
-				return fmt.Errorf("preserve scheduler history task references: %w", err)
-			}
-			startedAt := legacyUnixColumn(historyColumns, "start_time")
-			finishedAt := legacyUnixColumn(historyColumns, "end_time")
-			status := legacyColumn(historyColumns, "result", "'failed'")
-			errorText := legacyColumn(historyColumns, "error", "NULL")
-			duration := legacyColumn(historyColumns, "duration_ms", "NULL")
-			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO scheduler_history
-			(id, task_id, started_at, finished_at, status, error, duration_ms)
-			SELECT id, task_id, `+startedAt+`, `+finishedAt+`,
-			CASE lower(COALESCE(`+status+`, 'failed')) WHEN 'failure' THEN 'failed' ELSE `+status+` END,
-			`+errorText+`, `+duration+` FROM task_history`); err != nil {
-				return fmt.Errorf("copy legacy scheduler history: %w", err)
+			if err := sm.copyLegacySchedulerHistory(ctx, tx, historyColumns); err != nil {
+				return err
 			}
 		}
 		return nil
 	})
+}
+
+func (sm *SchemaManager) copyLegacySchedulerTasks(ctx context.Context, tx *sql.Tx, columns map[string]bool) error {
+	lastRun := legacyUnixColumn(columns, "last_run")
+	nextRun := legacyUnixColumn(columns, "next_run")
+	lastStatus := legacyColumn(columns, "last_result", "NULL")
+	lastError := legacyColumn(columns, "last_error", "NULL")
+	runCount := legacyColumn(columns, "run_count", "0")
+	failCount := legacyColumn(columns, "fail_count", "0")
+	_, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO scheduler_tasks
+		(id, name, enabled, schedule, last_run, last_status, last_error, next_run, run_count, fail_count)
+		SELECT id, name, COALESCE(enabled, 1), schedule, `+lastRun+`,
+		CASE lower(COALESCE(`+lastStatus+`, '')) WHEN 'failure' THEN 'failed' ELSE `+lastStatus+` END,
+		`+lastError+`, `+nextRun+`, COALESCE(`+runCount+`, 0), COALESCE(`+failCount+`, 0)
+		FROM scheduled_tasks`)
+	if err != nil {
+		return fmt.Errorf("copy legacy scheduler tasks: %w", err)
+	}
+	return nil
+}
+
+func (sm *SchemaManager) copyLegacySchedulerHistory(ctx context.Context, tx *sql.Tx, columns map[string]bool) error {
+	if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO scheduler_tasks(id, name, enabled, schedule)
+		SELECT DISTINCT h.task_id, h.task_id, 0, '' FROM task_history h
+		WHERE NOT EXISTS (SELECT 1 FROM scheduler_tasks t WHERE t.id = h.task_id)`); err != nil {
+		return fmt.Errorf("preserve scheduler history task references: %w", err)
+	}
+	startedAt := legacyUnixColumn(columns, "start_time")
+	finishedAt := legacyUnixColumn(columns, "end_time")
+	status := legacyColumn(columns, "result", "'failed'")
+	errorText := legacyColumn(columns, "error", "NULL")
+	duration := legacyColumn(columns, "duration_ms", "NULL")
+	_, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO scheduler_history
+		(id, task_id, started_at, finished_at, status, error, duration_ms)
+		SELECT id, task_id, `+startedAt+`, `+finishedAt+`,
+		CASE lower(COALESCE(`+status+`, 'failed')) WHEN 'failure' THEN 'failed' ELSE `+status+` END,
+		`+errorText+`, `+duration+` FROM task_history`)
+	if err != nil {
+		return fmt.Errorf("copy legacy scheduler history: %w", err)
+	}
+	return nil
 }
 
 func legacyColumn(columns map[string]bool, name, fallback string) string {
@@ -1024,14 +1383,51 @@ func (sm *SchemaManager) RollbackMigration() error {
 
 // isColumnExistsError checks whether an error indicates a column already exists.
 // Per AI.md PART 10: Used with ALTER TABLE ADD COLUMN to make schema updates idempotent.
-// Covers SQLite/libsql ("duplicate column", "already exists").
+// Uses SQLite/libSQL messages and remote-driver error codes from PART 10.
 func isColumnExistsError(err error) bool {
 	if err == nil {
 		return false
 	}
+	var postgresError *pgconn.PgError
+	if errors.As(err, &postgresError) && postgresError.Code == "42701" {
+		return true
+	}
+	var mysqlError *mysql.MySQLError
+	if errors.As(err, &mysqlError) && mysqlError.Number == 1060 {
+		return true
+	}
+	var sqlServerError *mssql.Error
+	if errors.As(err, &sqlServerError) && sqlServerError.Number == 2705 {
+		return true
+	}
 	msg := err.Error()
 	return strings.Contains(msg, "duplicate column") ||
 		strings.Contains(msg, "already exists")
+}
+
+func isTextDatabaseType(value string) bool {
+	value = strings.ToLower(strings.TrimSpace(value))
+	return value == "text" || strings.HasPrefix(value, "varchar") || strings.HasPrefix(value, "nvarchar") || value == "character varying" || value == "charactervarying"
+}
+
+func isIndexExistsError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var postgresError *pgconn.PgError
+	if errors.As(err, &postgresError) && postgresError.Code == "42P07" {
+		return true
+	}
+	var mysqlError *mysql.MySQLError
+	if errors.As(err, &mysqlError) && mysqlError.Number == 1061 {
+		return true
+	}
+	var sqlServerError *mssql.Error
+	if errors.As(err, &sqlServerError) && sqlServerError.Number == 1913 {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "already exists") || strings.Contains(msg, "duplicate index")
 }
 
 // isSerializationError checks whether an error is a database serialization / lock conflict.

@@ -1694,7 +1694,7 @@ func (s *Scheduler) DisableTask(taskID string) error {
 func criticalSchedulerTask(taskID string) bool {
 	switch taskID {
 	case "ssl_renewal", "security_cleanup", "keyserver_retry", "token_cleanup", "ip_block_cleanup",
-		"log_rotation", "healthcheck_self", "health_probe", "tor_health", "i2p_health":
+		"cookie_key_rotation", "log_rotation", "healthcheck_self", "health_probe", "tor_health", "i2p_health":
 		return true
 	default:
 		return false
@@ -1852,6 +1852,8 @@ type BuiltinTaskFuncs struct {
 	CVEUpdate TaskFunc
 	// token.cleanup - Every 15 minutes, remove expired tokens
 	TokenCleanup TaskFunc
+	// cookie_key_rotation - Daily, rotate the cookie signing key after 90 days.
+	CookieKeyRotation TaskFunc
 	// IP block cleanup - Every minute, release expired temporary blocks.
 	IPBlockCleanup TaskFunc
 	// log.rotation - Daily, rotate and compress logs
@@ -1893,6 +1895,7 @@ func (s *Scheduler) RegisterBuiltinTasks(funcs BuiltinTaskFuncs) error {
 		{"blocklist_update", "Blocklist Update", "Download and update IP/domain blocklists", "0 4 * * *", funcs.BlocklistUpdate},
 		{"cve_update", "CVE Database Update", "Download and update CVE/security vulnerability databases", "0 5 * * *", funcs.CVEUpdate},
 		{"token_cleanup", "Token Cleanup", "Remove expired API tokens and reset tokens", "@every 15m", funcs.TokenCleanup},
+		{"cookie_key_rotation", "Cookie Signing Key Rotation", "Rotate the cookie signing key once it is 90 days old", "20 3 * * *", funcs.CookieKeyRotation},
 		{"ip_block_cleanup", "IP Block Cleanup", "Lift temporary IP blocks whose duration has expired", "@every 1m", funcs.IPBlockCleanup},
 		{"log_rotation", "Log Rotation", "Rotate and compress old log files", "0 0 * * *", funcs.LogRotation},
 		{"backup_daily", "Daily Backup", "Create daily full backup of configuration and databases", "0 2 * * *", funcs.BackupDaily},

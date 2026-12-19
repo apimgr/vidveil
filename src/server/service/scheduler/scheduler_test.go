@@ -873,7 +873,10 @@ func TestDisableTask_RejectsRequiredBuiltIn(t *testing.T) {
 	if err := s.RegisterTask("health_probe", "Health Probe", "required", "@every 30s", noop); err != nil {
 		t.Fatal(err)
 	}
-	for _, taskID := range []string{"healthcheck_self", "health_probe"} {
+	if err := s.RegisterTask("cookie_key_rotation", "Cookie Key Rotation", "required", "20 3 * * *", noop); err != nil {
+		t.Fatal(err)
+	}
+	for _, taskID := range []string{"healthcheck_self", "health_probe", "cookie_key_rotation"} {
 		if err := s.DisableTask(taskID); err == nil {
 			t.Errorf("DisableTask accepted required task %q", taskID)
 		}

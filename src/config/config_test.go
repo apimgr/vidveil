@@ -120,6 +120,9 @@ func TestDefaultScheduleConfig(t *testing.T) {
 	if schedule.Tasks["health_probe"].Schedule != "@every 30s" || !schedule.Tasks["health_probe"].Enabled {
 		t.Fatalf("health probe schedule = %+v", schedule.Tasks["health_probe"])
 	}
+	if schedule.Tasks["cookie_key_rotation"].Schedule != "20 3 * * *" || !schedule.Tasks["cookie_key_rotation"].Enabled {
+		t.Fatalf("cookie key rotation schedule = %+v", schedule.Tasks["cookie_key_rotation"])
+	}
 	if !schedule.Tasks["geoip_update"].RetryOnFail || schedule.Tasks["geoip_update"].RetryDelay != "1h" {
 		t.Fatalf("geoip retry defaults = %+v", schedule.Tasks["geoip_update"])
 	}

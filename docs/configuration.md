@@ -953,7 +953,7 @@ shorter `@every` intervals to prevent busy loops.
 | `scheduler.tor_health.schedule` | string | `"@every 10m"` | No | Cron expression or `@every {duration}` |
 | `scheduler.timezone` | string | `America/New_York` | No | Timezone of scheduled tasks |
 | `scheduler.catch_up_window` | string | `1h` | No | Catch-up window |
-| `scheduler.cookie_key_rotation.schedule` | string | `"20 3 * * *"` | No | Cron expression or `@every {duration}` |
+| `scheduler.cookie_key_rotation.schedule` | string | `"20 3 * * *"` | No | Required task; checks daily whether `cookie_signing_key` is at least 90 days old, retaining the previous key for seven days. The schedule can be changed, but the task cannot be disabled. |
 | `scheduler.update_check.schedule` | string | `"0 6 * * *"` | No | Cron expression or `@every {duration}` |
 | `scheduler.update_check.enabled` | boolean | `true` | No | Run the update check task |
 | `scheduler.public_ip_refresh.schedule` | string | `"@every 12h"` | No | Cron expression or `@every {duration}` |

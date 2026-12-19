@@ -1485,9 +1485,26 @@ func replaceAccessLogFields(custom, method, path, proto, remoteAddr, referer, us
 //   - result: "success" or "failure"
 //   - details: additional event-specific fields (sensitive values auto-redacted)
 func (l *AppLogger) Audit(event, actorID, actorType, actorIP, result string, details map[string]interface{}) {
+	if l == nil {
+		return
+	}
+	if _, ok := l.outputs["audit"]; !ok {
+		return
+	}
+	if err := l.AuditWithError(event, actorID, actorType, actorIP, result, details); err != nil {
+		fmt.Fprintf(os.Stderr, "audit.log write failed: %v\n", err)
+	}
+}
+
+// AuditWithError appends an audit event and reports failures to callers that
+// must retain a durable retry marker until the event is recorded.
+func (l *AppLogger) AuditWithError(event, actorID, actorType, actorIP, result string, details map[string]interface{}) error {
+	if l == nil {
+		return fmt.Errorf("audit logger is unavailable")
+	}
 	w, ok := l.outputs["audit"]
 	if !ok {
-		return
+		return fmt.Errorf("audit output is not configured")
 	}
 	l.mu.Lock()
 	if l.auditPrevious == "" {
@@ -1497,17 +1514,18 @@ func (l *AppLogger) Audit(event, actorID, actorType, actorIP, result string, det
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "audit.log entry preparation failed: %v\n", err)
 		l.mu.Unlock()
-		return
+		return err
 	}
 	if err := l.appendAuditEntry(w, data); err != nil {
 		fmt.Fprintf(os.Stderr, "audit.log append failed: %v\n", err)
 		l.mu.Unlock()
-		return
+		return err
 	}
 	l.enqueueRemote(LevelInfo, "audit", "audit event: "+event, map[string]interface{}{"event": event, "result": entry.Result, "actor_type": entry.Actor.Type, "actor_id": entry.Actor.ID, "details": entry.Details}, time.Now())
 	mirror := l.auditMirror
 	l.mu.Unlock()
 	l.finishAuditEntry(entry, event, mirror)
+	return nil
 }
 
 func (l *AppLogger) prepareAuditEntry(event, actorID, actorType, actorIP, result string, details map[string]interface{}) (AuditEntry, []byte, error) {

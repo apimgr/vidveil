@@ -4,6 +4,9 @@ Started: 2026-12-02
 
 ## Verification Update: 2026-12-19 (current continuation)
 
+- [x] Implemented the AI.md PART 11/18 `cookie_key_rotation` requirement: the required daily task defaults to 03:20, honors schedule overrides, rotates only keys at least 90 days old, retains the previous key for seven days, and defers while a previous key remains or the remote database is degraded. Rotation and its durable pending-audit marker commit together; audit-write failures keep the marker for recovery. The event uses `actor.type: system` and `source: scheduler` per the PART 11 audit format. AI.md's conflicting “actor scheduler” wording is recorded in `/root/Projects/github/apimgr/TODO.API.md`.
+- [x] After this change, the wrapped full `make test DOCKER_TIMEOUT=7200 DOCKER_MEM=8g DOCKER_CPUS=8` passed at 68.2% coverage, including govulncheck, all Go packages, Docker/Tor integration, 153/153 content-negotiation checks, and 79/79 completion checks. The wrapped full `golangci-lint run ./...` passed with 0 issues.
+- [x] Strict MkDocs passed. `make build`, `make release`, and `make docker` passed for all eight platforms and the local image/runtime contract; SHA-256 and SHA-512 manifests each verified all 18 release assets.
 - [x] After the locale fallback/config reload, SSL certificate priority, and Tor duplicate-start changes, the wrapped full `make test DOCKER_TIMEOUT=7200 DOCKER_MEM=8g DOCKER_CPUS=8` passed at 68.2% coverage. Govulncheck found no reachable vulnerabilities; all Go packages, 153/153 content-negotiation checks, 80/80 completion checks, and Docker integration including healthy Tor passed.
 - [x] The wrapped browser E2E suite passed in 187.336s, including SSR/no-JavaScript flows, security headers, and the dark/light accessibility matrix across public and server pages at 320, 768, and 1280 pixels.
 - [x] The strict MkDocs build passed with the current `docs/requirements.txt` and `mkdocs.yml`.
@@ -11,7 +14,7 @@ Started: 2026-12-02
 - [x] The current code review confirmed the translator fallback reads are synchronized. It also surfaced an AI.md-only conflict: the detailed middleware example skips unsupported language cookies, while the separate `LangFromRequest` example returns English. Current web middleware follows its detailed implementation example; the conflict is recorded in `/root/Projects/github/apimgr/TODO.API.md` without changing AI.md.
 - [x] Pushed the current alignment batch to `main` as `9289a8c4119b`; the Docs workflow passed for that commit.
 - [x] For `9289a8c4119b`, GitHub Docs, CI (test, lint, build, workflow-policy, secret, vulnerability, and image scans), Devel Build, and Docker Build passed. Docker Build completed both devel and standard image contracts successfully.
-- [ ] The exhaustive source/config/client/docs/server-page audit and native GUI resize interaction remain open in `TODO.AI.md`; all provider CI checks for the current application commit have passed.
+- [ ] The exhaustive source/config/client/docs/server-page audit and native GUI resize interaction remain open in `TODO.AI.md`. All provider CI checks for application commit `9289a8c4119b` and the manually dispatched CI run for tracking commit `cc80f74028f5` passed.
 
 ## Verification Update: 2026-12-18 (current alignment continuation)
 

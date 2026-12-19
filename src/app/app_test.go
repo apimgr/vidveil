@@ -28,6 +28,7 @@ import (
 	"github.com/apimgr/vidveil/src/server/service/maintenance"
 	"github.com/apimgr/vidveil/src/server/service/pgp"
 	"github.com/apimgr/vidveil/src/server/service/scheduler"
+	"github.com/apimgr/vidveil/src/server/service/secret"
 	"github.com/apimgr/vidveil/src/server/service/system"
 	_ "modernc.org/sqlite"
 )
@@ -166,10 +167,11 @@ func TestApplySchedulerConfig(t *testing.T) {
 	appConfig := config.DefaultAppConfig()
 	appConfig.Server.Schedule.Timezone = "Asia/Tokyo"
 	appConfig.Server.Schedule.Tasks = map[string]config.ScheduleTaskConfig{
-		"configured":       {Schedule: "@every 2h", Enabled: true, RetryOnFail: true, RetryDelay: "1h"},
-		"database_check":   {Schedule: "@every 3m", Enabled: true},
-		"backup_hourly":    {Schedule: "@hourly", Enabled: false},
-		"security_cleanup": {Schedule: "30 3 * * *", Enabled: false},
+		"configured":          {Schedule: "@every 2h", Enabled: true, RetryOnFail: true, RetryDelay: "1h"},
+		"database_check":      {Schedule: "@every 3m", Enabled: true},
+		"backup_hourly":       {Schedule: "@hourly", Enabled: false},
+		"security_cleanup":    {Schedule: "30 3 * * *", Enabled: false},
+		"cookie_key_rotation": {Schedule: "@every 6h", Enabled: false},
 	}
 	sched := scheduler.NewScheduler()
 	if err := sched.RegisterTask("configured", "Configured", "test", "@every 1h", func(context.Context) error { return nil }); err != nil {
@@ -182,6 +184,9 @@ func TestApplySchedulerConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := sched.RegisterTask("security_cleanup", "Security Cleanup", "test", "30 3 * * *", func(context.Context) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := sched.RegisterTask("cookie_key_rotation", "Cookie Key Rotation", "test", "20 3 * * *", func(context.Context) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	applySchedulerConfig(sched, appConfig, nil)
@@ -213,8 +218,95 @@ func TestApplySchedulerConfig(t *testing.T) {
 	if !securityCleanup.Enabled {
 		t.Fatal("required security_cleanup task was disabled by config")
 	}
+	cookieRotation, err := sched.GetTask("cookie_key_rotation")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cookieRotation.Schedule != "@every 6h" || !cookieRotation.Enabled {
+		t.Fatalf("cookie key rotation task = %#v, want configured schedule and enabled state", cookieRotation)
+	}
 	if got := configured.NextRun.Location().String(); got != "Asia/Tokyo" {
 		t.Fatalf("timezone = %q, want Asia/Tokyo", got)
+	}
+}
+
+func TestCookieKeyRotationTaskRotatesAgedKeyAndAudits(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	schema, err := database.NewSchemaManager(filepath.Join(dir, "server.db"))
+	if err != nil {
+		t.Fatalf("open schema: %v", err)
+	}
+	if err := schema.EnsureSchema(); err != nil {
+		t.Fatalf("ensure schema: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := schema.Close(); err != nil {
+			t.Errorf("close schema: %v", err)
+		}
+	})
+	store := schema.GetAppDatabase()
+	secrets := secret.NewManager(store)
+	if err := secrets.EnsureSecrets(ctx); err != nil {
+		t.Fatalf("ensure secrets: %v", err)
+	}
+	previous, err := secrets.Get(ctx, secret.CookieSigningKey)
+	if err != nil {
+		t.Fatalf("get original cookie key: %v", err)
+	}
+	if _, err := store.ExecContext(ctx, `UPDATE app_secrets SET updated_at = ? WHERE name = ?`, time.Now().Add(-91*24*time.Hour).UTC().Format(time.RFC3339Nano), string(secret.CookieSigningKey)); err != nil {
+		t.Fatalf("age cookie key: %v", err)
+	}
+	appConfig := config.DefaultAppConfig()
+	auditPath := filepath.Join(dir, "audit.log")
+	appConfig.Server.Logs.Audit.Enabled = true
+	appConfig.Server.Logs.Audit.Filename = auditPath
+	logger, err := logging.NewAppLogger(appConfig)
+	if err != nil {
+		t.Fatalf("create audit logger: %v", err)
+	}
+	defer logger.Close()
+	if err := cookieKeyRotationTask(schedulerStartupDeps{store: store, logger: logger})(ctx); err != nil {
+		t.Fatalf("run cookie key rotation task: %v", err)
+	}
+	valid, err := secrets.ValidateWithPrevious(ctx, secret.CookieSigningKey, previous)
+	if err != nil || !valid {
+		t.Fatalf("previous key validation = %v, %v; want true, nil", valid, err)
+	}
+	audit, err := os.ReadFile(auditPath)
+	if err != nil {
+		t.Fatalf("read audit log: %v", err)
+	}
+	for _, value := range []string{"security.cookie_signing_key_rotated", `"type":"system"`, `"source":"scheduler"`, "scheduled 90-day rotation", `"recovered":false`} {
+		if !strings.Contains(string(audit), value) {
+			t.Errorf("cookie key rotation audit omitted %q: %s", value, audit)
+		}
+	}
+	if _, err := store.ExecContext(ctx, `UPDATE app_secrets SET value = ? WHERE name = ?`, time.Now().Add(-time.Hour).UTC().Format(time.RFC3339Nano), string(secret.CookieSigningKey)+"_previous_until"); err != nil {
+		t.Fatalf("expire previous cookie key: %v", err)
+	}
+	if _, err := secret.RetireExpiredPreviousSecrets(ctx, store, time.Now().UTC()); err != nil {
+		t.Fatalf("retire expired cookie key: %v", err)
+	}
+	if _, err := store.ExecContext(ctx, `UPDATE app_secrets SET updated_at = ? WHERE name = ?`, time.Now().Add(-91*24*time.Hour).UTC().Format(time.RFC3339Nano), string(secret.CookieSigningKey)); err != nil {
+		t.Fatalf("age cookie key for recovery: %v", err)
+	}
+	if rotated, err := secrets.RotateIfDueWithGrace(ctx, secret.CookieSigningKey, 90*24*time.Hour, 7*24*time.Hour); err != nil || !rotated {
+		t.Fatalf("simulate rotation before audit recovery = %v, %v; want true, nil", rotated, err)
+	}
+	if err := cookieKeyRotationTask(schedulerStartupDeps{store: store, logger: logger})(ctx); err != nil {
+		t.Fatalf("recover cookie key rotation audit: %v", err)
+	}
+	audit, err = os.ReadFile(auditPath)
+	if err != nil {
+		t.Fatalf("read recovered audit log: %v", err)
+	}
+	if !strings.Contains(string(audit), `"recovered":true`) {
+		t.Fatalf("recovery audit flag missing: %s", audit)
+	}
+	pending, err := secrets.RotationAuditPending(ctx, secret.CookieSigningKey)
+	if err != nil || pending {
+		t.Fatalf("pending rotation audit = %v, %v; want false, nil", pending, err)
 	}
 }
 

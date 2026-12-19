@@ -1468,22 +1468,54 @@ func autoInstallUpdate(ctx context.Context, info *maintenance.UpdateInfo, manage
 
 func builtinTaskFuncs(deps schedulerStartupDeps) scheduler.BuiltinTaskFuncs {
 	return scheduler.BuiltinTaskFuncs{
-		SSLRenewal:      sslRenewalTask(deps),
-		GeoIPUpdate:     geoIPUpdateTask(deps),
-		BlocklistUpdate: blocklistUpdateTask(deps),
-		CVEUpdate:       cveUpdateTask(deps),
-		HealthProbe:     healthProbeTask(deps),
-		TokenCleanup:    tokenCleanupTask(deps),
-		IPBlockCleanup:  deps.ipBlockCleanup,
-		LogRotation:     logRotationTask(deps.logger),
-		BackupDaily:     backupDailyTask(deps),
-		BackupHourly:    backupHourlyTask(deps),
-		HealthcheckSelf: healthcheckSelfTask(deps),
-		TorHealth:       torHealthTask(deps.torSvc),
-		I2PHealth:       i2pHealthTask(deps.i2pSvc, deps.appConfig),
-		UpdateCheck:     updateCheckTask(deps),
-		KeyserverRetry:  keyserverRetryTask(deps.paths),
-		PublicIPRefresh: publicIPRefreshTask(),
+		SSLRenewal:        sslRenewalTask(deps),
+		GeoIPUpdate:       geoIPUpdateTask(deps),
+		BlocklistUpdate:   blocklistUpdateTask(deps),
+		CVEUpdate:         cveUpdateTask(deps),
+		HealthProbe:       healthProbeTask(deps),
+		TokenCleanup:      tokenCleanupTask(deps),
+		CookieKeyRotation: cookieKeyRotationTask(deps),
+		IPBlockCleanup:    deps.ipBlockCleanup,
+		LogRotation:       logRotationTask(deps.logger),
+		BackupDaily:       backupDailyTask(deps),
+		BackupHourly:      backupHourlyTask(deps),
+		HealthcheckSelf:   healthcheckSelfTask(deps),
+		TorHealth:         torHealthTask(deps.torSvc),
+		I2PHealth:         i2pHealthTask(deps.i2pSvc, deps.appConfig),
+		UpdateCheck:       updateCheckTask(deps),
+		KeyserverRetry:    keyserverRetryTask(deps.paths),
+		PublicIPRefresh:   publicIPRefreshTask(),
+	}
+}
+
+func cookieKeyRotationTask(deps schedulerStartupDeps) scheduler.TaskFunc {
+	secrets := secret.NewManager(deps.store)
+	return func(ctx context.Context) error {
+		if deps.store == nil {
+			return fmt.Errorf("cookie signing key rotation database is unavailable")
+		}
+		if deps.store.RemoteDegraded() {
+			return nil
+		}
+		rotated, err := secrets.RotateIfDueWithGrace(ctx, secret.CookieSigningKey, 90*24*time.Hour, 7*24*time.Hour)
+		if err != nil {
+			return err
+		}
+		pending, err := secrets.RotationAuditPending(ctx, secret.CookieSigningKey)
+		if err != nil || !pending {
+			return err
+		}
+		if deps.logger == nil {
+			return fmt.Errorf("cookie signing key rotation audit logger is unavailable")
+		}
+		if err := deps.logger.AuditWithError("security.cookie_signing_key_rotated", "", "system", "", "success", map[string]interface{}{
+			"source":    "scheduler",
+			"reason":    "scheduled 90-day rotation",
+			"recovered": !rotated,
+		}); err != nil {
+			return err
+		}
+		return secrets.ClearRotationAuditPending(ctx, secret.CookieSigningKey)
 	}
 }
 

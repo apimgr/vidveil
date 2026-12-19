@@ -302,6 +302,43 @@ func TestRotateIfDue(t *testing.T) {
 	}
 }
 
+func TestRotateIfDueWithGraceRetainsPreviousAndWaitsForRetirement(t *testing.T) {
+	db, cleanup := setupTestDB(t)
+	defer cleanup()
+	m := NewManager(testStore(db))
+	ctx := context.Background()
+	if err := m.EnsureSecrets(ctx); err != nil {
+		t.Fatalf("EnsureSecrets: %v", err)
+	}
+	if _, err := db.Exec(`UPDATE app_secrets SET updated_at = ? WHERE name = ?`, time.Now().Add(-91*24*time.Hour).UTC().Format(time.RFC3339Nano), string(CookieSigningKey)); err != nil {
+		t.Fatalf("age cookie signing key: %v", err)
+	}
+	previous, err := m.Get(ctx, CookieSigningKey)
+	if err != nil {
+		t.Fatalf("get original cookie signing key: %v", err)
+	}
+	rotated, err := m.RotateIfDueWithGrace(ctx, CookieSigningKey, 90*24*time.Hour, 7*24*time.Hour)
+	if err != nil || !rotated {
+		t.Fatalf("RotateIfDueWithGrace() = %v, %v; want true, nil", rotated, err)
+	}
+	current, err := m.Get(ctx, CookieSigningKey)
+	if err != nil || string(current) == string(previous) {
+		t.Fatalf("current cookie key = %x, %v; want a new key", current, err)
+	}
+	valid, err := m.ValidateWithPrevious(ctx, CookieSigningKey, previous)
+	if err != nil || !valid {
+		t.Fatalf("previous cookie key validation = %v, %v; want true, nil", valid, err)
+	}
+	rotated, err = m.RotateIfDueWithGrace(ctx, CookieSigningKey, 90*24*time.Hour, 7*24*time.Hour)
+	if err != nil || rotated {
+		t.Fatalf("rotation with previous key retained = %v, %v; want false, nil", rotated, err)
+	}
+	unchanged, err := m.Get(ctx, CookieSigningKey)
+	if err != nil || string(unchanged) != string(current) {
+		t.Fatalf("cookie key changed while previous key remained: %v", err)
+	}
+}
+
 func TestValidateWithPrevious_CurrentValue(t *testing.T) {
 	db, cleanup := setupTestDB(t)
 	defer cleanup()

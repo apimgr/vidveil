@@ -40,6 +40,12 @@ for CHECK_URL in https://check.torproject.org/ https://example.com/; do
   fi
 done
 
+if [ "$CHECK_OUTBOUND" = true ]; then
+  echo "Image outbound HTTPS probe passed: $CHECK_IMAGE_REF"
+else
+  echo "Image outbound HTTPS probe failed: $CHECK_IMAGE_REF"
+fi
+
 CHECK_LAST_STATUS=""
 CHECK_ATTEMPT=0
 while [ "$CHECK_ATTEMPT" -lt 180 ]; do
@@ -58,6 +64,13 @@ while [ "$CHECK_ATTEMPT" -lt 180 ]; do
   sleep 1
 done
 echo "ERROR: Tor did not become healthy within 180 seconds (status: ${CHECK_LAST_STATUS:-missing})" >&2
+docker exec "$CHECK_HEALTH_CONTAINER" sh -c \
+  'if [ -r /data/log/vidveil/tor.log ]; then tail -n 100 /data/log/vidveil/tor.log; else echo "Tor log is unavailable"; fi' 2>/dev/null |
+  sed -E \
+    -e 's/((Admin )?[Tt]oken[^:]*: ).*/\1xxxxx/' \
+    -e 's/(Bearer[[:space:]]+)[^[:space:]]+/\1xxxxx/Ig' \
+    -e 's/((token|password|secret)[=:][[:space:]]*)[^[:space:],"]+/\1xxxxx/Ig' \
+    -e 's/(adm|own)_[A-Za-z0-9]+/xxxxx/g' >&2 || true
 docker logs --tail 100 "$CHECK_HEALTH_CONTAINER" 2>/dev/null |
   sed -E \
     -e 's/((Admin )?[Tt]oken[^:]*: ).*/\1xxxxx/' \

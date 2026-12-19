@@ -43,7 +43,7 @@ func RunShellCommand(args []string) error {
 
 type cliCompletionFlagDefinition struct {
 	name, description  string
-	values, helpValues []string
+	values             []string
 	value, path        bool
 }
 
@@ -62,7 +62,7 @@ var cliCompletionGlobalFlags = []cliCompletionFlagDefinition{
 	{name: "--config", description: "completion.flag.config", value: true, path: true},
 	{name: "--format", description: "completion.flag.format", value: true, values: []string{"table", "json", "plain"}},
 	{name: "--debug", description: "completion.flag.debug"},
-	{name: "--color", description: "completion.flag.color", value: true, values: []string{"auto", "true", "yes", "on", "1", "enable", "enabled", "false", "no", "off", "0", "disable", "disabled"}, helpValues: []string{"auto", "on", "off"}},
+	{name: "--color", description: "completion.flag.color", value: true, values: []string{"auto", "on", "off"}},
 	{name: "--lang", description: "completion.flag.lang", value: true},
 	{name: "--update", description: "completion.flag.update", value: true, values: []string{"check", "yes"}},
 }

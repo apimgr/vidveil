@@ -341,10 +341,6 @@ func TestCLIHelpAndCompletionShareDefinitions(t *testing.T) {
 			t.Errorf("completion offers are missing flag definition %q", definition.name)
 		}
 		if len(definition.values) > 0 {
-			valueHelp := definition.helpValues
-			if len(valueHelp) == 0 {
-				valueHelp = definition.values
-			}
 			if definition.name == "--update" {
 				continue
 			}
@@ -352,7 +348,7 @@ func TestCLIHelpAndCompletionShareDefinitions(t *testing.T) {
 				OutputCompletionCandidates([]string{definition.name, ""})
 				return nil
 			})
-			for _, value := range valueHelp {
+			for _, value := range definition.values {
 				if !strings.Contains(help, value) || !strings.Contains("\n"+valueOffers, "\n"+value+"\n") {
 					t.Errorf("help/completion definition %q is missing value %q", definition.name, value)
 				}
@@ -366,6 +362,18 @@ func TestCLIHelpAndCompletionShareDefinitions(t *testing.T) {
 		if !strings.Contains("\n"+offers, "\n"+definition.name+"\n") {
 			t.Errorf("completion offers are missing command definition %q", definition.name)
 		}
+	}
+	colorValues := captureStdoutForTest(t, func() error {
+		OutputCompletionCandidates([]string{"--color", ""})
+		return nil
+	})
+	for _, alias := range []string{"true", "yes", "1", "enable", "enabled", "false", "no", "0", "disable", "disabled"} {
+		if strings.Contains("\n"+colorValues, "\n"+alias+"\n") {
+			t.Errorf("client color completion exposes non-canonical value %q", alias)
+		}
+	}
+	if !strings.Contains(help, "Color output: auto, on, or off") {
+		t.Error("client help does not describe canonical color values")
 	}
 }
 

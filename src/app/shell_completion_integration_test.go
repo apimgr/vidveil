@@ -160,6 +160,15 @@ func TestServerHelpAndCompletionShareDefinitions(t *testing.T) {
 			}
 		}
 	}
+	colorValues := captureStdout(func() { printServerCompletionCandidates([]string{"--color", ""}) })
+	for _, alias := range []string{"true", "yes", "1", "enable", "enabled", "false", "no", "0", "disable", "disabled"} {
+		if serverCompletionLineExists([]byte(colorValues), alias) {
+			t.Errorf("server color completion exposes non-canonical value %q", alias)
+		}
+	}
+	if !strings.Contains(help, "--color <auto|on|off>") {
+		t.Error("server help does not show canonical color values")
+	}
 	for _, command := range serverCompletionCommands {
 		if !strings.Contains(help, command.usage) || !serverCompletionLineExists([]byte(offers), command.name) {
 			t.Errorf("server help/completion command definition %q is missing", command.name)

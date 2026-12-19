@@ -329,7 +329,7 @@ var (
 	apiTokenFlag      string
 	tokenFilePath     string
 	outputFormatFlag  string
-	// Per AI.md PART 8: --color flag (auto, yes, no)
+	// Per AI.md PART 8: --color flag (auto, on, off)
 	colorFlag              string
 	debugModeEnabled       bool
 	debugFlagProvided      bool

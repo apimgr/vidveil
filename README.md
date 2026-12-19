@@ -394,7 +394,7 @@ Common options:
   --mode <production|development|debug>
   --config <dir> --data <dir> --cache <dir> --log <dir> --backup <dir>
   --pid <file> --address <addr> --port <port> --baseurl <path>
-  --daemon[=BOOL] --debug[=BOOL] --color <auto|yes|no> --lang <code>
+  --daemon[=BOOL] --debug[=BOOL] --color <auto|on|off> --lang <code>
   --shell <completions|init|help>
   --service <command>
   --maintenance <command>

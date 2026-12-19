@@ -54,7 +54,7 @@ func parseRuntimeFlags(args []string) (runtimeFlags, error) {
 		port:      fs.String("port", "", "Listen port"),
 		baseURL:   fs.String("baseurl", "", "URL path prefix"),
 		mode:      fs.String("mode", "", "Application mode"),
-		color:     fs.String("color", "", "Color output: auto, yes, no"),
+		color:     fs.String("color", "", "Color output: auto, on, off"),
 		language:  fs.String("lang", "", "Output language"),
 		command:   append([]string(nil), command...),
 		args:      append([]string(nil), args...),

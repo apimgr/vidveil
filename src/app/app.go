@@ -3646,7 +3646,7 @@ var serverCompletionOptions = []serverCompletionOption{
 	{name: "--baseurl", usage: "--baseurl PATH", description: "URL path prefix", value: true},
 	{name: "--daemon", usage: "--daemon[=BOOL]", description: "Run as daemon"},
 	{name: "--debug", usage: "--debug[=BOOL]", description: "Enable debug mode"},
-	{name: "--color", usage: "--color", description: "Color output", value: true, values: []string{"auto", "true", "yes", "on", "1", "enable", "enabled", "false", "no", "off", "0", "disable", "disabled"}},
+	{name: "--color", usage: "--color <auto|on|off>", description: "Color output", value: true, values: []string{"auto", "on", "off"}},
 	{name: "--lang", usage: "--lang CODE", description: "Output language", value: true},
 	{name: "--service", usage: "--service", description: "Service management", value: true, values: []string{"start", "stop", "restart", "reload", "status", "--install", "--uninstall", "--disable", "--help"}},
 	{name: "--maintenance", usage: "--maintenance", description: "Maintenance operations", value: true, values: []string{"backup", "restore", "update", "mode", "setup", "pgp", "security", "secret", "token", "data", "compliance", "scheduler", "config", "email", "tor", "--help"}},

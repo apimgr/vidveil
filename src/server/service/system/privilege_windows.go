@@ -91,6 +91,14 @@ func HandleEscalation(action string, locales ...string) error {
 		return errors.New(strings.ReplaceAll(i18n.Translate(locale, "cli.privilege.unavailable"), "{action}", action))
 	}
 
+	desktopAvailable := hasInteractiveDesktop()
+	if desktopAvailable {
+		return execElevated(os.Args)
+	}
+	if !shouldUseConsoleRunAsFallback(desktopAvailable, hasInteractiveConsole()) {
+		return errors.New("privilege elevation requires an interactive desktop or console")
+	}
+
 	// User CAN escalate - ask and re-exec with elevated privileges
 	fmt.Print(strings.ReplaceAll(i18n.Translate(locale, "cli.privilege.prompt_windows"), "{action}", action))
 
@@ -117,17 +125,19 @@ func execElevated(args []string) error {
 	if err != nil {
 		return fmt.Errorf("resolve working directory for elevation: %w", err)
 	}
-	if hasInteractiveDesktop() {
+	desktopAvailable := hasInteractiveDesktop()
+	if desktopAvailable {
 		argStr := windows.ComposeCommandLine(args[1:])
 		verbPtr, _ := syscall.UTF16PtrFromString("runas")
 		exePtr, _ := syscall.UTF16PtrFromString(exe)
 		argPtr, _ := syscall.UTF16PtrFromString(argStr)
 		cwdPtr, _ := syscall.UTF16PtrFromString(cwd)
-		if err := windows.ShellExecute(0, verbPtr, exePtr, argPtr, cwdPtr, windows.SW_NORMAL); err == nil {
-			os.Exit(0)
+		if err := windows.ShellExecute(0, verbPtr, exePtr, argPtr, cwdPtr, windows.SW_NORMAL); err != nil {
+			return fmt.Errorf("UAC elevation failed: %w", err)
 		}
+		os.Exit(0)
 	}
-	if !hasInteractiveConsole() {
+	if !shouldUseConsoleRunAsFallback(desktopAvailable, hasInteractiveConsole()) {
 		return errors.New("privilege elevation requires an interactive desktop or console")
 	}
 	fmt.Print("UAC is unavailable. Use the runas console fallback? [y/N]: ")

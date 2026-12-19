@@ -53,6 +53,24 @@ func TestHandleEscalationAlreadyElevated(t *testing.T) {
 	}
 }
 
+func TestRequestEscalationNoninteractiveExecutesWithoutTerminalInput(t *testing.T) {
+	args := []string{"vidveil", "--service", "--install"}
+	called := false
+	err := requestEscalation("install service", "en", false, args, func(got []string) error {
+		called = true
+		if len(got) != len(args) || got[0] != args[0] || got[1] != args[1] || got[2] != args[2] {
+			t.Fatalf("execute args = %v, want %v", got, args)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("requestEscalation() error = %v", err)
+	}
+	if !called {
+		t.Fatal("requestEscalation() did not continue through the available noninteractive method")
+	}
+}
+
 // ── IsRunningAsRoot / IsRunningInContainer / DetectServiceManager ─────────────
 
 func TestIsRunningAsRootReturnsBool(t *testing.T) {

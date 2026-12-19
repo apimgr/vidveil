@@ -308,25 +308,6 @@ func detectedElevationCommands() []string {
 	return orderedElevationCommands(runtime.GOOS, available)
 }
 
-func orderedElevationCommands(goos string, available map[string]bool) []string {
-	var order []string
-	switch goos {
-	case "linux":
-		order = []string{"sudo", "doas", "pkexec"}
-	case "darwin":
-		order = []string{"sudo", "osascript"}
-	case "freebsd", "openbsd", "netbsd":
-		order = []string{"doas", "sudo"}
-	}
-	commands := make([]string, 0, len(order))
-	for _, method := range order {
-		if available[method] {
-			commands = append(commands, method)
-		}
-	}
-	return commands
-}
-
 func sudoAvailableOrGroupMember(checkGroup bool) bool {
 	if !commandAvailable("sudo") {
 		return false
@@ -377,7 +358,13 @@ func HandleEscalation(action string, locales ...string) error {
 		// User CANNOT escalate - don't ask, just inform
 		return errors.New(strings.ReplaceAll(i18n.Translate(locale, "cli.privilege.unavailable"), "{action}", action))
 	}
+	return requestEscalation(action, locale, hasInteractiveTerminal(), os.Args, execElevated)
+}
 
+func requestEscalation(action, locale string, interactive bool, args []string, execute func([]string) error) error {
+	if !interactive {
+		return execute(args)
+	}
 	// User CAN escalate - ask and re-exec with elevated privileges
 	fmt.Print(strings.ReplaceAll(i18n.Translate(locale, "cli.privilege.prompt_unix"), "{action}", action))
 
@@ -394,7 +381,7 @@ func HandleEscalation(action string, locales ...string) error {
 	}
 
 	// Re-execute with sudo
-	return execElevated(os.Args)
+	return execute(args)
 }
 
 // execElevated re-executes the current process with elevated privileges

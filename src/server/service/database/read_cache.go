@@ -64,46 +64,49 @@ func (c *readCache) markRemoteUnavailable(failure ...error) {
 			c.degradedSince.CompareAndSwap(0, now.Unix())
 			since = c.degradedSince.Load()
 		}
-		shouldLog := false
-		if !wasDegraded {
-			shouldLog = c.degradedLastLog.CompareAndSwap(0, now.Unix())
-		} else {
-			for {
-				lastLog := c.degradedLastLog.Load()
-				if lastLog == 0 {
-					shouldLog = c.degradedLastLog.CompareAndSwap(0, now.Unix())
-					break
-				}
-				if now.Unix()-lastLog < int64((15*time.Minute)/time.Second) {
-					break
-				}
-				if c.degradedLastLog.CompareAndSwap(lastLog, now.Unix()) {
-					shouldLog = true
-					break
-				}
-			}
+		if c.shouldLogRemoteUnavailable(now, wasDegraded) {
+			c.emitRemoteUnavailable(wasDegraded, since, failure...)
 		}
-		if shouldLog {
-			errorText := "remote database connection failed"
-			if len(failure) > 0 && failure[0] != nil {
-				if sanitized := logging.SanitizeLogFields(map[string]interface{}{"error": failure[0].Error()}); sanitized != nil {
-					if value, ok := sanitized["error"].(string); ok && value != "" {
-						errorText = value
-					}
-				}
-			}
-			details := map[string]interface{}{
-				"since": time.Unix(since, 0).UTC().Format(time.RFC3339),
-				"error": errorText,
-			}
-			if !wasDegraded {
-				c.auditEvent("db.degraded", details)
-				c.lifecycleEvent("db.degraded", details)
-			} else {
-				c.lifecycleEvent("db.degraded_repeat", details)
+	}
+}
+
+func (c *readCache) shouldLogRemoteUnavailable(now time.Time, wasDegraded bool) bool {
+	if !wasDegraded {
+		return c.degradedLastLog.CompareAndSwap(0, now.Unix())
+	}
+	for {
+		lastLog := c.degradedLastLog.Load()
+		if lastLog == 0 {
+			return c.degradedLastLog.CompareAndSwap(0, now.Unix())
+		}
+		if now.Unix()-lastLog < int64((15*time.Minute)/time.Second) {
+			return false
+		}
+		if c.degradedLastLog.CompareAndSwap(lastLog, now.Unix()) {
+			return true
+		}
+	}
+}
+
+func (c *readCache) emitRemoteUnavailable(wasDegraded bool, since int64, failure ...error) {
+	errorText := "remote database connection failed"
+	if len(failure) > 0 && failure[0] != nil {
+		if sanitized := logging.SanitizeLogFields(map[string]interface{}{"error": failure[0].Error()}); sanitized != nil {
+			if value, ok := sanitized["error"].(string); ok && value != "" {
+				errorText = value
 			}
 		}
 	}
+	details := map[string]interface{}{
+		"since": time.Unix(since, 0).UTC().Format(time.RFC3339),
+		"error": errorText,
+	}
+	if !wasDegraded {
+		c.auditEvent("db.degraded", details)
+		c.lifecycleEvent("db.degraded", details)
+		return
+	}
+	c.lifecycleEvent("db.degraded_repeat", details)
 }
 
 func (c *readCache) auditEvent(event string, details map[string]interface{}) {

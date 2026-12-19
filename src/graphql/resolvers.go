@@ -47,6 +47,14 @@ type batchQueryInput struct {
 type batchSearchArgs struct{ Queries []batchQueryInput }
 
 func (r *queryResolver) SearchVideos(ctx context.Context, args searchArgs) (*searchResolver, error) {
+	result, err := r.read(ctx, "searchVideos", searchVideoValues(args))
+	if err != nil {
+		return nil, err
+	}
+	return decodeSearchResponse(result.value)
+}
+
+func searchVideoValues(args searchArgs) map[string]any {
 	values := map[string]any{"q": args.Q}
 	for name, value := range map[string]any{
 		"page": args.Page, "engines": args.Engines, "show_ai": args.ShowAi,
@@ -66,18 +74,18 @@ func (r *queryResolver) SearchVideos(ctx context.Context, args searchArgs) (*sea
 			}
 		}
 	}
-	result, err := r.read(ctx, "searchVideos", values)
-	if err != nil {
-		return nil, err
-	}
+	return values
+}
+
+func decodeSearchResponse(rawResponse string) (*searchResolver, error) {
 	var response model.SearchResponse
-	if err := json.Unmarshal([]byte(result.value), &response); err != nil {
+	if err := json.Unmarshal([]byte(rawResponse), &response); err != nil {
 		return nil, resolverError{code: "INVALID_RESPONSE", status: http.StatusBadGateway, message: "Search response could not be decoded"}
 	}
 	var envelope struct {
 		Data json.RawMessage `json:"data"`
 	}
-	if err := json.Unmarshal([]byte(result.value), &envelope); err != nil {
+	if err := json.Unmarshal([]byte(rawResponse), &envelope); err != nil {
 		return nil, resolverError{code: "INVALID_RESPONSE", status: http.StatusBadGateway, message: "Search response fields could not be decoded"}
 	}
 	var optional map[string]json.RawMessage

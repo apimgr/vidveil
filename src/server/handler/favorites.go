@@ -803,13 +803,7 @@ func (h *SearchHandler) FavoritesAPIAdd(w http.ResponseWriter, r *http.Request) 
 		SendLocalizedError(w, r, "SERVER_ERROR", "error.server")
 		return
 	}
-	var favorite *Favorite
-	for i := range favorites {
-		if favorites[i].URL == in.URL {
-			favorite = &favorites[i]
-			break
-		}
-	}
+	favorite := favoriteByURL(favorites, in.URL)
 	if favorite == nil {
 		SendLocalizedError(w, r, "SERVER_ERROR", "error.server")
 		return
@@ -819,6 +813,15 @@ func (h *SearchHandler) FavoritesAPIAdd(w http.ResponseWriter, r *http.Request) 
 		result["owner_token"] = raw
 	}
 	SendCreated(w, result)
+}
+
+func favoriteByURL(favorites []Favorite, targetURL string) *Favorite {
+	for index := range favorites {
+		if favorites[index].URL == targetURL {
+			return &favorites[index]
+		}
+	}
+	return nil
 }
 
 // FavoritesAPIRemove handles DELETE /api/{api_version}/favorites/{id}.

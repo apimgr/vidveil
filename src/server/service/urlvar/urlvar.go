@@ -644,48 +644,15 @@ func (r *URLResolver) resolvePort(req *http.Request, proto string) string {
 	if r.isTorRequest(req) || r.isI2PRequest(req) {
 		return ""
 	}
-
-	var port string
-
-	// Priority 1: X-Forwarded-Port — only from trusted peers
-	if r.isTrustedProxy(req.RemoteAddr) {
-		if p := req.Header.Get("X-Forwarded-Port"); p != "" {
-			if validPort(p) {
-				port = p
-			}
-		}
-		if port == "" {
-			if p := req.Header.Get("X-Real-Port"); validPort(p) {
-				port = p
-			}
-		}
-	}
-
-	// Priority 2: Host header port
+	port := r.trustedProxyRequestPort(req)
 	if port == "" {
-		if host, valid := r.validDisplayHost(req.Host); valid && r.requestHostAllowed(host) {
-			if _, p, err := net.SplitHostPort(req.Host); err == nil && validPort(p) {
-				port = p
-			}
-		}
+		port = r.hostRequestPort(req)
 	}
-
-	// Priority 3: Server listen port
 	if port == "" {
-		if addr := req.Context().Value(http.LocalAddrContextKey); addr != nil {
-			if tcpAddr, ok := addr.(*net.TCPAddr); ok {
-				port = strings.TrimPrefix(strings.TrimPrefix(tcpAddr.String(), "[::]:"), ":")
-			}
-		}
+		port = serverRequestPort(req)
 	}
-
-	// Priority 4: Proto default
 	if port == "" {
-		if proto == "https" {
-			port = "443"
-		} else {
-			port = "80"
-		}
+		port = defaultRequestPort(proto)
 	}
 
 	// Port stripping: 80 and 443 are NEVER included per AI.md
@@ -694,6 +661,43 @@ func (r *URLResolver) resolvePort(req *http.Request, proto string) string {
 	}
 
 	return port
+}
+
+func (r *URLResolver) trustedProxyRequestPort(req *http.Request) string {
+	if !r.isTrustedProxy(req.RemoteAddr) {
+		return ""
+	}
+	for _, header := range []string{"X-Forwarded-Port", "X-Real-Port"} {
+		if port := req.Header.Get(header); validPort(port) {
+			return port
+		}
+	}
+	return ""
+}
+
+func (r *URLResolver) hostRequestPort(req *http.Request) string {
+	if host, valid := r.validDisplayHost(req.Host); valid && r.requestHostAllowed(host) {
+		if _, port, err := net.SplitHostPort(req.Host); err == nil && validPort(port) {
+			return port
+		}
+	}
+	return ""
+}
+
+func serverRequestPort(req *http.Request) string {
+	if addr := req.Context().Value(http.LocalAddrContextKey); addr != nil {
+		if tcpAddr, ok := addr.(*net.TCPAddr); ok {
+			return strings.TrimPrefix(strings.TrimPrefix(tcpAddr.String(), "[::]:"), ":")
+		}
+	}
+	return ""
+}
+
+func defaultRequestPort(proto string) string {
+	if proto == "https" {
+		return "443"
+	}
+	return "80"
 }
 
 // getPublicIP returns first public IP (IPv6 preferred, then IPv4)

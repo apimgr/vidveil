@@ -234,55 +234,78 @@ func cloneModel(model any) any {
 func cloneValue(value reflect.Value) reflect.Value {
 	switch value.Kind() {
 	case reflect.Interface:
-		if value.IsNil() {
-			return reflect.Zero(value.Type())
-		}
-		cloned := cloneValue(value.Elem())
-		result := reflect.New(value.Type()).Elem()
-		result.Set(cloned)
-		return result
+		return cloneInterface(value)
 	case reflect.Map:
-		if value.IsNil() {
-			return reflect.Zero(value.Type())
-		}
-		result := reflect.MakeMapWithSize(value.Type(), value.Len())
-		iter := value.MapRange()
-		for iter.Next() {
-			result.SetMapIndex(cloneValue(iter.Key()), cloneValue(iter.Value()))
-		}
-		return result
+		return cloneMap(value)
 	case reflect.Slice:
-		if value.IsNil() {
-			return reflect.Zero(value.Type())
-		}
-		result := reflect.MakeSlice(value.Type(), value.Len(), value.Len())
-		for index := 0; index < value.Len(); index++ {
-			result.Index(index).Set(cloneValue(value.Index(index)))
-		}
-		return result
+		return cloneSlice(value)
 	case reflect.Array:
-		result := reflect.New(value.Type()).Elem()
-		for index := 0; index < value.Len(); index++ {
-			result.Index(index).Set(cloneValue(value.Index(index)))
-		}
-		return result
+		return cloneArray(value)
 	case reflect.Pointer:
-		if value.IsNil() {
-			return reflect.Zero(value.Type())
-		}
-		result := reflect.New(value.Type().Elem())
-		result.Elem().Set(cloneValue(value.Elem()))
-		return result
+		return clonePointer(value)
 	case reflect.Struct:
-		result := reflect.New(value.Type()).Elem()
-		result.Set(value)
-		for index := 0; index < value.NumField(); index++ {
-			if result.Field(index).CanSet() && value.Field(index).CanInterface() {
-				result.Field(index).Set(cloneValue(value.Field(index)))
-			}
-		}
-		return result
+		return cloneStruct(value)
 	default:
 		return value
 	}
+}
+
+func cloneInterface(value reflect.Value) reflect.Value {
+	if value.IsNil() {
+		return reflect.Zero(value.Type())
+	}
+	result := reflect.New(value.Type()).Elem()
+	result.Set(cloneValue(value.Elem()))
+	return result
+}
+
+func cloneMap(value reflect.Value) reflect.Value {
+	if value.IsNil() {
+		return reflect.Zero(value.Type())
+	}
+	result := reflect.MakeMapWithSize(value.Type(), value.Len())
+	iter := value.MapRange()
+	for iter.Next() {
+		result.SetMapIndex(cloneValue(iter.Key()), cloneValue(iter.Value()))
+	}
+	return result
+}
+
+func cloneSlice(value reflect.Value) reflect.Value {
+	if value.IsNil() {
+		return reflect.Zero(value.Type())
+	}
+	result := reflect.MakeSlice(value.Type(), value.Len(), value.Len())
+	for index := 0; index < value.Len(); index++ {
+		result.Index(index).Set(cloneValue(value.Index(index)))
+	}
+	return result
+}
+
+func cloneArray(value reflect.Value) reflect.Value {
+	result := reflect.New(value.Type()).Elem()
+	for index := 0; index < value.Len(); index++ {
+		result.Index(index).Set(cloneValue(value.Index(index)))
+	}
+	return result
+}
+
+func clonePointer(value reflect.Value) reflect.Value {
+	if value.IsNil() {
+		return reflect.Zero(value.Type())
+	}
+	result := reflect.New(value.Type().Elem())
+	result.Elem().Set(cloneValue(value.Elem()))
+	return result
+}
+
+func cloneStruct(value reflect.Value) reflect.Value {
+	result := reflect.New(value.Type()).Elem()
+	result.Set(value)
+	for index := 0; index < value.NumField(); index++ {
+		if result.Field(index).CanSet() && value.Field(index).CanInterface() {
+			result.Field(index).Set(cloneValue(value.Field(index)))
+		}
+	}
+	return result
 }

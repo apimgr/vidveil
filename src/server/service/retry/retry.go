@@ -53,63 +53,19 @@ type OperationWithResult[T any] func() (T, error)
 
 // ExecuteWithRetry executes an operation with retry logic
 func ExecuteWithRetry(ctx context.Context, cfg *RetryConfig, op Operation) error {
-	if cfg == nil {
-		cfg = defaultRetryConfig()
-	}
-
-	var lastErr error
-	delay := cfg.InitialDelay
-
-	for attempt := 1; attempt <= cfg.MaxAttempts; attempt++ {
-		// Check context
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		default:
-		}
-
-		// Execute operation
-		err := op()
-		if err == nil {
-			return nil
-		}
-
-		lastErr = err
-
-		// Check if error is retryable
-		if !isRetryable(err, cfg.RetryableErrors) {
-			return err
-		}
-
-		// Don't delay after last attempt
-		if attempt == cfg.MaxAttempts {
-			break
-		}
-
-		// Calculate delay with jitter
-		jitteredDelay := addJitter(delay, cfg.Jitter)
-
-		// Wait before retry
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(jitteredDelay):
-		}
-
-		// Increase delay for next attempt (exponential backoff)
-		delay = time.Duration(float64(delay) * cfg.Multiplier)
-		if delay > cfg.MaxDelay {
-			delay = cfg.MaxDelay
-		}
-	}
-
-	return lastErr
+	_, err := executeWithRetry(ctx, cfg, func() (struct{}, error) {
+		return struct{}{}, op()
+	})
+	return err
 }
 
 // ExecuteWithRetryResult executes an operation that returns a result with retry logic
 func ExecuteWithRetryResult[T any](ctx context.Context, cfg *RetryConfig, op OperationWithResult[T]) (T, error) {
-	var result T
+	return executeWithRetry(ctx, cfg, op)
+}
 
+func executeWithRetry[T any](ctx context.Context, cfg *RetryConfig, op OperationWithResult[T]) (T, error) {
+	var zero T
 	if cfg == nil {
 		cfg = defaultRetryConfig()
 	}
@@ -118,24 +74,19 @@ func ExecuteWithRetryResult[T any](ctx context.Context, cfg *RetryConfig, op Ope
 	delay := cfg.InitialDelay
 
 	for attempt := 1; attempt <= cfg.MaxAttempts; attempt++ {
-		// Check context
-		select {
-		case <-ctx.Done():
-			return result, ctx.Err()
-		default:
+		result, err, canceled := executeRetryAttempt(ctx, op)
+		if canceled {
+			return zero, err
 		}
-
-		// Execute operation
-		res, err := op()
 		if err == nil {
-			return res, nil
+			return result, nil
 		}
 
 		lastErr = err
 
 		// Check if error is retryable
 		if !isRetryable(err, cfg.RetryableErrors) {
-			return result, err
+			return zero, err
 		}
 
 		// Don't delay after last attempt
@@ -143,24 +94,37 @@ func ExecuteWithRetryResult[T any](ctx context.Context, cfg *RetryConfig, op Ope
 			break
 		}
 
-		// Calculate delay with jitter
-		jitteredDelay := addJitter(delay, cfg.Jitter)
-
-		// Wait before retry
-		select {
-		case <-ctx.Done():
-			return result, ctx.Err()
-		case <-time.After(jitteredDelay):
-		}
-
-		// Increase delay for next attempt
-		delay = time.Duration(float64(delay) * cfg.Multiplier)
-		if delay > cfg.MaxDelay {
-			delay = cfg.MaxDelay
+		delay, err = waitForRetry(ctx, delay, cfg)
+		if err != nil {
+			return zero, err
 		}
 	}
 
-	return result, lastErr
+	return zero, lastErr
+}
+
+func executeRetryAttempt[T any](ctx context.Context, op OperationWithResult[T]) (T, error, bool) {
+	var zero T
+	select {
+	case <-ctx.Done():
+		return zero, ctx.Err(), true
+	default:
+	}
+	result, err := op()
+	return result, err, false
+}
+
+func waitForRetry(ctx context.Context, delay time.Duration, cfg *RetryConfig) (time.Duration, error) {
+	select {
+	case <-ctx.Done():
+		return delay, ctx.Err()
+	case <-time.After(addJitter(delay, cfg.Jitter)):
+	}
+	nextDelay := time.Duration(float64(delay) * cfg.Multiplier)
+	if nextDelay > cfg.MaxDelay {
+		nextDelay = cfg.MaxDelay
+	}
+	return nextDelay, nil
 }
 
 // isRetryable checks if an error should trigger a retry.

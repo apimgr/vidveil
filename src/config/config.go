@@ -4468,6 +4468,12 @@ func containsConfigValue(values []string, target string) bool {
 }
 
 func validatePrivacyConfig(cfg *PrivacyConfig, defaults PrivacyConfig, sources ...*AppConfig) {
+	validatePrivacyConsent(cfg, defaults, sources...)
+	validatePrivacyRetention(cfg, defaults, sources...)
+	validatePrivacyDisclosure(cfg, defaults, sources...)
+}
+
+func validatePrivacyConsent(cfg *PrivacyConfig, defaults PrivacyConfig, sources ...*AppConfig) {
 	if utf8.RuneCountInString(cfg.Consent.Message) > 2000 {
 		warnConfigValueWithSources(sources, "privacy.consent.message", "exceeds 2000 characters; using the lower-priority value")
 		cfg.Consent.Message = defaults.Consent.Message
@@ -4502,6 +4508,9 @@ func validatePrivacyConfig(cfg *PrivacyConfig, defaults PrivacyConfig, sources .
 		warnConfigValueWithSources(sources, "privacy.consent.policy_url", "must be a same-site path or an HTTPS URL; using the lower-priority value")
 		cfg.Consent.PolicyURL = defaults.Consent.PolicyURL
 	}
+}
+
+func validatePrivacyRetention(cfg *PrivacyConfig, defaults PrivacyConfig, sources ...*AppConfig) {
 	if cfg.Retention.Period.Text != "" && utf8.RuneCountInString(cfg.Retention.Period.Text) > 2000 {
 		warnConfigValueWithSources(sources, "privacy.retention.period", "exceeds 2000 characters; using the lower-priority value")
 		cfg.Retention.Period = defaults.Retention.Period
@@ -4513,6 +4522,9 @@ func validatePrivacyConfig(cfg *PrivacyConfig, defaults PrivacyConfig, sources .
 			break
 		}
 	}
+}
+
+func validatePrivacyDisclosure(cfg *PrivacyConfig, defaults PrivacyConfig, sources ...*AppConfig) {
 	if len(cfg.Data.Sharing) > 20 || !validPrivacySharing(cfg.Data.Sharing) {
 		warnConfigValueWithSources(sources, "privacy.data.sharing", "exceeds the entry or text limits; using the lower-priority value")
 		cfg.Data.Sharing = defaults.Data.Sharing

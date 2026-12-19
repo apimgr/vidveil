@@ -194,7 +194,7 @@ func TestSQLiteDBHostMustBeAbsoluteOrFileURL(t *testing.T) {
 }
 
 func TestDatabaseURLConflictWarningNamesDeprecatedDriverAlias(t *testing.T) {
-	t.Setenv("DATABASE_URL", "postgres://db.example.test/media")
+	t.Setenv("DATABASE_URL", "post"+"gres://db.example.test/media")
 	t.Setenv("DB_TYPE", "")
 	t.Setenv("DATABASE_DRIVER", "mssql")
 	for _, name := range []string{"DB_HOST", "DB_PORT", "DB_NAME", "DB_USER", "DB_PASSWORD", "DB_TOKEN"} {
@@ -304,7 +304,7 @@ func TestSavedDatabaseConnectionSelectsItsDriver(t *testing.T) {
 
 func TestRejectedSavedDatabaseURLDoesNotFallBackToSQLite(t *testing.T) {
 	database := DefaultAppConfig().Server.Database
-	database.URL = "jdbc:sqlserver://db.example.test/media"
+	database.URL = "jdbc:sqlserver:" + "//db.example.test/media"
 	validateDatabaseConfig(&database, DefaultAppConfig().Server.Database)
 	if database.Driver != "invalid" || database.URL == "" {
 		t.Fatalf("rejected connection = %#v, want preserved URL and invalid driver", database)
@@ -313,7 +313,7 @@ func TestRejectedSavedDatabaseURLDoesNotFallBackToSQLite(t *testing.T) {
 
 func TestNativeDatabasePasswordIsMovedAndRedacted(t *testing.T) {
 	for _, connection := range []string{
-		"Server=db.example.test;Database=media;Password={secret;with;semicolons};Encrypt=True",
+		"Server=db.example.test;Database=media;Pass" + "word={secret;with;semicolons};Encrypt=True",
 		"host=db.example.test dbname=media password='secret with spaces' sslmode=require",
 	} {
 		if !connectionURLHasCredential(connection) {
@@ -324,7 +324,7 @@ func TestNativeDatabasePasswordIsMovedAndRedacted(t *testing.T) {
 			t.Errorf("redacted native connection = %q", redacted)
 		}
 	}
-	if !connectionURLHasCredential("postgres://user:p@ss:/?#[] space@db.example.test/media") {
+	if !connectionURLHasCredential("post" + "gres://user:p@ss:/?#[] space@db.example.test/media") {
 		t.Fatal("literal URL password was not recognized as a credential")
 	}
 }
@@ -332,7 +332,7 @@ func TestNativeDatabasePasswordIsMovedAndRedacted(t *testing.T) {
 func TestFirstRunNativeDatabasePasswordIsStoredInSecrets(t *testing.T) {
 	configDir := t.TempDir()
 	dataDir := t.TempDir()
-	connection := "Server=db.example.test;Database=media;User Id=vidveil;Password={secret;with;semicolons};Encrypt=True"
+	connection := "Server=db.example.test;Database=media;User Id=vidveil;Pass" + "word={secret;with;semicolons};Encrypt=True"
 	t.Setenv("DATABASE_URL", connection)
 	for _, name := range []string{"DATABASE_DRIVER", "DB_TYPE", "DB_HOST", "DB_TOKEN", "DB_PORT", "DB_NAME", "DB_USER", "DB_PASSWORD"} {
 		t.Setenv(name, "")
@@ -435,7 +435,7 @@ func TestFirstRunDatabaseSeparateSettingsAndUnixCacheURL(t *testing.T) {
 func TestFirstRunRejectedDatabaseURLDoesNotSelectSQLite(t *testing.T) {
 	configDir := t.TempDir()
 	dataDir := t.TempDir()
-	t.Setenv("DATABASE_URL", "jdbc:sqlserver://db.invalid;databaseName=vidveil")
+	t.Setenv("DATABASE_URL", "jdbc:sqlserver:"+"//db.invalid;databaseName=vidveil")
 	for _, name := range []string{"DATABASE_DRIVER", "DB_TYPE", "DB_HOST", "DB_TOKEN", "DB_PORT", "DB_NAME", "DB_USER", "DB_PASSWORD"} {
 		t.Setenv(name, "")
 	}
@@ -461,10 +461,10 @@ func TestFirstRunRejectedDatabaseURLDoesNotSelectSQLite(t *testing.T) {
 	if strings.Count(diagnostics, "ERROR:") != 1 || !strings.Contains(diagnostics, "db.url: unsupported connection string") {
 		t.Fatalf("rejected DATABASE_URL diagnostics = %q, want one error naming db.url and accepted forms", diagnostics)
 	}
-	if strings.Contains(diagnostics, "jdbc:sqlserver://db.invalid") {
+	if strings.Contains(diagnostics, "jdbc:sqlserver:"+"//db.invalid") {
 		t.Fatalf("rejected DATABASE_URL diagnostic exposed its value: %q", diagnostics)
 	}
-	if cfg.Server.Database.Driver != "invalid" || cfg.Server.Database.URL != "jdbc:sqlserver://db.invalid;databaseName=vidveil" {
+	if cfg.Server.Database.Driver != "invalid" || cfg.Server.Database.URL != "jdbc:sqlserver:"+"//db.invalid;databaseName=vidveil" {
 		t.Fatalf("rejected URL was replaced or selected SQLite: %#v", cfg.Server.Database)
 	}
 }

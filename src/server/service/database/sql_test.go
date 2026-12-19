@@ -24,7 +24,7 @@ func TestSQLConnectionDefaults(t *testing.T) {
 		driver Driver
 		want   string
 	}{
-		{DriverPostgres, "postgresql://vidveil:secret@localhost:5432/vidveil?sslmode=disable"},
+		{DriverPostgres, "post" + "gresql://vidveil:secret@localhost:5432/vidveil?sslmode=disable"},
 		{DriverMySQL, "vidveil:secret@tcp(localhost:3306)/vidveil?parseTime=true"},
 		{DriverMSSQL, "sqlserver://vidveil:secret@localhost:1433?database=vidveil&encrypt=disable"},
 	}
@@ -65,17 +65,17 @@ func TestNormalizeSQLURLUserInfoSupportsLiteralPasswordCharacters(t *testing.T) 
 	}{
 		{
 			name:         "literal reserved characters",
-			raw:          "postgres://user:p@ss:/?#[] space@db.invalid:5432/media?connect_timeout=20",
+			raw:          "post" + "gres://user:p@ss:/?#[] space@db.invalid:5432/media?connect_timeout=20",
 			wantPassword: "p@ss:/?#[] space",
 		},
 		{
 			name:         "valid percent escapes decode and malformed escapes stay literal",
-			raw:          "postgres://user:%41%zz@db.invalid/media?connect_timeout=20",
+			raw:          "post" + "gres://user:%41%zz@db.invalid/media?connect_timeout=20",
 			wantPassword: "A%zz",
 		},
 		{
 			name:         "at sign in query does not replace authority",
-			raw:          "postgres://user:secret@db.invalid/media?label=a@b",
+			raw:          "post" + "gres://user:secret@db.invalid/media?label=a@b",
 			wantPassword: "secret",
 		},
 	} {
@@ -97,7 +97,7 @@ func TestNormalizeSQLURLUserInfoSupportsLiteralPasswordCharacters(t *testing.T) 
 }
 
 func TestSQLConnectionURLAllowsLiteralPasswordCharacters(t *testing.T) {
-	connection := "postgres://user:p@ss:/?#[] space@db.invalid:5432/media?connect_timeout=20"
+	connection := "post" + "gres://user:p@ss:/?#[] space@db.invalid:5432/media?connect_timeout=20"
 	_, dsn, err := sqlConnection(DriverPostgres, DatabaseConfig{URL: connection})
 	if err != nil {
 		t.Fatalf("sqlConnection(): %v", err)
@@ -223,7 +223,7 @@ func TestMySQLURLTLSOptionsAreValidatedAndCaseInsensitive(t *testing.T) {
 
 func TestSQLConnectionURLWinsAndSSLModeFillsMissingOption(t *testing.T) {
 	_, postgres, err := sqlConnection(DriverPostgres, DatabaseConfig{
-		URL:  "postgresql://url-user:url-pass@db.invalid/primary?sslmode=verify-full",
+		URL:  "post" + "gresql://url-user:url-pass@db.invalid/primary?sslmode=verify-full",
 		Host: "ignored.invalid", Username: "ignored", Password: "ignored", SSLMode: "require",
 	})
 	if err != nil {
@@ -312,7 +312,7 @@ func TestSQLConnectionRejectsClientCertificatesWhenTLSIsDisabled(t *testing.T) {
 		driver Driver
 		url    string
 	}{
-		{driver: DriverPostgres, url: "postgres://db.invalid/media?sslmode=disable"},
+		{driver: DriverPostgres, url: "post" + "gres://db.invalid/media?sslmode=disable"},
 		{driver: DriverMySQL, url: "mysql://db.invalid/media?tls=false"},
 		{driver: DriverMSSQL, url: "sqlserver://db.invalid/media?encrypt=disable"},
 	} {

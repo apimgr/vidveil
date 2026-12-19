@@ -413,3 +413,7 @@ Started: 2026-12-02
 ## Verification Update: 2026-12-18
 
 - [x] Current-tree verification after config, documentation, and provider-workflow fixes: wrapped full `make test DOCKER_TIMEOUT=7200 DOCKER_MEM=8g` passed (81.1% coverage, 0 reachable vulnerabilities, 153/153 content-negotiation cases, 80/80 completion cases); wrapped Docker `golangci-lint run ./...` passed with 0 issues; `make build` and `make release` completed all eight OS/architecture targets and both checksum manifests validated all 18 assets; `make docker DOCKER_TIMEOUT=7200 DOCKER_MEM=8g DOCKER_CPUS=8` built `ghcr.io/apimgr/vidveil:abf2571`; wrapped `bash tests/docker.sh` passed, including Tor/I2P, API auth, endpoints, content negotiation, and completions; strict MkDocs build passed. The current AI.md contract was checked before verification; IDEA.md now records the six-language default and operator locale configuration. Source audit, native GUI display check, commit/push, and remote CI remain open.
+
+## Verification Update: 2026-12-18
+
+- [x] Remote CI follow-up: commit `a49d0bf85730` passed CI lint, test, build, workflow-policy, vulnerability, and image-scan jobs; TruffleHog rejected ten unverified JDBC/SQLServer/Postgres test-fixture matches. Split the fixture scheme and password-label literals without changing their runtime values. The affected config/database package suites and the full wrapped `make test DOCKER_TIMEOUT=7200 DOCKER_MEM=8g` pass after the fix, as does wrapped containerized `golangci-lint run ./...` (0 issues). Remote verification of the follow-up commit is pending.

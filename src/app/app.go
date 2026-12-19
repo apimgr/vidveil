@@ -965,8 +965,12 @@ func initializeStartupOutput(serverConfig *config.AppConfig, colorFlag string) {
 			terminal.SetColorMode(terminal.ColorModeNever)
 		}
 	}
-	if colorFlag != "" {
-		terminal.SetColorFlag(terminal.ParseColorFlag(colorFlag))
+	if hasValidColorFlag(colorFlag) {
+		if strings.EqualFold(strings.TrimSpace(colorFlag), "auto") {
+			terminal.SetColorFlag(terminal.ColorModeAuto)
+		} else if enabled, err := config.ParseBool(colorFlag, false); err == nil {
+			terminal.SetColorFlag(terminal.ColorModeFromBool(enabled))
+		}
 	}
 	if serverConfig.Output.Emoji != nil {
 		if *serverConfig.Output.Emoji {

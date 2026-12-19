@@ -5,7 +5,6 @@ package terminal
 
 import (
 	"os"
-	"strings"
 	"sync"
 
 	"golang.org/x/term"
@@ -62,17 +61,12 @@ func SetEmojiMode(mode ColorMode) {
 	colorConfig.emojiMode = mode
 }
 
-// ParseColorFlag parses the --color flag value
-// Per AI.md PART 8: canonical values are auto, on, off (aliases accepted)
-func ParseColorFlag(value string) ColorMode {
-	switch strings.ToLower(strings.TrimSpace(value)) {
-	case "always", "1", "y", "t", "yes", "true", "on", "ok", "enable", "enabled", "yep", "yup", "yeah", "aye", "si", "oui", "da", "hai", "affirmative", "accept", "allow", "grant", "sure", "totally":
+// ColorModeFromBool maps a validated boolean to an explicit color mode.
+func ColorModeFromBool(enabled bool) ColorMode {
+	if enabled {
 		return ColorModeAlways
-	case "never", "0", "n", "f", "no", "false", "off", "disable", "disabled", "nope", "nah", "nay", "nein", "non", "niet", "iie", "lie", "negative", "reject", "block", "revoke", "deny", "noway":
-		return ColorModeNever
-	default:
-		return ColorModeAuto
 	}
+	return ColorModeNever
 }
 
 // ColorEnabled checks if color output should be used

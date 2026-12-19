@@ -136,7 +136,7 @@ func normalizeCLIOutputColor(value string) (string, error) {
 	}
 	enabled, err := config.ParseBool(value, false)
 	if err != nil {
-		return "", fmt.Errorf("%s", translateCLIMessage("error.output.color"))
+		return value, nil
 	}
 	if enabled {
 		return "on", nil
@@ -1194,16 +1194,41 @@ func applyCLIFlagsToConfig() error {
 }
 
 func applyCLIOutputModes() error {
-	terminal.SetColorMode(terminal.ParseColorFlag(cliConfig.Output.Color))
-	emojiValue := strings.ToLower(strings.TrimSpace(cliConfig.Output.Emoji))
-	if emojiValue != "" && emojiValue != "yes" && emojiValue != "no" {
-		return NewExitError(ExitConfig, fmt.Errorf("%s", translateCLIMessage("error.output.emoji")))
+	colorMode, err := cliOutputColorMode(cliConfig.Output.Color)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: %s: output.color: invalid value; using auto\n", getCLIConfigFilePath())
+		colorMode = terminal.ColorModeAuto
 	}
-	terminal.SetEmojiMode(terminal.ParseColorFlag(emojiValue))
+	terminal.SetColorMode(colorMode)
+	emojiMode := terminal.ColorModeAuto
+	if emojiValue := strings.TrimSpace(cliConfig.Output.Emoji); emojiValue != "" {
+		emojisEnabled, err := config.ParseBool(emojiValue, false)
+		if err != nil {
+			return NewExitError(ExitConfig, fmt.Errorf("%s", translateCLIMessage("error.output.emoji")))
+		}
+		emojiMode = terminal.ColorModeFromBool(emojisEnabled)
+	}
+	terminal.SetEmojiMode(emojiMode)
 	if colorFlag != "" {
-		terminal.SetColorFlag(terminal.ParseColorFlag(colorFlag))
+		flagMode, err := cliOutputColorMode(colorFlag)
+		if err != nil {
+			return NewExitError(ExitUsage, fmt.Errorf("%s", translateCLIMessage("error.output.color")))
+		}
+		terminal.SetColorFlag(flagMode)
 	}
 	return nil
+}
+
+func cliOutputColorMode(value string) (terminal.ColorMode, error) {
+	value = strings.TrimSpace(value)
+	if strings.EqualFold(value, "auto") || value == "" {
+		return terminal.ColorModeAuto, nil
+	}
+	enabled, err := config.ParseBool(value, false)
+	if err != nil {
+		return terminal.ColorModeAuto, err
+	}
+	return terminal.ColorModeFromBool(enabled), nil
 }
 
 func isSupportedCLIOutputFormat(format string) bool {
@@ -1386,11 +1411,12 @@ func applyCLIEnvironmentOverrides() error {
 	}
 
 	if envOutputColor := getCLIOutputColorFromEnv(); envOutputColor != "" {
-		color, err := normalizeCLIOutputColor(envOutputColor)
-		if err != nil {
-			return NewExitError(ExitConfig, fmt.Errorf("%s: %w", translateCLIMessage("error.output.color"), err))
+		if _, err := cliOutputColorMode(envOutputColor); err != nil {
+			fmt.Fprintln(os.Stderr, "Warning: VIDVEIL_OUTPUT_COLOR: output.color: invalid value; ignoring this override")
+		} else {
+			color, _ := normalizeCLIOutputColor(envOutputColor)
+			cliConfig.Output.Color = color
 		}
-		cliConfig.Output.Color = color
 	}
 	if envOutputEmoji := strings.TrimSpace(os.Getenv("VIDVEIL_OUTPUT_EMOJI")); envOutputEmoji != "" {
 		emoji, err := normalizeCLIOutputEmoji(envOutputEmoji)

@@ -1192,6 +1192,54 @@ func TestLoadCLIConfigFromFileReadsOutputVerboseFromConfig(t *testing.T) {
 	}
 }
 
+func TestLoadCLIConfigFromFileDefersInvalidOutputColorToOutputPolicy(t *testing.T) {
+	homeDir := t.TempDir()
+	t.Setenv("HOME", homeDir)
+	t.Setenv("APPDATA", filepath.Join(homeDir, "AppData", "Roaming"))
+	t.Setenv("LOCALAPPDATA", filepath.Join(homeDir, "AppData", "Local"))
+	for _, key := range []string{
+		"VIDVEIL_SERVER_PRIMARY", "VIDVEIL_SERVER", "VIDVEIL_TOKEN", "VIDVEIL_CLI_TOKEN",
+		"VIDVEIL_OUTPUT_FORMAT", "VIDVEIL_OUTPUT_COLOR", "VIDVEIL_OUTPUT_EMOJI", "VIDVEIL_SERVER_TIMEOUT", "VIDVEIL_DEBUG",
+	} {
+		t.Setenv(key, "")
+	}
+	cliConfigFilePath = filepath.Join(paths.ConfigDir(), "cli.yml")
+	configYAML := "output:\n  color: invalid\n"
+	if err := os.MkdirAll(filepath.Dir(cliConfigFilePath), 0700); err != nil {
+		t.Fatalf("creating config dir: %v", err)
+	}
+	if err := os.WriteFile(cliConfigFilePath, []byte(configYAML), 0600); err != nil {
+		t.Fatalf("writing config file: %v", err)
+	}
+	if err := LoadCLIConfigFromFile(); err != nil {
+		t.Fatalf("loading config with invalid output.color: %v", err)
+	}
+	if cliConfig.Output.Color != "invalid" {
+		t.Fatalf("output.color = %q, want invalid value retained for fallback", cliConfig.Output.Color)
+	}
+	if _, err := cliOutputColorMode(cliConfig.Output.Color); err == nil {
+		t.Fatal("invalid output.color unexpectedly validated")
+	}
+}
+
+func TestApplyCLIEnvironmentOverridesInvalidColorFallsThroughToConfig(t *testing.T) {
+	for _, key := range []string{
+		"VIDVEIL_SERVER_PRIMARY", "VIDVEIL_SERVER", "VIDVEIL_TOKEN", "VIDVEIL_CLI_TOKEN",
+		"VIDVEIL_OUTPUT_FORMAT", "VIDVEIL_OUTPUT_EMOJI", "VIDVEIL_SERVER_TIMEOUT", "VIDVEIL_DEBUG",
+	} {
+		t.Setenv(key, "")
+	}
+	t.Setenv("VIDVEIL_OUTPUT_COLOR", "invalid")
+	cliConfig = &CLIConfig{}
+	cliConfig.Output.Color = "off"
+	if err := applyCLIEnvironmentOverrides(); err != nil {
+		t.Fatalf("applying invalid color environment override: %v", err)
+	}
+	if cliConfig.Output.Color != "off" {
+		t.Fatalf("output.color = %q, want lower config value off", cliConfig.Output.Color)
+	}
+}
+
 func TestLoadCLIConfigFromFileReadsLogAndCacheFromConfig(t *testing.T) {
 	homeDir := t.TempDir()
 	t.Setenv("HOME", homeDir)

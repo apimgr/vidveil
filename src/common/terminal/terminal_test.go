@@ -34,39 +34,18 @@ func expectedStyleOutput(text, code string) string {
 	return text
 }
 
-// --- ParseColorFlag ---
-
-// Every "always" synonym must return ColorModeAlways.
-func TestParseColorFlagAlways(t *testing.T) {
-	synonyms := []string{"always", "yes", "true", "on", "1", "y", "t", "ok", "enable", "enabled", "yep", "yup", "yeah", "aye", "si", "oui", "da", "hai", "affirmative", "accept", "allow", "grant", "sure", "totally", "ALWAYS", "YES", "TRUE", "ON"}
-	for _, v := range synonyms {
-		t.Run(v, func(t *testing.T) {
-			if got := ParseColorFlag(v); got != ColorModeAlways {
-				t.Errorf("ParseColorFlag(%q) = %d, want ColorModeAlways (%d)", v, got, ColorModeAlways)
-			}
-		})
-	}
-}
-
-// Every "never" synonym must return ColorModeNever.
-func TestParseColorFlagNever(t *testing.T) {
-	synonyms := []string{"never", "no", "false", "off", "0", "n", "f", "disable", "disabled", "nope", "nah", "nay", "nein", "non", "niet", "iie", "lie", "negative", "reject", "block", "revoke", "deny", "noway", "NEVER", "NO", "FALSE", "OFF"}
-	for _, v := range synonyms {
-		t.Run(v, func(t *testing.T) {
-			if got := ParseColorFlag(v); got != ColorModeNever {
-				t.Errorf("ParseColorFlag(%q) = %d, want ColorModeNever (%d)", v, got, ColorModeNever)
-			}
-		})
-	}
-}
-
-// Unrecognised values must fall back to ColorModeAuto.
-func TestParseColorFlagAuto(t *testing.T) {
-	values := []string{"auto", "", "maybe", "AUTO", "random"}
-	for _, v := range values {
-		t.Run(v, func(t *testing.T) {
-			if got := ParseColorFlag(v); got != ColorModeAuto {
-				t.Errorf("ParseColorFlag(%q) = %d, want ColorModeAuto (%d)", v, got, ColorModeAuto)
+func TestColorModeFromBool(t *testing.T) {
+	for _, testCase := range []struct {
+		name    string
+		enabled bool
+		want    ColorMode
+	}{
+		{name: "enabled", enabled: true, want: ColorModeAlways},
+		{name: "disabled", enabled: false, want: ColorModeNever},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			if got := ColorModeFromBool(testCase.enabled); got != testCase.want {
+				t.Errorf("ColorModeFromBool(%v) = %d, want %d", testCase.enabled, got, testCase.want)
 			}
 		})
 	}
@@ -830,7 +809,7 @@ func TestWatchResizeWithHandler(t *testing.T) {
 
 // --- ColorModeAuto iota ordering ---
 
-// iota order must be: Auto < Always < Never so ParseColorFlag can be compared numerically.
+// iota order must be Auto < Always < Never for consistent color mode comparisons.
 func TestColorModeIotaOrder(t *testing.T) {
 	if ColorModeAuto >= ColorModeAlways {
 		t.Errorf("ColorModeAuto (%d) must be < ColorModeAlways (%d)", ColorModeAuto, ColorModeAlways)

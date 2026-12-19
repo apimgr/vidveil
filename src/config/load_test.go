@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -123,6 +124,34 @@ func TestParseRuntimeUsesSharedBooleanValuesForDebugEnv(t *testing.T) {
 	}
 	if !parsed.Runtime.Daemon {
 		t.Error("Runtime daemon is false, want true for --daemon=enabled")
+	}
+}
+
+func TestParseRuntimeInvalidColorFlagFallsThroughToEnvironment(t *testing.T) {
+	t.Setenv("VIDVEIL_OUTPUT_COLOR", "yes")
+	previousStderr := os.Stderr
+	warningFile, err := os.CreateTemp(t.TempDir(), "runtime-color-warning-")
+	if err != nil {
+		t.Fatal("create warning capture:", err)
+	}
+	os.Stderr = warningFile
+	parsed, parseErr := ParseRuntime([]string{"--color=maybe"})
+	os.Stderr = previousStderr
+	if closeErr := warningFile.Close(); closeErr != nil {
+		t.Fatal("close warning capture:", closeErr)
+	}
+	if parseErr != nil {
+		t.Fatalf("ParseRuntime with invalid color flag: %v", parseErr)
+	}
+	if parsed.Runtime.Color != "" || parsed.Runtime.OutputColor != "yes" {
+		t.Fatalf("runtime color sources = %q/%q, want invalid flag ignored and environment retained", parsed.Runtime.Color, parsed.Runtime.OutputColor)
+	}
+	warnings, err := os.ReadFile(warningFile.Name())
+	if err != nil {
+		t.Fatal("read warning capture:", err)
+	}
+	if !strings.Contains(string(warnings), "--color: output.color: invalid value") {
+		t.Fatalf("invalid color flag warning = %q, want source and key", warnings)
 	}
 }
 

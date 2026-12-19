@@ -129,10 +129,23 @@ func validateRuntimeOverrides(flags *runtimeFlags) error {
 	validateRuntimeAddress(flags)
 	validateRuntimePort(flags)
 	validateRuntimeMode(flags)
+	validateRuntimeColor(flags)
 	if !flags.parsed["debug"] {
 		flags.debug = ParseBoolOrDefault("DEBUG", os.Getenv("DEBUG"), false)
 	}
 	return nil
+}
+
+func validateRuntimeColor(flags *runtimeFlags) {
+	color := strings.TrimSpace(*flags.color)
+	if color == "" || strings.EqualFold(color, "auto") {
+		return
+	}
+	if _, err := ParseBool(color, false); err == nil {
+		return
+	}
+	fmt.Fprintln(os.Stderr, "Warning: --color: output.color: invalid value; ignoring this override")
+	*flags.color = ""
 }
 
 func validateRuntimeAddress(flags *runtimeFlags) {

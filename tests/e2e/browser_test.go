@@ -56,26 +56,119 @@ func TestBrowserHomePageIsClean(t *testing.T) {
 	assertNoConsoleErrors(t, tb, "/")
 }
 
+func rewriteWorkerCleanupResponse(response *http.Response, oldWorker, requireWorker *atomic.Bool) error {
+	if strings.HasPrefix(response.Header.Get("Content-Type"), "text/html") && requireWorker.Load() {
+		body, err := io.ReadAll(response.Body)
+		_ = response.Body.Close()
+		if err != nil {
+			return err
+		}
+		text := string(body)
+		const marker = "<head>"
+		index := strings.Index(text, marker)
+		if index < 0 {
+			return fmt.Errorf("HTML response has no head element")
+		}
+		text = text[:index+len(marker)] + `<meta name="service-worker" content="required">` + text[index+len(marker):]
+		response.Body = io.NopCloser(strings.NewReader(text))
+		response.ContentLength = int64(len(text))
+		response.Header.Del("Content-Length")
+		return nil
+	}
+	if response.Request.URL.Path != "/sw.js" || !oldWorker.Load() {
+		return nil
+	}
+	body, err := io.ReadAll(response.Body)
+	_ = response.Body.Close()
+	if err != nil {
+		return err
+	}
+	text := string(body)
+	start := strings.Index(text, "const ASSET_STAMP = '")
+	if start < 0 {
+		return fmt.Errorf("service worker response has no asset stamp")
+	}
+	start += len("const ASSET_STAMP = '")
+	end := strings.IndexByte(text[start:], '\'')
+	if end < 0 {
+		return fmt.Errorf("service worker response has an unterminated asset stamp")
+	}
+	text = text[:start] + "previous-build" + text[start+end:]
+	response.Body = io.NopCloser(strings.NewReader(text))
+	response.ContentLength = int64(len(text))
+	response.Header.Del("Content-Length")
+	response.Header.Set("ETag", `"previous-build"`)
+	return nil
+}
+
+func newWorkerCleanupProxy(t *testing.T, oldWorker, requireWorker *atomic.Bool) (*httptest.Server, string) {
+	t.Helper()
+	target, err := url.Parse(s.localBase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	proxy.ModifyResponse = func(response *http.Response) error {
+		return rewriteWorkerCleanupResponse(response, oldWorker, requireWorker)
+	}
+	proxyListener, err := net.Listen("tcp", "0.0.0.0:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	browserProxy := httptest.NewUnstartedServer(proxy)
+	browserProxy.Listener = proxyListener
+	browserProxy.StartTLS()
+	t.Cleanup(browserProxy.Close)
+	browserURL, err := url.Parse(browserProxy.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	browserBaseURL, err := url.Parse(s.browserBase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	browserHost, _, err := net.SplitHostPort(browserBaseURL.Host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, proxyPort, err := net.SplitHostPort(browserURL.Host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	browserURL.Host = net.JoinHostPort(browserHost, proxyPort)
+	return browserProxy, browserURL.String()
+}
+
 func TestBrowserOrdinaryTabRemovesLeftoverServiceWorker(t *testing.T) {
+	oldWorker := &atomic.Bool{}
+	oldWorker.Store(true)
+	requireWorker := &atomic.Bool{}
+	requireWorker.Store(true)
+	_, browserURL := newWorkerCleanupProxy(t, oldWorker, requireWorker)
 	tb := newTab(t)
 	var cleanupResult struct {
 		Registrations int      `json:"registrations"`
 		Caches        []string `json:"caches"`
 	}
 	err := chromedp.Run(tb.ctx,
-		chromedp.Navigate(s.browserBase+"/server/about"),
+		chromedp.Navigate(browserURL+"/server/about"),
 		chromedp.WaitReady("body", chromedp.ByQuery),
-		chromedp.Sleep(time.Second),
-		chromedp.Evaluate(`(async () => {
-			if (!('serviceWorker' in navigator)) return {unsupported: true};
-			await navigator.serviceWorker.register('/sw.js', {scope: '/'});
-			await navigator.serviceWorker.ready;
-			const cache = await caches.open('vidveil-cache-previous-build');
-			await cache.put('/__previous-build-test', new Response('stale'));
-			return true;
-		})()`, nil, func(params *runtime.EvaluateParams) *runtime.EvaluateParams {
+		chromedp.Evaluate(`navigator.serviceWorker.ready.then(() => {
+			if (navigator.serviceWorker.controller) return true;
+			return new Promise(resolve => navigator.serviceWorker.addEventListener('controllerchange', () => resolve(true), {once: true}));
+		})`, nil, func(params *runtime.EvaluateParams) *runtime.EvaluateParams {
 			return params.WithAwaitPromise(true)
 		}),
+		chromedp.Evaluate(`caches.open('vidveil-cache-previous-build').then(() => true)`, nil, func(params *runtime.EvaluateParams) *runtime.EvaluateParams {
+			return params.WithAwaitPromise(true)
+		}),
+	)
+	if err != nil {
+		t.Fatalf("install previous-build worker: %v", err)
+	}
+	oldWorker.Store(false)
+	requireWorker.Store(false)
+	err = chromedp.Run(tb.ctx,
 		chromedp.Reload(),
 		chromedp.WaitReady("body", chromedp.ByQuery),
 		chromedp.Sleep(time.Second),

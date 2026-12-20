@@ -2,7 +2,7 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 116311b0eaa3e715c840fd165ebc61af9b3b71986fcbb18769f9d7f5b867f9ad on 2026-12-20. -->
+<!-- Refreshed against AI.md SHA-256 9a4a77464b73200c173690cc8ae30843601997d954daf23c42f895f766e4f10e on 2026-12-20. -->
 
 ## CRITICAL - NEVER DO
 - Run the long-lived server permanently with elevated privileges when the specified privilege drop is available.

@@ -2,12 +2,13 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 116311b0eaa3e715c840fd165ebc61af9b3b71986fcbb18769f9d7f5b867f9ad on 2026-12-20. -->
+<!-- Refreshed against AI.md SHA-256 9a4a77464b73200c173690cc8ae30843601997d954daf23c42f895f766e4f10e on 2026-12-20. -->
 
 ## CRITICAL - NEVER DO
 - Keep test data, output, config, and runtime state out of the checkout and bare `/tmp`.
 - Run Go tests, builds, or binaries directly on the local machine.
 - Treat a local test or workflow parse as a substitute for real provider CI.
+- Never write to system paths; run host-affecting tests in isolated containers, VMs, chroots, or network namespaces.
 - Add documentation outside the MkDocs/ReadTheDocs structure or leave user-facing behavior undocumented.
 - Ship untranslated user-visible strings or inaccessible/keyboard-inoperable UI.
 

@@ -2,7 +2,7 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 bcc9691bd5426a07f5deb8331ab6919957be4fc03f0dfb1482ca371876298215 on 2026-12-20. -->
+<!-- Refreshed against AI.md SHA-256 2e072346fb2d1bc35c7a083b4ef4da2fb018d73259564d7c3c33b6b18d151669 on 2026-12-20. -->
 
 ## CRITICAL - NEVER DO
 - Guess requirements, values, file locations, or product behavior; search AI.md and the repository, then ask only when the spec is silent or materially ambiguous.
@@ -27,6 +27,7 @@
 - SPEC.md may add a technical contract for an IDEA.md feature AI.md does not define; it must not loosen the baseline unless the project explicitly specifies an override.
 - Do one coherent task at a time; check requirements every 3–5 changes and do not report completion while required checks remain pending.
 - Treat spec contradictions as template issues; do not silently “improve” the spec.
+- Keep schema startup in four ordered phases: create tables, add missing columns, run data/key/hash rewrites, then create indexes/views/triggers; test empty and previous-release shapes.
 - Re-read the live AI.md after it changes during a task; rule summaries never override it.
 - In project documentation and user-facing text, use “local platform” and “remote machine”; do not use “host” to mean a machine, except for the term “Docker host” or a managed/virtualization machine named by AI.md or IDEA.md. Technical HTTP-header, config-field, URL-component, and documentation-hosting uses are allowed.
 - If AI.md changes or is newer than `.claude/rules/`, refresh all rule summaries against the current PARTs before relying on them.

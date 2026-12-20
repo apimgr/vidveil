@@ -2,7 +2,7 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 bcc9691bd5426a07f5deb8331ab6919957be4fc03f0dfb1482ca371876298215 on 2026-12-20. -->
+<!-- Refreshed against AI.md SHA-256 2e072346fb2d1bc35c7a083b4ef4da2fb018d73259564d7c3c33b6b18d151669 on 2026-12-20. -->
 
 ## CRITICAL - NEVER DO
 - Use client-side rendering (React, Vue, Angular, etc.), client-side routing, or JavaScript for core functionality.
@@ -31,5 +31,6 @@
 - Persist the theme cookie only after consent to the Preferences category; without consent, leave it unset and show the required consent notice.
 - Place `.nav-panel` and `.nav-overlay` after the footer as siblings of `<main>`; they must never sit between `<main>` and the footer.
 - Cache only eligible public navigation responses under `/__offline/{variant}{path}{query}`; the server supplies the preference-only variant in a header and page meta tag, and the worker never uses `ignoreVary`.
+- Register the worker only for installed-app pages or the explicit push/sync meta contract; ordinary tabs remove the root-scope registration and VidVeil caches without reloading. Check for updates on load, visible, online, and hourly.
 
 For complete details, see AI.md PART 16.

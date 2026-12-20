@@ -262,7 +262,7 @@ or generates a self-signed certificate.
 
 With dual ports such as `80,443`, the HTTP listener sends a `308 Permanent
 Redirect` to the HTTPS listener, preserving the request method and body. It
-uses an own request host or the resolved public hostname, never an untrusted
+uses its own request hostname or the resolved public hostname, never an untrusted
 `Host` value. ACME challenge requests, loopback peers, and Tor or I2P requests
 remain on HTTP; the HTTPS listener omits port `443` from redirect URLs.
 
@@ -343,7 +343,7 @@ and password are secrets stored only in `secrets.yml`, not in the URL. HTTPS is
 recommended; HTTP is suitable only on a trusted network.
 
 For remote syslog, configure `log.syslog.address` and choose `udp`, `tcp`, or
-`tls`. Addresses may be a host, `host:port`, a bracketed IPv6 address with an
+`tls`. Addresses may be a hostname, `hostname:port`, a bracketed IPv6 address with an
 optional port, or an absolute Unix socket path. A missing network port defaults
 to 514 for UDP/TCP or 6514 for TLS. UDP sends one RFC 5426 datagram per
 message. TCP uses RFC 6587 octet-counting framing; TLS uses RFC 5425 over TCP.
@@ -528,7 +528,7 @@ server stays in database maintenance mode until the remote database is reachable
 
 With no database URL or database fields, the server uses SQLite at
 `{db_dir}/server.db`. A SQLite file URL or absolute file path selects SQLite.
-When using a remote host or Unix socket in separate settings, specify `DB_TYPE`
+When using a remote machine or Unix socket in separate settings, specify `DB_TYPE`
 so the server can select the intended driver.
 
 ### Command-scoped variables
@@ -625,7 +625,7 @@ converted into a global setting.
 | `db.driver` | string | `sqlite` | Yes | `sqlite`, `libsql`, `postgres`, `mysql` (`mariadb`) or `mssql`; empty keeps the SQLite default (MongoDB is only a project-specific block, never `db.driver`) |
 | `db.url` | string | `""` | Yes | Full connection URL or a supported native driver connection string; empty uses SQLite at `{db_dir}/server.db`; when set it wins over separate connection parameters; `${DATABASE_URL}` ties it to the environment |
 | `db.token` | string | `""` | Yes | libSQL auth token (secret, kept in `secrets.yml`; "Secrets File") |
-| `db.host` | string | `localhost` | Yes | Database host for remote drivers; ignored when `db.url` is set |
+| `db.host` | string | `localhost` | Yes | Database address for remote drivers; ignored when `db.url` is set |
 | `db.port` | string | `""` | Yes | Database port; empty uses the selected driver's default |
 | `db.name` | string | `{project_name}` | Yes | Database name; ignored when `db.url` is set |
 | `db.username` | string | `{project_name}` | Yes | Database user; ignored when `db.url` is set |
@@ -668,7 +668,7 @@ converted into a global setting.
 | `log.debug.type` | string | `text` | No | Debug log format |
 | `log.syslog.enabled` | boolean | `false` | No | requires a valid address when enabled |
 | `log.syslog.forward_debug` | boolean | `false` | No | true also forwards the debug stream to this sink only |
-| `log.syslog.address` | string | `""` | No | Syslog target: host, `host:port`, bracketed IPv6 address, or absolute Unix socket path; an omitted network port uses the transport default; empty = no syslog |
+| `log.syslog.address` | string | `""` | No | Syslog target: hostname, `hostname:port`, bracketed IPv6 address, or absolute Unix socket path; an omitted network port uses the transport default; empty = no syslog |
 | `log.syslog.transport` | string | `udp` | No | `udp`, `tcp` or `tls` |
 | `log.syslog.app_name` | string | `"{project_name}"` | No | Syslog APP-NAME |
 | `log.syslog.facility` | string | `user` | No | Syslog facility |
@@ -1102,7 +1102,7 @@ be offered or hidden.
 |-----|------|---------|------------------|-------------|
 | `tracking.type` | string | `""` | No | `google`, `matomo`, `piwik`, `owa`, `fathom`, `plausible`, `umami`, `simple`, `cloudflare` or `none` |
 | `tracking.id` | string | `""` | No | Tracking/Site ID (format depends on type) |
-| `tracking.url` | string | `""` | No | Self-hosted analytics URL (required for matomo, piwik, owa, umami) |
+| `tracking.url` | string | `""` | No | Operator-managed analytics URL (required for matomo, piwik, owa, umami) |
 
 #### `third_party.*`: Third-party services
 

@@ -350,8 +350,8 @@ and `Front-End-Https: on` as HTTPS indicators. For the external port it checks
 `X-Forwarded-Port` and then `X-Real-Port`; the request hostname and configured
 listener are the next fallbacks. A request `Host` is used in generated URLs
 only when it belongs to a configured domain, an inferred wildcard, a learned
-trusted-proxy host, or the node's own identity while `DOMAIN` is unset. Other
-hosts fall back to the configured or detected public hostname.
+trusted-proxy-supplied hostname, or the node's own identity while `DOMAIN` is
+unset. Other domains fall back to the configured or detected public hostname.
 
 ### CORS errors
 

@@ -2,11 +2,11 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 f522f624bc1228ec682b800dc01696a6a797619e2287e64f10d2aead20255b6e on 2026-12-19. -->
+<!-- Refreshed against AI.md SHA-256 5a77ec621a2137d8bc2627132e80dbda592f3d74e9a0ee91a0dc09aead9b208c on 2026-12-20. -->
 
 ## CRITICAL - NEVER DO
 - Keep test data, output, config, and runtime state out of the checkout and bare `/tmp`.
-- Run Go tests, builds, or binaries on the host.
+- Run Go tests, builds, or binaries directly on the local machine.
 - Treat a local test or workflow parse as a substitute for real provider CI.
 - Add documentation outside the MkDocs/ReadTheDocs structure or leave user-facing behavior undocumented.
 - Ship untranslated user-visible strings or inaccessible/keyboard-inoperable UI.
@@ -19,11 +19,12 @@
 - Keep translations synchronized with new health-state reasons and cookie-consent descriptions; verify rendered server pages, language catalogs, and accessibility together.
 - Keep every locale's message-key set and order aligned with `en.json`, preserve named placeholders, provide each language's required CLDR plural categories, and update every supported translation with AI-authored best-effort text in the same change as English.
 - Run vendored, version-pinned axe-core checks through chromedp on public/error pages at 320, 768, and 1280 pixels in dark and light themes; include WCAG 2.1 AA contrast and keep the upstream license/provenance.
-- Use 8g for Go toolchain containers, 6g for the Alpine binary-test container, and 6GiB for Incus; any test Compose stack uses a free runtime-selected 64xxx host port.
+- Use 8g for Go toolchain containers, 6g for the Alpine binary-test container, and 6GiB for Incus; any test Compose stack uses a free runtime-selected 64xxx published port.
 - Keep MkDocs, ReadTheDocs, API/config/security/integration docs, and required theme files current.
 - Use the prescribed translation keys/locales, build-time i18n validation, RTL behavior, and WCAG accessibility checks.
 - Prune stale run directories only after confirming no process or container is using them; keep generated outputs under language-specific paths outside the checkout.
 - Localized date/time formatting uses the request's configured server timezone, except Tor requests use UTC; code without a request receives an explicit IANA zone.
+- Test scripts build local-platform binaries directly with the toolchain container and never call `make`; `make build` is for developer or assistant sessions.
 
 ## KEY RULES
 - `make test` runs Phase 1 and the basic Phase 2 tier; `tests/run_tests.sh` runs only the basic Docker tier, while `tests/compose.sh` is an optional explicit Compose stack check.

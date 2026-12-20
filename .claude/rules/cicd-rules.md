@@ -2,7 +2,7 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 f522f624bc1228ec682b800dc01696a6a797619e2287e64f10d2aead20255b6e on 2026-12-19. -->
+<!-- Refreshed against AI.md SHA-256 5a77ec621a2137d8bc2627132e80dbda592f3d74e9a0ee91a0dc09aead9b208c on 2026-12-20. -->
 
 ## CRITICAL - NEVER DO
 - Use Makefile targets in workflows or weaken a provider’s tests, coverage, security, build, or release gates.
@@ -17,7 +17,7 @@
 - Pin actions to full SHAs; use least-privilege permissions, secret scanning, workflow-policy checks, vulnerability scans, and image scans.
 - Keep Renovate's version annotation inline after each SHA-pinned `uses:` reference; this is the sole exception to the no-inline-comment rule.
 - Release notes in GitHub, Gitea, and Forgejo workflows must include a Breaking changes section, listing matching commits or stating `None.`.
-- Build the required platform matrix; keep release, beta, devel, and Docker tags/metadata aligned with PART 27.
+- Build every server and CLI platform target for release, beta, and devel; build the optional GUI targets only on their supported Linux, macOS, and Windows platforms. Keep tags/metadata aligned with PART 27.
 - Stable releases use `MAJOR.MINOR.PATCH` tags with an optional leading `v` or `V`; beta tags use `YYYYMMDDHHMMSS-beta` or `MAJOR.MINOR.PATCH-beta`, also with an optional leading `v` or `V`.
 - Use the stable project temp root and the same per-project Go cache paths used locally; provider-native cache services may persist only those canonical paths.
 - Keep build/release outputs under the project temp language paths. Stage artifacts in the ephemeral workspace only when the provider uploader requires workspace-relative paths.
@@ -31,5 +31,7 @@
 - Remove the exact disposable run directory at job completion; do not leave caches or generated outputs in the checkout.
 - Beta tags use the current UTC timestamp form `YYYYMMDDHHMMSS-beta` or semantic-version form `MAJOR.MINOR.PATCH-beta`; apply the current AI.md version and release rules to every provider.
 - Gitea/Forgejo beta jobs expose both version and validated tag outputs; release notes and publishing use `needs.version.outputs.tag`.
+- GitLab beta and devel releases stage and link all eight server binaries, all eight standard CLI binaries, and all six GUI binaries.
+- Build-platform attestations and provenance follow PART 27's wording; local container builds use the local platform terminology.
 
 For complete details, see AI.md PART 27.

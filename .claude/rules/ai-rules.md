@@ -2,13 +2,13 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 f522f624bc1228ec682b800dc01696a6a797619e2287e64f10d2aead20255b6e on 2026-12-19. -->
+<!-- Refreshed against AI.md SHA-256 5a77ec621a2137d8bc2627132e80dbda592f3d74e9a0ee91a0dc09aead9b208c on 2026-12-20. -->
 
 ## CRITICAL - NEVER DO
 - Guess requirements, values, file locations, or product behavior; search AI.md and the repository, then ask only when the spec is silent or materially ambiguous.
 - Modify AI.md, skip its relevant PART, or use existing code as the authority over the spec.
 - Add unspecified features, placeholder content, stubs, partial implementations, or TODO comments in production code.
-- Run Go tools or project binaries directly on the host; use the project’s Docker/Makefile workflow.
+- Run Go tools or project binaries directly on the local machine; use the project’s Docker/Makefile workflow.
 - Put project-owned temporary files in the stable `${TMPDIR:-$HOME/.local/tmp}/{project_org}/{internal_name}/` root, never bare `/tmp`.
 - Weaken mandatory requirements because a feature is a product non-goal.
 
@@ -28,6 +28,7 @@
 - Do one coherent task at a time; check requirements every 3–5 changes and do not report completion while required checks remain pending.
 - Treat spec contradictions as template issues; do not silently “improve” the spec.
 - Re-read the live AI.md after it changes during a task; rule summaries never override it.
+- In project prose, use “local platform” and “remote machine”; reserve “host” for HTTP headers, config fields, URL components, or a managed/virtualization machine explicitly named by AI.md or IDEA.md.
 - If AI.md changes or is newer than `.claude/rules/`, refresh all rule summaries against the current PARTs before relying on them.
 - Clean only the saved run directory; prune stale runs only after checking for active processes or containers.
 

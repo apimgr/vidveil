@@ -2,11 +2,11 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 f522f624bc1228ec682b800dc01696a6a797619e2287e64f10d2aead20255b6e on 2026-12-19. -->
+<!-- Refreshed against AI.md SHA-256 5a77ec621a2137d8bc2627132e80dbda592f3d74e9a0ee91a0dc09aead9b208c on 2026-12-20. -->
 
 ## CRITICAL - NEVER DO
 - Add code dependencies blocked by the default license scanner without the documented IDEA.md exception and compatibility review; attribution alone is not permission.
-- Hardcode project names, organizations, host-specific values, or runtime paths.
+- Hardcode project names, organizations, machine-specific values, or runtime paths.
 - Put runtime data or generated binaries in the checkout, or Docker files/compose files in forbidden locations.
 - Use `github.com/mattn/go-sqlite3`; the Go SQLite driver is `modernc.org/sqlite`.
 
@@ -27,6 +27,7 @@
 - Persistent server runtime state is stored in the database area's `server_state` table; it is not a schema-version table.
 - Platform paths and privilege behavior must follow PART 4 for the target OS.
 - Resolve project temp data under `${TMPDIR:-$HOME/.local/tmp}/{project_org}/{internal_name}/`; use `runs/{run-id}/` for disposable work.
+- In project prose, use “local platform” and “remote machine”; reserve “host” for HTTP headers, config fields, URL components, or a managed/virtualization machine explicitly named by AI.md or IDEA.md.
 - Reviewed against the current AI.md revision; its applicable PART 2, 3, and 4 requirements remain authoritative wherever this summary is brief.
 
 For complete details, see AI.md PART 2, 3, 4.

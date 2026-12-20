@@ -37,7 +37,7 @@ workflows.
 | `make build`     | Build debug server and CLI binaries for all 8 OS/architecture pairs.   |
 | `make test`      | Run lint, vulnerability, unit, coverage, and binary checks in Docker.  |
 | `make release`   | Build local production binaries, source archive, and checksum files.  |
-| `make docker`    | Build and check the host-platform container image locally.            |
+| `make docker`    | Build and check the container image for the local platform.           |
 | `make clean`     | Remove local build and release artifacts.                              |
 | `make help`      | List the supported targets.                                            |
 

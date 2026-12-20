@@ -2,7 +2,7 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 f522f624bc1228ec682b800dc01696a6a797619e2287e64f10d2aead20255b6e on 2026-12-19. -->
+<!-- Refreshed against AI.md SHA-256 5a77ec621a2137d8bc2627132e80dbda592f3d74e9a0ee91a0dc09aead9b208c on 2026-12-20. -->
 
 ## CRITICAL - NEVER DO
 - Replace the built-in scheduler with external cron or silently drop scheduled maintenance.
@@ -30,6 +30,7 @@
 
 ## KEY RULES
 - Backup archive encryption and backup-password storage are separate contracts; read PART 21 before changing either.
+- PGP backup archives include the keypair in `app_secrets.json`; local SQLite backup and restore also preserve the `security_pgp_key_metadata` row with the database rows. Remote database rows are backed by their provider and are excluded from the archive; restore skips that metadata row and startup adopts it from the active PGP key.
 - Scheduled tasks, update status, and public metrics must respect their data-classification and privacy rules.
 - `log_rotation` is evaluated at 00:00 UTC regardless of the configured scheduler timezone.
 - Scheduler task config has only `enabled`, `schedule`, `retry_on_fail`, `retry_delay`, and `timeout`; the default timeout is 1h and the DB lock lease is twice that timeout, with a 10m minimum. CLI and server runs share the atomic lock.

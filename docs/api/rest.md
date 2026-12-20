@@ -328,7 +328,7 @@ POST   /api/v1/favorites/import
 Favorites import accepts the exported JSON array/object format. It also accepts
 `text/plain` URL lists or `text/html` documents containing anchor links. URL
 imports fetch title, description, and thumbnail metadata from registered,
-available video sources; unsupported hosts and unavailable pages are skipped.
+available video sources; unsupported domains and unavailable pages are skipped.
 The response reports `imported` and, for URL imports, `skipped` counts.
 
 `POST` returns `201 Created` with the saved favorite in `data.favorite`. The
@@ -411,7 +411,7 @@ The DPO endpoint always returns `200` with `name`, `email`, and `privacy_url`
 inside the standard success envelope. The handler uses the request origin,
 then the runtime FQDN resolution order, including machine-hostname fallbacks,
 to build an absolute URL ending in `/server/privacy`. `privacy_url` is `null`
-only when neither source resolves; the handler never invents a host. An empty
+only when neither source resolves; the handler never invents a hostname. An empty
 DPO email falls back to `contact.general.email`; if neither is configured,
 `email` is an empty string. The HTML page is available at `/server/dpo` and
 links to the privacy page and `/server/security` for contact options.

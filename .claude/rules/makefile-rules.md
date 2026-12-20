@@ -2,11 +2,11 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 f522f624bc1228ec682b800dc01696a6a797619e2287e64f10d2aead20255b6e on 2026-12-19. -->
+<!-- Refreshed against AI.md SHA-256 5a77ec621a2137d8bc2627132e80dbda592f3d74e9a0ee91a0dc09aead9b208c on 2026-12-20. -->
 
 ## CRITICAL - NEVER DO
 - Invoke Makefile targets from CI/CD; workflows must use explicit provider commands.
-- Run Go build, test, or execution commands directly on the host.
+- Run Go build, test, or execution commands directly on the local machine.
 - Copy or symlink generated binaries into tracked source locations.
 - Guess version, commit, architecture, or build metadata that a command can provide.
 
@@ -22,6 +22,7 @@
 
 ## KEY RULES
 - Local Makefile version precedence and CI version derivation differ; follow the defined precedence exactly.
+- `make docker` builds one container image for the local platform and loads it into the local image store; CI publishes multi-platform images.
 - Beta tags use `YYYYMMDDHHMMSS-beta`; never add a `v` prefix to timestamp-based tags.
 - `make test` is the local quality gate and must include every check required by PART 25 and PART 28.
 - Documentation-only changes still require the applicable strict documentation build.

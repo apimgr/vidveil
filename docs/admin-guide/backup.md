@@ -56,7 +56,10 @@ PostgreSQL, MySQL/MariaDB, or MSSQL), an archive that contains `server.db`
 seeds the remote database only when it is empty. A remote database that already
 contains application rows is left untouched. Archived application secrets are
 applied only when the remote `app_secrets` table has no rows; live secrets and
-PGP key material remain authoritative for a populated remote database.
+PGP key material remain authoritative for a populated remote database. When a
+SQLite archive seeds an empty remote database, report rows may be seeded but
+`security_pgp_key_metadata` is skipped; startup adopts that row from the active
+PGP public key so it describes the key installed by the restore.
 
 Retention is configured in `server.yml` under `backup.retention`. The
 defaults keep one daily full backup and disable weekly, monthly, and yearly

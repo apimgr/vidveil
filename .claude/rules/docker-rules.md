@@ -2,13 +2,13 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 f522f624bc1228ec682b800dc01696a6a797619e2287e64f10d2aead20255b6e on 2026-12-19. -->
+<!-- Refreshed against AI.md SHA-256 5a77ec621a2137d8bc2627132e80dbda592f3d74e9a0ee91a0dc09aead9b208c on 2026-12-20. -->
 
 ## CRITICAL - NEVER DO
 - Place Dockerfiles or compose files in the repository root.
 - Override the canonical container ENTRYPOINT or CMD; startup customization belongs in `entrypoint.sh`.
 - Commit local runtime volumes or use a runtime directory as the build-time rootfs overlay.
-- Use unbounded/host-wide port bindings where the deployment contract requires a restricted bridge bind.
+- Use unbounded/local-machine-wide port bindings where the deployment contract requires a restricted bridge bind.
 
 ## CRITICAL - ALWAYS DO
 - Use `docker/` for Dockerfiles/compose, `docker/rootfs/` for build-time overlay, and separate runtime volumes.
@@ -17,7 +17,7 @@
 - Keep SQLite files under `/data/db/sqlite/` and apply the specified internal/external port, timezone, and environment defaults.
 - Maintain production, development, and AI test compose variants with the exact isolation and path rules.
 - Bind the canonical project Go cache paths into toolchain containers; keep test volumes and disposable compose files beneath `$PROJECT_TMP_DIR/runs/{run-id}/`.
-- Default Docker test memory to 6g. The test Compose host port comes from a runtime-selected free 64xxx `TEST_HOST_PORT`, never a fixed port.
+- Default Docker test memory to 6g. The test Compose published port comes from a runtime-selected free 64xxx `TEST_HOST_PORT`, never a fixed port.
 
 ## KEY RULES
 - Tor and I2P container detection/defaults are defined in PART 26 and PART 31; I2P defaults on only in an application container.

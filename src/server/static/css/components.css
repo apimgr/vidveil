@@ -346,10 +346,7 @@ html.theme-auto .theme-button .icon-auto {
     font-size: var(--font-size-4xl);
     font-weight: 800;
     margin-block-end: var(--space-2);
-    background: linear-gradient(135deg, var(--color-primary), color-mix(in srgb, var(--color-primary) 88%, var(--color-text)));
-    -webkit-background-clip: text;
-    -webkit-text-fill-color: var(--color-transparent);
-    background-clip: text;
+    color: var(--color-primary);
 }
 
 /* md */
@@ -1268,11 +1265,6 @@ html.theme-auto .theme-button .icon-auto {
     padding-block-start: var(--space-8);
     border-block-start: 1px solid var(--color-border);
     color: var(--color-muted);
-}
-
-/* Placeholder Image */
-.video-card .thumb-static[src*="placeholder"] {
-    background: linear-gradient(135deg, var(--color-bg-secondary), var(--color-bg-secondary));
 }
 
 /* Scrollbar */

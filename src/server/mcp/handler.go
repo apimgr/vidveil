@@ -22,6 +22,7 @@ import (
 
 	"github.com/apimgr/vidveil/src/common/version"
 	"github.com/apimgr/vidveil/src/config"
+	"github.com/apimgr/vidveil/src/server/handler"
 	"github.com/apimgr/vidveil/src/server/service/urlvar"
 	"github.com/apimgr/vidveil/src/swagger"
 )
@@ -74,7 +75,11 @@ func Handler(cfg *config.AppConfig, api http.Handler, isOperator OperatorAuthori
 		}
 		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 10<<20))
 		if err != nil {
-			writeRPCError(w, http.StatusBadRequest, nil, -32600, "Invalid request")
+			status := http.StatusBadRequest
+			if handler.IsRequestBodyTooLarge(err) {
+				status = http.StatusRequestEntityTooLarge
+			}
+			writeRPCError(w, status, nil, -32600, "Invalid request")
 			return
 		}
 		envelope, valid := parseRPCEnvelope(w, body)

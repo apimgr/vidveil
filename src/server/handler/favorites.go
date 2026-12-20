@@ -400,7 +400,11 @@ func (h *SearchHandler) FavoritesSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := r.ParseForm(); err != nil {
-		SendLocalizedError(w, r, "BAD_REQUEST", "error.invalid_input")
+		if IsRequestBodyTooLarge(err) {
+			h.RequestBodyTooLarge(w, r)
+		} else {
+			SendLocalizedError(w, r, "BAD_REQUEST", "error.invalid_input")
+		}
 		return
 	}
 	if !h.ownerWriteScopeAllowed(w, r) {
@@ -536,7 +540,7 @@ func (h *SearchHandler) FavoritesImport(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	contentType := strings.ToLower(r.Header.Get("Content-Type"))
-	content, ok := readFavoriteImportContent(w, r, contentType)
+	content, ok := h.readFavoriteImportContent(w, r, contentType)
 	if !ok {
 		return
 	}
@@ -569,12 +573,16 @@ func (h *SearchHandler) favoriteImportOwner(w http.ResponseWriter, r *http.Reque
 	return "", ""
 }
 
-func readFavoriteImportContent(w http.ResponseWriter, r *http.Request, contentType string) ([]byte, bool) {
+func (h *SearchHandler) readFavoriteImportContent(w http.ResponseWriter, r *http.Request, contentType string) ([]byte, bool) {
 	var content []byte
 	if strings.HasPrefix(contentType, "multipart/form-data") {
 		r.Body = http.MaxBytesReader(w, r.Body, maxFavoriteImportBytes)
 		if err := r.ParseMultipartForm(maxFavoriteImportBytes); err != nil {
-			SendNegotiatedLocalizedError(w, r, "BAD_REQUEST", "error.invalid_input")
+			if IsRequestBodyTooLarge(err) {
+				h.RequestBodyTooLarge(w, r)
+			} else {
+				SendNegotiatedLocalizedError(w, r, "BAD_REQUEST", "error.invalid_input")
+			}
 			return nil, false
 		}
 		if r.MultipartForm != nil {
@@ -597,12 +605,16 @@ func readFavoriteImportContent(w http.ResponseWriter, r *http.Request, contentTy
 		var err error
 		content, err = io.ReadAll(r.Body)
 		if err != nil {
-			SendNegotiatedLocalizedError(w, r, "BAD_REQUEST", "error.invalid_input")
+			if IsRequestBodyTooLarge(err) {
+				h.RequestBodyTooLarge(w, r)
+			} else {
+				SendNegotiatedLocalizedError(w, r, "BAD_REQUEST", "error.invalid_input")
+			}
 			return nil, false
 		}
 	}
 	if len(content) > maxFavoriteImportBytes {
-		SendNegotiatedLocalizedError(w, r, "BAD_REQUEST", "error.invalid_input")
+		h.RequestBodyTooLarge(w, r)
 		return nil, false
 	}
 	return content, true

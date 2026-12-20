@@ -7,6 +7,7 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -592,6 +593,12 @@ func ErrorCodeToHTTP(code string) int {
 		return 404
 	case "METHOD_NOT_ALLOWED":
 		return 405
+	case "NOT_ACCEPTABLE":
+		return 406
+	case "REQUEST_TIMEOUT":
+		return 408
+	case "CONTENT_TOO_LARGE":
+		return 413
 	case "UNSUPPORTED_MEDIA_TYPE":
 		return 415
 	case "CONFLICT":
@@ -618,6 +625,9 @@ const (
 	CodeAccountLocked        = "ACCOUNT_LOCKED"
 	CodeNotFound             = "NOT_FOUND"
 	CodeMethodNotAllowed     = "METHOD_NOT_ALLOWED"
+	CodeNotAcceptable        = "NOT_ACCEPTABLE"
+	CodeRequestTimeout       = "REQUEST_TIMEOUT"
+	CodeContentTooLarge      = "CONTENT_TOO_LARGE"
 	CodeUnsupportedMediaType = "UNSUPPORTED_MEDIA_TYPE"
 	CodeConflict             = "CONFLICT"
 	CodeRateLimited          = "RATE_LIMITED"
@@ -638,6 +648,9 @@ const (
 	MsgAccountLocked        = "Account locked"
 	MsgNotFound             = "Resource not found"
 	MsgMethodNotAllowed     = "Method not allowed"
+	MsgNotAcceptable        = "No representation matches the Accept header"
+	MsgRequestTimeout       = "Request timeout"
+	MsgContentTooLarge      = "Request body exceeds the maximum allowed size"
 	MsgUnsupportedMediaType = "Unsupported media type"
 	MsgConflict             = "Resource already exists"
 	MsgRateLimited          = "Too many requests"
@@ -645,10 +658,33 @@ const (
 	MsgMaintenance          = "Service unavailable"
 )
 
+// IsRequestBodyTooLarge reports whether a request body parser exceeded its
+// MaxBytesReader limit.
+func IsRequestBodyTooLarge(err error) bool {
+	var maxBytesError *http.MaxBytesError
+	return errors.As(err, &maxBytesError)
+}
+
+// SendRequestBodyTooLarge writes the canonical API response for an oversized
+// request body.
+func SendRequestBodyTooLarge(w http.ResponseWriter, r *http.Request) {
+	SendNegotiatedError(w, r, CodeContentTooLarge, MsgContentTooLarge)
+}
+
 // renderResponse renders appropriate response based on client type
 // Per AI.md PART 14: Different clients get different formats
 func (h *SearchHandler) renderResponse(w http.ResponseWriter, r *http.Request, name string, data map[string]interface{}) {
 	h.renderResponseStatus(w, r, name, data, http.StatusOK)
+}
+
+// RequestBodyTooLarge sends the standard oversized-body response in the
+// negotiated API format or the themed frontend error page.
+func (h *SearchHandler) RequestBodyTooLarge(w http.ResponseWriter, r *http.Request) {
+	if !strings.HasPrefix(r.URL.Path, "/api/") && detectResponseFormat(r) != "application/json" {
+		h.RenderErrorPage(w, r, http.StatusRequestEntityTooLarge, "Payload Too Large", MsgContentTooLarge)
+		return
+	}
+	SendRequestBodyTooLarge(w, r)
 }
 
 // renderResponseStatus is renderResponse with an explicit HTTP status code.

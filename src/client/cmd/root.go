@@ -20,7 +20,6 @@ import (
 	"github.com/apimgr/vidveil/src/client/api"
 	"github.com/apimgr/vidveil/src/client/gui"
 	paths "github.com/apimgr/vidveil/src/client/paths"
-	commonbanner "github.com/apimgr/vidveil/src/common/banner"
 	"github.com/apimgr/vidveil/src/common/display"
 	"github.com/apimgr/vidveil/src/common/i18n"
 	"github.com/apimgr/vidveil/src/common/terminal"
@@ -492,13 +491,11 @@ func runCLITUI(displayEnv display.DisplayEnv) error {
 			return err
 		}
 	}
-	commonbanner.Print(cliStartupBanner())
 	return runInteractiveTUI()
 }
 
 func launchCLIGUI() error {
 	guiCfg := cliGUIConfig()
-	commonbanner.Print(cliStartupBanner())
 	return gui.Launch(guiCfg)
 }
 
@@ -1793,25 +1790,11 @@ func resolveCLILanguage() string {
 		if matched, ok := supportedCLILanguage(language); ok {
 			return matched
 		}
-		return configuredCLILanguageFallback()
+		return i18n.DefaultLocale
 	}
 	if cliConfig != nil && cliConfig.Defaults.Lang != "" && cliConfig.Defaults.Lang != "auto" {
 		if matched, ok := supportedCLILanguage(cliConfig.Defaults.Lang); ok {
 			return matched
-		}
-	}
-	if matched, ok := environmentCLILanguage(); ok {
-		return matched
-	}
-	return i18n.DefaultLocale
-}
-
-func configuredCLILanguageFallback() string {
-	if cliConfig != nil {
-		if cliConfig.Defaults.Lang != "auto" {
-			if matched, ok := supportedCLILanguage(cliConfig.Defaults.Lang); ok {
-				return matched
-			}
 		}
 	}
 	if matched, ok := environmentCLILanguage(); ok {
@@ -1954,43 +1937,15 @@ func GetCLIHelpServerDefault() string {
 	return officialSiteServerDefault()
 }
 
-func cliStartupBanner() commonbanner.Banner {
+func cliTUITitle() string {
 	name := BinaryName
 	if name == "" {
 		name = filepath.Base(os.Args[0])
 	}
-	groups := [][]commonbanner.Line{{
-		{Plain: name + " · " + Version, Fancy: "🚀 " + name + " · 📦 " + Version},
-	}}
-	serverAddress := ""
-	if cliConfig != nil {
-		serverAddress = strings.TrimSpace(cliConfig.Server.Address)
+	if Version == "" {
+		return name
 	}
-	if serverAddress != "" {
-		groups = append(groups, []commonbanner.Line{{Icon: "📡", Plain: translateCLIMessage("output.banner.server", "url", serverAddress)}})
-	}
-	micro := name
-	if serverAddress != "" {
-		micro += " " + serverAddress
-	}
-	return commonbanner.Banner{Groups: groups, Micro: micro}
-}
-
-func cliStartupBannerLines() []string {
-	banner := cliStartupBanner()
-	lines := make([]string, 0, len(banner.Groups))
-	for _, group := range banner.Groups {
-		for _, line := range group {
-			if line.Fancy != "" {
-				lines = append(lines, line.Fancy)
-			} else if line.Icon != "" {
-				lines = append(lines, line.Icon+" "+line.Plain)
-			} else {
-				lines = append(lines, line.Plain)
-			}
-		}
-	}
-	return lines
+	return name + " · " + Version
 }
 
 func officialSiteServerDefault() string {

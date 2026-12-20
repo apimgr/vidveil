@@ -30,9 +30,10 @@ func (line Line) fancy() string {
 
 // Banner contains ordered groups, the narrow-terminal line, and unboxed trailing lines.
 type Banner struct {
-	Groups [][]Line
-	Micro  string
-	After  []string
+	Groups     [][]Line
+	Micro      string
+	SmallToken string
+	After      []string
 }
 
 // Render builds the banner for the current stdout terminal.
@@ -51,6 +52,9 @@ func RenderAt(banner Banner, width int, plain, color bool) string {
 		writeLines(&output, banner.Groups, false, color)
 	case width < 40:
 		writeMicro(&output, banner.Micro, width, color)
+		if banner.SmallToken != "" {
+			writeLine(&output, banner.SmallToken, color)
+		}
 	case width < 60:
 		writeLines(&output, banner.Groups, false, color)
 	case width < 80:
@@ -63,11 +67,7 @@ func RenderAt(banner Banner, width int, plain, color bool) string {
 		}
 	}
 	for _, line := range banner.After {
-		if !plain && width < 40 {
-			writeWrappedLine(&output, line, width, color)
-		} else {
-			writeLine(&output, line, color)
-		}
+		writeLine(&output, line, color)
 	}
 	return output.String()
 }
@@ -150,10 +150,7 @@ func renderBox(groups [][]Line, width int, color bool) (string, bool) {
 	bar := strings.Repeat("─", innerWidth+4)
 	var output strings.Builder
 	writeLine(&output, "╭"+bar+"╮", color)
-	for groupIndex, group := range groups {
-		if groupIndex > 0 {
-			writeLine(&output, "├"+bar+"┤", color)
-		}
+	for _, group := range groups {
 		for _, line := range group {
 			value := line.fancy()
 			padding := strings.Repeat(" ", innerWidth-lipgloss.Width(value))

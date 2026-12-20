@@ -1294,9 +1294,9 @@ func TestLoadCLIConfigFromFileReadsLogAndCacheFromConfig(t *testing.T) {
 	}
 	previousLanguageFlag := cliLanguageFlag
 	cliLanguageFlag = "xx"
-	if got := resolveCLILanguage(); got != "es" {
+	if got := resolveCLILanguage(); got != "en" {
 		cliLanguageFlag = previousLanguageFlag
-		t.Fatalf("unsupported --lang resolved to %q, want configured default es", got)
+		t.Fatalf("unsupported --lang resolved to %q, want English en", got)
 	}
 	cliLanguageFlag = previousLanguageFlag
 	if cliConfig.Cache.Enabled {

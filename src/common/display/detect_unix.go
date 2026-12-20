@@ -45,14 +45,6 @@ func (e *DisplayEnv) detectUnixDisplay() {
 
 // detectMacOSDisplay detects display on macOS
 func (e *DisplayEnv) detectMacOSDisplay() {
-	// macOS always has a display unless running headless
-	// Check if we're in a graphical session
-	if os.Getenv("TERM_PROGRAM") != "" || os.Getenv("Apple_PubSub_Socket_Render") != "" {
-		e.DisplayType = "macos"
-		e.HasDisplay = true
-		return
-	}
-
 	// SSH session to macOS - no local display access
 	if e.IsSSH {
 		e.DisplayType = "none"
@@ -60,7 +52,11 @@ func (e *DisplayEnv) detectMacOSDisplay() {
 		return
 	}
 
-	// Assume display available on macOS
-	e.DisplayType = "macos"
-	e.HasDisplay = true
+	if os.Getenv("TERM_PROGRAM") != "" || os.Getenv("Apple_PubSub_Socket_Render") != "" || macOSUserGUIAvailable() {
+		e.DisplayType = "macos"
+		e.HasDisplay = true
+		return
+	}
+	e.DisplayType = "none"
+	e.HasDisplay = false
 }

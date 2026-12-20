@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -1689,18 +1690,49 @@ func TestGetDisplayAddress_NonEmpty(t *testing.T) {
 	}
 }
 
-func TestStartupBannerURLsOmitUnresolvedHost(t *testing.T) {
-	if got := startupBannerURLs(""); len(got) != 0 {
-		t.Errorf("startupBannerURLs for unresolved host = %v, want no URL", got)
-	}
-}
-
 func TestStartupOverlayURL(t *testing.T) {
 	if got := startupOverlayURL(""); got != "" {
 		t.Fatalf("startupOverlayURL(empty) = %q, want empty", got)
 	}
 	if got := startupOverlayURL("example.onion"); got != "http://example.onion" {
 		t.Fatalf("startupOverlayURL(host) = %q, want full HTTP URL", got)
+	}
+}
+
+func TestStartupRunningAsIncludesEffectiveIdentity(t *testing.T) {
+	if got := startupRunningAs(); got == "" || got == "unknown" {
+		t.Fatalf("startupRunningAs() = %q, want the current user identity", got)
+	}
+}
+
+type bannerTestListener struct{ address net.Addr }
+
+func (listener bannerTestListener) Accept() (net.Conn, error) {
+	return nil, errors.New("not implemented")
+}
+func (listener bannerTestListener) Close() error   { return nil }
+func (listener bannerTestListener) Addr() net.Addr { return listener.address }
+
+func TestStartupListeningAddressUsesPublicIPAndBoundPort(t *testing.T) {
+	listener := bannerTestListener{address: &net.TCPAddr{IP: net.ParseIP("0.0.0.0"), Port: 8080}}
+	if got := startupListeningAddress(listener, "2001:db8::1"); got != "[2001:db8::1]:8080" {
+		t.Fatalf("IPv6 startup listening address = %q, want bracketed public address and bound port", got)
+	}
+	if got := startupListeningAddress(listener, ""); got != "" {
+		t.Fatalf("startup listening address without a public IP = %q, want empty", got)
+	}
+}
+
+func TestStartupListenerURLsIncludeEachActiveProtocol(t *testing.T) {
+	cfg := config.DefaultAppConfig()
+	cfg.Server.BaseURL = "/mounted"
+	t.Setenv("DOMAIN", "vidveil.com")
+	listeners := startupListenerURLs(cfg,
+		bannerTestListener{address: &net.TCPAddr{IP: net.ParseIP("0.0.0.0"), Port: 8080}},
+		bannerTestListener{address: &net.TCPAddr{IP: net.ParseIP("0.0.0.0"), Port: 443}}, nil)
+	want := []string{"http://vidveil.com:8080/mounted", "https://vidveil.com/mounted"}
+	if !reflect.DeepEqual(listeners, want) {
+		t.Fatalf("startup listener URLs = %v, want %v", listeners, want)
 	}
 }
 

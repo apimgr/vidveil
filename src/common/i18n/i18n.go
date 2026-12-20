@@ -470,6 +470,7 @@ func (t *Translator) GetLocale(r *http.Request) string {
 		if matched, ok := t.matchLocale(cookie.Value); ok {
 			return matched
 		}
+		return DefaultLocale
 	}
 
 	// Parse Accept-Language header per AI.md PART 30

@@ -45,20 +45,20 @@ jobs:
       - name: Initialize project temp and shared Go caches
         run: |
           PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/${PROJECT_ORG}/${INTERNAL_NAME}"
-          mkdir -p "$PROJECT_TMP_DIR/go/mod" "$PROJECT_TMP_DIR/go/build" "$PROJECT_TMP_DIR/go/bin" "$PROJECT_TMP_DIR/go/release" "$PROJECT_TMP_DIR/runs"
+          mkdir -p /usr/local/share/go/pkg/mod /usr/local/share/go/cache "$PROJECT_TMP_DIR/go/bin" "$PROJECT_TMP_DIR/go/release" "$PROJECT_TMP_DIR/runs"
           RUN_DIR=$(mktemp -d "$PROJECT_TMP_DIR/runs/${INTERNAL_NAME}-XXXXXX")
           {
             echo "PROJECT_TMP_DIR=$PROJECT_TMP_DIR"
-            echo "GOMODCACHE=$PROJECT_TMP_DIR/go/mod"
-            echo "GOCACHE=$PROJECT_TMP_DIR/go/build"
+            echo "GOMODCACHE=/usr/local/share/go/pkg/mod"
+            echo "GOCACHE=/usr/local/share/go/cache"
             echo "RUN_DIR=$RUN_DIR"
           } >> "$GITEA_ENV"
       - name: Restore shared Go caches
         uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
         with:
           path: |
-            ~/.local/tmp/${{ env.PROJECT_ORG }}/${{ env.INTERNAL_NAME }}/go/mod
-            ~/.local/tmp/${{ env.PROJECT_ORG }}/${{ env.INTERNAL_NAME }}/go/build
+            /usr/local/share/go/pkg/mod
+            /usr/local/share/go/cache
           key: go-${{ runner.os }}-${{ hashFiles('go.sum') }}
           restore-keys: |
             go-${{ runner.os }}-
@@ -138,20 +138,20 @@ jobs:
       - name: Initialize project temp and shared Go caches
         run: |
           PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/${PROJECT_ORG}/${INTERNAL_NAME}"
-          mkdir -p "$PROJECT_TMP_DIR/go/mod" "$PROJECT_TMP_DIR/go/build" "$PROJECT_TMP_DIR/go/bin" "$PROJECT_TMP_DIR/go/release" "$PROJECT_TMP_DIR/runs"
+          mkdir -p /usr/local/share/go/pkg/mod /usr/local/share/go/cache "$PROJECT_TMP_DIR/go/bin" "$PROJECT_TMP_DIR/go/release" "$PROJECT_TMP_DIR/runs"
           RUN_DIR=$(mktemp -d "$PROJECT_TMP_DIR/runs/${INTERNAL_NAME}-XXXXXX")
           {
             echo "PROJECT_TMP_DIR=$PROJECT_TMP_DIR"
-            echo "GOMODCACHE=$PROJECT_TMP_DIR/go/mod"
-            echo "GOCACHE=$PROJECT_TMP_DIR/go/build"
+            echo "GOMODCACHE=/usr/local/share/go/pkg/mod"
+            echo "GOCACHE=/usr/local/share/go/cache"
             echo "RUN_DIR=$RUN_DIR"
           } >> "$GITEA_ENV"
       - name: Restore shared Go caches
         uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
         with:
           path: |
-            ~/.local/tmp/${{ env.PROJECT_ORG }}/${{ env.INTERNAL_NAME }}/go/mod
-            ~/.local/tmp/${{ env.PROJECT_ORG }}/${{ env.INTERNAL_NAME }}/go/build
+            /usr/local/share/go/pkg/mod
+            /usr/local/share/go/cache
           key: go-${{ runner.os }}-${{ hashFiles('go.sum') }}
           restore-keys: |
             go-${{ runner.os }}-
@@ -199,20 +199,20 @@ jobs:
       - name: Initialize project temp and shared Go caches
         run: |
           PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/${PROJECT_ORG}/${INTERNAL_NAME}"
-          mkdir -p "$PROJECT_TMP_DIR/go/mod" "$PROJECT_TMP_DIR/go/build" "$PROJECT_TMP_DIR/go/bin" "$PROJECT_TMP_DIR/go/release" "$PROJECT_TMP_DIR/runs"
+          mkdir -p /usr/local/share/go/pkg/mod /usr/local/share/go/cache "$PROJECT_TMP_DIR/go/bin" "$PROJECT_TMP_DIR/go/release" "$PROJECT_TMP_DIR/runs"
           RUN_DIR=$(mktemp -d "$PROJECT_TMP_DIR/runs/${INTERNAL_NAME}-XXXXXX")
           {
             echo "PROJECT_TMP_DIR=$PROJECT_TMP_DIR"
-            echo "GOMODCACHE=$PROJECT_TMP_DIR/go/mod"
-            echo "GOCACHE=$PROJECT_TMP_DIR/go/build"
+            echo "GOMODCACHE=/usr/local/share/go/pkg/mod"
+            echo "GOCACHE=/usr/local/share/go/cache"
             echo "RUN_DIR=$RUN_DIR"
           } >> "$GITEA_ENV"
       - name: Restore shared Go caches
         uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
         with:
           path: |
-            ~/.local/tmp/${{ env.PROJECT_ORG }}/${{ env.INTERNAL_NAME }}/go/mod
-            ~/.local/tmp/${{ env.PROJECT_ORG }}/${{ env.INTERNAL_NAME }}/go/build
+            /usr/local/share/go/pkg/mod
+            /usr/local/share/go/cache
           key: go-${{ runner.os }}-${{ hashFiles('go.sum') }}
           restore-keys: |
             go-${{ runner.os }}-
@@ -243,18 +243,18 @@ jobs:
       - name: Initialize project temp and shared Go caches
         run: |
           PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/${PROJECT_ORG}/${INTERNAL_NAME}"
-          mkdir -p "$PROJECT_TMP_DIR/go/mod" "$PROJECT_TMP_DIR/go/build" "$PROJECT_TMP_DIR/go/bin" "$PROJECT_TMP_DIR/go/release" "$PROJECT_TMP_DIR/runs"
+          mkdir -p /usr/local/share/go/pkg/mod /usr/local/share/go/cache "$PROJECT_TMP_DIR/go/bin" "$PROJECT_TMP_DIR/go/release" "$PROJECT_TMP_DIR/runs"
           {
             echo "PROJECT_TMP_DIR=$PROJECT_TMP_DIR"
-            echo "GOMODCACHE=$PROJECT_TMP_DIR/go/mod"
-            echo "GOCACHE=$PROJECT_TMP_DIR/go/build"
+            echo "GOMODCACHE=/usr/local/share/go/pkg/mod"
+            echo "GOCACHE=/usr/local/share/go/cache"
           } >> "$GITEA_ENV"
       - name: Restore shared Go caches
         uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
         with:
           path: |
-            ~/.local/tmp/${{ env.PROJECT_ORG }}/${{ env.INTERNAL_NAME }}/go/mod
-            ~/.local/tmp/${{ env.PROJECT_ORG }}/${{ env.INTERNAL_NAME }}/go/build
+            /usr/local/share/go/pkg/mod
+            /usr/local/share/go/cache
           key: go-${{ runner.os }}-${{ hashFiles('go.sum') }}
           restore-keys: |
             go-${{ runner.os }}-

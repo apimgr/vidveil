@@ -24,7 +24,7 @@ func decodeConfigMap(data []byte) (map[string]interface{}, error) {
 }
 
 var runtimeRootSections = map[string]struct{}{
-	"debug": {}, "data": {}, "cli": {}, "output": {}, "web": {}, "search": {}, "engines": {}, "third_party": {},
+	"debug": {}, "data": {}, "cli": {}, "output": {}, "web": {}, "search": {}, "engines": {}, "third_party": {}, "tracking": {},
 }
 
 var canonicalRuntimeSections = map[string]string{

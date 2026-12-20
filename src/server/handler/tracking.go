@@ -24,18 +24,18 @@ func trackingConfigured(cfg config.TrackingConfig) bool {
 
 func (h *ServerHandler) privacyConfigForDisplay() config.PrivacyConfig {
 	privacy := h.appConfig.Server.Privacy
-	privacy.Cookies.AnalyticsEnabled = privacy.Cookies.AnalyticsEnabled && trackingConfigured(h.appConfig.Server.Tracking)
+	privacy.Cookies.AnalyticsEnabled = privacy.Cookies.AnalyticsEnabled && trackingConfigured(h.appConfig.Tracking)
 	if privacy.Cookies.AnalyticsEnabled {
 		found := false
 		for _, service := range privacy.ThirdParty.Services {
-			if strings.EqualFold(service.Name, trackingTypeName(h.appConfig.Server.Tracking.Type)) {
+			if strings.EqualFold(service.Name, trackingTypeName(h.appConfig.Tracking.Type)) {
 				found = true
 				break
 			}
 		}
 		if !found {
 			privacy.ThirdParty.Services = append(privacy.ThirdParty.Services, config.ThirdPartyService{
-				Name:     trackingTypeName(h.appConfig.Server.Tracking.Type),
+				Name:     trackingTypeName(h.appConfig.Tracking.Type),
 				Purpose:  "Usage analytics",
 				DataSent: "Page views and browser information, only after consent",
 			})
@@ -217,11 +217,11 @@ func trackingTypeName(t string) string {
 
 func (h *ServerHandler) TrackingJavaScript(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-cache")
-	if !trackingAllowed(h.appConfig.Server.Tracking, r) {
+	if !trackingAllowed(h.appConfig.Tracking, r) {
 		http.NotFound(w, r)
 		return
 	}
-	body := trackingJavaScript(h.appConfig.Server.Tracking)
+	body := trackingJavaScript(h.appConfig.Tracking)
 	if body == "" {
 		http.NotFound(w, r)
 		return

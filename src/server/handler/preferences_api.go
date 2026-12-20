@@ -3,7 +3,6 @@ package handler
 import (
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -302,7 +301,11 @@ func (h *SearchHandler) PreferencesAPISet(w http.ResponseWriter, r *http.Request
 	values := url.Values{}
 	if strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
 		var input map[string]json.RawMessage
-		if err := json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&input); err != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&input); err != nil {
+			if IsRequestBodyTooLarge(err) {
+				h.RequestBodyTooLarge(w, r)
+				return
+			}
 			SendLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
 			return
 		}
@@ -315,9 +318,15 @@ func (h *SearchHandler) PreferencesAPISet(w http.ResponseWriter, r *http.Request
 			values.Add(key, httputil.NormalizeTextValue(value))
 		}
 	} else {
-		if err := r.ParseForm(); err == nil {
-			values = r.PostForm
+		if err := r.ParseForm(); err != nil {
+			if IsRequestBodyTooLarge(err) {
+				h.RequestBodyTooLarge(w, r)
+				return
+			}
+			SendLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
+			return
 		}
+		values = r.PostForm
 	}
 	httputil.NormalizeFormValues(values)
 	// Consent and CCPA can only be changed by their web-form routes. The API

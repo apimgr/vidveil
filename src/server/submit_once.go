@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/apimgr/vidveil/src/server/handler"
 	"github.com/apimgr/vidveil/src/server/service/urlvar"
 )
 
@@ -111,7 +112,7 @@ func readSubmitOnceBody(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
 	}
 	var maxBytesError *http.MaxBytesError
 	if errors.As(err, &maxBytesError) {
-		http.Error(w, "Request body too large", http.StatusRequestEntityTooLarge)
+		handler.SendRequestBodyTooLarge(w, r)
 	} else {
 		http.Error(w, "Invalid form submission", http.StatusBadRequest)
 	}

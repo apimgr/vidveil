@@ -41,9 +41,9 @@ func TestBuildCSPHeaderUpgradesInsecureRequestsOnlyForHTTPS(t *testing.T) {
 
 func TestBuildCSPHeaderLimitsThirdPartyScriptsToConfiguredAndConsentedProviders(t *testing.T) {
 	s := &Server{appConfig: &config.AppConfig{
+		Tracking: config.TrackingConfig{Type: "google", ID: "G-test"},
 		Server: config.ServerSettings{
-			Tracking: config.TrackingConfig{Type: "google", ID: "G-test"},
-			Pages:    config.ServerPagesConfig{Contact: config.ServerContactPagesConfig{Captcha: "recaptcha"}},
+			Pages: config.ServerPagesConfig{Contact: config.ServerContactPagesConfig{Captcha: "recaptcha"}},
 		},
 		Web: config.WebConfig{CSP: config.CSPConfig{
 			ScriptSrcExtra:    "https://extra.example",

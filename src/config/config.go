@@ -53,6 +53,7 @@ var invalidCustomLogTypeWarnings sync.Map
 // Config holds all application configuration per AI.md spec
 type ServerConfig struct {
 	Server     ServerSettings           `yaml:"server"`
+	Tracking   TrackingConfig           `yaml:"tracking"`
 	Debug      DebugConfig              `yaml:"debug"`
 	Config     ConfigDirectoryConfig    `yaml:"config,omitempty"`
 	Data       DataConfig               `yaml:"data"`
@@ -404,9 +405,6 @@ type ServerSettings struct {
 
 	// Update holds release-channel and auto-install settings per AI.md PART 22
 	Update UpdateConfig `yaml:"update"`
-
-	// Tracking configures the optional analytics provider per AI.md PART 12.
-	Tracking TrackingConfig `yaml:"tracking"`
 
 	// Privacy holds the cookie-consent banner text and data-sale disclosure
 	// per AI.md PART 12 "Cookie Consent Banner" (server.privacy.consent.*,
@@ -1966,7 +1964,7 @@ type CSRFConfig struct {
 }
 
 // FooterConfig holds footer settings. Cookie-consent banner text lives at
-// server.privacy.consent and analytics configuration at server.tracking.
+// server.privacy.consent and analytics configuration at tracking.
 type FooterConfig struct {
 	CustomHTML string `yaml:"custom_html"`
 }
@@ -4623,9 +4621,9 @@ func validateServerSecurityConfig(cfg *AppConfig, defaults *AppConfig) {
 	validateUpdateChannel(&cfg.Server.Update, defaults.Server.Update, cfg)
 	validatePGPKeyservers(cfg)
 	validateIPSecurityConfig(&cfg.Server.Security, cfg)
-	if err := ValidateTracking(&cfg.Server.Tracking); err != nil {
+	if err := ValidateTracking(&cfg.Tracking); err != nil {
 		warnConfigValue(cfg, "tracking", "invalid configuration: %v; analytics disabled", err)
-		cfg.Server.Tracking = defaults.Server.Tracking
+		cfg.Tracking = defaults.Tracking
 	}
 	validateContactCaptcha(&cfg.Server.Pages.Contact, defaults.Server.Pages.Contact)
 }
@@ -5673,7 +5671,7 @@ func validateGeoIPConfig(cfg *GeoIPConfig, defaults GeoIPConfig, sources ...*App
 		name  string
 		value *string
 	}{{"unknown_behavior", &cfg.UnknownBehavior}, {"tor_behavior", &cfg.TorBehavior}} {
-		if *field.value != "allow" && *field.value != "deny" {
+		if *field.value != "allow" && *field.value != "block" {
 			warnConfigValueWithSources(sources, "geoip."+field.name, "invalid value %q, using default %q", *field.value, "allow")
 			*field.value = "allow"
 		}

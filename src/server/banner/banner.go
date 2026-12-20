@@ -16,6 +16,8 @@ type ServerBannerInfo struct {
 	AppMode         string
 	StartupDatetime string
 	URLs            []string
+	RunningAs       string
+	ListeningOn     string
 	OnionURL        string
 	I2PURL          string
 	SMTPAddress     string
@@ -29,39 +31,39 @@ func serverBanner(info ServerBannerInfo) common.Banner {
 	if strings.HasPrefix(info.AppMode, "development") || strings.HasPrefix(info.AppMode, "debug") {
 		modeIcon = "🔧"
 	}
-	banner := common.Banner{Micro: info.AppName}
-	banner.Groups = append(banner.Groups,
-		[]common.Line{{Plain: info.AppName + " · " + info.Version, Fancy: "🚀 " + info.AppName + " · 📦 " + info.Version}},
-		[]common.Line{{Icon: modeIcon, Plain: translate("cli.running_in_mode_label") + ": " + info.AppMode}},
-	)
-	var overlays []common.Line
+	banner := common.Banner{Micro: info.AppName, SmallToken: info.AdminToken}
+	lines := []common.Line{
+		{Plain: info.AppName + ": " + info.Version, Fancy: "🚀 " + info.AppName + ": 📦 " + info.Version},
+		{Icon: modeIcon, Plain: translate("cli.running_in_mode_label") + ": " + info.AppMode},
+		{Icon: "👤", Plain: translate("cli.banner_running_as_label") + ": " + info.RunningAs},
+	}
+	if info.ListeningOn != "" {
+		lines = append(lines, common.Line{Icon: "📡", Plain: translate("cli.banner_listening_label") + ": " + info.ListeningOn})
+	}
 	for _, overlay := range []struct {
 		icon  string
-		key   string
 		value string
 	}{
-		{icon: "🧅", key: "cli.banner_onion_label", value: info.OnionURL},
-		{icon: "🔗", key: "cli.banner_i2p_label", value: info.I2PURL},
-		{icon: "📧", key: "cli.banner_smtp_label", value: info.SMTPAddress},
+		{icon: "🧅", value: info.OnionURL},
+		{icon: "🔗", value: info.I2PURL},
 	} {
 		if overlay.value != "" {
-			overlays = append(overlays, common.Line{Icon: overlay.icon, Plain: translate(overlay.key) + ": " + overlay.value})
+			lines = append(lines, common.Line{Icon: overlay.icon, Plain: overlay.value})
 		}
 	}
-	if len(overlays) > 0 {
-		banner.Groups = append(banner.Groups, overlays)
+	if info.SMTPAddress != "" {
+		lines = append(lines, common.Line{Icon: "📧", Plain: translate("cli.banner_smtp_label") + ": " + info.SMTPAddress})
 	}
-	var listening []common.Line
 	for _, url := range info.URLs {
-		listening = append(listening, common.Line{Icon: "📡", Plain: translate("cli.banner_listening_label") + " " + url})
-	}
-	listening = append(listening, common.Line{Icon: "✅", Plain: translate("cli.banner_started_label") + " " + info.StartupDatetime})
-	banner.Groups = append(banner.Groups, listening)
-	if len(info.URLs) > 0 {
-		banner.Micro += " " + info.URLs[0]
+		lines = append(lines, common.Line{Icon: "🌐", Plain: url})
 	}
 	if info.AdminToken != "" {
-		banner.After = append(banner.After, translate("cli.banner_admin_token_label")+": "+info.AdminToken)
+		lines = append(lines, common.Line{Icon: "🔑", Plain: translate("cli.banner_admin_token_label") + ": " + info.AdminToken + " (" + translate("cli.banner_shown_once") + ")"})
+	}
+	lines = append(lines, common.Line{Icon: "✅", Plain: translate("cli.banner_started_label") + " " + info.StartupDatetime})
+	banner.Groups = [][]common.Line{lines}
+	if len(info.URLs) > 0 {
+		banner.Micro += " " + info.URLs[0]
 	}
 	return banner
 }

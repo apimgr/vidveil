@@ -170,7 +170,11 @@ func (s *Server) handleTorControlRegenerate(w http.ResponseWriter, r *http.Reque
 	var req struct {
 		Confirm bool `json:"confirm"`
 	}
-	if err := decodeTorControlRequest(w, r, &req); err != nil || !req.Confirm {
+	if err := decodeTorControlRequest(w, r, &req); err != nil {
+		sendTorControlDecodeError(w, r, err)
+		return
+	}
+	if !req.Confirm {
 		handler.SendLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
 		return
 	}
@@ -196,7 +200,11 @@ func (s *Server) handleTorControlVanityStart(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	var req torVanityStartRequest
-	if err := decodeTorControlRequest(w, r, &req); err != nil || req.Prefix == "" || len(req.Prefix) > 6 {
+	if err := decodeTorControlRequest(w, r, &req); err != nil {
+		sendTorControlDecodeError(w, r, err)
+		return
+	}
+	if req.Prefix == "" || len(req.Prefix) > 6 {
 		handler.SendLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
 		return
 	}
@@ -236,7 +244,11 @@ func (s *Server) handleTorControlVanityApply(w http.ResponseWriter, r *http.Requ
 		Address string `json:"address"`
 		Confirm bool   `json:"confirm"`
 	}
-	if err := decodeTorControlRequest(w, r, &req); err != nil || !req.Confirm {
+	if err := decodeTorControlRequest(w, r, &req); err != nil {
+		sendTorControlDecodeError(w, r, err)
+		return
+	}
+	if !req.Confirm {
 		handler.SendLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
 		return
 	}
@@ -294,6 +306,14 @@ func decodeTorControlRequest(w http.ResponseWriter, r *http.Request, target inte
 	return httputil.NormalizeTextFields(target)
 }
 
+func sendTorControlDecodeError(w http.ResponseWriter, r *http.Request, err error) {
+	if handler.IsRequestBodyTooLarge(err) {
+		handler.SendRequestBodyTooLarge(w, r)
+		return
+	}
+	handler.SendLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
+}
+
 func (s *Server) handleTorControlImportKeys(w http.ResponseWriter, r *http.Request) {
 	if s.torControl == nil {
 		handler.SendLocalizedError(w, r, "NOT_FOUND", "error.not_found")
@@ -301,7 +321,7 @@ func (s *Server) handleTorControlImportKeys(w http.ResponseWriter, r *http.Reque
 	}
 	var req torImportKeysRequest
 	if err := decodeTorControlRequest(w, r, &req); err != nil {
-		handler.SendLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
+		sendTorControlDecodeError(w, r, err)
 		return
 	}
 	req.Path = strings.TrimSpace(req.Path)

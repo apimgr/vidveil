@@ -100,6 +100,9 @@ func TestServerPageConformance(t *testing.T) {
 			title string
 		}{
 			{http.StatusBadRequest, "Bad Request"},
+			{http.StatusRequestTimeout, "Request Timeout"},
+			{http.StatusRequestEntityTooLarge, "Request Entity Too Large"},
+			{http.StatusUnsupportedMediaType, "Unsupported Media Type"},
 			{http.StatusUnauthorized, "Unauthorized"},
 			{http.StatusForbidden, "Forbidden"},
 			{http.StatusNotFound, "Not Found"},

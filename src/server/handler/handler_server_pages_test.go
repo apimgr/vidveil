@@ -655,7 +655,7 @@ func TestServerHandler_PrivacyPage_Returns200(t *testing.T) {
 
 func TestTrackingJavaScriptRequiresConsent(t *testing.T) {
 	cfg := config.DefaultAppConfig()
-	cfg.Server.Tracking = config.TrackingConfig{Type: "google", ID: "G-ABC123"}
+	cfg.Tracking = config.TrackingConfig{Type: "google", ID: "G-ABC123"}
 	h := NewServerHandler(cfg)
 	req := httptest.NewRequest(http.MethodGet, "/server/tracking.js", nil)
 	blocked := httptest.NewRecorder()
@@ -757,7 +757,7 @@ func TestExternalOnlyTrackingProviderOmitsInitializerAndReturnsNotFound(t *testi
 		t.Fatalf("external-only tracking markup = %q", markup)
 	}
 	h := NewServerHandler(config.DefaultAppConfig())
-	h.appConfig.Server.Tracking = cfg
+	h.appConfig.Tracking = cfg
 	response := httptest.NewRecorder()
 	h.TrackingJavaScript(response, req)
 	if response.Code != http.StatusNotFound || response.Header().Get("Cache-Control") != "no-cache" {

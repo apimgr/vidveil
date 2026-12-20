@@ -113,11 +113,34 @@ func appendConfiguredBaseURL(displayURL, baseURL string) string {
 	return strings.TrimRight(displayURL, "/") + "/" + strings.Trim(baseURL, "/")
 }
 
-func startupBannerURLs(displayURL string) []string {
-	if strings.TrimSpace(displayURL) == "" {
-		return nil
+func startupRunningAs() string {
+	account, err := user.Current()
+	if err != nil {
+		return "unknown"
 	}
-	return []string{displayURL}
+	name := account.Username
+	if name == "" {
+		name = account.Uid
+	}
+	if runtime.GOOS == "windows" {
+		return name
+	}
+	group := account.Gid
+	if resolved, err := user.LookupGroupId(account.Gid); err == nil && resolved.Name != "" {
+		group = resolved.Name
+	}
+	return name + " " + group
+}
+
+func startupListeningAddress(listener net.Listener, publicIP string) string {
+	if listener == nil || publicIP == "" {
+		return ""
+	}
+	_, port, err := net.SplitHostPort(listener.Addr().String())
+	if err != nil || port == "" {
+		return ""
+	}
+	return net.JoinHostPort(publicIP, port)
 }
 
 func startupOverlayURL(address string) string {
@@ -2161,8 +2184,6 @@ type startupBannerOptions struct {
 	i2pSvc             *i2p.Service
 	torStartupComplete <-chan struct{}
 	i2pStartupComplete <-chan struct{}
-	primaryPort        string
-	primaryIsHTTPS     bool
 	language           string
 	httpListener       net.Listener
 	httpsListener      net.Listener
@@ -2206,7 +2227,9 @@ func startupSMTPInfo(appConfig *config.AppConfig, appServer *server.Server, logg
 func startupDisplayURL(appConfig *config.AppConfig, primaryPort string, isHTTPS bool, logger *logging.AppLogger) string {
 	address := getDisplayAddress(appConfig, primaryPort)
 	if address == "" {
-		logger.Warn("public host unresolved; omitting startup URL", nil)
+		if logger != nil {
+			logger.Warn("public host unresolved; omitting startup URL", nil)
+		}
 		return ""
 	}
 	protocol := "http"
@@ -2219,8 +2242,28 @@ func startupDisplayURL(appConfig *config.AppConfig, primaryPort string, isHTTPS 
 	return appendConfiguredBaseURL(protocol+"://"+address, appConfig.Server.BaseURL)
 }
 
+func startupListenerURLs(appConfig *config.AppConfig, httpListener, httpsListener net.Listener, logger *logging.AppLogger) []string {
+	urls := make([]string, 0, 2)
+	for _, listener := range []struct {
+		listener net.Listener
+		https    bool
+	}{{httpListener, false}, {httpsListener, true}} {
+		if listener.listener == nil {
+			continue
+		}
+		_, port, err := net.SplitHostPort(listener.listener.Addr().String())
+		if err != nil || port == "" {
+			continue
+		}
+		if displayURL := startupDisplayURL(appConfig, port, listener.https, logger); displayURL != "" {
+			urls = append(urls, displayURL)
+		}
+	}
+	return urls
+}
+
 func printServerStartupBanner(options startupBannerOptions) error {
-	displayURL := startupDisplayURL(options.appConfig, options.primaryPort, options.primaryIsHTTPS, options.logger)
+	displayURLs := startupListenerURLs(options.appConfig, options.httpListener, options.httpsListener, options.logger)
 	smtpInfo := startupSMTPInfo(options.appConfig, options.appServer, options.logger)
 	onionAddress, i2pAddress := waitForOverlayAddresses(options.torSvc, options.i2pSvc, options.torStartupComplete, options.i2pStartupComplete)
 	setupToken := ""
@@ -2229,7 +2272,8 @@ func printServerStartupBanner(options startupBannerOptions) error {
 	}
 	serverbanner.PrintServerStartupBanner(serverbanner.ServerBannerInfo{
 		AppName: "VidVeil", Version: version.GetVersion(), AppMode: mode.AppModeString(),
-		StartupDatetime: formatServerStartupTime(time.Now()), URLs: startupBannerURLs(displayURL),
+		StartupDatetime: formatServerStartupTime(time.Now()), URLs: displayURLs,
+		RunningAs: startupRunningAs(), ListeningOn: startupListeningAddress(options.httpListener, urlvar.GetPublicIP()),
 		OnionURL: startupOverlayURL(onionAddress), I2PURL: startupOverlayURL(i2pAddress),
 		SMTPAddress: smtpInfo, AdminToken: setupToken, Lang: options.language,
 	})
@@ -2790,8 +2834,6 @@ type startupServingOptions struct {
 	httpsListener      net.Listener
 	httpPort           string
 	httpsPort          string
-	primaryPort        string
-	primaryIsHTTPS     bool
 	torStartupComplete chan struct{}
 	i2pStartupComplete chan struct{}
 	torStartAttempted  *bool
@@ -2804,7 +2846,7 @@ type startupServingRuntime struct {
 
 func startStartupServing(options startupServingOptions) (startupServingRuntime, error) {
 	reapplyStartupOwnership(options.testMode, options.appName, options.paths)
-	httpListener, httpsListener, primaryPort, primaryIsHTTPS, err := bindServingListeners(
+	httpListener, httpsListener, _, _, err := bindServingListeners(
 		options.appConfig, options.httpPort, options.httpsPort, options.httpListener, options.httpsListener, options.logger)
 	if err != nil {
 		return startupServingRuntime{}, err
@@ -2818,8 +2860,8 @@ func startStartupServing(options startupServingOptions) (startupServingRuntime, 
 	go announceServerStartup(options.ctx, listenerReady, signalReady, serverErrors, startupBannerOptions{
 		appConfig: options.appConfig, appServer: options.appServer, logger: options.logger,
 		torSvc: options.torSvc, i2pSvc: options.i2pSvc, torStartupComplete: options.torStartupComplete,
-		i2pStartupComplete: options.i2pStartupComplete, primaryPort: primaryPort, primaryIsHTTPS: primaryIsHTTPS,
-		language: options.language, httpListener: httpListener, httpsListener: httpsListener,
+		i2pStartupComplete: options.i2pStartupComplete,
+		language:           options.language, httpListener: httpListener, httpsListener: httpsListener,
 		updateReadiness: options.updateReadiness,
 	})
 	return startupServingRuntime{signalReady: signalReady, serverErrors: serverErrors}, nil
@@ -3421,7 +3463,7 @@ func (s *startupExecution) serve(ctx context.Context) error {
 		logger: s.logger, appServer: s.appServer, torSvc: s.services.torSvc, i2pSvc: s.services.i2pSvc,
 		i2pCtx: s.services.i2pCtx, cancelI2P: s.services.cancelI2P, updateReadiness: s.updateReadiness,
 		language: s.options.language, httpListener: s.httpListener, httpsListener: s.httpsListener,
-		httpPort: s.httpPort, httpsPort: s.httpsPort, primaryPort: s.primaryPort, primaryIsHTTPS: s.primaryIsHTTPS,
+		httpPort: s.httpPort, httpsPort: s.httpsPort,
 		torStartupComplete: s.torStartupComplete, i2pStartupComplete: s.i2pStartupComplete,
 		torStartAttempted: &s.torStartAttempted,
 	})

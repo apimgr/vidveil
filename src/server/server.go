@@ -1902,7 +1902,7 @@ func (s *Server) requestCSPSources(r *http.Request) requestCSPSources {
 			sources.learned = append(sources.learned, self)
 		}
 	}
-	trackingScripts, trackingConnections := handler.TrackingCSPOrigins(s.appConfig.Server.Tracking, r)
+	trackingScripts, trackingConnections := handler.TrackingCSPOrigins(s.appConfig.Tracking, r)
 	captchaScripts, captchaFrames, captchaConnections := handler.CaptchaCSPOrigins(s.appConfig.Server.Pages.Contact, r)
 	sources.scripts = append(trackingScripts, captchaScripts...)
 	sources.frames = captchaFrames
@@ -3669,7 +3669,7 @@ func (s *Server) geoIPMiddleware(next http.Handler) http.Handler {
 		policy := s.appConfig.Server.GeoIP
 		if len(s.appConfig.Server.GeoIP.DenyCountries) == 0 &&
 			len(s.appConfig.Server.GeoIP.AllowCountries) == 0 &&
-			policy.UnknownBehavior != "deny" && policy.TorBehavior != "deny" {
+			policy.UnknownBehavior != "block" && policy.TorBehavior != "block" {
 			next.ServeHTTP(w, r)
 			return
 		}

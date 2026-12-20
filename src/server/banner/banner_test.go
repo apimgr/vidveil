@@ -20,6 +20,8 @@ func TestRenderBannerLayouts(t *testing.T) {
 		I2PURL:          "http://example.b32.i2p",
 		SMTPAddress:     "mail.example:25",
 		AdminToken:      "adm_once",
+		RunningAs:       "vidveil vidveil",
+		ListeningOn:     "203.0.113.10:8080",
 		Lang:            "en",
 	}
 	tests := []struct {
@@ -30,8 +32,8 @@ func TestRenderBannerLayouts(t *testing.T) {
 		wantIcons bool
 	}{
 		{name: "small", width: 39, wantFirst: "VidVeil https://vidveil.example:8443", wantIcons: false},
-		{name: "medium", width: 40, wantFirst: "VidVeil · 1.2.3", wantIcons: false},
-		{name: "large", width: 60, wantFirst: "🚀 VidVeil · 📦 1.2.3", wantIcons: true},
+		{name: "medium", width: 40, wantFirst: "VidVeil: 1.2.3", wantIcons: false},
+		{name: "large", width: 60, wantFirst: "🚀 VidVeil: 📦 1.2.3", wantIcons: true},
 		{name: "x-large", width: 100, wantFirst: "╭", wantBox: true, wantIcons: true},
 	}
 	for _, test := range tests {
@@ -47,25 +49,39 @@ func TestRenderBannerLayouts(t *testing.T) {
 			if strings.Contains(output, "🧅") != test.wantIcons {
 				t.Fatalf("icons present = %t, want %t", strings.Contains(output, "🧅"), test.wantIcons)
 			}
-			if lines[len(lines)-1] != "Admin token (shown once): adm_once" {
-				t.Fatalf("last line = %q, want one-time admin-token line", lines[len(lines)-1])
-			}
 			if test.name == "small" {
+				if lines[len(lines)-1] != "adm_once" {
+					t.Fatalf("small token line = %q, want raw token", lines[len(lines)-1])
+				}
 				if strings.Contains(output, "Server started on") || strings.Contains(output, "https://[2001:db8::1]") {
 					t.Fatalf("small layout contains lines beyond the first URL: %q", output)
 				}
 				return
 			}
+			if !strings.Contains(output, "token: adm_once (shown once)") {
+				t.Fatalf("banner omitted the one-time token line: %q", output)
+			}
+			if test.width < 80 {
+				wantStarted := "started on December 04, 2026 at 18:19:15 EST"
+				if test.width >= 60 {
+					wantStarted = "✅ " + wantStarted
+				}
+				if lines[len(lines)-1] != wantStarted {
+					t.Fatalf("last line = %q, want %q", lines[len(lines)-1], wantStarted)
+				}
+			}
 			assertLineOrder(t, output, []string{
-				"VidVeil · 1.2.3",
-				"Running in mode: production",
-				"Tor: http://example.onion",
-				"I2P: http://example.b32.i2p",
-				"SMTP: mail.example:25",
-				"Listening on https://vidveil.example:8443",
-				"Listening on https://[2001:db8::1]:8443",
-				"Server started on December 04, 2026 at 18:19:15 EST",
-				"Admin token (shown once): adm_once",
+				"VidVeil: 1.2.3",
+				"mode: production",
+				"running as: vidveil vidveil",
+				"listening on: 203.0.113.10:8080",
+				"http://example.onion",
+				"http://example.b32.i2p",
+				"smtp: mail.example:25",
+				"https://vidveil.example:8443",
+				"https://[2001:db8::1]:8443",
+				"token: adm_once (shown once)",
+				"started on December 04, 2026 at 18:19:15 EST",
 			})
 		})
 	}
@@ -80,6 +96,8 @@ func TestRenderBannerPlainLayout(t *testing.T) {
 		URLs:            []string{"https://vidveil.example"},
 		OnionURL:        "http://example.onion",
 		AdminToken:      "adm_once",
+		RunningAs:       "vidveil vidveil",
+		ListeningOn:     "203.0.113.10:8080",
 		Lang:            "en",
 	}
 	output := renderBanner(info, 120, true, false)
@@ -87,12 +105,14 @@ func TestRenderBannerPlainLayout(t *testing.T) {
 		t.Fatalf("plain layout contains decoration: %q", output)
 	}
 	assertLineOrder(t, output, []string{
-		"VidVeil · 1.2.3",
-		"Running in mode: development [debugging]",
-		"Tor: http://example.onion",
-		"Listening on https://vidveil.example",
-		"Server started on December 04, 2026 at 18:19:15 EST",
-		"Admin token (shown once): adm_once",
+		"VidVeil: 1.2.3",
+		"mode: development [debugging]",
+		"running as: vidveil vidveil",
+		"listening on: 203.0.113.10:8080",
+		"http://example.onion",
+		"https://vidveil.example",
+		"token: adm_once (shown once)",
+		"started on December 04, 2026 at 18:19:15 EST",
 	})
 }
 
@@ -106,7 +126,7 @@ func TestRenderBannerLongURLFallsBackToLargeLayout(t *testing.T) {
 		Lang:            "en",
 	}
 	output := renderBanner(info, 80, false, false)
-	if strings.Contains(output, "╭") || !strings.Contains(output, "📡 Listening on ") {
+	if strings.Contains(output, "╭") || !strings.Contains(output, "🌐 https://vidveil.example") {
 		t.Fatalf("long URL did not use the unboxed large layout: %q", output)
 	}
 }
@@ -118,7 +138,7 @@ func TestRenderBannerColorDoesNotChangeLayout(t *testing.T) {
 		t.Fatalf("plain layout did not preserve plain content with ANSI color: %q", plainColor)
 	}
 	colorOn := renderBanner(info, 60, false, true)
-	if !strings.Contains(colorOn, "\033[36m") || !strings.Contains(stripANSI(colorOn), "🚀 VidVeil") {
+	if !strings.Contains(colorOn, "\033[36m") || !strings.Contains(stripANSI(colorOn), "🚀 VidVeil:") {
 		t.Fatalf("color flag changed banner content or did not add ANSI color: %q", colorOn)
 	}
 }
@@ -132,6 +152,8 @@ func TestBannerTranslationKeysHaveEnglishValues(t *testing.T) {
 		"cli.banner_listening_label",
 		"cli.banner_started_label",
 		"cli.banner_admin_token_label",
+		"cli.banner_running_as_label",
+		"cli.banner_shown_once",
 	} {
 		if got := i18n.Translate("en", key); got == "" || got == key {
 			t.Errorf("translation %q = %q", key, got)
@@ -153,7 +175,7 @@ func assertLineOrder(t *testing.T, output string, expected []string) {
 }
 
 func normalizeBannerOutput(output string) string {
-	for _, icon := range []string{"🚀 ", "📦 ", "🔒 ", "🔧 ", "🧅 ", "🔗 ", "📧 ", "📡 ", "✅ "} {
+	for _, icon := range []string{"🚀 ", "📦 ", "🔒 ", "🔧 ", "🧅 ", "🔗 ", "📧 ", "📡 ", "👤 ", "🌐 ", "🔑 ", "✅ "} {
 		output = strings.ReplaceAll(output, icon, "")
 	}
 	for _, border := range []string{"╭", "╮", "╰", "╯", "├", "┤", "│", "─"} {

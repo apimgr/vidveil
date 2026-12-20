@@ -601,12 +601,12 @@ func (s *GeoIPService) IsBlockedForRequest(ipStr string, isTor bool) bool {
 	denyList := s.appConfig.Server.GeoIP.DenyCountries
 	unknownBehavior := s.appConfig.Server.GeoIP.UnknownBehavior
 	torBehavior := s.appConfig.Server.GeoIP.TorBehavior
-	if len(allowList) == 0 && len(denyList) == 0 && unknownBehavior != "deny" && torBehavior != "deny" {
+	if len(allowList) == 0 && len(denyList) == 0 && unknownBehavior != "block" && torBehavior != "block" {
 		return false
 	}
 
 	if isTor {
-		return torBehavior == "deny"
+		return torBehavior == "block"
 	}
 
 	// Per AI.md PART 19: private/internal IPs are never country-blocked.
@@ -622,7 +622,7 @@ func (s *GeoIPService) IsBlockedForRequest(ipStr string, isTor bool) bool {
 		return false
 	}
 	if countryCode == "" {
-		return unknownBehavior == "deny"
+		return unknownBehavior == "block"
 	}
 	if len(allowList) > 0 {
 		for _, code := range allowList {

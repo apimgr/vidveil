@@ -20,22 +20,14 @@ variables:
 # Configure the GitLab "Devel Build" schedule with SCHEDULE_TARGET=binary
 # and the "Devel Image Build" schedule with SCHEDULE_TARGET=image.
 
-.go-cache: &go-cache
-  cache:
-    key: "${CI_PROJECT_NAME}-${CI_COMMIT_REF_SLUG}"
-    paths:
-      - .ci-tmp/$PROJECT_ORG/$INTERNAL_NAME/go/mod/
-      - .ci-tmp/$PROJECT_ORG/$INTERNAL_NAME/go/build/
-
 .go-build-template: &go-build
-  <<: *go-cache
   image: ${BUILD_IMAGE}
   before_script:
     - |
       TMP_ROOT="${TMPDIR:-$HOME/.local/tmp}"
       export PROJECT_TMP_DIR="$TMP_ROOT/$PROJECT_ORG/$INTERNAL_NAME"
-      mkdir -p "$PROJECT_TMP_DIR/go/mod" "$PROJECT_TMP_DIR/go/build" "$PROJECT_TMP_DIR/go/bin" "$PROJECT_TMP_DIR/go/release" "$PROJECT_TMP_DIR/runs"
-      export GOMODCACHE="$PROJECT_TMP_DIR/go/mod" GOCACHE="$PROJECT_TMP_DIR/go/build"
+      mkdir -p "$PROJECT_TMP_DIR/go/bin" "$PROJECT_TMP_DIR/go/release" "$PROJECT_TMP_DIR/runs" /usr/local/share/go/pkg/mod /usr/local/share/go/cache
+      export GOMODCACHE=/usr/local/share/go/pkg/mod GOCACHE=/usr/local/share/go/cache
       export RUN_DIR="$PROJECT_TMP_DIR/runs/${CI_PIPELINE_ID}-${CI_JOB_ID}"
       mkdir -m 700 "$RUN_DIR"
       if [ -f site.txt ]; then
@@ -283,8 +275,8 @@ lint:
     - |
       TMP_ROOT="${TMPDIR:-$HOME/.local/tmp}"
       export PROJECT_TMP_DIR="$TMP_ROOT/$PROJECT_ORG/$INTERNAL_NAME"
-      mkdir -p "$PROJECT_TMP_DIR/go/mod" "$PROJECT_TMP_DIR/go/build" "$PROJECT_TMP_DIR/go/bin" "$PROJECT_TMP_DIR/go/release" "$PROJECT_TMP_DIR/runs"
-      export GOMODCACHE="$PROJECT_TMP_DIR/go/mod" GOCACHE="$PROJECT_TMP_DIR/go/build"
+      mkdir -p /usr/local/share/go/pkg/mod /usr/local/share/go/cache "$PROJECT_TMP_DIR/go/bin" "$PROJECT_TMP_DIR/go/release" "$PROJECT_TMP_DIR/runs"
+      export GOMODCACHE=/usr/local/share/go/pkg/mod GOCACHE=/usr/local/share/go/cache
       export RUN_DIR="$PROJECT_TMP_DIR/runs/${CI_PIPELINE_ID}-${CI_JOB_ID}"
       mkdir -m 700 "$RUN_DIR"
     - go run ./src/specgen --check --output-dir "$RUN_DIR/generated-api"
@@ -305,8 +297,8 @@ test:
     - |
       TMP_ROOT="${TMPDIR:-$HOME/.local/tmp}"
       export PROJECT_TMP_DIR="$TMP_ROOT/$PROJECT_ORG/$INTERNAL_NAME"
-      mkdir -p "$PROJECT_TMP_DIR/go/mod" "$PROJECT_TMP_DIR/go/build" "$PROJECT_TMP_DIR/go/bin" "$PROJECT_TMP_DIR/go/release" "$PROJECT_TMP_DIR/runs"
-      export GOMODCACHE="$PROJECT_TMP_DIR/go/mod" GOCACHE="$PROJECT_TMP_DIR/go/build"
+      mkdir -p /usr/local/share/go/pkg/mod /usr/local/share/go/cache "$PROJECT_TMP_DIR/go/bin" "$PROJECT_TMP_DIR/go/release" "$PROJECT_TMP_DIR/runs"
+      export GOMODCACHE=/usr/local/share/go/pkg/mod GOCACHE=/usr/local/share/go/cache
       export RUN_DIR="$PROJECT_TMP_DIR/runs/${CI_PIPELINE_ID}-${CI_JOB_ID}"
       mkdir -m 700 "$RUN_DIR"
     - go run ./src/specgen --check --output-dir "$RUN_DIR/generated-api"
@@ -384,8 +376,8 @@ vuln-scan:
     - |
       TMP_ROOT="${TMPDIR:-$HOME/.local/tmp}"
       export PROJECT_TMP_DIR="$TMP_ROOT/$PROJECT_ORG/$INTERNAL_NAME"
-      mkdir -p "$PROJECT_TMP_DIR/go/mod" "$PROJECT_TMP_DIR/go/build" "$PROJECT_TMP_DIR/go/bin" "$PROJECT_TMP_DIR/go/release" "$PROJECT_TMP_DIR/runs"
-      export GOMODCACHE="$PROJECT_TMP_DIR/go/mod" GOCACHE="$PROJECT_TMP_DIR/go/build"
+      mkdir -p /usr/local/share/go/pkg/mod /usr/local/share/go/cache "$PROJECT_TMP_DIR/go/bin" "$PROJECT_TMP_DIR/go/release" "$PROJECT_TMP_DIR/runs"
+      export GOMODCACHE=/usr/local/share/go/pkg/mod GOCACHE=/usr/local/share/go/cache
       export RUN_DIR="$PROJECT_TMP_DIR/runs/${CI_PIPELINE_ID}-${CI_JOB_ID}"
       mkdir -m 700 "$RUN_DIR"
   stage: security
@@ -537,8 +529,8 @@ sbom:release:
     - |
       TMP_ROOT="${TMPDIR:-$HOME/.local/tmp}"
       export PROJECT_TMP_DIR="$TMP_ROOT/$PROJECT_ORG/$INTERNAL_NAME"
-      mkdir -p "$PROJECT_TMP_DIR/go/mod" "$PROJECT_TMP_DIR/go/build" "$PROJECT_TMP_DIR/go/bin" "$PROJECT_TMP_DIR/go/release" "$PROJECT_TMP_DIR/runs"
-      export GOMODCACHE="$PROJECT_TMP_DIR/go/mod" GOCACHE="$PROJECT_TMP_DIR/go/build"
+      mkdir -p /usr/local/share/go/pkg/mod /usr/local/share/go/cache "$PROJECT_TMP_DIR/go/bin" "$PROJECT_TMP_DIR/go/release" "$PROJECT_TMP_DIR/runs"
+      export GOMODCACHE=/usr/local/share/go/pkg/mod GOCACHE=/usr/local/share/go/cache
       export RUN_DIR="$PROJECT_TMP_DIR/runs/${CI_PIPELINE_ID}-${CI_JOB_ID}"
       mkdir -m 700 "$RUN_DIR"
   stage: package
@@ -566,8 +558,8 @@ sbom:beta:
     - |
       TMP_ROOT="${TMPDIR:-$HOME/.local/tmp}"
       export PROJECT_TMP_DIR="$TMP_ROOT/$PROJECT_ORG/$INTERNAL_NAME"
-      mkdir -p "$PROJECT_TMP_DIR/go/mod" "$PROJECT_TMP_DIR/go/build" "$PROJECT_TMP_DIR/go/bin" "$PROJECT_TMP_DIR/go/release" "$PROJECT_TMP_DIR/runs"
-      export GOMODCACHE="$PROJECT_TMP_DIR/go/mod" GOCACHE="$PROJECT_TMP_DIR/go/build"
+      mkdir -p /usr/local/share/go/pkg/mod /usr/local/share/go/cache "$PROJECT_TMP_DIR/go/bin" "$PROJECT_TMP_DIR/go/release" "$PROJECT_TMP_DIR/runs"
+      export GOMODCACHE=/usr/local/share/go/pkg/mod GOCACHE=/usr/local/share/go/cache
       export RUN_DIR="$PROJECT_TMP_DIR/runs/${CI_PIPELINE_ID}-${CI_JOB_ID}"
       mkdir -m 700 "$RUN_DIR"
   stage: package
@@ -595,8 +587,8 @@ sbom:devel:
     - |
       TMP_ROOT="${TMPDIR:-$HOME/.local/tmp}"
       export PROJECT_TMP_DIR="$TMP_ROOT/$PROJECT_ORG/$INTERNAL_NAME"
-      mkdir -p "$PROJECT_TMP_DIR/go/mod" "$PROJECT_TMP_DIR/go/build" "$PROJECT_TMP_DIR/go/bin" "$PROJECT_TMP_DIR/go/release" "$PROJECT_TMP_DIR/runs"
-      export GOMODCACHE="$PROJECT_TMP_DIR/go/mod" GOCACHE="$PROJECT_TMP_DIR/go/build"
+      mkdir -p /usr/local/share/go/pkg/mod /usr/local/share/go/cache "$PROJECT_TMP_DIR/go/bin" "$PROJECT_TMP_DIR/go/release" "$PROJECT_TMP_DIR/runs"
+      export GOMODCACHE=/usr/local/share/go/pkg/mod GOCACHE=/usr/local/share/go/cache
       export RUN_DIR="$PROJECT_TMP_DIR/runs/${CI_PIPELINE_ID}-${CI_JOB_ID}"
       mkdir -m 700 "$RUN_DIR"
   stage: package

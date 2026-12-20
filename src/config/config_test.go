@@ -96,6 +96,16 @@ func TestDefaultAppConfig(t *testing.T) {
 	}
 }
 
+func TestTrackingConfigurationUsesRootSection(t *testing.T) {
+	var cfg AppConfig
+	if err := yaml.Unmarshal([]byte("tracking:\n  type: google\n  id: G-test\n"), &cfg); err != nil {
+		t.Fatalf("unmarshal root tracking config: %v", err)
+	}
+	if cfg.Tracking.Type != "google" || cfg.Tracking.ID != "G-test" {
+		t.Fatalf("root tracking config = %+v, want google provider and G-test id", cfg.Tracking)
+	}
+}
+
 func TestDefaultSearchAndEngineConfig(t *testing.T) {
 	cfg := DefaultAppConfig()
 	if cfg.Search.ConcurrentRequests != 10 || cfg.Search.MinDurationSeconds != 600 || cfg.Search.ThumbnailCacheTTL != 1440 {
@@ -237,6 +247,16 @@ func TestGeoIPContentRestrictionsAreEmptyWithoutDurablePublicContent(t *testing.
 	validateGeoIPConfig(&cfg, DefaultAppConfig().Server.GeoIP)
 	if len(cfg.ContentRestrictions) != 0 {
 		t.Fatalf("content restrictions = %#v, want empty map", cfg.ContentRestrictions)
+	}
+}
+
+func TestGeoIPBlockPoliciesUseDocumentedValues(t *testing.T) {
+	cfg := DefaultAppConfig().Server.GeoIP
+	cfg.UnknownBehavior = "block"
+	cfg.TorBehavior = "block"
+	validateGeoIPConfig(&cfg, DefaultAppConfig().Server.GeoIP)
+	if cfg.UnknownBehavior != "block" || cfg.TorBehavior != "block" {
+		t.Fatalf("documented block policies were reset: unknown=%q tor=%q", cfg.UnknownBehavior, cfg.TorBehavior)
 	}
 }
 

@@ -11,12 +11,12 @@ import (
 func testBanner() Banner {
 	return Banner{
 		Groups: [][]Line{
-			{{Plain: "VidVeil · 1.2.3", Fancy: "🚀 VidVeil · 📦 1.2.3"},
+			{{Plain: "VidVeil: 1.2.3", Fancy: "🚀 VidVeil: 📦 1.2.3"},
 				{Icon: "🔒", Plain: "Running in mode: production"}},
 			{{Icon: "📡", Plain: "Listening on https://vidveil.example"}},
 		},
-		Micro: "VidVeil https://vidveil.example",
-		After: []string{"Setup token (shown once): secret"},
+		Micro:      "VidVeil https://vidveil.example",
+		SmallToken: "secret",
 	}
 }
 
@@ -29,10 +29,10 @@ func TestRenderAtLayouts(t *testing.T) {
 		boxed     bool
 		icons     bool
 	}{
-		{name: "plain", width: 100, plain: true, firstLine: "VidVeil · 1.2.3"},
+		{name: "plain", width: 100, plain: true, firstLine: "VidVeil: 1.2.3"},
 		{name: "small", width: 39, firstLine: "VidVeil https://vidveil.example"},
-		{name: "medium", width: 40, firstLine: "VidVeil · 1.2.3"},
-		{name: "large", width: 60, firstLine: "🚀 VidVeil · 📦 1.2.3", icons: true},
+		{name: "medium", width: 40, firstLine: "VidVeil: 1.2.3"},
+		{name: "large", width: 60, firstLine: "🚀 VidVeil: 📦 1.2.3", icons: true},
 		{name: "x-large", width: 100, firstLine: "╭", boxed: true, icons: true},
 	}
 	for _, test := range tests {
@@ -47,8 +47,11 @@ func TestRenderAtLayouts(t *testing.T) {
 			if strings.Contains(output, "🔒") != test.icons {
 				t.Fatalf("icons present = %t, want %t", strings.Contains(output, "🔒"), test.icons)
 			}
-			if !strings.HasSuffix(strings.TrimSuffix(output, "\n"), "Setup token (shown once): secret") {
-				t.Fatalf("trailing line missing or boxed: %q", output)
+			if strings.Contains(output, "├") {
+				t.Fatalf("banner contains an inner divider: %q", output)
+			}
+			if test.width < 40 && !strings.Contains(output, "\nsecret\n") {
+				t.Fatalf("small layout omitted the raw one-time token: %q", output)
 			}
 		})
 	}

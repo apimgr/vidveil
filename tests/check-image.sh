@@ -9,8 +9,8 @@ if [ "$#" -ne 1 ]; then
   exit 2
 fi
 
-if ! command -v docker >/dev/null 2>&1 || ! command -v curl >/dev/null 2>&1 || ! command -v jq >/dev/null 2>&1; then
-  echo "ERROR: docker, curl, and jq are required to check the image" >&2
+if ! command -v docker >/dev/null 2>&1 || ! command -v jq >/dev/null 2>&1; then
+  echo "ERROR: docker and jq are required to check the image" >&2
   exit 69
 fi
 
@@ -27,8 +27,7 @@ docker run --rm --name "$CHECK_PACKAGE_CONTAINER" --entrypoint sh "$CHECK_IMAGE_
   'for c in bash curl tor i2pd tini; do command -v "$c" >/dev/null || exit 1; done; test -s /etc/ssl/certs/ca-certificates.crt; test -f /usr/share/zoneinfo/America/New_York'
 
 trap 'docker stop "$CHECK_HEALTH_CONTAINER" >/dev/null 2>&1 || true' EXIT
-docker run -d --rm --name "$CHECK_HEALTH_CONTAINER" -p '127.0.0.1::80' "$CHECK_IMAGE_REF" >/dev/null
-CHECK_HEALTH_PORT="$(docker port "$CHECK_HEALTH_CONTAINER" 80/tcp | sed 's/.*://')"
+docker run -d --rm --name "$CHECK_HEALTH_CONTAINER" "$CHECK_IMAGE_REF" >/dev/null
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
@@ -47,11 +46,16 @@ else
 fi
 
 CHECK_LAST_STATUS=""
-CHECK_ATTEMPT=0
-while [ "$CHECK_ATTEMPT" -lt 180 ]; do
-  CHECK_ATTEMPT=$((CHECK_ATTEMPT + 1))
-  CHECK_HEALTH_JSON="$(curl -q -LSsf --connect-timeout 2 --max-time 5 -H 'Accept: application/json' \
-    "http://127.0.0.1:${CHECK_HEALTH_PORT}/api/v1/server/healthz" 2>/dev/null || true)"
+CHECK_DEADLINE=$(($(date +%s) + 180))
+while :; do
+  CHECK_NOW=$(date +%s)
+  CHECK_REMAINING=$((CHECK_DEADLINE - CHECK_NOW))
+  if [ "$CHECK_REMAINING" -le 0 ]; then
+    break
+  fi
+  CHECK_HEALTH_JSON="$(docker exec "$CHECK_HEALTH_CONTAINER" curl -q -LSsf --connect-timeout "$CHECK_REMAINING" --max-time "$CHECK_REMAINING" \
+    -H 'Accept: application/json' \
+    http://localhost/api/v1/server/healthz 2>/dev/null || true)"
   CHECK_LAST_STATUS="$(printf '%s' "$CHECK_HEALTH_JSON" | jq -r '.features.tor.status // empty' 2>/dev/null || true)"
   if [ "$CHECK_LAST_STATUS" = healthy ]; then
     echo "Image Tor health check passed: $CHECK_IMAGE_REF"
@@ -61,7 +65,11 @@ while [ "$CHECK_ATTEMPT" -lt 180 ]; do
     echo "SKIP: no outbound network; Tor status is $CHECK_LAST_STATUS" >&2
     exit 0
   fi
-  sleep 1
+  CHECK_NOW=$(date +%s)
+  CHECK_REMAINING=$((CHECK_DEADLINE - CHECK_NOW))
+  if [ "$CHECK_REMAINING" -gt 0 ]; then
+    sleep 1
+  fi
 done
 echo "ERROR: Tor did not become healthy within 180 seconds (status: ${CHECK_LAST_STATUS:-missing})" >&2
 docker exec "$CHECK_HEALTH_CONTAINER" sh -c \

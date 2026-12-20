@@ -541,6 +541,17 @@ func TestGetLocaleAllPaths(t *testing.T) {
 		}
 	})
 
+	t.Run("unsupported_cookie_resolves_to_english", func(t *testing.T) {
+		configured := newTranslator()
+		configured.SetLocaleConfig([]string{"en", "de"}, "de")
+		req := httptest.NewRequest("GET", "/", nil)
+		req.AddCookie(&http.Cookie{Name: "lang", Value: "xx"})
+		req.Header.Set("Accept-Language", "de")
+		if got := configured.GetLocale(req); got != DefaultLocale {
+			t.Errorf("GetLocale() with unsupported cookie = %q, want English %q", got, DefaultLocale)
+		}
+	})
+
 	t.Run("cookie_known_locale", func(t *testing.T) {
 		req := httptest.NewRequest("GET", "/", nil)
 		req.AddCookie(&http.Cookie{Name: "lang", Value: "ar"})

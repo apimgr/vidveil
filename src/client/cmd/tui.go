@@ -885,9 +885,7 @@ func (m TUIModel) viewSearch() string {
 		return m.viewMicroSearch()
 	}
 	var builder strings.Builder
-	for _, line := range cliStartupBannerLines() {
-		builder.WriteString(tuiStyles.Title.Render(line) + "\n")
-	}
+	builder.WriteString(tuiStyles.Title.Render(cliTUITitle()) + "\n")
 	builder.WriteByte('\n')
 	m.appendSearchFields(&builder)
 	m.appendSearchStatus(&builder)

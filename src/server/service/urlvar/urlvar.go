@@ -734,6 +734,11 @@ func GetPublicIPv4() string {
 	return ""
 }
 
+// GetPublicIP returns the cached public address, preferring IPv6.
+func GetPublicIP() string {
+	return getPublicIP()
+}
+
 func detectPublicIP() string {
 	ipv6, _ := detectLocalPublicIPs()
 	if ipv6 != "" {

@@ -329,7 +329,15 @@ func (s *Server) ownerTokenWebRotatePrimary(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
-	if err := r.ParseForm(); err != nil || httputil.FormTextValue(r, "confirm") != "rotate" {
+	if err := r.ParseForm(); err != nil {
+		if handler.IsRequestBodyTooLarge(err) {
+			handler.SendRequestBodyTooLarge(w, r)
+		} else {
+			http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.invalid_input"), http.StatusBadRequest)
+		}
+		return
+	}
+	if httputil.FormTextValue(r, "confirm") != "rotate" {
 		http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.invalid_input"), http.StatusBadRequest)
 		return
 	}
@@ -349,7 +357,11 @@ func (s *Server) ownerTokenWebRevokePrimary(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if err := r.ParseForm(); err != nil {
-		http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.invalid_input"), http.StatusBadRequest)
+		if handler.IsRequestBodyTooLarge(err) {
+			handler.SendRequestBodyTooLarge(w, r)
+		} else {
+			http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.invalid_input"), http.StatusBadRequest)
+		}
 		return
 	}
 	counts, err := s.tokenManager.RevokePrimary(r.Context(), principal, httputil.FormTextValue(r, "confirm"))
@@ -378,7 +390,11 @@ func (s *Server) ownerTokenWebCreateLinked(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if err := r.ParseForm(); err != nil {
-		http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.invalid_input"), http.StatusBadRequest)
+		if handler.IsRequestBodyTooLarge(err) {
+			handler.SendRequestBodyTooLarge(w, r)
+		} else {
+			http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.invalid_input"), http.StatusBadRequest)
+		}
 		return
 	}
 	expires, err := ownerTokenExpiryFromForm(r)
@@ -458,7 +474,11 @@ func (s *Server) ownerTokenWebUpdateLinked(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if err := r.ParseForm(); err != nil {
-		http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.invalid_input"), http.StatusBadRequest)
+		if handler.IsRequestBodyTooLarge(err) {
+			handler.SendRequestBodyTooLarge(w, r)
+		} else {
+			http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.invalid_input"), http.StatusBadRequest)
+		}
 		return
 	}
 	expires, err := ownerTokenExpiryFromForm(r)
@@ -529,7 +549,11 @@ func (s *Server) ownerTokenRestore(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) ownerTokenRestoreForm(w http.ResponseWriter, r *http.Request) (string, string, bool) {
 	if err := r.ParseForm(); err != nil {
-		handler.SendLocalizedError(w, r, "BAD_REQUEST", "error.invalid_input")
+		if handler.IsRequestBodyTooLarge(err) {
+			handler.SendRequestBodyTooLarge(w, r)
+		} else {
+			handler.SendLocalizedError(w, r, "BAD_REQUEST", "error.invalid_input")
+		}
 		return "", "", false
 	}
 	targetToken := strings.TrimSpace(httputil.FormTextValue(r, "token"))

@@ -91,7 +91,11 @@ func invalidSecurityIDLogDetails(id, userAgent string) map[string]interface{} {
 func (h *ServerHandler) handleContactReportSubmit(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, contactBodyLimit)
 	if err := r.ParseForm(); err != nil {
-		h.renderContactFailure(withResponseStatus(w, http.StatusBadRequest), r, "Invalid form submission.")
+		status := http.StatusBadRequest
+		if IsRequestBodyTooLarge(err) {
+			status = http.StatusRequestEntityTooLarge
+		}
+		h.renderContactFailure(withResponseStatus(w, status), r, "Invalid form submission.")
 		return
 	}
 	if h.contactOriginError(r) {
@@ -288,7 +292,11 @@ func (h *ServerHandler) apiContactFormDescriptor(w http.ResponseWriter, r *http.
 func (h *ServerHandler) apiContactSubmit(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, contactBodyLimit)
 	if err := r.ParseForm(); err != nil {
-		SendLocalizedError(w, r, CodeBadRequest, "error.invalid_input")
+		if IsRequestBodyTooLarge(err) {
+			SendRequestBodyTooLarge(w, r)
+		} else {
+			SendLocalizedError(w, r, CodeBadRequest, "error.invalid_input")
+		}
 		return
 	}
 	securityID := h.securityIDFromRequest(r)

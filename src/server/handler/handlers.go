@@ -1153,6 +1153,10 @@ func (h *SearchHandler) AgeVerifySubmit(w http.ResponseWriter, r *http.Request) 
 // /server/consent). CSRF is enforced globally by newCSRFMiddleware.
 func (h *SearchHandler) AnnouncementDismiss(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
+		if IsRequestBodyTooLarge(err) {
+			h.RequestBodyTooLarge(w, r)
+			return
+		}
 		http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.invalid_input"), http.StatusBadRequest)
 		return
 	}
@@ -2047,7 +2051,14 @@ func (h *SearchHandler) PreferencesSave(w http.ResponseWriter, r *http.Request) 
 		http.NotFound(w, r)
 		return
 	}
-	parsePreferenceForm(r)
+	if err := parsePreferenceForm(r); err != nil {
+		if IsRequestBodyTooLarge(err) {
+			h.RequestBodyTooLarge(w, r)
+			return
+		}
+		SendLocalizedError(w, r, CodeBadRequest, "error.invalid_input")
+		return
+	}
 	if r.PostForm.Get("action") == "reset" {
 		resetPreferenceCookies(w, r)
 		writePreferenceRedirect(w, r)
@@ -2062,11 +2073,12 @@ func (h *SearchHandler) PreferencesSave(w http.ResponseWriter, r *http.Request) 
 	h.writePreferenceSaveResult(w, r, result)
 }
 
-func parsePreferenceForm(r *http.Request) {
+func parsePreferenceForm(r *http.Request) error {
 	if err := r.ParseForm(); err != nil {
-		r.PostForm = url.Values{}
+		return err
 	}
 	httputil.NormalizeFormValues(r.PostForm)
+	return nil
 }
 
 func requestedPreferenceValues(form url.Values) url.Values {
@@ -2206,7 +2218,12 @@ func (h *SearchHandler) PreferencesSyncSave(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if err := r.ParseForm(); err != nil {
-		r.PostForm = url.Values{}
+		if IsRequestBodyTooLarge(err) {
+			h.RequestBodyTooLarge(w, r)
+			return
+		}
+		SendLocalizedError(w, r, CodeBadRequest, "error.invalid_input")
+		return
 	}
 	values := importPreferenceValues(httputil.PostFormTextValue(r, "code"), httputil.QueryTextParameters(r), nil)
 	result := h.applyPreferences(w, r, values)
@@ -6214,10 +6231,10 @@ func (h *SearchHandler) pageTemplateAssetFuncs(r *http.Request) template.FuncMap
 			return template.JS(encoded), nil
 		},
 		"trackingScript": func() template.HTML {
-			return trackingScriptMarkup(h.appConfig.Server.Tracking, r)
+			return trackingScriptMarkup(h.appConfig.Tracking, r)
 		},
 		"trackingNoScript": func() template.HTML {
-			return trackingNoScriptMarkup(h.appConfig.Server.Tracking, r)
+			return trackingNoScriptMarkup(h.appConfig.Tracking, r)
 		},
 	}
 }

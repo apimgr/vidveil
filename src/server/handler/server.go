@@ -282,8 +282,8 @@ func serverTemplateFuncs(h *ServerHandler, r *http.Request, locale string) templ
 		"operatorHTML":              func(name string) template.HTML { return operatorHTML(r, name) },
 		"operatorContentConfigured": func(name string) bool { return operatorContentConfigured(r, name) },
 		"asset":                     func(path string) string { return templatePath(r, path) + "?v=" + version.AssetStamp() },
-		"trackingScript":            func() template.HTML { return trackingScriptMarkup(h.appConfig.Server.Tracking, r) },
-		"trackingNoScript":          func() template.HTML { return trackingNoScriptMarkup(h.appConfig.Server.Tracking, r) },
+		"trackingScript":            func() template.HTML { return trackingScriptMarkup(h.appConfig.Tracking, r) },
+		"trackingNoScript":          func() template.HTML { return trackingNoScriptMarkup(h.appConfig.Tracking, r) },
 		"markdownToHTML":            func(source string) template.HTML { return serverMarkdownToHTML(r, source) },
 		"markdownDocumentToHTML":    func(source string) template.HTML { return serverMarkdownDocumentToHTML(r, source) },
 	}
@@ -600,6 +600,10 @@ func (h *ServerHandler) DPOPage(w http.ResponseWriter, r *http.Request) {
 // originating page so the banner form works with JavaScript disabled.
 func (h *ServerHandler) ConsentSubmit(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
+		if IsRequestBodyTooLarge(err) {
+			writeGuaranteedErrorPage(w, r, http.StatusRequestEntityTooLarge)
+			return
+		}
 		http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.invalid_input"), http.StatusBadRequest)
 		return
 	}
@@ -710,7 +714,11 @@ func hasCCPAOptOut(r *http.Request) bool {
 // redirect. Per AI.md PART 12 the choice lives in a cookie, never server-side.
 func (h *ServerHandler) CCPASubmit(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
-		writeGuaranteedErrorPage(w, r, http.StatusBadRequest)
+		status := http.StatusBadRequest
+		if IsRequestBodyTooLarge(err) {
+			status = http.StatusRequestEntityTooLarge
+		}
+		writeGuaranteedErrorPage(w, r, status)
 		return
 	}
 
@@ -1056,7 +1064,11 @@ type securityReportFormState struct {
 func (h *ServerHandler) prepareSecurityReportForm(w http.ResponseWriter, r *http.Request, securityID string) (securityReportFormState, bool) {
 	r.Body = http.MaxBytesReader(w, r.Body, contactBodyLimit)
 	if err := r.ParseForm(); err != nil {
-		w = withResponseStatus(w, http.StatusBadRequest)
+		status := http.StatusBadRequest
+		if IsRequestBodyTooLarge(err) {
+			status = http.StatusRequestEntityTooLarge
+		}
+		w = withResponseStatus(w, status)
 		h.renderSecurityReportFailure(w, r, securityID, "Invalid form submission.", false)
 		return securityReportFormState{}, false
 	}
@@ -1875,7 +1887,7 @@ func privacyAPIRetention(privacy config.PrivacyConfig, locale string) map[string
 }
 
 func privacyAPITracking(h *ServerHandler) map[string]interface{} {
-	tracking := h.appConfig.Server.Tracking
+	tracking := h.appConfig.Tracking
 	return map[string]interface{}{
 		"enabled":   trackingConfigured(tracking),
 		"type":      tracking.Type,
@@ -2104,8 +2116,29 @@ func writeGuaranteedErrorPage(w http.ResponseWriter, r *http.Request, status int
 	wantsJSON := strings.HasPrefix(r.URL.Path, "/api/") || strings.Contains(accept, "application/json")
 	if wantsJSON {
 		code := CodeServerError
-		if status == http.StatusNotFound {
+		switch status {
+		case http.StatusBadRequest:
+			code = CodeBadRequest
+		case http.StatusUnauthorized:
+			code = CodeUnauthorized
+		case http.StatusForbidden:
+			code = CodeForbidden
+		case http.StatusNotFound:
 			code = CodeNotFound
+		case http.StatusMethodNotAllowed:
+			code = CodeMethodNotAllowed
+		case http.StatusNotAcceptable:
+			code = CodeNotAcceptable
+		case http.StatusRequestTimeout:
+			code = CodeRequestTimeout
+		case http.StatusRequestEntityTooLarge:
+			code = CodeContentTooLarge
+		case http.StatusUnsupportedMediaType:
+			code = CodeUnsupportedMediaType
+		case http.StatusTooManyRequests:
+			code = CodeRateLimited
+		case http.StatusServiceUnavailable:
+			code = CodeMaintenance
 		}
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(status)

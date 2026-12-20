@@ -458,10 +458,14 @@ func TestDetectMacOSDisplay_NoEnvNoSSH(t *testing.T) {
 	e := &DisplayEnv{IsSSH: false}
 	e.detectMacOSDisplay()
 
-	if e.DisplayType != "macos" {
-		t.Errorf("detectMacOSDisplay() no-env+no-SSH: DisplayType = %q, want macos", e.DisplayType)
+	wantType := "none"
+	if macOSUserGUIAvailable() {
+		wantType = "macos"
 	}
-	if !e.HasDisplay {
-		t.Error("detectMacOSDisplay() no-env+no-SSH: HasDisplay = false, want true")
+	if e.DisplayType != wantType {
+		t.Errorf("detectMacOSDisplay() no-env+no-SSH: DisplayType = %q, want %s", e.DisplayType, wantType)
+	}
+	if e.HasDisplay != (wantType == "macos") {
+		t.Errorf("detectMacOSDisplay() no-env+no-SSH: HasDisplay = %t, want %t", e.HasDisplay, wantType == "macos")
 	}
 }

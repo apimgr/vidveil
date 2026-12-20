@@ -35,7 +35,7 @@ func TestGeoIPAlwaysActiveWithoutDatabase(t *testing.T) {
 func TestGeoIPPrivateAddressesAreNeverCountryBlocked(t *testing.T) {
 	service := newTestService(t)
 	service.appConfig.Server.GeoIP.DenyCountries = []string{"US"}
-	service.appConfig.Server.GeoIP.UnknownBehavior = "deny"
+	service.appConfig.Server.GeoIP.UnknownBehavior = "block"
 	for _, address := range []string{"127.0.0.1", "10.0.0.1", "192.168.1.1", "::1", "fd00::1", "fe80::1"} {
 		if service.IsBlockedForRequest(address, false) {
 			t.Errorf("private address %q was blocked", address)
@@ -56,8 +56,8 @@ func TestGeoIPCountryPoliciesFailOpenWithoutCountryDatabase(t *testing.T) {
 	service := newTestService(t)
 	service.appConfig.Server.GeoIP.DenyCountries = []string{"US"}
 	service.appConfig.Server.GeoIP.AllowCountries = []string{"GB"}
-	service.appConfig.Server.GeoIP.UnknownBehavior = "deny"
-	service.appConfig.Server.GeoIP.TorBehavior = "deny"
+	service.appConfig.Server.GeoIP.UnknownBehavior = "block"
+	service.appConfig.Server.GeoIP.TorBehavior = "block"
 	if service.IsBlockedForRequest("8.8.8.8", false) {
 		t.Fatal("country policy blocked request without Country database")
 	}
@@ -72,7 +72,7 @@ func TestGeoIPTorPolicyDoesNotRequireCountryDatabase(t *testing.T) {
 		blocked  bool
 	}{
 		{behavior: "allow", blocked: false},
-		{behavior: "deny", blocked: true},
+		{behavior: "block", blocked: true},
 	} {
 		t.Run(test.behavior, func(t *testing.T) {
 			service := newTestService(t)

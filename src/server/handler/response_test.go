@@ -239,6 +239,9 @@ func TestErrorCodeToHTTP_AllBranches(t *testing.T) {
 		{CodeAccountLocked, 403},
 		{CodeNotFound, 404},
 		{CodeMethodNotAllowed, 405},
+		{CodeNotAcceptable, 406},
+		{CodeRequestTimeout, 408},
+		{CodeContentTooLarge, 413},
 		{CodeUnsupportedMediaType, 415},
 		{CodeConflict, 409},
 		{CodeRateLimited, 429},
@@ -253,6 +256,33 @@ func TestErrorCodeToHTTP_AllBranches(t *testing.T) {
 		if got != c.want {
 			t.Errorf("ErrorCodeToHTTP(%q) = %d, want %d", c.code, got, c.want)
 		}
+	}
+}
+
+func TestIsRequestBodyTooLarge(t *testing.T) {
+	if !IsRequestBodyTooLarge(&http.MaxBytesError{Limit: 10}) {
+		t.Fatal("MaxBytesError was not recognized")
+	}
+	if IsRequestBodyTooLarge(errors.New("invalid form")) {
+		t.Fatal("ordinary parse error was recognized as oversized")
+	}
+}
+
+func TestRequestBodyTooLargeNegotiatesAPIAndFrontend(t *testing.T) {
+	h := &SearchHandler{}
+	apiRequest := httptest.NewRequest(http.MethodPost, "/api/v1/favorites/import", strings.NewReader("{}"))
+	apiResponse := httptest.NewRecorder()
+	h.RequestBodyTooLarge(apiResponse, apiRequest)
+	if apiResponse.Code != http.StatusRequestEntityTooLarge || !strings.Contains(apiResponse.Body.String(), `"CONTENT_TOO_LARGE"`) {
+		t.Fatalf("API oversized response = %d %q", apiResponse.Code, apiResponse.Body.String())
+	}
+
+	pageRequest := httptest.NewRequest(http.MethodPost, "/favorites/import", strings.NewReader("{}"))
+	pageRequest.Header.Set("Accept", "text/html")
+	pageResponse := httptest.NewRecorder()
+	h.RequestBodyTooLarge(pageResponse, pageRequest)
+	if pageResponse.Code != http.StatusRequestEntityTooLarge || !strings.Contains(pageResponse.Header().Get("Content-Type"), "text/html") {
+		t.Fatalf("frontend oversized response = %d %q", pageResponse.Code, pageResponse.Header().Get("Content-Type"))
 	}
 }
 

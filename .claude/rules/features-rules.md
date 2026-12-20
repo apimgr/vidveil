@@ -2,7 +2,7 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 5a77ec621a2137d8bc2627132e80dbda592f3d74e9a0ee91a0dc09aead9b208c on 2026-12-20. -->
+<!-- Refreshed against AI.md SHA-256 bcc9691bd5426a07f5deb8331ab6919957be4fc03f0dfb1482ca371876298215 on 2026-12-20. -->
 
 ## CRITICAL - NEVER DO
 - Replace the built-in scheduler with external cron or silently drop scheduled maintenance.

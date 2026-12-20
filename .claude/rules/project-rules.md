@@ -2,7 +2,7 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 5a77ec621a2137d8bc2627132e80dbda592f3d74e9a0ee91a0dc09aead9b208c on 2026-12-20. -->
+<!-- Refreshed against AI.md SHA-256 bcc9691bd5426a07f5deb8331ab6919957be4fc03f0dfb1482ca371876298215 on 2026-12-20. -->
 
 ## CRITICAL - NEVER DO
 - Add code dependencies blocked by the default license scanner without the documented IDEA.md exception and compatibility review; attribution alone is not permission.
@@ -27,7 +27,7 @@
 - Persistent server runtime state is stored in the database area's `server_state` table; it is not a schema-version table.
 - Platform paths and privilege behavior must follow PART 4 for the target OS.
 - Resolve project temp data under `${TMPDIR:-$HOME/.local/tmp}/{project_org}/{internal_name}/`; use `runs/{run-id}/` for disposable work.
-- In project prose, use “local platform” and “remote machine”; reserve “host” for HTTP headers, config fields, URL components, or a managed/virtualization machine explicitly named by AI.md or IDEA.md.
+- In project documentation and user-facing text, use “local platform” and “remote machine”; do not use “host” to mean a machine, except for the term “Docker host” or a managed/virtualization machine named by AI.md or IDEA.md. Technical HTTP-header, config-field, URL-component, and documentation-hosting uses are allowed.
 - Reviewed against the current AI.md revision; its applicable PART 2, 3, and 4 requirements remain authoritative wherever this summary is brief.
 
 For complete details, see AI.md PART 2, 3, 4.

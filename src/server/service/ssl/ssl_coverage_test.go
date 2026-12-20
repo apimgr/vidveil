@@ -414,17 +414,22 @@ func TestRequestDNS01MissingCredsReturnsError(t *testing.T) {
 
 func TestInitializeSSLEnabledNoCertsFailsWithCheckedPaths(t *testing.T) {
 	m := newEnabledSSLManager(t)
+	m.appConfig.Server.Host = "example.com"
+	m.configDir = t.TempDir()
 	err := m.Initialize()
-	if err == nil || !strings.Contains(err.Error(), m.certPath) || !strings.Contains(err.Error(), "no valid certificate") {
+	localCertPath := filepath.Join(m.configDir, "ssl", "local", "example.com", "cert.pem")
+	if err == nil || !strings.Contains(err.Error(), localCertPath) || !strings.Contains(err.Error(), "no valid certificate") {
 		t.Fatalf("Initialize() error = %v, want missing-certificate error naming checked paths", err)
 	}
 }
 
 func TestInitializeUsesExistingCertificateWhenDNSProviderIsInvalid(t *testing.T) {
 	m := newEnabledSSLManager(t)
+	configureLocalCertificateStartup(t, m)
 	if err := m.generateSelfSigned(); err != nil {
 		t.Fatalf("generate existing certificate: %v", err)
 	}
+	installLocalCertificateForStartup(t, m)
 	m.appConfig.Server.SSL.LetsEncrypt.Enabled = true
 	m.appConfig.Server.SSL.LetsEncrypt.Challenge = "dns-01"
 	m.appConfig.Server.SSL.LetsEncrypt.DNSProvider = "unsupported-provider"
@@ -440,10 +445,12 @@ func TestInitializeUsesExistingCertificateWhenDNSProviderIsInvalid(t *testing.T)
 
 func TestInitializeSSLEnabledExistingCertsLoadsThemDirectly(t *testing.T) {
 	m := newEnabledSSLManager(t)
+	configureLocalCertificateStartup(t, m)
 	// Pre-generate a cert so Initialize finds existing files.
 	if err := m.generateSelfSigned(); err != nil {
 		t.Fatalf("pre-generate: %v", err)
 	}
+	installLocalCertificateForStartup(t, m)
 	// Clear in-memory cert, re-Initialize: should load from disk without regenerating.
 	m.mu.Lock()
 	m.certificate = nil
@@ -457,6 +464,33 @@ func TestInitializeSSLEnabledExistingCertsLoadsThemDirectly(t *testing.T) {
 	m.mu.RUnlock()
 	if cert == nil {
 		t.Error("Initialize with existing certs should load them into m.certificate")
+	}
+}
+
+func configureLocalCertificateStartup(t *testing.T, manager *SSLManager) {
+	t.Helper()
+	manager.appConfig.Server.Host = "example.com"
+	manager.configDir = t.TempDir()
+}
+
+func installLocalCertificateForStartup(t *testing.T, manager *SSLManager) {
+	t.Helper()
+	localDir := filepath.Join(manager.configDir, "ssl", "local", manager.appConfig.Server.Host)
+	if err := os.MkdirAll(localDir, 0o700); err != nil {
+		t.Fatalf("create local certificate directory: %v", err)
+	}
+	for _, name := range []string{"cert.pem", "key.pem"} {
+		contents, err := os.ReadFile(filepath.Join(manager.certPath, name))
+		if err != nil {
+			t.Fatalf("read generated %s: %v", name, err)
+		}
+		mode := os.FileMode(0o600)
+		if name == "cert.pem" {
+			mode = 0o644
+		}
+		if err := os.WriteFile(filepath.Join(localDir, name), contents, mode); err != nil {
+			t.Fatalf("write local %s: %v", name, err)
+		}
 	}
 }
 

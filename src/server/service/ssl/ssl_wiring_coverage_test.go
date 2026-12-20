@@ -246,11 +246,10 @@ func TestInitializeLoadsManagedCertificateFromConfiguredAlternateDomain(t *testi
 	}
 }
 
-// ---- Initialize: legacy flat cert fallback ----
+// ---- Initialize: reject unlisted flat certificate path ----
 
-func TestInitialize_LoadsLegacyFlatCert(t *testing.T) {
-	// Generate a self-signed cert into a dir, then a fresh manager pointed at that
-	// same dir must load it via the legacy flat-path fallback in Initialize.
+func TestInitialize_RejectsUnlistedFlatCert(t *testing.T) {
+	// A flat certificate path is not one of the supported startup locations.
 	src := newEnabledSSLManager(t)
 	if err := src.generateSelfSigned(); err != nil {
 		t.Fatalf("generateSelfSigned: %v", err)
@@ -270,14 +269,14 @@ func TestInitialize_LoadsLegacyFlatCert(t *testing.T) {
 		configDir:     t.TempDir(),
 		httpChallenge: make(map[string]string),
 	}
-	if err := m.Initialize(); err != nil {
-		t.Fatalf("Initialize with legacy cert error: %v", err)
+	if err := m.Initialize(); err == nil {
+		t.Fatal("Initialize accepted a certificate from an unlisted flat path")
 	}
 	m.mu.RLock()
 	loaded := m.certificate
 	m.mu.RUnlock()
-	if loaded == nil {
-		t.Error("Initialize should have loaded the legacy flat certificate")
+	if loaded != nil {
+		t.Error("Initialize loaded a certificate from an unlisted flat path")
 	}
 }
 

@@ -39,7 +39,7 @@ import (
 type SSLManager struct {
 	appConfig *config.AppConfig
 	db        *database.AppDatabase
-	// certPath is the internal directory used for legacy flat certificates.
+	// certPath is retained for internal certificate fixture and compatibility helpers.
 	certPath string
 	// configDir is the config root used to build spec-compliant subdirectory paths
 	configDir string
@@ -205,9 +205,6 @@ func (m *SSLManager) Initialize() error {
 			return m.RequestCertificate(domains[0])
 		}
 	}
-	if m.loadLegacyCertificate() {
-		return nil
-	}
 	if m.appConfig.Server.SSL.LetsEncrypt.Enabled && fqdn != "" {
 		domains := m.certificateDomains(fqdn)
 		if len(domains) > 0 {
@@ -297,15 +294,7 @@ func (m *SSLManager) loadCertificateFromDirectory(dir, certName, keyName string)
 	return true
 }
 
-func (m *SSLManager) loadLegacyCertificate() bool {
-	legacyCert := filepath.Join(m.certPath, "cert.pem")
-	legacyKey := filepath.Join(m.certPath, "key.pem")
-	return certExists(m.certPath, "cert.pem", "key.pem") && m.loadCertificate(legacyCert, legacyKey) == nil
-}
-
 func (m *SSLManager) noCertificateError(fqdn string) error {
-	legacyCert := filepath.Join(m.certPath, "cert.pem")
-	legacyKey := filepath.Join(m.certPath, "key.pem")
 	paths := []string{
 		"/etc/letsencrypt/live/domain/fullchain.pem and /etc/letsencrypt/live/domain/privkey.pem",
 	}
@@ -316,7 +305,6 @@ func (m *SSLManager) noCertificateError(fqdn string) error {
 			filepath.Join(m.configDir, "ssl", "local", fqdn, "cert.pem")+" and "+filepath.Join(m.configDir, "ssl", "local", fqdn, "key.pem"),
 		)
 	}
-	paths = append(paths, legacyCert+" and "+legacyKey)
 	return fmt.Errorf("HTTPS is enabled but no valid certificate was found; checked: %s", strings.Join(paths, "; "))
 }
 

@@ -2,7 +2,7 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 bbc2c1aa9148e88f2822a345e74a0a89c8cfea2c29d345f17fb671713ea9d07f on 2026-12-20. -->
+<!-- Refreshed against AI.md SHA-256 116311b0eaa3e715c840fd165ebc61af9b3b71986fcbb18769f9d7f5b867f9ad on 2026-12-20. -->
 
 ## CRITICAL - NEVER DO
 - Place Dockerfiles or compose files in the repository root.

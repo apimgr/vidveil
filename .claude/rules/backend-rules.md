@@ -2,11 +2,12 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 bbc2c1aa9148e88f2822a345e74a0a89c8cfea2c29d345f17fb671713ea9d07f on 2026-12-20. -->
+<!-- Refreshed against AI.md SHA-256 116311b0eaa3e715c840fd165ebc61af9b3b71986fcbb18769f9d7f5b867f9ad on 2026-12-20. -->
 
 ## CRITICAL - NEVER DO
 - Return raw internal errors, secrets, tokens, paths, or unsafe diagnostics to callers or logs.
 - Store owner/API tokens in plaintext; persist only their SHA-256 hashes.
+- Keep 256-bit symmetric keys and hash outputs; preserve Go's default hybrid `X25519MLKEM768` TLS group and test it alongside classical `X25519`.
 - Use bcrypt/MD5/SHA-1 for passwords; use Argon2id for login password hashes. Backup-password handling follows its separate encryption-at-rest contract.
 - Build SQL by concatenating untrusted input or bypass the shared database/store abstractions.
 - Run untrusted content through shell commands, hooks, interpreters, or build tools.

@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -689,6 +690,38 @@ func TestStartupDirectoriesToOwn(t *testing.T) {
 	}
 }
 
+func TestSweepBackupDirectoryRemovesOnlyIncompleteBackupFiles(t *testing.T) {
+	backupDir := t.TempDir()
+	partial := filepath.Join(backupDir, ".vidveil-backup-interrupted.tmp")
+	valid := filepath.Join(backupDir, "vidveil_backup_2026-12-20.tar.gz")
+	lookalike := filepath.Join(backupDir, ".vidveil-backup-interrupted.txt")
+	for _, path := range []string{partial, valid, lookalike} {
+		if err := os.WriteFile(path, []byte("archive data"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	partialLink := filepath.Join(backupDir, ".vidveil-backup-link.tmp")
+	if err := os.Symlink(valid, partialLink); err != nil {
+		t.Skipf("symbolic links unavailable: %v", err)
+	}
+	partialDir := filepath.Join(backupDir, ".vidveil-backup-dir.tmp")
+	if err := os.Mkdir(partialDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := sweepBackupDirectory(backupDir); err != nil {
+		t.Fatalf("sweepBackupDirectory() error = %v", err)
+	}
+	if _, err := os.Lstat(partial); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("incomplete backup remains: stat error = %v", err)
+	}
+	for _, path := range []string{valid, lookalike, partialLink, partialDir} {
+		if _, err := os.Lstat(path); err != nil {
+			t.Errorf("sweep removed or changed non-temporary entry %q: %v", path, err)
+		}
+	}
+}
+
 func TestStartupStagedUpdatePresenceLeavesValidationToUpdater(t *testing.T) {
 	dataDir := t.TempDir()
 	present, err := startupStagedUpdatePresent(dataDir)
@@ -722,10 +755,38 @@ func TestStartupStagedUpdatePresenceLeavesValidationToUpdater(t *testing.T) {
 	}
 }
 
-func TestRunServesAndShutsDownWithContext(t *testing.T) {
+func TestRunServesAndShutsDownFromFreshAndPreviousReleaseInstalls(t *testing.T) {
+	for _, previousRelease := range []bool{false, true} {
+		name := "fresh install"
+		if previousRelease {
+			name = "previous release shape"
+		}
+		t.Run(name, func(t *testing.T) {
+			runStartupIntegrationCase(t, previousRelease)
+		})
+	}
+}
+
+func runStartupIntegrationCase(t *testing.T, previousRelease bool) {
+	t.Helper()
 	root := t.TempDir()
 	configDir := filepath.Join(root, "config")
 	dataDir := filepath.Join(root, "data")
+	if previousRelease {
+		if err := os.MkdirAll(configDir, 0777); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(dataDir, 0777); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(configDir, 0777); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(dataDir, 0777); err != nil {
+			t.Fatal(err)
+		}
+		seedPreviousReleaseSchedulerSchema(t, config.SQLiteDatabasePath("", dataDir))
+	}
 	for _, key := range []string{"CONFIG_DIR", "DATA_DIR", "CACHE_DIR", "LOG_DIR", "BACKUP_DIR", "LANG"} {
 		t.Setenv(key, "")
 	}
@@ -778,7 +839,12 @@ func TestRunServesAndShutsDownWithContext(t *testing.T) {
 		t.Fatal("server did not signal readiness")
 	}
 	client := &http.Client{Timeout: 10 * time.Second}
-	response, err := client.Get("http://" + listener.Addr().String() + "/api/v1/server/healthz")
+	request, err := http.NewRequest(http.MethodGet, "http://"+listener.Addr().String()+"/api/v1/server/healthz", nil)
+	if err != nil {
+		t.Fatalf("create health request: %v", err)
+	}
+	request.Header.Set("Accept", "application/json")
+	response, err := client.Do(request)
 	if err != nil {
 		t.Fatalf("health request: %v", err)
 	}
@@ -790,6 +856,37 @@ func TestRunServesAndShutsDownWithContext(t *testing.T) {
 	if response.StatusCode != http.StatusOK {
 		t.Fatalf("health status = %d, want %d; response: %s", response.StatusCode, http.StatusOK, body)
 	}
+	var health struct {
+		Checks struct {
+			Database string `json:"database"`
+		} `json:"checks"`
+	}
+	if err := json.Unmarshal(body, &health); err != nil {
+		t.Fatalf("decode health response: %v; body: %s", err, body)
+	}
+	if health.Checks.Database != "ok" {
+		t.Fatalf("database health = %q, want ok; body: %s", health.Checks.Database, body)
+	}
+	if previousRelease {
+		for _, path := range []string{configDir, dataDir} {
+			info, err := os.Stat(path)
+			if err != nil {
+				t.Fatalf("stat repaired startup path %q: %v", path, err)
+			}
+			if info.Mode().Perm() != 0700 {
+				t.Errorf("repaired startup path %q mode = %04o, want 0700", path, info.Mode().Perm())
+			}
+		}
+		for _, path := range []string{filepath.Join(configDir, "server.yml"), filepath.Join(configDir, "secrets.yml")} {
+			info, err := os.Stat(path)
+			if err != nil {
+				t.Fatalf("stat generated startup file %q: %v", path, err)
+			}
+			if info.Mode().Perm() != 0600 {
+				t.Errorf("generated startup file %q mode = %04o, want 0600", path, info.Mode().Perm())
+			}
+		}
+	}
 	cancel()
 	select {
 	case err := <-runResult:
@@ -799,6 +896,40 @@ func TestRunServesAndShutsDownWithContext(t *testing.T) {
 		}
 	case <-time.After(35 * time.Second):
 		t.Fatal("app.Run did not return after cancellation")
+	}
+}
+
+func seedPreviousReleaseSchedulerSchema(t *testing.T, databasePath string) {
+	t.Helper()
+	manager, err := database.NewSchemaManager(databasePath)
+	if err != nil {
+		t.Fatalf("open previous-release database: %v", err)
+	}
+	defer func() {
+		if err := manager.Close(); err != nil {
+			t.Errorf("close previous-release database: %v", err)
+		}
+	}()
+	for _, statement := range []string{
+		`CREATE TABLE scheduler_tasks (
+			task_id TEXT PRIMARY KEY, task_name TEXT NOT NULL, enabled INTEGER NOT NULL,
+			schedule TEXT NOT NULL, last_run DATETIME, last_result TEXT,
+			last_error TEXT, next_run DATETIME, run_count INTEGER, fail_count INTEGER
+		)`,
+		`CREATE TABLE scheduler_history (
+			id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL,
+			ran_at DATETIME NOT NULL, finished_at DATETIME, status TEXT NOT NULL,
+			error TEXT, duration_ms INTEGER,
+			FOREIGN KEY (task_id) REFERENCES scheduler_tasks(task_id)
+		)`,
+		`INSERT INTO scheduler_tasks (task_id, task_name, enabled, schedule, last_run, last_result, next_run, run_count, fail_count)
+			VALUES ('backup_daily', 'Daily Backup', 1, '0 2 * * *', '2026-11-25 02:00:00', 'failure', '2026-11-26 02:00:00', 3, 1)`,
+		`INSERT INTO scheduler_history (task_id, ran_at, finished_at, status, error, duration_ms)
+			VALUES ('backup_daily', '2026-11-25 02:00:00', '2026-11-25 02:00:05', 'failure', 'disk full', 5000)`,
+	} {
+		if _, err := manager.GetAppDatabase().Exec(statement); err != nil {
+			t.Fatalf("seed previous-release scheduler schema: %v", err)
+		}
 	}
 }
 

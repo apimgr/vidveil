@@ -3048,6 +3048,9 @@ func initializeStartupServices(appConfig *config.AppConfig, paths *config.AppPat
 }
 
 func registerStartupScheduler(appConfig *config.AppConfig, paths *config.AppPaths, appName string, logger *logging.AppLogger, store *database.AppDatabase, migrationMgr *database.SchemaManager, engineMgr *engine.EngineManager, sslSvc *ssl.SSLManager, geoipSvc *geoip.GeoIPService, blocklistSvc *blocklist.BlocklistService, cveSvc *cve.CVEService, ipBlockSvc *ipblock.Service, healthRegistry *health.Registry, torSvc *tor.TorService, i2pSvc *i2p.Service, cacheWarmServer **server.Server, httpListener, httpsListener *net.Listener) (*scheduler.Scheduler, error) {
+	if err := sweepBackupDirectory(paths.Backup); err != nil {
+		logger.Warn("backup startup sweep failed", map[string]interface{}{"error": err.Error()})
+	}
 	sched := scheduler.NewSchedulerWithDB(migrationMgr.GetAppDatabase())
 	sched.SetLogger(logger)
 	go urlvar.RefreshPublicIP()
@@ -3069,6 +3072,24 @@ func registerStartupScheduler(appConfig *config.AppConfig, paths *config.AppPath
 		fmt.Fprintf(os.Stderr, terminal.WarningIcon()+" Failed to load scheduler history: %v\n", err)
 	}
 	return sched, nil
+}
+
+func sweepBackupDirectory(backupDir string) error {
+	entries, err := os.ReadDir(backupDir)
+	if err != nil {
+		return fmt.Errorf("read backup directory: %w", err)
+	}
+	var cleanupErr error
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasPrefix(name, ".vidveil-backup-") || !strings.HasSuffix(name, ".tmp") || !entry.Type().IsRegular() {
+			continue
+		}
+		if err := os.Remove(filepath.Join(backupDir, name)); err != nil {
+			cleanupErr = errors.Join(cleanupErr, fmt.Errorf("remove incomplete backup %q: %w", name, err))
+		}
+	}
+	return cleanupErr
 }
 
 func createAndWireStartupServer(ctx context.Context, appConfig *config.AppConfig, configDir, dataDir string, engineMgr *engine.EngineManager, migrationMgr *database.SchemaManager, sched *scheduler.Scheduler, logger *logging.AppLogger, databaseReady bool, sub []string, configPath string, torSvc *tor.TorService, i2pSvc *i2p.Service, healthRegistry *health.Registry, geoipSvc *geoip.GeoIPService, blocklistSvc *blocklist.BlocklistService, ipBlockSvc *ipblock.Service, sslSvc *ssl.SSLManager, updateManager *maintenance.MaintenanceManager, paths *config.AppPaths, updateAttempt string, updatePhase startupUpdatePhase) (*server.Server, error) {

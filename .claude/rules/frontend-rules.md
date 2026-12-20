@@ -2,7 +2,7 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 9a4a77464b73200c173690cc8ae30843601997d954daf23c42f895f766e4f10e on 2026-12-20. -->
+<!-- Refreshed against AI.md SHA-256 030729c8cb5ad292bd010073a5d228cd24a32b47c23ee239085e92e251374aaf on 2026-12-20. -->
 
 ## CRITICAL - NEVER DO
 - Use client-side rendering (React, Vue, Angular, etc.), client-side routing, or JavaScript for core functionality.

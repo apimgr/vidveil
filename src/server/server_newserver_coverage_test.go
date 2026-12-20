@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -175,6 +176,109 @@ func TestActiveRequestLimitReleasesSlotAndRefreshes(t *testing.T) {
 	}
 }
 
+func TestRefreshRequestTimeoutsSwapsServerBehindListener(t *testing.T) {
+	cfg := config.DefaultAppConfig()
+	s := &Server{appConfig: cfg}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/hold" {
+			started <- struct{}{}
+			<-release
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+	managed := newReloadableHTTPListener(listener, func() *http.Server { return s.newHTTPServer(handler, nil, nil) }, func(server *http.Server, listener net.Listener) error { return server.Serve(listener) }, s.registerHTTPServer, s.unregisterHTTPServer)
+	s.addReloadableListener(managed)
+	var releaseOnce sync.Once
+	releaseHandler := func() { releaseOnce.Do(func() { close(release) }) }
+	defer releaseHandler()
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = s.Shutdown(ctx)
+	})
+	serveDone := make(chan error, 1)
+	go func() { serveDone <- managed.Serve() }()
+
+	var first *http.Server
+	deadline := time.After(time.Second)
+	for first == nil {
+		managed.mu.Lock()
+		if managed.current != nil {
+			first = managed.current.server
+		}
+		managed.mu.Unlock()
+		if first == nil {
+			select {
+			case <-deadline:
+				t.Fatal("managed listener did not start its initial server")
+			case <-time.After(time.Millisecond):
+			}
+		}
+	}
+	client := &http.Client{Timeout: 5 * time.Second}
+	requestDone := make(chan error, 1)
+	go func() {
+		response, requestErr := client.Get("http://" + listener.Addr().String() + "/hold")
+		if requestErr == nil {
+			_ = response.Body.Close()
+		}
+		requestDone <- requestErr
+	}()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("in-flight request did not reach the old server")
+	}
+	s.RefreshRequestTimeouts()
+	managed.mu.Lock()
+	unchanged := managed.current.server
+	managed.mu.Unlock()
+	if first != unchanged {
+		t.Fatal("unchanged timeout values replaced the active server")
+	}
+
+	cfg.Server.Limits.ReadTimeout = "45s"
+	cfg.Server.Limits.WriteTimeout = "50s"
+	cfg.Server.Limits.IdleTimeout = "3m"
+	s.RefreshRequestTimeouts()
+	managed.mu.Lock()
+	second := managed.current.server
+	managed.mu.Unlock()
+	if first == second {
+		t.Fatal("timeout reload reused the active http.Server")
+	}
+	if second.ReadTimeout != 45*time.Second || second.WriteTimeout != 50*time.Second || second.IdleTimeout != 3*time.Minute {
+		t.Fatalf("new server timeouts = (%s, %s, %s), want (45s, 50s, 3m)", second.ReadTimeout, second.WriteTimeout, second.IdleTimeout)
+	}
+
+	releaseHandler()
+	if err := <-requestDone; err != nil {
+		t.Fatalf("in-flight request did not finish on old server: %v", err)
+	}
+	response, err := client.Get("http://" + listener.Addr().String() + "/new")
+	if err != nil {
+		t.Fatalf("request after timeout reload: %v", err)
+	}
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("request after timeout reload status = %d, want 200", response.StatusCode)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := s.Shutdown(ctx); err != nil {
+		t.Fatalf("shutdown after timeout reload: %v", err)
+	}
+	if err := <-serveDone; err == nil {
+		t.Fatal("managed Serve returned nil after listener shutdown")
+	}
+}
+
 func TestNewServerHealthCheckUsesResolvedDataDirectory(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("CONFIG_DIR", filepath.Join(root, "config"))
@@ -258,7 +362,7 @@ func TestServiceWorkerUsesBuildStampedPrecacheURLs(t *testing.T) {
 	}
 }
 
-func TestClientRecoveryPurgesBrowserCachesOncePerTab(t *testing.T) {
+func TestClientServiceWorkerRegistrationIsInstalledAppOnly(t *testing.T) {
 	body, err := embeddedFS.ReadFile("static/js/app.js")
 	if err != nil {
 		t.Fatalf("read client application script: %v", err)
@@ -266,7 +370,14 @@ func TestClientRecoveryPurgesBrowserCachesOncePerTab(t *testing.T) {
 	script := string(body)
 	for _, required := range []string{
 		"navigator.serviceWorker.getRegistrations()",
-		"keys.map(function(key) { return caches.delete(key); })",
+		"registration.scope === new URL('/', window.location.origin).href",
+		"name.indexOf('vidveil-') === 0",
+		"meta[name=\"service-worker\"][content=\"required\"]",
+		"if (!isInstalledApp() && !workerRequired)",
+		"updateViaCache: 'none'",
+		"document.visibilityState === 'visible'",
+		"window.setInterval(checkForUpdate, 60 * 60 * 1000)",
+		"if (registration.waiting) updateApp()",
 		"window.addEventListener('load', finishClientStartup",
 		"sessionStorage.getItem(recoveryKey) === '1'",
 	} {

@@ -40,7 +40,6 @@ type runtimeFlags struct {
 }
 
 func parseRuntimeFlags(args []string) (runtimeFlags, error) {
-	globalArgs, command := splitRuntimeCommand(args)
 	fs := flag.NewFlagSet("vidveil", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	flags := runtimeFlags{
@@ -56,19 +55,27 @@ func parseRuntimeFlags(args []string) (runtimeFlags, error) {
 		mode:      fs.String("mode", "", "Application mode"),
 		color:     fs.String("color", "", "Color output: auto, on, off"),
 		language:  fs.String("lang", "", "Output language"),
-		command:   append([]string(nil), command...),
 		args:      append([]string(nil), args...),
 	}
 	flags.debugValue = &runtimeBoolFlag{name: "--debug", value: &flags.debug}
 	fs.Var(flags.debugValue, "debug", "Enable debug logging")
 	fs.Var(&runtimeBoolFlag{name: "--daemon", value: &flags.daemon}, "daemon", "Run as background daemon")
 	flags.showVersion = fs.Bool("version", false, "Show version and exit")
-	flags.showHelp = fs.Bool("help", false, "Show help and exit")
+	flags.showHelp = new(bool)
+	helpFlag := &runtimeHelpFlag{show: flags.showHelp, command: &flags.command}
+	fs.Var(helpFlag, "help", "Show help and exit")
 	fs.BoolVar(flags.showVersion, "v", false, "Show version and exit (alias)")
-	fs.BoolVar(flags.showHelp, "h", false, "Show help and exit (alias)")
-	if err := fs.Parse(globalArgs); err != nil && !errors.Is(err, flag.ErrHelp) {
+	fs.Var(helpFlag, "h", "Show help and exit (alias)")
+	for _, name := range []string{"status", "shell", "service", "update", "maintenance"} {
+		fs.Var(&runtimeCommandFlag{command: &flags.command, name: name}, name, "Runtime command")
+	}
+	for _, name := range []string{"install", "uninstall", "disable"} {
+		fs.Var(&runtimeCommandSubflag{command: &flags.command, name: name}, name, "Service command")
+	}
+	if err := fs.Parse(args); err != nil && !errors.Is(err, flag.ErrHelp) {
 		return runtimeFlags{}, FlagError{Err: err}
 	}
+	flags.command = append(flags.command, fs.Args()...)
 	flags.parsed = make(map[string]bool)
 	fs.Visit(func(parsed *flag.Flag) { flags.parsed[parsed.Name] = true })
 	if !flags.debugValue.wasSet {
@@ -79,6 +86,82 @@ func parseRuntimeFlags(args []string) (runtimeFlags, error) {
 	flags.flagMode = *flags.mode
 	return flags, nil
 }
+
+type runtimeCommandFlag struct {
+	command *[]string
+	name    string
+}
+
+func (f *runtimeCommandFlag) String() string {
+	return "false"
+}
+
+func (f *runtimeCommandFlag) Set(value string) error {
+	enabled, err := strconv.ParseBool(value)
+	if err != nil {
+		return err
+	}
+	if !enabled {
+		return errors.New("runtime command flags do not accept false")
+	}
+	if len(*f.command) != 0 {
+		return errors.New("only one runtime command may be specified")
+	}
+	*f.command = []string{"--" + f.name}
+	return nil
+}
+
+func (f *runtimeCommandFlag) IsBoolFlag() bool {
+	return true
+}
+
+type runtimeCommandSubflag struct {
+	command *[]string
+	name    string
+}
+
+func (f *runtimeCommandSubflag) String() string { return "false" }
+
+func (f *runtimeCommandSubflag) Set(value string) error {
+	enabled, err := strconv.ParseBool(value)
+	if err != nil {
+		return err
+	}
+	if !enabled {
+		return fmt.Errorf("service command flag --%s does not accept false", f.name)
+	}
+	if len(*f.command) == 0 || (*f.command)[0] != "--service" {
+		return fmt.Errorf("--%s requires --service", f.name)
+	}
+	*f.command = append(*f.command, "--"+f.name)
+	return nil
+}
+
+func (f *runtimeCommandSubflag) IsBoolFlag() bool { return true }
+
+type runtimeHelpFlag struct {
+	show    *bool
+	command *[]string
+}
+
+func (f *runtimeHelpFlag) String() string { return "false" }
+
+func (f *runtimeHelpFlag) Set(value string) error {
+	enabled, err := strconv.ParseBool(value)
+	if err != nil {
+		return err
+	}
+	if enabled {
+		if len(*f.command) == 0 {
+			*f.show = true
+		} else {
+			*f.command = append(*f.command, "--help")
+		}
+	}
+	return nil
+}
+
+func (f *runtimeHelpFlag) IsBoolFlag() bool { return true }
 
 func ParseRuntime(args []string) (ServerConfig, error) {
 	flags, err := parseRuntimeFlags(args)
@@ -365,38 +448,6 @@ func validRuntimeMode(value string) bool {
 	default:
 		return false
 	}
-}
-
-func splitRuntimeCommand(args []string) ([]string, []string) {
-	valueFlags := map[string]struct{}{
-		"--config": {}, "-config": {},
-		"--data": {}, "-data": {},
-		"--cache": {}, "-cache": {},
-		"--log": {}, "-log": {},
-		"--backup": {}, "-backup": {},
-		"--pid": {}, "-pid": {},
-		"--address": {}, "-address": {},
-		"--port": {}, "-port": {},
-		"--baseurl": {}, "-baseurl": {},
-		"--mode": {}, "-mode": {},
-		"--color": {}, "-color": {},
-		"--lang": {}, "-lang": {},
-	}
-	for index := 0; index < len(args); index++ {
-		arg := args[index]
-		flagName, _, hasInlineValue := strings.Cut(arg, "=")
-		if !hasInlineValue {
-			if _, consumesValue := valueFlags[flagName]; consumesValue {
-				index++
-				continue
-			}
-		}
-		switch arg {
-		case "--status", "--shell", "--service", "--update", "--maintenance":
-			return args[:index], args[index:]
-		}
-	}
-	return args, nil
 }
 
 func runtimeCommandSkipsConfig(command []string) bool {

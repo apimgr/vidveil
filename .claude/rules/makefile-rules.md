@@ -2,7 +2,7 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 9a4a77464b73200c173690cc8ae30843601997d954daf23c42f895f766e4f10e on 2026-12-20. -->
+<!-- Refreshed against AI.md SHA-256 030729c8cb5ad292bd010073a5d228cd24a32b47c23ee239085e92e251374aaf on 2026-12-20. -->
 
 ## CRITICAL - NEVER DO
 - Invoke Makefile targets from CI/CD; workflows must use explicit provider commands.
@@ -17,6 +17,7 @@
 - Default Go toolchain containers to 8g; the separate Alpine binary-test container defaults to 6g.
 - Build all eight required server and client platform targets with CGO disabled.
 - Keep debug artifacts, production release artifacts, metadata, checksums, and versioning in their specified locations and formats.
+- Use a Debian-based image for scripts that require Bash; Alpine images provide BusyBox `sh` unless Bash is installed explicitly.
 - Make clean/remove behavior narrowly scoped to project-generated artifacts.
 - Store local binaries/releases in `$PROJECT_TMP_DIR/go/bin/` and `go/release/`; put coverage and other run outputs in a saved `runs/{run-id}/` directory and remove only that directory afterward.
 

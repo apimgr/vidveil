@@ -5,6 +5,7 @@ package server
 import (
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -445,6 +446,52 @@ func TestRequireOperatorTokenPadsSuccessfulResponse(t *testing.T) {
 	handler.ServeHTTP(response, req)
 	if elapsed := response.committedAt.Sub(start); elapsed < authpad.Floor {
 		t.Errorf("authorized diagnostic response committed after %s, want at least %s", elapsed, authpad.Floor)
+	}
+}
+
+func TestRequireOperatorTokenResponseTimeParity(t *testing.T) {
+	const iterations = 200
+	cfg := config.DefaultAppConfig()
+	cfg.Server.Token = "adm_00000000000000000000000000000000"
+	s := &Server{appConfig: cfg}
+	s.RefreshOperatorTokenHash()
+	protected := s.requireOperatorToken(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	latencies := map[bool][]time.Duration{true: make([]time.Duration, 0, iterations), false: make([]time.Duration, 0, iterations)}
+	for sample := 0; sample < iterations*2; sample++ {
+		valid := sample%2 == 0
+		request := httptest.NewRequest(http.MethodGet, "/debug/config", nil)
+		token := "adm_invalid000000000000000000000000000"
+		wantStatus := http.StatusUnauthorized
+		if valid {
+			token = cfg.Server.Token
+			wantStatus = http.StatusOK
+		}
+		request.Header.Set("Authorization", "Bearer "+token)
+		response := httptest.NewRecorder()
+		start := time.Now()
+		protected.ServeHTTP(response, request)
+		latencies[valid] = append(latencies[valid], time.Since(start))
+		if response.Code != wantStatus {
+			t.Fatalf("valid=%t response status = %d, want %d", valid, response.Code, wantStatus)
+		}
+	}
+	median := func(values []time.Duration) time.Duration {
+		sort.Slice(values, func(i, j int) bool { return values[i] < values[j] })
+		return values[len(values)/2-1]/2 + values[len(values)/2]/2
+	}
+	validMedian := median(latencies[true])
+	invalidMedian := median(latencies[false])
+	if validMedian < authpad.Floor || invalidMedian < authpad.Floor {
+		t.Fatalf("token response medians valid=%s invalid=%s, both must be at least %s", validMedian, invalidMedian, authpad.Floor)
+	}
+	difference := validMedian - invalidMedian
+	if difference < 0 {
+		difference = -difference
+	}
+	if difference > 25*time.Millisecond {
+		t.Fatalf("valid/invalid token median difference = %s, want at most 25ms", difference)
 	}
 }
 

@@ -4,7 +4,6 @@ package config
 import (
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 )
@@ -183,39 +182,81 @@ func TestParseRuntimeValidatesAddressOverrides(t *testing.T) {
 	}
 }
 
-func TestSplitRuntimeCommandSkipsFlagValues(t *testing.T) {
+func TestParseRuntimeCommandUsesFlagSet(t *testing.T) {
 	tests := []struct {
 		name    string
 		args    []string
-		global  []string
 		command []string
 	}{
 		{
-			name:   "command-like config value",
-			args:   []string{"--config", "tor"},
-			global: []string{"--config", "tor"},
-		},
-		{
-			name:    "command-like address value before command",
+			name:    "command-like flag value",
 			args:    []string{"--address", "--status", "--status"},
-			global:  []string{"--address", "--status"},
 			command: []string{"--status"},
 		},
 		{
-			name:    "inline flag value before command",
+			name:    "inline global flag before command",
 			args:    []string{"--config=tor", "--status"},
-			global:  []string{"--config=tor"},
 			command: []string{"--status"},
+		},
+		{
+			name:    "command arguments remain after stdlib parse",
+			args:    []string{"--shell", "completions", "bash"},
+			command: []string{"--shell", "completions", "bash"},
+		},
+		{
+			name:    "bare maintenance command",
+			args:    []string{"--maintenance"},
+			command: []string{"--maintenance"},
+		},
+		{
+			name:    "service install subcommand",
+			args:    []string{"--service", "--install"},
+			command: []string{"--service", "--install"},
+		},
+		{
+			name:    "service disable subcommand",
+			args:    []string{"--service", "--disable"},
+			command: []string{"--service", "--disable"},
+		},
+		{
+			name:    "service help subcommand",
+			args:    []string{"--service", "--help"},
+			command: []string{"--service", "--help"},
 		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			global, command := splitRuntimeCommand(test.args)
-			if !reflect.DeepEqual(global, test.global) {
-				t.Errorf("global args = %#v, want %#v", global, test.global)
+			parsed, err := parseRuntimeFlags(test.args)
+			if err != nil {
+				t.Fatalf("parse runtime flags: %v", err)
 			}
-			if !reflect.DeepEqual(command, test.command) {
-				t.Errorf("command args = %#v, want %#v", command, test.command)
+			if len(parsed.command) != len(test.command) {
+				t.Fatalf("command = %#v, want %#v", parsed.command, test.command)
+			}
+			for index := range parsed.command {
+				if parsed.command[index] != test.command[index] {
+					t.Errorf("command[%d] = %q, want %q", index, parsed.command[index], test.command[index])
+				}
+			}
+		})
+	}
+}
+
+func TestParseRuntimeGlobalHelpRemainsGlobal(t *testing.T) {
+	parsed, err := parseRuntimeFlags([]string{"--help"})
+	if err != nil {
+		t.Fatalf("parse runtime flags: %v", err)
+	}
+	if parsed.showHelp == nil || !*parsed.showHelp {
+		t.Fatal("global --help was not preserved")
+	}
+}
+
+func TestParseRuntimeRejectsDisabledCommandFlags(t *testing.T) {
+	for _, command := range []string{"--status=false", "--shell=false", "--service=false", "--update=false", "--maintenance=false"} {
+		t.Run(command, func(t *testing.T) {
+			if _, err := parseRuntimeFlags([]string{command}); err == nil {
+				t.Fatalf("parseRuntimeFlags(%q) unexpectedly succeeded", command)
 			}
 		})
 	}

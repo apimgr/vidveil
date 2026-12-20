@@ -13,6 +13,10 @@ def isScheduledBuildAtUtcHour(int hour) {
 pipeline {
     agent none
 
+    options {
+        disableConcurrentBuilds(abortPrevious: true)
+    }
+
     triggers {
         // Devel build at 3am UTC (matches GitHub Actions devel.yml) and
         // daily devel image rebuild at 4am UTC (matches docker.yml build-devel job)

@@ -3,8 +3,16 @@
 package e2e
 
 import (
+	"context"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -46,6 +54,280 @@ func TestBrowserHomePageIsClean(t *testing.T) {
 		t.Errorf("home page heading %q must name the page and differ from brand %q", heading, brand)
 	}
 	assertNoConsoleErrors(t, tb, "/")
+}
+
+func TestBrowserOrdinaryTabRemovesLeftoverServiceWorker(t *testing.T) {
+	tb := newTab(t)
+	var cleanupResult struct {
+		Registrations int      `json:"registrations"`
+		Caches        []string `json:"caches"`
+	}
+	err := chromedp.Run(tb.ctx,
+		chromedp.Navigate(s.browserBase+"/server/about"),
+		chromedp.WaitReady("body", chromedp.ByQuery),
+		chromedp.Sleep(time.Second),
+		chromedp.Evaluate(`(async () => {
+			if (!('serviceWorker' in navigator)) return {unsupported: true};
+			await navigator.serviceWorker.register('/sw.js', {scope: '/'});
+			await navigator.serviceWorker.ready;
+			const cache = await caches.open('vidveil-cache-previous-build');
+			await cache.put('/__previous-build-test', new Response('stale'));
+			return true;
+		})()`, nil, func(params *runtime.EvaluateParams) *runtime.EvaluateParams {
+			return params.WithAwaitPromise(true)
+		}),
+		chromedp.Reload(),
+		chromedp.WaitReady("body", chromedp.ByQuery),
+		chromedp.Sleep(time.Second),
+		chromedp.Evaluate(`(async () => ({
+			registrations: (await navigator.serviceWorker.getRegistrations()).length,
+			caches: await caches.keys()
+		}))()`, &cleanupResult, func(params *runtime.EvaluateParams) *runtime.EvaluateParams {
+			return params.WithAwaitPromise(true)
+		}),
+	)
+	if err != nil {
+		t.Fatalf("verify ordinary-tab service-worker cleanup: %v", err)
+	}
+	if cleanupResult.Registrations != 0 {
+		t.Errorf("ordinary tab retained %d service-worker registrations, want none", cleanupResult.Registrations)
+	}
+	for _, name := range cleanupResult.Caches {
+		if strings.HasPrefix(name, "vidveil-") {
+			t.Errorf("ordinary tab retained VidVeil cache %q", name)
+		}
+	}
+}
+
+func TestBrowserReplacesPreviousBuildServiceWorker(t *testing.T) {
+	oldWorker := atomic.Bool{}
+	oldWorker.Store(true)
+	target, err := url.Parse(s.localBase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	proxy.ModifyResponse = func(response *http.Response) error {
+		if strings.HasPrefix(response.Header.Get("Content-Type"), "text/html") {
+			body, err := io.ReadAll(response.Body)
+			_ = response.Body.Close()
+			if err != nil {
+				return err
+			}
+			text := string(body)
+			const marker = "<head>"
+			index := strings.Index(text, marker)
+			if index < 0 {
+				return fmt.Errorf("HTML response has no head element")
+			}
+			text = text[:index+len(marker)] + `<meta name="service-worker" content="required">` + text[index+len(marker):]
+			response.Body = io.NopCloser(strings.NewReader(text))
+			response.ContentLength = int64(len(text))
+			response.Header.Del("Content-Length")
+			return nil
+		}
+		if response.Request.URL.Path != "/sw.js" || !oldWorker.Load() {
+			return nil
+		}
+		body, err := io.ReadAll(response.Body)
+		_ = response.Body.Close()
+		if err != nil {
+			return err
+		}
+		text := string(body)
+		start := strings.Index(text, "const ASSET_STAMP = '")
+		if start < 0 {
+			return fmt.Errorf("service worker response has no asset stamp")
+		}
+		start += len("const ASSET_STAMP = '")
+		end := strings.IndexByte(text[start:], '\'')
+		if end < 0 {
+			return fmt.Errorf("service worker response has an unterminated asset stamp")
+		}
+		text = text[:start] + "previous-build" + text[start+end:]
+		response.Body = io.NopCloser(strings.NewReader(text))
+		response.ContentLength = int64(len(text))
+		response.Header.Del("Content-Length")
+		response.Header.Set("ETag", `"previous-build"`)
+		return nil
+	}
+	proxyListener, err := net.Listen("tcp", "0.0.0.0:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	browserProxy := httptest.NewUnstartedServer(proxy)
+	browserProxy.Listener = proxyListener
+	browserProxy.StartTLS()
+	defer browserProxy.Close()
+	browserURL, err := url.Parse(browserProxy.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	browserBaseURL, err := url.Parse(s.browserBase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	browserHost, _, err := net.SplitHostPort(browserBaseURL.Host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, proxyPort, err := net.SplitHostPort(browserURL.Host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	browserURL.Host = net.JoinHostPort(browserHost, proxyPort)
+
+	tb := newTab(t)
+	if err := chromedp.Run(tb.ctx, network.SetCookie("age_verified", "1").WithDomain(browserHost).WithPath("/")); err != nil {
+		t.Fatal(err)
+	}
+	err = chromedp.Run(tb.ctx,
+		chromedp.Navigate(browserURL.String()+"/server/about"),
+		chromedp.WaitReady("body", chromedp.ByQuery),
+		chromedp.Evaluate(`navigator.serviceWorker.ready.then(() => {
+			if (navigator.serviceWorker.controller) return true;
+			return new Promise(resolve => navigator.serviceWorker.addEventListener('controllerchange', () => resolve(true), {once: true}));
+		})`, nil, func(params *runtime.EvaluateParams) *runtime.EvaluateParams {
+			return params.WithAwaitPromise(true)
+		}),
+		chromedp.Reload(),
+		chromedp.WaitReady("body", chromedp.ByQuery),
+		chromedp.Evaluate(`new Promise(resolve => {
+			if (navigator.serviceWorker.controller) return resolve(true);
+			navigator.serviceWorker.addEventListener('controllerchange', () => resolve(true), {once: true});
+		})`, nil, func(params *runtime.EvaluateParams) *runtime.EvaluateParams {
+			return params.WithAwaitPromise(true)
+		}),
+	)
+	if err != nil {
+		t.Fatalf("install previous-build worker and cache a public page: %v", err)
+	}
+	oldWorker.Store(false)
+	err = chromedp.Run(tb.ctx,
+		chromedp.Evaluate(`(async () => {
+			const registration = await navigator.serviceWorker.ready;
+			let resolveWaiting;
+			let rejectWaiting;
+			const waitingPromise = new Promise((resolve, reject) => {
+				resolveWaiting = resolve;
+				rejectWaiting = reject;
+			});
+			const timeout = setTimeout(() => rejectWaiting(new Error('updated service worker did not finish installing')), 15000);
+			const checkWaiting = () => {
+				if (registration.waiting) {
+					clearTimeout(timeout);
+					resolveWaiting(registration.waiting);
+					return;
+				}
+				if (registration.installing) registration.installing.addEventListener('statechange', checkWaiting, {once: true});
+			};
+			registration.addEventListener('updatefound', checkWaiting, {once: true});
+			checkWaiting();
+			await registration.update();
+			const worker = await waitingPromise;
+			const controlled = new Promise(resolve => navigator.serviceWorker.addEventListener('controllerchange', () => resolve(true), {once: true}));
+			worker.postMessage({type: 'SKIP_WAITING'});
+			return controlled;
+		})()`, nil, func(params *runtime.EvaluateParams) *runtime.EvaluateParams {
+			return params.WithAwaitPromise(true)
+		}),
+		chromedp.WaitVisible(".page-title", chromedp.ByQuery),
+		chromedp.Sleep(time.Second),
+	)
+	if err != nil {
+		t.Fatalf("activate current service worker after previous build: %v", err)
+	}
+	var state struct {
+		Stamp         string   `json:"stamp"`
+		ScriptStamp   string   `json:"scriptStamp"`
+		Caches        []string `json:"caches"`
+		Registrations int      `json:"registrations"`
+		WorkerStatus  int      `json:"workerStatus"`
+		RequiredMeta  bool     `json:"requiredMeta"`
+		Controlled    bool     `json:"controlled"`
+	}
+	if err := chromedp.Run(tb.ctx, chromedp.Evaluate(`(async () => {
+		const response = await fetch('/sw.js', {cache: 'no-store'});
+		const worker = await response.text();
+		const stamp = (worker.match(/const ASSET_STAMP = '([^']+)'/) || [])[1] || '';
+		const script = document.querySelector('script[src*="/static/js/app.js"]');
+		return {
+			stamp,
+			scriptStamp: script ? new URL(script.src).searchParams.get('v') : '',
+			caches: await caches.keys(),
+			registrations: (await navigator.serviceWorker.getRegistrations()).length,
+			workerStatus: response.status,
+			requiredMeta: document.querySelector('meta[name="service-worker"][content="required"]') !== null,
+			controlled: navigator.serviceWorker.controller !== null
+		};
+	})()`, &state, func(params *runtime.EvaluateParams) *runtime.EvaluateParams {
+		return params.WithAwaitPromise(true)
+	})); err != nil {
+		t.Fatal(err)
+	}
+	if state.WorkerStatus != http.StatusOK {
+		t.Errorf("current worker returned HTTP %d, want %d", state.WorkerStatus, http.StatusOK)
+	}
+	if !state.RequiredMeta || !state.Controlled {
+		t.Errorf("worker-required page is not controlled after activation: required=%t controlled=%t", state.RequiredMeta, state.Controlled)
+	}
+	if state.Stamp == "" || state.Stamp == "previous-build" || state.ScriptStamp != state.Stamp {
+		t.Errorf("current page and worker stamps differ or remain stale: state=%+v", state)
+	}
+	if state.Registrations != 1 {
+		t.Errorf("installed app has %d service-worker registrations, want 1", state.Registrations)
+	}
+	for _, cache := range state.Caches {
+		if strings.Contains(cache, "previous-build") {
+			t.Errorf("previous-build cache remains after activation: %q", cache)
+		}
+	}
+	assertNoConsoleErrors(t, tb, "previous-build worker replacement")
+}
+
+func TestBrowserInstalledPWARecoversAfterNetworkReturns(t *testing.T) {
+	tb := newTab(t)
+	err := chromedp.Run(tb.ctx,
+		chromedp.ActionFunc(func(ctx context.Context) error {
+			_, err := page.AddScriptToEvaluateOnNewDocument(`Object.defineProperty(navigator, 'standalone', {get: () => true})`).Do(ctx)
+			return err
+		}),
+		chromedp.Navigate(s.browserBase+"/server/about"),
+		chromedp.WaitReady("body", chromedp.ByQuery),
+		chromedp.Evaluate(`navigator.serviceWorker.ready.then(() => {
+			if (navigator.serviceWorker.controller) return true;
+			return new Promise(resolve => navigator.serviceWorker.addEventListener('controllerchange', () => resolve(true), {once: true}));
+		})`, nil, func(params *runtime.EvaluateParams) *runtime.EvaluateParams {
+			return params.WithAwaitPromise(true)
+		}),
+		chromedp.ActionFunc(func(ctx context.Context) error {
+			_, err := network.EmulateNetworkConditionsByRule([]*network.Conditions{{
+				DownloadThroughput: -1,
+				UploadThroughput:   -1,
+			}}).WithEmulateOfflineServiceWorker(true).Do(ctx)
+			if err != nil {
+				return err
+			}
+			return network.OverrideNetworkState(true, 0, -1, -1).Do(ctx)
+		}),
+		chromedp.Navigate(s.browserBase+"/search?q=offline-recovery-check"),
+		chromedp.WaitReady("body", chromedp.ByQuery),
+		chromedp.Sleep(10*time.Second),
+		chromedp.ActionFunc(func(ctx context.Context) error {
+			_, err := network.EmulateNetworkConditionsByRule([]*network.Conditions{{
+				DownloadThroughput: -1,
+				UploadThroughput:   -1,
+			}}).WithEmulateOfflineServiceWorker(false).Do(ctx)
+			if err != nil {
+				return err
+			}
+			return network.OverrideNetworkState(false, 0, -1, -1).Do(ctx)
+		}),
+		chromedp.WaitVisible(`form input[name="q"]`, chromedp.ByQuery),
+	)
+	if err != nil {
+		t.Fatalf("verify installed-app recovery after connectivity returns: %v", err)
+	}
 }
 
 func TestBrowserPermissionsPolicyHasNoUnsupportedFeatures(t *testing.T) {

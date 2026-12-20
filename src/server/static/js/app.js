@@ -1511,6 +1511,10 @@ var serviceWorkerUpdateAccepted = false;
 var serviceWorkerReloading = false;
 var serviceWorkerReloadTimer = null;
 
+function isInstalledApp() {
+    return window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+}
+
 var clientWatchdog = window.setTimeout(function() {
     var recoveryKey = 'vidveil_recovered';
     var alreadyRecovered = false;
@@ -1540,20 +1544,7 @@ var clientWatchdog = window.setTimeout(function() {
     } catch (_) {
         // Continue recovery even when session storage is unavailable.
     }
-    var cleanup = Promise.all([
-        ('serviceWorker' in navigator)
-            ? navigator.serviceWorker.getRegistrations().then(function(registrations) {
-                return Promise.all(registrations.map(function(registration) {
-                    return registration.unregister().catch(function() {});
-                }));
-            }).catch(function() {})
-            : Promise.resolve(),
-        ('caches' in window)
-            ? caches.keys().then(function(keys) {
-                return Promise.all(keys.map(function(key) { return caches.delete(key); }));
-            }).catch(function() {})
-            : Promise.resolve()
-    ]);
+    var cleanup = removeServiceWorkers();
     Promise.race([cleanup, new Promise(function(resolve) { window.setTimeout(resolve, 2000); })])
         .then(function() { window.location.reload(); });
 }, 10000);
@@ -1618,16 +1609,44 @@ if ('serviceWorker' in navigator) {
             reloadAfterServiceWorkerUpdate();
         }
     });
-    navigator.serviceWorker.register('/sw.js', { scope: '/' })
-        .then(function(registration) {
-            notifyOfflineVariant(registration.active);
-        })
-        .catch(function() {});
-    navigator.serviceWorker.ready.then(function(registration) {
-        notifyOfflineVariant(registration.active);
+    window.addEventListener('load', function() {
+        var workerRequired = document.querySelector('meta[name="service-worker"][content="required"]') !== null;
+        if (!isInstalledApp() && !workerRequired) {
+            removeServiceWorkers();
+            return;
+        }
+        navigator.serviceWorker.register('/sw.js', { scope: '/', updateViaCache: 'none' })
+            .then(function(registration) {
+                notifyOfflineVariant(registration.active);
+                storeOfflineStrings();
+                if (registration.waiting) updateApp();
+                var checkForUpdate = function() { registration.update().catch(function() {}); };
+                checkForUpdate();
+                document.addEventListener('visibilitychange', function() {
+                    if (document.visibilityState === 'visible') checkForUpdate();
+                });
+                window.addEventListener('online', checkForUpdate);
+                window.setInterval(checkForUpdate, 60 * 60 * 1000);
+            })
+            .catch(function() {});
+    }, { once: true });
+}
+
+// Removes the root-scope worker and only VidVeil-owned Cache API entries.
+function removeServiceWorkers() {
+    if (!('serviceWorker' in navigator)) return Promise.resolve();
+    return navigator.serviceWorker.getRegistrations().then(function(registrations) {
+        return Promise.all(registrations.filter(function(registration) {
+            return registration.scope === new URL('/', window.location.origin).href;
+        }).map(function(registration) { return registration.unregister(); }));
+    }).then(function() {
+        if (!('caches' in window)) return;
+        return caches.keys().then(function(names) {
+            return Promise.all(names.filter(function(name) { return name.indexOf('vidveil-') === 0; })
+                .map(function(name) { return caches.delete(name); }));
+        });
     }).catch(function() {});
 }
-storeOfflineStrings();
 
 // Offline / online indicator (AI.md PART 16)
 window.addEventListener('online', function() {
@@ -1733,6 +1752,12 @@ if (installButton) {
 
 // App update notification (AI.md PART 16: service worker update flow)
 function showUpdateNotification() {
+    if (!isInstalledApp()) {
+        navigator.serviceWorker.ready.then(function(registration) {
+            if (registration.waiting) registration.waiting.postMessage({ type: 'SKIP_WAITING' });
+        }).catch(function() {});
+        return;
+    }
     if (document.getElementById('update-banner')) { return; }
     var dock = document.getElementById('banner-dock');
     if (!dock) { return; }

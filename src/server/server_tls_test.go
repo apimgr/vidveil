@@ -118,6 +118,45 @@ func TestServeTLSOn_ServesHTTPS(t *testing.T) {
 	_ = resp.Body.Close()
 }
 
+func TestServeTLSOnNegotiatesHybridAndClassicalKeyExchange(t *testing.T) {
+	s := newTestServer(t)
+	s.SetSSLManager(&fakeTLSProvider{cert: newSelfSignedCert(t)})
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen for TLS: %v", err)
+	}
+	go func() { _ = s.ServeTLSOn(listener) }()
+	defer func() { _ = s.Shutdown(context.Background()) }()
+
+	for _, curve := range []tls.CurveID{tls.X25519MLKEM768, tls.X25519} {
+		transport := &http.Transport{TLSClientConfig: &tls.Config{
+			MinVersion:         tls.VersionTLS13,
+			MaxVersion:         tls.VersionTLS13,
+			CurvePreferences:   []tls.CurveID{curve},
+			InsecureSkipVerify: true,
+		}}
+		client := &http.Client{Timeout: 3 * time.Second, Transport: transport}
+		response, err := client.Get("https://" + listener.Addr().String() + "/health")
+		if err != nil {
+			transport.CloseIdleConnections()
+			t.Fatalf("TLS handshake offering curve %v: %v", curve, err)
+		}
+		var negotiated tls.CurveID
+		if response.TLS != nil {
+			negotiated = response.TLS.CurveID
+		}
+		if negotiated != curve {
+			_ = response.Body.Close()
+			transport.CloseIdleConnections()
+			t.Errorf("negotiated TLS curve = %v, want %v", negotiated, curve)
+		} else {
+			_ = response.Body.Close()
+		}
+		transport.CloseIdleConnections()
+	}
+}
+
 func TestHTTPRedirectHandler_RedirectsToHTTPS(t *testing.T) {
 	t.Setenv("DOMAIN", "example.com")
 	s := newTestServer(t)

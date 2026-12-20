@@ -28,6 +28,12 @@ Errors use:
 }
 ```
 
+Only unauthenticated `GET` and `HEAD /api/v1/server/healthz` JSON and text
+responses may be shared-cacheable. They use a 30-second freshness lifetime and
+vary by `Accept` and `Accept-Language`; responses with a non-200 status or
+`Set-Cookie` are private and not stored. Requests carrying authorization or
+cookies and all other API routes are `private, no-store`.
+
 ## Authentication
 
 Public search and information endpoints do not require authentication.

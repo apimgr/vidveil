@@ -152,11 +152,57 @@ func TestMiddleware_CacheControl_APIPath(t *testing.T) {
 	rr := httptest.NewRecorder()
 	s.router.ServeHTTP(rr, req)
 	cc := rr.Header().Get("Cache-Control")
-	if rr.Code < http.StatusBadRequest && cc != "public, max-age=60" {
-		t.Errorf("Cache-Control for public API GET want public, max-age=60, got %q", cc)
+	if rr.Code == http.StatusOK && cc != "public, max-age=30" {
+		t.Errorf("Cache-Control for public API GET want public, max-age=30, got %q", cc)
 	}
-	if rr.Code >= http.StatusBadRequest && cc != "no-store" {
-		t.Errorf("Cache-Control for API error want no-store, got %q", cc)
+	if rr.Code == http.StatusOK && (!strings.Contains(rr.Header().Get("Vary"), "Accept") || !strings.Contains(rr.Header().Get("Vary"), "Accept-Language")) {
+		t.Errorf("public API response Vary = %q, want Accept and Accept-Language", rr.Header().Get("Vary"))
+	}
+	if rr.Code != http.StatusOK && cc != "private, no-store" {
+		t.Errorf("Cache-Control for API error want private, no-store, got %q", cc)
+	}
+}
+
+func TestMiddleware_CacheControl_APIScope(t *testing.T) {
+	s := newTestServer(t)
+	for _, tc := range []struct {
+		name        string
+		method      string
+		cookie      bool
+		auth        bool
+		status      int
+		set         bool
+		contentType string
+		want        string
+	}{
+		{name: "cookie", method: http.MethodGet, cookie: true, status: http.StatusOK, want: "private, no-store"},
+		{name: "authorization", method: http.MethodGet, auth: true, status: http.StatusOK, want: "private, no-store"},
+		{name: "not found", method: http.MethodGet, status: http.StatusNotFound, want: "private, no-store"},
+		{name: "sets cookie", method: http.MethodGet, status: http.StatusOK, set: true, want: "private, no-store"},
+		{name: "html representation", method: http.MethodGet, status: http.StatusOK, contentType: "text/html; charset=utf-8", want: "private, no-store"},
+		{name: "write method", method: http.MethodPost, status: http.StatusOK, want: "private, no-store"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, "/api/v1/server/healthz", nil)
+			if tc.cookie {
+				req.AddCookie(&http.Cookie{Name: "owner", Value: "present"})
+			}
+			if tc.auth {
+				req.Header.Set("Authorization", "Bearer token")
+			}
+			rr := httptest.NewRecorder()
+			w := s.responseCacheWriter(rr, req)
+			if tc.contentType != "" {
+				w.Header().Set("Content-Type", tc.contentType)
+			}
+			if tc.set {
+				w.Header().Add("Set-Cookie", "owner=present; HttpOnly")
+			}
+			w.WriteHeader(tc.status)
+			if got := rr.Header().Get("Cache-Control"); got != tc.want {
+				t.Fatalf("Cache-Control = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 

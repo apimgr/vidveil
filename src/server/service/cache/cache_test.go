@@ -794,7 +794,7 @@ func TestSetCacheHeadersAPI(t *testing.T) {
 	w := httptest.NewRecorder()
 	SetCacheHeaders(w, nil, ContentAPI, false)
 	got := w.Header().Get("Cache-Control")
-	want := "public, max-age=60"
+	want := "private, no-store"
 	if got != want {
 		t.Errorf("ContentAPI: got %q, want %q", got, want)
 	}
@@ -877,7 +877,7 @@ func TestSetAPICacheHeaders(t *testing.T) {
 	w := httptest.NewRecorder()
 	SetAPICacheHeaders(w)
 	got := w.Header().Get("Cache-Control")
-	want := "public, max-age=60"
+	want := "private, no-store"
 	if got != want {
 		t.Errorf("SetAPICacheHeaders: got %q, want %q", got, want)
 	}

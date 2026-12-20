@@ -120,6 +120,9 @@ func (sm *SchemaManager) EnsureSchema() error {
 	if err := sm.ensureSchemaColumns(ctx); err != nil {
 		return err
 	}
+	if err := sm.migrateSchemaData(ctx); err != nil {
+		return err
+	}
 	if err := sm.ensureSchemaIndexes(ctx, indexes); err != nil {
 		return err
 	}
@@ -142,16 +145,13 @@ func (sm *SchemaManager) ensureTables(ctx context.Context) ([]string, error) {
 			return nil, fmt.Errorf("failed to create schema object %q: %w", ddl, err)
 		}
 	}
-	if err := sm.migrateSchedulerSchema(ctx); err != nil {
-		return nil, err
-	}
-	if err := sm.writeExec(ctx, `INSERT OR IGNORE INTO owners(id) VALUES ('system')`); err != nil {
-		return nil, fmt.Errorf("create reserved system owner: %w", err)
-	}
 	return deferredIndexes, nil
 }
 
 func (sm *SchemaManager) ensureSchemaColumns(ctx context.Context) error {
+	if err := sm.ensureSchedulerColumnsPhase(ctx); err != nil {
+		return err
+	}
 	if err := sm.ensureOwnerTokenColumns(ctx); err != nil {
 		return err
 	}
@@ -186,6 +186,25 @@ func (sm *SchemaManager) ensureSchemaColumns(ctx context.Context) error {
 		return err
 	}
 	return nil
+}
+
+func (sm *SchemaManager) migrateSchemaData(ctx context.Context) error {
+	if err := sm.writeExec(ctx, `INSERT OR IGNORE INTO owners(id) VALUES ('system')`); err != nil {
+		return fmt.Errorf("create reserved system owner: %w", err)
+	}
+	if err := sm.migrateSchedulerData(ctx); err != nil {
+		return err
+	}
+	if err := sm.migrateApplicationSecretData(ctx); err != nil {
+		return err
+	}
+	if err := sm.backfillSecurityReportWindows(ctx); err != nil {
+		return err
+	}
+	if err := sm.migrateFavoriteOwners(ctx); err != nil {
+		return err
+	}
+	return sm.migrateOwnerTokenData(ctx)
 }
 
 func (sm *SchemaManager) ensureSecurityReportCreditUnicodeColumns(ctx context.Context) error {
@@ -235,6 +254,14 @@ func (sm *SchemaManager) ensureApplicationSecretColumns(ctx context.Context) err
 		}
 		columns[column] = true
 	}
+	return nil
+}
+
+func (sm *SchemaManager) migrateApplicationSecretData(ctx context.Context) error {
+	columns, err := sm.tableColumns(ctx, "app_secrets")
+	if err != nil {
+		return fmt.Errorf("inspect application-secret data: %w", err)
+	}
 	if columns["key"] {
 		if err := sm.writeExec(ctx, `UPDATE app_secrets SET name = key WHERE name IS NULL OR name = ''`); err != nil {
 			return fmt.Errorf("migrate application-secret names: %w", err)
@@ -246,9 +273,7 @@ func (sm *SchemaManager) ensureApplicationSecretColumns(ctx context.Context) err
 		}
 	}
 	if columns["previous_value"] && columns["key"] && columns["expires_at"] {
-		if err := sm.migratePreviousApplicationSecrets(ctx); err != nil {
-			return err
-		}
+		return sm.migratePreviousApplicationSecrets(ctx)
 	}
 	return nil
 }
@@ -404,6 +429,12 @@ func (sm *SchemaManager) ensureSecurityReportWindowColumn(ctx context.Context) e
 				return fmt.Errorf("add security report id_window: %w", err)
 			}
 		}
+		return nil
+	})
+}
+
+func (sm *SchemaManager) backfillSecurityReportWindows(ctx context.Context) error {
+	return sm.appDB.Write(ctx, func(tx *sql.Tx) error {
 		return backfillSecurityReportWindows(ctx, tx)
 	})
 }
@@ -501,6 +532,10 @@ func (sm *SchemaManager) ensureFavoriteOwnerColumn(ctx context.Context) error {
 			return fmt.Errorf("add favorites owner_id column: %w", err)
 		}
 	}
+	return nil
+}
+
+func (sm *SchemaManager) migrateFavoriteOwners(ctx context.Context) error {
 	if err := sm.writeExec(ctx, `UPDATE favorites SET owner_id = 'system' WHERE owner_id IS NULL`); err != nil {
 		return fmt.Errorf("assign legacy favorites to system owner: %w", err)
 	}
@@ -643,13 +678,21 @@ func (sm *SchemaManager) ensureOwnerTokenColumns(ctx context.Context) error {
 	if err := sm.addMissingOwnerTokenColumns(ctx, columns, legacyID); err != nil {
 		return err
 	}
-	if legacyID {
+	if err := sm.ensureMySQLActivePrimaryOwnerColumn(ctx, columns); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (sm *SchemaManager) migrateOwnerTokenData(ctx context.Context) error {
+	columns, idType, err := apiTokenColumns(ctx, sm.db)
+	if err != nil {
+		return err
+	}
+	if !isTextDatabaseType(idType) {
 		if err := sm.populateLegacyTokenColumns(ctx, columns); err != nil {
 			return err
 		}
-	}
-	if err := sm.ensureMySQLActivePrimaryOwnerColumn(ctx, columns); err != nil {
-		return err
 	}
 	return sm.normalizePrimaryTokenScopes(ctx)
 }
@@ -855,6 +898,12 @@ func (sm *SchemaManager) getTablesDDL() []string {
 
 // sqliteSchemaDDL defines the SQLite/libsql schema without deleting existing data.
 var sqliteSchemaDDL = []string{
+	`CREATE TABLE IF NOT EXISTS owners (
+			id TEXT PRIMARY KEY,
+			created_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
+			last_seen_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now'))
+		)`,
+
 	`CREATE TABLE IF NOT EXISTS rate_limits (
 			key TEXT PRIMARY KEY,
 			count INTEGER NOT NULL DEFAULT 1,
@@ -1065,11 +1114,6 @@ var sqliteSchemaDDL = []string{
 	// The operator server.token is never stored in this table.
 	ownerTokenTableDDL("api_tokens"),
 
-	`CREATE TABLE IF NOT EXISTS owners (
-			id TEXT PRIMARY KEY,
-			created_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
-			last_seen_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now'))
-		)`,
 	`CREATE TABLE IF NOT EXISTS health_stats (
 			name TEXT PRIMARY KEY,
 			value INTEGER NOT NULL DEFAULT 0,
@@ -1150,13 +1194,14 @@ func (sm *SchemaManager) GetMigrationStatus() ([]map[string]interface{}, error) 
 	return status, nil
 }
 
-func (sm *SchemaManager) migrateSchedulerSchema(ctx context.Context) error {
+func (sm *SchemaManager) ensureSchedulerColumnsPhase(ctx context.Context) error {
 	if err := sm.renameSchedulerSchemaColumns(ctx); err != nil {
 		return err
 	}
-	if err := sm.ensureSchedulerColumns(ctx); err != nil {
-		return err
-	}
+	return sm.ensureSchedulerColumns(ctx)
+}
+
+func (sm *SchemaManager) migrateSchedulerData(ctx context.Context) error {
 	if err := sm.normalizeSchedulerTimestamps(ctx); err != nil {
 		return err
 	}

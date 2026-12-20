@@ -750,6 +750,10 @@ converted into a global setting.
 | `limit.write_timeout` | string | `30s` | No | HTTP write timeout |
 | `limit.idle_timeout` | string | `120s` | No | HTTP keep-alive idle timeout |
 
+Read, write and idle timeouts update on a live configuration reload. New
+connections use the refreshed values; requests already in progress finish with
+the timeout values from when their connection was accepted.
+
 #### `compression.*`: Compression
 
 | Key | Type | Default | Restart required | Description |

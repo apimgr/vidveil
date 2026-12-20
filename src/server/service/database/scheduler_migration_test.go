@@ -40,6 +40,9 @@ func TestEnsureSchemaRenamesLegacySchedulerColumnsBeforeCreatingIndexes(t *testi
 	if err := manager.EnsureSchema(); err != nil {
 		t.Fatalf("EnsureSchema: %v", err)
 	}
+	if err := manager.EnsureSchema(); err != nil {
+		t.Fatalf("second EnsureSchema: %v", err)
+	}
 
 	var id, name, status string
 	var lastRun, nextRun int64
@@ -69,6 +72,29 @@ func TestEnsureSchemaRenamesLegacySchedulerColumnsBeforeCreatingIndexes(t *testi
 			if columns[column] {
 				t.Errorf("legacy column %s.%s remains after migration", table, column)
 			}
+		}
+	}
+	for table, canonicalColumns := range map[string][]string{
+		"scheduler_tasks":   {"id", "name", "enabled", "schedule", "last_run", "last_status", "last_error", "next_run", "run_count", "fail_count", "locked_by", "locked_at"},
+		"scheduler_history": {"id", "task_id", "started_at", "finished_at", "status", "error", "duration_ms"},
+	} {
+		columns, err := manager.tableColumns(context.Background(), table)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, column := range canonicalColumns {
+			if !columns[column] {
+				t.Errorf("upgraded %s is missing canonical column %s", table, column)
+			}
+		}
+	}
+	for _, index := range []string{"idx_scheduler_history_task", "idx_scheduler_history_started"} {
+		var count int
+		if err := manager.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?`, index).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		if count != 1 {
+			t.Errorf("upgraded schema index %s count = %d, want 1", index, count)
 		}
 	}
 }

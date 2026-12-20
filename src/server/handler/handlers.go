@@ -6660,7 +6660,7 @@ func cacheThumbnail(cacheDir, cacheFile string, body []byte) error {
 
 func writeThumbnailResponse(w http.ResponseWriter, etag, contentType string, body []byte) {
 	w.Header().Set("ETag", etag)
-	w.Header().Set("Cache-Control", "public, max-age=86400")
+	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
 	w.WriteHeader(http.StatusOK)
@@ -6678,7 +6678,7 @@ func isImagePayload(body []byte) bool {
 func writeThumbnailFallback(w http.ResponseWriter, etag string) {
 	const fallback = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 180" fill="none"><rect width="320" height="180" fill="#44475a"/><path d="M128 70L192 110L128 150V70Z" fill="#6272a4"/><text x="160" y="165" text-anchor="middle" fill="#6272a4" font-family="sans-serif" font-size="12">No thumbnail</text></svg>`
 	w.Header().Set("ETag", etag)
-	w.Header().Set("Cache-Control", "public, max-age=86400")
+	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("Content-Type", "image/svg+xml; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
 	_, _ = io.WriteString(w, fallback)
@@ -6739,7 +6739,7 @@ func writeProxyVideoResponse(w http.ResponseWriter, r *http.Request, resp *http.
 		return
 	}
 	copyProxyVideoHeaders(w, resp)
-	w.Header().Set("Cache-Control", "public, max-age=3600")
+	w.Header().Set("Cache-Control", "private, no-store")
 	w.WriteHeader(resp.StatusCode)
 	_, _ = io.Copy(w, resp.Body)
 }

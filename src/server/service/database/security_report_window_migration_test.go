@@ -101,7 +101,14 @@ func TestEnsureSchemaRejectsUnparseableSecurityReportWindow(t *testing.T) {
 	if err := manager.db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('security_reports') WHERE name = 'id_window'`).Scan(&columns); err != nil {
 		t.Fatal(err)
 	}
-	if columns != 0 {
-		t.Fatal("failed schema transaction left id_window behind")
+	if columns != 1 {
+		t.Fatal("phase 2 did not retain the id_window column after the phase 3 backfill failure")
+	}
+	var window any
+	if err := manager.db.QueryRow(`SELECT id_window FROM security_reports WHERE tracking_id = 'sec_legacy'`).Scan(&window); err != nil {
+		t.Fatal(err)
+	}
+	if window != nil {
+		t.Fatalf("failed backfill wrote id_window = %v, want NULL", window)
 	}
 }

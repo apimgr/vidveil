@@ -7,6 +7,7 @@ package handler
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -84,6 +85,30 @@ func TestIsImagePayloadRejectsCachedHTML(t *testing.T) {
 	}
 	if !isImagePayload(fakeJPEG) {
 		t.Fatal("JPEG payload was rejected")
+	}
+}
+
+func TestProxyMediaResponsesAreNotSharedCacheable(t *testing.T) {
+	thumbnail := httptest.NewRecorder()
+	writeThumbnailResponse(thumbnail, `"etag"`, "image/jpeg", []byte("image"))
+	if got := thumbnail.Header().Get("Cache-Control"); got != "private, no-store" {
+		t.Errorf("thumbnail Cache-Control = %q, want private, no-store", got)
+	}
+
+	fallback := httptest.NewRecorder()
+	writeThumbnailFallback(fallback, `"fallback"`)
+	if got := fallback.Header().Get("Cache-Control"); got != "private, no-store" {
+		t.Errorf("fallback Cache-Control = %q, want private, no-store", got)
+	}
+
+	for _, status := range []int{http.StatusOK, http.StatusPartialContent} {
+		response := &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("video"))}
+		request := httptest.NewRequest(http.MethodGet, "/proxy/video?url=https%3A%2F%2Fexample.com%2Fvideo", nil)
+		rr := httptest.NewRecorder()
+		writeProxyVideoResponse(rr, request, response)
+		if got := rr.Header().Get("Cache-Control"); got != "private, no-store" {
+			t.Errorf("video status %d Cache-Control = %q, want private, no-store", status, got)
+		}
 	}
 }
 

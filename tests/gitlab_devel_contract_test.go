@@ -18,7 +18,13 @@ func TestGitLabDevelBuildAndReleaseCoverAllSupportedArtifacts(t *testing.T) {
 	if err := yaml.Unmarshal(data, &pipeline); err != nil {
 		t.Fatalf("parse GitLab pipeline: %v", err)
 	}
+	if strings.Contains(string(data), ".ci-tmp") {
+		t.Fatal("GitLab pipeline references a workspace-local temporary directory")
+	}
 	variables := workflowMap(t, pipeline["variables"])
+	if _, exists := variables["TMPDIR"]; exists {
+		t.Fatal("GitLab pipeline overrides TMPDIR inside the checkout")
+	}
 	projectName, ok := variables["PROJECT_NAME"].(string)
 	if !ok || projectName == "" {
 		t.Fatal("PROJECT_NAME is missing from GitLab pipeline variables")
@@ -33,7 +39,7 @@ func TestGitLabDevelBuildAndReleaseCoverAllSupportedArtifacts(t *testing.T) {
 		t.Fatal("devel build artifact paths do not include all project binaries")
 	}
 
-	expected := gitLabDevelArtifactNames(projectName)
+	expected := gitLabPlatformArtifactNames(projectName)
 	for _, artifact := range expected {
 		if !strings.Contains(script, "${PROJECT_NAME}-"+strings.TrimPrefix(artifact, projectName+"-")) {
 			t.Errorf("devel build command is missing %s", artifact)
@@ -50,7 +56,98 @@ func TestGitLabDevelBuildAndReleaseCoverAllSupportedArtifacts(t *testing.T) {
 	}
 }
 
-func gitLabDevelArtifactNames(projectName string) []string {
+func TestCIWorkflowsCancelOlderRunsForTheSameRef(t *testing.T) {
+	data, err := os.ReadFile("../.gitlab-ci.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pipeline map[string]any
+	if err := yaml.Unmarshal(data, &pipeline); err != nil {
+		t.Fatalf("parse GitLab pipeline: %v", err)
+	}
+	workflow := workflowMap(t, pipeline["workflow"])
+	autoCancel := workflowMap(t, workflow["auto_cancel"])
+	if got, ok := autoCancel["on_new_commit"].(string); !ok || got != "all" {
+		t.Errorf("GitLab same-ref auto-cancel = %v, want all", autoCancel["on_new_commit"])
+	}
+
+	jenkins, err := os.ReadFile("../Jenkinsfile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(jenkins), "disableConcurrentBuilds(abortPrevious: true)") {
+		t.Error("Jenkins does not abort the previous build for the same multibranch job")
+	}
+}
+
+func TestGitLabBetaBuildAndReleaseCoverAllSupportedArtifacts(t *testing.T) {
+	data, err := os.ReadFile("../.gitlab-ci.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pipeline map[string]any
+	if err := yaml.Unmarshal(data, &pipeline); err != nil {
+		t.Fatalf("parse GitLab pipeline: %v", err)
+	}
+	if strings.Contains(string(data), ".ci-tmp") {
+		t.Fatal("GitLab pipeline references a workspace-local temporary directory")
+	}
+	variables := workflowMap(t, pipeline["variables"])
+	if _, exists := variables["TMPDIR"]; exists {
+		t.Fatal("GitLab pipeline overrides TMPDIR inside the checkout")
+	}
+	projectName, ok := variables["PROJECT_NAME"].(string)
+	if !ok || projectName == "" {
+		t.Fatal("PROJECT_NAME is missing from GitLab pipeline variables")
+	}
+	build := workflowMap(t, pipeline["build:beta"])
+	script := strings.Join(workflowStrings(t, build["script"]), "\n")
+	afterScript := strings.Join(workflowStrings(t, build["after_script"]), "\n")
+	if !strings.Contains(afterScript, `"$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-"*`) {
+		t.Fatal("beta build does not stage all generated project artifacts")
+	}
+	if !workflowContains(t, workflowMap(t, build["artifacts"])["paths"], "ci-artifacts/${PROJECT_NAME}-*") {
+		t.Fatal("beta build artifact paths do not include all project binaries")
+	}
+
+	expected := gitLabPlatformArtifactNames(projectName)
+	for _, artifact := range expected {
+		if strings.Contains(artifact, "-cli-") && !strings.Contains(artifact, "-cli-gui-") {
+			platform := strings.TrimPrefix(artifact, projectName+"-cli-")
+			osArch := strings.TrimSuffix(platform, ".exe")
+			parts := strings.Split(osArch, "-")
+			if len(parts) != 2 || !strings.Contains(script, "'"+parts[0]+" "+parts[1]+"'") {
+				t.Errorf("beta CLI build loop is missing target %s", artifact)
+			}
+			continue
+		}
+		if !strings.Contains(script, "${PROJECT_NAME}-"+strings.TrimPrefix(artifact, projectName+"-")) {
+			t.Errorf("beta build command is missing %s", artifact)
+		}
+	}
+
+	release := workflowMap(t, pipeline["release:beta"])
+	links := workflowMap(t, workflowMap(t, release["release"])["assets"])["links"]
+	seen := make(map[string]struct{}, len(links.([]any)))
+	for _, item := range links.([]any) {
+		name, ok := workflowMap(t, item)["name"].(string)
+		if !ok || name == "" {
+			t.Fatal("beta release link is missing a name")
+		}
+		if _, exists := seen[name]; exists {
+			t.Errorf("beta release repeats asset link %s", name)
+		}
+		seen[name] = struct{}{}
+	}
+	for _, artifact := range expected {
+		assetName := "${PROJECT_NAME}" + strings.TrimPrefix(artifact, projectName)
+		if !workflowLinkExists(t, links, assetName) {
+			t.Errorf("beta release is missing an asset link for %s", artifact)
+		}
+	}
+}
+
+func gitLabPlatformArtifactNames(projectName string) []string {
 	platforms := []string{
 		"linux-amd64", "linux-arm64", "darwin-amd64", "darwin-arm64",
 		"windows-amd64.exe", "windows-arm64.exe", "freebsd-amd64", "freebsd-arm64",

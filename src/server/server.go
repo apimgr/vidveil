@@ -14,6 +14,7 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -143,6 +144,7 @@ type Server struct {
 	scheduledFailureEmailAt      map[string]time.Time
 	serversMu                    sync.Mutex
 	servers                      []*http.Server
+	reloadableListeners          []*reloadableHTTPListener
 	// stored for Onion-Location middleware
 	torSvc handler.TorStatusChecker
 	// internal loopback-only Tor control channel per AI.md PART 31
@@ -1422,6 +1424,20 @@ func (s *Server) RefreshActiveRequestLimit() {
 	s.maxActiveRequests.Store(int64(config.EffectiveMaxActiveRequests(s.appConfig.Server.Limits.MaxActiveRequests)))
 }
 
+// RefreshRequestTimeouts applies timeout settings to every active listener
+// without interrupting existing connections.
+func (s *Server) RefreshRequestTimeouts() {
+	if s == nil || s.appConfig == nil {
+		return
+	}
+	s.serversMu.Lock()
+	listeners := append([]*reloadableHTTPListener(nil), s.reloadableListeners...)
+	s.serversMu.Unlock()
+	for _, listener := range listeners {
+		listener.SwapServer()
+	}
+}
+
 // writeResponseTimingMiddleware pads state-changing requests to the common
 // timing floor so success and failure paths do not expose internal state.
 func (s *Server) securityHeadersMiddleware(next http.Handler) http.Handler {
@@ -1625,10 +1641,14 @@ func (s *Server) responseCacheWriter(w http.ResponseWriter, r *http.Request) htt
 			w.Header().Set("ETag", `"`+version.AssetStamp()+`"`)
 		}
 	} else if strings.HasPrefix(requestPath, "/api/") {
-		if (r.Method == http.MethodGet || r.Method == http.MethodHead) && r.Header.Get("Authorization") == "" {
-			w.Header().Set("Cache-Control", "public, max-age=60")
-		} else {
-			w.Header().Set("Cache-Control", "private, no-store")
+		publicHealth := requestPath == "/api/v1/server/healthz" &&
+			(r.Method == http.MethodGet || r.Method == http.MethodHead) &&
+			r.Header.Get("Authorization") == "" && len(r.Cookies()) == 0
+		w.Header().Set("Cache-Control", "private, no-store")
+		if publicHealth {
+			w.Header().Set("Cache-Control", "public, max-age=30")
+			w.Header().Add("Vary", "Accept, Accept-Language")
+			targetWriter = &apiCacheResponseWriter{ResponseWriter: w}
 		}
 	} else {
 		w.Header().Set("Cache-Control", "no-store, must-revalidate")
@@ -1648,6 +1668,35 @@ func (s *Server) responseCacheWriter(w http.ResponseWriter, r *http.Request) htt
 	}
 	return targetWriter
 }
+
+type apiCacheResponseWriter struct {
+	http.ResponseWriter
+	committed bool
+}
+
+func (w *apiCacheResponseWriter) WriteHeader(status int) {
+	if w.committed {
+		return
+	}
+	w.committed = true
+	mediaType, _, mediaTypeErr := mime.ParseMediaType(w.Header().Get("Content-Type"))
+	if status != http.StatusOK || len(w.Header().Values("Set-Cookie")) > 0 ||
+		mediaTypeErr != nil || (mediaType != "application/json" && mediaType != "text/plain") ||
+		strings.Contains(strings.ToLower(w.Header().Get("Cache-Control")), "private") ||
+		strings.Contains(strings.ToLower(w.Header().Get("Cache-Control")), "no-store") {
+		w.Header().Set("Cache-Control", "private, no-store")
+	}
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *apiCacheResponseWriter) Write(body []byte) (int, error) {
+	if !w.committed {
+		w.WriteHeader(http.StatusOK)
+	}
+	return w.ResponseWriter.Write(body)
+}
+
+func (w *apiCacheResponseWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 func writeResponseTimingMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -3014,24 +3063,11 @@ func bearerToken(value string) (string, bool) {
 
 // ListenAndServe starts the HTTP server
 func (s *Server) ListenAndServe(addr string) error {
-	// Parse timeouts from config per AI.md PART 12
-	readTimeout := parseDuration(s.appConfig.Server.Limits.ReadTimeout, 30*time.Second)
-	writeTimeout := parseDuration(s.appConfig.Server.Limits.WriteTimeout, 30*time.Second)
-	idleTimeout := parseDuration(s.appConfig.Server.Limits.IdleTimeout, 120*time.Second)
-
-	srv := &http.Server{
-		Addr:         addr,
-		Handler:      s.router,
-		ReadTimeout:  readTimeout,
-		WriteTimeout: writeTimeout,
-		IdleTimeout:  idleTimeout,
-	}
-	s.registerHTTPServer(srv)
 	listener, err := netutil.ListenTCP(addr)
 	if err != nil {
 		return err
 	}
-	return srv.Serve(listener)
+	return s.serveWithReload(listener, func() *http.Server { return s.newHTTPServer(s.router, nil, nil) }, func(server *http.Server, listener net.Listener) error { return server.Serve(listener) })
 }
 
 // Listen binds to the given address and returns the listener without accepting
@@ -3044,41 +3080,19 @@ func (s *Server) Listen(addr string) (net.Listener, error) {
 // ServeOn serves HTTP requests on the given pre-bound listener.
 // Per AI.md PART 23: called after privilege drop.
 func (s *Server) ServeOn(listener net.Listener) error {
-	readTimeout := parseDuration(s.appConfig.Server.Limits.ReadTimeout, 30*time.Second)
-	writeTimeout := parseDuration(s.appConfig.Server.Limits.WriteTimeout, 30*time.Second)
-	idleTimeout := parseDuration(s.appConfig.Server.Limits.IdleTimeout, 120*time.Second)
-
-	srv := &http.Server{
-		Handler:      s.router,
-		ReadTimeout:  readTimeout,
-		WriteTimeout: writeTimeout,
-		IdleTimeout:  idleTimeout,
-	}
+	var connContext func(context.Context, net.Conn) context.Context
 	if marker, ok := listener.(interface{ IsI2PBackendListener() bool }); ok && marker.IsI2PBackendListener() {
-		srv.ConnContext = func(ctx context.Context, _ net.Conn) context.Context {
+		connContext = func(ctx context.Context, _ net.Conn) context.Context {
 			return context.WithValue(ctx, i2pBackendRequestKey{}, true)
 		}
 	}
-	s.registerHTTPServer(srv)
-	return srv.Serve(listener)
+	return s.serveWithReload(listener, func() *http.Server { return s.newHTTPServer(s.router, nil, connContext) }, func(server *http.Server, listener net.Listener) error { return server.Serve(listener) })
 }
 
 // Serve serves on the given listener (for Tor hidden service)
 // Per AI.md PART 31: HTTP server serves on both TCP (clearnet) and Tor listener
 func (s *Server) Serve(listener net.Listener) error {
-	// Parse timeouts from config per AI.md PART 12
-	readTimeout := parseDuration(s.appConfig.Server.Limits.ReadTimeout, 30*time.Second)
-	writeTimeout := parseDuration(s.appConfig.Server.Limits.WriteTimeout, 30*time.Second)
-	idleTimeout := parseDuration(s.appConfig.Server.Limits.IdleTimeout, 120*time.Second)
-
-	torSrv := &http.Server{
-		Handler:      s.router,
-		ReadTimeout:  readTimeout,
-		WriteTimeout: writeTimeout,
-		IdleTimeout:  idleTimeout,
-	}
-	s.registerHTTPServer(torSrv)
-	return torSrv.Serve(listener)
+	return s.serveWithReload(listener, func() *http.Server { return s.newHTTPServer(s.router, nil, nil) }, func(server *http.Server, listener net.Listener) error { return server.Serve(listener) })
 }
 
 // SetSSLManager wires the TLS provider (ssl.SSLManager) used for HTTPS serving
@@ -3093,38 +3107,35 @@ func (s *Server) ServeTLSOn(listener net.Listener) error {
 	if s.tlsProvider == nil {
 		return http.ErrServerClosed
 	}
-	readTimeout := parseDuration(s.appConfig.Server.Limits.ReadTimeout, 30*time.Second)
-	writeTimeout := parseDuration(s.appConfig.Server.Limits.WriteTimeout, 30*time.Second)
-	idleTimeout := parseDuration(s.appConfig.Server.Limits.IdleTimeout, 120*time.Second)
-
-	srv := &http.Server{
-		Handler:      s.router,
-		TLSConfig:    s.tlsProvider.GetTLSConfig(),
-		ReadTimeout:  readTimeout,
-		WriteTimeout: writeTimeout,
-		IdleTimeout:  idleTimeout,
-	}
-	s.registerHTTPServer(srv)
-	// Empty cert/key: the certificate is served via TLSConfig.GetCertificate.
-	return srv.ServeTLS(listener, "", "")
+	return s.serveWithReload(listener, func() *http.Server {
+		return s.newHTTPServer(s.router, s.tlsProvider.GetTLSConfig(), nil)
+	}, func(server *http.Server, listener net.Listener) error { return server.ServeTLS(listener, "", "") })
 }
 
 // ServeHTTPRedirectOn serves the ACME HTTP-01 challenge handler and redirects all
 // other requests to HTTPS on the pre-bound HTTP listener. Used in dual-port mode
 // (e.g. "80,443") per AI.md PART 15.
 func (s *Server) ServeHTTPRedirectOn(listener net.Listener, httpsPort string) error {
-	readTimeout := parseDuration(s.appConfig.Server.Limits.ReadTimeout, 30*time.Second)
-	writeTimeout := parseDuration(s.appConfig.Server.Limits.WriteTimeout, 30*time.Second)
-	idleTimeout := parseDuration(s.appConfig.Server.Limits.IdleTimeout, 120*time.Second)
+	return s.serveWithReload(listener, func() *http.Server {
+		return s.newHTTPServer(s.httpRedirectServerHandler(httpsPort), nil, nil)
+	}, func(server *http.Server, listener net.Listener) error { return server.Serve(listener) })
+}
 
-	redirectSrv := &http.Server{
-		Handler:      s.httpRedirectServerHandler(httpsPort),
-		ReadTimeout:  readTimeout,
-		WriteTimeout: writeTimeout,
-		IdleTimeout:  idleTimeout,
+func (s *Server) newHTTPServer(handler http.Handler, tlsConfig *tls.Config, connContext func(context.Context, net.Conn) context.Context) *http.Server {
+	return &http.Server{
+		Handler:      handler,
+		TLSConfig:    tlsConfig,
+		ReadTimeout:  parseDuration(s.appConfig.Server.Limits.ReadTimeout, 30*time.Second),
+		WriteTimeout: parseDuration(s.appConfig.Server.Limits.WriteTimeout, 30*time.Second),
+		IdleTimeout:  parseDuration(s.appConfig.Server.Limits.IdleTimeout, 120*time.Second),
+		ConnContext:  connContext,
 	}
-	s.registerHTTPServer(redirectSrv)
-	return redirectSrv.Serve(listener)
+}
+
+func (s *Server) serveWithReload(listener net.Listener, build func() *http.Server, serve func(*http.Server, net.Listener) error) error {
+	managed := newReloadableHTTPListener(listener, build, serve, s.registerHTTPServer, s.unregisterHTTPServer)
+	s.addReloadableListener(managed)
+	return managed.Serve()
 }
 
 func (s *Server) httpRedirectServerHandler(httpsPort string) http.Handler {
@@ -3147,6 +3158,23 @@ func (s *Server) registerHTTPServer(server *http.Server) {
 	s.serversMu.Lock()
 	s.srv = server
 	s.servers = append(s.servers, server)
+	s.serversMu.Unlock()
+}
+
+func (s *Server) unregisterHTTPServer(server *http.Server) {
+	s.serversMu.Lock()
+	for index, registered := range s.servers {
+		if registered == server {
+			s.servers = append(s.servers[:index], s.servers[index+1:]...)
+			break
+		}
+	}
+	if s.srv == server {
+		s.srv = nil
+		if len(s.servers) > 0 {
+			s.srv = s.servers[len(s.servers)-1]
+		}
+	}
 	s.serversMu.Unlock()
 }
 
@@ -3228,6 +3256,12 @@ func parseDuration(s string, defaultVal time.Duration) time.Duration {
 // Shutdown gracefully shuts down the server
 func (s *Server) Shutdown(ctx context.Context) error {
 	var err error
+	s.serversMu.Lock()
+	listeners := append([]*reloadableHTTPListener(nil), s.reloadableListeners...)
+	s.serversMu.Unlock()
+	for _, listener := range listeners {
+		listener.Shutdown()
+	}
 	s.serversMu.Lock()
 	servers := append([]*http.Server(nil), s.servers...)
 	if len(servers) == 0 && s.srv != nil {

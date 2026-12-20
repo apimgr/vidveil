@@ -1690,6 +1690,7 @@ func applyConfigReload(state *configReloadState, newConfig *config.AppConfig) {
 	blockedIPChanges := configuredIPBlockChanges(state.lastBlockedIPs, newConfig.Server.Security.BlockedIPs, newConfig.Server.Security.Allowlist)
 	state.lastBlockedIPs = effectiveConfiguredIPBlocks(newConfig.Server.Security.BlockedIPs, newConfig.Server.Security.Allowlist)
 	state.appServer.RefreshActiveRequestLimit()
+	state.appServer.RefreshRequestTimeouts()
 	state.appServer.ApplyDebugSettings()
 	if newConfig.Server.URLDetection.LiveReload {
 		urlvar.GlobalResolver().SetConfig(urlvar.URLVarsConfigFromAppConfig(newConfig))

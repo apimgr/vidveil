@@ -193,6 +193,26 @@ func TestSeedRemoteDatabaseCopiesNonSecretRowsFromSQLiteSnapshot(t *testing.T) {
 	}
 }
 
+func TestRestoreTableShouldSeedKeepsPGPMetadataLocalOnly(t *testing.T) {
+	tests := []struct {
+		name   string
+		driver database.Driver
+		table  string
+		want   bool
+	}{
+		{name: "sqlite metadata is restored with the database", driver: database.DriverSQLite, table: "security_pgp_key_metadata", want: true},
+		{name: "remote metadata is adopted from the active key", driver: database.DriverPostgres, table: "security_pgp_key_metadata", want: false},
+		{name: "remote reports still seed from a SQLite archive", driver: database.DriverPostgres, table: "security_reports", want: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := restoreTableShouldSeed(test.driver, test.table); got != test.want {
+				t.Fatalf("restoreTableShouldSeed(%q, %q) = %t, want %t", test.driver, test.table, got, test.want)
+			}
+		})
+	}
+}
+
 func TestRemoteDatabaseIsEmptyRequiresNoApplicationSecretsOrData(t *testing.T) {
 	tempRoot := t.TempDir()
 	dbDir, err := os.MkdirTemp(tempRoot, "vidveil-restore-empty-")

@@ -18,7 +18,7 @@ const (
 	ContentStatic ContentType = "static"
 	// ContentHTML always fetch fresh
 	ContentHTML ContentType = "html"
-	// ContentAPI for public API - 60s cache
+	// ContentAPI is private by default; public caching requires route-level checks.
 	ContentAPI ContentType = "api"
 	// ContentSW for /sw.js and /manifest.json - no-cache + build-stamp ETag
 	ContentSW ContentType = "sw"
@@ -35,7 +35,7 @@ const (
 // | Static assets without/mismatched ?v= | no-cache + ETag | Always revalidated |
 // | HTML pages | no-store | Always fetch fresh |
 // | /sw.js and /manifest.json | no-cache + ETag | New SW must be seen on next update check |
-// | API responses (public) | public, max-age=60 | Short cache for CDN |
+// | API responses | private, no-store unless the route-level cache scope is proven |
 // | API responses (private) | private, no-store | User-specific data |
 // | Authenticated pages | private, no-store | Never cache |
 // | Error pages | no-store | Don't cache errors |
@@ -57,8 +57,8 @@ func SetCacheHeaders(w http.ResponseWriter, r *http.Request, contentType Content
 			w.Header().Set("ETag", `"`+version.AssetStamp()+`"`)
 		}
 	case ContentAPI:
-		// Public API responses - short cache for CDN
-		w.Header().Set("Cache-Control", "public, max-age=60")
+		// Route-level middleware opts in only after checking the request and response.
+		w.Header().Set("Cache-Control", "private, no-store")
 	case ContentHTML:
 		// HTML pages - always fresh
 		w.Header().Set("Cache-Control", "no-store")
@@ -83,7 +83,7 @@ func SetStaticCacheHeaders(w http.ResponseWriter, r *http.Request) {
 	SetCacheHeaders(w, r, ContentStatic, false)
 }
 
-// SetAPICacheHeaders sets headers for public API responses
+// SetAPICacheHeaders applies the safe default for API responses.
 func SetAPICacheHeaders(w http.ResponseWriter) {
 	SetCacheHeaders(w, nil, ContentAPI, false)
 }

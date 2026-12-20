@@ -277,6 +277,9 @@ func seedRemoteDatabaseFromSQLite(target *database.AppDatabase, snapshotPath str
 	}()
 
 	for _, table := range restoreDatabaseTables {
+		if !restoreTableShouldSeed(target.Driver(), table) {
+			continue
+		}
 		columns, err := restoreTableColumns(source, table)
 		if err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
@@ -298,6 +301,10 @@ func seedRemoteDatabaseFromSQLite(target *database.AppDatabase, snapshotPath str
 		}
 	}
 	return nil
+}
+
+func restoreTableShouldSeed(driver database.Driver, table string) bool {
+	return driver == database.DriverSQLite || table != "security_pgp_key_metadata"
 }
 
 func claimRemoteDatabaseForRestoreSeed(target *database.AppDatabase) error {

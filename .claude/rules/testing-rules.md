@@ -2,7 +2,7 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 2e072346fb2d1bc35c7a083b4ef4da2fb018d73259564d7c3c33b6b18d151669 on 2026-12-20. -->
+<!-- Refreshed against AI.md SHA-256 bbc2c1aa9148e88f2822a345e74a0a89c8cfea2c29d345f17fb671713ea9d07f on 2026-12-20. -->
 
 ## CRITICAL - NEVER DO
 - Keep test data, output, config, and runtime state out of the checkout and bare `/tmp`.

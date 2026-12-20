@@ -31,6 +31,7 @@ Purpose:
 2. Does this follow the spec EXACTLY? (If unsure → check spec)
 3. Am I guessing or do I KNOW from the spec? (If guessing → read spec)
 4. Would this pass the compliance checklist? (AI.md FINAL section)
+5. Have I inventoried the WHOLE topic? Grep every term, synonym, file name, number and limit of the rule across code, tests, docs, config, i18n, examples, checklists and `.claude/rules/*.md`, read every hit, change every place that states it, then grep again, and confirm every table, file, key, route and ordering my new text names against its definition (AI.md PART 0, "Search and read before every change")
 
 **WHEN IN DOUBT: READ THE SPEC. DO NOT GUESS.**
 

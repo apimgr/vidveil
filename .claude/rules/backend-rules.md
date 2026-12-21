@@ -2,12 +2,12 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 030729c8cb5ad292bd010073a5d228cd24a32b47c23ee239085e92e251374aaf on 2026-12-20. -->
+<!-- Refreshed against AI.md SHA-256 f0aaab99414d3c2657d2fc888908640fdaac5743d0cef848fd98d751ebcb04db on 2026-12-20. -->
 
 ## CRITICAL - NEVER DO
 - Return raw internal errors, secrets, tokens, paths, or unsafe diagnostics to callers or logs.
 - Store owner/API tokens in plaintext; persist only their SHA-256 hashes.
-- Keep 256-bit symmetric keys and hash outputs; preserve Go's default hybrid `X25519MLKEM768` TLS group and test it alongside classical `X25519`.
+- Keep 256-bit symmetric keys and hash outputs; preserve Go's default hybrid `X25519MLKEM768` TLS group and test it alongside classical `X25519`. Production code never sets `tls.Config.CurvePreferences`; tests may set it on test clients only.
 - Use bcrypt/MD5/SHA-1 for passwords; use Argon2id for login password hashes. Backup-password handling follows its separate encryption-at-rest contract.
 - Build SQL by concatenating untrusted input or bypass the shared database/store abstractions.
 - Run untrusted content through shell commands, hooks, interpreters, or build tools.
@@ -31,6 +31,8 @@
 
 ## KEY RULES
 - Caching must use the prescribed keys, TTLs, invalidation, headers, and version-change purge behavior.
+- Public API response caching is limited to visitor-identical, stateless successful public reads and uses the exact 30-second TTL and `public, max-age=30`; every other API response is `private, no-store`.
+- Covered authentication outcomes share the 100 ms response floor; each success or failure performs one comparable write transaction, and latency parity is tested within each endpoint.
 - Database concurrency and transaction semantics are defined in PART 10; do not assume SQLite behavior.
 - Debug SQL logs every query with timing, reports write rows affected and QueryRow's result, and never count rows streamed by QueryContext.
 - Persistent non-secret owner-cookie migration deadlines belong in `server_state`; rate-limit identities are HMAC-SHA-256 values, never raw IPs or token prefixes.

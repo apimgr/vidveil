@@ -2,7 +2,7 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 030729c8cb5ad292bd010073a5d228cd24a32b47c23ee239085e92e251374aaf on 2026-12-20. -->
+<!-- Refreshed against AI.md SHA-256 f0aaab99414d3c2657d2fc888908640fdaac5743d0cef848fd98d751ebcb04db on 2026-12-20. -->
 
 ## CRITICAL - NEVER DO
 - Use Makefile targets in workflows or weaken a provider’s tests, coverage, security, build, or release gates.

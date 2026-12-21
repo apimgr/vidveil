@@ -114,6 +114,20 @@ func TestMissingGeoIPSourceDegradesOnlyItsHealthCheck(t *testing.T) {
 	t.Fatal("geoip_country health check was not registered")
 }
 
+func TestRecoveredGeoIPSourceClearsDegradedState(t *testing.T) {
+	service := newTestService(t)
+	service.setUpdateFailed("country", true)
+	service.setSourceGone("country", true)
+
+	service.setDatabaseAvailable("country")
+
+	service.mu.RLock()
+	defer service.mu.RUnlock()
+	if service.updateFailed["country"] || service.sourceGone["country"] {
+		t.Fatalf("recovered country source retained failure state: updateFailed=%t sourceGone=%t", service.updateFailed["country"], service.sourceGone["country"])
+	}
+}
+
 func TestGeoIPUpstreamDownloads(t *testing.T) {
 	if os.Getenv("VIDVEIL_TEST_GEOIP_UPSTREAM") != "1" {
 		t.Skip("set VIDVEIL_TEST_GEOIP_UPSTREAM=1 to verify live GeoIP release downloads")

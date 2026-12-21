@@ -1660,6 +1660,15 @@ func TestPrintCLIHelpMessageUsesOfficialSiteAsServerDefault(t *testing.T) {
 	if !strings.Contains(helpOutput, "--format") || !strings.Contains(helpOutput, "table, json, or plain") {
 		t.Fatalf("help output missing canonical output formats:\n%s", helpOutput)
 	}
+	if !strings.Contains(helpOutput, "Exit Codes (0 success, 1 error, 2 usage; the codes above 2 this binary can return):") ||
+		!strings.Contains(helpOutput, "69  server unreachable") || !strings.Contains(helpOutput, "74  I/O error") ||
+		!strings.Contains(helpOutput, "75  temporary failure, retry") || !strings.Contains(helpOutput, "77  permission denied or invalid token") ||
+		!strings.Contains(helpOutput, "78  configuration cannot be used") {
+		t.Fatalf("help output missing documented client exit codes:\n%s", helpOutput)
+	}
+	if !strings.HasSuffix(strings.TrimSpace(helpOutput), "78  configuration cannot be used") {
+		t.Fatalf("client exit-code block must end the help text:\n%s", helpOutput)
+	}
 }
 
 func TestSupportedCLIOutputFormats(t *testing.T) {

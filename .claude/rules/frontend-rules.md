@@ -2,7 +2,7 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 030729c8cb5ad292bd010073a5d228cd24a32b47c23ee239085e92e251374aaf on 2026-12-20. -->
+<!-- Refreshed against AI.md SHA-256 f0aaab99414d3c2657d2fc888908640fdaac5743d0cef848fd98d751ebcb04db on 2026-12-20. -->
 
 ## CRITICAL - NEVER DO
 - Use client-side rendering (React, Vue, Angular, etc.), client-side routing, or JavaScript for core functionality.
@@ -13,6 +13,7 @@
 ## CRITICAL - ALWAYS DO
 - Use server-side Go templates and progressive enhancement; every core flow must work without JavaScript.
 - Use mobile-first responsive CSS, WCAG 2.1 AA accessibility, and touch targets of at least 44×44px.
+- Footer links use `.site-footer a` as inline blocks with `min-height` and `line-height` of `var(--size-md)`; keep their base link colors.
 - Apply `word-break: break-all`, `overflow-wrap: break-word`, and monospace styling to specified long strings; use the separate scroll-box treatment for onion/I2P copy targets.
 - Source about/help content from IDEA.md; source privacy, terms, and contact content/settings exactly as PART 16 specifies.
 - Keep every server page useful, complete, secure, localized, and consistent with real routes and behavior.

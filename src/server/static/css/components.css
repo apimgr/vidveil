@@ -23,6 +23,12 @@
     margin-block-start: auto;
 }
 
+.site-footer a {
+    display: inline-block;
+    min-height: var(--size-md);
+    line-height: var(--size-md);
+}
+
 .site-footer-link {
     color: var(--color-info);
 }

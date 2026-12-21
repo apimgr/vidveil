@@ -933,17 +933,21 @@ func seedPreviousReleaseSchedulerSchema(t *testing.T, databasePath string) {
 	}
 }
 
-func TestRunReturnsExitCodeInsteadOfExitingProcess(t *testing.T) {
-	cfg := *config.DefaultAppConfig()
-	cfg.Runtime.TestMode = true
-	cfg.Runtime.Command = []string{"--service", "unsupported"}
-	err := Run(context.Background(), cfg)
-	var exitErr ExitError
-	if !errors.As(err, &exitErr) {
-		t.Fatalf("Run error = %v, want ExitError", err)
-	}
-	if exitErr.Code != 1 {
-		t.Fatalf("exit code = %d, want 1", exitErr.Code)
+func TestRunReturnsUsageExitCodeForInvalidServiceCommand(t *testing.T) {
+	for _, command := range []string{"unsupported", "status"} {
+		t.Run(command, func(t *testing.T) {
+			cfg := *config.DefaultAppConfig()
+			cfg.Runtime.TestMode = true
+			cfg.Runtime.Command = []string{"--service", command}
+			err := Run(context.Background(), cfg)
+			var exitErr ExitError
+			if !errors.As(err, &exitErr) {
+				t.Fatalf("Run error = %v, want ExitError", err)
+			}
+			if exitErr.Code != 2 {
+				t.Fatalf("exit code = %d, want usage exit code 2", exitErr.Code)
+			}
+		})
 	}
 }
 
@@ -1929,6 +1933,17 @@ func TestPrintHelp_ContainsVersionFlag(t *testing.T) {
 	out := captureStdout(func() { printHelp() })
 	if !strings.Contains(out, "--version") {
 		t.Error("printHelp: output does not contain '--version'")
+	}
+}
+
+func TestPrintHelp_ContainsApplicableExitCodesAtEnd(t *testing.T) {
+	out := captureStdout(printHelp)
+	if !strings.Contains(out, "Exit Codes (0 success, 1 error, 2 usage; the codes above 2 this binary can return):") ||
+		!strings.Contains(out, "65  invalid input data") || !strings.Contains(out, "78  configuration cannot be used") {
+		t.Fatalf("server help is missing its documented exit codes:\n%s", out)
+	}
+	if !strings.HasSuffix(strings.TrimSpace(out), "78  configuration cannot be used") {
+		t.Fatalf("server exit-code block must end the help text:\n%s", out)
 	}
 }
 

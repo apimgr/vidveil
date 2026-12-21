@@ -201,7 +201,7 @@ func (s *GeoIPService) downloadDatabaseIfMissing(name, database, url, path strin
 		return fmt.Errorf("install %s database: %w", name, err)
 	}
 	s.setUpdateFailed(database, false)
-	s.setSourceGone(database, false)
+	s.setDatabaseAvailable(database)
 	return nil
 }
 
@@ -235,6 +235,11 @@ func (s *GeoIPService) setUpdateFailed(database string, failed bool) {
 	}
 	s.updateFailed[database] = failed
 	s.mu.Unlock()
+}
+
+func (s *GeoIPService) setDatabaseAvailable(database string) {
+	s.setUpdateFailed(database, false)
+	s.setSourceGone(database, false)
 }
 
 // downloadFile downloads a file from URL to path
@@ -741,7 +746,7 @@ func (s *GeoIPService) installGeoIPUpdates(updates []geoIPUpdate, staged []strin
 			continue
 		}
 		staged[i] = ""
-		s.setUpdateFailed(item.name, false)
+		s.setDatabaseAvailable(item.name)
 	}
 	if err := s.openDatabases(); err != nil {
 		updateErr = errors.Join(updateErr, err)

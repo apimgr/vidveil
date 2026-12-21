@@ -150,6 +150,9 @@ func TestServerHelpAndCompletionShareDefinitions(t *testing.T) {
 		}
 		if len(option.values) > 0 {
 			got := captureStdout(func() { printServerCompletionCandidates([]string{option.name, ""}) })
+			if option.name == "--service" && serverCompletionLineExists([]byte(got), "status") {
+				t.Error("server service completion exposes the invalid status action")
+			}
 			for _, value := range option.values {
 				if !serverCompletionLineExists([]byte(got), value) {
 					t.Errorf("completion for %s is missing value %q", option.name, value)

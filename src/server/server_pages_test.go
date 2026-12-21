@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/apimgr/vidveil/src/common/i18n"
+	"github.com/apimgr/vidveil/src/config"
 )
 
 func TestServerPage_About_Returns200(t *testing.T) {
@@ -32,6 +33,22 @@ func TestServerPage_About_Returns200(t *testing.T) {
 		if !strings.Contains(rr.Body.String(), expected) {
 			t.Errorf("GET /server/about: missing required attribution %q", expected)
 		}
+	}
+}
+
+func TestServerPage_AboutKeepsDBIPAttributionOnTor(t *testing.T) {
+	s := newTestServerWithOptions(t, func(cfg *config.AppConfig) {
+		cfg.Server.Tor.OnionAddress = "vidveil-example.onion"
+	})
+	req := httptest.NewRequest(http.MethodGet, "http://vidveil-example.onion/server/about", nil)
+	req.Header.Set("User-Agent", "Mozilla/5.0")
+	rr := httptest.NewRecorder()
+	s.router.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("GET /server/about on Tor: status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	if !strings.Contains(rr.Body.String(), `<a href="https://db-ip.com/">IP Geolocation by DB-IP</a>`) {
+		t.Fatal("GET /server/about on Tor omitted the required linked DB-IP attribution")
 	}
 }
 

@@ -230,9 +230,9 @@ func maintenanceDiagnostic(databaseErr, fileWriteErr error) string {
 func applySchedulerConfig(sched *scheduler.Scheduler, appConfig *config.AppConfig, logger *logging.AppLogger) {
 	if zone := appConfig.Server.Schedule.Timezone; zone != "" {
 		if err := sched.SetTimezone(zone); err != nil {
-			logger.Warn("invalid server.scheduler.timezone; using America/New_York", map[string]interface{}{"key": "server.scheduler.timezone", "value": zone, "default": "America/New_York", "error": err.Error()})
+			logger.Warn("invalid scheduler.timezone; using America/New_York", map[string]interface{}{"key": "scheduler.timezone", "value": zone, "default": "America/New_York", "error": err.Error()})
 			if fallbackErr := sched.SetTimezone("America/New_York"); fallbackErr != nil {
-				logger.Warn("America/New_York scheduler timezone unavailable; using UTC", map[string]interface{}{"key": "server.scheduler.timezone", "default": "UTC", "error": fallbackErr.Error()})
+				logger.Warn("America/New_York scheduler timezone unavailable; using UTC", map[string]interface{}{"key": "scheduler.timezone", "default": "UTC", "error": fallbackErr.Error()})
 				_ = sched.SetTimezone("UTC")
 			}
 		}
@@ -241,7 +241,7 @@ func applySchedulerConfig(sched *scheduler.Scheduler, appConfig *config.AppConfi
 		if duration, err := time.ParseDuration(window); err == nil {
 			sched.SetCatchUpWindow(duration)
 		} else {
-			logger.Warn("invalid server.scheduler.catch_up_window; retaining current value", map[string]interface{}{"key": "server.scheduler.catch_up_window", "value": window, "error": err.Error()})
+			logger.Warn("invalid scheduler.catch_up_window; retaining current value", map[string]interface{}{"key": "scheduler.catch_up_window", "value": window, "error": err.Error()})
 		}
 	}
 	for id, taskConfig := range appConfig.Server.Schedule.Tasks {
@@ -278,7 +278,7 @@ func applySchedulerTaskConfig(sched *scheduler.Scheduler, appConfig *config.AppC
 func configuredSchedulerTaskEnabled(id string, enabled bool, appConfig *config.AppConfig, logger *logging.AppLogger) bool {
 	if scheduler.IsRequiredTask(id) {
 		if !enabled && logger != nil {
-			logger.Warn("required scheduler task cannot be disabled; enabling it", map[string]interface{}{"task_id": id, "key": "server.scheduler.tasks." + id + ".enabled"})
+			logger.Warn("required scheduler task cannot be disabled; enabling it", map[string]interface{}{"task_id": id, "key": "scheduler." + id + ".enabled"})
 		}
 		enabled = true
 	}
@@ -3523,6 +3523,11 @@ Usage:
 
 Run '%s <command> help' for detailed help on any command.
 `, binaryName, version.GetVersion(), binaryName, serverCompletionHelpText(), binaryName)
+	fmt.Print("\nExit Codes (0 success, 1 error, 2 usage; the codes above 2 this binary can return):\n" +
+		"65  invalid input data              66  input not found\n" +
+		"69  service unavailable             74  I/O error\n" +
+		"75  temporary failure, retry        77  permission denied\n" +
+		"78  configuration cannot be used\n")
 }
 
 func serverCompletionHelpText() string {
@@ -3869,7 +3874,7 @@ var serverCompletionOptions = []serverCompletionOption{
 	{name: "--debug", usage: "--debug[=BOOL]", description: "Enable debug mode"},
 	{name: "--color", usage: "--color <auto|on|off>", description: "Color output", value: true, values: []string{"auto", "on", "off"}},
 	{name: "--lang", usage: "--lang CODE", description: "Output language", value: true},
-	{name: "--service", usage: "--service", description: "Service management", value: true, values: []string{"start", "stop", "restart", "reload", "status", "--install", "--uninstall", "--disable", "--help"}},
+	{name: "--service", usage: "--service", description: "Service management", value: true, values: []string{"start", "stop", "restart", "reload", "--install", "--uninstall", "--disable", "--help"}},
 	{name: "--maintenance", usage: "--maintenance", description: "Maintenance operations", value: true, values: []string{"backup", "restore", "update", "mode", "setup", "pgp", "security", "secret", "token", "data", "compliance", "scheduler", "config", "email", "tor", "--help"}},
 	{name: "--update", usage: "--update [CMD]", description: "Check or perform updates", value: true, values: []string{"check", "yes", "branch", "help"}},
 }
@@ -4122,7 +4127,7 @@ func handleServiceCommand(cmd, configDir, dataDir, language string) {
 
 func dispatchServiceCommand(cmd, locale string, svc *svcmgr.ServiceManager, binaryName string) {
 	switch cmd {
-	case "start", "stop", "restart", "reload", "status":
+	case "start", "stop", "restart", "reload":
 		handleServiceLifecycle(cmd, locale, svc)
 	case "--install":
 		installService(locale, svc)
@@ -4135,7 +4140,7 @@ func dispatchServiceCommand(cmd, locale string, svc *svcmgr.ServiceManager, bina
 	default:
 		fmt.Fprintln(os.Stderr, terminal.StatusIcon(false)+serviceText(locale, "cli.service.unknown_command", "{command}", cmd))
 		fmt.Fprintln(os.Stderr, serviceText(locale, "cli.service.help_hint", "{binary}", binaryName))
-		requestExit(1)
+		requestExit(2)
 	}
 }
 
@@ -4168,23 +4173,6 @@ func handleServiceLifecycle(cmd, locale string, svc *svcmgr.ServiceManager) {
 		}
 		fmt.Println(terminal.StatusIcon(true) + serviceText(locale, result))
 		return
-	}
-	printServiceStatus(locale, svc)
-}
-
-func printServiceStatus(locale string, svc *svcmgr.ServiceManager) {
-	status, err := svc.GetServiceStatus()
-	if err != nil {
-		fmt.Fprintln(os.Stderr, terminal.StatusIcon(false)+serviceText(locale, "cli.service.status_error", "{error}", err.Error()))
-		requestExit(1)
-	}
-	switch status {
-	case "running":
-		fmt.Println(terminal.StatusIcon(true) + serviceText(locale, "cli.service.status_running"))
-	case "stopped":
-		fmt.Println(terminal.StopButtonIcon() + serviceText(locale, "cli.service.status_stopped"))
-	default:
-		fmt.Println(terminal.QuestionIcon() + serviceText(locale, "cli.service.status_other", "{status}", status))
 	}
 }
 
@@ -4257,7 +4245,7 @@ func printServiceHelpCommands(locale, binaryName string) {
 	for _, item := range []struct{ key, command string }{
 		{"cli.service.help_start", "start"}, {"cli.service.help_stop", "stop"},
 		{"cli.service.help_restart", "restart"}, {"cli.service.help_reload", "reload"},
-		{"cli.service.help_status", "status"}, {"cli.service.help_install", "--install"},
+		{"cli.service.help_install", "--install"},
 		{"cli.service.help_uninstall", "--uninstall"}, {"cli.service.help_disable", "--disable"},
 	} {
 		fmt.Println(serviceText(locale, item.key, "{binary}", binaryName, "{command}", item.command))

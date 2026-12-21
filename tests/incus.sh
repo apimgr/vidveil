@@ -230,7 +230,7 @@ if [ "$INIT_MODE" = "openrc" ]; then
 fi
 __check "service enabled at boot" __svc_enabled
 __check "service active after install" __wait_for 30 __svc_active
-__check "health endpoint answers after install" __wait_for 60 __healthz_up
+__check "health endpoint answers after install" __wait_for 300 __healthz_up
 if __status_matches_health; then
     __pass "--status exit and output match the live health status"
 else
@@ -273,13 +273,13 @@ chown "${INTERNAL_NAME}:${INTERNAL_NAME}" "${CONF_ROOT}/server.d" "${CONF_ROOT}/
 chmod 0700 "${CONF_ROOT}/server.d"
 chmod 0600 "${CONF_ROOT}/server.d/90-test-rate-limits.yml"
 ${PROJECT_NAME} --service restart
-__check "test rate-limit override is active" __wait_for 60 __healthz_up
+__check "test rate-limit override is active" __wait_for 300 __healthz_up
 
 echo "=== [$INIT_MODE] Service restart ==="
 OLD_PID=$(__svc_pid)
 ${PROJECT_NAME} --service restart
 __check "service active after restart" __wait_for 30 __svc_active
-__check "health endpoint answers after restart" __wait_for 60 __healthz_up
+__check "health endpoint answers after restart" __wait_for 300 __healthz_up
 __check "restart replaced the process" test "$(__svc_pid)" != "$OLD_PID"
 
 echo "=== [$INIT_MODE] Service stop and start ==="

@@ -2,7 +2,7 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 030729c8cb5ad292bd010073a5d228cd24a32b47c23ee239085e92e251374aaf on 2026-12-20. -->
+<!-- Refreshed against AI.md SHA-256 f0aaab99414d3c2657d2fc888908640fdaac5743d0cef848fd98d751ebcb04db on 2026-12-20. -->
 
 ## CRITICAL - NEVER DO
 - Leave a defined API route unimplemented, undocumented, or inconsistent with its contract.
@@ -23,6 +23,7 @@
 - Public health output must not leak Tier 1 or Tier 3 information.
 - GraphQL is public and read-only: expose public data only, without owner, operator, token-gated, or cookie-bound preference fields.
 - Route changes require matching API documentation and tests for supported response formats.
+- Keep OpenAPI and GraphQL generated output synchronized with the route and response contracts; GraphQL is derived only from eligible public reads and remains read-only.
 - The homepage API and `/` use one locale-resolved data model. Human-readable values come from the stable `homepage.*` translation keys; section and item IDs are unique lowercase slugs, and every item has a stable ID.
 - Browser report intake uses `/server/reports/{name}`; media types, empty 204, 429/Retry-After, 415, and the generated OpenAPI path parameter must match PART 11 and 14.
 - A compatibility layer is an adapter over canonical services: implement only the requested route inventory and preserve the target wire format while enforcing canonical authorization, limits, validation, logging, and privacy.

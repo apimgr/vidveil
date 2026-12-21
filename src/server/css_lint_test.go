@@ -491,6 +491,7 @@ func externalThemeSelector(selector string) bool {
 
 func bareElementAllowed(parent, tag string) bool {
 	allowed := map[string]map[string]bool{
+		".site-footer": {"a": true},
 		".info-list":  {"dt": true, "dd": true},
 		".data-table": {"th": true, "td": true},
 		".toggle":     {"input": true, "label": true},
@@ -640,6 +641,32 @@ func TestCommonCSSPaletteMatchesGoPalette(t *testing.T) {
 		lightRoles[i].value = lightValues[i]
 	}
 	assertPalette("light", declarations["light"], lightRoles)
+}
+
+func TestFooterLinksMeetRequiredTouchTarget(t *testing.T) {
+	body, err := embeddedFS.ReadFile("static/css/components.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	css := string(body)
+	ruleStart := strings.Index(css, ".site-footer a {")
+	if ruleStart < 0 {
+		t.Fatal("components.css is missing the required .site-footer a rule")
+	}
+	ruleEnd := strings.Index(css[ruleStart:], "}")
+	if ruleEnd < 0 {
+		t.Fatal("components.css has an unterminated .site-footer a rule")
+	}
+	rule := css[ruleStart : ruleStart+ruleEnd]
+	for _, declaration := range []string{
+		"display: inline-block;",
+		"min-height: var(--size-md);",
+		"line-height: var(--size-md);",
+	} {
+		if !strings.Contains(rule, declaration) {
+			t.Errorf(".site-footer a rule is missing %q", declaration)
+		}
+	}
 }
 
 type paletteRole struct {

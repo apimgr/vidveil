@@ -2,7 +2,7 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 030729c8cb5ad292bd010073a5d228cd24a32b47c23ee239085e92e251374aaf on 2026-12-20. -->
+<!-- Refreshed against AI.md SHA-256 f0aaab99414d3c2657d2fc888908640fdaac5743d0cef848fd98d751ebcb04db on 2026-12-20. -->
 
 ## CRITICAL - NEVER DO
 - Enable CGO or ship a dynamically linked application binary.
@@ -27,11 +27,13 @@
 - Keep the server startup banner responsive on TTY output; for non-TTY stdout, emit its Plain form, and never write a startup banner to logs.
 - For per-user updates, keep the full readiness/finalize/rollback flow under the installing UID and never escalate.
 - `--status` exits `0` only for healthy and `1` for degraded or unhealthy; the client warns only when server/client major versions differ.
+- Each binary and command help text ends with an `Exit Codes` block listing every code above `2` that it can return; top-level help lists the whole binary, and scoped help lists that command.
 
 ## KEY RULES
 - Server is `{project_name}`; the required client is `{project_name}-cli`.
 - Local Go binaries and release outputs belong under `$PROJECT_TMP_DIR/go/bin/` and `$PROJECT_TMP_DIR/go/release/`, outside the source checkout.
 - See PART 8 for the non-negotiable server command interface and PART 32 for client/TUI/GUI behavior.
 - For clients with bare search terms, recognized commands take precedence; unmatched first words remain search input and `-- <term>` forces a command-like term to be searched.
+- Client help documents `0`, `1`, `2`, and the binary's applicable codes above `2` in its final `Exit Codes` block.
 
 For complete details, see AI.md PART 7, 8, 32.

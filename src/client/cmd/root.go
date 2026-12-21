@@ -1906,6 +1906,11 @@ func printCLIHelpMessage() {
 		serverHelp = translateCLIMessage("help.server_default", "url", serverDefault)
 	}
 	fmt.Println(translateCLIMessage("help.root", "binary", BinaryName, "version", Version, "server_default", serverHelp))
+	fmt.Print("\nExit Codes (0 success, 1 error, 2 usage; the codes above 2 this binary can return):\n" +
+		"65  invalid input data              66  input not found\n" +
+		"69  server unreachable              74  I/O error\n" +
+		"75  temporary failure, retry        77  permission denied or invalid token\n" +
+		"78  configuration cannot be used\n")
 }
 
 func printCLICommandHelp(name string) {

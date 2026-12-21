@@ -1050,7 +1050,7 @@ shorter `@every` intervals to prevent busy loops.
 | `geoip.allow_countries` | array | `[]` | No | Allow only these ISO country codes (wins over deny) |
 | `geoip.unknown_behavior` | string | `allow` | No | `allow` or `block` requests whose successful lookup finds no country; independent of the country allowlist |
 | `geoip.tor_behavior` | string | `allow` | No | `allow` or `block` Tor requests, classified only when Host matches the active hidden-service address; never inferred from an exit-node IP |
-| `geoip.content_restrictions` | object | `{}` | No | Map of ISO country code to restricted content IDs |
+| `geoip.content_restrictions` | object | `{}` | No | Map of ISO country codes or `UNKNOWN`/`TOR` selectors to stable content IDs; this project has no eligible content records, so the effective map stays empty |
 | `geoip.presets` | object | `{}` | No | Named country lists reused in allow and deny |
 
 #### `privacy.*`: Privacy

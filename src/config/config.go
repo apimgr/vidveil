@@ -6675,6 +6675,14 @@ func preserveServerRestartSettings(current, next *AppConfig, reasons []string) [
 		next.Server.PIDFile = current.Server.PIDFile
 		reasons = append(reasons, "server.pid")
 	}
+	if next.Server.Logs.Audit.Group != current.Server.Logs.Audit.Group {
+		next.Server.Logs.Audit.Group = current.Server.Logs.Audit.Group
+		reasons = append(reasons, "log.audit.group")
+	}
+	if next.Server.Logs.Audit.Filename != current.Server.Logs.Audit.Filename {
+		next.Server.Logs.Audit.Filename = current.Server.Logs.Audit.Filename
+		reasons = append(reasons, "log.audit.file")
+	}
 	return reasons
 }
 

@@ -566,7 +566,7 @@ converted into a global setting.
 - Keys follow "Key Layout and Examples": up to four levels, short singular sections, a group for related settings, `_` only inside one setting's name.
 - Secrets (`*.password`, `*.token`, `*.api_key`, `*_secret_key`, `security.encryption_key`, `ssl.letsencrypt.dns_credentials*`) belong in `secrets.yml`, which uses the same key paths.
 - Client keys (`cli.yml`) are defined in "Client Configuration Key Reference" (PART 32), never in these tables; the SERVER's own `cli.binary_download.*` keys (the CLI distribution) are the `cli.*` section below.
-- Reload: every key is live-reloadable unless it names a listener, a directory or the database connection, which need a restart.
+- Reload: every key is live-reloadable except listener settings, directory settings, the database connection, and process-level `server.mode`, `server.daemonize`, `server.pid`, `log.audit.group`, and `log.audit.file`; these changes need a restart.
 
 #### `server.*`: Server identity
 

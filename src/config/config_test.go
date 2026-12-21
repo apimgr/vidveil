@@ -1789,6 +1789,7 @@ func TestWatcherReloadKeepsRestartRequiredSettingsActive(t *testing.T) {
 	originalDatabaseURL := active.Server.Database.URL
 	originalTLSMinVersion := active.Server.SSL.MinVersion
 	originalDaemonize, originalPIDFile := active.Server.Daemonize, active.Server.PIDFile
+	originalAuditGroup, originalAuditFile := active.Server.Logs.Audit.Group, active.Server.Logs.Audit.Filename
 	if err := SaveAppConfig(active, configPath); err != nil {
 		t.Fatalf("SaveAppConfig active config: %v", err)
 	}
@@ -1803,6 +1804,8 @@ func TestWatcherReloadKeepsRestartRequiredSettingsActive(t *testing.T) {
 	pending.Server.Database.URL = "file:replacement.db"
 	pending.Server.Daemonize = !active.Server.Daemonize
 	pending.Server.PIDFile = !active.Server.PIDFile
+	pending.Server.Logs.Audit.Group = "operators"
+	pending.Server.Logs.Audit.Filename = "operator-audit.log"
 	pending.Server.SEO.OGImage = "https://assets.example.test/reloaded.png"
 	if err := SaveAppConfig(pending, configPath); err != nil {
 		t.Fatalf("SaveAppConfig pending config: %v", err)
@@ -1815,14 +1818,15 @@ func TestWatcherReloadKeepsRestartRequiredSettingsActive(t *testing.T) {
 	if !active.PendingRestart {
 		t.Fatal("PendingRestart = false, want true")
 	}
-	wantReasons := []string{"server.mode", "server.port", "server.address", "ssl.cert", "ssl.key", "ssl.min_version", "db", "server.daemonize", "server.pid"}
+	wantReasons := []string{"server.mode", "server.port", "server.address", "ssl.cert", "ssl.key", "ssl.min_version", "db", "server.daemonize", "server.pid", "log.audit.group", "log.audit.file"}
 	if !reflect.DeepEqual(active.RestartReasons, wantReasons) {
 		t.Errorf("RestartReasons = %v, want %v", active.RestartReasons, wantReasons)
 	}
 	if active.Server.Mode != "production" || active.Server.Port != originalPort || active.Server.Address != originalAddress ||
 		active.Server.SSL.Cert != "" || active.Server.SSL.Key != "" || active.Server.SSL.MinVersion != originalTLSMinVersion ||
 		active.Server.Database.URL != originalDatabaseURL ||
-		active.Server.Daemonize != originalDaemonize || active.Server.PIDFile != originalPIDFile {
+		active.Server.Daemonize != originalDaemonize || active.Server.PIDFile != originalPIDFile ||
+		active.Server.Logs.Audit.Group != originalAuditGroup || active.Server.Logs.Audit.Filename != originalAuditFile {
 		t.Errorf("restart-required settings became active before restart: %+v", active.Server)
 	}
 	if active.Server.SEO.OGImage != pending.Server.SEO.OGImage {

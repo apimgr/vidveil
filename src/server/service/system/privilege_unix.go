@@ -5,6 +5,7 @@
 package system
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -19,6 +20,24 @@ import (
 
 	"github.com/apimgr/vidveil/src/common/i18n"
 )
+
+const maxElevationErrorOutput = 8192
+
+type boundedElevationErrorOutput struct {
+	buffer bytes.Buffer
+}
+
+func (output *boundedElevationErrorOutput) Write(data []byte) (int, error) {
+	length := len(data)
+	remaining := maxElevationErrorOutput - output.buffer.Len()
+	if remaining > 0 {
+		if len(data) > remaining {
+			data = data[:remaining]
+		}
+		_, _ = output.buffer.Write(data)
+	}
+	return length, nil
+}
 
 // DropPrivileges drops from root to the specified user after port binding
 // Per AI.md PART 23: "Unix: Service starts as root, binary drops to user after port binding"
@@ -356,14 +375,14 @@ func HandleEscalation(action string, locales ...string) error {
 
 	if !canEscalate() {
 		// User CANNOT escalate - don't ask, just inform
-		return errors.New(strings.ReplaceAll(i18n.Translate(locale, "cli.privilege.unavailable"), "{action}", action))
+		return escalationDeniedError(strings.ReplaceAll(i18n.Translate(locale, "cli.privilege.unavailable"), "{action}", action))
 	}
 	return requestEscalation(action, locale, hasInteractiveTerminal(), os.Args, execElevated)
 }
 
 func requestEscalation(action, locale string, interactive bool, args []string, execute func([]string) error) error {
 	if !interactive {
-		return errors.New(strings.ReplaceAll(i18n.Translate(locale, "cli.privilege.unavailable"), "{action}", action))
+		return escalationDeniedError(strings.ReplaceAll(i18n.Translate(locale, "cli.privilege.unavailable"), "{action}", action))
 	}
 	// User CAN escalate - ask and re-exec with elevated privileges
 	fmt.Print(strings.ReplaceAll(i18n.Translate(locale, "cli.privilege.prompt_unix"), "{action}", action))
@@ -371,13 +390,13 @@ func requestEscalation(action, locale string, interactive bool, args []string, e
 	var response string
 	if _, err := fmt.Scanln(&response); err != nil {
 		if errors.Is(err, io.EOF) {
-			return errors.New(i18n.Translate(locale, "cli.privilege.declined"))
+			return escalationDeniedError(i18n.Translate(locale, "cli.privilege.declined"))
 		}
 		return fmt.Errorf("read privilege confirmation: %w", err)
 	}
 	response = strings.TrimSpace(strings.ToLower(response))
 	if response != "" && response != "y" && response != "yes" {
-		return errors.New(i18n.Translate(locale, "cli.privilege.declined"))
+		return escalationDeniedError(i18n.Translate(locale, "cli.privilege.declined"))
 	}
 
 	// Re-execute with sudo
@@ -390,12 +409,18 @@ func execElevated(args []string) error {
 	for _, command := range detectedElevationCommands() {
 		if command == "osascript" {
 			if err := runWithOSAScript(args); err != nil {
-				lastErr = fmt.Errorf("macOS administrator prompt failed: %w", err)
+				if !IsEscalationDenied(err) {
+					return err
+				}
+				lastErr = err
 				continue
 			}
 			os.Exit(0)
 		}
 		if err := execWithElevationCommand(command, args); err != nil {
+			if !IsEscalationDenied(err) {
+				return err
+			}
 			lastErr = err
 		}
 	}
@@ -405,20 +430,25 @@ func execElevated(args []string) error {
 	if lastErr != nil {
 		return lastErr
 	}
-	return fmt.Errorf("no permitted privilege escalation method is available")
+	return escalationDeniedError("no permitted privilege escalation method is available")
 }
 
 func execWithSu(args []string) error {
 	if !hasInteractiveTerminal() {
-		return fmt.Errorf("no permitted privilege escalation method is available")
+		return escalationDeniedError("no permitted privilege escalation method is available")
 	}
 	commandLine := make([]string, 0, len(args))
 	for _, arg := range args {
 		commandLine = append(commandLine, shellQuote(arg))
 	}
 	cmd := exec.Command("su", "-c", strings.Join(commandLine, " "))
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	cmd.Stdin, cmd.Stdout = os.Stdin, os.Stdout
+	var stderr boundedElevationErrorOutput
+	cmd.Stderr = io.MultiWriter(os.Stderr, &stderr)
 	if err := cmd.Run(); err != nil {
+		if isElevationAuthenticationFailure("su", stderr.buffer.String()) {
+			return escalationDeniedError("su refused privilege escalation")
+		}
 		return fmt.Errorf("su escalation failed: %w", err)
 	}
 	os.Exit(0)
@@ -430,14 +460,41 @@ func execWithElevationCommand(elevateCmd string, args []string) error {
 	cmd := exec.Command(elevateCmd, cmdArgs...)
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
+	var stderr boundedElevationErrorOutput
+	cmd.Stderr = io.MultiWriter(os.Stderr, &stderr)
 
 	if err := cmd.Run(); err != nil {
+		if isElevationAuthenticationFailure(elevateCmd, stderr.buffer.String()) {
+			return escalationDeniedError(fmt.Sprintf("%s refused privilege escalation", elevateCmd))
+		}
 		return fmt.Errorf("escalation failed: %w", err)
 	}
 
 	os.Exit(0)
 	return nil
+}
+
+func isElevationAuthenticationFailure(command, stderr string) bool {
+	command = strings.ToLower(filepath.Base(command))
+	for _, line := range strings.Split(strings.ToLower(stderr), "\n") {
+		line = strings.TrimSpace(line)
+		if command == "pkexec" && (line == "==== authentication failed ====" || strings.HasPrefix(line, "error executing command as another user: not authorized")) {
+			return true
+		}
+		if !strings.HasPrefix(line, command+":") {
+			continue
+		}
+		if command == "sudo" && (strings.Contains(line, "password is required") || strings.Contains(line, "no password was provided") || strings.Contains(line, "authentication failure") || strings.Contains(line, "incorrect password") || strings.Contains(line, "not allowed to execute") || strings.Contains(line, "must be run as root")) {
+			return true
+		}
+		if command == "doas" && (strings.Contains(line, "authentication failed") || strings.Contains(line, "not permitted") || strings.Contains(line, "permission denied")) {
+			return true
+		}
+		if command == "su" && (strings.Contains(line, "authentication failure") || strings.Contains(line, "incorrect password") || strings.Contains(line, "permission denied") || strings.Contains(line, "sorry")) {
+			return true
+		}
+	}
+	return false
 }
 
 func runWithOSAScript(args []string) error {
@@ -450,8 +507,21 @@ do shell script commandText with administrator privileges
 end run`
 	commandArgs := append([]string{"-e", script, "--"}, args...)
 	cmd := exec.Command("osascript", commandArgs...)
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	return cmd.Run()
+	cmd.Stdin, cmd.Stdout = os.Stdin, os.Stdout
+	var stderr boundedElevationErrorOutput
+	cmd.Stderr = io.MultiWriter(os.Stderr, &stderr)
+	if err := cmd.Run(); err != nil {
+		if isOSAScriptConsentDenial(stderr.buffer.String()) {
+			return escalationDeniedError("macOS administrator prompt was declined")
+		}
+		return fmt.Errorf("macOS administrator prompt failed: %w", err)
+	}
+	return nil
+}
+
+func isOSAScriptConsentDenial(stderr string) bool {
+	message := strings.ToLower(stderr)
+	return strings.Contains(message, "user canceled") && strings.Contains(message, "-128")
 }
 
 func hasInteractiveTerminal() bool {

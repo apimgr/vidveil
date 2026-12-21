@@ -11,6 +11,7 @@ package app
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -22,20 +23,43 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/term"
+
 	"github.com/apimgr/vidveil/src/common/terminal"
 	"github.com/apimgr/vidveil/src/config"
+	"github.com/apimgr/vidveil/src/server/service/system"
 )
 
 // errNoRunningServer is the exact message required by AI.md PART 31 for
 // every mutating tor subcommand when no running server can be reached.
 const errNoRunningServer = "Error: no running server detected — start the server first"
 
+var errTorControlUnauthorized = errors.New("operator token missing or invalid")
+
 // handleTorCommand dispatches the `tor` CLI subcommands per AI.md PART 31:
 // --maintenance tor status | validate | restart | regenerate | vanity start | vanity stop | vanity apply | import-keys <path>
 func handleTorCommand(args []string, configDir, dataDir string) int {
+	args, yes, exitCode := prepareTorCommand(args)
+	if exitCode >= 0 {
+		return exitCode
+	}
+	if torCommandRequiresRunningServer(args) {
+		if _, ok := requireRunningServer(configDir, dataDir); !ok {
+			return 1
+		}
+	}
+
+	token, tokenExitCode := torOperatorToken(configDir, dataDir)
+	if tokenExitCode != 0 {
+		return tokenExitCode
+	}
+	return dispatchTorCommand(args, configDir, dataDir, yes, token)
+}
+
+func prepareTorCommand(args []string) ([]string, bool, int) {
 	if len(args) == 0 {
-		printTorHelp()
-		return 1
+		fmt.Fprintln(os.Stderr, "Usage: tor [status|validate|restart|regenerate|vanity|import-keys|help]")
+		return nil, false, 2
 	}
 	yes := false
 	if args[len(args)-1] == "--yes" {
@@ -43,63 +67,174 @@ func handleTorCommand(args []string, configDir, dataDir string) int {
 		args = args[:len(args)-1]
 		if len(args) == 0 {
 			printTorHelp()
-			return 2
+			return nil, false, 2
 		}
 	}
+	if args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
+		printTorHelp()
+		return nil, false, 0
+	}
+	if !isKnownTorCommand(args[0]) {
+		printTorUsageError(args[0])
+		return nil, false, 2
+	}
+	if yes && !torCommandSupportsYes(args) {
+		fmt.Fprintln(os.Stderr, "--yes is only valid for tor regenerate, tor vanity apply, and tor import-keys")
+		fmt.Fprintln(os.Stderr, "Usage: tor [status|validate|restart|regenerate|vanity|import-keys|help]")
+		return nil, false, 2
+	}
+	if !validTorCommandArguments(args) {
+		fmt.Fprintln(os.Stderr, "Invalid arguments for tor command")
+		fmt.Fprintln(os.Stderr, "Usage: tor [status|validate|restart|regenerate|vanity|import-keys|help]")
+		return nil, false, 2
+	}
+	return args, yes, -1
+}
 
+func dispatchTorCommand(args []string, configDir, dataDir string, yes bool, token string) int {
 	switch args[0] {
 	case "status":
-		return torStatus(configDir, dataDir)
+		return torStatus(configDir, dataDir, token)
 	case "validate":
-		return torValidate(configDir, dataDir)
+		return torValidate(configDir, dataDir, token)
 	case "restart":
-		return torRestart(configDir, dataDir)
+		return torRestart(configDir, dataDir, token)
 	case "regenerate":
-		return torRegenerate(configDir, dataDir, yes)
+		return torRegenerate(configDir, dataDir, yes, token)
 	case "vanity":
-		return handleTorVanityCommand(args[1:], configDir, dataDir, yes)
+		return handleTorVanityCommand(args[1:], configDir, dataDir, yes, token)
 	case "import-keys":
 		if len(args) < 2 {
 			fmt.Fprintln(os.Stderr, "Usage: tor import-keys <path>")
-			return 1
+			return 2
 		}
-		return torImportKeys(configDir, dataDir, args[1], yes)
+		return torImportKeys(configDir, dataDir, args[1], yes, token)
 	case "help", "--help", "-h":
 		printTorHelp()
 		return 0
 	default:
 		fmt.Fprintf(os.Stderr, "Unknown tor command: %s\n\n", args[0])
-		printTorHelp()
-		return 1
+		fmt.Fprintln(os.Stderr, "Usage: tor [status|validate|restart|regenerate|vanity|import-keys|help]")
+		return 2
 	}
 }
 
-func handleTorVanityCommand(args []string, configDir, dataDir string, yes bool) int {
+func torCommandSupportsYes(args []string) bool {
+	switch args[0] {
+	case "regenerate", "import-keys":
+		return true
+	case "vanity":
+		return len(args) > 1 && args[1] == "apply"
+	default:
+		return false
+	}
+}
+
+func torCommandRequiresRunningServer(args []string) bool {
+	switch args[0] {
+	case "restart", "regenerate", "import-keys":
+		return true
+	case "vanity":
+		return len(args) > 1 && (args[1] == "start" || args[1] == "stop" || args[1] == "apply")
+	default:
+		return false
+	}
+}
+
+func torControlFailure(err error, operation string) int {
+	if errors.Is(err, errTorControlUnauthorized) {
+		fmt.Fprintln(os.Stderr, "Error: operator token missing or invalid")
+		return 77
+	}
+	var responseError *torControlResponseError
+	if errors.As(err, &responseError) {
+		switch responseError.Code {
+		case "BAD_REQUEST", "VALIDATION_FAILED":
+			fmt.Fprintf(os.Stderr, "Error: %s: %s\n", operation, responseError.Message)
+			return 65
+		case "NOT_FOUND":
+			fmt.Fprintf(os.Stderr, "Error: %s: %s\n", operation, responseError.Message)
+			return 66
+		}
+	}
+	fmt.Fprintf(os.Stderr, "Error: %s: %v\n", operation, err)
+	return 1
+}
+
+func printTorUsageError(command string) {
+	fmt.Fprintf(os.Stderr, "Unknown tor command: %s\n\n", command)
+	fmt.Fprintln(os.Stderr, "Usage: tor [status|validate|restart|regenerate|vanity|import-keys|help]")
+}
+
+func validTorCommandArguments(args []string) bool {
+	switch args[0] {
+	case "status", "validate", "restart", "regenerate":
+		return len(args) == 1
+	case "import-keys":
+		return len(args) == 2
+	case "vanity":
+		if len(args) < 2 {
+			return false
+		}
+		switch args[1] {
+		case "stop":
+			return len(args) == 2
+		case "apply":
+			return len(args) <= 3
+		case "start":
+			if len(args) < 3 {
+				return false
+			}
+			for index := 3; index < len(args); index++ {
+				value := ""
+				if strings.HasPrefix(args[index], "--workers=") {
+					value = strings.TrimPrefix(args[index], "--workers=")
+				} else if args[index] == "--workers" && index+1 < len(args) {
+					index++
+					value = args[index]
+				} else {
+					return false
+				}
+				workers, err := strconv.Atoi(value)
+				if err != nil || workers < 1 {
+					return false
+				}
+			}
+			return true
+		default:
+			return false
+		}
+	default:
+		return false
+	}
+}
+
+func handleTorVanityCommand(args []string, configDir, dataDir string, yes bool, token string) int {
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "Usage: tor vanity {start <prefix>|apply}")
-		return 1
+		fmt.Fprintln(os.Stderr, "Usage: tor vanity {start <prefix>|stop|apply}")
+		return 2
 	}
 	switch args[0] {
 	case "start":
-		return handleTorVanityStart(args[1:], configDir, dataDir)
+		return handleTorVanityStart(args[1:], configDir, dataDir, token)
 	case "apply":
 		address := ""
 		if len(args) > 1 {
 			address = args[1]
 		}
-		return torVanityApply(configDir, dataDir, yes, address)
+		return torVanityApply(configDir, dataDir, yes, token, address)
 	case "stop":
-		return torVanityStop(configDir, dataDir)
+		return torVanityStop(configDir, dataDir, token)
 	default:
-		fmt.Fprintf(os.Stderr, "Unknown vanity command: %s\nUsage: tor vanity {start <prefix>|apply}\n", args[0])
-		return 1
+		fmt.Fprintf(os.Stderr, "Unknown vanity command: %s\nUsage: tor vanity {start <prefix>|stop|apply}\n", args[0])
+		return 2
 	}
 }
 
-func handleTorVanityStart(args []string, configDir, dataDir string) int {
+func handleTorVanityStart(args []string, configDir, dataDir, token string) int {
 	if len(args) == 0 {
 		fmt.Fprintln(os.Stderr, "Usage: tor vanity start <prefix> [--workers N]")
-		return 1
+		return 2
 	}
 	workers := 0
 	for index := 1; index < len(args); index++ {
@@ -120,7 +255,7 @@ func handleTorVanityStart(args []string, configDir, dataDir string) int {
 		}
 		workers = parsed
 	}
-	return torVanityStart(configDir, dataDir, args[0], workers)
+	return torVanityStart(configDir, dataDir, token, args[0], workers)
 }
 
 // printTorHelp prints the tor command usage per AI.md PART 31 CLI table
@@ -130,14 +265,55 @@ func printTorHelp() {
   %s --maintenance tor status              - View Tor hidden service status
   %s --maintenance tor validate            - Validate Tor configuration
   %s --maintenance tor restart             - Restart the Tor process
-  %s --maintenance tor regenerate          - Regenerate the .onion address (new keys)
+  %s --maintenance tor regenerate [--yes]  - Regenerate the .onion address (new keys)
   %s --maintenance tor vanity start <pfx> [--workers N] - Start vanity address search
   %s --maintenance tor vanity stop         - Stop vanity search and keep found candidates
-  %s --maintenance tor vanity apply [address] - Apply a pending vanity address
-  %s --maintenance tor import-keys <path>  - Import an existing key directory
+  %s --maintenance tor vanity apply [address] [--yes] - Apply a pending vanity address
+  %s --maintenance tor import-keys <path> [--yes] - Import an existing key directory
 
 Tor is configured via server.yml and CLI only.
+Destructive actions prompt for confirmation unless --yes is supplied.
+
+Exit Codes:
+  65 input is malformed or fails validation
+  66 requested input or resource is missing
+  77 operator token missing or invalid
+  78 required configuration cannot be loaded
 `, binaryName, binaryName, binaryName, binaryName, binaryName, binaryName, binaryName, binaryName)
+}
+
+func torOperatorToken(configDir, dataDir string) (string, int) {
+	if system.IsRunningAsRoot() {
+		cfg, _, err := config.LoadAppConfig(configDir, dataDir)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error: failed to load server configuration: %v\n", err)
+			return "", 78
+		}
+		if strings.TrimSpace(cfg.Server.Token) == "" {
+			fmt.Fprintln(os.Stderr, "Error: operator token is unavailable")
+			return "", 77
+		}
+		return cfg.Server.Token, 0
+	}
+	if !term.IsTerminal(int(os.Stdin.Fd())) {
+		fmt.Fprintln(os.Stderr, "Error: enter the operator token in an interactive terminal")
+		return "", 77
+	}
+	token := promptPassword("Operator token: ")
+	if strings.TrimSpace(token) == "" {
+		fmt.Fprintln(os.Stderr, "Error: operator token is required")
+		return "", 77
+	}
+	return strings.TrimSpace(token), 0
+}
+
+func isKnownTorCommand(command string) bool {
+	switch command {
+	case "status", "validate", "restart", "regenerate", "vanity", "import-keys":
+		return true
+	default:
+		return false
+	}
 }
 
 // torDirs resolves the tor data directory paths used by the CLI
@@ -256,12 +432,21 @@ type controlEnvelope struct {
 	Message string                 `json:"message"`
 }
 
+type torControlResponseError struct {
+	Code    string
+	Message string
+}
+
+func (err *torControlResponseError) Error() string {
+	return err.Message
+}
+
 // torControlRequest issues a request against the running server's internal
 // loopback-only Tor control channel (src/server/tor_control.go) and decodes
 // the canonical response envelope. A network-level error (connection
 // refused, timeout) means no server is reachable at all; callers distinguish
 // that from an in-envelope {"ok":false,...} application error.
-func torControlRequest(method, addr, path string, body interface{}) (map[string]interface{}, error) {
+func torControlRequest(method, addr, path, token string, body interface{}) (map[string]interface{}, error) {
 	var reqBody io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
@@ -279,6 +464,9 @@ func torControlRequest(method, addr, path string, body interface{}) (map[string]
 		req.Header.Set("Content-Type", "application/json")
 	}
 	req.Header.Set("Accept", "application/json")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
 
 	client := &http.Client{Timeout: 30 * time.Second}
 	resp, err := client.Do(req)
@@ -289,10 +477,16 @@ func torControlRequest(method, addr, path string, body interface{}) (map[string]
 
 	var envelope controlEnvelope
 	if err := json.NewDecoder(resp.Body).Decode(&envelope); err != nil {
+		if resp.StatusCode == http.StatusNotFound {
+			return nil, errTorControlUnauthorized
+		}
 		return nil, err
 	}
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, errTorControlUnauthorized
+	}
 	if !envelope.OK {
-		return nil, fmt.Errorf("%s", envelope.Message)
+		return nil, &torControlResponseError{Code: envelope.Error, Message: envelope.Message}
 	}
 	return envelope.Data, nil
 }
@@ -327,12 +521,14 @@ func requireRunningServer(configDir, dataDir string) (string, bool) {
 // torStatus implements `tor status` per AI.md PART 31
 // Queries the running server's internal /server/tor/status control endpoint;
 // falls back to on-disk key state when no server is running.
-func torStatus(configDir, dataDir string) int {
+func torStatus(configDir, dataDir, token string) int {
 	_, siteDir := torDirs(configDir, dataDir)
 
 	if addr := resolveServerAddr(configDir, dataDir); serverReachable(addr) {
-		data, err := torControlRequest(http.MethodGet, addr, "/server/tor/status", nil)
-		if err == nil {
+		data, err := torControlRequest(http.MethodGet, addr, "/server/tor/status", token, nil)
+		if err != nil {
+			return torControlFailure(err, "failed to read Tor status")
+		} else {
 			running, _ := data["running"].(bool)
 			bootstrap, _ := data["bootstrap_percent"].(float64)
 			version, _ := data["version"].(string)
@@ -359,8 +555,6 @@ func torStatus(configDir, dataDir string) int {
 			}
 			return 0
 		}
-		// Server reachable but tor control unavailable (e.g. not wired up) -
-		// fall through to on-disk reporting below.
 	}
 
 	// Server not running - report on-disk state
@@ -377,17 +571,21 @@ func torStatus(configDir, dataDir string) int {
 // Checks the tor binary, config, and on-disk key material; when a server is
 // running, also cross-checks the live connection via the internal control
 // channel.
-func torValidate(configDir, dataDir string) int {
+func torValidate(configDir, dataDir, token string) int {
 	torDir, siteDir := torDirs(configDir, dataDir)
 	cfg, configPath, err := config.LoadAppConfig(configDir, dataDir)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Config: failed to load: %v\n", err)
-		return 1
+		return 78
 	}
 	fmt.Printf(terminal.StatusIcon(true)+" Config: %s\n", configPath)
 	failures := validateTorBinary(cfg.Server.Tor.Binary)
 	failures += validateTorKeyMaterial(torDir, siteDir)
-	failures += validateTorLiveConnection(configDir, dataDir)
+	liveFailures := validateTorLiveConnection(configDir, dataDir, token)
+	if liveFailures == 77 {
+		return 77
+	}
+	failures += liveFailures
 	if failures > 0 {
 		return 1
 	}
@@ -430,12 +628,11 @@ func validateTorKeyMaterial(torDir, siteDir string) int {
 	return 0
 }
 
-func validateTorLiveConnection(configDir, dataDir string) int {
+func validateTorLiveConnection(configDir, dataDir, token string) int {
 	if addr := resolveServerAddr(configDir, dataDir); serverReachable(addr) {
-		data, err := torControlRequest(http.MethodPost, addr, "/server/tor/validate", nil)
+		data, err := torControlRequest(http.MethodPost, addr, "/server/tor/validate", token, nil)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Live connection test: %v\n", err)
-			return 1
+			return torControlFailure(err, "live connection test failed")
 		} else {
 			connected, _ := data["connected"].(bool)
 			message, _ := data["message"].(string)
@@ -452,15 +649,14 @@ func validateTorLiveConnection(configDir, dataDir string) int {
 // torRestart implements `tor restart` per AI.md PART 31: instructs the
 // running server to restart its own Tor process over the internal control
 // channel. Requires a live server per PART 31.
-func torRestart(configDir, dataDir string) int {
+func torRestart(configDir, dataDir, token string) int {
 	addr, ok := requireRunningServer(configDir, dataDir)
 	if !ok {
 		return 1
 	}
 
-	if _, err := torControlRequest(http.MethodPost, addr, "/server/tor/restart", nil); err != nil {
-		fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Failed to restart tor: %v\n", err)
-		return 1
+	if _, err := torControlRequest(http.MethodPost, addr, "/server/tor/restart", token, nil); err != nil {
+		return torControlFailure(err, "failed to restart Tor")
 	}
 
 	fmt.Println(terminal.StatusIcon(true) + " Tor restarted")
@@ -470,7 +666,7 @@ func torRestart(configDir, dataDir string) int {
 // torRegenerate implements `tor regenerate` per AI.md PART 31: old keys
 // deleted, new .onion generated by the running server process. Requires a
 // live server per PART 31.
-func torRegenerate(configDir, dataDir string, yes bool) int {
+func torRegenerate(configDir, dataDir string, yes bool, token string) int {
 	if !confirmTorAction(configDir, dataDir, "cli.tor.confirm_regenerate", yes) {
 		return 1
 	}
@@ -479,10 +675,9 @@ func torRegenerate(configDir, dataDir string, yes bool) int {
 		return 1
 	}
 
-	data, err := torControlRequest(http.MethodPost, addr, "/server/tor/regenerate", map[string]bool{"confirm": true})
+	data, err := torControlRequest(http.MethodPost, addr, "/server/tor/regenerate", token, map[string]bool{"confirm": true})
 	if err != nil {
-		fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Failed to regenerate address: %v\n", err)
-		return 1
+		return torControlFailure(err, "failed to regenerate address")
 	}
 
 	onion, _ := data["onion_address"].(string)
@@ -493,7 +688,7 @@ func torRegenerate(configDir, dataDir string, yes bool) int {
 // torVanityStart implements `tor vanity start` per AI.md PART 31: starts the
 // search on the running server process and polls status until it finishes.
 // Requires a live server per PART 31.
-func torVanityStart(configDir, dataDir, prefix string, requestedWorkers ...int) int {
+func torVanityStart(configDir, dataDir, token, prefix string, requestedWorkers ...int) int {
 	addr, ok := requireRunningServer(configDir, dataDir)
 	if !ok {
 		return 1
@@ -503,13 +698,12 @@ func torVanityStart(configDir, dataDir, prefix string, requestedWorkers ...int) 
 	if len(requestedWorkers) > 0 {
 		workers = requestedWorkers[0]
 	}
-	if err := requestTorVanityStart(addr, prefix, workers); err != nil {
-		fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" %v\n", err)
-		return 1
+	if err := requestTorVanityStart(addr, token, prefix, workers); err != nil {
+		return torControlFailure(err, "failed to start vanity search")
 	}
 
 	fmt.Printf("Searching for .onion address with prefix %q (Ctrl+C to cancel)...\n", prefix)
-	pendingAddress, err := pollTorVanitySearch(addr)
+	pendingAddress, err := pollTorVanitySearch(addr, token)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Lost contact with server: %v\n", err)
 		return 1
@@ -528,18 +722,18 @@ func torVanityStart(configDir, dataDir, prefix string, requestedWorkers ...int) 
 	return 0
 }
 
-func requestTorVanityStart(addr, prefix string, workers int) error {
-	_, err := torControlRequest(http.MethodPost, addr, "/server/tor/vanity/start", map[string]interface{}{
+func requestTorVanityStart(addr, token, prefix string, workers int) error {
+	_, err := torControlRequest(http.MethodPost, addr, "/server/tor/vanity/start", token, map[string]interface{}{
 		"prefix": prefix, "workers": workers,
 	})
 	return err
 }
 
-func pollTorVanitySearch(addr string) (string, error) {
+func pollTorVanitySearch(addr, token string) (string, error) {
 	for {
 		time.Sleep(2 * time.Second)
 
-		data, err := torControlRequest(http.MethodGet, addr, "/server/tor/status", nil)
+		data, err := torControlRequest(http.MethodGet, addr, "/server/tor/status", token, nil)
 		if err != nil {
 			return "", err
 		}
@@ -571,7 +765,7 @@ func torVanityStatus(data map[string]interface{}) (bool, float64, string) {
 
 // torVanityApply implements `tor vanity apply` per AI.md PART 31. Requires a
 // live server per PART 31.
-func torVanityApply(configDir, dataDir string, yes bool, address ...string) int {
+func torVanityApply(configDir, dataDir string, yes bool, token string, address ...string) int {
 	if !confirmTorAction(configDir, dataDir, "cli.tor.confirm_vanity_apply", yes) {
 		return 1
 	}
@@ -584,10 +778,9 @@ func torVanityApply(configDir, dataDir string, yes bool, address ...string) int 
 	if len(address) > 0 {
 		wanted = address[0]
 	}
-	data, err := torControlRequest(http.MethodPost, addr, "/server/tor/vanity/apply", map[string]interface{}{"address": wanted, "confirm": true})
+	data, err := torControlRequest(http.MethodPost, addr, "/server/tor/vanity/apply", token, map[string]interface{}{"address": wanted, "confirm": true})
 	if err != nil {
-		fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" %v\n", err)
-		return 1
+		return torControlFailure(err, "failed to apply vanity address")
 	}
 
 	onion, _ := data["onion_address"].(string)
@@ -595,15 +788,14 @@ func torVanityApply(configDir, dataDir string, yes bool, address ...string) int 
 	return 0
 }
 
-func torVanityStop(configDir, dataDir string) int {
+func torVanityStop(configDir, dataDir, token string) int {
 	addr, ok := requireRunningServer(configDir, dataDir)
 	if !ok {
 		return 1
 	}
-	data, err := torControlRequest(http.MethodPost, addr, "/server/tor/vanity/stop", nil)
+	data, err := torControlRequest(http.MethodPost, addr, "/server/tor/vanity/stop", token, nil)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" %v\n", err)
-		return 1
+		return torControlFailure(err, "failed to stop vanity search")
 	}
 	stopped, _ := data["stopped"].(bool)
 	if !stopped {
@@ -617,15 +809,19 @@ func torVanityStop(configDir, dataDir string) int {
 // torImportKeys implements `tor import-keys <path>` per AI.md PART 31: keys
 // replaced on the running server process, which restarts Tor with the new
 // address. Requires a live server per PART 31.
-func torImportKeys(configDir, dataDir, keyPath string, yes bool) int {
+func torImportKeys(configDir, dataDir, keyPath string, yes bool, token string) int {
 	if !filepath.IsAbs(keyPath) {
 		fmt.Fprintln(os.Stderr, terminal.StatusIcon(false)+" Key directory path must be absolute")
-		return 1
+		return 65
 	}
 	info, err := os.Stat(keyPath)
-	if err != nil || !info.IsDir() {
+	if err != nil {
 		fmt.Fprintln(os.Stderr, terminal.StatusIcon(false)+" Key directory is unavailable")
-		return 1
+		return 66
+	}
+	if !info.IsDir() {
+		fmt.Fprintln(os.Stderr, terminal.StatusIcon(false)+" Key path must be a directory")
+		return 65
 	}
 	if !confirmTorAction(configDir, dataDir, "cli.tor.confirm_import", yes) {
 		return 1
@@ -635,13 +831,12 @@ func torImportKeys(configDir, dataDir, keyPath string, yes bool) int {
 		return 1
 	}
 
-	data, err := torControlRequest(http.MethodPost, addr, "/server/tor/import-keys", map[string]interface{}{
+	data, err := torControlRequest(http.MethodPost, addr, "/server/tor/import-keys", token, map[string]interface{}{
 		"path":    keyPath,
 		"confirm": true,
 	})
 	if err != nil {
-		fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Failed to import keys: %v\n", err)
-		return 1
+		return torControlFailure(err, "failed to import keys")
 	}
 
 	onion, _ := data["onion_address"].(string)

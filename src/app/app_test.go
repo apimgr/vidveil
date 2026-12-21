@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/user"
 	"path/filepath"
 	"reflect"
@@ -939,6 +940,38 @@ func TestRunReturnsUsageExitCodeForInvalidServiceCommand(t *testing.T) {
 			cfg := *config.DefaultAppConfig()
 			cfg.Runtime.TestMode = true
 			cfg.Runtime.Command = []string{"--service", command}
+			err := Run(context.Background(), cfg)
+			var exitErr ExitError
+			if !errors.As(err, &exitErr) {
+				t.Fatalf("Run error = %v, want ExitError", err)
+			}
+			if exitErr.Code != 2 {
+				t.Fatalf("exit code = %d, want usage exit code 2", exitErr.Code)
+			}
+		})
+	}
+}
+
+func TestRunReturnsUsageExitCodeForInvalidMaintenanceCommand(t *testing.T) {
+	cfg := *config.DefaultAppConfig()
+	cfg.Runtime.TestMode = true
+	cfg.Runtime.Command = []string{"--maintenance", "unsupported"}
+	err := Run(context.Background(), cfg)
+	var exitErr ExitError
+	if !errors.As(err, &exitErr) {
+		t.Fatalf("Run error = %v, want ExitError", err)
+	}
+	if exitErr.Code != 2 {
+		t.Fatalf("exit code = %d, want usage exit code 2", exitErr.Code)
+	}
+}
+
+func TestRunReturnsUsageExitCodeForInvalidShellCommand(t *testing.T) {
+	for _, command := range [][]string{{"--shell", "unsupported"}, {"--shell", "init", "unsupported"}} {
+		t.Run(strings.Join(command, " "), func(t *testing.T) {
+			cfg := *config.DefaultAppConfig()
+			cfg.Runtime.TestMode = true
+			cfg.Runtime.Command = command
 			err := Run(context.Background(), cfg)
 			var exitErr ExitError
 			if !errors.As(err, &exitErr) {
@@ -1944,6 +1977,78 @@ func TestPrintHelp_ContainsApplicableExitCodesAtEnd(t *testing.T) {
 	}
 	if !strings.HasSuffix(strings.TrimSpace(out), "78  configuration cannot be used") {
 		t.Fatalf("server exit-code block must end the help text:\n%s", out)
+	}
+}
+
+func TestServiceHelpListsPermissionExitCode(t *testing.T) {
+	out := captureStdout(printServiceHelpExitCodes)
+	if !strings.Contains(out, "77  permission denied or authentication failed") {
+		t.Fatalf("service help exit-code block = %q, want permission exit code", out)
+	}
+	if !strings.HasSuffix(strings.TrimSpace(out), "77  permission denied or authentication failed") {
+		t.Fatalf("service help exit-code block must end with its last code: %q", out)
+	}
+}
+
+func TestMaintenanceHelpListsInvalidDataExitCode(t *testing.T) {
+	out := captureStdout(printMaintenanceHelpExitCodes)
+	if !strings.Contains(out, "65  invalid input data") || !strings.Contains(out, "77  permission denied or authentication failed") {
+		t.Fatalf("maintenance help exit-code block = %q, want invalid-input and permission exit codes", out)
+	}
+	if !strings.HasSuffix(strings.TrimSpace(out), "77  permission denied or authentication failed") {
+		t.Fatalf("maintenance help exit-code block must end with its last code: %q", out)
+	}
+}
+
+func TestMaintenanceAuthorizationUsesPermissionExitCode(t *testing.T) {
+	if got := maintenanceFailureExitCode(maintenanceAuthorizationError("invalid token")); got != 77 {
+		t.Fatalf("maintenance authorization exit code = %d, want 77", got)
+	}
+	if got := maintenanceFailureExitCode(errors.New("database unavailable")); got != 1 {
+		t.Fatalf("maintenance operation exit code = %d, want 1", got)
+	}
+}
+
+func TestServiceEscalationDenialUsesPermissionExitCode(t *testing.T) {
+	var recovered interface{}
+	func() {
+		defer func() { recovered = recover() }()
+		exitAfterServiceEscalationError(system.NewEscalationDeniedError("privilege escalation denied"))
+	}()
+
+	exit, ok := recovered.(exitRequest)
+	if !ok || exit.code != 77 {
+		t.Fatalf("service permission failure = %#v, want exit code 77", recovered)
+	}
+}
+
+func TestServiceEscalationOperationFailureUsesGeneralExitCode(t *testing.T) {
+	var recovered interface{}
+	func() {
+		defer func() { recovered = recover() }()
+		exitAfterServiceEscalationError(errors.New("elevated service action failed"))
+	}()
+
+	exit, ok := recovered.(exitRequest)
+	if !ok || exit.code != 1 {
+		t.Fatalf("service escalation operation failure = %#v, want exit code 1", recovered)
+	}
+}
+
+func TestServiceChildReservedExitCodeUsesGeneralExitCode(t *testing.T) {
+	commandErr := exec.Command("sh", "-c", "exit 127").Run()
+	if commandErr == nil {
+		t.Fatal("child command unexpectedly succeeded")
+	}
+	var recovered interface{}
+	func() {
+		defer func() { recovered = recover() }()
+		exitAfterServiceEscalationError(commandErr)
+	}()
+
+	exit, ok := recovered.(exitRequest)
+	if !ok || exit.code != 1 {
+		t.Fatalf("reserved child exit = %#v, want general exit code 1", recovered)
 	}
 }
 

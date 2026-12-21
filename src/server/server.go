@@ -1641,14 +1641,15 @@ func (s *Server) responseCacheWriter(w http.ResponseWriter, r *http.Request) htt
 			w.Header().Set("ETag", `"`+version.AssetStamp()+`"`)
 		}
 	} else if strings.HasPrefix(requestPath, "/api/") {
-		publicHealth := requestPath == "/api/v1/server/healthz" &&
-			(r.Method == http.MethodGet || r.Method == http.MethodHead) &&
-			r.Header.Get("Authorization") == "" && len(r.Cookies()) == 0
-		w.Header().Set("Cache-Control", "private, no-store")
-		if publicHealth {
-			w.Header().Set("Cache-Control", "public, max-age=30")
-			w.Header().Add("Vary", "Accept, Accept-Language")
-			targetWriter = &apiCacheResponseWriter{ResponseWriter: w}
+		publicRead := publicCacheableAPIRead(s.appConfig, r)
+		if publicRead {
+			w.Header().Del("Cache-Control")
+		} else {
+			w.Header().Set("Cache-Control", "private, no-store")
+		}
+		targetWriter = &apiCacheResponseWriter{
+			ResponseWriter: w,
+			publicRead:     publicRead,
 		}
 	} else {
 		w.Header().Set("Cache-Control", "no-store, must-revalidate")
@@ -1671,7 +1672,8 @@ func (s *Server) responseCacheWriter(w http.ResponseWriter, r *http.Request) htt
 
 type apiCacheResponseWriter struct {
 	http.ResponseWriter
-	committed bool
+	committed  bool
+	publicRead bool
 }
 
 func (w *apiCacheResponseWriter) WriteHeader(status int) {
@@ -1685,8 +1687,33 @@ func (w *apiCacheResponseWriter) WriteHeader(status int) {
 		strings.Contains(strings.ToLower(w.Header().Get("Cache-Control")), "private") ||
 		strings.Contains(strings.ToLower(w.Header().Get("Cache-Control")), "no-store") {
 		w.Header().Set("Cache-Control", "private, no-store")
+	} else if w.publicRead {
+		w.Header().Set("Cache-Control", "public, max-age=30")
+		w.Header().Add("Vary", "Accept")
+		w.Header().Add("Vary", "User-Agent")
 	}
 	w.ResponseWriter.WriteHeader(status)
+}
+
+func publicCacheableAPIRead(cfg *config.AppConfig, r *http.Request) bool {
+	if cfg == nil || r == nil || (r.Method != http.MethodGet && r.Method != http.MethodHead) ||
+		r.Header.Get("Authorization") != "" {
+		return false
+	}
+	if _, err := r.Cookie(apitoken.OwnerCookieName); err == nil {
+		return false
+	}
+	if _, err := r.Cookie("session_id"); err == nil {
+		return false
+	}
+	base := cfg.APIBasePath()
+	switch r.URL.Path {
+	case base + "/version", base + "/bangs", base + "/bangs/autocomplete", base + "/engines", base + "/stats":
+		return true
+	default:
+		enginePrefix := base + "/engines/"
+		return strings.HasPrefix(r.URL.Path, enginePrefix) && !strings.Contains(strings.TrimPrefix(r.URL.Path, enginePrefix), "/")
+	}
 }
 
 func (w *apiCacheResponseWriter) Write(body []byte) (int, error) {
@@ -3255,7 +3282,21 @@ func parseDuration(s string, defaultVal time.Duration) time.Duration {
 
 // Shutdown gracefully shuts down the server
 func (s *Server) Shutdown(ctx context.Context) error {
-	var err error
+	servers := s.shutdownListenersAndServers()
+	err := shutdownHTTPServers(ctx, servers)
+	if brandingErr := s.shutdownBrandingRefresh(ctx); err == nil {
+		err = brandingErr
+	}
+	s.stopShutdownLimiters()
+	if s.metrics != nil {
+		if flushErr := s.metrics.Close(); flushErr != nil && err == nil {
+			err = fmt.Errorf("persist health request statistics: %w", flushErr)
+		}
+	}
+	return err
+}
+
+func (s *Server) shutdownListenersAndServers() []*http.Server {
 	s.serversMu.Lock()
 	listeners := append([]*reloadableHTTPListener(nil), s.reloadableListeners...)
 	s.serversMu.Unlock()
@@ -3268,6 +3309,11 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		servers = append(servers, s.srv)
 	}
 	s.serversMu.Unlock()
+	return servers
+}
+
+func shutdownHTTPServers(ctx context.Context, servers []*http.Server) error {
+	var err error
 	if len(servers) > 0 {
 		results := make(chan error, len(servers))
 		for _, server := range servers {
@@ -3281,6 +3327,10 @@ func (s *Server) Shutdown(ctx context.Context) error {
 			}
 		}
 	}
+	return err
+}
+
+func (s *Server) shutdownBrandingRefresh(ctx context.Context) error {
 	if s.brandingCancel != nil {
 		s.brandingCancel()
 		done := make(chan struct{})
@@ -3288,23 +3338,19 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		select {
 		case <-done:
 		case <-ctx.Done():
-			if err == nil {
-				err = ctx.Err()
-			}
+			return ctx.Err()
 		}
 	}
+	return nil
+}
+
+func (s *Server) stopShutdownLimiters() {
 	if s.tokenActionLimiter != nil {
 		s.tokenActionLimiter.Stop()
 	}
 	if s.windowLimiter != nil {
 		s.windowLimiter.Stop()
 	}
-	if s.metrics != nil {
-		if flushErr := s.metrics.Close(); flushErr != nil && err == nil {
-			err = fmt.Errorf("persist health request statistics: %w", flushErr)
-		}
-	}
-	return err
 }
 
 // URLNormalizeMiddleware normalizes URLs for consistent routing per AI.md PART 16

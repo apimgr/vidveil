@@ -15,6 +15,7 @@ import (
 	"github.com/apimgr/vidveil/src/common/servertiming"
 	"github.com/apimgr/vidveil/src/common/version"
 	"github.com/apimgr/vidveil/src/config"
+	"github.com/apimgr/vidveil/src/server/service/apitoken"
 	"github.com/apimgr/vidveil/src/server/service/engine"
 	"github.com/apimgr/vidveil/src/server/service/logging"
 	"github.com/apimgr/vidveil/src/server/service/scheduler"
@@ -152,14 +153,32 @@ func TestMiddleware_CacheControl_APIPath(t *testing.T) {
 	rr := httptest.NewRecorder()
 	s.router.ServeHTTP(rr, req)
 	cc := rr.Header().Get("Cache-Control")
-	if rr.Code == http.StatusOK && cc != "public, max-age=30" {
-		t.Errorf("Cache-Control for public API GET want public, max-age=30, got %q", cc)
+	if cc != "private, no-store" {
+		t.Errorf("Cache-Control for API response = %q, want private, no-store", cc)
 	}
-	if rr.Code == http.StatusOK && (!strings.Contains(rr.Header().Get("Vary"), "Accept") || !strings.Contains(rr.Header().Get("Vary"), "Accept-Language")) {
-		t.Errorf("public API response Vary = %q, want Accept and Accept-Language", rr.Header().Get("Vary"))
-	}
-	if rr.Code != http.StatusOK && cc != "private, no-store" {
-		t.Errorf("Cache-Control for API error want private, no-store, got %q", cc)
+}
+
+func TestMiddleware_CacheControl_PublicAPIRoutes(t *testing.T) {
+	s := newTestServer(t)
+	paths := []string{"/version", "/bangs", "/bangs/autocomplete?q=!a", "/engines", "/stats"}
+	for _, path := range paths {
+		for _, method := range []string{http.MethodGet, http.MethodHead} {
+			t.Run(method+" "+path, func(t *testing.T) {
+				req := httptest.NewRequest(method, s.appConfig.APIBasePath()+path, nil)
+				rr := httptest.NewRecorder()
+				s.router.ServeHTTP(rr, req)
+				if rr.Code != http.StatusOK {
+					t.Fatalf("%s %s status = %d, want 200; body=%s", method, path, rr.Code, rr.Body.String())
+				}
+				if got := rr.Header().Get("Cache-Control"); got != "public, max-age=30" {
+					t.Fatalf("%s %s Cache-Control = %q, want public, max-age=30", method, path, got)
+				}
+				vary := strings.Join(rr.Header().Values("Vary"), ",")
+				if !strings.Contains(vary, "Accept") || !strings.Contains(vary, "User-Agent") {
+					t.Fatalf("%s %s Vary = %q, want Accept and User-Agent", method, path, vary)
+				}
+			})
+		}
 	}
 }
 
@@ -167,25 +186,36 @@ func TestMiddleware_CacheControl_APIScope(t *testing.T) {
 	s := newTestServer(t)
 	for _, tc := range []struct {
 		name        string
+		path        string
 		method      string
 		cookie      bool
+		session     bool
 		auth        bool
 		status      int
 		set         bool
 		contentType string
 		want        string
 	}{
-		{name: "cookie", method: http.MethodGet, cookie: true, status: http.StatusOK, want: "private, no-store"},
-		{name: "authorization", method: http.MethodGet, auth: true, status: http.StatusOK, want: "private, no-store"},
-		{name: "not found", method: http.MethodGet, status: http.StatusNotFound, want: "private, no-store"},
-		{name: "sets cookie", method: http.MethodGet, status: http.StatusOK, set: true, want: "private, no-store"},
-		{name: "html representation", method: http.MethodGet, status: http.StatusOK, contentType: "text/html; charset=utf-8", want: "private, no-store"},
-		{name: "write method", method: http.MethodPost, status: http.StatusOK, want: "private, no-store"},
+		{name: "health is dynamic", path: "/api/v1/server/healthz", method: http.MethodGet, status: http.StatusOK, contentType: "application/json", want: "private, no-store"},
+		{name: "eligible public read", path: "/api/v1/version", method: http.MethodGet, status: http.StatusOK, contentType: "application/json", want: "public, max-age=30"},
+		{name: "public autocomplete", path: "/api/v1/bangs/autocomplete?q=!a", method: http.MethodGet, status: http.StatusOK, contentType: "application/json", want: "public, max-age=30"},
+		{name: "public engine stats", path: "/api/v1/stats", method: http.MethodGet, status: http.StatusOK, contentType: "application/json", want: "public, max-age=30"},
+		{name: "public engine details", path: "/api/v1/engines/alpha", method: http.MethodGet, status: http.StatusOK, contentType: "application/json", want: "public, max-age=30"},
+		{name: "owner cookie", path: "/api/v1/version", method: http.MethodGet, cookie: true, status: http.StatusOK, contentType: "application/json", want: "private, no-store"},
+		{name: "session cookie", path: "/api/v1/version", method: http.MethodGet, session: true, status: http.StatusOK, contentType: "application/json", want: "private, no-store"},
+		{name: "authorization", path: "/api/v1/version", method: http.MethodGet, auth: true, status: http.StatusOK, contentType: "application/json", want: "private, no-store"},
+		{name: "not found", path: "/api/v1/version", method: http.MethodGet, status: http.StatusNotFound, contentType: "application/json", want: "private, no-store"},
+		{name: "sets cookie", path: "/api/v1/version", method: http.MethodGet, status: http.StatusOK, set: true, contentType: "application/json", want: "private, no-store"},
+		{name: "html representation", path: "/api/v1/version", method: http.MethodGet, status: http.StatusOK, contentType: "text/html; charset=utf-8", want: "private, no-store"},
+		{name: "write method", path: "/api/v1/version", method: http.MethodPost, status: http.StatusOK, contentType: "application/json", want: "private, no-store"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			req := httptest.NewRequest(tc.method, "/api/v1/server/healthz", nil)
+			req := httptest.NewRequest(tc.method, tc.path, nil)
 			if tc.cookie {
-				req.AddCookie(&http.Cookie{Name: "owner", Value: "present"})
+				req.AddCookie(&http.Cookie{Name: apitoken.OwnerCookieName, Value: "present"})
+			}
+			if tc.session {
+				req.AddCookie(&http.Cookie{Name: "session_id", Value: "present"})
 			}
 			if tc.auth {
 				req.Header.Set("Authorization", "Bearer token")
@@ -201,6 +231,12 @@ func TestMiddleware_CacheControl_APIScope(t *testing.T) {
 			w.WriteHeader(tc.status)
 			if got := rr.Header().Get("Cache-Control"); got != tc.want {
 				t.Fatalf("Cache-Control = %q, want %q", got, tc.want)
+			}
+			if tc.name == "eligible public read" {
+				vary := strings.Join(rr.Header().Values("Vary"), ",")
+				if !strings.Contains(vary, "Accept") || !strings.Contains(vary, "User-Agent") {
+					t.Fatalf("Vary = %q, want Accept and User-Agent", vary)
+				}
 			}
 		})
 	}

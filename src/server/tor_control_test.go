@@ -7,6 +7,7 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -115,7 +116,7 @@ func (f *fakeTorControl) Restart(ctx context.Context) error { return f.restartEr
 // newTestServerWithTorControl builds a bare Server with only the fields the
 // Tor control handlers touch, plus a mounted chi router carrying the routes.
 func newTestServerWithTorControl(tc TorControl) (*Server, *chi.Mux) {
-	s := &Server{torControl: tc}
+	s := &Server{torControl: tc, operatorTokenHash: sha256.Sum256([]byte("test-operator-token")), operatorTokenSet: true}
 	r := chi.NewRouter()
 	s.registerTorControlRoutes(r)
 	return s, r
@@ -127,6 +128,7 @@ func doLoopback(r *chi.Mux, method, path, body string) *httptest.ResponseRecorde
 		req.Header.Set("Content-Type", "application/json")
 	}
 	req.RemoteAddr = "127.0.0.1:54321"
+	req.Header.Set("Authorization", "Bearer test-operator-token")
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, req)
 	return rec
@@ -184,6 +186,29 @@ func TestRegisterTorControlRoutes_NonLoopbackIs404(t *testing.T) {
 	}
 }
 
+func TestRegisterTorControlRoutes_LoopbackRequiresOperatorToken(t *testing.T) {
+	_, router := newTestServerWithTorControl(&fakeTorControl{enabled: true})
+	for _, token := range []string{"", "wrong-token"} {
+		req := httptest.NewRequest(http.MethodGet, "/server/tor/status", nil)
+		req.RemoteAddr = "127.0.0.1:54321"
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotFound {
+			t.Errorf("token %q returned %d, want 404", token, rec.Code)
+		}
+		var envelope struct {
+			OK    bool   `json:"ok"`
+			Error string `json:"error"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &envelope); err != nil || envelope.OK || envelope.Error != "NOT_FOUND" {
+			t.Errorf("token %q response = %q, want canonical NOT_FOUND envelope", token, rec.Body.String())
+		}
+	}
+}
+
 func TestRegisterTorControlRoutes_LoopbackReachesHandler(t *testing.T) {
 	_, r := newTestServerWithTorControl(&fakeTorControl{enabled: true})
 	rec := doLoopback(r, http.MethodGet, "/server/tor/status", "")
@@ -205,6 +230,13 @@ func TestTorControlMethodMismatchReturnsNotFound(t *testing.T) {
 		r.ServeHTTP(recorder, request)
 		if recorder.Code != http.StatusNotFound {
 			t.Errorf("remote=%t wrong method returned %d, want 404", remote, recorder.Code)
+		}
+		var envelope struct {
+			OK    bool   `json:"ok"`
+			Error string `json:"error"`
+		}
+		if err := json.Unmarshal(recorder.Body.Bytes(), &envelope); err != nil || envelope.OK || envelope.Error != "NOT_FOUND" {
+			t.Errorf("remote=%t wrong-method response = %q, want canonical NOT_FOUND envelope", remote, recorder.Body.String())
 		}
 	}
 }

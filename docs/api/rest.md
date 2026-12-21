@@ -28,11 +28,16 @@ Errors use:
 }
 ```
 
-Only unauthenticated `GET` and `HEAD /api/v1/server/healthz` JSON and text
-responses may be shared-cacheable. They use a 30-second freshness lifetime and
-vary by `Accept` and `Accept-Language`; responses with a non-200 status or
-`Set-Cookie` are private and not stored. Requests carrying authorization or
-cookies and all other API routes are `private, no-store`.
+Unauthenticated `GET` and `HEAD` requests to the global information reads
+`/api/v1/version`, `/api/v1/bangs`, `/api/v1/bangs/autocomplete`,
+`/api/v1/engines`, `/api/v1/engines/{name}`, and `/api/v1/stats` may be
+shared-cacheable for 30 seconds. Engine detail responses are cacheable only
+when the requested engine exists. Responses vary by `Accept` and `User-Agent`,
+which determine the negotiated representation. Requests carrying an
+authorization header, an owner or session cookie, and responses that set a
+cookie, return a non-200 status, or use another content type are
+`private, no-store`. Health, engine health, search, homepage, preferences, and
+other request-specific responses are also `private, no-store`.
 
 ## Authentication
 

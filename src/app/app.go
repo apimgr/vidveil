@@ -3285,59 +3285,74 @@ func (s *startupExecution) prepareUpdateStep(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if !options.runtimeConfig.TestMode {
-		candidateAttempt := phase.readiness != nil
-		windowsService := runtime.GOOS == "windows" && system.IsWindowsService()
-		phase.applyAttempted = candidateAttempt
-		if !candidateAttempt && !windowsService && startupMayRecoverUpdate() {
-			phase.recovery, err = phase.manager.RecoverPendingUpdateForStartup(phase.attempt)
-			if err != nil {
-				return fmt.Errorf("recover pending update at startup step 7b: %w", err)
-			}
-			if phase.recovery != nil && phase.recovery.RolledBack {
-				if err := phase.manager.RestartAfterUpdate(); err != nil {
-					return fmt.Errorf("restart restored update at startup step 7b: %w", err)
-				}
-				return errors.New("restored update process returned without re-executing")
-			}
-			phase.applyAttempted = true
-			staged, err := startupStagedUpdatePresent(paths.Data)
-			if err != nil {
-				return fmt.Errorf("inspect staged update at startup step 7b: %w", err)
-			}
-			if staged {
-				if err := phase.manager.ApplyStagedUpdateContext(ctx); err != nil {
-					pending, pendingErr := startupPendingUpdatePresent()
-					if pendingErr != nil || pending {
-						return errors.Join(fmt.Errorf("apply staged update at startup step 7b: %w", err), pendingErr)
-					}
-					phase.applyError = err
-				} else {
-					pending, err := startupPendingUpdatePresent()
-					if err != nil {
-						return fmt.Errorf("inspect applied update at startup step 7b: %w", err)
-					}
-					if pending && (!startedElevated || runtime.GOOS == "windows") {
-						if err := phase.manager.RestartAfterUpdate(); err != nil {
-							return fmt.Errorf("restart applied update at startup step 7b: %w", err)
-						}
-						if runtime.GOOS == "windows" {
-							requestExit(0)
-						}
-						return errors.New("updated process returned without re-executing")
-					}
-					requestExit(0)
-				}
-			}
-		}
-	} else {
+	if options.runtimeConfig.TestMode {
 		phase.applyAttempted = true
+	} else if err := recoverOrApplyStartupUpdate(ctx, paths, &phase); err != nil {
+		return err
 	}
 	s.updatePhase = phase
 	if phase.stopReadiness != nil {
 		s.cleanups = append(s.cleanups, phase.stopReadiness)
 	}
 	completed = true
+	return nil
+}
+
+func recoverOrApplyStartupUpdate(ctx context.Context, paths *config.AppPaths, phase *startupUpdatePhase) error {
+	candidateAttempt := phase.readiness != nil
+	windowsService := runtime.GOOS == "windows" && system.IsWindowsService()
+	phase.applyAttempted = candidateAttempt
+	if candidateAttempt || windowsService || !startupMayRecoverUpdate() {
+		return nil
+	}
+
+	var err error
+	phase.recovery, err = phase.manager.RecoverPendingUpdateForStartup(phase.attempt)
+	if err != nil {
+		return fmt.Errorf("recover pending update at startup step 7b: %w", err)
+	}
+	if phase.recovery != nil && phase.recovery.RolledBack {
+		if err := phase.manager.RestartAfterUpdate(); err != nil {
+			return fmt.Errorf("restart restored update at startup step 7b: %w", err)
+		}
+		return errors.New("restored update process returned without re-executing")
+	}
+
+	phase.applyAttempted = true
+	staged, err := startupStagedUpdatePresent(paths.Data)
+	if err != nil {
+		return fmt.Errorf("inspect staged update at startup step 7b: %w", err)
+	}
+	if staged {
+		return applyStartupStagedUpdate(ctx, phase)
+	}
+	return nil
+}
+
+func applyStartupStagedUpdate(ctx context.Context, phase *startupUpdatePhase) error {
+	if err := phase.manager.ApplyStagedUpdateContext(ctx); err != nil {
+		pending, pendingErr := startupPendingUpdatePresent()
+		if pendingErr != nil || pending {
+			return errors.Join(fmt.Errorf("apply staged update at startup step 7b: %w", err), pendingErr)
+		}
+		phase.applyError = err
+		return nil
+	}
+
+	pending, err := startupPendingUpdatePresent()
+	if err != nil {
+		return fmt.Errorf("inspect applied update at startup step 7b: %w", err)
+	}
+	if pending && (!startedElevated || runtime.GOOS == "windows") {
+		if err := phase.manager.RestartAfterUpdate(); err != nil {
+			return fmt.Errorf("restart applied update at startup step 7b: %w", err)
+		}
+		if runtime.GOOS == "windows" {
+			requestExit(0)
+		}
+		return errors.New("updated process returned without re-executing")
+	}
+	requestExit(0)
 	return nil
 }
 
@@ -3820,7 +3835,7 @@ Examples:
 		requestExit(0)
 	default:
 		fmt.Fprintf(os.Stderr, "Unknown --shell command: %s\nUsage: --shell [completions|init|--help] [SHELL]\n", subCmd)
-		requestExit(1)
+		requestExit(2)
 	}
 }
 
@@ -4009,7 +4024,7 @@ func printInit(shell, binaryName string) {
 		fmt.Printf("Invoke-Expression (& %s --shell completions powershell)\n", binaryName)
 	default:
 		fmt.Fprintf(os.Stderr, "Unsupported shell: %s\n", shell)
-		requestExit(1)
+		requestExit(2)
 	}
 }
 
@@ -4116,8 +4131,7 @@ func handleServiceCommand(cmd, configDir, dataDir, language string) {
 		switch cmd {
 		case "start", "stop", "restart", "reload", "--disable":
 			if err := system.HandleEscalation(serviceText(locale, "cli.service.managing_system"), locale); err != nil {
-				fmt.Fprintln(os.Stderr, err)
-				requestExit(1)
+				exitAfterServiceEscalationError(err)
 			}
 		}
 	}
@@ -4193,8 +4207,7 @@ func uninstallService(locale string, svc *svcmgr.ServiceManager) {
 	}
 	if !system.IsElevated() && svc.SystemServiceInstalled() {
 		if err := system.HandleEscalation(serviceText(locale, "cli.service.managing_system"), locale); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			requestExit(1)
+			exitAfterServiceEscalationError(err)
 		}
 	}
 	fmt.Println(serviceText(locale, "cli.service.uninstalling"))
@@ -4238,6 +4251,19 @@ func printServiceHelp(locale string, svc *svcmgr.ServiceManager, binaryName stri
 	printServiceHelpCommands(locale, binaryName)
 	printServiceHelpStatus(locale, svc)
 	printServiceHelpManagers(locale)
+	printServiceHelpExitCodes()
+}
+
+func exitAfterServiceEscalationError(err error) {
+	fmt.Fprintln(os.Stderr, err)
+	if system.IsEscalationDenied(err) {
+		requestExit(77)
+	}
+	requestExit(1)
+}
+
+func printServiceHelpExitCodes() {
+	fmt.Print("\nExit Codes (codes above 2 this command can return):\n77  permission denied or authentication failed\n")
 }
 
 func printServiceHelpCommands(locale, binaryName string) {
@@ -4878,12 +4904,32 @@ func handleMaintenanceAction(command, arg, configDir, dataDir string) {
 	fmt.Fprintln(os.Stderr, terminal.StatusIcon(false)+" "+err.Error())
 	switch command {
 	case "security":
-		requestExit(securityExitCode(err))
+		requestExit(maintenanceActionExitCode(command, err))
 	case "email":
-		requestExit(emailExitCode(err))
+		requestExit(maintenanceActionExitCode(command, err))
 	default:
-		requestExit(1)
+		requestExit(maintenanceFailureExitCode(err))
 	}
+}
+
+func maintenanceActionExitCode(command string, err error) int {
+	if errors.Is(err, errMaintenanceAuthorization) {
+		return 77
+	}
+	if command == "security" {
+		return securityExitCode(err)
+	}
+	if command == "email" {
+		return emailExitCode(err)
+	}
+	return 1
+}
+
+func maintenanceFailureExitCode(err error) int {
+	if errors.Is(err, errMaintenanceAuthorization) {
+		return 77
+	}
+	return 1
 }
 
 func handleMaintenanceMode(arg, configDir, dataDir, binaryName string) {
@@ -4893,7 +4939,7 @@ func handleMaintenanceMode(arg, configDir, dataDir, binaryName string) {
 	}
 	if err := authorizeSensitiveOperation(configDir, dataDir); err != nil {
 		fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" %v\n", err)
-		requestExit(1)
+		requestExit(maintenanceFailureExitCode(err))
 	}
 	paths := config.GetAppPaths(configDir, dataDir)
 	if err := config.SetServerMode(filepath.Join(paths.Config, "server.yml"), arg); err != nil {
@@ -4916,13 +4962,13 @@ func handleMaintenanceSetupCommand(arg, configDir, dataDir, binaryName string) {
 
 func handleMaintenanceCompliance(arg, configDir, dataDir, binaryName string) {
 	if arg != "" && arg != "report" {
-		fmt.Printf(terminal.StatusIcon(false)+" Unknown compliance action: %s\n", arg)
-		fmt.Printf("   Usage: %s --maintenance compliance report\n", binaryName)
-		requestExit(1)
+		fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Unknown compliance action: %s\n", arg)
+		fmt.Fprintf(os.Stderr, "   Usage: %s --maintenance compliance report\n", binaryName)
+		requestExit(2)
 	}
 	if err := authorizeSensitiveOperation(configDir, dataDir); err != nil {
 		fmt.Fprintln(os.Stderr, terminal.StatusIcon(false)+" "+err.Error())
-		requestExit(1)
+		requestExit(maintenanceFailureExitCode(err))
 	}
 	appConfig, _, err := config.LoadAppConfig(configDir, dataDir)
 	if err != nil {
@@ -4942,9 +4988,9 @@ func handleMaintenanceCompliance(arg, configDir, dataDir, binaryName string) {
 }
 
 func unknownMaintenanceCommand(cmd, binaryName string) {
-	fmt.Printf(terminal.StatusIcon(false)+" Unknown maintenance command: %s\n", cmd)
-	fmt.Printf("\nUsage: %s --maintenance [backup|restore|update|mode|setup|pgp|security|secret|token|data|compliance|scheduler|email|tor|--help]\n\nRun '%s --maintenance --help' for detailed help.\n", binaryName, binaryName)
-	requestExit(1)
+	fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Unknown maintenance command: %s\n", cmd)
+	fmt.Fprintf(os.Stderr, "\nUsage: %s --maintenance [backup|restore|update|mode|setup|pgp|security|secret|token|data|compliance|scheduler|email|tor|--help]\n\nRun '%s --maintenance --help' for detailed help.\n", binaryName, binaryName)
+	requestExit(2)
 }
 
 const maintenanceHelpText = `Maintenance Commands:
@@ -5009,7 +5055,12 @@ func printMaintenanceHelp(binaryName string) {
 		binaryName, binaryName, binaryName, binaryName, binaryName, binaryName,
 		binaryName, binaryName, binaryName, binaryName, binaryName, binaryName, binaryName,
 		binaryName, binaryName, binaryName, binaryName)
+	printMaintenanceHelpExitCodes()
 	requestExit(0)
+}
+
+func printMaintenanceHelpExitCodes() {
+	fmt.Print("\nExit Codes (codes above 2 this command can return):\n65  invalid input data              77  permission denied or authentication failed\n")
 }
 
 func handleMaintenanceBackup(arg, configDir, dataDir string, maint *maintenance.MaintenanceManager) {
@@ -5087,7 +5138,7 @@ func handleMaintenanceRestore(arg, configDir, dataDir string, maint *maintenance
 
 func reportMaintenanceRestoreError(format string, err error) {
 	fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+format+"\n", err)
-	requestExit(1)
+	requestExit(maintenanceFailureExitCode(err))
 }
 
 func confirmMaintenanceRestore(arg string) bool {
@@ -5317,7 +5368,7 @@ func handlePGPMaintenance(arg, configDir, dataDir string) {
 func runAuthorizedPGPAction(configDir, dataDir string, action func()) {
 	if err := authorizeSensitiveOperation(configDir, dataDir); err != nil {
 		fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" %v\n", err)
-		requestExit(1)
+		requestExit(maintenanceFailureExitCode(err))
 	}
 	action()
 }
@@ -5359,9 +5410,9 @@ func pgpField(fields []string, index int) string {
 }
 
 func unknownPGPAction(action string) {
-	fmt.Printf(terminal.StatusIcon(false)+" Unknown pgp action: %q\n", action)
-	fmt.Printf("   Usage: %s --maintenance pgp [generate|rotate|publish|export <public|private> [path]|import <file>|delete]\n", filepath.Base(os.Args[0]))
-	requestExit(1)
+	fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Unknown pgp action: %q\n", action)
+	fmt.Fprintf(os.Stderr, "   Usage: %s --maintenance pgp [generate|rotate|publish|export <public|private> [path]|import <file>|delete]\n", filepath.Base(os.Args[0]))
+	requestExit(2)
 }
 
 // pgpGenerate generates the project security keypair and reports the result,
@@ -6467,6 +6518,12 @@ func databaseHasNoSettings(db *database.AppDatabase) (bool, error) {
 	return count == 0, nil
 }
 
+var errMaintenanceAuthorization = errors.New("maintenance authorization denied")
+
+func maintenanceAuthorizationError(reason string) error {
+	return fmt.Errorf("%w: %s", errMaintenanceAuthorization, reason)
+}
+
 // authorizeRestore enforces AI.md PART 5 "Sensitive Operations" restore
 // authorization flow:
 //   - Empty database (first run) -> allowed, nothing to protect
@@ -6507,12 +6564,15 @@ func authorizeViaOperatorToken(configDir, dataDir, prompt string) error {
 	// read, so the check below would have nothing to compare against. Treat it
 	// as unauthorized rather than silently falling through to a default path.
 	if configDir == "" {
-		return fmt.Errorf("requires administrator authorization: no config directory to verify the operator token")
+		return maintenanceAuthorizationError("requires administrator authorization: no config directory to verify the operator token")
 	}
 
 	currentUser, err := user.Current()
-	if err != nil || currentUser.Username != "vidveil" {
-		return fmt.Errorf("requires administrator authorization\n   Run as root or provide the operator token")
+	if err != nil {
+		return fmt.Errorf("resolve current user for authorization: %w", err)
+	}
+	if currentUser.Username != "vidveil" {
+		return maintenanceAuthorizationError("requires administrator authorization\n   Run as root or provide the operator token")
 	}
 
 	appConfig, _, err := config.LoadAppConfig(configDir, dataDir)
@@ -6520,14 +6580,14 @@ func authorizeViaOperatorToken(configDir, dataDir, prompt string) error {
 		return fmt.Errorf("failed to load configuration: %w", err)
 	}
 	if appConfig.Server.Token == "" {
-		return fmt.Errorf("requires administrator authorization: no operator token configured")
+		return maintenanceAuthorizationError("requires administrator authorization: no operator token configured")
 	}
 
 	token := promptPassword(prompt)
 	sum := sha256.Sum256([]byte(token))
 	expected := sha256.Sum256([]byte(appConfig.Server.Token))
 	if subtle.ConstantTimeCompare(sum[:], expected[:]) != 1 {
-		return fmt.Errorf("invalid operator token")
+		return maintenanceAuthorizationError("invalid operator token")
 	}
 	return nil
 }

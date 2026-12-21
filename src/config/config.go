@@ -3319,6 +3319,16 @@ func PeekServerStartupSettings(configPath string, systemMode ...bool) ServerStar
 		return settings
 	}
 	root := document.Content[0]
+	settings = readStartupDirectoryAndUpdateSettings(root)
+	settings = readStartupServerSettings(root, settings)
+	if len(systemMode) > 0 && systemMode[0] {
+		settings = readStartupAuditSettings(root, settings)
+	}
+	return settings
+}
+
+func readStartupDirectoryAndUpdateSettings(root *yaml.Node) ServerStartupPeek {
+	var settings ServerStartupPeek
 	settings.DataDir = startupConfigDirectory(root, "data")
 	settings.CacheDir = startupConfigDirectory(root, "cache")
 	settings.LogDir = startupConfigDirectory(root, "log")
@@ -3328,6 +3338,10 @@ func PeekServerStartupSettings(configPath string, systemMode ...bool) ServerStar
 			settings.UpdateBranch = value.Value
 		}
 	}
+	return settings
+}
+
+func readStartupServerSettings(root *yaml.Node, settings ServerStartupPeek) ServerStartupPeek {
 	serverNode := startupConfigValue(root, "server")
 	if serverNode == nil || serverNode.Kind != yaml.MappingNode {
 		return settings
@@ -3347,10 +3361,10 @@ func PeekServerStartupSettings(configPath string, systemMode ...bool) ServerStar
 			settings.PIDFileSet = true
 		}
 	}
-	isSystemMode := len(systemMode) > 0 && systemMode[0]
-	if !isSystemMode {
-		return settings
-	}
+	return settings
+}
+
+func readStartupAuditSettings(root *yaml.Node, settings ServerStartupPeek) ServerStartupPeek {
 	logNode := startupConfigValue(root, "log")
 	auditNode := startupConfigValue(logNode, "audit")
 	if value := startupConfigValue(auditNode, "group"); value != nil && value.Kind == yaml.ScalarNode {
@@ -6635,6 +6649,14 @@ func preserveRestartRequiredSettings(current, next *AppConfig) []string {
 }
 
 func preserveServerRestartSettings(current, next *AppConfig, reasons []string) []string {
+	reasons = preserveServerIdentitySettings(current, next, reasons)
+	reasons = preserveServerSSLSettings(current, next, reasons)
+	reasons = preserveServerStorageSettings(current, next, reasons)
+	reasons = preserveServerServiceSettings(current, next, reasons)
+	return preserveServerAuditSettings(current, next, reasons)
+}
+
+func preserveServerIdentitySettings(current, next *AppConfig, reasons []string) []string {
 	if next.Server.Mode != current.Server.Mode {
 		next.Server.Mode = current.Server.Mode
 		reasons = append(reasons, "server.mode")
@@ -6647,6 +6669,10 @@ func preserveServerRestartSettings(current, next *AppConfig, reasons []string) [
 		next.Server.Address = current.Server.Address
 		reasons = append(reasons, "server.address")
 	}
+	return reasons
+}
+
+func preserveServerSSLSettings(current, next *AppConfig, reasons []string) []string {
 	if next.Server.SSL.Enabled != current.Server.SSL.Enabled {
 		next.Server.SSL.Enabled = current.Server.SSL.Enabled
 		reasons = append(reasons, "ssl.enabled")
@@ -6663,10 +6689,18 @@ func preserveServerRestartSettings(current, next *AppConfig, reasons []string) [
 		next.Server.SSL.MinVersion = current.Server.SSL.MinVersion
 		reasons = append(reasons, "ssl.min_version")
 	}
+	return reasons
+}
+
+func preserveServerStorageSettings(current, next *AppConfig, reasons []string) []string {
 	if next.Server.Database != current.Server.Database {
 		next.Server.Database = current.Server.Database
 		reasons = append(reasons, "db")
 	}
+	return reasons
+}
+
+func preserveServerServiceSettings(current, next *AppConfig, reasons []string) []string {
 	if next.Server.Daemonize != current.Server.Daemonize {
 		next.Server.Daemonize = current.Server.Daemonize
 		reasons = append(reasons, "server.daemonize")
@@ -6675,6 +6709,10 @@ func preserveServerRestartSettings(current, next *AppConfig, reasons []string) [
 		next.Server.PIDFile = current.Server.PIDFile
 		reasons = append(reasons, "server.pid")
 	}
+	return reasons
+}
+
+func preserveServerAuditSettings(current, next *AppConfig, reasons []string) []string {
 	if next.Server.Logs.Audit.Group != current.Server.Logs.Audit.Group {
 		next.Server.Logs.Audit.Group = current.Server.Logs.Audit.Group
 		reasons = append(reasons, "log.audit.group")

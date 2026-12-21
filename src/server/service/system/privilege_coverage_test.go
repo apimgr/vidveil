@@ -69,6 +69,43 @@ func TestRequestEscalationNoninteractiveDoesNotExecute(t *testing.T) {
 	if called {
 		t.Fatal("requestEscalation() executed an elevation attempt non-interactively")
 	}
+	if !IsEscalationDenied(err) {
+		t.Fatalf("requestEscalation() error = %v, want an escalation-denied error", err)
+	}
+}
+
+func TestIsElevationAuthenticationFailure(t *testing.T) {
+	for _, test := range []struct {
+		command string
+		stderr  string
+		want    bool
+	}{
+		{command: "sudo", stderr: "sudo: a password is required", want: true},
+		{command: "sudo", stderr: "sudo: 1 incorrect password attempt", want: true},
+		{command: "doas", stderr: "doas: Authentication failed", want: true},
+		{command: "su", stderr: "su: Authentication failure", want: true},
+		{command: "pkexec", stderr: "==== AUTHENTICATION FAILED ====", want: true},
+		{command: "pkexec", stderr: "Error executing command as another user: Not authorized", want: true},
+		{command: "pkexec", stderr: "vidveil: authentication failed", want: false},
+		{command: "pkexec", stderr: "vidveil: not authorized to stop service", want: false},
+		{command: "sudo", stderr: "vidveil: service could not be stopped", want: false},
+		{command: "sudo", stderr: "sudo: child process exited with status 1", want: false},
+		{command: "su", stderr: "service action failed", want: false},
+		{command: "pkexec", stderr: "vidveil: service action failed", want: false},
+	} {
+		if got := isElevationAuthenticationFailure(test.command, test.stderr); got != test.want {
+			t.Errorf("isElevationAuthenticationFailure(%q, %q) = %t, want %t", test.command, test.stderr, got, test.want)
+		}
+	}
+}
+
+func TestIsOSAScriptConsentDenial(t *testing.T) {
+	if !isOSAScriptConsentDenial("execution error: User canceled. (-128)") {
+		t.Fatal("cancelled administrator prompt was not recognized")
+	}
+	if isOSAScriptConsentDenial("execution error: service command failed") {
+		t.Fatal("service operation failure was recognized as a cancelled prompt")
+	}
 }
 
 // ── IsRunningAsRoot / IsRunningInContainer / DetectServiceManager ─────────────

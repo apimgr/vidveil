@@ -73,13 +73,10 @@ func isLoopbackPeer(r *http.Request) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-// requireLoopback wraps an internal control handler so any request whose
-// TCP peer is not loopback gets a 404 (never 403 — the endpoint must not
-// be discoverable, per AI.md PART 31).
-func requireLoopback(next http.HandlerFunc) http.HandlerFunc {
+func (s *Server) requireTorControlAuthorization(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !isLoopbackPeer(r) {
-			http.NotFound(w, r)
+		if !isLoopbackPeer(r) || !s.isBearerOperatorToken(r) {
+			handler.SendLocalizedError(w, r, "NOT_FOUND", "error.not_found")
 			return
 		}
 		next(w, r)
@@ -89,24 +86,24 @@ func requireLoopback(next http.HandlerFunc) http.HandlerFunc {
 // registerTorControlRoutes mounts the internal, loopback-gated Tor control
 // channel used exclusively by the `{project_name} tor ...` CLI subcommand
 // (src/tor_cli.go) to reach the server-owned Tor process. Unlike
-// registerDebugRoutes, these routes are ALWAYS registered — gating happens
-// per-request via requireLoopback, not via conditional registration —
+// registerDebugRoutes, these routes are ALWAYS registered — authorization
+// happens per request via loopback and operator-token checks —
 // since the CLI must be able to reach them whenever the server is up.
 // Never under /api/{api_version}/**, never in OpenAPI/GraphQL/well-known,
 // never advertised via FeaturesInfo (AI.md PART 31).
 func (s *Server) registerTorControlRoutes(r chi.Router) {
 	r.Route("/server/tor", func(r chi.Router) {
 		r.MethodNotAllowed(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			http.NotFound(w, r)
+			handler.SendLocalizedError(w, r, "NOT_FOUND", "error.not_found")
 		}))
-		r.Get("/status", requireLoopback(s.handleTorControlStatus))
-		r.Post("/validate", requireLoopback(s.handleTorControlValidate))
-		r.Post("/restart", requireLoopback(s.handleTorControlRestart))
-		r.Post("/regenerate", requireLoopback(s.handleTorControlRegenerate))
-		r.Post("/vanity/start", requireLoopback(s.handleTorControlVanityStart))
-		r.Post("/vanity/stop", requireLoopback(s.handleTorControlVanityStop))
-		r.Post("/vanity/apply", requireLoopback(s.handleTorControlVanityApply))
-		r.Post("/import-keys", requireLoopback(s.handleTorControlImportKeys))
+		r.Get("/status", s.requireTorControlAuthorization(s.handleTorControlStatus))
+		r.Post("/validate", s.requireTorControlAuthorization(s.handleTorControlValidate))
+		r.Post("/restart", s.requireTorControlAuthorization(s.handleTorControlRestart))
+		r.Post("/regenerate", s.requireTorControlAuthorization(s.handleTorControlRegenerate))
+		r.Post("/vanity/start", s.requireTorControlAuthorization(s.handleTorControlVanityStart))
+		r.Post("/vanity/stop", s.requireTorControlAuthorization(s.handleTorControlVanityStop))
+		r.Post("/vanity/apply", s.requireTorControlAuthorization(s.handleTorControlVanityApply))
+		r.Post("/import-keys", s.requireTorControlAuthorization(s.handleTorControlImportKeys))
 	})
 }
 

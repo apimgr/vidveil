@@ -88,7 +88,7 @@ func HandleEscalation(action string, locales ...string) error {
 	}
 
 	if !canEscalate() {
-		return errors.New(strings.ReplaceAll(i18n.Translate(locale, "cli.privilege.unavailable"), "{action}", action))
+		return escalationDeniedError(strings.ReplaceAll(i18n.Translate(locale, "cli.privilege.unavailable"), "{action}", action))
 	}
 
 	desktopAvailable := hasInteractiveDesktop()
@@ -96,7 +96,7 @@ func HandleEscalation(action string, locales ...string) error {
 		return execElevated(os.Args)
 	}
 	if !shouldUseConsoleRunAsFallback(desktopAvailable, hasInteractiveConsole()) {
-		return errors.New("privilege elevation requires an interactive desktop or console")
+		return escalationDeniedError("privilege elevation requires an interactive desktop or console")
 	}
 
 	// User CAN escalate - ask and re-exec with elevated privileges
@@ -108,7 +108,7 @@ func HandleEscalation(action string, locales ...string) error {
 	}
 	response = strings.TrimSpace(strings.ToLower(response))
 	if response != "" && response != "y" && response != "yes" {
-		return errors.New(i18n.Translate(locale, "cli.privilege.declined"))
+		return escalationDeniedError(i18n.Translate(locale, "cli.privilege.declined"))
 	}
 
 	// Re-execute with elevated privileges via UAC
@@ -127,26 +127,38 @@ func execElevated(args []string) error {
 	}
 	desktopAvailable := hasInteractiveDesktop()
 	if desktopAvailable {
-		argStr := windows.ComposeCommandLine(args[1:])
-		verbPtr, _ := syscall.UTF16PtrFromString("runas")
-		exePtr, _ := syscall.UTF16PtrFromString(exe)
-		argPtr, _ := syscall.UTF16PtrFromString(argStr)
-		cwdPtr, _ := syscall.UTF16PtrFromString(cwd)
-		if err := windows.ShellExecute(0, verbPtr, exePtr, argPtr, cwdPtr, windows.SW_NORMAL); err != nil {
-			return fmt.Errorf("UAC elevation failed: %w", err)
-		}
-		os.Exit(0)
+		return executeDesktopElevation(exe, cwd, args)
 	}
 	if !shouldUseConsoleRunAsFallback(desktopAvailable, hasInteractiveConsole()) {
-		return errors.New("privilege elevation requires an interactive desktop or console")
+		return escalationDeniedError("privilege elevation requires an interactive desktop or console")
 	}
+	return executeConsoleRunAs(exe, args)
+}
+
+func executeDesktopElevation(exe, cwd string, args []string) error {
+	argStr := windows.ComposeCommandLine(args[1:])
+	verbPtr, _ := syscall.UTF16PtrFromString("runas")
+	exePtr, _ := syscall.UTF16PtrFromString(exe)
+	argPtr, _ := syscall.UTF16PtrFromString(argStr)
+	cwdPtr, _ := syscall.UTF16PtrFromString(cwd)
+	if err := windows.ShellExecute(0, verbPtr, exePtr, argPtr, cwdPtr, windows.SW_NORMAL); err != nil {
+		if errors.Is(err, windows.ERROR_CANCELLED) {
+			return escalationDeniedError("UAC elevation was declined")
+		}
+		return fmt.Errorf("UAC elevation failed: %w", err)
+	}
+	os.Exit(0)
+	return nil
+}
+
+func executeConsoleRunAs(exe string, args []string) error {
 	fmt.Print("UAC is unavailable. Use the runas console fallback? [y/N]: ")
 	var response string
 	if _, err := fmt.Scanln(&response); err != nil {
 		return fmt.Errorf("read runas fallback choice: %w", err)
 	}
 	if response = strings.ToLower(strings.TrimSpace(response)); response != "y" && response != "yes" {
-		return errors.New("runas console fallback declined")
+		return escalationDeniedError("runas console fallback declined")
 	}
 	fmt.Print("Target account name: ")
 	var account string

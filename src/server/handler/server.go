@@ -2098,6 +2098,21 @@ func builtinTermsContent(h *ServerHandler, r *http.Request) string {
 // duplicated locally rather than shared to avoid an import cycle (package
 // server already imports package handler).
 func writeGuaranteedErrorPage(w http.ResponseWriter, r *http.Request, status int, titleMessage ...string) {
+	title, message := guaranteedErrorText(status, titleMessage)
+	accept := r.Header.Get("Accept")
+	wantsJSON := strings.HasPrefix(r.URL.Path, "/api/") || strings.Contains(accept, "application/json")
+	if wantsJSON {
+		writeGuaranteedJSONError(w, status, message)
+		return
+	}
+	if strings.Contains(accept, "text/plain") {
+		writeGuaranteedTextError(w, status, title, message)
+		return
+	}
+	writeGuaranteedHTMLError(w, status, title, message)
+}
+
+func guaranteedErrorText(status int, titleMessage []string) (string, string) {
 	title := http.StatusText(status)
 	if title == "" {
 		title = "Server Error"
@@ -2112,45 +2127,52 @@ func writeGuaranteedErrorPage(w http.ResponseWriter, r *http.Request, status int
 	if len(titleMessage) > 1 && titleMessage[1] != "" {
 		message = titleMessage[1]
 	}
-	accept := r.Header.Get("Accept")
-	wantsJSON := strings.HasPrefix(r.URL.Path, "/api/") || strings.Contains(accept, "application/json")
-	if wantsJSON {
-		code := CodeServerError
-		switch status {
-		case http.StatusBadRequest:
-			code = CodeBadRequest
-		case http.StatusUnauthorized:
-			code = CodeUnauthorized
-		case http.StatusForbidden:
-			code = CodeForbidden
-		case http.StatusNotFound:
-			code = CodeNotFound
-		case http.StatusMethodNotAllowed:
-			code = CodeMethodNotAllowed
-		case http.StatusNotAcceptable:
-			code = CodeNotAcceptable
-		case http.StatusRequestTimeout:
-			code = CodeRequestTimeout
-		case http.StatusRequestEntityTooLarge:
-			code = CodeContentTooLarge
-		case http.StatusUnsupportedMediaType:
-			code = CodeUnsupportedMediaType
-		case http.StatusTooManyRequests:
-			code = CodeRateLimited
-		case http.StatusServiceUnavailable:
-			code = CodeMaintenance
-		}
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		w.WriteHeader(status)
-		_, _ = fmt.Fprintf(w, `{"ok":false,"error":%q,"message":%q,"details":{}}`+"\n", code, message)
-		return
+	return title, message
+}
+
+func writeGuaranteedJSONError(w http.ResponseWriter, status int, message string) {
+	code := guaranteedErrorCode(status)
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_, _ = fmt.Fprintf(w, `{"ok":false,"error":%q,"message":%q,"details":{}}`+"\n", code, message)
+}
+
+func guaranteedErrorCode(status int) string {
+	code := CodeServerError
+	switch status {
+	case http.StatusBadRequest:
+		code = CodeBadRequest
+	case http.StatusUnauthorized:
+		code = CodeUnauthorized
+	case http.StatusForbidden:
+		code = CodeForbidden
+	case http.StatusNotFound:
+		code = CodeNotFound
+	case http.StatusMethodNotAllowed:
+		code = CodeMethodNotAllowed
+	case http.StatusNotAcceptable:
+		code = CodeNotAcceptable
+	case http.StatusRequestTimeout:
+		code = CodeRequestTimeout
+	case http.StatusRequestEntityTooLarge:
+		code = CodeContentTooLarge
+	case http.StatusUnsupportedMediaType:
+		code = CodeUnsupportedMediaType
+	case http.StatusTooManyRequests:
+		code = CodeRateLimited
+	case http.StatusServiceUnavailable:
+		code = CodeMaintenance
 	}
-	if strings.Contains(accept, "text/plain") {
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		w.WriteHeader(status)
-		_, _ = fmt.Fprintf(w, "%d %s: %s\n", status, title, message)
-		return
-	}
+	return code
+}
+
+func writeGuaranteedTextError(w http.ResponseWriter, status int, title, message string) {
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.WriteHeader(status)
+	_, _ = fmt.Fprintf(w, "%d %s: %s\n", status, title, message)
+}
+
+func writeGuaranteedHTMLError(w http.ResponseWriter, status int, title, message string) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
 	_, _ = fmt.Fprintf(w, `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>%d %s</title></head><body><h1>%d %s</h1><p>%s</p></body></html>`,

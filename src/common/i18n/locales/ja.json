@@ -1125,6 +1125,8 @@
   "mcp.error401_cause": "トークンがない、無効、期限切れ、または取り消し済み",
   "mcp.error403_action": "想定されたオリジンから接続し、対象リソースへのアクセスが許可されたトークンを使ってください。",
   "mcp.error403_cause": "オリジンが拒否された、または必要な所有者アクセスがない",
+  "mcp.error404_action": "サーバーに一覧表示されたメソッドを呼び出してください。",
+  "mcp.error404_cause": "不明な JSON-RPC メソッド (-32601)",
   "mcp.error405_action": "MCP リクエストには POST を使用してください。GET と DELETE は利用できません。",
   "mcp.error405_cause": "未対応の HTTP メソッド",
   "mcp.json_heading": "汎用 JSON クライアント設定",

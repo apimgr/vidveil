@@ -284,6 +284,9 @@ Connection instructions are available at `GET /server/help/mcp`; the JSON
 equivalent is `GET /api/{api_version}/server/help/mcp`. The VidVeil-specific examples are configured by
 `page.help.mcp`.
 
+An unknown MCP method returns HTTP `404` with JSON-RPC error code `-32601`.
+Call a method listed by the server's MCP endpoint.
+
 ## Owner token management
 
 The browser token page is `/server/preferences/tokens`. It supports restoring

@@ -200,7 +200,7 @@ func engineRetryConfig() *retry.RetryConfig {
 	return &retry.RetryConfig{
 		MaxAttempts: 3, InitialDelay: 100 * time.Millisecond, MaxDelay: 2 * time.Second,
 		Multiplier: 2.0, Jitter: 0.1,
-		RetryableErrors: []error{retry.ErrTemporary, retry.ErrTimeout, retry.ErrNetworkError, retry.ErrServerError},
+		RetryableErrors: []error{retry.ErrTemporary, retry.ErrTimeout, retry.ErrRateLimit, retry.ErrNetworkError, retry.ErrServerError},
 	}
 }
 
@@ -404,12 +404,16 @@ func (e *BaseEngine) setRequestHeaders(req *http.Request) {
 func (e *BaseEngine) checkResponseStatus(resp *http.Response) error {
 	if resp.StatusCode >= 500 {
 		drainAndClose(resp.Body)
-		return retry.ErrServerError
+		return retry.WithRetryAfter(retry.ErrServerError, resp.Header.Get("Retry-After"))
 	}
 	if resp.StatusCode == http.StatusTooManyRequests {
 		e.recordRateLimit(resp.Header.Get("Retry-After"))
 		drainAndClose(resp.Body)
-		return retry.ErrRateLimit
+		return retry.WithRetryAfter(retry.ErrRateLimit, resp.Header.Get("Retry-After"))
+	}
+	if resp.StatusCode == http.StatusRequestTimeout {
+		drainAndClose(resp.Body)
+		return retry.WithRetryAfter(retry.ErrTimeout, resp.Header.Get("Retry-After"))
 	}
 	if resp.StatusCode >= 400 {
 		e.recordGoneSource(resp.StatusCode)

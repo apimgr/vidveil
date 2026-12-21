@@ -1125,6 +1125,8 @@
   "mcp.error401_cause": "令牌缺失、无效、过期或已撤销",
   "mcp.error403_action": "从预期来源连接，并使用有权访问该资源的令牌。",
   "mcp.error403_cause": "来源被拒绝或令牌缺少所需的所有者权限",
+  "mcp.error404_action": "请调用服务器列出的方法。",
+  "mcp.error404_cause": "未知的 JSON-RPC 方法 (-32601)",
   "mcp.error405_action": "请使用 POST 发送 MCP 请求；不支持 GET 和 DELETE。",
   "mcp.error405_cause": "HTTP 方法不受支持",
   "mcp.json_heading": "通用 JSON 客户端配置",

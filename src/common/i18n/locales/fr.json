@@ -1125,6 +1125,8 @@
   "mcp.error401_cause": "Jeton absent, invalide, expiré ou révoqué",
   "mcp.error403_action": "Connectez-vous depuis l’origine attendue et utilisez un jeton autorisé pour la ressource.",
   "mcp.error403_cause": "Origine refusée ou accès propriétaire requis absent du jeton",
+  "mcp.error404_action": "Appelez une méthode répertoriée par le serveur.",
+  "mcp.error404_cause": "Méthode JSON-RPC inconnue (-32601)",
   "mcp.error405_action": "Envoyez les requêtes MCP avec POST ; GET et DELETE ne sont pas pris en charge.",
   "mcp.error405_cause": "Méthode HTTP non prise en charge",
   "mcp.json_heading": "Configuration générique d’un client JSON",

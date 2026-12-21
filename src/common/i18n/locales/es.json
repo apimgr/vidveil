@@ -1125,6 +1125,8 @@
   "mcp.error401_cause": "Token ausente, no válido, caducado o revocado",
   "mcp.error403_action": "Conéctate desde el origen esperado y usa un token autorizado para el recurso.",
   "mcp.error403_cause": "Origen rechazado o el token no tiene acceso de propietario",
+  "mcp.error404_action": "Llama a un método que aparezca en la lista del servidor.",
+  "mcp.error404_cause": "Método JSON-RPC desconocido (-32601)",
   "mcp.error405_action": "Envía solicitudes MCP con POST; GET y DELETE no son compatibles.",
   "mcp.error405_cause": "Método HTTP no compatible",
   "mcp.json_heading": "Configuración genérica de cliente JSON",

@@ -18,6 +18,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/apimgr/vidveil/src/common/i18n"
 	"github.com/apimgr/vidveil/src/server/service/database"
@@ -335,6 +336,38 @@ func TestIsRetryable_AppError503(t *testing.T) {
 	e := NewAppError(CodeMaintenance, MsgMaintenance)
 	if !IsRetryable(e) {
 		t.Error("IsRetryable(AppError 503) must be true")
+	}
+}
+
+func TestIsRetryable_AppErrorTransientStatuses(t *testing.T) {
+	for _, err := range []*AppError{
+		NewAppError(CodeRequestTimeout, MsgRequestTimeout),
+		NewAppError(CodeRateLimited, MsgRateLimited),
+		{HTTPStatus: http.StatusBadGateway},
+		{HTTPStatus: http.StatusGatewayTimeout},
+	} {
+		if !IsRetryable(err) {
+			t.Errorf("IsRetryable(AppError %d) must be true", err.HTTPStatus)
+		}
+	}
+}
+
+func TestWithRetryHonorsZeroRetryAfter(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	attempts := 0
+	err := WithRetry(ctx, func() error {
+		attempts++
+		if attempts == 1 {
+			return NewAppError(CodeRateLimited, MsgRateLimited).WithRetryAfter("0")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("WithRetry() error = %v", err)
+	}
+	if attempts != 2 {
+		t.Fatalf("WithRetry() attempts = %d, want 2", attempts)
 	}
 }
 

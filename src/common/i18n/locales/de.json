@@ -1125,6 +1125,8 @@
   "mcp.error401_cause": "Token fehlt, ist ungültig, abgelaufen oder widerrufen",
   "mcp.error403_action": "Verbinden Sie sich vom erwarteten Ursprung und verwenden Sie ein für die Ressource autorisiertes Token.",
   "mcp.error403_cause": "Ursprung abgelehnt oder erforderlicher Eigentümerzugriff fehlt",
+  "mcp.error404_action": "Rufen Sie eine vom Server aufgeführte Methode auf.",
+  "mcp.error404_cause": "Unbekannte JSON-RPC-Methode (-32601)",
   "mcp.error405_action": "Senden Sie MCP-Anfragen mit POST; GET und DELETE werden nicht unterstützt.",
   "mcp.error405_cause": "Nicht unterstützte HTTP-Methode",
   "mcp.json_heading": "Allgemeine JSON-Clientkonfiguration",

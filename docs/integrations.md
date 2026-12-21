@@ -142,6 +142,8 @@ locally and do not require the visitor's browser to contact a third-party CDN.
   the client must change owner resources. MCP is always enabled.
 - `/server/help/mcp` explains how to connect and lists public API operations;
   `/api/{api_version}/server/help/mcp` returns its JSON metadata.
+- An unknown MCP method returns HTTP `404` and JSON-RPC error code `-32601`;
+  call a method listed by the server.
 - The generated endpoint guide is available at `/.well-known/llms.txt` and
   `/llms.txt`. See [configuration](configuration.md) for settings.
 

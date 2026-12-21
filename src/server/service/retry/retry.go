@@ -7,8 +7,36 @@ import (
 	"errors"
 	"math"
 	"math/rand"
+	"net/http"
+	"strconv"
+	"strings"
 	"time"
 )
+
+const maxRetryAfterDelay = 30 * time.Second
+
+// RetryAfterError carries a peer's Retry-After value while preserving errors.Is.
+type RetryAfterError struct {
+	Err   error
+	Value string
+}
+
+func (e *RetryAfterError) Error() string {
+	return e.Err.Error()
+}
+
+func (e *RetryAfterError) Unwrap() error {
+	return e.Err
+}
+
+func (e *RetryAfterError) RetryAfter() string {
+	return e.Value
+}
+
+// WithRetryAfter wraps an error with the peer's Retry-After value.
+func WithRetryAfter(err error, value string) error {
+	return &RetryAfterError{Err: err, Value: strings.TrimSpace(value)}
+}
 
 // RetryConfig holds retry configuration
 type RetryConfig struct {
@@ -27,8 +55,7 @@ type RetryConfig struct {
 }
 
 // defaultRetryConfig returns default retry configuration.
-// Only network errors, timeouts, and server errors are retryable by default
-// (AI.md PART 9: never retry a 4xx or a non-idempotent write on transient failure).
+// Only network errors, timeouts, 429 responses and server errors are retryable.
 func defaultRetryConfig() *RetryConfig {
 	return &RetryConfig{
 		MaxAttempts:  5,
@@ -39,6 +66,7 @@ func defaultRetryConfig() *RetryConfig {
 		RetryableErrors: []error{
 			ErrTemporary,
 			ErrTimeout,
+			ErrRateLimit,
 			ErrNetworkError,
 			ErrServerError,
 		},
@@ -94,7 +122,7 @@ func executeWithRetry[T any](ctx context.Context, cfg *RetryConfig, op Operation
 			break
 		}
 
-		delay, err = waitForRetry(ctx, delay, cfg)
+		delay, err = waitForRetry(ctx, delay, cfg, lastErr)
 		if err != nil {
 			return zero, err
 		}
@@ -114,11 +142,15 @@ func executeRetryAttempt[T any](ctx context.Context, op OperationWithResult[T]) 
 	return result, err, false
 }
 
-func waitForRetry(ctx context.Context, delay time.Duration, cfg *RetryConfig) (time.Duration, error) {
+func waitForRetry(ctx context.Context, delay time.Duration, cfg *RetryConfig, lastErr error) (time.Duration, error) {
+	wait := addJitter(delay, cfg.Jitter)
+	if retryAfter, ok := retryAfterDelay(lastErr, time.Now()); ok {
+		wait = retryAfter
+	}
 	select {
 	case <-ctx.Done():
 		return delay, ctx.Err()
-	case <-time.After(addJitter(delay, cfg.Jitter)):
+	case <-time.After(wait):
 	}
 	nextDelay := time.Duration(float64(delay) * cfg.Multiplier)
 	if nextDelay > cfg.MaxDelay {
@@ -127,10 +159,35 @@ func waitForRetry(ctx context.Context, delay time.Duration, cfg *RetryConfig) (t
 	return nextDelay, nil
 }
 
-// isRetryable checks if an error should trigger a retry.
-// If no specific errors are defined, nothing is retried — safe-by-default
-// per AI.md PART 9 (only network errors/timeouts/503 are retryable; never
-// retry a 4xx or a non-idempotent write on transient failure).
+func retryAfterDelay(err error, now time.Time) (time.Duration, bool) {
+	var provider interface{ RetryAfter() string }
+	if !errors.As(err, &provider) || strings.TrimSpace(provider.RetryAfter()) == "" {
+		return 0, false
+	}
+	value := strings.TrimSpace(provider.RetryAfter())
+	if seconds, parseErr := strconv.ParseInt(value, 10, 64); parseErr == nil {
+		if seconds < 0 {
+			return 0, false
+		}
+		if seconds > int64(maxRetryAfterDelay/time.Second) {
+			return maxRetryAfterDelay, true
+		}
+		return time.Duration(seconds) * time.Second, true
+	}
+	if retryAt, parseErr := http.ParseTime(value); parseErr == nil {
+		wait := retryAt.Sub(now)
+		if wait < 0 {
+			wait = 0
+		}
+		if wait > maxRetryAfterDelay {
+			wait = maxRetryAfterDelay
+		}
+		return wait, true
+	}
+	return 0, false
+}
+
+// isRetryable checks whether an error matches the configured retryable errors.
 func isRetryable(err error, retryableErrors []error) bool {
 	if len(retryableErrors) == 0 {
 		return false

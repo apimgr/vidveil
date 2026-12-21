@@ -497,3 +497,11 @@ Started: 2026-12-02
 - [x] Jenkins disposable Docker runs now all set project-scoped random names and disable image health checks. Added a regression that checks each Jenkins Docker run block for both requirements.
 - [x] Current-tree wrapped `make test` passed, including Go tests, 153/153 content-negotiation checks, 80/80 completion checks, and coverage above 60%; the vulnerability scan found 0 reachable vulnerabilities. The direct wrapped `go vet ./... && staticcheck ./...` lint gate passed. GitHub Actions validation and YAML parsing for all Gitea, Forgejo, and GitLab workflow files passed.
 - [ ] Full PART-by-PART alignment, native GUI interaction, and provider CI after the remaining fixes are still open in `TODO.AI.md`.
+
+## Verification Update: 2026-12-21 (retry behavior, MCP help, and current tree)
+
+- [x] Aligned retry handling with current PART 9/32 behavior: server and engine requests now retry configured 408/429/5xx transient statuses, preserve `Retry-After` seconds or HTTP dates, cap peer-provided delays, and retain exponential backoff progression. Added regression tests for retryable statuses and zero-delay headers.
+- [x] Added the required MCP unknown-method troubleshooting row to the server help page in all supported locales; updated REST and integration documentation to describe the 404 response and JSON-RPC `-32601` error.
+- [x] Clarified configuration docs to match startup and hot-reload behavior for unparseable files, last-good versions, invalid settings, and inaccessible required paths. Corrected a stale update-branch comment in an app test.
+- [x] Current-tree verification: wrapped `make test` passed with coverage above 60%, 153/153 content-negotiation checks, 79/79 shell-completion checks, and 0 reachable vulnerabilities; wrapped containerized `golangci-lint run` passed with 0 issues. Strict MkDocs, browser E2E (SSR, no-JavaScript and full browser tiers), tagged GUI package tests, Incus systemd/OpenRC integration, eight-platform debug and release builds, release SHA-256/SHA-512 verification, Docker image build/runtime health, GitHub workflow validation, and Gitea/Forgejo/GitLab workflow YAML parsing all passed.
+- [ ] Exhaustive PARTS 8–22 comparison, native GUI interaction on a supported desktop display, and provider CI after this commit remain open in `TODO.AI.md`.

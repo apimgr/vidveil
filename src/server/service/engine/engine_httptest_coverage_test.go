@@ -621,13 +621,33 @@ func TestBaseEngine_MakeRequest_ServerError_RecordsFailure(t *testing.T) {
 }
 
 func TestBaseEngine_MakeRequest_RateLimit(t *testing.T) {
+	attempts := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Retry-After", "1")
+		attempts++
+		w.Header().Set("Retry-After", "0")
 		w.WriteHeader(http.StatusTooManyRequests)
 	}))
 	t.Cleanup(srv.Close)
 	e := NewBaseEngine("test", "Test", srv.URL, 1, defaultCfg())
 	_, _ = e.MakeRequest(context.Background(), srv.URL+"/limit")
+	if attempts != 3 {
+		t.Fatalf("rate-limited request attempts = %d, want 3", attempts)
+	}
+}
+
+func TestBaseEngine_MakeRequest_RequestTimeoutRetries(t *testing.T) {
+	attempts := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		attempts++
+		w.Header().Set("Retry-After", "0")
+		w.WriteHeader(http.StatusRequestTimeout)
+	}))
+	t.Cleanup(srv.Close)
+	e := NewBaseEngine("test", "Test", srv.URL, 1, defaultCfg())
+	_, _ = e.MakeRequest(context.Background(), srv.URL+"/timeout")
+	if attempts != 3 {
+		t.Fatalf("timed-out request attempts = %d, want 3", attempts)
+	}
 }
 
 func TestBaseEngine_MakeRequest_ClientErrorsRecordFailure(t *testing.T) {

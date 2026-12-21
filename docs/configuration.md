@@ -68,9 +68,12 @@ Missing, `null`, or empty values fall through to the next lower layer unless
 the key explicitly defines empty as a real value. Invalid values are ignored;
 one warning names the file, line, and key, and the next lower value applies.
 Values shadowed by an every-start environment variable or command-line flag
-are not validated in the files. An unparseable file is skipped at startup;
-after startup its last good version remains active. Invalid settings do not
-stop startup, except for an unusable `server.yml` or `secrets.yml` file.
+are not validated in the files. An unparseable file is skipped at startup. If
+hot reload rejects an unparseable version, the last good version remains
+active; a file that has never loaded successfully contributes no values.
+Invalid settings do not stop startup. A directory that cannot be created or
+read, or a required private path whose access cannot be restricted, can stop
+startup.
 The keys for which an empty value is meaningful are:
 
 - `server.port`: select and save an unused port in the 64xxx range on first

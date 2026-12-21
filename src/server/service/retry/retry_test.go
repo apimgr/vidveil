@@ -31,8 +31,8 @@ func TestDefaultRetryConfig(t *testing.T) {
 		t.Errorf("Expected Jitter 0.1, got %f", cfg.Jitter)
 	}
 
-	if len(cfg.RetryableErrors) != 4 {
-		t.Errorf("Expected 4 default retryable errors, got %d", len(cfg.RetryableErrors))
+	if len(cfg.RetryableErrors) != 5 {
+		t.Errorf("Expected 5 default retryable errors, got %d", len(cfg.RetryableErrors))
 	}
 }
 
@@ -80,6 +80,57 @@ func TestExecuteWithRetryRetryThenSuccess(t *testing.T) {
 
 	if attempts != 3 {
 		t.Errorf("Expected 3 attempts, got %d", attempts)
+	}
+}
+
+func TestExecuteWithRetryHonorsZeroRetryAfter(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
+	defer cancel()
+	cfg := &RetryConfig{
+		MaxAttempts: 2, InitialDelay: time.Second, MaxDelay: time.Second,
+		Multiplier: 2, Jitter: 0, RetryableErrors: []error{ErrRateLimit},
+	}
+	attempts := 0
+	err := ExecuteWithRetry(ctx, cfg, func() error {
+		attempts++
+		if attempts == 1 {
+			return WithRetryAfter(ErrRateLimit, "0")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("ExecuteWithRetry() error = %v", err)
+	}
+	if attempts != 2 {
+		t.Fatalf("ExecuteWithRetry() attempts = %d, want 2", attempts)
+	}
+}
+
+func TestExecuteWithRetryRetryAfterDoesNotResetBackoff(t *testing.T) {
+	cfg := &RetryConfig{
+		MaxAttempts: 3, InitialDelay: 100 * time.Millisecond, MaxDelay: time.Second,
+		Multiplier: 2, Jitter: 0, RetryableErrors: []error{ErrRateLimit, ErrTemporary},
+	}
+	var secondAttempt, thirdAttempt time.Time
+	attempts := 0
+	err := ExecuteWithRetry(context.Background(), cfg, func() error {
+		attempts++
+		switch attempts {
+		case 1:
+			return WithRetryAfter(ErrRateLimit, "0")
+		case 2:
+			secondAttempt = time.Now()
+			return ErrTemporary
+		default:
+			thirdAttempt = time.Now()
+			return nil
+		}
+	})
+	if err != nil {
+		t.Fatalf("ExecuteWithRetry() error = %v", err)
+	}
+	if got := thirdAttempt.Sub(secondAttempt); got < 180*time.Millisecond {
+		t.Fatalf("wait after Retry-After did not retain exponential backoff: %v, want at least 180ms", got)
 	}
 }
 

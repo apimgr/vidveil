@@ -1125,6 +1125,8 @@
   "mcp.error401_cause": "Missing, invalid, expired, or revoked token",
   "mcp.error403_action": "Connect from the expected origin and use a token authorized for the requested resource.",
   "mcp.error403_cause": "Origin rejected or token lacks the required owner access",
+  "mcp.error404_action": "Call a method listed by the server.",
+  "mcp.error404_cause": "Unknown JSON-RPC method (-32601)",
   "mcp.error405_action": "Send MCP requests with POST; GET and DELETE are not supported.",
   "mcp.error405_cause": "Unsupported HTTP method",
   "mcp.json_heading": "Generic JSON client configuration",

@@ -2540,7 +2540,7 @@ func TestAuthorizeViaOperatorToken_NonServiceUser_Rejected(t *testing.T) {
 }
 
 // TestParseUpdateArgs verifies the shared parser for "--update" and its alias
-// "--maintenance update" per AI.md PART 22: [check|yes|branch {stable|beta|daily}].
+// "--maintenance update" per AI.md PART 22: [check|yes|branch {stable|beta|devel}].
 func TestParseUpdateArgs(t *testing.T) {
 	cases := []struct {
 		name         string

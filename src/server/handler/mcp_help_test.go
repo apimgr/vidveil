@@ -26,6 +26,7 @@ func TestHelpMCPPageRendersResolvedConnectionGuide(t *testing.T) {
 	for _, want := range []string{
 		`id="overview"`, `id="endpoint"`, `id="authentication"`, `id="connect"`,
 		`id="tools"`, `id="limits"`, `id="troubleshooting"`, `id="project"`,
+		`<code>404</code>`, `-32601`,
 		`data-copy="https://vidveil.dev/api/v1/server/mcp"`,
 		`https://vidveil.dev/api/v1/server/mcp`,
 		`https://vidveil.dev/api/mcp`, `https://vidveil.dev/mcp`,

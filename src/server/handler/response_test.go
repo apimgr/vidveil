@@ -343,11 +343,18 @@ func TestIsRetryable_AppErrorTransientStatuses(t *testing.T) {
 	for _, err := range []*AppError{
 		NewAppError(CodeRequestTimeout, MsgRequestTimeout),
 		NewAppError(CodeRateLimited, MsgRateLimited),
-		{HTTPStatus: http.StatusBadGateway},
-		{HTTPStatus: http.StatusGatewayTimeout},
+		{HTTPStatus: http.StatusServiceUnavailable},
 	} {
 		if !IsRetryable(err) {
 			t.Errorf("IsRetryable(AppError %d) must be true", err.HTTPStatus)
+		}
+	}
+}
+
+func TestIsRetryable_AppErrorOtherGatewayErrors(t *testing.T) {
+	for _, status := range []int{http.StatusBadGateway, http.StatusGatewayTimeout} {
+		if IsRetryable(&AppError{HTTPStatus: status}) {
+			t.Errorf("IsRetryable(AppError %d) must be false for server-side retry policy", status)
 		}
 	}
 }

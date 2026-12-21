@@ -612,12 +612,50 @@ func TestBaseEngine_MakeRequestWithMod_WithModifier(t *testing.T) {
 }
 
 func TestBaseEngine_MakeRequest_ServerError_RecordsFailure(t *testing.T) {
+	attempts := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts++
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	t.Cleanup(srv.Close)
 	e := NewBaseEngine("test", "Test", srv.URL, 1, defaultCfg())
 	_, _ = e.MakeRequest(context.Background(), srv.URL+"/err")
+	if attempts != 1 {
+		t.Fatalf("internal server error attempts = %d, want 1", attempts)
+	}
+}
+
+func TestBaseEngine_MakeRequest_RetryableGatewayStatuses(t *testing.T) {
+	for _, status := range []int{http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			attempts := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				attempts++
+				w.Header().Set("Retry-After", "0")
+				w.WriteHeader(status)
+			}))
+			t.Cleanup(srv.Close)
+			e := NewBaseEngine("test", "Test", srv.URL, 1, defaultCfg())
+			_, _ = e.MakeRequest(context.Background(), srv.URL+"/gateway")
+			if attempts != 3 {
+				t.Fatalf("HTTP %d attempts = %d, want 3", status, attempts)
+			}
+		})
+	}
+}
+
+func TestBaseEngine_MakeRequest_501DoesNotRetry(t *testing.T) {
+	attempts := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		attempts++
+		w.WriteHeader(http.StatusNotImplemented)
+	}))
+	t.Cleanup(srv.Close)
+	e := NewBaseEngine("test", "Test", srv.URL, 1, defaultCfg())
+	_, _ = e.MakeRequest(context.Background(), srv.URL+"/not-implemented")
+	if attempts != 1 {
+		t.Fatalf("HTTP 501 attempts = %d, want 1", attempts)
+	}
 }
 
 func TestBaseEngine_MakeRequest_RateLimit(t *testing.T) {

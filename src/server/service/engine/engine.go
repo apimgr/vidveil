@@ -402,7 +402,8 @@ func (e *BaseEngine) setRequestHeaders(req *http.Request) {
 }
 
 func (e *BaseEngine) checkResponseStatus(resp *http.Response) error {
-	if resp.StatusCode >= 500 {
+	switch resp.StatusCode {
+	case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
 		drainAndClose(resp.Body)
 		return retry.WithRetryAfter(retry.ErrServerError, resp.Header.Get("Retry-After"))
 	}

@@ -176,7 +176,7 @@ func IsRetryable(err error) bool {
 	var appErr *AppError
 	if errors.As(err, &appErr) {
 		switch appErr.HTTPStatus {
-		case http.StatusRequestTimeout, http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		case http.StatusRequestTimeout, http.StatusTooManyRequests, http.StatusServiceUnavailable:
 			return true
 		}
 	}

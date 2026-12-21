@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"net/url"
 	"path"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -437,14 +436,17 @@ func isRetryableStatus(status int) bool {
 
 func (c *APIClient) retryDelayFor(attempt int, response *http.Response) time.Duration {
 	if response != nil {
-		if seconds, err := strconv.Atoi(strings.TrimSpace(response.Header.Get("Retry-After"))); err == nil && seconds >= 0 {
-			return min(time.Duration(seconds)*time.Second, 30*time.Second)
+		if seconds, ok := retryAfterSeconds(response.Header.Get("Retry-After")); ok {
+			return time.Duration(seconds) * time.Second
 		}
 		if retryAt, err := http.ParseTime(response.Header.Get("Retry-After")); err == nil {
 			return min(max(time.Until(retryAt), 0), 30*time.Second)
 		}
 	}
 	delay := c.retryDelay
+	if delay >= 30*time.Second {
+		return 30 * time.Second
+	}
 	for range attempt {
 		delay *= 2
 		if delay >= 30*time.Second {
@@ -455,6 +457,24 @@ func (c *APIClient) retryDelayFor(attempt int, response *http.Response) time.Dur
 		return 0
 	}
 	return min(time.Duration(float64(delay)*(0.8+rand.Float64()*0.4)), 30*time.Second)
+}
+
+func retryAfterSeconds(value string) (int64, bool) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return 0, false
+	}
+	seconds := int64(0)
+	for _, digit := range value {
+		if digit < '0' || digit > '9' {
+			return 0, false
+		}
+		if seconds >= 30 || seconds*10+int64(digit-'0') >= 30 {
+			return 30, true
+		}
+		seconds = seconds*10 + int64(digit-'0')
+	}
+	return seconds, true
 }
 
 // SetLanguage sets the Accept-Language value sent with every request.

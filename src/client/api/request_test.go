@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/apimgr/vidveil/src/client/paths"
 )
@@ -90,6 +91,23 @@ func TestDoAPIRequestRetriesIdempotentTransientResponses(t *testing.T) {
 	}
 	if requests != 3 {
 		t.Fatalf("request count = %d, want 3", requests)
+	}
+}
+
+func TestRetryDelayForCapsLargeRetryAfterSeconds(t *testing.T) {
+	client := NewAPIClient("https://example.test", "", 5, "v1")
+	client.SetRetryPolicy(3, time.Second)
+	response := &http.Response{Header: http.Header{"Retry-After": []string{"999999999999999999999999999999999999999"}}}
+	if got := client.retryDelayFor(0, response); got != 30*time.Second {
+		t.Fatalf("retryDelayFor() = %v, want 30s", got)
+	}
+}
+
+func TestRetryDelayForCapsConfiguredBaseDelay(t *testing.T) {
+	client := NewAPIClient("https://example.test", "", 5, "v1")
+	client.SetRetryPolicy(3, time.Hour)
+	if got := client.retryDelayFor(0, nil); got != 30*time.Second {
+		t.Fatalf("retryDelayFor() = %v, want 30s", got)
 	}
 }
 

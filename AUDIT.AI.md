@@ -524,3 +524,5 @@ Started: 2026-12-02
 
 - [x] `make release DOCKER_TIMEOUT=7200 DOCKER_MEM=12g DOCKER_CPUS=8` completed production binaries for all eight server/client platform pairs; `sha256sum -c sha256.txt` and `sha512sum -c sha512.txt` verified all 18 manifest entries.
 - [x] `REQUIRE_OVERLAY=1 make docker DOCKER_TIMEOUT=7200 DOCKER_MEM=8g DOCKER_CPUS=8` passed the local image/runtime contract and required healthy Tor reporting. The image was built locally as `ghcr.io/apimgr/vidveil:b5d532f`.
+- [x] Commit `a9604017459d` was pushed from `main`. GitHub Actions runs for CI (`50799901480`), Docs (`50799901394`), Devel Build (`50799901269`), and Docker Build (`50799901218`) all completed successfully. CI passed workflow policy, lint, vulnerability scan, secret scan, image scan, test, and build jobs; Docker Build passed devel, standard, and Debian image runtime contracts.
+- [ ] Full AI.md PART-by-PART alignment and native GUI interaction on a supported desktop display remain open in `TODO.AI.md`; later implementation commits still require their own provider CI checks.

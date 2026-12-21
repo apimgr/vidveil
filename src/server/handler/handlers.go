@@ -5637,10 +5637,8 @@ func (h *SearchHandler) APIVersion(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// APIHealthCheck returns health status as JSON per AI.md PART 13
-// Returns comprehensive health status with checks object for database/cache/disk
-// APIHealthCheck handles {api_version}/healthz endpoint (JSON only)
-// Per AI.md PART 13: Same JSON as /healthz
+// APIHealthCheck handles /api/{api_version}/server/healthz with the shared
+// health response and API formatting rules from AI.md PARTS 13 and 14.
 func (h *SearchHandler) APIHealthCheck(w http.ResponseWriter, r *http.Request) {
 	// API routes default to JSON but support text output per AI.md PART 14
 	// Format detection: .txt extension > Accept header > client type > default JSON

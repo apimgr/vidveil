@@ -1114,16 +1114,19 @@ func TestAPIHealthCheck_WithTorRunning_TextFormat_CoversLines1203_1204(t *testin
 	}
 }
 
-func TestAPIHealthCheck_HTMLDefault_CoversLine1220(t *testing.T) {
+func TestAPIHealthCheck_DefaultsToJSON(t *testing.T) {
 	h := newRenderTestHandler()
 
 	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
-	// No Accept header → default HTML path
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/server/healthz", nil)
 	h.APIHealthCheck(rr, req)
 
-	// Template will fail (empty FS) → 500, but line 1220 IS covered
-	_ = rr.Code
+	if rr.Code != http.StatusOK && rr.Code != http.StatusServiceUnavailable {
+		t.Fatalf("APIHealthCheck without Accept: status = %d, want a health response", rr.Code)
+	}
+	if got := rr.Header().Get("Content-Type"); !strings.HasPrefix(got, "application/json") {
+		t.Fatalf("APIHealthCheck without Accept: Content-Type = %q, want JSON", got)
+	}
 }
 
 // ── SecurityTxt — expires set + contact with mailto path ─────────────────────

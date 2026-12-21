@@ -572,47 +572,68 @@ func (m *MaintenanceManager) rollbackWindowsServiceUpdate(manager *system.Servic
 	rollbackBinary, rollbackMetadata := updateRollbackPathsForInstall(executable)
 	ownerUID := uint32(0)
 	failure := &PendingUpdateResult{PreviousVersion: m.version, AttemptedVersion: version, FailureStage: "readiness", Reason: "candidate did not reach readiness before the deadline"}
-	m.audit("update.rollback_started", "failure", map[string]interface{}{"previous_version": m.version, "attempted_version": version, "failure_stage": failure.FailureStage, "reason": failure.Reason})
 	if err := stopWindowsService(manager); err != nil {
-		return m.recordWindowsRollbackFailure(version, errors.Join(cause, err))
+		return m.recordWindowsRollbackFailure(manager, version, "stop", "service could not be stopped before rollback", errors.Join(cause, err))
 	}
+	m.auditUpdateRollbackStarted(m.version, version, failure.FailureStage, failure.Reason)
 	if err := restoreWindowsRollbackBinary(executable, rollbackBinary, rollbackMetadata, ownerUID, m.version); err != nil {
-		return m.recordWindowsRollbackFailure(version, errors.Join(cause, err))
-	}
-	notice := WindowsRollbackNotice{PreviousVersion: m.version, AttemptedVersion: version, FailureStage: failure.FailureStage, Reason: failure.Reason}
-	noticeData, err := json.Marshal(notice)
-	if err != nil {
-		return m.recordWindowsRollbackFailure(version, errors.Join(cause, err))
-	}
-	if err := writeWindowsServiceOwnedFile(windowsRollbackNoticePath(m.paths.Data, version), noticeData, 0600); err != nil {
-		return m.recordWindowsRollbackFailure(version, errors.Join(cause, fmt.Errorf("write Windows rollback notification marker: %w", err)))
+		return m.recordWindowsRollbackFailure(manager, version, "restore", "previous binary could not be restored", errors.Join(cause, err))
 	}
 	if err := removeUpdateFileIfExists(pendingPath); err != nil {
-		return m.recordWindowsRollbackFailure(version, errors.Join(cause, fmt.Errorf("remove pending update record: %w", err)))
+		return m.recordWindowsRollbackFailure(manager, version, "cleanup", "pending update record could not be removed after rollback", errors.Join(cause, fmt.Errorf("remove pending update record: %w", err)))
 	}
 	for _, path := range []string{rollbackBinary, rollbackMetadata, readyPath, updateAttemptPath(m.paths.Data, version), updateAttemptConsumedPath(m.paths.Data, version)} {
 		if err := removeUpdateFileIfExists(path); err != nil {
-			return m.recordWindowsRollbackFailure(version, errors.Join(cause, fmt.Errorf("remove rollback artifact: %w", err)))
+			return m.recordWindowsRollbackFailure(manager, version, "cleanup", "rollback artifacts could not be removed after rollback", errors.Join(cause, fmt.Errorf("remove rollback artifact: %w", err)))
 		}
 	}
 	if err := removeStagedUpdateFiles(filepath.Join(m.paths.Data, "update")); err != nil {
-		return m.recordWindowsRollbackFailure(version, errors.Join(cause, fmt.Errorf("remove failed staged update: %w", err)))
+		return m.recordWindowsRollbackFailure(manager, version, "cleanup", "staged update files could not be removed after rollback", errors.Join(cause, fmt.Errorf("remove failed staged update: %w", err)))
 	}
-	m.audit("update.rollback_completed", "success", map[string]interface{}{"previous_version": m.version, "attempted_version": version, "failure_stage": failure.FailureStage, "reason": failure.Reason})
+	m.auditUpdateRolledBack(m.version, version, failure.FailureStage, failure.Reason)
+	notice := WindowsRollbackNotice{PreviousVersion: m.version, AttemptedVersion: version, FailureStage: failure.FailureStage, Reason: failure.Reason}
+	noticeData, err := json.Marshal(notice)
+	if err != nil {
+		return errors.Join(cause, fmt.Errorf("encode Windows rollback notification marker: %w", err))
+	}
+	if err := writeWindowsServiceOwnedFile(windowsRollbackNoticePath(m.paths.Data, version), noticeData, 0600); err != nil {
+		return errors.Join(cause, fmt.Errorf("write Windows rollback notification marker: %w", err))
+	}
 	if err := manager.Start(); err != nil {
 		return errors.Join(cause, fmt.Errorf("start restored Windows service: %w", err))
 	}
 	return cause
 }
 
-func (m *MaintenanceManager) recordWindowsRollbackFailure(version string, cause error) error {
-	m.audit("update.rollback_failed", "failure", map[string]interface{}{"previous_version": m.version, "attempted_version": version, "failure_stage": "rollback", "reason": "the previous binary could not be restored"})
-	notice := WindowsRollbackNotice{PreviousVersion: m.version, AttemptedVersion: version, FailureStage: "rollback", Reason: "the previous binary could not be restored"}
+func (m *MaintenanceManager) recordWindowsRollbackFailure(manager *system.ServiceManager, version, failureStage, reason string, cause error) error {
+	m.auditUpdateRollbackFailed(m.version, version, failureStage, reason)
+	notice := WindowsRollbackNotice{PreviousVersion: m.version, AttemptedVersion: version, FailureStage: failureStage, Reason: reason}
 	data, err := json.Marshal(notice)
 	if err == nil {
 		err = writeWindowsServiceOwnedFile(windowsRollbackNoticePath(m.paths.Data, version), data, 0600)
 	}
-	return errors.Join(cause, err)
+	if err != nil {
+		return errors.Join(cause, fmt.Errorf("write Windows rollback notification marker: %w", err))
+	}
+	startErr := startWindowsServiceForRollbackNotice(manager)
+	return errors.Join(cause, startErr)
+}
+
+func startWindowsServiceForRollbackNotice(manager *system.ServiceManager) error {
+	state, err := manager.GetServiceStatus()
+	if err != nil {
+		return fmt.Errorf("check restored Windows service status: %w", err)
+	}
+	if state == "running" {
+		return nil
+	}
+	if state != "stopped" {
+		return fmt.Errorf("restored Windows service is in unknown state %q", state)
+	}
+	if err := manager.Start(); err != nil {
+		return fmt.Errorf("start Windows service after rollback failure: %w", err)
+	}
+	return waitWindowsServiceState(manager, "running", 30*time.Second)
 }
 
 func writeWindowsServiceOwnedFile(path string, data []byte, mode os.FileMode) (retErr error) {

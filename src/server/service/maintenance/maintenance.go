@@ -165,21 +165,46 @@ func (m *MaintenanceManager) ConfigureRestore(cfg config.RestoreConfig) error {
 	return nil
 }
 
-// SetLogger attaches the audit logger used to emit the PART 21 backup audit
-// events (backup.created, backup.retention_cleanup, backup.verification_failed,
-// backup.daily_updated, backup.skipped_disk_full). Safe to call with nil.
+// SetLogger attaches the audit logger used for PART 21 backup and PART 22
+// update rollback events. Safe to call with nil.
 func (m *MaintenanceManager) SetLogger(logger *logging.AppLogger) {
 	m.logger = logger
 }
 
-// audit emits a PART 21 backup audit event via the attached logger, if any.
-// actorType is always "system" per AI.md PART 11 (scheduler/CLI-triggered, no
-// end-user actor); actorIP is empty since backup operations are not HTTP requests.
+// audit emits an audit event via the attached logger, if any. The actor is
+// always system because these maintenance actions are not end-user requests.
 func (m *MaintenanceManager) audit(event, result string, details map[string]interface{}) {
 	if m.logger == nil {
 		return
 	}
 	m.logger.Audit(event, "system", "system", "", result, details)
+}
+
+func (m *MaintenanceManager) auditUpdateRollbackStarted(previousVersion, attemptedVersion, failureStage, reason string) {
+	m.audit("update.rollback_started", "failure", map[string]interface{}{
+		"previous_version":  previousVersion,
+		"attempted_version": attemptedVersion,
+		"failure_stage":     failureStage,
+		"reason":            reason,
+	})
+}
+
+func (m *MaintenanceManager) auditUpdateRolledBack(previousVersion, attemptedVersion, failureStage, reason string) {
+	m.audit("update.rolled_back", "failure", map[string]interface{}{
+		"previous_version":  previousVersion,
+		"attempted_version": attemptedVersion,
+		"failure_stage":     failureStage,
+		"reason":            reason,
+	})
+}
+
+func (m *MaintenanceManager) auditUpdateRollbackFailed(previousVersion, attemptedVersion, failureStage, reason string) {
+	m.audit("update.rollback_failed", "failure", map[string]interface{}{
+		"previous_version":  previousVersion,
+		"attempted_version": attemptedVersion,
+		"failure_stage":     failureStage,
+		"reason":            reason,
+	})
 }
 
 // BackupOptions configures backup behavior per AI.md PART 21

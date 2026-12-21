@@ -546,12 +546,7 @@ func (m *MaintenanceManager) rollbackPendingUpdate(recovery *pendingUpdateRecove
 	if err != nil {
 		return result, err
 	}
-	m.audit("update.rollback_started", "failure", map[string]interface{}{
-		"previous_version":  pending.PreviousVersion,
-		"attempted_version": pending.AttemptedVersion,
-		"failure_stage":     result.FailureStage,
-		"reason":            result.Reason,
-	})
+	m.auditUpdateRollbackStarted(pending.PreviousVersion, pending.AttemptedVersion, result.FailureStage, result.Reason)
 	if err := restorePendingBinary(recovery.executable, rollbackBinary, data, metadata.Mode); err != nil {
 		return result, err
 	}
@@ -561,12 +556,7 @@ func (m *MaintenanceManager) rollbackPendingUpdate(recovery *pendingUpdateRecove
 	if err := removePendingUpdateArtifacts(m.paths.Data, pending, rollbackBinary, rollbackMetadata, recovery.readyPath); err != nil {
 		return result, err
 	}
-	m.audit("update.rolled_back", "failure", map[string]interface{}{
-		"previous_version":  pending.PreviousVersion,
-		"attempted_version": pending.AttemptedVersion,
-		"failure_stage":     result.FailureStage,
-		"reason":            result.Reason,
-	})
+	m.auditUpdateRolledBack(pending.PreviousVersion, pending.AttemptedVersion, result.FailureStage, result.Reason)
 	return result, nil
 }
 

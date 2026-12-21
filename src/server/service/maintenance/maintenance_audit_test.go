@@ -217,3 +217,24 @@ func TestBackupDailyFull_EmitsDailyUpdatedAudit(t *testing.T) {
 		t.Errorf("BackupDailyFull: expected backup.daily_updated audit event, got %v", events)
 	}
 }
+
+func TestUpdateRollbackAuditEventsUseCanonicalNames(t *testing.T) {
+	m, _, _ := newManagerWithDirs(t)
+	logger, auditFile := newAuditTestLogger(t)
+	m.SetLogger(logger)
+
+	m.auditUpdateRollbackStarted("1.2.2", "1.2.3", "readiness", "candidate did not become ready")
+	m.auditUpdateRolledBack("1.2.2", "1.2.3", "readiness", "candidate did not become ready")
+	m.auditUpdateRollbackFailed("1.2.2", "1.2.3", "rollback", "previous binary could not be restored")
+
+	events := readAuditEvents(t, auditFile)
+	want := []string{"update.rollback_started", "update.rolled_back", "update.rollback_failed"}
+	if len(events) != len(want) {
+		t.Fatalf("update rollback audit events = %v, want %v", events, want)
+	}
+	for index := range want {
+		if events[index] != want[index] {
+			t.Errorf("update rollback audit event %d = %q, want %q", index, events[index], want[index])
+		}
+	}
+}

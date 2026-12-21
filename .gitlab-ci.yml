@@ -50,11 +50,11 @@ variables:
   after_script:
     - PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/$PROJECT_ORG/$INTERNAL_NAME"
     - RUN_DIR="$PROJECT_TMP_DIR/runs/${CI_PIPELINE_ID}-${CI_JOB_ID}"
-    - mkdir -p ci-artifacts
+    - mkdir -p binaries
     - SUFFIX=""; [ "$GOOS" != windows ] || SUFFIX=".exe"
-    - cp "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-${GOOS}-${GOARCH}${SUFFIX}" ci-artifacts/
-    - cp "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-cli-${GOOS}-${GOARCH}${SUFFIX}" ci-artifacts/
-    - if [ "$GOOS" != freebsd ] && [ -d src/client/gui ]; then cp "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-cli-gui-${GOOS}-${GOARCH}${SUFFIX}" ci-artifacts/; fi
+    - cp "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-${GOOS}-${GOARCH}${SUFFIX}" binaries/
+    - cp "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-cli-${GOOS}-${GOARCH}${SUFFIX}" binaries/
+    - if [ "$GOOS" != freebsd ] && [ -d src/client/gui ]; then cp "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-cli-gui-${GOOS}-${GOARCH}${SUFFIX}" binaries/; fi
     - if [ -n "$RUN_DIR" ] && [ -d "$RUN_DIR" ]; then rm -r -- "$RUN_DIR"; fi
     - if [ -d "$PROJECT_TMP_DIR/go/release" ]; then rm -r -- "$PROJECT_TMP_DIR/go/release"; fi
 
@@ -77,14 +77,14 @@ build:linux-amd64:
         [ "$GOOS" != windows ] || SUFFIX=".exe"
         CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-cli-gui-${GOOS}-${GOARCH}${SUFFIX}" ./src/client
       fi
-    - mkdir -p ci-artifacts && echo "RELEASE_VERSION=${VERSION}" > ci-artifacts/release.env
+    - mkdir -p binaries && echo "RELEASE_VERSION=${VERSION}" > binaries/release.env
   artifacts:
     paths:
-      - ci-artifacts/${PROJECT_NAME}-linux-amd64
-      - ci-artifacts/${PROJECT_NAME}-cli-linux-amd64
-      - ci-artifacts/${PROJECT_NAME}-cli-gui-linux-amd64
+      - binaries/${PROJECT_NAME}-linux-amd64
+      - binaries/${PROJECT_NAME}-cli-linux-amd64
+      - binaries/${PROJECT_NAME}-cli-gui-linux-amd64
     reports:
-      dotenv: ci-artifacts/release.env
+      dotenv: binaries/release.env
     expire_in: 7 days
   rules:
     - if: $CI_COMMIT_TAG =~ /^[vV]?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
@@ -110,9 +110,9 @@ build:linux-arm64:
       fi
   artifacts:
     paths:
-      - ci-artifacts/${PROJECT_NAME}-linux-arm64
-      - ci-artifacts/${PROJECT_NAME}-cli-linux-arm64
-      - ci-artifacts/${PROJECT_NAME}-cli-gui-linux-arm64
+      - binaries/${PROJECT_NAME}-linux-arm64
+      - binaries/${PROJECT_NAME}-cli-linux-arm64
+      - binaries/${PROJECT_NAME}-cli-gui-linux-arm64
     expire_in: 7 days
   rules:
     - if: $CI_COMMIT_TAG =~ /^[vV]?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
@@ -138,9 +138,9 @@ build:darwin-amd64:
       fi
   artifacts:
     paths:
-      - ci-artifacts/${PROJECT_NAME}-darwin-amd64
-      - ci-artifacts/${PROJECT_NAME}-cli-darwin-amd64
-      - ci-artifacts/${PROJECT_NAME}-cli-gui-darwin-amd64
+      - binaries/${PROJECT_NAME}-darwin-amd64
+      - binaries/${PROJECT_NAME}-cli-darwin-amd64
+      - binaries/${PROJECT_NAME}-cli-gui-darwin-amd64
     expire_in: 7 days
   rules:
     - if: $CI_COMMIT_TAG =~ /^[vV]?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
@@ -166,9 +166,9 @@ build:darwin-arm64:
       fi
   artifacts:
     paths:
-      - ci-artifacts/${PROJECT_NAME}-darwin-arm64
-      - ci-artifacts/${PROJECT_NAME}-cli-darwin-arm64
-      - ci-artifacts/${PROJECT_NAME}-cli-gui-darwin-arm64
+      - binaries/${PROJECT_NAME}-darwin-arm64
+      - binaries/${PROJECT_NAME}-cli-darwin-arm64
+      - binaries/${PROJECT_NAME}-cli-gui-darwin-arm64
     expire_in: 7 days
   rules:
     - if: $CI_COMMIT_TAG =~ /^[vV]?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
@@ -194,9 +194,9 @@ build:windows-amd64:
       fi
   artifacts:
     paths:
-      - ci-artifacts/${PROJECT_NAME}-windows-amd64.exe
-      - ci-artifacts/${PROJECT_NAME}-cli-windows-amd64.exe
-      - ci-artifacts/${PROJECT_NAME}-cli-gui-windows-amd64.exe
+      - binaries/${PROJECT_NAME}-windows-amd64.exe
+      - binaries/${PROJECT_NAME}-cli-windows-amd64.exe
+      - binaries/${PROJECT_NAME}-cli-gui-windows-amd64.exe
     expire_in: 7 days
   rules:
     - if: $CI_COMMIT_TAG =~ /^[vV]?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
@@ -222,9 +222,9 @@ build:windows-arm64:
       fi
   artifacts:
     paths:
-      - ci-artifacts/${PROJECT_NAME}-windows-arm64.exe
-      - ci-artifacts/${PROJECT_NAME}-cli-windows-arm64.exe
-      - ci-artifacts/${PROJECT_NAME}-cli-gui-windows-arm64.exe
+      - binaries/${PROJECT_NAME}-windows-arm64.exe
+      - binaries/${PROJECT_NAME}-cli-windows-arm64.exe
+      - binaries/${PROJECT_NAME}-cli-gui-windows-arm64.exe
     expire_in: 7 days
   rules:
     - if: $CI_COMMIT_TAG =~ /^[vV]?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
@@ -244,8 +244,8 @@ build:freebsd-amd64:
     - 'CGO_ENABLED=0 GOOS=freebsd GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-cli-freebsd-amd64" ./src/client'
   artifacts:
     paths:
-      - ci-artifacts/${PROJECT_NAME}-freebsd-amd64
-      - ci-artifacts/${PROJECT_NAME}-cli-freebsd-amd64
+      - binaries/${PROJECT_NAME}-freebsd-amd64
+      - binaries/${PROJECT_NAME}-cli-freebsd-amd64
     expire_in: 7 days
   rules:
     - if: $CI_COMMIT_TAG =~ /^[vV]?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
@@ -265,8 +265,8 @@ build:freebsd-arm64:
     - 'CGO_ENABLED=0 GOOS=freebsd GOARCH=arm64 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-cli-freebsd-arm64" ./src/client'
   artifacts:
     paths:
-      - ci-artifacts/${PROJECT_NAME}-freebsd-arm64
-      - ci-artifacts/${PROJECT_NAME}-cli-freebsd-arm64
+      - binaries/${PROJECT_NAME}-freebsd-arm64
+      - binaries/${PROJECT_NAME}-cli-freebsd-arm64
     expire_in: 7 days
   rules:
     - if: $CI_COMMIT_TAG =~ /^[vV]?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
@@ -465,19 +465,19 @@ build:beta:
         CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-cli-gui-windows-amd64.exe" ./src/client
         CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-cli-gui-windows-arm64.exe" ./src/client
       fi
-    - mkdir -p ci-artifacts && echo "RELEASE_VERSION=${VERSION}" > ci-artifacts/release.env
+    - mkdir -p binaries && echo "RELEASE_VERSION=${VERSION}" > binaries/release.env
   after_script:
     - PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/$PROJECT_ORG/$INTERNAL_NAME"
     - RUN_DIR="$PROJECT_TMP_DIR/runs/${CI_PIPELINE_ID}-${CI_JOB_ID}"
-    - mkdir -p ci-artifacts
-    - cp "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-"* ci-artifacts/
+    - mkdir -p binaries
+    - cp "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-"* binaries/
     - if [ -n "$RUN_DIR" ] && [ -d "$RUN_DIR" ]; then rm -r -- "$RUN_DIR"; fi
     - if [ -d "$PROJECT_TMP_DIR/go/release" ]; then rm -r -- "$PROJECT_TMP_DIR/go/release"; fi
   artifacts:
     paths:
-      - ci-artifacts/${PROJECT_NAME}-*
+      - binaries/${PROJECT_NAME}-*
     reports:
-      dotenv: ci-artifacts/release.env
+      dotenv: binaries/release.env
     expire_in: 7 days
   rules:
     - if: '$CI_COMMIT_TAG =~ /^([vV]?\d+\.\d+\.\d+|\d{14})-beta$/'
@@ -515,19 +515,19 @@ build:devel:
         CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-cli-gui-windows-amd64.exe" ./src/client
         CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-cli-gui-windows-arm64.exe" ./src/client
       fi
-    - mkdir -p ci-artifacts && echo "RELEASE_VERSION=${VERSION}" > ci-artifacts/release.env
+    - mkdir -p binaries && echo "RELEASE_VERSION=${VERSION}" > binaries/release.env
   after_script:
     - PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/$PROJECT_ORG/$INTERNAL_NAME"
     - RUN_DIR="$PROJECT_TMP_DIR/runs/${CI_PIPELINE_ID}-${CI_JOB_ID}"
-    - mkdir -p ci-artifacts
-    - cp "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-"* ci-artifacts/
+    - mkdir -p binaries
+    - cp "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-"* binaries/
     - if [ -n "$RUN_DIR" ] && [ -d "$RUN_DIR" ]; then rm -r -- "$RUN_DIR"; fi
     - if [ -d "$PROJECT_TMP_DIR/go/release" ]; then rm -r -- "$PROJECT_TMP_DIR/go/release"; fi
   artifacts:
     paths:
-      - ci-artifacts/${PROJECT_NAME}-*
+      - binaries/${PROJECT_NAME}-*
     reports:
-      dotenv: ci-artifacts/release.env
+      dotenv: binaries/release.env
     expire_in: 7 days
   rules:
     - if: '$CI_PIPELINE_SOURCE == "schedule" && $CI_COMMIT_BRANCH == "main" && $SCHEDULE_TARGET == "binary"'
@@ -551,13 +551,13 @@ sbom:release:
   after_script:
     - PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/$PROJECT_ORG/$INTERNAL_NAME"
     - RUN_DIR="$PROJECT_TMP_DIR/runs/${CI_PIPELINE_ID}-${CI_JOB_ID}"
-    - mkdir -p ci-artifacts
-    - cp "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-${RELEASE_VERSION}-sbom.cdx.json" ci-artifacts/
+    - mkdir -p binaries
+    - cp "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-${RELEASE_VERSION}-sbom.cdx.json" binaries/
     - if [ -n "$RUN_DIR" ] && [ -d "$RUN_DIR" ]; then rm -r -- "$RUN_DIR"; fi
     - if [ -d "$PROJECT_TMP_DIR/go/release" ]; then rm -r -- "$PROJECT_TMP_DIR/go/release"; fi
   artifacts:
     paths:
-      - ci-artifacts/${PROJECT_NAME}-${RELEASE_VERSION}-sbom.cdx.json
+      - binaries/${PROJECT_NAME}-${RELEASE_VERSION}-sbom.cdx.json
     expire_in: 7 days
   rules:
     - if: $CI_COMMIT_TAG =~ /^[vV]?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
@@ -580,13 +580,13 @@ sbom:beta:
   after_script:
     - PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/$PROJECT_ORG/$INTERNAL_NAME"
     - RUN_DIR="$PROJECT_TMP_DIR/runs/${CI_PIPELINE_ID}-${CI_JOB_ID}"
-    - mkdir -p ci-artifacts
-    - cp "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-${RELEASE_VERSION}-sbom.cdx.json" ci-artifacts/
+    - mkdir -p binaries
+    - cp "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-${RELEASE_VERSION}-sbom.cdx.json" binaries/
     - if [ -n "$RUN_DIR" ] && [ -d "$RUN_DIR" ]; then rm -r -- "$RUN_DIR"; fi
     - if [ -d "$PROJECT_TMP_DIR/go/release" ]; then rm -r -- "$PROJECT_TMP_DIR/go/release"; fi
   artifacts:
     paths:
-      - ci-artifacts/${PROJECT_NAME}-${RELEASE_VERSION}-sbom.cdx.json
+      - binaries/${PROJECT_NAME}-${RELEASE_VERSION}-sbom.cdx.json
     expire_in: 7 days
   rules:
     - if: '$CI_COMMIT_TAG =~ /^([vV]?\d+\.\d+\.\d+|\d{14})-beta$/'
@@ -609,13 +609,13 @@ sbom:devel:
   after_script:
     - PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/$PROJECT_ORG/$INTERNAL_NAME"
     - RUN_DIR="$PROJECT_TMP_DIR/runs/${CI_PIPELINE_ID}-${CI_JOB_ID}"
-    - mkdir -p ci-artifacts
-    - cp "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-${RELEASE_VERSION}-sbom.cdx.json" ci-artifacts/
+    - mkdir -p binaries
+    - cp "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-${RELEASE_VERSION}-sbom.cdx.json" binaries/
     - if [ -n "$RUN_DIR" ] && [ -d "$RUN_DIR" ]; then rm -r -- "$RUN_DIR"; fi
     - if [ -d "$PROJECT_TMP_DIR/go/release" ]; then rm -r -- "$PROJECT_TMP_DIR/go/release"; fi
   artifacts:
     paths:
-      - ci-artifacts/${PROJECT_NAME}-${RELEASE_VERSION}-sbom.cdx.json
+      - binaries/${PROJECT_NAME}-${RELEASE_VERSION}-sbom.cdx.json
     expire_in: 7 days
   rules:
     - if: '$CI_PIPELINE_SOURCE == "schedule" && $CI_COMMIT_BRANCH == "main" && $SCHEDULE_TARGET == "binary"'
@@ -637,12 +637,12 @@ release:
     - sbom:release
   before_script:
     - PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/$PROJECT_ORG/$INTERNAL_NAME"
-    - mkdir -p "$PROJECT_TMP_DIR/go/release" ci-artifacts
+    - mkdir -p "$PROJECT_TMP_DIR/go/release" binaries
     - echo "${RELEASE_VERSION}" > "$PROJECT_TMP_DIR/go/release/version.txt"
-    - tar --exclude=.git --exclude=ci-artifacts --exclude=*.tar.gz -czf "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-${RELEASE_VERSION}-source.tar.gz" .
-    - cp -a "$PROJECT_TMP_DIR/go/release/." ci-artifacts/
-    - (cd ci-artifacts && FILES="version.txt ${PROJECT_NAME}-*" && sha256sum $FILES > sha256.txt)
-    - (cd ci-artifacts && FILES="version.txt ${PROJECT_NAME}-*" && sha512sum $FILES > sha512.txt)
+    - tar --exclude=.git --exclude=binaries --exclude=*.tar.gz -czf "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-${RELEASE_VERSION}-source.tar.gz" .
+    - cp -a "$PROJECT_TMP_DIR/go/release/." binaries/
+    - (cd binaries && FILES="version.txt ${PROJECT_NAME}-*" && sha256sum $FILES > sha256.txt)
+    - (cd binaries && FILES="version.txt ${PROJECT_NAME}-*" && sha512sum $FILES > sha512.txt)
   script:
     - echo "Releasing ${RELEASE_VERSION}"
   after_script:
@@ -650,11 +650,11 @@ release:
     - if [ -d "$PROJECT_TMP_DIR/go/release" ]; then rm -r -- "$PROJECT_TMP_DIR/go/release"; fi
   artifacts:
     paths:
-      - ci-artifacts/${PROJECT_NAME}-*
-      - ci-artifacts/version.txt
-      - ci-artifacts/${PROJECT_NAME}-${RELEASE_VERSION}-source.tar.gz
-      - ci-artifacts/sha256.txt
-      - ci-artifacts/sha512.txt
+      - binaries/${PROJECT_NAME}-*
+      - binaries/version.txt
+      - binaries/${PROJECT_NAME}-${RELEASE_VERSION}-source.tar.gz
+      - binaries/sha256.txt
+      - binaries/sha512.txt
   release:
     tag_name: $CI_COMMIT_TAG
     name: "Release ${RELEASE_VERSION}"
@@ -662,41 +662,41 @@ release:
     assets:
       links:
         - name: "${PROJECT_NAME}-linux-amd64"
-          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/ci-artifacts/${PROJECT_NAME}-linux-amd64?job=build:linux-amd64"
+          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/binaries/${PROJECT_NAME}-linux-amd64?job=build:linux-amd64"
         - name: "${PROJECT_NAME}-linux-arm64"
-          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/ci-artifacts/${PROJECT_NAME}-linux-arm64?job=build:linux-arm64"
+          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/binaries/${PROJECT_NAME}-linux-arm64?job=build:linux-arm64"
         - name: "${PROJECT_NAME}-darwin-amd64"
-          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/ci-artifacts/${PROJECT_NAME}-darwin-amd64?job=build:darwin-amd64"
+          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/binaries/${PROJECT_NAME}-darwin-amd64?job=build:darwin-amd64"
         - name: "${PROJECT_NAME}-darwin-arm64"
-          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/ci-artifacts/${PROJECT_NAME}-darwin-arm64?job=build:darwin-arm64"
+          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/binaries/${PROJECT_NAME}-darwin-arm64?job=build:darwin-arm64"
         - name: "${PROJECT_NAME}-windows-amd64.exe"
-          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/ci-artifacts/${PROJECT_NAME}-windows-amd64.exe?job=build:windows-amd64"
+          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/binaries/${PROJECT_NAME}-windows-amd64.exe?job=build:windows-amd64"
         - name: "${PROJECT_NAME}-windows-arm64.exe"
-          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/ci-artifacts/${PROJECT_NAME}-windows-arm64.exe?job=build:windows-arm64"
+          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/binaries/${PROJECT_NAME}-windows-arm64.exe?job=build:windows-arm64"
         - name: "${PROJECT_NAME}-freebsd-amd64"
-          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/ci-artifacts/${PROJECT_NAME}-freebsd-amd64?job=build:freebsd-amd64"
+          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/binaries/${PROJECT_NAME}-freebsd-amd64?job=build:freebsd-amd64"
         - name: "${PROJECT_NAME}-freebsd-arm64"
-          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/ci-artifacts/${PROJECT_NAME}-freebsd-arm64?job=build:freebsd-arm64"
+          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/binaries/${PROJECT_NAME}-freebsd-arm64?job=build:freebsd-arm64"
         - name: "${PROJECT_NAME}-cli-gui-linux-amd64"
-          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/ci-artifacts/${PROJECT_NAME}-cli-gui-linux-amd64?job=build:linux-amd64"
+          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/binaries/${PROJECT_NAME}-cli-gui-linux-amd64?job=build:linux-amd64"
         - name: "${PROJECT_NAME}-cli-gui-linux-arm64"
-          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/ci-artifacts/${PROJECT_NAME}-cli-gui-linux-arm64?job=build:linux-arm64"
+          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/binaries/${PROJECT_NAME}-cli-gui-linux-arm64?job=build:linux-arm64"
         - name: "${PROJECT_NAME}-cli-gui-darwin-amd64"
-          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/ci-artifacts/${PROJECT_NAME}-cli-gui-darwin-amd64?job=build:darwin-amd64"
+          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/binaries/${PROJECT_NAME}-cli-gui-darwin-amd64?job=build:darwin-amd64"
         - name: "${PROJECT_NAME}-cli-gui-darwin-arm64"
-          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/ci-artifacts/${PROJECT_NAME}-cli-gui-darwin-arm64?job=build:darwin-arm64"
+          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/binaries/${PROJECT_NAME}-cli-gui-darwin-arm64?job=build:darwin-arm64"
         - name: "${PROJECT_NAME}-cli-gui-windows-amd64.exe"
-          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/ci-artifacts/${PROJECT_NAME}-cli-gui-windows-amd64.exe?job=build:windows-amd64"
+          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/binaries/${PROJECT_NAME}-cli-gui-windows-amd64.exe?job=build:windows-amd64"
         - name: "${PROJECT_NAME}-cli-gui-windows-arm64.exe"
-          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/ci-artifacts/${PROJECT_NAME}-cli-gui-windows-arm64.exe?job=build:windows-arm64"
+          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/binaries/${PROJECT_NAME}-cli-gui-windows-arm64.exe?job=build:windows-arm64"
         - name: "${PROJECT_NAME}-${RELEASE_VERSION}-sbom.cdx.json"
-          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/ci-artifacts/${PROJECT_NAME}-${RELEASE_VERSION}-sbom.cdx.json?job=sbom:release"
+          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/binaries/${PROJECT_NAME}-${RELEASE_VERSION}-sbom.cdx.json?job=sbom:release"
         - name: "${PROJECT_NAME}-${RELEASE_VERSION}-source.tar.gz"
-          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/ci-artifacts/${PROJECT_NAME}-${RELEASE_VERSION}-source.tar.gz?job=release"
+          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/binaries/${PROJECT_NAME}-${RELEASE_VERSION}-source.tar.gz?job=release"
         - name: "sha256.txt"
-          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/ci-artifacts/sha256.txt?job=release"
+          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/binaries/sha256.txt?job=release"
         - name: "sha512.txt"
-          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/ci-artifacts/sha512.txt?job=release"
+          url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_TAG}/raw/binaries/sha512.txt?job=release"
   rules:
     - if: $CI_COMMIT_TAG =~ /^[vV]?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
 
@@ -709,12 +709,12 @@ release:beta:
     - sbom:beta
   before_script:
     - PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/$PROJECT_ORG/$INTERNAL_NAME"
-    - mkdir -p "$PROJECT_TMP_DIR/go/release" ci-artifacts
+    - mkdir -p "$PROJECT_TMP_DIR/go/release" binaries
     - echo "${RELEASE_VERSION}" > "$PROJECT_TMP_DIR/go/release/version.txt"
-    - tar --exclude=.git --exclude=ci-artifacts --exclude=*.tar.gz -czf "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-${RELEASE_VERSION}-source.tar.gz" .
-    - cp -a "$PROJECT_TMP_DIR/go/release/." ci-artifacts/
-    - (cd ci-artifacts && FILES="version.txt ${PROJECT_NAME}-*" && sha256sum $FILES > sha256.txt)
-    - (cd ci-artifacts && FILES="version.txt ${PROJECT_NAME}-*" && sha512sum $FILES > sha512.txt)
+    - tar --exclude=.git --exclude=binaries --exclude=*.tar.gz -czf "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-${RELEASE_VERSION}-source.tar.gz" .
+    - cp -a "$PROJECT_TMP_DIR/go/release/." binaries/
+    - (cd binaries && FILES="version.txt ${PROJECT_NAME}-*" && sha256sum $FILES > sha256.txt)
+    - (cd binaries && FILES="version.txt ${PROJECT_NAME}-*" && sha512sum $FILES > sha512.txt)
   script:
     - echo "Releasing beta ${RELEASE_VERSION}"
   after_script:
@@ -722,11 +722,11 @@ release:beta:
     - if [ -d "$PROJECT_TMP_DIR/go/release" ]; then rm -r -- "$PROJECT_TMP_DIR/go/release"; fi
   artifacts:
     paths:
-      - ci-artifacts/${PROJECT_NAME}-*
-      - ci-artifacts/version.txt
-      - ci-artifacts/${PROJECT_NAME}-${RELEASE_VERSION}-source.tar.gz
-      - ci-artifacts/sha256.txt
-      - ci-artifacts/sha512.txt
+      - binaries/${PROJECT_NAME}-*
+      - binaries/version.txt
+      - binaries/${PROJECT_NAME}-${RELEASE_VERSION}-source.tar.gz
+      - binaries/sha256.txt
+      - binaries/sha512.txt
   release:
     tag_name: $CI_COMMIT_TAG
     name: "Beta ${RELEASE_VERSION}"
@@ -734,57 +734,57 @@ release:beta:
     assets:
       links:
         - name: "${PROJECT_NAME}-linux-amd64"
-          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/${PROJECT_NAME}-linux-amd64"
+          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/binaries/${PROJECT_NAME}-linux-amd64"
         - name: "${PROJECT_NAME}-linux-arm64"
-          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/${PROJECT_NAME}-linux-arm64"
+          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/binaries/${PROJECT_NAME}-linux-arm64"
         - name: "${PROJECT_NAME}-darwin-amd64"
-          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/${PROJECT_NAME}-darwin-amd64"
+          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/binaries/${PROJECT_NAME}-darwin-amd64"
         - name: "${PROJECT_NAME}-darwin-arm64"
-          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/${PROJECT_NAME}-darwin-arm64"
+          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/binaries/${PROJECT_NAME}-darwin-arm64"
         - name: "${PROJECT_NAME}-windows-amd64.exe"
-          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/${PROJECT_NAME}-windows-amd64.exe"
+          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/binaries/${PROJECT_NAME}-windows-amd64.exe"
         - name: "${PROJECT_NAME}-windows-arm64.exe"
-          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/${PROJECT_NAME}-windows-arm64.exe"
+          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/binaries/${PROJECT_NAME}-windows-arm64.exe"
         - name: "${PROJECT_NAME}-freebsd-amd64"
-          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/${PROJECT_NAME}-freebsd-amd64"
+          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/binaries/${PROJECT_NAME}-freebsd-amd64"
         - name: "${PROJECT_NAME}-freebsd-arm64"
-          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/${PROJECT_NAME}-freebsd-arm64"
+          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/binaries/${PROJECT_NAME}-freebsd-arm64"
         - name: "${PROJECT_NAME}-cli-linux-amd64"
-          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/${PROJECT_NAME}-cli-linux-amd64"
+          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/binaries/${PROJECT_NAME}-cli-linux-amd64"
         - name: "${PROJECT_NAME}-cli-linux-arm64"
-          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/${PROJECT_NAME}-cli-linux-arm64"
+          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/binaries/${PROJECT_NAME}-cli-linux-arm64"
         - name: "${PROJECT_NAME}-cli-darwin-amd64"
-          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/${PROJECT_NAME}-cli-darwin-amd64"
+          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/binaries/${PROJECT_NAME}-cli-darwin-amd64"
         - name: "${PROJECT_NAME}-cli-darwin-arm64"
-          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/${PROJECT_NAME}-cli-darwin-arm64"
+          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/binaries/${PROJECT_NAME}-cli-darwin-arm64"
         - name: "${PROJECT_NAME}-cli-windows-amd64.exe"
-          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/${PROJECT_NAME}-cli-windows-amd64.exe"
+          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/binaries/${PROJECT_NAME}-cli-windows-amd64.exe"
         - name: "${PROJECT_NAME}-cli-windows-arm64.exe"
-          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/${PROJECT_NAME}-cli-windows-arm64.exe"
+          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/binaries/${PROJECT_NAME}-cli-windows-arm64.exe"
         - name: "${PROJECT_NAME}-cli-freebsd-amd64"
-          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/${PROJECT_NAME}-cli-freebsd-amd64"
+          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/binaries/${PROJECT_NAME}-cli-freebsd-amd64"
         - name: "${PROJECT_NAME}-cli-freebsd-arm64"
-          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/${PROJECT_NAME}-cli-freebsd-arm64"
+          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/binaries/${PROJECT_NAME}-cli-freebsd-arm64"
         - name: "${PROJECT_NAME}-cli-gui-linux-amd64"
-          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/${PROJECT_NAME}-cli-gui-linux-amd64"
+          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/binaries/${PROJECT_NAME}-cli-gui-linux-amd64"
         - name: "${PROJECT_NAME}-cli-gui-linux-arm64"
-          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/${PROJECT_NAME}-cli-gui-linux-arm64"
+          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/binaries/${PROJECT_NAME}-cli-gui-linux-arm64"
         - name: "${PROJECT_NAME}-cli-gui-darwin-amd64"
-          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/${PROJECT_NAME}-cli-gui-darwin-amd64"
+          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/binaries/${PROJECT_NAME}-cli-gui-darwin-amd64"
         - name: "${PROJECT_NAME}-cli-gui-darwin-arm64"
-          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/${PROJECT_NAME}-cli-gui-darwin-arm64"
+          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/binaries/${PROJECT_NAME}-cli-gui-darwin-arm64"
         - name: "${PROJECT_NAME}-cli-gui-windows-amd64.exe"
-          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/${PROJECT_NAME}-cli-gui-windows-amd64.exe"
+          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/binaries/${PROJECT_NAME}-cli-gui-windows-amd64.exe"
         - name: "${PROJECT_NAME}-cli-gui-windows-arm64.exe"
-          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/${PROJECT_NAME}-cli-gui-windows-arm64.exe"
+          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/binaries/${PROJECT_NAME}-cli-gui-windows-arm64.exe"
         - name: "${PROJECT_NAME}-${RELEASE_VERSION}-sbom.cdx.json"
-          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/${PROJECT_NAME}-${RELEASE_VERSION}-sbom.cdx.json"
+          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/binaries/${PROJECT_NAME}-${RELEASE_VERSION}-sbom.cdx.json"
         - name: "${PROJECT_NAME}-${RELEASE_VERSION}-source.tar.gz"
-          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/${PROJECT_NAME}-${RELEASE_VERSION}-source.tar.gz"
+          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/binaries/${PROJECT_NAME}-${RELEASE_VERSION}-source.tar.gz"
         - name: "sha256.txt"
-          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/sha256.txt"
+          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/binaries/sha256.txt"
         - name: "sha512.txt"
-          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/sha512.txt"
+          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/binaries/sha512.txt"
   rules:
     - if: '$CI_COMMIT_TAG =~ /^([vV]?\d+\.\d+\.\d+|\d{14})-beta$/'
 
@@ -804,12 +804,12 @@ release:devel:
       curl -q -LSsf --request DELETE --header "PRIVATE-TOKEN: ${GITLAB_TOKEN}"
       "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/repository/tags/devel" || true
     - PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/$PROJECT_ORG/$INTERNAL_NAME"
-    - mkdir -p "$PROJECT_TMP_DIR/go/release" ci-artifacts
+    - mkdir -p "$PROJECT_TMP_DIR/go/release" binaries
     - echo "${RELEASE_VERSION}" > "$PROJECT_TMP_DIR/go/release/version.txt"
-    - tar --exclude=.git --exclude=ci-artifacts --exclude=*.tar.gz -czf "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-${RELEASE_VERSION}-source.tar.gz" .
-    - cp -a "$PROJECT_TMP_DIR/go/release/." ci-artifacts/
-    - (cd ci-artifacts && FILES="version.txt ${PROJECT_NAME}-*" && sha256sum $FILES > sha256.txt)
-    - (cd ci-artifacts && FILES="version.txt ${PROJECT_NAME}-*" && sha512sum $FILES > sha512.txt)
+    - tar --exclude=.git --exclude=binaries --exclude=*.tar.gz -czf "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-${RELEASE_VERSION}-source.tar.gz" .
+    - cp -a "$PROJECT_TMP_DIR/go/release/." binaries/
+    - (cd binaries && FILES="version.txt ${PROJECT_NAME}-*" && sha256sum $FILES > sha256.txt)
+    - (cd binaries && FILES="version.txt ${PROJECT_NAME}-*" && sha512sum $FILES > sha512.txt)
   script:
     - echo "Releasing devel ${RELEASE_VERSION}"
   after_script:
@@ -817,11 +817,11 @@ release:devel:
     - if [ -d "$PROJECT_TMP_DIR/go/release" ]; then rm -r -- "$PROJECT_TMP_DIR/go/release"; fi
   artifacts:
     paths:
-      - ci-artifacts/${PROJECT_NAME}-*
-      - ci-artifacts/version.txt
-      - ci-artifacts/${PROJECT_NAME}-${RELEASE_VERSION}-source.tar.gz
-      - ci-artifacts/sha256.txt
-      - ci-artifacts/sha512.txt
+      - binaries/${PROJECT_NAME}-*
+      - binaries/version.txt
+      - binaries/${PROJECT_NAME}-${RELEASE_VERSION}-source.tar.gz
+      - binaries/sha256.txt
+      - binaries/sha512.txt
   release:
     tag_name: "devel"
     name: "Devel Build ${RELEASE_VERSION}"
@@ -829,57 +829,57 @@ release:devel:
     assets:
       links:
         - name: "${PROJECT_NAME}-cli-gui-linux-amd64"
-          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/${PROJECT_NAME}-cli-gui-linux-amd64"
+          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/binaries/${PROJECT_NAME}-cli-gui-linux-amd64"
         - name: "${PROJECT_NAME}-cli-gui-linux-arm64"
-          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/${PROJECT_NAME}-cli-gui-linux-arm64"
+          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/binaries/${PROJECT_NAME}-cli-gui-linux-arm64"
         - name: "${PROJECT_NAME}-cli-gui-darwin-amd64"
-          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/${PROJECT_NAME}-cli-gui-darwin-amd64"
+          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/binaries/${PROJECT_NAME}-cli-gui-darwin-amd64"
         - name: "${PROJECT_NAME}-cli-gui-darwin-arm64"
-          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/${PROJECT_NAME}-cli-gui-darwin-arm64"
+          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/binaries/${PROJECT_NAME}-cli-gui-darwin-arm64"
         - name: "${PROJECT_NAME}-cli-gui-windows-amd64.exe"
-          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/${PROJECT_NAME}-cli-gui-windows-amd64.exe"
+          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/binaries/${PROJECT_NAME}-cli-gui-windows-amd64.exe"
         - name: "${PROJECT_NAME}-cli-gui-windows-arm64.exe"
-          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/${PROJECT_NAME}-cli-gui-windows-arm64.exe"
+          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/binaries/${PROJECT_NAME}-cli-gui-windows-arm64.exe"
         - name: "${PROJECT_NAME}-linux-amd64"
-          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/${PROJECT_NAME}-linux-amd64"
+          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/binaries/${PROJECT_NAME}-linux-amd64"
         - name: "${PROJECT_NAME}-linux-arm64"
-          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/${PROJECT_NAME}-linux-arm64"
+          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/binaries/${PROJECT_NAME}-linux-arm64"
         - name: "${PROJECT_NAME}-darwin-amd64"
-          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/${PROJECT_NAME}-darwin-amd64"
+          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/binaries/${PROJECT_NAME}-darwin-amd64"
         - name: "${PROJECT_NAME}-darwin-arm64"
-          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/${PROJECT_NAME}-darwin-arm64"
+          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/binaries/${PROJECT_NAME}-darwin-arm64"
         - name: "${PROJECT_NAME}-windows-amd64.exe"
-          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/${PROJECT_NAME}-windows-amd64.exe"
+          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/binaries/${PROJECT_NAME}-windows-amd64.exe"
         - name: "${PROJECT_NAME}-windows-arm64.exe"
-          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/${PROJECT_NAME}-windows-arm64.exe"
+          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/binaries/${PROJECT_NAME}-windows-arm64.exe"
         - name: "${PROJECT_NAME}-freebsd-amd64"
-          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/${PROJECT_NAME}-freebsd-amd64"
+          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/binaries/${PROJECT_NAME}-freebsd-amd64"
         - name: "${PROJECT_NAME}-freebsd-arm64"
-          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/${PROJECT_NAME}-freebsd-arm64"
+          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/binaries/${PROJECT_NAME}-freebsd-arm64"
         - name: "${PROJECT_NAME}-cli-linux-amd64"
-          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/${PROJECT_NAME}-cli-linux-amd64"
+          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/binaries/${PROJECT_NAME}-cli-linux-amd64"
         - name: "${PROJECT_NAME}-cli-linux-arm64"
-          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/${PROJECT_NAME}-cli-linux-arm64"
+          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/binaries/${PROJECT_NAME}-cli-linux-arm64"
         - name: "${PROJECT_NAME}-cli-darwin-amd64"
-          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/${PROJECT_NAME}-cli-darwin-amd64"
+          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/binaries/${PROJECT_NAME}-cli-darwin-amd64"
         - name: "${PROJECT_NAME}-cli-darwin-arm64"
-          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/${PROJECT_NAME}-cli-darwin-arm64"
+          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/binaries/${PROJECT_NAME}-cli-darwin-arm64"
         - name: "${PROJECT_NAME}-cli-windows-amd64.exe"
-          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/${PROJECT_NAME}-cli-windows-amd64.exe"
+          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/binaries/${PROJECT_NAME}-cli-windows-amd64.exe"
         - name: "${PROJECT_NAME}-cli-windows-arm64.exe"
-          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/${PROJECT_NAME}-cli-windows-arm64.exe"
+          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/binaries/${PROJECT_NAME}-cli-windows-arm64.exe"
         - name: "${PROJECT_NAME}-cli-freebsd-amd64"
-          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/${PROJECT_NAME}-cli-freebsd-amd64"
+          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/binaries/${PROJECT_NAME}-cli-freebsd-amd64"
         - name: "${PROJECT_NAME}-cli-freebsd-arm64"
-          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/${PROJECT_NAME}-cli-freebsd-arm64"
+          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/binaries/${PROJECT_NAME}-cli-freebsd-arm64"
         - name: "${PROJECT_NAME}-${RELEASE_VERSION}-sbom.cdx.json"
-          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/${PROJECT_NAME}-${RELEASE_VERSION}-sbom.cdx.json"
+          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/binaries/${PROJECT_NAME}-${RELEASE_VERSION}-sbom.cdx.json"
         - name: "${PROJECT_NAME}-${RELEASE_VERSION}-source.tar.gz"
-          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/${PROJECT_NAME}-${RELEASE_VERSION}-source.tar.gz"
+          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/binaries/${PROJECT_NAME}-${RELEASE_VERSION}-source.tar.gz"
         - name: "sha256.txt"
-          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/sha256.txt"
+          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/binaries/sha256.txt"
         - name: "sha512.txt"
-          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/ci-artifacts/sha512.txt"
+          url: "${CI_PROJECT_URL}/-/jobs/${CI_JOB_ID}/artifacts/raw/binaries/sha512.txt"
   rules:
     - if: '$CI_PIPELINE_SOURCE == "schedule" && $CI_COMMIT_BRANCH == "main" && $SCHEDULE_TARGET == "binary"'
     - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "main"'

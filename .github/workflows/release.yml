@@ -155,40 +155,40 @@ jobs:
 
       - name: Stage server artifact for the provider uploader
         run: |
-          mkdir -p ci-artifacts
-          cp "$PROJECT_TMP_DIR/go/release/${{ env.PROJECT_NAME }}-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}" ci-artifacts/
+          mkdir -p binaries
+          cp "$PROJECT_TMP_DIR/go/release/${{ env.PROJECT_NAME }}-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}" binaries/
 
       - name: Upload server artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
           name: ${{ env.PROJECT_NAME }}-${{ matrix.goos }}-${{ matrix.goarch }}
-          path: ci-artifacts/${{ env.PROJECT_NAME }}-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
+          path: binaries/${{ env.PROJECT_NAME }}-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
 
       - name: Stage CLI artifact for the provider uploader
         if: hashFiles('src/client/**') != ''
         run: |
-          mkdir -p ci-artifacts
-          cp "$PROJECT_TMP_DIR/go/release/${{ env.PROJECT_NAME }}-cli-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}" ci-artifacts/
+          mkdir -p binaries
+          cp "$PROJECT_TMP_DIR/go/release/${{ env.PROJECT_NAME }}-cli-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}" binaries/
 
       - name: Stage GUI client artifact for the provider uploader
         if: hashFiles('src/client/gui/**') != '' && matrix.goos != 'freebsd'
         run: |
-          mkdir -p ci-artifacts
-          cp "$PROJECT_TMP_DIR/go/release/${{ env.PROJECT_NAME }}-cli-gui-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}" ci-artifacts/
+          mkdir -p binaries
+          cp "$PROJECT_TMP_DIR/go/release/${{ env.PROJECT_NAME }}-cli-gui-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}" binaries/
 
       - name: Upload GUI client artifact
         if: hashFiles('src/client/gui/**') != '' && matrix.goos != 'freebsd'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
           name: ${{ env.PROJECT_NAME }}-cli-gui-${{ matrix.goos }}-${{ matrix.goarch }}
-          path: ci-artifacts/${{ env.PROJECT_NAME }}-cli-gui-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
+          path: binaries/${{ env.PROJECT_NAME }}-cli-gui-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
 
       - name: Upload CLI artifact
         if: hashFiles('src/client/**') != ''
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
           name: ${{ env.PROJECT_NAME }}-cli-${{ matrix.goos }}-${{ matrix.goarch }}
-          path: ci-artifacts/${{ env.PROJECT_NAME }}-cli-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
+          path: binaries/${{ env.PROJECT_NAME }}-cli-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
       - name: Remove this job run directory
         if: always()
         run: |
@@ -236,13 +236,13 @@ jobs:
       - name: Download all artifacts
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
         with:
-          path: ci-artifacts
+          path: binaries
           merge-multiple: true
 
       - name: Copy downloaded artifacts into the project release directory
         run: |
           mkdir -p "$PROJECT_TMP_DIR/go/release"
-          cp -a ci-artifacts/. "$PROJECT_TMP_DIR/go/release/"
+          cp -a binaries/. "$PROJECT_TMP_DIR/go/release/"
 
       - name: Set version
         run: |
@@ -256,7 +256,7 @@ jobs:
 
       - name: Create source archive
         run: |
-          tar --exclude='.git' --exclude='.github' --exclude='.gitea' --exclude='.forgejo' --exclude='binaries' --exclude='releases' --exclude='ci-artifacts' --exclude='*.tar.gz' -czf "$PROJECT_TMP_DIR/go/release/${{ env.PROJECT_NAME }}-${{ env.VERSION }}-source.tar.gz" .
+          tar --exclude='.git' --exclude='.github' --exclude='.gitea' --exclude='.forgejo' --exclude='binaries' --exclude='releases' --exclude='*.tar.gz' -czf "$PROJECT_TMP_DIR/go/release/${{ env.PROJECT_NAME }}-${{ env.VERSION }}-source.tar.gz" .
 
       # SBOM tooling lives in the build image — never install it on the runner
       - name: Generate SBOM (CycloneDX)
@@ -271,13 +271,13 @@ jobs:
 
       - name: Stage release files for provider actions
         run: |
-          mkdir -p ci-artifacts
-          cp -a "$PROJECT_TMP_DIR/go/release/." ci-artifacts/
+          mkdir -p binaries
+          cp -a "$PROJECT_TMP_DIR/go/release/." binaries/
 
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
         with:
-          subject-path: ci-artifacts/${{ env.PROJECT_NAME }}-*
+          subject-path: binaries/${{ env.PROJECT_NAME }}-*
 
       - name: Generate breaking-changes callout
         run: |
@@ -291,7 +291,7 @@ jobs:
         uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64  # v3.0.3
         with:
           tag_name: ${{ env.RELEASE_TAG }}
-          files: ci-artifacts/*
+          files: binaries/*
           body_path: release-notes.md
           generate_release_notes: true
           make_latest: true

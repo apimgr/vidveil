@@ -91,7 +91,7 @@ pipeline {
             agent { label 'amd64' }
             steps {
                 sh '''
-                    docker run --rm \
+                    docker run --rm --no-healthcheck \
                         --name "${PROJECT_NAME}-specgen-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                         -v ${WORKSPACE}:/app \
                         -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -117,7 +117,7 @@ pipeline {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker run --rm \
+                            docker run --rm --no-healthcheck \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v ${WORKSPACE}:/app \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -133,16 +133,16 @@ pipeline {
                                 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-linux-amd64 ./src
                         '''
 
-                                sh 'mkdir -p ci-artifacts && cp "${BINDIR}/${PROJECT_NAME}-linux-amd64" ci-artifacts/${PROJECT_NAME}-linux-amd64'
+                                sh 'mkdir -p binaries && cp "${BINDIR}/${PROJECT_NAME}-linux-amd64" binaries/${PROJECT_NAME}-linux-amd64'
 
-                                stash name: "artifact-${PROJECT_NAME}-linux-amd64", includes: "ci-artifacts/${PROJECT_NAME}-linux-amd64"
+                                stash name: "artifact-${PROJECT_NAME}-linux-amd64", includes: "binaries/${PROJECT_NAME}-linux-amd64"
                     }
                 }
                 stage('Linux ARM64') {
                     agent { label 'arm64' }
                     steps {
                         sh '''
-                            docker run --rm \
+                            docker run --rm --no-healthcheck \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v ${WORKSPACE}:/app \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -158,16 +158,16 @@ pipeline {
                                 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-linux-arm64 ./src
                         '''
 
-                                sh 'mkdir -p ci-artifacts && cp "${BINDIR}/${PROJECT_NAME}-linux-arm64" ci-artifacts/${PROJECT_NAME}-linux-arm64'
+                                sh 'mkdir -p binaries && cp "${BINDIR}/${PROJECT_NAME}-linux-arm64" binaries/${PROJECT_NAME}-linux-arm64'
 
-                                stash name: "artifact-${PROJECT_NAME}-linux-arm64", includes: "ci-artifacts/${PROJECT_NAME}-linux-arm64"
+                                stash name: "artifact-${PROJECT_NAME}-linux-arm64", includes: "binaries/${PROJECT_NAME}-linux-arm64"
                     }
                 }
                 stage('Darwin AMD64') {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker run --rm \
+                            docker run --rm --no-healthcheck \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v ${WORKSPACE}:/app \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -183,16 +183,16 @@ pipeline {
                                 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-darwin-amd64 ./src
                         '''
 
-                                sh 'mkdir -p ci-artifacts && cp "${BINDIR}/${PROJECT_NAME}-darwin-amd64" ci-artifacts/${PROJECT_NAME}-darwin-amd64'
+                                sh 'mkdir -p binaries && cp "${BINDIR}/${PROJECT_NAME}-darwin-amd64" binaries/${PROJECT_NAME}-darwin-amd64'
 
-                                stash name: "artifact-${PROJECT_NAME}-darwin-amd64", includes: "ci-artifacts/${PROJECT_NAME}-darwin-amd64"
+                                stash name: "artifact-${PROJECT_NAME}-darwin-amd64", includes: "binaries/${PROJECT_NAME}-darwin-amd64"
                     }
                 }
                 stage('Darwin ARM64') {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker run --rm \
+                            docker run --rm --no-healthcheck \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v ${WORKSPACE}:/app \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -208,16 +208,16 @@ pipeline {
                                 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-darwin-arm64 ./src
                         '''
 
-                                sh 'mkdir -p ci-artifacts && cp "${BINDIR}/${PROJECT_NAME}-darwin-arm64" ci-artifacts/${PROJECT_NAME}-darwin-arm64'
+                                sh 'mkdir -p binaries && cp "${BINDIR}/${PROJECT_NAME}-darwin-arm64" binaries/${PROJECT_NAME}-darwin-arm64'
 
-                                stash name: "artifact-${PROJECT_NAME}-darwin-arm64", includes: "ci-artifacts/${PROJECT_NAME}-darwin-arm64"
+                                stash name: "artifact-${PROJECT_NAME}-darwin-arm64", includes: "binaries/${PROJECT_NAME}-darwin-arm64"
                     }
                 }
                 stage('Windows AMD64') {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker run --rm \
+                            docker run --rm --no-healthcheck \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v ${WORKSPACE}:/app \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -233,16 +233,16 @@ pipeline {
                                 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-windows-amd64.exe ./src
                         '''
 
-                                sh 'mkdir -p ci-artifacts && cp "${BINDIR}/${PROJECT_NAME}-windows-amd64.exe" ci-artifacts/${PROJECT_NAME}-windows-amd64.exe'
+                                sh 'mkdir -p binaries && cp "${BINDIR}/${PROJECT_NAME}-windows-amd64.exe" binaries/${PROJECT_NAME}-windows-amd64.exe'
 
-                                stash name: "artifact-${PROJECT_NAME}-windows-amd64.exe", includes: "ci-artifacts/${PROJECT_NAME}-windows-amd64.exe"
+                                stash name: "artifact-${PROJECT_NAME}-windows-amd64.exe", includes: "binaries/${PROJECT_NAME}-windows-amd64.exe"
                     }
                 }
                 stage('Windows ARM64') {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker run --rm \
+                            docker run --rm --no-healthcheck \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v ${WORKSPACE}:/app \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -258,16 +258,16 @@ pipeline {
                                 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-windows-arm64.exe ./src
                         '''
 
-                                sh 'mkdir -p ci-artifacts && cp "${BINDIR}/${PROJECT_NAME}-windows-arm64.exe" ci-artifacts/${PROJECT_NAME}-windows-arm64.exe'
+                                sh 'mkdir -p binaries && cp "${BINDIR}/${PROJECT_NAME}-windows-arm64.exe" binaries/${PROJECT_NAME}-windows-arm64.exe'
 
-                                stash name: "artifact-${PROJECT_NAME}-windows-arm64.exe", includes: "ci-artifacts/${PROJECT_NAME}-windows-arm64.exe"
+                                stash name: "artifact-${PROJECT_NAME}-windows-arm64.exe", includes: "binaries/${PROJECT_NAME}-windows-arm64.exe"
                     }
                 }
                 stage('FreeBSD AMD64') {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker run --rm \
+                            docker run --rm --no-healthcheck \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v ${WORKSPACE}:/app \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -283,16 +283,16 @@ pipeline {
                                 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-freebsd-amd64 ./src
                         '''
 
-                                sh 'mkdir -p ci-artifacts && cp "${BINDIR}/${PROJECT_NAME}-freebsd-amd64" ci-artifacts/${PROJECT_NAME}-freebsd-amd64'
+                                sh 'mkdir -p binaries && cp "${BINDIR}/${PROJECT_NAME}-freebsd-amd64" binaries/${PROJECT_NAME}-freebsd-amd64'
 
-                                stash name: "artifact-${PROJECT_NAME}-freebsd-amd64", includes: "ci-artifacts/${PROJECT_NAME}-freebsd-amd64"
+                                stash name: "artifact-${PROJECT_NAME}-freebsd-amd64", includes: "binaries/${PROJECT_NAME}-freebsd-amd64"
                     }
                 }
                 stage('FreeBSD ARM64') {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker run --rm \
+                            docker run --rm --no-healthcheck \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v ${WORKSPACE}:/app \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -308,9 +308,9 @@ pipeline {
                                 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-freebsd-arm64 ./src
                         '''
 
-                                sh 'mkdir -p ci-artifacts && cp "${BINDIR}/${PROJECT_NAME}-freebsd-arm64" ci-artifacts/${PROJECT_NAME}-freebsd-arm64'
+                                sh 'mkdir -p binaries && cp "${BINDIR}/${PROJECT_NAME}-freebsd-arm64" binaries/${PROJECT_NAME}-freebsd-arm64'
 
-                                stash name: "artifact-${PROJECT_NAME}-freebsd-arm64", includes: "ci-artifacts/${PROJECT_NAME}-freebsd-arm64"
+                                stash name: "artifact-${PROJECT_NAME}-freebsd-arm64", includes: "binaries/${PROJECT_NAME}-freebsd-arm64"
                     }
                 }
             }
@@ -328,7 +328,7 @@ pipeline {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker run --rm \
+                            docker run --rm --no-healthcheck \
                                 --name "${PROJECT_NAME}-cli-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v ${WORKSPACE}:/app \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -344,16 +344,16 @@ pipeline {
                                 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-cli-linux-amd64 ./src/client
                         '''
 
-                                sh 'mkdir -p ci-artifacts && cp "${BINDIR}/${PROJECT_NAME}-cli-linux-amd64" ci-artifacts/${PROJECT_NAME}-cli-linux-amd64'
+                                sh 'mkdir -p binaries && cp "${BINDIR}/${PROJECT_NAME}-cli-linux-amd64" binaries/${PROJECT_NAME}-cli-linux-amd64'
 
-                                stash name: "artifact-${PROJECT_NAME}-cli-linux-amd64", includes: "ci-artifacts/${PROJECT_NAME}-cli-linux-amd64"
+                                stash name: "artifact-${PROJECT_NAME}-cli-linux-amd64", includes: "binaries/${PROJECT_NAME}-cli-linux-amd64"
                     }
                 }
                 stage('CLI Linux ARM64') {
                     agent { label 'arm64' }
                     steps {
                         sh '''
-                            docker run --rm \
+                            docker run --rm --no-healthcheck \
                                 --name "${PROJECT_NAME}-cli-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v ${WORKSPACE}:/app \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -369,16 +369,16 @@ pipeline {
                                 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-cli-linux-arm64 ./src/client
                         '''
 
-                                sh 'mkdir -p ci-artifacts && cp "${BINDIR}/${PROJECT_NAME}-cli-linux-arm64" ci-artifacts/${PROJECT_NAME}-cli-linux-arm64'
+                                sh 'mkdir -p binaries && cp "${BINDIR}/${PROJECT_NAME}-cli-linux-arm64" binaries/${PROJECT_NAME}-cli-linux-arm64'
 
-                                stash name: "artifact-${PROJECT_NAME}-cli-linux-arm64", includes: "ci-artifacts/${PROJECT_NAME}-cli-linux-arm64"
+                                stash name: "artifact-${PROJECT_NAME}-cli-linux-arm64", includes: "binaries/${PROJECT_NAME}-cli-linux-arm64"
                     }
                 }
                 stage('CLI Darwin AMD64') {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker run --rm \
+                            docker run --rm --no-healthcheck \
                                 --name "${PROJECT_NAME}-cli-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v ${WORKSPACE}:/app \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -394,16 +394,16 @@ pipeline {
                                 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-cli-darwin-amd64 ./src/client
                         '''
 
-                                sh 'mkdir -p ci-artifacts && cp "${BINDIR}/${PROJECT_NAME}-cli-darwin-amd64" ci-artifacts/${PROJECT_NAME}-cli-darwin-amd64'
+                                sh 'mkdir -p binaries && cp "${BINDIR}/${PROJECT_NAME}-cli-darwin-amd64" binaries/${PROJECT_NAME}-cli-darwin-amd64'
 
-                                stash name: "artifact-${PROJECT_NAME}-cli-darwin-amd64", includes: "ci-artifacts/${PROJECT_NAME}-cli-darwin-amd64"
+                                stash name: "artifact-${PROJECT_NAME}-cli-darwin-amd64", includes: "binaries/${PROJECT_NAME}-cli-darwin-amd64"
                     }
                 }
                 stage('CLI Darwin ARM64') {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker run --rm \
+                            docker run --rm --no-healthcheck \
                                 --name "${PROJECT_NAME}-cli-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v ${WORKSPACE}:/app \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -419,16 +419,16 @@ pipeline {
                                 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-cli-darwin-arm64 ./src/client
                         '''
 
-                                sh 'mkdir -p ci-artifacts && cp "${BINDIR}/${PROJECT_NAME}-cli-darwin-arm64" ci-artifacts/${PROJECT_NAME}-cli-darwin-arm64'
+                                sh 'mkdir -p binaries && cp "${BINDIR}/${PROJECT_NAME}-cli-darwin-arm64" binaries/${PROJECT_NAME}-cli-darwin-arm64'
 
-                                stash name: "artifact-${PROJECT_NAME}-cli-darwin-arm64", includes: "ci-artifacts/${PROJECT_NAME}-cli-darwin-arm64"
+                                stash name: "artifact-${PROJECT_NAME}-cli-darwin-arm64", includes: "binaries/${PROJECT_NAME}-cli-darwin-arm64"
                     }
                 }
                 stage('CLI Windows AMD64') {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker run --rm \
+                            docker run --rm --no-healthcheck \
                                 --name "${PROJECT_NAME}-cli-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v ${WORKSPACE}:/app \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -444,16 +444,16 @@ pipeline {
                                 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-cli-windows-amd64.exe ./src/client
                         '''
 
-                                sh 'mkdir -p ci-artifacts && cp "${BINDIR}/${PROJECT_NAME}-cli-windows-amd64.exe" ci-artifacts/${PROJECT_NAME}-cli-windows-amd64.exe'
+                                sh 'mkdir -p binaries && cp "${BINDIR}/${PROJECT_NAME}-cli-windows-amd64.exe" binaries/${PROJECT_NAME}-cli-windows-amd64.exe'
 
-                                stash name: "artifact-${PROJECT_NAME}-cli-windows-amd64.exe", includes: "ci-artifacts/${PROJECT_NAME}-cli-windows-amd64.exe"
+                                stash name: "artifact-${PROJECT_NAME}-cli-windows-amd64.exe", includes: "binaries/${PROJECT_NAME}-cli-windows-amd64.exe"
                     }
                 }
                 stage('CLI Windows ARM64') {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker run --rm \
+                            docker run --rm --no-healthcheck \
                                 --name "${PROJECT_NAME}-cli-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v ${WORKSPACE}:/app \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -469,16 +469,16 @@ pipeline {
                                 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-cli-windows-arm64.exe ./src/client
                         '''
 
-                                sh 'mkdir -p ci-artifacts && cp "${BINDIR}/${PROJECT_NAME}-cli-windows-arm64.exe" ci-artifacts/${PROJECT_NAME}-cli-windows-arm64.exe'
+                                sh 'mkdir -p binaries && cp "${BINDIR}/${PROJECT_NAME}-cli-windows-arm64.exe" binaries/${PROJECT_NAME}-cli-windows-arm64.exe'
 
-                                stash name: "artifact-${PROJECT_NAME}-cli-windows-arm64.exe", includes: "ci-artifacts/${PROJECT_NAME}-cli-windows-arm64.exe"
+                                stash name: "artifact-${PROJECT_NAME}-cli-windows-arm64.exe", includes: "binaries/${PROJECT_NAME}-cli-windows-arm64.exe"
                     }
                 }
                 stage('CLI FreeBSD AMD64') {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker run --rm \
+                            docker run --rm --no-healthcheck \
                                 --name "${PROJECT_NAME}-cli-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v ${WORKSPACE}:/app \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -494,16 +494,16 @@ pipeline {
                                 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-cli-freebsd-amd64 ./src/client
                         '''
 
-                                sh 'mkdir -p ci-artifacts && cp "${BINDIR}/${PROJECT_NAME}-cli-freebsd-amd64" ci-artifacts/${PROJECT_NAME}-cli-freebsd-amd64'
+                                sh 'mkdir -p binaries && cp "${BINDIR}/${PROJECT_NAME}-cli-freebsd-amd64" binaries/${PROJECT_NAME}-cli-freebsd-amd64'
 
-                                stash name: "artifact-${PROJECT_NAME}-cli-freebsd-amd64", includes: "ci-artifacts/${PROJECT_NAME}-cli-freebsd-amd64"
+                                stash name: "artifact-${PROJECT_NAME}-cli-freebsd-amd64", includes: "binaries/${PROJECT_NAME}-cli-freebsd-amd64"
                     }
                 }
                 stage('CLI FreeBSD ARM64') {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker run --rm \
+                            docker run --rm --no-healthcheck \
                                 --name "${PROJECT_NAME}-cli-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v ${WORKSPACE}:/app \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -519,9 +519,9 @@ pipeline {
                                 go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${BINDIR}/${PROJECT_NAME}-cli-freebsd-arm64 ./src/client
                         '''
 
-                                sh 'mkdir -p ci-artifacts && cp "${BINDIR}/${PROJECT_NAME}-cli-freebsd-arm64" ci-artifacts/${PROJECT_NAME}-cli-freebsd-arm64'
+                                sh 'mkdir -p binaries && cp "${BINDIR}/${PROJECT_NAME}-cli-freebsd-arm64" binaries/${PROJECT_NAME}-cli-freebsd-arm64'
 
-                                stash name: "artifact-${PROJECT_NAME}-cli-freebsd-arm64", includes: "ci-artifacts/${PROJECT_NAME}-cli-freebsd-arm64"
+                                stash name: "artifact-${PROJECT_NAME}-cli-freebsd-arm64", includes: "binaries/${PROJECT_NAME}-cli-freebsd-arm64"
                     }
                 }
             }
@@ -549,7 +549,7 @@ pipeline {
                     targets.each { target ->
                         def binary = "${PROJECT_NAME}-cli-gui-${target.os}-${target.arch}${target.ext}"
                         sh """
-                            docker run --rm \
+                            docker run --rm --no-healthcheck \
                                 --name "${PROJECT_NAME}-gui-${target.os}-${target.arch}-\$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v ${WORKSPACE}:/app \
                                 -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
@@ -564,8 +564,8 @@ pipeline {
                                 casjaysdev/go:latest \
                                 go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o ${BINDIR}/${binary} ./src/client
                         """
-                        sh "mkdir -p ci-artifacts && cp \"${BINDIR}/${binary}\" ci-artifacts/${binary}"
-                        stash name: "artifact-${binary}", includes: "ci-artifacts/${binary}"
+                        sh "mkdir -p binaries && cp \"${BINDIR}/${binary}\" binaries/${binary}"
+                        stash name: "artifact-${binary}", includes: "binaries/${binary}"
                     }
                 }
             }
@@ -575,7 +575,8 @@ pipeline {
             agent { label 'amd64' }
             steps {
                 sh '''
-                    docker run --rm \
+                    docker run --rm --no-healthcheck \
+                        --name "${PROJECT_NAME}-lint-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                         -v ${WORKSPACE}:/app \
                         -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
                         -v ${GO_BUILD}:/usr/local/share/go/cache \
@@ -591,7 +592,7 @@ pipeline {
             agent { label 'amd64' }
             steps {
                 sh '''
-                    docker run --rm \
+                    docker run --rm --no-healthcheck \
                         --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                         -v ${WORKSPACE}:/app \
                         -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -635,7 +636,8 @@ pipeline {
                                 scanArgs = 'git file://. --since-commit HEAD~1 --results=verified,unknown'
                             }
                             sh """
-                            docker run --rm \
+                            docker run --rm --no-healthcheck \
+                                --name "${PROJECT_NAME}-trufflehog-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v '${env.WORKSPACE}:/repo' \
                                 -w /repo \
                                 docker.io/trufflesecurity/trufflehog@sha256:59b244249d1a1aef4baa24fe73d3c931616264482580d806d77f6c74d26b3e42 \
@@ -670,7 +672,8 @@ pipeline {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker run --rm \
+                            docker run --rm --no-healthcheck \
+                                --name "${PROJECT_NAME}-vuln-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v ${WORKSPACE}:/app \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
                                 -v ${GO_BUILD}:/usr/local/share/go/cache \
@@ -689,7 +692,11 @@ pipeline {
                     steps {
                         sh '''
                             docker build -t local/scan-target:ci -f docker/Dockerfile .
-                            docker run --rm -v /var/run/docker.sock:/var/run/docker.sock docker.io/aquasec/trivy@sha256:152250a00485c128eacf57a3ecb4b0402440bf8d19dceeb2302dc5e95a26adab image --exit-code 1 --severity CRITICAL,HIGH local/scan-target:ci
+                            docker run --rm --no-healthcheck \
+                                --name "${PROJECT_NAME}-trivy-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
+                                -v /var/run/docker.sock:/var/run/docker.sock \
+                                docker.io/aquasec/trivy@sha256:152250a00485c128eacf57a3ecb4b0402440bf8d19dceeb2302dc5e95a26adab \
+                                image --exit-code 1 --severity CRITICAL,HIGH local/scan-target:ci
                         '''
                     }
                     post {
@@ -735,14 +742,14 @@ pipeline {
                 unstash 'artifact-vidveil-cli-freebsd-arm64'
                 sh 'echo "${VERSION}" > ${RELDIR}/version.txt'
                 sh '''
-                    for f in ci-artifacts/${PROJECT_NAME}-*; do
+                    for f in binaries/${PROJECT_NAME}-*; do
                         [ -f "$f" ] || continue
                         cp "$f" ${RELDIR}/
                     done
                 '''
-                sh 'tar -czf ${RELDIR}/${PROJECT_NAME}-${VERSION}-source.tar.gz --exclude=.git --exclude=.github --exclude=.gitea --exclude=.forgejo --exclude=binaries --exclude=releases --exclude=ci-artifacts --exclude=*.tar.gz .'
+                sh 'tar -czf ${RELDIR}/${PROJECT_NAME}-${VERSION}-source.tar.gz --exclude=.git --exclude=.github --exclude=.gitea --exclude=.forgejo --exclude=binaries --exclude=releases --exclude=*.tar.gz .'
                 sh '''
-                    docker run --rm \
+                    docker run --rm --no-healthcheck \
                         --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                         -v ${WORKSPACE}:/app \
                         -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
@@ -762,8 +769,8 @@ pipeline {
                     sha256sum $FILES > sha256.txt
                     sha512sum $FILES > sha512.txt
                 '''
-                sh 'mkdir -p ci-artifacts && cp -a ${RELDIR}/. ci-artifacts/'
-                archiveArtifacts artifacts: 'ci-artifacts/*', fingerprint: true
+                sh 'mkdir -p binaries && cp -a ${RELDIR}/. binaries/'
+                archiveArtifacts artifacts: 'binaries/*', fingerprint: true
             }
         }
 
@@ -801,14 +808,14 @@ pipeline {
                 unstash 'artifact-vidveil-cli-freebsd-arm64'
                 sh 'echo "${VERSION}" > ${RELDIR}/version.txt'
                 sh '''
-                    for f in ci-artifacts/${PROJECT_NAME}-*; do
+                    for f in binaries/${PROJECT_NAME}-*; do
                         [ -f "$f" ] || continue
                         cp "$f" ${RELDIR}/
                     done
                 '''
-                sh 'tar -czf ${RELDIR}/${PROJECT_NAME}-${VERSION}-source.tar.gz --exclude=.git --exclude=.github --exclude=.gitea --exclude=.forgejo --exclude=binaries --exclude=releases --exclude=ci-artifacts --exclude=*.tar.gz .'
+                sh 'tar -czf ${RELDIR}/${PROJECT_NAME}-${VERSION}-source.tar.gz --exclude=.git --exclude=.github --exclude=.gitea --exclude=.forgejo --exclude=binaries --exclude=releases --exclude=*.tar.gz .'
                 sh '''
-                    docker run --rm \
+                    docker run --rm --no-healthcheck \
                         --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                         -v ${WORKSPACE}:/app \
                         -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
@@ -828,8 +835,8 @@ pipeline {
                     sha256sum $FILES > sha256.txt
                     sha512sum $FILES > sha512.txt
                 '''
-                sh 'mkdir -p ci-artifacts && cp -a ${RELDIR}/. ci-artifacts/'
-                archiveArtifacts artifacts: 'ci-artifacts/*', fingerprint: true
+                sh 'mkdir -p binaries && cp -a ${RELDIR}/. binaries/'
+                archiveArtifacts artifacts: 'binaries/*', fingerprint: true
             }
         }
 
@@ -871,14 +878,14 @@ pipeline {
                 unstash 'artifact-vidveil-cli-freebsd-arm64'
                 sh 'echo "${VERSION}" > ${RELDIR}/version.txt'
                 sh '''
-                    for f in ci-artifacts/${PROJECT_NAME}-*; do
+                    for f in binaries/${PROJECT_NAME}-*; do
                         [ -f "$f" ] || continue
                         cp "$f" ${RELDIR}/
                     done
                 '''
-                sh 'tar -czf ${RELDIR}/${PROJECT_NAME}-${VERSION}-source.tar.gz --exclude=.git --exclude=.github --exclude=.gitea --exclude=.forgejo --exclude=binaries --exclude=releases --exclude=ci-artifacts --exclude=*.tar.gz .'
+                sh 'tar -czf ${RELDIR}/${PROJECT_NAME}-${VERSION}-source.tar.gz --exclude=.git --exclude=.github --exclude=.gitea --exclude=.forgejo --exclude=binaries --exclude=releases --exclude=*.tar.gz .'
                 sh '''
-                    docker run --rm \
+                    docker run --rm --no-healthcheck \
                         --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                         -v ${WORKSPACE}:/app \
                         -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
@@ -898,8 +905,8 @@ pipeline {
                     sha256sum $FILES > sha256.txt
                     sha512sum $FILES > sha512.txt
                 '''
-                sh 'mkdir -p ci-artifacts && cp -a ${RELDIR}/. ci-artifacts/'
-                archiveArtifacts artifacts: 'ci-artifacts/*', fingerprint: true
+                sh 'mkdir -p binaries && cp -a ${RELDIR}/. binaries/'
+                archiveArtifacts artifacts: 'binaries/*', fingerprint: true
             }
         }
 

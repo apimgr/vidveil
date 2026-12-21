@@ -35,7 +35,7 @@ func TestGitLabDevelBuildAndReleaseCoverAllSupportedArtifacts(t *testing.T) {
 	if !strings.Contains(afterScript, `"$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-"*`) {
 		t.Fatal("devel build does not stage all generated project artifacts")
 	}
-	if !workflowContains(t, workflowMap(t, build["artifacts"])["paths"], "ci-artifacts/${PROJECT_NAME}-*") {
+	if !workflowContains(t, workflowMap(t, build["artifacts"])["paths"], "binaries/${PROJECT_NAME}-*") {
 		t.Fatal("devel build artifact paths do not include all project binaries")
 	}
 
@@ -80,6 +80,56 @@ func TestCIWorkflowsCancelOlderRunsForTheSameRef(t *testing.T) {
 	}
 }
 
+func TestCIReleaseArtifactsUseIgnoredBinariesDirectory(t *testing.T) {
+	gitignore, err := os.ReadFile("../.gitignore")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(gitignore), "\n/binaries/\n") {
+		t.Fatal("binaries staging directory is not ignored")
+	}
+
+	paths := []string{
+		"../Jenkinsfile",
+		"../.gitlab-ci.yml",
+		"../.github/workflows/beta.yml",
+		"../.github/workflows/devel.yml",
+		"../.github/workflows/release.yml",
+	}
+	for _, path := range paths {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read %s: %v", path, err)
+		}
+		if strings.Contains(string(data), "ci-artifacts") {
+			t.Errorf("%s stages generated artifacts outside binaries/", path)
+		}
+	}
+
+	jenkins, err := os.ReadFile("../Jenkinsfile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(string(jenkins), "\n")
+	for index := 0; index < len(lines); index++ {
+		line := strings.TrimSpace(lines[index])
+		if !strings.Contains(line, "docker run --rm") || strings.Contains(line, "/docker run/") {
+			continue
+		}
+		block := line
+		for strings.HasSuffix(strings.TrimSpace(lines[index]), "\\") && index+1 < len(lines) {
+			index++
+			block += " " + strings.TrimSpace(lines[index])
+		}
+		if !strings.Contains(block, "--name") {
+			t.Errorf("Jenkins docker run at line %d has no disposable container name", index+1)
+		}
+		if !strings.Contains(block, "--no-healthcheck") {
+			t.Errorf("Jenkins docker run at line %d does not disable image health checks", index+1)
+		}
+	}
+}
+
 func TestGitLabBetaBuildAndReleaseCoverAllSupportedArtifacts(t *testing.T) {
 	data, err := os.ReadFile("../.gitlab-ci.yml")
 	if err != nil {
@@ -106,7 +156,7 @@ func TestGitLabBetaBuildAndReleaseCoverAllSupportedArtifacts(t *testing.T) {
 	if !strings.Contains(afterScript, `"$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-"*`) {
 		t.Fatal("beta build does not stage all generated project artifacts")
 	}
-	if !workflowContains(t, workflowMap(t, build["artifacts"])["paths"], "ci-artifacts/${PROJECT_NAME}-*") {
+	if !workflowContains(t, workflowMap(t, build["artifacts"])["paths"], "binaries/${PROJECT_NAME}-*") {
 		t.Fatal("beta build artifact paths do not include all project binaries")
 	}
 

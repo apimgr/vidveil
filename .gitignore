@@ -101,6 +101,7 @@ $RECYCLE.BIN/
 # Runtime volume data (NEVER commit)
 volumes/
 .ci-tmp/
+/binaries/
 
 # IDE
 .idea/

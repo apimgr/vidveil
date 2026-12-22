@@ -395,11 +395,13 @@ without a cached custom image, templates use the embedded default asset.
 
 The generated `/sitemap.xml` includes public pages and the Swagger/GraphQL
 documentation. It omits visitor-specific preferences and favorites pages.
-`seo.sitemap.max_urls` is limited to the sitemap protocol maximum of
-50,000 URLs, and `include_images` adds the configured OpenGraph image (or the
-embedded default icon) to each listed page. The sitemap is always served and
-includes only pages allowed by `web.robots.allow` and not denied by
-`web.robots.deny`.
+`seo.sitemap.max_urls` sets the per-file limit from 1 through the sitemap
+protocol maximum of 50,000 URLs. When the allowed page count exceeds this
+limit, `/sitemap.xml` returns an index and `/sitemap-{n}.xml` serves each
+numbered file. A child route outside the current split returns 404.
+`include_images` adds the configured OpenGraph image (or the embedded default
+icon) to each listed page. The sitemap is always served and includes only
+pages allowed by `web.robots.allow` and not denied by `web.robots.deny`.
 
 `/feed.xml` (Atom 1.0) and `/rss.xml` (RSS 2.0) are always served. They list
 recent search queries only after privacy filtering, retain at most

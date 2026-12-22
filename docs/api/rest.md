@@ -89,12 +89,16 @@ homepage data.
 ### JSON Search
 
 ```http
-GET /api/v1/search?q={query}&page={page}
+GET /api/v1/search?q={query}&page={page}&limit={limit}
 ```
 
 ```bash
-curl -q -LSsf "https://YOUR_SERVER/api/v1/search?q=!ph+amateur&page=1"
+curl -q -LSsf "https://YOUR_SERVER/api/v1/search?q=!ph+amateur&page=1&limit=50"
 ```
+
+`page` starts at 1. `limit` is an optional integer from 1 through 250 and
+overrides the visitor's results-per-page preference for this API response.
+When omitted, the server uses the saved preference or configured default.
 
 Browser clients may request `display=human` to add localized presentation
 values under `data.display` (`search_time`, `result_count`,

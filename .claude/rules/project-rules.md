@@ -2,7 +2,7 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 1b1e5bbffe82d888dd3f215b8cd7a3482cc8cb19786db9dcc1050de53217ae8d on 2026-12-23. -->
+<!-- Refreshed against AI.md SHA-256 2c7131610e2238de67ba8285c96acbb0218fac033fa017cdbdb553f123d2d405 on 2026-12-23. -->
 
 ## CRITICAL - NEVER DO
 - Add code dependencies blocked by the default license scanner without the documented IDEA.md exception and compatibility review; attribution alone is not permission.
@@ -15,6 +15,7 @@
 - Resolve project variables from IDEA.md first, then the documented remote/path fallbacks.
 - Maintainer name defaults to `{project_org}`; leave maintainer email unset and omit it wherever the project has no configured value.
 - Use lowercase, snake_case Go filenames and singular package directories, honoring documented exceptions.
+- Name project-level documentation in the root and `.github/` with uppercase `.md` filenames; use lowercase, hyphenated `.md` names under `docs/` and `.claude/`.
 - Support Linux, macOS, Windows, and FreeBSD on amd64 and arm64.
 - Keep the service single-instance; one selected remote database may be libSQL, PostgreSQL, MySQL/MariaDB, or MSSQL.
 - Include the prescribed pure-Go remote SQL drivers and their license notices: pgx for PostgreSQL, go-sql-driver/mysql for MySQL/MariaDB, and go-mssqldb for MSSQL.

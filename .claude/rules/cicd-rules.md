@@ -2,7 +2,7 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 1b1e5bbffe82d888dd3f215b8cd7a3482cc8cb19786db9dcc1050de53217ae8d on 2026-12-23. -->
+<!-- Refreshed against AI.md SHA-256 2c7131610e2238de67ba8285c96acbb0218fac033fa017cdbdb553f123d2d405 on 2026-12-23. -->
 
 ## CRITICAL - NEVER DO
 - Use Makefile targets in workflows or weaken a provider’s tests, coverage, security, build, or release gates.
@@ -27,6 +27,7 @@
 - CI version sources, LDFLAGS, triggers, and generated text expansion are provider-specific; use the exact PART 27 contract.
 - Publish checksums, SBOM, release notes, and attestations where supported.
 - Filter markdown-only/documentation-only branch events while retaining weekly full-history security scans and scheduled/tag-triggered work.
+- For GitLab and Jenkins, mark markdown-only commits `[skip ci]`; never add that marker on GitHub, Gitea, or Forgejo because GitHub's `docs.yml` must still build documentation changes.
 - Build the `:devel` container only in the Docker pipeline; standalone devel workflows publish rolling platform-binary artifacts.
 - Remove the exact disposable run directory at job completion; do not leave caches or generated outputs in the checkout.
 - Beta tags use the current UTC timestamp form `YYYYMMDDHHMMSS-beta` or semantic-version form `MAJOR.MINOR.PATCH-beta`; apply the current AI.md version and release rules to every provider.

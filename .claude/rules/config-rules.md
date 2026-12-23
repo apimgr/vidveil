@@ -2,7 +2,7 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 1b1e5bbffe82d888dd3f215b8cd7a3482cc8cb19786db9dcc1050de53217ae8d on 2026-12-23. -->
+<!-- Refreshed against AI.md SHA-256 2c7131610e2238de67ba8285c96acbb0218fac033fa017cdbdb553f123d2d405 on 2026-12-23. -->
 
 ## CRITICAL - NEVER DO
 - Put YAML comments after a setting; place them above the setting.
@@ -22,8 +22,11 @@
 - Validate configuration and every input at the authoritative boundary.
 - Apply the specified production/development/debug state priority and security behavior.
 - Apply base URL prefixes consistently to routes and URL generation.
-- In system mode, read only `ssl.letsencrypt.dns_credentials.DNSUPDATE_TSIG_FILE` before dropping privileges for RFC 2136 key-file import; import parsed key fields during full config load and never write or copy the source file.
+- Use the ordered startup pre-read: after private-path checks, peek only the documented `server.yml` keys needed for paths, staged updates, listeners, and raw-protocol listeners. In system mode, the only separate pre-drop reads are `log.audit.group` and `log.audit.file` for audit-log permissions and `ssl.letsencrypt.dns_credentials.DNSUPDATE_TSIG_FILE` for RFC 2136 import; never read unrelated settings or write/copy the DNS source file.
 - Follow the exact maintenance-mode recovery, health, and operator-guidance behavior.
+- Resolve `web.cors` exactly: unset or `*` allows every origin without credentials; empty disables CORS; any other value is an additive list of explicit origins and `fqdn`/`remote` keywords plus `DOMAIN` and learned origins. Credentials are allowed only for a matching explicit origin.
+- Treat `compliance.*` as the exact closed set of declared switches. A project-specific option belongs in IDEA.md Business Logic with its schema, default, validation, consumer, and reload behavior; an already implemented option remains supported.
+- Apply legacy DNS provider alias migration across the merged configuration: equal aliases rename in their source files, differing aliases without a canonical value remain untouched and degrade configuration health, and read-only files use the legacy value for that run.
 - Inbound webhooks are implemented only for IDEA.md-declared receivers. Keep the per-webhook and one-per-provider models separate, store each secret in its specified secret store, verify raw bodies in constant time, and apply the matching delivery dedupe and response contract.
 
 ## KEY RULES

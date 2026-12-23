@@ -2,7 +2,7 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 1b1e5bbffe82d888dd3f215b8cd7a3482cc8cb19786db9dcc1050de53217ae8d on 2026-12-23. -->
+<!-- Refreshed against AI.md SHA-256 2c7131610e2238de67ba8285c96acbb0218fac033fa017cdbdb553f123d2d405 on 2026-12-23. -->
 
 ## CRITICAL - NEVER DO
 - Place Dockerfiles or compose files in the repository root.
@@ -18,6 +18,7 @@
 - Maintain production, development, and AI test compose variants with the exact isolation and path rules.
 - Bind the canonical project Go cache paths into toolchain containers; keep test volumes and disposable compose files beneath `$PROJECT_TMP_DIR/runs/{run-id}/`.
 - Default Docker test memory to 6g. The test Compose published port comes from a runtime-selected free 64xxx `TEST_HOST_PORT`, never a fixed port.
+- Name every disposable test container, instance, network, and test Compose run with the required `{project_name}-XXXXXXXX` suffix: exactly eight lowercase hexadecimal characters. Compose tests export `TEST_RUN_NAME` and use it consistently for the Compose project, network, and test service container names.
 
 ## KEY RULES
 - Tor and I2P container detection/defaults are defined in PART 26 and PART 31; I2P defaults on only in an application container.

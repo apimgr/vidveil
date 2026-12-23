@@ -643,9 +643,9 @@ converted into a global setting.
 | `db.username` | string | `{project_name}` | Yes | Database user; ignored when `db.url` is set |
 | `db.password` | string | `""` | Yes | Database password (secret, kept in `secrets.yml`); ignored when `db.url` is set |
 | `db.sslmode` | string | `""` | Yes | `disable`, `prefer`, `require`, `verify-ca` or `verify-full`; PostgreSQL also reads `allow` as `prefer`; empty enables TLS only when the connection string requests it |
-| `db.ssl_ca` | string | `""` | Yes | CA certificate path inside `{config_dir}/ssl`; verifies the database server certificate |
-| `db.ssl_cert` | string | `""` | Yes | Client certificate path inside `{config_dir}/ssl` for mutual TLS |
-| `db.ssl_key` | string | `""` | Yes | Client private-key path inside `{config_dir}/ssl` for mutual TLS |
+| `db.ssl_ca` | string | `""` | Yes | CA certificate path inside `{config_dir}/ssl`; verifies the database server certificate; ignored by libSQL |
+| `db.ssl_cert` | string | `""` | Yes | Client certificate path inside `{config_dir}/ssl` for mutual TLS; ignored by libSQL |
+| `db.ssl_key` | string | `""` | Yes | Client private-key path inside `{config_dir}/ssl` for mutual TLS; ignored by libSQL |
 | `db.cache.path` | string | `{data_dir}/db/cache.db` | Yes | Local SQLite mirror file kept beside a remote primary database |
 | `db.cache.sync_interval` | string | `30s` | Yes | How often the mirror pulls changes and attempts journal replay and recovery from the remote |
 | `db.cache.max_age` | string | `1h` | Yes | Mirror age after which a read goes to the remote while it is reachable |

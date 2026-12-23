@@ -409,6 +409,8 @@ recent search queries only after privacy filtering, retain at most
 never include results, IP addresses, users, or sessions. Configure
 `seo.feed.max_items` from 1 to 200 (default `50`) and optionally set
 `seo.feed.title`; an empty title uses the configured branding title.
+The Atom feed's top-level `updated` value is generated for each response;
+entry `published` values use each search's creation time.
 
 ## Runtime Data Paths
 
@@ -566,7 +568,12 @@ converted into a global setting.
 **This is the one place that defines a configuration key.** Every key of `server.yml` is listed once below with its default and meaning; every other part of this spec points here and never redefines a default, so a value is read in one place only. A key not in these tables is unknown (ignored with the one warning of "Unset, empty and invalid values"). A default here and a default in a YAML example elsewhere must be equal; when they differ, this table wins and the example is wrong.
 
 - Keys follow "Key Layout and Examples": up to four levels, short singular sections, a group for related settings, `_` only inside one setting's name.
-- Secrets (`*.password`, `*.token`, `*.api_key`, `*_secret_key`, `security.encryption_key`, `ssl.letsencrypt.dns_credentials*`) belong in `secrets.yml`, which uses the same key paths.
+- Secrets (`*.password`, `*.token`, `*.api_key`, `*_secret_key`,
+  `security.encryption_key`, and every `ssl.letsencrypt.dns_credentials` value
+  except the non-secret `DNSUPDATE_TSIG_FILE` path) belong in `secrets.yml`,
+  which uses the same key paths. `DNSUPDATE_TSIG_FILE` stays in `server.yml`
+  because startup reads that path before dropping root; the referenced
+  credential file remains read-only.
 - Client keys (`cli.yml`) are defined in "Client Configuration Key Reference" (PART 32), never in these tables; the SERVER's own `cli.binary_download.*` keys (the CLI distribution) are the `cli.*` section below.
 - Reload: every key is live-reloadable except listener settings, directory settings, the database connection, and process-level `server.mode`, `server.daemonize`, `server.pid`, `log.audit.group`, and `log.audit.file`; these changes need a restart.
 
@@ -730,7 +737,7 @@ converted into a global setting.
 | `ssl.letsencrypt.staging` | boolean | `false` | No | Use staging server for testing |
 | `ssl.letsencrypt.domains` | array | `[]` | No | Certificate domains |
 | `ssl.letsencrypt.dns_provider` | string | `""` | No | DNS provider ID; used by the `dns-01` challenge only |
-| `ssl.letsencrypt.dns_credentials` | object | `{}` | No | Provider credentials as `KEY: value` pairs (secrets) |
+| `ssl.letsencrypt.dns_credentials` | object | `{}` | No | Provider credentials as `KEY: value` pairs; credentials are secrets except `DNSUPDATE_TSIG_FILE`, whose path stays in `server.yml` and resolves relative paths under `ssl/` |
 
 #### `limit.*`: Limits
 
@@ -784,8 +791,8 @@ the timeout values from when their connection was accepted.
 | `web.headers.origin_agent_cluster` | boolean | `true` | No | Send the `Origin-Agent-Cluster` header |
 | `web.headers.cross_domain_policies` | string | `"none"` | No | X-Permitted-Cross-Domain-Policies |
 | `web.headers.dns_prefetch_control` | string | `""` | No | "" = omit (browser default) |
-| `web.headers.honor_sec_gpc` | boolean | `true` | No | Treat a `Sec-GPC: 1` request as an opt-out of sale and sharing |
-| `web.headers.honor_dnt` | boolean | `false` | No | DNT is dead in modern browsers — off by default |
+| `web.headers.honor_sec_gpc` | boolean | `true` | No | Honor `Sec-GPC: 1` as an opt-out; suppress non-essential cookies, personalization, and behavioral tracking for that request |
+| `web.headers.honor_dnt` | boolean | `false` | No | Honor `DNT: 1` with the same opt-out behavior when enabled; off by default |
 | `web.headers.sec_fetch_validation` | boolean | `true` | No | Reject cross-site state-changing requests on frontend routes only (a CSRF defense layer) |
 | `web.headers.server_timing_in_debug_only` | boolean | `true` | No | Outside production, `true` limits Server-Timing to debug mode, which reports `db`, `render`, and `total`; production never emits this header |
 | `web.headers.clear_site_data_on_consent_withdrawal` | boolean | `true` | No | Send `Clear-Site-Data` when consent is withdrawn |

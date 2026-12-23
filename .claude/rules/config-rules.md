@@ -2,7 +2,7 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 f0aaab99414d3c2657d2fc888908640fdaac5743d0cef848fd98d751ebcb04db on 2026-12-20. -->
+<!-- Refreshed against AI.md SHA-256 1b1e5bbffe82d888dd3f215b8cd7a3482cc8cb19786db9dcc1050de53217ae8d on 2026-12-23. -->
 
 ## CRITICAL - NEVER DO
 - Put YAML comments after a setting; place them above the setting.
@@ -22,6 +22,7 @@
 - Validate configuration and every input at the authoritative boundary.
 - Apply the specified production/development/debug state priority and security behavior.
 - Apply base URL prefixes consistently to routes and URL generation.
+- In system mode, read only `ssl.letsencrypt.dns_credentials.DNSUPDATE_TSIG_FILE` before dropping privileges for RFC 2136 key-file import; import parsed key fields during full config load and never write or copy the source file.
 - Follow the exact maintenance-mode recovery, health, and operator-guidance behavior.
 - Inbound webhooks are implemented only for IDEA.md-declared receivers. Keep the per-webhook and one-per-provider models separate, store each secret in its specified secret store, verify raw bodies in constant time, and apply the matching delivery dedupe and response contract.
 

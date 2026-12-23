@@ -1,6 +1,5 @@
 # Unfinished Work
 
 - [ ] Complete the full current AI.md implementation and documentation audit across every applicable PART, including source, client, configuration, tests, server pages, operator docs, build, and provider workflows. Compare each requirement against the current AI.md and IDEA.md and fix every mismatch; keep AI.md unchanged and log only spec contradictions in /root/Projects/github/apimgr/TODO.API.md.
-- [ ] PART 9/PART 14 API caching: eligible unauthenticated GET/HEAD reads `/version`, `/bangs`, `/bangs/autocomplete`, `/engines`, `/engines/{name}`, and `/stats` now use `public, max-age=30`; request-dependent reads, errors, credentials, cookies, and health remain private. GraphQL still needs a public-field cache policy for visitor-identical GET queries, with health and other per-request values remaining private; verify query parsing, auth/cookie handling, headers, docs, and mixed-field tests.
 - [ ] Validate native GUI resizing and operation on a supported desktop display. Previous Xvfb attempts crashed in `goffi` EGL initialization; no native display was available, and the Incus service lacked `qemu-system-x86_64`.
 - [ ] After the remaining PART-by-PART alignment and supported-display GUI verification, create a fresh commit from `main`, push, and verify every affected provider workflow.

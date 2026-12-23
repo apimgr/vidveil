@@ -14,6 +14,16 @@ available as a GraphQL query. Binary media streams, internal metrics,
 authenticated reads, personalized preference reads, state-changing routes,
 and document endpoints are outside the GraphQL surface.
 
+Successful query-only GET requests use `Cache-Control: public, max-age=30`
+only when every selected root field returns the same data to every visitor.
+The current cacheable root fields are `autocompleteBangs`, `bangs`,
+`engineDetails`, `engines`, `serverStats`, and `serverVersion`; `__typename`
+is also cacheable. Queries containing `health` or another
+request-dependent field, mixed queries, failed GraphQL operations, requests
+with an `Authorization` header or cookie, and all POST requests use
+`Cache-Control: private, no-store`. Public responses vary by `Accept`,
+`Accept-Language`, and `User-Agent`.
+
 GraphiQL interface: `/server/docs/graphql`
 
 ## Query fields

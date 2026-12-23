@@ -84,7 +84,7 @@ Purpose:
 - Docker: `docker/`
 
 ## Where to Find Details
-- AI behavior: `.claude/rules/ai-rules.md` (PART 0, 1)
+- AI behavior: `.claude/rules/ai-rules.md` (PART 0, 1, 33)
 - Project structure: `.claude/rules/project-rules.md` (PART 2, 3, 4)
 - Frontend/WebUI: `.claude/rules/frontend-rules.md` (PART 16)
 - All 13 rule files: `.claude/rules/`

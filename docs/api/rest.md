@@ -186,6 +186,14 @@ GET /api/v1/stats
 GET /api/v1/version
 ```
 
+`GET /api/v1/engines/health` includes `check_status`, the cached `ok`,
+`degraded`, or `error` value from the shared health registry for each enabled
+engine. The same field appears in `/api/v1/engines` and
+`/api/v1/engines/{name}`. Disabled engines have no registry check and omit
+`check_status`.
+The health endpoint itself includes `checks.engine_{id}`, the aggregate
+`checks.engines`, and the `engines_total` and `engines_healthy` counters.
+
 ## Health
 
 ```http
@@ -253,6 +261,11 @@ Preferences cookie category. Without that consent, the browser still redirects
 with `303` and a `consent_required=1` query marker; the API reports
 `consent_required: true` and applies no preference cookies. Accept consent on
 the device, then submit the preference action again.
+
+An honored `Sec-GPC: 1` signal, or `DNT: 1` when `web.headers.honor_dnt` is
+enabled, overrides stored consent for the request: preference writes and
+imports are ignored, and analytics tracking is suppressed. The privacy page
+shows that the signal was received.
 
 `GET /server/preferences/sync` returns the effective `theme`, `lang`, and
 `prefs` plus a shareable `url` and base64url `code`. The import endpoint accepts
@@ -471,6 +484,9 @@ searches after privacy filtering. They include query text and timestamps only;
 queries matching the configured sensitive-data filters are omitted. The
 responses use absolute links for the requested domain, XML escaping, `ETag`,
 `Last-Modified`, and `Cache-Control: public, max-age=300`.
+The Atom feed's required top-level `updated` timestamp is the response
+generation time; each entry's `published` timestamp is the search creation time.
+An empty RSS feed omits `lastBuildDate`.
 
 ## Metrics
 

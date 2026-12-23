@@ -2,7 +2,7 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 f0aaab99414d3c2657d2fc888908640fdaac5743d0cef848fd98d751ebcb04db on 2026-12-20. -->
+<!-- Refreshed against AI.md SHA-256 1b1e5bbffe82d888dd3f215b8cd7a3482cc8cb19786db9dcc1050de53217ae8d on 2026-12-23. -->
 
 ## CRITICAL - NEVER DO
 - Enable CGO or ship a dynamically linked application binary.
@@ -28,6 +28,7 @@
 - For per-user updates, keep the full readiness/finalize/rollback flow under the installing UID and never escalate.
 - `--status` exits `0` only for healthy and `1` for degraded or unhealthy; the client warns only when server/client major versions differ.
 - Each binary and command help text ends with an `Exit Codes` block listing every code above `2` that it can return; top-level help lists the whole binary, and scoped help lists that command.
+- A command that writes requested output returns `74` and reports the stdout write failure on stderr; the final help block follows all help text and includes `74` where output can fail.
 
 ## KEY RULES
 - Server is `{project_name}`; the required client is `{project_name}-cli`.

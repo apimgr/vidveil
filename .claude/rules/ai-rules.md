@@ -1,8 +1,8 @@
-# AI Rules (PART 0, 1)
+# AI Rules (PART 0, 1, 33)
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 f0aaab99414d3c2657d2fc888908640fdaac5743d0cef848fd98d751ebcb04db on 2026-12-20. -->
+<!-- Refreshed against AI.md SHA-256 1b1e5bbffe82d888dd3f215b8cd7a3482cc8cb19786db9dcc1050de53217ae8d on 2026-12-23. -->
 
 ## CRITICAL - NEVER DO
 - Guess requirements, values, file locations, or product behavior; search AI.md and the repository, then ask only when the spec is silent or materially ambiguous.
@@ -33,4 +33,4 @@
 - If AI.md changes or is newer than `.claude/rules/`, refresh all rule summaries against the current PARTs before relying on them.
 - Clean only the saved run directory; prune stale runs only after checking for active processes or containers.
 
-For complete details, see AI.md PART 0, 1.
+For complete details, see AI.md PART 0, 1, 33.

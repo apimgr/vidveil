@@ -94,11 +94,14 @@ update:
   auto: false
 ```
 
-`server.retry` controls additional attempts for transient network failures,
-timeouts, and HTTP 429, 502, 503, or 504 responses on idempotent requests.
-`server.retry_delay` sets the exponential backoff base; waits include jitter,
-cap at 30 seconds, and honor a server `Retry-After` header. Non-idempotent
-`POST` requests are never retried. Autodiscovery supplies public server
+`server.retry` is the number of retries after the first attempt for idempotent
+requests that fail with a typed network error or HTTP 408, 429, 502, 503, or
+504. `server.retry_delay` is the exponential backoff base; each computed wait
+is capped at 30 seconds and uses uniform jitter from half to the full value.
+`Retry-After` seconds or an HTTP date replaces that wait. If the wait would
+cross the request deadline, the client returns the last failure immediately.
+Other HTTP statuses, including 500, are final. Non-idempotent `POST` requests
+are never retried. Autodiscovery supplies public server
 metadata and CLI release information; the client keeps its connection
 settings in this file.
 

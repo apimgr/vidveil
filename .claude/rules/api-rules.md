@@ -2,7 +2,7 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 f0aaab99414d3c2657d2fc888908640fdaac5743d0cef848fd98d751ebcb04db on 2026-12-20. -->
+<!-- Refreshed against AI.md SHA-256 1b1e5bbffe82d888dd3f215b8cd7a3482cc8cb19786db9dcc1050de53217ae8d on 2026-12-23. -->
 
 ## CRITICAL - NEVER DO
 - Leave a defined API route unimplemented, undocumented, or inconsistent with its contract.
@@ -13,7 +13,9 @@
 ## CRITICAL - ALWAYS DO
 - Implement required health, readiness, version, and operational endpoints with their exact public/private data classifications.
 - Use the API versioning, route structure, status codes, pagination, error, and content-negotiation rules in PART 14.
+- List routes use `page` and `limit`, return `page`, `limit`, `total`, and `pages`, default to 250 with a 250 maximum, and follow any route-specific lower bound in PART 14.
 - Keep IDEA.md’s route inventory, handler behavior, route registry, Swagger/OpenAPI, and docs synchronized.
+- Keep split sitemap children in route inventory as one `/sitemap-{n}.xml` pattern; return `404` for an out-of-range file or while the sitemap is not split.
 - Treat route registries and settings schemas as the API contract; registration, schema, handler, and generated documentation must agree.
 - Validate TLS configuration, ACME behavior, certificate lifecycle, and challenge inputs per PART 15.
 - Keep compatibility shims limited to third-party service formats; never retain this project's removed routes or add backward-compatibility aliases for them.

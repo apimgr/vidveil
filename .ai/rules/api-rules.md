@@ -2,7 +2,7 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 a80708af17280c4d5cb3ec03fcd8661f2d541b2e610c50b941f78536e31b7d94 on 2026-12-23. -->
+<!-- Refreshed against AI.md SHA-256 e3f77d661192cfd92c7170a0b5480fdcc459a7deea17a3b9ac760a5fbf5db4f0 on 2026-12-23. -->
 
 ## CRITICAL - NEVER DO
 - Leave a defined API route unimplemented, undocumented, or inconsistent with its contract.

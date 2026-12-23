@@ -2,7 +2,7 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 a80708af17280c4d5cb3ec03fcd8661f2d541b2e610c50b941f78536e31b7d94 on 2026-12-23. -->
+<!-- Refreshed against AI.md SHA-256 e3f77d661192cfd92c7170a0b5480fdcc459a7deea17a3b9ac760a5fbf5db4f0 on 2026-12-23. -->
 
 ## CRITICAL - NEVER DO
 - Use Makefile targets in workflows or weaken a provider’s tests, coverage, security, build, or release gates.
@@ -13,6 +13,7 @@
 ## CRITICAL - ALWAYS DO
 - Maintain equivalent GitHub, GitLab, Gitea, Forgejo, and Jenkins workflows using the prescribed provider syntax.
 - Use only `github.*` contexts and `GITHUB_*` variables in Gitea and Forgejo workflows; provider-specific contexts and variables are unavailable.
+- Use `secrets.PKG_REGISTRY_TOKEN` with `vars.PKG_REGISTRY_USER || github.actor` for Gitea/Forgejo registry login; keep API tokens separate and avoid secret or variable names starting with `GITEA_` or `GITHUB_`.
 - Use the maintained `casjaysdev/go:latest` toolchain for Go jobs; never install tools inline in CI.
 - Run CI toolchain commands in provider job containers; only Jenkins uses `docker run` for its toolchain.
 - Pin actions to full SHAs; use least-privilege permissions, secret scanning, workflow-policy checks, vulnerability scans, and image scans.

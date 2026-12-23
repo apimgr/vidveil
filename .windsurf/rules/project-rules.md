@@ -7,7 +7,7 @@ description: "Project Rules (PART 2, 3, 4)"
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 872cf71cdf009d83497c41521f3e7da08e1f24ac1b36a9d9d3908d32354f26da on 2026-12-23. -->
+<!-- Refreshed against AI.md SHA-256 a80708af17280c4d5cb3ec03fcd8661f2d541b2e610c50b941f78536e31b7d94 on 2026-12-23. -->
 
 ## CRITICAL - NEVER DO
 - Add code dependencies blocked by the default license scanner without the documented IDEA.md exception and compatibility review; attribution alone is not permission.

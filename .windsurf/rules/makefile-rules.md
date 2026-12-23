@@ -7,7 +7,7 @@ description: "Makefile Rules (PART 25)"
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 872cf71cdf009d83497c41521f3e7da08e1f24ac1b36a9d9d3908d32354f26da on 2026-12-23. -->
+<!-- Refreshed against AI.md SHA-256 a80708af17280c4d5cb3ec03fcd8661f2d541b2e610c50b941f78536e31b7d94 on 2026-12-23. -->
 
 ## CRITICAL - NEVER DO
 - Invoke Makefile targets from CI/CD; workflows must use explicit provider commands.
@@ -29,6 +29,7 @@ description: "Makefile Rules (PART 25)"
 ## KEY RULES
 - Local Makefile version precedence and CI version derivation differ; follow the defined precedence exactly.
 - `make docker` builds one container image for the local platform and loads it into the local image store; CI publishes multi-platform images.
+- Remove each image this task built when it is no longer needed unless the user asked to keep it; verify exact repository:tag names, and never remove pulled, base, or other-project images.
 - Beta tags use `YYYYMMDDHHMMSS-beta`; never add a `v` prefix to timestamp-based tags.
 - `make test` is the local quality gate and must include every check required by PART 25 and PART 28.
 - Documentation-only changes still require the applicable strict documentation build.

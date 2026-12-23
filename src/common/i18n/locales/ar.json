@@ -453,6 +453,7 @@
   "cli.tor.confirm_regenerate": "ستُنشأ onion جديدة وسيصبح العنوان الحالي غير صالح نهائيًا. هل تريد المتابعة؟ [y/N]: ",
   "cli.tor.confirm_vanity_apply": "سيُطبّق العنوان المخصص وسيُبطل العنوان الحالي نهائيًا. هل تريد المتابعة؟ [y/N]: ",
   "cli.tor.confirmation_cancelled": "أُلغيت العملية؛ لم تُجرَ أي تغييرات.",
+  "cli.tor.no_server": "Error: لم يتم العثور على خادم قيد التشغيل؛ ابدأ الخادم أولاً",
   "cli.update.available": "يتوفر تحديث: {version}",
   "cli.update.available_notice": "تحديث CLI {version} متاح؛ نفّذ '{binary} --update yes' لتثبيته.",
   "cli.update.available_plain": "يتوفر تحديث.",

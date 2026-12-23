@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/apimgr/vidveil/src/config"
+	"github.com/apimgr/vidveil/src/mode"
 	mcpserver "github.com/apimgr/vidveil/src/server/mcp"
 )
 
@@ -31,6 +33,25 @@ func TestCsrfPathMatches(t *testing.T) {
 				t.Errorf("csrfPathMatches(%q, %q) = %v, want %v", tt.pattern, tt.path, got, tt.want)
 			}
 		})
+	}
+}
+
+func TestCsrfDenyIncludesDebugReasonWhenDebugEnabled(t *testing.T) {
+	wasEnabled := mode.IsDebugEnabled()
+	t.Cleanup(func() { mode.SetDebug(wasEnabled) })
+	mode.SetDebug(true)
+	req := httptest.NewRequest(http.MethodPost, "/server/preferences", nil)
+	req.Header.Set("Origin", "https://example.test")
+	rec := httptest.NewRecorder()
+	csrfDeny(rec, req, "token_mismatch", req.URL.Path, nil)
+
+	var body map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	debug, ok := body["_debug"].(map[string]any)
+	if !ok || debug["check"] != "token_mismatch" || debug["endpoint"] != "/server/preferences" || debug["request_origin"] != "https://example.test" {
+		t.Fatalf("CSRF debug context = %#v, want token mismatch and request context", body["_debug"])
 	}
 }
 
@@ -110,5 +131,29 @@ func TestCsrfDeny(t *testing.T) {
 	}
 	if body["error"] != "CSRF_FAILED" {
 		t.Errorf("csrfDeny: body[\"error\"] = %v, want CSRF_FAILED", body["error"])
+	}
+}
+
+func TestCsrfDenyUsesThemedErrorForBrowserForms(t *testing.T) {
+	req := httptest.NewRequest(http.MethodPost, "/server/preferences", nil)
+	req.Header.Set("Accept", "text/html")
+	rec := httptest.NewRecorder()
+	rendered := false
+
+	csrfDeny(rec, req, "token_mismatch", req.URL.Path, nil, func(w http.ResponseWriter, _ *http.Request, code int, title, message string) {
+		rendered = true
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(code)
+		_, _ = w.Write([]byte(title + ": " + message))
+	})
+
+	if !rendered || rec.Code != http.StatusForbidden {
+		t.Fatalf("csrfDeny browser status = %d, want %d", rec.Code, http.StatusForbidden)
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
+		t.Fatalf("csrfDeny browser Content-Type = %q, want text/html", ct)
+	}
+	if body := rec.Body.String(); !strings.Contains(body, "Forbidden") || !strings.Contains(body, "CSRF token validation failed") {
+		t.Fatalf("csrfDeny browser body = %q, want themed forbidden page content", body)
 	}
 }

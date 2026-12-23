@@ -724,6 +724,19 @@
             "content": {
               "application/json": {
                 "schema": {
+                  "items": {
+                    "properties": {
+                      "check_status": {
+                        "enum": [
+                          "ok",
+                          "degraded",
+                          "error"
+                        ],
+                        "type": "string"
+                      }
+                    },
+                    "type": "object"
+                  },
                   "type": "array"
                 }
               }
@@ -737,13 +750,31 @@
     },
     "/api/v1/engines/health": {
       "get": {
-        "description": "Get health status including circuit breaker state for each engine",
+        "description": "Get engine health including circuit breaker state and the cached health registry status for each enabled engine.",
         "operationId": "getEngineHealth",
         "responses": {
           "200": {
             "content": {
               "application/json": {
                 "schema": {
+                  "items": {
+                    "properties": {
+                      "check_status": {
+                        "description": "Cached status from the shared health registry for enabled engines; omitted when the engine is disabled.",
+                        "enum": [
+                          "ok",
+                          "degraded",
+                          "error"
+                        ],
+                        "type": "string"
+                      },
+                      "health": {
+                        "description": "Detailed engine health statistics.",
+                        "type": "object"
+                      }
+                    },
+                    "type": "object"
+                  },
                   "type": "array"
                 }
               }
@@ -1502,6 +1533,15 @@
             "description": "Page number (default: 1).",
             "in": "query",
             "name": "page",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Optional result count from 1 through 250; omitted values use the saved preference or configured default.",
+            "in": "query",
+            "name": "limit",
             "required": false,
             "schema": {
               "type": "integer"

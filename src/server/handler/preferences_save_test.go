@@ -4,12 +4,29 @@
 package handler
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
 )
+
+func TestPreferencesSaveHonorsGPCAndWritesNoOptionalCookies(t *testing.T) {
+	h := newRenderTestHandler()
+	form := url.Values{"theme": {"dark"}, "lang": {"fr"}, "vidveil_pref_results_per_page": {"50"}, "consent_form": {"1"}, "consent_preferences": {"1"}}
+	request := httptest.NewRequest(http.MethodPost, "/server/preferences", strings.NewReader(form.Encode()))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	request = request.WithContext(context.WithValue(request.Context(), GPCOptOutKey, true))
+	response := httptest.NewRecorder()
+	h.PreferencesSave(response, request)
+	if response.Code != http.StatusSeeOther {
+		t.Fatalf("save status = %d, want redirect", response.Code)
+	}
+	if cookies := response.Result().Cookies(); len(cookies) != 0 {
+		t.Fatalf("GPC request set optional cookies: %#v", cookies)
+	}
+}
 
 func TestPreferencesSaveConsentWithdrawalExpiresPreferenceCookies(t *testing.T) {
 	h := newRenderTestHandler()

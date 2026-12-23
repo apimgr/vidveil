@@ -3,6 +3,7 @@ package graphql
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -34,6 +35,127 @@ func TestHandleGETSupportsQueryVariablesAndOperationName(t *testing.T) {
 	data, ok := response["data"].(map[string]any)
 	if !ok || data["health"].(map[string]any)["status"] != "healthy" {
 		t.Fatalf("response data = %#v, want only selected health operation", response["data"])
+	}
+}
+
+func TestSanitizeGraphQLResponseRedactsPublicStrings(t *testing.T) {
+	response := sanitizeGraphQLResponse(map[string]any{
+		"data": map[string]any{
+			"message": "upstream at 10.0.0.5 failed: /etc/vidveil/server.yml",
+			"url":     "https://example.test/watch?token=secret&video=1",
+		},
+	}).(map[string]any)
+	data := response["data"].(map[string]any)
+	message := data["message"].(string)
+	url := data["url"].(string)
+	if strings.Contains(message, "10.0.0.5") || strings.Contains(message, "/etc/vidveil/server.yml") {
+		t.Fatalf("GraphQL response leaked internal data: %q", message)
+	}
+	if strings.Contains(url, "token=secret") || !strings.Contains(url, "video=1") {
+		t.Fatalf("GraphQL response URL was not sanitized: %q", url)
+	}
+}
+
+func TestPublicCacheableGraphQLQuery(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		query         string
+		operationName string
+		want          bool
+	}{
+		{name: "version field", query: `{ serverVersion { version } }`, want: true},
+		{name: "bang field", query: `{ bangs { bang } }`, want: true},
+		{name: "bang autocomplete", query: `{ autocompleteBangs(q: "!ex") { type } }`, want: true},
+		{name: "engines", query: `{ engines { name } }`, want: true},
+		{name: "engine details", query: `{ engineDetails(name: "example") { name } }`, want: true},
+		{name: "server stats", query: `{ serverStats { enginesEnabled } }`, want: true},
+		{name: "alias", query: `{ build: serverVersion { version } }`, want: true},
+		{name: "fragment", query: `query V { ...Version } fragment Version on Query { serverVersion { version } }`, want: true},
+		{name: "inline fragment", query: `query V { ... on Query { serverVersion { version } } }`, want: true},
+		{name: "mixed public and health", query: `{ serverVersion { version } health { status } }`},
+		{name: "request-specific search", query: `{ searchVideos(q: "fox") { query } }`},
+		{name: "mutation", query: `mutation { serverVersion { version } }`},
+		{name: "invalid query", query: `{ serverVersion { version }`},
+		{name: "operation selection", query: `query Public { serverVersion { version } } query Private { health { status } }`, operationName: "Public", want: true},
+		{name: "missing operation name", query: `query Public { serverVersion { version } } query Private { health { status } }`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := publicCacheableGraphQLQuery(tc.query, tc.operationName); got != tc.want {
+				t.Fatalf("publicCacheableGraphQLQuery() = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestGraphQLCacheHeadersRequireVisitorIdenticalGET(t *testing.T) {
+	h := NewGraphQLHandler(nil, nil)
+	h.SetReadOperation("version", func(*http.Request, map[string]any) (string, error) {
+		return `{"ok":true,"data":{"version":"1.0.0","commit":"abc1234","build_date":"2026-12-22","official_site":"https://example.test"}}`, nil
+	})
+	h.SetReadOperation("autocompleteBangs", func(*http.Request, map[string]any) (string, error) {
+		return `{"ok":true,"data":{"type":"none","suggestions":[]}}`, nil
+	})
+	h.SetReadOperation("engines", func(*http.Request, map[string]any) (string, error) {
+		return `{"ok":true,"data":[]}`, nil
+	})
+	h.SetReadOperation("engineDetails", func(*http.Request, map[string]any) (string, error) {
+		return `{"ok":true,"data":{"name":"example"}}`, nil
+	})
+	h.SetReadOperation("stats", func(*http.Request, map[string]any) (string, error) {
+		return `{"ok":true,"data":{"engines_enabled":1,"engines_total":1}}`, nil
+	})
+	setHealthyGraphQLRead(h)
+	query := `{ serverVersion { version } }`
+	for _, tc := range []struct {
+		name      string
+		method    string
+		query     string
+		authority string
+		cookie    string
+		want      string
+	}{
+		{name: "public GET", method: http.MethodGet, query: query, want: "public, max-age=30"},
+		{name: "autocomplete GET", method: http.MethodGet, query: `{ autocompleteBangs(q: "!ex") { type } }`, want: "public, max-age=30"},
+		{name: "engines GET", method: http.MethodGet, query: `{ engines { name } }`, want: "public, max-age=30"},
+		{name: "engine details GET", method: http.MethodGet, query: `{ engineDetails(name: "example") { name } }`, want: "public, max-age=30"},
+		{name: "stats GET", method: http.MethodGet, query: `{ serverStats { enginesEnabled } }`, want: "public, max-age=30"},
+		{name: "POST", method: http.MethodPost, query: query, want: "no-store"},
+		{name: "health GET", method: http.MethodGet, query: `{ health { status } }`, want: "no-store"},
+		{name: "mixed GET", method: http.MethodGet, query: `{ serverVersion { version } health { status } }`, want: "no-store"},
+		{name: "authorization", method: http.MethodGet, query: query, authority: "Bearer token", want: "no-store"},
+		{name: "cookie", method: http.MethodGet, query: query, cookie: "lang=es", want: "no-store"},
+		{name: "GraphQL errors", method: http.MethodGet, query: `{ serverVersion { missing } }`, want: "no-store"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			request := httptest.NewRequest(tc.method, "/api/v1/server/graphql", nil)
+			if tc.method == http.MethodGet {
+				request.URL.RawQuery = url.Values{"query": {tc.query}}.Encode()
+			} else {
+				body, err := json.Marshal(GraphQLRequest{Query: tc.query})
+				if err != nil {
+					t.Fatal(err)
+				}
+				request.Body = io.NopCloser(strings.NewReader(string(body)))
+				request.Header.Set("Content-Type", "application/json")
+			}
+			if tc.authority != "" {
+				request.Header.Set("Authorization", tc.authority)
+			}
+			if tc.cookie != "" {
+				request.Header.Set("Cookie", tc.cookie)
+			}
+			response := httptest.NewRecorder()
+			h.HandleGraphQLRequest(response, request)
+			if response.Code != http.StatusOK {
+				t.Fatalf("GraphQL status = %d, want 200", response.Code)
+			}
+			if got := response.Header().Get("Cache-Control"); !strings.Contains(got, tc.want) {
+				t.Fatalf("Cache-Control = %q, want to contain %q", got, tc.want)
+			}
+			if tc.want == "public, max-age=30" && !strings.Contains(strings.Join(response.Header().Values("Vary"), ","), "Accept-Language") {
+				t.Fatalf("public response Vary = %#v, want Accept-Language", response.Header().Values("Vary"))
+			}
+		})
 	}
 }
 
@@ -613,7 +735,7 @@ func TestQueryFieldsFollowOperationIDNames(t *testing.T) {
 	}
 	for _, name := range []string{"serverStats", "serverVersion", "serverHelpMCP", "serverDPO", "homepageData", "searchRSSFeed", "searchAtomFeed", "apiRoot", "autodiscover"} {
 		if !fields[name] {
-			t.Errorf("query field %q is missing", name)
+			t.Errorf("query field %q is missing from schema fields: %+v; response: %s", name, result.Data.Schema.QueryType.Fields, response.Body.String())
 		}
 	}
 	for _, name := range []string{"stats", "version", "serverHelpMcp", "serverDpo", "homepage"} {

@@ -53,9 +53,12 @@ func IsHttpTool(r *http.Request) bool {
 	ua := strings.ToLower(r.Header.Get("User-Agent"))
 
 	httpTools := []string{
-		"curl/", "wget/", "httpie/",
-		"libcurl/", "python-requests/",
-		"go-http-client/", "axios/", "node-fetch/",
+		"curl/", "wget/", "httpie/", "xh/", "hurl/", "libcurl/",
+		"python-requests/", "python-urllib/", "python-httpx/", "aiohttp/", "urllib3/",
+		"go-http-client/", "go-resty/", "fasthttp", "reqwest/", "ureq/", "hyper/",
+		"axios/", "node-fetch/", "undici", "superagent/", "deno/", "bun/",
+		"okhttp/", "apache-httpclient/", "java/", "guzzlehttp/", "libwww-perl/", "lwp-trivial/", "faraday", "dart/", "windowspowershell/",
+		"postmanruntime/", "insomnia/", "bruno-runtime/", "k6/",
 	}
 	for _, tool := range httpTools {
 		if strings.Contains(ua, tool) {

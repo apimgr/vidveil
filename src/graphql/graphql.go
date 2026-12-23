@@ -13,6 +13,11 @@ import (
 
 	"github.com/apimgr/vidveil/src/common/httputil"
 	"github.com/apimgr/vidveil/src/common/i18n"
+	"github.com/apimgr/vidveil/src/common/outsan"
+	"github.com/apimgr/vidveil/src/config"
+	"github.com/apimgr/vidveil/src/mode"
+	"github.com/vektah/gqlparser/v2/ast"
+	"github.com/vektah/gqlparser/v2/parser"
 )
 
 type requestContextKey struct{}
@@ -24,12 +29,6 @@ type GraphQLRequest struct {
 	Query         string         `json:"query"`
 	OperationName string         `json:"operationName"`
 	Variables     map[string]any `json:"variables,omitempty"`
-}
-
-type apiError struct {
-	OK      bool   `json:"ok"`
-	Error   string `json:"error"`
-	Message string `json:"message"`
 }
 
 type graphQLRequestError struct {
@@ -79,10 +78,88 @@ func (h *GraphQLHandler) HandleGraphQLRequest(w http.ResponseWriter, r *http.Req
 		}
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	if publicCacheableGraphQLRequest(r, req, len(result.Errors) > 0) {
+		w.Header().Set("Cache-Control", "public, max-age=30")
+		w.Header().Add("Vary", "Accept")
+		w.Header().Add("Vary", "Accept-Language")
+		w.Header().Add("Vary", "User-Agent")
+	}
 	w.WriteHeader(http.StatusOK)
-	body, err := json.MarshalIndent(result, "", "  ")
+	body, err := json.MarshalIndent(sanitizeGraphQLResponse(result), "", "  ")
 	if err == nil {
 		_, _ = w.Write(append(body, '\n'))
+	}
+}
+
+func publicCacheableGraphQLRequest(r *http.Request, req GraphQLRequest, hasErrors bool) bool {
+	if r == nil || req.Query == "" || r.Method != http.MethodGet || hasErrors ||
+		r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" {
+		return false
+	}
+	return publicCacheableGraphQLQuery(req.Query, req.OperationName)
+}
+
+func publicCacheableGraphQLQuery(query, operationName string) bool {
+	if len(query) == 0 || len(query) > 16<<10 {
+		return false
+	}
+	document, err := parser.ParseQueryWithTokenLimit(&ast.Source{Name: "request", Input: query}, 16<<10)
+	if err != nil {
+		return false
+	}
+	operation := document.Operations.ForName(operationName)
+	if operation == nil || operation.Operation != ast.Query {
+		return false
+	}
+	return hasOnlyPublicGraphQLFields(document, operation.SelectionSet, make(map[string]bool))
+}
+
+func hasOnlyPublicGraphQLFields(document *ast.QueryDocument, selections ast.SelectionSet, fragmentsInPath map[string]bool) bool {
+	if len(selections) == 0 {
+		return false
+	}
+	hasField := false
+	for _, selection := range selections {
+		switch selection := selection.(type) {
+		case *ast.Field:
+			if !visitorIdenticalGraphQLField(selection.Name) {
+				return false
+			}
+			hasField = true
+		case *ast.InlineFragment:
+			if hasOnlyPublicGraphQLFields(document, selection.SelectionSet, fragmentsInPath) {
+				hasField = true
+			} else {
+				return false
+			}
+		case *ast.FragmentSpread:
+			if fragmentsInPath[selection.Name] {
+				return false
+			}
+			fragment := document.Fragments.ForName(selection.Name)
+			if fragment == nil {
+				return false
+			}
+			fragmentsInPath[selection.Name] = true
+			cacheable := hasOnlyPublicGraphQLFields(document, fragment.SelectionSet, fragmentsInPath)
+			delete(fragmentsInPath, selection.Name)
+			if !cacheable {
+				return false
+			}
+			hasField = true
+		default:
+			return false
+		}
+	}
+	return hasField
+}
+
+func visitorIdenticalGraphQLField(name string) bool {
+	switch name {
+	case "__typename", "autocompleteBangs", "bangs", "engineDetails", "engines", "serverStats", "serverVersion":
+		return true
+	default:
+		return false
 	}
 }
 
@@ -145,7 +222,11 @@ func (e requestError) Error() string { return string(e) }
 func writeAPIError(w http.ResponseWriter, status int, code, message string) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
-	body, err := json.MarshalIndent(apiError{OK: false, Error: code, Message: message}, "", "  ")
+	response := map[string]any{"ok": false, "error": code, "message": message}
+	if mode.IsDebugEnabled() {
+		response["_debug"] = map[string]any{"error_code": code, "mode": mode.AppModeString()}
+	}
+	body, err := json.MarshalIndent(sanitizeGraphQLResponse(response), "", "  ")
 	if err != nil {
 		return
 	}
@@ -155,10 +236,14 @@ func writeAPIError(w http.ResponseWriter, status int, code, message string) {
 func writeGraphQLRequestError(w http.ResponseWriter, status int, message string) {
 	w.Header().Set("Content-Type", "application/graphql-response+json")
 	w.WriteHeader(status)
-	body, err := json.Marshal(graphQLRequestError{Errors: []graphQLRequestErrorItem{{Message: message}}})
+	body, err := json.Marshal(sanitizeGraphQLResponse(graphQLRequestError{Errors: []graphQLRequestErrorItem{{Message: message}}}))
 	if err == nil {
 		_, _ = w.Write(append(body, '\n'))
 	}
+}
+
+func sanitizeGraphQLResponse(data any) any {
+	return outsan.Sanitize(data, config.IsProductionMode() && !mode.IsDebugEnabled())
 }
 
 // decodeObject rejects JSON null, arrays and scalars for GraphQL variables.

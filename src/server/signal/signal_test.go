@@ -272,7 +272,7 @@ func TestCheckPIDFileWrongBinaryNameReturnsFalseAndRemovesFile(t *testing.T) {
 func TestWritePIDFileWritesOurPID(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "write.pid")
-	if err := WritePIDFile(path, "vidveil"); err != nil {
+	if err := WritePIDFile(path, "vidveil", false); err != nil {
 		t.Fatalf("WritePIDFile: %v", err)
 	}
 	data, err := os.ReadFile(path)
@@ -285,6 +285,28 @@ func TestWritePIDFileWritesOurPID(t *testing.T) {
 	}
 	if got != os.Getpid() {
 		t.Errorf("WritePIDFile wrote pid %d, want %d", got, os.Getpid())
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("Stat after WritePIDFile: %v", err)
+	}
+	if got := info.Mode().Perm(); got != 0600 {
+		t.Errorf("user-mode PID file permissions = %04o, want 0600", got)
+	}
+}
+
+func TestWritePIDFileUsesElevatedStartupMode(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "system.pid")
+	if err := WritePIDFile(path, "vidveil", true); err != nil {
+		t.Fatalf("WritePIDFile: %v", err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("Stat after WritePIDFile: %v", err)
+	}
+	if got := info.Mode().Perm(); got != 0644 {
+		t.Errorf("system-mode PID file permissions = %04o, want 0644", got)
 	}
 }
 
@@ -303,7 +325,7 @@ func TestWritePIDFileSecondCallReturnsAlreadyRunning(t *testing.T) {
 	}
 	binaryName := filepath.Base(exePath)
 
-	err = WritePIDFile(path, binaryName)
+	err = WritePIDFile(path, binaryName, false)
 	if err == nil {
 		t.Error("WritePIDFile on existing running PID: expected error, got nil")
 	}
@@ -312,13 +334,13 @@ func TestWritePIDFileSecondCallReturnsAlreadyRunning(t *testing.T) {
 func TestWritePIDFileAfterRemoveSucceeds(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "rewrite.pid")
-	if err := WritePIDFile(path, "vidveil"); err != nil {
+	if err := WritePIDFile(path, "vidveil", false); err != nil {
 		t.Fatalf("first WritePIDFile: %v", err)
 	}
 	if err := RemovePIDFile(path); err != nil {
 		t.Fatalf("RemovePIDFile: %v", err)
 	}
-	if err := WritePIDFile(path, "vidveil"); err != nil {
+	if err := WritePIDFile(path, "vidveil", false); err != nil {
 		t.Errorf("second WritePIDFile after remove: %v", err)
 	}
 }
@@ -327,7 +349,7 @@ func TestWritePIDFileCreatesParentDirectory(t *testing.T) {
 	dir := t.TempDir()
 	// Nested directory that does not exist yet.
 	path := filepath.Join(dir, "nested", "deep", "app.pid")
-	if err := WritePIDFile(path, "vidveil"); err != nil {
+	if err := WritePIDFile(path, "vidveil", false); err != nil {
 		t.Fatalf("WritePIDFile with missing parent dirs: %v", err)
 	}
 	if _, err := os.Stat(path); err != nil {
@@ -438,7 +460,7 @@ func TestWritePIDFileMkdirAllError(t *testing.T) {
 	}
 	// Attempt to create a PID file inside the regular file (impossible)
 	pidPath := filepath.Join(blockPath, "nested", "app.pid")
-	err := WritePIDFile(pidPath, "vidveil")
+	err := WritePIDFile(pidPath, "vidveil", false)
 	if err == nil {
 		t.Error("WritePIDFile with file-as-parent = nil, want error")
 	}

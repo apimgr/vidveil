@@ -46,12 +46,18 @@ func (h *SearchHandler) PublicFeed(w http.ResponseWriter, r *http.Request, atom 
 	title := publicFeedTitle(config)
 	items := h.publicFeedItems(config.Server.SEO.Feed.MaxItems)
 	generatedAt := time.Now().UTC().Truncate(time.Second)
-	data, contentType := marshalPublicFeed(r, atom, title, items, generatedAt)
-	lastModified := generatedAt
-	if len(items) > 0 {
-		lastModified = items[0].At.UTC().Truncate(time.Second)
+	updatedAt := h.recentSearchFeedCreatedAt
+	if updatedAt.IsZero() {
+		updatedAt = generatedAt
 	}
-	writePublicFeed(w, r, data, contentType, lastModified)
+	if len(items) > 0 {
+		updatedAt = items[0].At.UTC().Truncate(time.Second)
+	}
+	if atom {
+		updatedAt = generatedAt
+	}
+	data, contentType := marshalPublicFeed(r, atom, title, items, updatedAt)
+	writePublicFeed(w, r, data, contentType, updatedAt)
 }
 
 func (h *SearchHandler) publicFeedConfig() *config.AppConfig {
@@ -88,10 +94,11 @@ func marshalPublicFeed(r *http.Request, atom bool, title string, items []recentS
 }
 
 func marshalAtomFeed(r *http.Request, title string, items []recentSearch, generatedAt time.Time) []byte {
+	updatedAt := generatedAt.UTC().Truncate(time.Second)
 	permalink := urlvar.BuildURL(r, "/feed.xml")
 	feed := atomFeed{
 		XMLNS: "http://www.w3.org/2005/Atom", Title: title, ID: permalink,
-		Updated: generatedAt.Format(time.RFC3339),
+		Updated: updatedAt.Format(time.RFC3339),
 		Link:    atomLink{Href: permalink, Rel: "self", Type: "application/atom+xml"},
 	}
 	for _, item := range items {
@@ -99,7 +106,7 @@ func marshalAtomFeed(r *http.Request, title string, items []recentSearch, genera
 		entryTitle, summary := publicFeedItemText(item.Query)
 		feed.Entries = append(feed.Entries, atomEntry{
 			Title: entryTitle, Summary: summary, ID: itemPermalink,
-			Updated: item.At.Format(time.RFC3339), Link: atomLink{Href: itemPermalink},
+			Published: item.At.UTC().Format(time.RFC3339), Updated: item.At.UTC().Format(time.RFC3339), Link: atomLink{Href: itemPermalink},
 		})
 	}
 	data, _ := xml.Marshal(feed)

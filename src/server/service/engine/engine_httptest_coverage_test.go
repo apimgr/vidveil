@@ -569,6 +569,25 @@ func TestYouPornEngine_Search_ExtractsViewsRatingAndQuality(t *testing.T) {
 	}
 }
 
+func TestYouPornEngine_SearchExtractsLazyThumbnailWithoutLegacyClass(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `<article class="video-box"><a class="video-box-image" href="/v/1" title="YouPorn Test"><img class="video-image" data-lazy-src="/thumb-lazy.jpg"></a></article>`)
+	}))
+	defer srv.Close()
+	e := newYouPornEngine(defaultCfg())
+	e.baseURL = srv.URL
+	got, err := e.Search(context.Background(), "test", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("Search() returned %d results, want 1", len(got))
+	}
+	if got[0].Thumbnail != srv.URL+"/thumb-lazy.jpg" {
+		t.Fatalf("YouPorn thumbnail = %q, want lazy-loaded image URL", got[0].Thumbnail)
+	}
+}
+
 // ── MakeRequestWithMod ────────────────────────────────────────────────────────
 
 func TestBaseEngine_MakeRequestWithMod_Success(t *testing.T) {
@@ -637,8 +656,8 @@ func TestBaseEngine_MakeRequest_RetryableGatewayStatuses(t *testing.T) {
 			t.Cleanup(srv.Close)
 			e := NewBaseEngine("test", "Test", srv.URL, 1, defaultCfg())
 			_, _ = e.MakeRequest(context.Background(), srv.URL+"/gateway")
-			if attempts != 3 {
-				t.Fatalf("HTTP %d attempts = %d, want 3", status, attempts)
+			if attempts != 4 {
+				t.Fatalf("HTTP %d attempts = %d, want 4", status, attempts)
 			}
 		})
 	}
@@ -668,8 +687,8 @@ func TestBaseEngine_MakeRequest_RateLimit(t *testing.T) {
 	t.Cleanup(srv.Close)
 	e := NewBaseEngine("test", "Test", srv.URL, 1, defaultCfg())
 	_, _ = e.MakeRequest(context.Background(), srv.URL+"/limit")
-	if attempts != 3 {
-		t.Fatalf("rate-limited request attempts = %d, want 3", attempts)
+	if attempts != 4 {
+		t.Fatalf("rate-limited request attempts = %d, want 4", attempts)
 	}
 }
 
@@ -683,8 +702,8 @@ func TestBaseEngine_MakeRequest_RequestTimeoutRetries(t *testing.T) {
 	t.Cleanup(srv.Close)
 	e := NewBaseEngine("test", "Test", srv.URL, 1, defaultCfg())
 	_, _ = e.MakeRequest(context.Background(), srv.URL+"/timeout")
-	if attempts != 3 {
-		t.Fatalf("timed-out request attempts = %d, want 3", attempts)
+	if attempts != 4 {
+		t.Fatalf("timed-out request attempts = %d, want 4", attempts)
 	}
 }
 

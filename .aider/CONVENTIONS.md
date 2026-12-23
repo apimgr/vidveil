@@ -6,7 +6,7 @@ AI.md is the read-only source of truth. Read the relevant PART before editing; I
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 2c7131610e2238de67ba8285c96acbb0218fac033fa017cdbdb553f123d2d405 on 2026-12-23. -->
+<!-- Refreshed against AI.md SHA-256 b6425b423096e52b45e8ac638b16cdb8c10c9a59511f21a052bf8c92a5b31b98 on 2026-12-23. -->
 
 ## CRITICAL - NEVER DO
 - Guess requirements, values, file locations, or product behavior; search AI.md and the repository, then ask only when the spec is silent or materially ambiguous.
@@ -27,7 +27,8 @@ AI.md is the read-only source of truth. Read the relevant PART before editing; I
 - Follow the task lifecycle and final compliance checklist in AI.md PART 0.
 
 ## KEY RULES
-- AI.md is the read-only implementation source of truth; IDEA.md defines product WHAT only.
+- AI.md is the read-only implementation source of truth; IDEA.md defines product WHAT only and contains exactly the three required top-level sections.
+- IDEA.md route inventories list only project-defined routes beyond AI.md template routes; never duplicate template-owned pages or APIs there.
 - SPEC.md may add a technical contract for an IDEA.md feature AI.md does not define; it must not loosen the baseline unless the project explicitly specifies an override.
 - Do one coherent task at a time; check requirements every 3–5 changes and do not report completion while required checks remain pending.
 - Treat spec contradictions as template issues; do not silently “improve” the spec.
@@ -43,7 +44,7 @@ For complete details, see AI.md PART 0, 1, 33.
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 2c7131610e2238de67ba8285c96acbb0218fac033fa017cdbdb553f123d2d405 on 2026-12-23. -->
+<!-- Refreshed against AI.md SHA-256 b6425b423096e52b45e8ac638b16cdb8c10c9a59511f21a052bf8c92a5b31b98 on 2026-12-23. -->
 
 ## CRITICAL - NEVER DO
 - Leave a defined API route unimplemented, undocumented, or inconsistent with its contract.
@@ -77,7 +78,7 @@ For complete details, see AI.md PART 13, 14, 15.
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 2c7131610e2238de67ba8285c96acbb0218fac033fa017cdbdb553f123d2d405 on 2026-12-23. -->
+<!-- Refreshed against AI.md SHA-256 b6425b423096e52b45e8ac638b16cdb8c10c9a59511f21a052bf8c92a5b31b98 on 2026-12-23. -->
 
 ## CRITICAL - NEVER DO
 - Return raw internal errors, secrets, tokens, paths, or unsafe diagnostics to callers or logs.
@@ -124,7 +125,7 @@ For complete details, see AI.md PART 9, 10, 11, 31.
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 2c7131610e2238de67ba8285c96acbb0218fac033fa017cdbdb553f123d2d405 on 2026-12-23. -->
+<!-- Refreshed against AI.md SHA-256 b6425b423096e52b45e8ac638b16cdb8c10c9a59511f21a052bf8c92a5b31b98 on 2026-12-23. -->
 
 ## CRITICAL - NEVER DO
 - Enable CGO or ship a dynamically linked application binary.
@@ -165,7 +166,7 @@ For complete details, see AI.md PART 7, 8, 32.
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 2c7131610e2238de67ba8285c96acbb0218fac033fa017cdbdb553f123d2d405 on 2026-12-23. -->
+<!-- Refreshed against AI.md SHA-256 b6425b423096e52b45e8ac638b16cdb8c10c9a59511f21a052bf8c92a5b31b98 on 2026-12-23. -->
 
 ## CRITICAL - NEVER DO
 - Use Makefile targets in workflows or weaken a provider’s tests, coverage, security, build, or release gates.
@@ -204,7 +205,7 @@ For complete details, see AI.md PART 27.
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 2c7131610e2238de67ba8285c96acbb0218fac033fa017cdbdb553f123d2d405 on 2026-12-23. -->
+<!-- Refreshed against AI.md SHA-256 b6425b423096e52b45e8ac638b16cdb8c10c9a59511f21a052bf8c92a5b31b98 on 2026-12-23. -->
 
 ## CRITICAL - NEVER DO
 - Put YAML comments after a setting; place them above the setting.
@@ -248,7 +249,7 @@ For complete details, see AI.md PART 5, 6, 12.
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 2c7131610e2238de67ba8285c96acbb0218fac033fa017cdbdb553f123d2d405 on 2026-12-23. -->
+<!-- Refreshed against AI.md SHA-256 b6425b423096e52b45e8ac638b16cdb8c10c9a59511f21a052bf8c92a5b31b98 on 2026-12-23. -->
 
 ## CRITICAL - NEVER DO
 - Place Dockerfiles or compose files in the repository root.
@@ -278,7 +279,7 @@ For complete details, see AI.md PART 26.
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 2c7131610e2238de67ba8285c96acbb0218fac033fa017cdbdb553f123d2d405 on 2026-12-23. -->
+<!-- Refreshed against AI.md SHA-256 b6425b423096e52b45e8ac638b16cdb8c10c9a59511f21a052bf8c92a5b31b98 on 2026-12-23. -->
 
 ## CRITICAL - NEVER DO
 - Replace the built-in scheduler with external cron or silently drop scheduled maintenance.
@@ -318,7 +319,7 @@ For complete details, see AI.md PART 17–22.
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 2c7131610e2238de67ba8285c96acbb0218fac033fa017cdbdb553f123d2d405 on 2026-12-23. -->
+<!-- Refreshed against AI.md SHA-256 b6425b423096e52b45e8ac638b16cdb8c10c9a59511f21a052bf8c92a5b31b98 on 2026-12-23. -->
 
 ## CRITICAL - NEVER DO
 - Use client-side rendering (React, Vue, Angular, etc.), client-side routing, or JavaScript for core functionality.
@@ -356,7 +357,7 @@ For complete details, see AI.md PART 16.
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 2c7131610e2238de67ba8285c96acbb0218fac033fa017cdbdb553f123d2d405 on 2026-12-23. -->
+<!-- Refreshed against AI.md SHA-256 b6425b423096e52b45e8ac638b16cdb8c10c9a59511f21a052bf8c92a5b31b98 on 2026-12-23. -->
 
 ## CRITICAL - NEVER DO
 - Invoke Makefile targets from CI/CD; workflows must use explicit provider commands.
@@ -389,7 +390,7 @@ For complete details, see AI.md PART 25.
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 2c7131610e2238de67ba8285c96acbb0218fac033fa017cdbdb553f123d2d405 on 2026-12-23. -->
+<!-- Refreshed against AI.md SHA-256 b6425b423096e52b45e8ac638b16cdb8c10c9a59511f21a052bf8c92a5b31b98 on 2026-12-23. -->
 
 ## CRITICAL - NEVER DO
 - Add code dependencies blocked by the default license scanner without the documented IDEA.md exception and compatibility review; attribution alone is not permission.
@@ -424,7 +425,7 @@ For complete details, see AI.md PART 2, 3, 4.
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 2c7131610e2238de67ba8285c96acbb0218fac033fa017cdbdb553f123d2d405 on 2026-12-23. -->
+<!-- Refreshed against AI.md SHA-256 b6425b423096e52b45e8ac638b16cdb8c10c9a59511f21a052bf8c92a5b31b98 on 2026-12-23. -->
 
 ## CRITICAL - NEVER DO
 - Run the long-lived server permanently with elevated privileges when the specified privilege drop is available.
@@ -455,7 +456,7 @@ For complete details, see AI.md PART 23, 24.
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 2c7131610e2238de67ba8285c96acbb0218fac033fa017cdbdb553f123d2d405 on 2026-12-23. -->
+<!-- Refreshed against AI.md SHA-256 b6425b423096e52b45e8ac638b16cdb8c10c9a59511f21a052bf8c92a5b31b98 on 2026-12-23. -->
 
 ## CRITICAL - NEVER DO
 - Keep test data, output, config, and runtime state out of the checkout and bare `/tmp`.

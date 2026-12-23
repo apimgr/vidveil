@@ -6,6 +6,8 @@
 
 set -eo pipefail
 
+VIDVEIL_RUN_ID="${VIDVEIL_RUN_ID:-$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8)}"
+
 BASE_URL="${BASE_URL:-http://localhost:8080}"
 # EXEC_PREFIX: prefix before curl for remote exec (e.g. "docker exec vidveil-test" or "incus exec instance --")
 EXEC_PREFIX="${EXEC_PREFIX:-}"
@@ -351,7 +353,6 @@ else
   __fail ".well-known/vidveil.json (expected 404, got ${VIDVEILJSON_STATUS})"
 fi
 __test_txt "/server/healthz.txt" "/server/healthz.txt"
-__test_txt "/server/healthz.json" "/server/healthz.json"
 __test_txt "/api/v1/engines.txt" "/api/v1/engines.txt"
 __test_txt "/api/v1/bangs.txt" "/api/v1/bangs.txt"
 __test_txt "/api/v1/stats.txt" "/api/v1/stats.txt"

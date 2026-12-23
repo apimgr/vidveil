@@ -42,9 +42,9 @@ func RunShellCommand(args []string) error {
 }
 
 type cliCompletionFlagDefinition struct {
-	name, description  string
-	values             []string
-	value, path        bool
+	name, description string
+	values            []string
+	value, path       bool
 }
 
 type cliCompletionCommandDefinition struct {

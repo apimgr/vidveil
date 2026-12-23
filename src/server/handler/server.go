@@ -431,6 +431,7 @@ func (h *ServerHandler) addServerTemplateContactData(r *http.Request, templateNa
 }
 
 func executeServerTemplate(tmpl *template.Template, r *http.Request, templateName string, data map[string]interface{}) (*bytes.Buffer, string, error) {
+	data, _ = sanitizePublicTemplateData(data).(map[string]interface{})
 	buffer := new(bytes.Buffer)
 	renderTemplateName := templateName
 	if isTextBrowser(r) {
@@ -654,6 +655,9 @@ func consentFormGranted(r *http.Request, key string) bool {
 }
 
 func setConsentCookie(w http.ResponseWriter, r *http.Request, consent consentChoice) {
+	if GPCOptOut(r) {
+		return
+	}
 	value := fmt.Sprintf(`{"essential":true,"preferences":%t,"analytics":%t,"timestamp":%d}`, consent.preferences, consent.analytics, time.Now().Unix())
 	http.SetCookie(w, &http.Cookie{
 		Name: "cookie_consent", Value: url.QueryEscape(value), Path: "/", MaxAge: 31536000,
@@ -722,6 +726,10 @@ func (h *ServerHandler) CCPASubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if GPCOptOut(r) {
+		http.Redirect(w, r, "/server/privacy#ccpa-opt-out", http.StatusSeeOther)
+		return
+	}
 	optOut := httputil.PostFormTextValue(r, "choice") == "opt-out"
 	secure := urlvar.SecureCookieRequest(r)
 	cookie := &http.Cookie{
@@ -927,6 +935,13 @@ func (h *ServerHandler) logSecurityEvent(event string, r *http.Request, details 
 	h.logger.Security(event, clientIP, details)
 }
 
+func (h *ServerHandler) logSecurityReportReceived(details map[string]interface{}) {
+	if h.logger == nil {
+		return
+	}
+	h.logger.Security("security.report_received", "", details)
+}
+
 // publicAbuseEmail resolves the abuse-report address shown on /server/contact per
 // AI.md PART 16: server.contact.abuse.email if set, else server.contact.general.email
 // if set, else empty. The admin address is never public and is deliberately excluded.
@@ -1038,7 +1053,7 @@ func (h *ServerHandler) handleSecurityReportSubmit(w http.ResponseWriter, r *htt
 	}
 	maintainerNotified := h.notifyMaintainer(r, submission, state.Severity, state.Component)
 	acknowledgmentSent := h.acknowledgeResearcher(r, state.Email, researcherPublicKey, submission.TrackingID, submission.ReportToken)
-	h.logSecurityEvent("security.report_received", r, h.securityReportReceivedDetails(submission.TrackingID, maintainerNotified, state.Severity, state.Component))
+	h.logSecurityReportReceived(h.securityReportReceivedDetails(submission.TrackingID, maintainerNotified, state.Severity, state.Component))
 	message := "We received your report. Your tracking ID is " + submission.TrackingID + "."
 	if acknowledgmentSent {
 		message += " A confirmation email is on its way."
@@ -1964,7 +1979,7 @@ func (h *ServerHandler) apiSecurityReportSubmit(w http.ResponseWriter, r *http.R
 	maintainerNotified := h.notifyMaintainer(r, submission, form.severity, form.component)
 	h.acknowledgeResearcher(r, form.email, researcherPublicKey, submission.TrackingID, submission.ReportToken)
 
-	h.logSecurityEvent("security.report_received", r, h.securityReportReceivedDetails(submission.TrackingID, maintainerNotified, form.severity, form.component))
+	h.logSecurityReportReceived(h.securityReportReceivedDetails(submission.TrackingID, maintainerNotified, form.severity, form.component))
 
 	SendOK(w, map[string]interface{}{"tracking_id": submission.TrackingID})
 }

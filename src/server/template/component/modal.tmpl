@@ -15,7 +15,7 @@
     {{.Content}}
   </div>
   {{if .ShowFooter}}
-  <div class="modal-footer">
+  <div class="modal-actions">
     <a class="btn btn-secondary modal-fallback-close" href="#">{{ t "action.cancel" }}</a>
     {{/* form method="dialog" closes natively — zero JS, CSP-safe per AI.md PART 16 */}}
     <form method="dialog" class="modal-native-close">

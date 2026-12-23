@@ -6,15 +6,18 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/apimgr/vidveil/src/config"
@@ -198,9 +201,8 @@ func engineCircuitBreakerConfig(name string) *retry.CircuitBreakerConfig {
 
 func engineRetryConfig() *retry.RetryConfig {
 	return &retry.RetryConfig{
-		MaxAttempts: 3, InitialDelay: 100 * time.Millisecond, MaxDelay: 2 * time.Second,
-		Multiplier: 2.0, Jitter: 0.1,
-		RetryableErrors: []error{retry.ErrTemporary, retry.ErrTimeout, retry.ErrRateLimit, retry.ErrNetworkError, retry.ErrServerError},
+		MaxAttempts: 4, InitialDelay: time.Second, MaxDelay: 30 * time.Second,
+		Multiplier: 2.0, Jitter: 0.5,
 	}
 }
 
@@ -229,15 +231,19 @@ func (e *BaseEngine) Tier() int {
 
 // IsAvailable checks if the engine is currently enabled and not rate-limited
 func (e *BaseEngine) IsAvailable() bool {
-	e.enabledMu.RLock()
-	enabled := e.enabled
-	e.enabledMu.RUnlock()
-	if !enabled {
+	if !e.IsEnabled() {
 		return false
 	}
 	e.statsMu.Lock()
 	defer e.statsMu.Unlock()
 	return time.Now().After(e.rateLimitedUntil)
+}
+
+// IsEnabled reports configuration state without considering upstream health.
+func (e *BaseEngine) IsEnabled() bool {
+	e.enabledMu.RLock()
+	defer e.enabledMu.RUnlock()
+	return e.enabled
 }
 
 // SetEnabled sets the enabled state
@@ -403,18 +409,12 @@ func (e *BaseEngine) setRequestHeaders(req *http.Request) {
 
 func (e *BaseEngine) checkResponseStatus(resp *http.Response) error {
 	switch resp.StatusCode {
-	case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+	case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout, http.StatusRequestTimeout, http.StatusTooManyRequests:
 		drainAndClose(resp.Body)
-		return retry.WithRetryAfter(retry.ErrServerError, resp.Header.Get("Retry-After"))
-	}
-	if resp.StatusCode == http.StatusTooManyRequests {
-		e.recordRateLimit(resp.Header.Get("Retry-After"))
-		drainAndClose(resp.Body)
-		return retry.WithRetryAfter(retry.ErrRateLimit, resp.Header.Get("Retry-After"))
-	}
-	if resp.StatusCode == http.StatusRequestTimeout {
-		drainAndClose(resp.Body)
-		return retry.WithRetryAfter(retry.ErrTimeout, resp.Header.Get("Retry-After"))
+		if resp.StatusCode == http.StatusTooManyRequests {
+			e.recordRateLimit(resp.Header.Get("Retry-After"))
+		}
+		return &retry.HTTPStatusError{Status: resp.StatusCode, RetryAfter: parseRetryAfter(resp.Header.Get("Retry-After"))}
 	}
 	if resp.StatusCode >= 400 {
 		e.recordGoneSource(resp.StatusCode)
@@ -425,6 +425,20 @@ func (e *BaseEngine) checkResponseStatus(resp *http.Response) error {
 	e.sourceGone = false
 	e.statsMu.Unlock()
 	return nil
+}
+
+func parseRetryAfter(value string) time.Duration {
+	value = strings.TrimSpace(value)
+	if seconds, err := strconv.ParseInt(value, 10, 64); err == nil && seconds >= 0 {
+		return time.Duration(seconds) * time.Second
+	}
+	if retryAt, err := http.ParseTime(value); err == nil {
+		if wait := time.Until(retryAt); wait > 0 {
+			return wait
+		}
+		return 0
+	}
+	return -1
 }
 
 func drainAndClose(body io.ReadCloser) {
@@ -522,27 +536,21 @@ func classifyHTTPError(err error) error {
 	if err == nil {
 		return nil
 	}
-
-	errStr := err.Error()
-
-	// Check for timeout errors
-	if strings.Contains(errStr, "timeout") || strings.Contains(errStr, "deadline exceeded") {
-		return fmt.Errorf("%w: %v", retry.ErrTimeout, err)
+	var networkError net.Error
+	var requestError *url.Error
+	if errors.As(err, &requestError) {
+		err = requestError.Err
 	}
-
-	// Check for network errors
-	if strings.Contains(errStr, "connection refused") ||
-		strings.Contains(errStr, "no such host") ||
-		strings.Contains(errStr, "network is unreachable") ||
-		strings.Contains(errStr, "connection reset") {
-		return fmt.Errorf("%w: %v", retry.ErrNetworkError, err)
+	if errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &networkError) && networkError.Timeout()) {
+		return fmt.Errorf("%w: %w", retry.ErrTimeout, err)
 	}
-
-	// Check for temporary errors
-	if retry.IsTemporaryError(err) {
-		return fmt.Errorf("%w: %v", retry.ErrTemporary, err)
+	var operationError *net.OpError
+	var dnsError *net.DNSError
+	var tlsRecordError tls.RecordHeaderError
+	var tlsAlertError tls.AlertError
+	if errors.As(err, &operationError) || errors.As(err, &dnsError) || errors.As(err, &tlsRecordError) || errors.As(err, &tlsAlertError) || errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ECONNRESET) {
+		return fmt.Errorf("%w: %w", retry.ErrNetworkError, err)
 	}
-
 	return err
 }
 

@@ -898,6 +898,18 @@ func TestGetAPIResponseFormat_BrowserUA(t *testing.T) {
 	}
 }
 
+func TestGetAPIResponseFormat_TextBrowsers(t *testing.T) {
+	for _, userAgent := range []string{"Lynx/2.9", "w3m/0.5", "Links/2.21", "ELinks/0.13", "Browsh/1.8", "Carbonyl/0.0.3", "NetSurf/3.11"} {
+		t.Run(userAgent, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/search", nil)
+			req.Header.Set("User-Agent", userAgent)
+			if got := getAPIResponseFormat(req); got != "text" {
+				t.Errorf("getAPIResponseFormat(%q) = %q, want text", userAgent, got)
+			}
+		})
+	}
+}
+
 // ── BuildDateTime ─────────────────────────────────────────────────────────────
 
 // TestBuildDateTime_EmptyReturnsUnknown verifies that an empty BuildTime

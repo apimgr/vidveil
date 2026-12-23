@@ -110,7 +110,7 @@ through `/api/autodiscover`. The server distributes operator-provisioned
 release files from `/api/v1/cli/binaries/{filename}`; it does not download or
 build CLI binaries itself.
 
-## Environment Variables
+## Configuration Environment Variables
 
 | Variable | Description |
 |----------|-------------|
@@ -125,7 +125,23 @@ build CLI binaries itself.
 | `VIDVEIL_OUTPUT_EMOJI` | Truthy/falsey value; unset for automatic behavior |
 | `VIDVEIL_DEBUG` | Enable debug output |
 
-These are the complete environment variable names read by the client. There are no compatibility aliases or generic `VIDVEIL_*` mapping. `DOMAIN` becomes HTTPS by default, HTTP when `PORT=80`, and is never saved. Every resolved server URL must identify VidVeil through `/api/autodiscover`.
+These are the complete environment variable names that configure the client. There are no additional configuration aliases or generic `VIDVEIL_*` mappings. `DOMAIN` becomes HTTPS by default, HTTP when `PORT=80`, and is never saved. Every resolved server URL must identify VidVeil through `/api/autodiscover`.
+
+The client also reads operating-system and terminal environment values for
+display, session, locale, shell, and Windows path detection. These values do not
+configure `cli.yml`:
+
+| Variables | Use |
+|-----------|-----|
+| `DISPLAY`, `WAYLAND_DISPLAY`, `SESSIONNAME`, `__CFBundleIdentifier` | Detect a local graphical session for GUI mode. |
+| `SSH_CLIENT`, `SSH_TTY`, `SSH_CONNECTION`, `MOSH` | Detect a remote session and keep it out of native GUI mode. |
+| `TERM`, `STY`, `TMUX` | Detect terminal capabilities and multiplexers. |
+| `LANG`, `LC_ALL`, `LC_CTYPE` | Select the system language and Unicode terminal output when no higher-priority setting applies. |
+| `COLORFGBG` | Select the terminal background theme when `tui.theme` is set to `system`. |
+| `SHELL` | Select the user's shell for shell integration. |
+| `APPDATA`, `LOCALAPPDATA` | Locate the user's CLI configuration, data, cache, and log directories on Windows. |
+| `TZ` | Select the local machine timezone for CLI, TUI, and GUI timestamps. |
+| `NO_COLOR` | Disable ANSI color output when set. |
 
 ## Commands
 

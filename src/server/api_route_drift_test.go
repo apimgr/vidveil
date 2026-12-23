@@ -103,6 +103,16 @@ func TestOpenAPIRoutesMatchRegisteredAPIRoutes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	for route := range projectRoutes {
+		if _, declaredByTemplate := templateRoutes.Routes[route]; declaredByTemplate {
+			t.Errorf("IDEA.md ### API routes redundantly declares AI.md template route %s", route)
+		}
+	}
+	for route := range projectPageRoutes {
+		if _, declaredByTemplate := templateRoutes.Routes[route]; declaredByTemplate {
+			t.Errorf("IDEA.md ### Page routes redundantly declares AI.md template route %s", route)
+		}
+	}
 	for route := range registered {
 		parsed, inTemplate := templateRoutes.Routes[route]
 		if inTemplate && parsed.Class != contractRoutePage {
@@ -218,6 +228,10 @@ func TestOpenAPIRoutesMatchRegisteredAPIRoutes(t *testing.T) {
 
 func TestGraphQLFieldsMatchIDEAAndOperationIDMapping(t *testing.T) {
 	root := repositoryRoot(t)
+	aiDoc, err := os.ReadFile(filepath.Join(root, "AI.md"))
+	if err != nil {
+		t.Fatalf("read AI.md GraphQL route contract: %v", err)
+	}
 	idea, err := os.ReadFile(filepath.Join(root, "IDEA.md"))
 	if err != nil {
 		t.Fatalf("read IDEA.md GraphQL inventory: %v", err)
@@ -278,13 +292,41 @@ func TestGraphQLFieldsMatchIDEAAndOperationIDMapping(t *testing.T) {
 			expected[field] = strings.ToUpper(strings.TrimSpace(method)) + " " + normalizeContractRoute(path)
 		}
 	}
-	if len(expected) == 0 {
-		t.Fatal("IDEA.md API route inventory has no GraphQL fields")
-	}
-
+	templateRoutes := parseAIMethodRoutes(string(aiDoc))
 	definitions := make(map[string]apiroute.Definition)
 	for _, definition := range apiroute.Definitions() {
 		definitions[strings.ToUpper(definition.Method)+" "+normalizeContractRoute(definition.Path)] = definition
+	}
+	for route, template := range templateRoutes.Routes {
+		if template.Class != contractRouteAPI || !strings.HasPrefix(strings.SplitN(route, " ", 2)[1], "/api/") {
+			continue
+		}
+		method, path, _ := strings.Cut(route, " ")
+		if !strings.EqualFold(method, http.MethodGet) {
+			continue
+		}
+		definition, exists := definitions[strings.ToUpper(method)+" "+normalizeContractRoute(path)]
+		if !exists || definition.Auth != "none" || definition.Internal || definition.Binary != "" || definition.Response == nil || !definition.Listed {
+			continue
+		}
+		if isGraphQLTemplateExclusion(path) {
+			continue
+		}
+		field := graphQLFieldFromOperationID(definition.OperationID, definition.Path)
+		if field == "" {
+			continue
+		}
+		routeKey := strings.ToUpper(method) + " " + normalizeContractRoute(path)
+		if previous, exists := expected[field]; exists {
+			if previous != routeKey && !strings.Contains(path, "/server/healthz") {
+				t.Errorf("AI.md template GraphQL field %q maps to both %s and %s", field, previous, routeKey)
+			}
+			continue
+		}
+		expected[field] = routeKey
+	}
+	if len(expected) == 0 {
+		t.Fatal("AI.md and IDEA.md API route inventories have no GraphQL fields")
 	}
 	queryBlock := regexp.MustCompile(`(?s)type Query \{(.*?)\n\}`).FindStringSubmatch(graphql.SchemaSource())
 	if len(queryBlock) != 2 {
@@ -313,8 +355,22 @@ func TestGraphQLFieldsMatchIDEAAndOperationIDMapping(t *testing.T) {
 	}
 	for field := range actual {
 		if _, exists := expected[field]; !exists {
-			t.Errorf("GraphQL Query field %q is missing from IDEA.md API route inventory", field)
+			t.Errorf("GraphQL Query field %q is missing from AI.md and IDEA.md route inventories", field)
 		}
+	}
+}
+
+func isGraphQLTemplateExclusion(path string) bool {
+	switch path {
+	case "/api/{api_version}/server/contact",
+		"/api/{api_version}/server/preferences",
+		"/api/{api_version}/server/preferences/sync",
+		"/api/{api_version}/server/preferences/sync/import",
+		"/api/{api_version}/server/swagger",
+		"/api/{api_version}/server/graphql":
+		return true
+	default:
+		return false
 	}
 }
 
@@ -1035,6 +1091,7 @@ func expandOptionalRoute(route string) []string {
 
 func normalizeContractRoute(route string) string {
 	route = strings.TrimSpace(route)
+	route = regexp.MustCompile(`^/sitemap-\{n:[^}]+\}\.xml$`).ReplaceAllString(route, "/sitemap-{n}.xml")
 	route = regexp.MustCompile(`^/api/v[0-9]+$`).ReplaceAllString(route, "/api/{api_version}")
 	route = regexp.MustCompile(`^/api/v[0-9]+/`).ReplaceAllString(route, "/api/{api_version}/")
 	route = regexp.MustCompile(`^(/api/\{api_version\}/server/healthz)\.txt$`).ReplaceAllString(route, "$1")

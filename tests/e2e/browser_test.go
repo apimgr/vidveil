@@ -603,8 +603,7 @@ func TestBrowserCardMenuSupportsContextAndLongPress(t *testing.T) {
 			thumb.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true, isPrimary: true, pointerType: 'touch', clientX: 20, clientY: 20}));
 			return true;
 		})()`, nil),
-		chromedp.Sleep(600*time.Millisecond),
-		chromedp.Evaluate(`document.querySelector('.card-menu-container').open`, &longPressOpened),
+		chromedp.Poll(`document.querySelector('.card-menu-container').open`, &longPressOpened, chromedp.WithPollingInterval(50*time.Millisecond), chromedp.WithPollingTimeout(3*time.Second)),
 		chromedp.Evaluate(`document.dispatchEvent(new PointerEvent('pointerup', {bubbles: true, isPrimary: true, pointerType: 'touch'}))`, nil),
 	)
 	if err != nil || !longPressOpened {

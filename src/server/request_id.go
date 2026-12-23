@@ -8,6 +8,7 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/google/uuid"
 
+	"github.com/apimgr/vidveil/src/common/i18n"
 	"github.com/apimgr/vidveil/src/server/service/logging"
 )
 
@@ -28,7 +29,7 @@ func requestIDMiddleware(logger *logging.AppLogger) func(http.Handler) http.Hand
 			if requestID == "" {
 				generated, err := uuid.NewRandom()
 				if err != nil {
-					http.Error(w, "request ID generation failed", http.StatusInternalServerError)
+					http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.server"), http.StatusInternalServerError)
 					return
 				}
 				requestID = generated.String()

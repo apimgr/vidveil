@@ -17,8 +17,11 @@
 package engine
 
 import (
+	"context"
 	"errors"
+	"net"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/apimgr/vidveil/src/config"
@@ -270,7 +273,7 @@ func TestClassifyHTTPError_Nil(t *testing.T) {
 }
 
 func TestClassifyHTTPError_Timeout(t *testing.T) {
-	err := classifyHTTPError(errors.New("context deadline exceeded"))
+	err := classifyHTTPError(context.DeadlineExceeded)
 	if err == nil {
 		t.Fatal("classifyHTTPError(timeout) returned nil")
 	}
@@ -280,7 +283,7 @@ func TestClassifyHTTPError_Timeout(t *testing.T) {
 }
 
 func TestClassifyHTTPError_ConnectionRefused(t *testing.T) {
-	err := classifyHTTPError(errors.New("connection refused"))
+	err := classifyHTTPError(&net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED})
 	if err == nil {
 		t.Fatal("classifyHTTPError(connection refused) returned nil")
 	}
@@ -290,7 +293,7 @@ func TestClassifyHTTPError_ConnectionRefused(t *testing.T) {
 }
 
 func TestClassifyHTTPError_NoSuchHost(t *testing.T) {
-	err := classifyHTTPError(errors.New("no such host"))
+	err := classifyHTTPError(&net.DNSError{Err: "no such host", Name: "upstream.example", IsNotFound: true})
 	if !errors.Is(err, retry.ErrNetworkError) {
 		t.Errorf("classifyHTTPError(no such host): expected ErrNetworkError, got %v", err)
 	}

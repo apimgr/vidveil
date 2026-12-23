@@ -60,10 +60,12 @@ if ! command -v python3 >/dev/null 2>&1; then
   exit 69
 fi
 
-TEST_RUN_NAME="${COMPOSE_PROJECT_NAME}-$(python3 -c 'import secrets; print(secrets.token_hex(4))')"
-export TEST_RUN_NAME
+TEST_RUN_ID="$(python3 -c 'import secrets; print(secrets.token_hex(4))')"
+TEST_RUN_NAME="${COMPOSE_PROJECT_NAME}-${TEST_RUN_ID}"
+TEST_DEADLINE="$(($(date +%s) + COMPOSE_TIMEOUT + 60))"
+export TEST_RUN_ID TEST_RUN_NAME TEST_DEADLINE TEST_OWNER="${COMPOSE_PROJECT_NAME}"
 
-for COMPOSE_RESOURCE in "${TEST_RUN_NAME}-app" "${TEST_RUN_NAME}-cache"; do
+for COMPOSE_RESOURCE in "${COMPOSE_PROJECT_NAME}-app-${TEST_RUN_ID}" "${COMPOSE_PROJECT_NAME}-cache-${TEST_RUN_ID}"; do
   if docker container inspect "${COMPOSE_RESOURCE}" >/dev/null 2>&1; then
     echo "ERROR: container ${COMPOSE_RESOURCE} already exists; refusing to alter another stack" >&2
     exit 1

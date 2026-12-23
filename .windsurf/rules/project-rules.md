@@ -7,7 +7,7 @@ description: "Project Rules (PART 2, 3, 4)"
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 2c7131610e2238de67ba8285c96acbb0218fac033fa017cdbdb553f123d2d405 on 2026-12-23. -->
+<!-- Refreshed against AI.md SHA-256 b6425b423096e52b45e8ac638b16cdb8c10c9a59511f21a052bf8c92a5b31b98 on 2026-12-23. -->
 
 ## CRITICAL - NEVER DO
 - Add code dependencies blocked by the default license scanner without the documented IDEA.md exception and compatibility review; attribution alone is not permission.
@@ -29,6 +29,9 @@ description: "Project Rules (PART 2, 3, 4)"
 
 ## KEY RULES
 - `AI.md` describes implementation; `IDEA.md` describes product intent; preserve this boundary.
+- Keep `IDEA.md` to exactly `## Project description`, `## Project variables`, and `## Business logic`, in that order. Treat `AI.md` as read-only and correct conflicts in `IDEA.md`.
+- Keep `IDEA.md` to user-visible behavior, product constraints, roles, data meaning/sensitivity, trust boundaries, threats, and exceptions; implementation details and data schemas belong in `AI.md` or `SPEC.md`.
+- List only project-defined routes in IDEA.md `### API routes` and `### Page routes`; AI.md owns template routes. Keep each project route's method and contract summary accurate.
 - Root runtime `config/`, `data/`, `logs/`, temp/output directories, `.env` files, and a root Dockerfile/compose file are forbidden.
 - Persistent server runtime state is stored in the database area's `server_state` table; it is not a schema-version table.
 - Platform paths and privilege behavior must follow PART 4 for the target OS.

@@ -8,11 +8,13 @@ SCRIPT_PATH="${BASH_SOURCE[0]}"
 if [[ "${SCRIPT_PATH}" != */* ]]; then SCRIPT_PATH="$(command -v -- "${SCRIPT_PATH}")"; fi
 SCRIPT_DIR="$(cd -- "${SCRIPT_PATH%/*}" && pwd -P)"
 PROJECT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd -P)"
+PROJECT_ORG="$(sed -n 's/^project_org:[[:space:]]*//p' "${PROJECT_ROOT}/IDEA.md" | head -n1 | tr -d '[:space:]')"
+INTERNAL_NAME="$(sed -n 's/^internal_name:[[:space:]]*//p' "${PROJECT_ROOT}/IDEA.md" | head -n1 | tr -d '[:space:]')"
 TMP_ROOT="${TMPDIR:-${HOME}/.local/tmp}"
 if [[ "${TMP_ROOT}/" == "${PROJECT_ROOT}/"* ]]; then
   TMP_ROOT="${HOME}/.local/tmp"
 fi
-TEST_BASE="${TMP_ROOT}/apimgr/vidveil/runs"
+TEST_BASE="${TMP_ROOT}/${PROJECT_ORG}/${INTERNAL_NAME}/runs"
 mkdir -p -- "${TEST_BASE}"
 chmod 0700 "${TEST_BASE}"
 INSTALLER_TEST_RUN_DIR="$(mktemp -d "${TEST_BASE}/installer-XXXXXX")"

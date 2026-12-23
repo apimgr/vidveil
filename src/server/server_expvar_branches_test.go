@@ -8,6 +8,7 @@ import (
 	"expvar"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -182,19 +183,59 @@ func TestMiddleware_CacheControl_PublicAPIRoutes(t *testing.T) {
 	}
 }
 
+func TestMiddleware_CacheControl_GraphQLPublicAndMixedFields(t *testing.T) {
+	s := newTestServer(t)
+	for _, tc := range []struct {
+		name   string
+		path   string
+		query  string
+		cookie string
+		want   string
+	}{
+		{name: "version", path: "/api/v1/server/graphql", query: `{ serverVersion { version } }`, want: "public, max-age=30"},
+		{name: "version alias", path: "/api/graphql", query: `{ serverVersion { version } }`, want: "public, max-age=30"},
+		{name: "health", path: "/api/v1/server/graphql", query: `{ health { uptime } }`, want: "private, no-store"},
+		{name: "mixed fields", path: "/api/v1/server/graphql", query: `{ serverVersion { version } health { uptime } }`, want: "private, no-store"},
+		{name: "cookie", path: "/api/v1/server/graphql", query: `{ serverVersion { version } }`, cookie: "lang=es", want: "private, no-store"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodGet, tc.path, nil)
+			request.URL.RawQuery = url.Values{"query": {tc.query}}.Encode()
+			if tc.cookie != "" {
+				request.Header.Set("Cookie", tc.cookie)
+			}
+			response := httptest.NewRecorder()
+			s.router.ServeHTTP(response, request)
+			if response.Code != http.StatusOK {
+				t.Fatalf("GraphQL response status = %d, want 200: %s", response.Code, response.Body.String())
+			}
+			if got := response.Header().Get("Cache-Control"); got != tc.want {
+				t.Fatalf("Cache-Control = %q, want %q", got, tc.want)
+			}
+			if tc.want == "public, max-age=30" {
+				vary := strings.Join(response.Header().Values("Vary"), ",")
+				if !strings.Contains(vary, "Accept-Language") {
+					t.Fatalf("Vary = %q, want Accept-Language", vary)
+				}
+			}
+		})
+	}
+}
+
 func TestMiddleware_CacheControl_APIScope(t *testing.T) {
 	s := newTestServer(t)
 	for _, tc := range []struct {
-		name        string
-		path        string
-		method      string
-		cookie      bool
-		session     bool
-		auth        bool
-		status      int
-		set         bool
-		contentType string
-		want        string
+		name         string
+		path         string
+		method       string
+		cookie       bool
+		session      bool
+		auth         bool
+		status       int
+		set          bool
+		contentType  string
+		cacheControl string
+		want         string
 	}{
 		{name: "health is dynamic", path: "/api/v1/server/healthz", method: http.MethodGet, status: http.StatusOK, contentType: "application/json", want: "private, no-store"},
 		{name: "eligible public read", path: "/api/v1/version", method: http.MethodGet, status: http.StatusOK, contentType: "application/json", want: "public, max-age=30"},
@@ -208,6 +249,7 @@ func TestMiddleware_CacheControl_APIScope(t *testing.T) {
 		{name: "sets cookie", path: "/api/v1/version", method: http.MethodGet, status: http.StatusOK, set: true, contentType: "application/json", want: "private, no-store"},
 		{name: "html representation", path: "/api/v1/version", method: http.MethodGet, status: http.StatusOK, contentType: "text/html; charset=utf-8", want: "private, no-store"},
 		{name: "write method", path: "/api/v1/version", method: http.MethodPost, status: http.StatusOK, contentType: "application/json", want: "private, no-store"},
+		{name: "unapproved public header", path: "/api/v1/private-read", method: http.MethodGet, status: http.StatusOK, contentType: "application/json", cacheControl: "public, max-age=30", want: "private, no-store"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req := httptest.NewRequest(tc.method, tc.path, nil)
@@ -224,6 +266,9 @@ func TestMiddleware_CacheControl_APIScope(t *testing.T) {
 			w := s.responseCacheWriter(rr, req)
 			if tc.contentType != "" {
 				w.Header().Set("Content-Type", tc.contentType)
+			}
+			if tc.cacheControl != "" {
+				w.Header().Set("Cache-Control", tc.cacheControl)
 			}
 			if tc.set {
 				w.Header().Add("Set-Cookie", "owner=present; HttpOnly")
@@ -369,6 +414,16 @@ func TestServer_HealthzRoot_Returns200_WhenEnabled(t *testing.T) {
 		if rr.Code == http.StatusOK {
 			t.Errorf("%s suffix alias returned 200, root alias has no suffix form", path)
 		}
+	}
+}
+
+func TestServer_HealthzJSONSuffixIsNotRegistered(t *testing.T) {
+	s := newTestServer(t)
+	req := httptest.NewRequest(http.MethodGet, "/server/healthz.json", nil)
+	response := httptest.NewRecorder()
+	s.router.ServeHTTP(response, req)
+	if response.Code != http.StatusNotFound {
+		t.Fatalf("/server/healthz.json returned %d, want 404", response.Code)
 	}
 }
 

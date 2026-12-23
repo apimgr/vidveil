@@ -226,6 +226,7 @@ func TestPrintTorHelp_ListsAllSubcommands(t *testing.T) {
 	for _, code := range []string{
 		"65 input is malformed or fails validation",
 		"66 requested input or resource is missing",
+		"69 required server is unavailable",
 		"77 operator token missing or invalid",
 		"78 required configuration cannot be loaded",
 	} {
@@ -265,10 +266,32 @@ func TestHandleTorCommand_RequiresServerBeforeOperatorToken(t *testing.T) {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			var code int
 			stderr := captureStderr(func() { code = handleTorCommand(args, configDir, dataDir) })
-			if code != 1 || !strings.Contains(stderr, errNoRunningServer) {
-				t.Fatalf("handleTorCommand(%v) = %d, stderr %q; want no-running-server exit 1", args, code, stderr)
+			if code != errNoRunningServerExitCode || stderr != errNoRunningServer+"\n" {
+				t.Fatalf("handleTorCommand(%v) = %d, stderr %q; want no-running-server exit %d", args, code, stderr, errNoRunningServerExitCode)
 			}
 		})
+	}
+}
+
+func TestHandleTorCommandExplicitLanguageOverridesServerLanguage(t *testing.T) {
+	t.Setenv("PORT", "0")
+	base := t.TempDir()
+	configDir := filepath.Join(base, "config")
+	dataDir := filepath.Join(base, "data")
+	if err := os.MkdirAll(configDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(configDir, "server.yml")
+	if err := os.WriteFile(configPath, []byte("server:\n  port: 8080\n  i18n:\n    default_language: de\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	var code int
+	stderr := captureStderr(func() {
+		code = handleTorCommand([]string{"restart"}, configDir, dataDir, "es")
+	})
+	if code != errNoRunningServerExitCode || stderr != "Error: no se detectó ningún servidor en ejecución; inicie el servidor primero\n" {
+		t.Fatalf("handleTorCommand with --lang es = %d, stderr %q; want Spanish no-server error and exit %d", code, stderr, errNoRunningServerExitCode)
 	}
 }
 
@@ -514,10 +537,10 @@ func TestTorRestart_NoRunningServer(t *testing.T) {
 	errOut := captureStderr(func() {
 		code = torRestart(filepath.Join(base, "config"), filepath.Join(base, "data"), "")
 	})
-	if code != 1 {
-		t.Errorf("torRestart without a running server = %d, want 1", code)
+	if code != errNoRunningServerExitCode {
+		t.Errorf("torRestart without a running server = %d, want %d", code, errNoRunningServerExitCode)
 	}
-	if !strings.Contains(errOut, errNoRunningServer) {
+	if !strings.Contains(errOut, "no running server detected") {
 		t.Errorf("torRestart: stderr = %q, want to contain %q", errOut, errNoRunningServer)
 	}
 }
@@ -564,8 +587,8 @@ func TestTorRegenerate_NoRunningServer(t *testing.T) {
 	errOut := captureStderr(func() {
 		code = torRegenerate(filepath.Join(base, "config"), filepath.Join(base, "data"), true, "")
 	})
-	if code != 1 {
-		t.Errorf("torRegenerate without a running server = %d, want 1", code)
+	if code != errNoRunningServerExitCode {
+		t.Errorf("torRegenerate without a running server = %d, want %d", code, errNoRunningServerExitCode)
 	}
 	if !strings.Contains(errOut, errNoRunningServer) {
 		t.Errorf("torRegenerate: stderr = %q, want to contain %q", errOut, errNoRunningServer)
@@ -604,8 +627,8 @@ func TestTorVanityStart_NoRunningServer(t *testing.T) {
 	errOut := captureStderr(func() {
 		code = torVanityStart(filepath.Join(base, "config"), filepath.Join(base, "data"), "", "abc")
 	})
-	if code != 1 {
-		t.Errorf("torVanityStart without a running server = %d, want 1", code)
+	if code != errNoRunningServerExitCode {
+		t.Errorf("torVanityStart without a running server = %d, want %d", code, errNoRunningServerExitCode)
 	}
 	if !strings.Contains(errOut, errNoRunningServer) {
 		t.Errorf("torVanityStart: stderr = %q, want to contain %q", errOut, errNoRunningServer)
@@ -660,8 +683,8 @@ func TestTorVanityApply_NoRunningServer(t *testing.T) {
 	errOut := captureStderr(func() {
 		code = torVanityApply(filepath.Join(base, "config"), filepath.Join(base, "data"), true, "")
 	})
-	if code != 1 {
-		t.Errorf("torVanityApply without a running server = %d, want 1", code)
+	if code != errNoRunningServerExitCode {
+		t.Errorf("torVanityApply without a running server = %d, want %d", code, errNoRunningServerExitCode)
 	}
 	if !strings.Contains(errOut, errNoRunningServer) {
 		t.Errorf("torVanityApply: stderr = %q, want to contain %q", errOut, errNoRunningServer)
@@ -698,7 +721,7 @@ func TestTorVanityStop_NoRunningServer(t *testing.T) {
 	errOut := captureStderr(func() {
 		code = torVanityStop(filepath.Join(base, "config"), filepath.Join(base, "data"), "")
 	})
-	if code != 1 || !strings.Contains(errOut, errNoRunningServer) {
+	if code != errNoRunningServerExitCode || errOut != errNoRunningServer+"\n" {
 		t.Errorf("torVanityStop without server: code=%d stderr=%q", code, errOut)
 	}
 }
@@ -728,8 +751,8 @@ func TestTorImportKeys_NoRunningServer(t *testing.T) {
 	errOut := captureStderr(func() {
 		code = torImportKeys(filepath.Join(base, "config"), filepath.Join(base, "data"), keyDir, true, "")
 	})
-	if code != 1 {
-		t.Errorf("torImportKeys without a running server = %d, want 1", code)
+	if code != errNoRunningServerExitCode {
+		t.Errorf("torImportKeys without a running server = %d, want %d", code, errNoRunningServerExitCode)
 	}
 	if !strings.Contains(errOut, errNoRunningServer) {
 		t.Errorf("torImportKeys: stderr = %q, want to contain %q", errOut, errNoRunningServer)

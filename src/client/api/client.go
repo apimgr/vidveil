@@ -3,6 +3,7 @@
 package api
 
 import (
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"path"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/apimgr/vidveil/src/common/i18n"
@@ -407,6 +409,9 @@ func (c *APIClient) doRequest(request *http.Request) (*http.Response, error) {
 			return response, err
 		}
 		delay := c.retryDelayFor(attempt, response)
+		if deadline, ok := request.Context().Deadline(); ok && time.Until(deadline) < delay {
+			return response, err
+		}
 		if response != nil {
 			_ = response.Body.Close()
 		}
@@ -421,8 +426,25 @@ func (c *APIClient) doRequest(request *http.Request) (*http.Response, error) {
 }
 
 func isRetryableError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var requestError *url.Error
+	if errors.As(err, &requestError) {
+		err = requestError.Err
+	}
+	var operationError *net.OpError
+	var dnsError *net.DNSError
+	if errors.As(err, &operationError) || errors.As(err, &dnsError) || errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ECONNRESET) {
+		return true
+	}
 	var networkError net.Error
-	return err != nil && errors.As(err, &networkError)
+	if errors.As(err, &networkError) && networkError.Timeout() {
+		return true
+	}
+	var tlsRecordError tls.RecordHeaderError
+	var tlsAlertError tls.AlertError
+	return errors.As(err, &tlsRecordError) || errors.As(err, &tlsAlertError)
 }
 
 func isRetryableStatus(status int) bool {
@@ -440,7 +462,7 @@ func (c *APIClient) retryDelayFor(attempt int, response *http.Response) time.Dur
 			return time.Duration(seconds) * time.Second
 		}
 		if retryAt, err := http.ParseTime(response.Header.Get("Retry-After")); err == nil {
-			return min(max(time.Until(retryAt), 0), 30*time.Second)
+			return max(time.Until(retryAt), 0)
 		}
 	}
 	delay := c.retryDelay
@@ -456,7 +478,7 @@ func (c *APIClient) retryDelayFor(attempt int, response *http.Response) time.Dur
 	if delay <= 0 {
 		return 0
 	}
-	return min(time.Duration(float64(delay)*(0.8+rand.Float64()*0.4)), 30*time.Second)
+	return time.Duration(float64(delay) * (0.5 + rand.Float64()*0.5))
 }
 
 func retryAfterSeconds(value string) (int64, bool) {
@@ -469,8 +491,8 @@ func retryAfterSeconds(value string) (int64, bool) {
 		if digit < '0' || digit > '9' {
 			return 0, false
 		}
-		if seconds >= 30 || seconds*10+int64(digit-'0') >= 30 {
-			return 30, true
+		if seconds > (int64(^uint64(0)>>1)-int64(digit-'0'))/10 {
+			return int64(^uint64(0)>>1) / int64(time.Second), true
 		}
 		seconds = seconds*10 + int64(digit-'0')
 	}

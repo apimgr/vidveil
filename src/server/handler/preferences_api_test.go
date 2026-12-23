@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
@@ -9,6 +10,21 @@ import (
 	"strings"
 	"testing"
 )
+
+func TestPreferencesAPISetHonorsGPCAndWritesNoOptionalCookies(t *testing.T) {
+	h := newRenderTestHandler()
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/preferences", strings.NewReader(`{"theme":"dark"}`))
+	request.Header.Set("Content-Type", "application/json")
+	request = request.WithContext(context.WithValue(request.Context(), GPCOptOutKey, true))
+	response := httptest.NewRecorder()
+	h.PreferencesAPISet(response, request)
+	if len(response.Result().Cookies()) != 0 {
+		t.Fatalf("GPC API request set optional cookies: %#v", response.Result().Cookies())
+	}
+	if response.Code != http.StatusOK {
+		t.Fatalf("GPC API response status = %d, want 200", response.Code)
+	}
+}
 
 func TestRequestSearchPreferencesHonorCookiesAndExplicitQueryValues(t *testing.T) {
 	r := httptest.NewRequest(http.MethodGet, "/api/v1/search?q=test", nil)

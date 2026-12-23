@@ -46,6 +46,15 @@ func isRegisteredHubPage(path string, appConfig *config.AppConfig) bool {
 	return false
 }
 
+func isPersonalizedHubPage(path string, appConfig *config.AppConfig) bool {
+	for _, page := range registeredHubPages {
+		if page.Path == path && page.Hub == "preferences" && page.Enabled != nil && page.Enabled(appConfig) {
+			return true
+		}
+	}
+	return false
+}
+
 // RegisteredHubPagePaths returns the enabled preference and help pages in
 // their hub order for route and rendered-page conformance checks.
 func RegisteredHubPagePaths(appConfig *config.AppConfig) []string {

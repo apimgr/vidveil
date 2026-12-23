@@ -238,8 +238,8 @@ func TestDetectResponseFormat_WgetUA(t *testing.T) {
 func TestDetectResponseFormat_GoHTTPClientUA(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	req.Header.Set("User-Agent", "Go-http-client/2.0")
-	if got := detectResponseFormat(req); got != "text/html" {
-		t.Errorf("detectResponseFormat Go-http-client UA = %q, want text/html", got)
+	if got := detectResponseFormat(req); got != "text/plain" {
+		t.Errorf("detectResponseFormat Go-http-client UA = %q, want text/plain", got)
 	}
 }
 

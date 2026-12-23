@@ -4,7 +4,6 @@ package database
 import (
 	"crypto/sha256"
 	"crypto/tls"
-	"crypto/x509"
 	"fmt"
 	"net"
 	"net/http"
@@ -53,9 +52,6 @@ func registerLibSQLTLS(databaseURL string, cfg DatabaseConfig) error {
 	if !strings.EqualFold(parsed.Scheme, "libsql") && !strings.EqualFold(parsed.Scheme, "https") {
 		return fmt.Errorf("libSQL TLS requires a libsql:// or https:// URL")
 	}
-	if strings.EqualFold(strings.TrimSpace(cfg.SSLMode), "disable") {
-		return fmt.Errorf("libSQL URLs require TLS")
-	}
 	endpoint := libSQLTLSEndpoint(parsed)
 	tlsConfig, err := libSQLTLSConfig(parsed.Hostname(), cfg)
 	if err != nil {
@@ -65,10 +61,7 @@ func registerLibSQLTLS(databaseURL string, cfg DatabaseConfig) error {
 	if err != nil {
 		return err
 	}
-	identity := sha256.Sum256([]byte(strings.Join([]string{
-		strings.ToLower(parsed.Hostname()), strings.ToLower(strings.TrimSpace(cfg.SSLMode)),
-		cfg.SSLCert, cfg.SSLKey,
-	}, "\x00")))
+	identity := sha256.Sum256([]byte(strings.ToLower(parsed.Hostname())))
 	router := ensureLibSQLTLSRouter()
 	installLibSQLTLSRoute(router, endpoint, libSQLTLSRoute{identity: identity, transport: transport})
 	return nil
@@ -142,49 +135,6 @@ func libSQLTLSEndpoint(endpoint *url.URL) string {
 	return net.JoinHostPort(host, port)
 }
 
-func libSQLTLSConfig(host string, cfg DatabaseConfig) (*tls.Config, error) {
-	mode := strings.ToLower(strings.TrimSpace(cfg.SSLMode))
-	if mode == "" || mode == "prefer" {
-		mode = "require"
-	}
-	if mode == "disable" {
-		return nil, fmt.Errorf("libSQL URLs require TLS")
-	}
-	if mode != "require" && mode != "verify-ca" && mode != "verify-full" {
-		return nil, fmt.Errorf("invalid libSQL TLS mode")
-	}
-	if (cfg.SSLCert == "") != (cfg.SSLKey == "") {
-		return nil, fmt.Errorf("db.ssl_cert and db.ssl_key must be configured together")
-	}
-	configuration := &tls.Config{MinVersion: tls.VersionTLS12, ServerName: host}
-	if cfg.SSLCert != "" {
-		certificate, err := tls.LoadX509KeyPair(cfg.SSLCert, cfg.SSLKey)
-		if err != nil {
-			return nil, fmt.Errorf("load database client certificate")
-		}
-		configuration.Certificates = []tls.Certificate{certificate}
-	}
-	switch mode {
-	case "require":
-		// PART 5 defines require as TLS without certificate verification.
-		configuration.InsecureSkipVerify = true
-	case "verify-ca":
-		// Verify the system trust chain without checking the hostname.
-		configuration.InsecureSkipVerify = true
-		configuration.VerifyConnection = func(state tls.ConnectionState) error {
-			if len(state.PeerCertificates) == 0 {
-				return fmt.Errorf("database TLS peer sent no certificate")
-			}
-			intermediates := x509.NewCertPool()
-			for _, certificate := range state.PeerCertificates[1:] {
-				intermediates.AddCert(certificate)
-			}
-			_, err := state.PeerCertificates[0].Verify(x509.VerifyOptions{
-				Intermediates: intermediates,
-				KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-			})
-			return err
-		}
-	}
-	return configuration, nil
+func libSQLTLSConfig(host string, _ DatabaseConfig) (*tls.Config, error) {
+	return &tls.Config{MinVersion: tls.VersionTLS12, ServerName: host}, nil
 }

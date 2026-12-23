@@ -2,13 +2,18 @@
 package api
 
 import (
+	"context"
+	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -94,12 +99,58 @@ func TestDoAPIRequestRetriesIdempotentTransientResponses(t *testing.T) {
 	}
 }
 
-func TestRetryDelayForCapsLargeRetryAfterSeconds(t *testing.T) {
+func TestRetryDelayForPreservesLargeRetryAfterSeconds(t *testing.T) {
 	client := NewAPIClient("https://example.test", "", 5, "v1")
 	client.SetRetryPolicy(3, time.Second)
 	response := &http.Response{Header: http.Header{"Retry-After": []string{"999999999999999999999999999999999999999"}}}
-	if got := client.retryDelayFor(0, response); got != 30*time.Second {
-		t.Fatalf("retryDelayFor() = %v, want 30s", got)
+	want := time.Duration(int64(^uint64(0)>>1)/int64(time.Second)) * time.Second
+	if got := client.retryDelayFor(0, response); got != want {
+		t.Fatalf("retryDelayFor() = %v, want %v", got, want)
+	}
+}
+
+func TestRetryDelayForUsesHalfToFullJitter(t *testing.T) {
+	client := NewAPIClient("https://example.test", "", 5, "v1")
+	client.SetRetryPolicy(3, time.Second)
+	for range 100 {
+		if got := client.retryDelayFor(0, nil); got < 500*time.Millisecond || got > time.Second {
+			t.Fatalf("retryDelayFor() = %v, want [500ms, 1s]", got)
+		}
+	}
+}
+
+func TestIsRetryableErrorRequiresTypedNetworkFailure(t *testing.T) {
+	if !isRetryableError(&net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}) {
+		t.Fatal("typed connection refusal should be retryable")
+	}
+	if isRetryableError(&url.Error{Op: "Get", URL: "https://example.test", Err: errors.New("redirect blocked")}) {
+		t.Fatal("non-network URL error should not be retryable")
+	}
+}
+
+func TestDoRequestReturnsLastResponseWhenRetryWaitExceedsDeadline(t *testing.T) {
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		requests++
+		writer.Header().Set("Retry-After", "1")
+		writer.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer server.Close()
+	client := NewAPIClient(server.URL, "", 5, "v1")
+	client.SetRetryPolicy(3, time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := client.doRequest(request)
+	if err != nil {
+		t.Fatalf("doRequest() error = %v", err)
+	}
+	defer func() { _ = response.Body.Close() }()
+	if response.StatusCode != http.StatusServiceUnavailable || requests != 1 {
+		t.Fatalf("response status/requests = %d/%d, want 503/1", response.StatusCode, requests)
 	}
 }
 

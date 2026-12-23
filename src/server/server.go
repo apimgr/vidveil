@@ -5,6 +5,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"crypto/tls"
@@ -1332,12 +1333,6 @@ func (s *Server) setupMutationProtectionMiddleware() {
 		})
 	})
 
-	// CSRF double-submit cookie middleware per AI.md PART 16 → CSRF Protection.
-	// Runs after Sec-Fetch-* (which blocks cross-site requests from modern browsers)
-	// as the second CSRF layer for legacy browsers without Sec-Fetch-* headers.
-	if s.appConfig.Web.CSRF.Enabled {
-		s.router.Use(newCSRFMiddleware(s.appConfig.Web.CSRF, s.logger, s.secretsMgr))
-	}
 }
 
 func (s *Server) setupRequestRateMiddleware() {
@@ -1442,10 +1437,161 @@ func (s *Server) RefreshRequestTimeouts() {
 // timing floor so success and failure paths do not expose internal state.
 func (s *Server) securityHeadersMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		policy := ""
+		if s.appConfig.Web.CSP.Enabled {
+			policy = s.buildCSPHeader(r)
+		}
+		nonce, err := cspRequestNonce(policy)
+		if err != nil {
+			log.Printf("CSP request nonce generation failed: %v", err)
+		}
 		s.setSecurityHeaders(w, r)
+		if nonce != "" {
+			headerName := "Content-Security-Policy"
+			if s.appConfig.Web.CSP.Mode == "report-only" {
+				headerName = "Content-Security-Policy-Report-Only"
+			}
+			policy := w.Header().Get(headerName)
+			w.Header().Set(headerName, strings.ReplaceAll(policy, "'nonce-{request_nonce}'", "'nonce-"+nonce+"'"))
+		}
 		targetWriter := s.responseCacheWriter(w, r)
+		var nonceWriter *cspNonceResponseWriter
+		if nonce != "" {
+			nonceWriter = &cspNonceResponseWriter{ResponseWriter: targetWriter, nonce: nonce}
+			targetWriter = nonceWriter
+		}
 		next.ServeHTTP(targetWriter, r)
+		if nonceWriter != nil {
+			nonceWriter.finish()
+		}
 	})
+}
+
+func cspRequestNonce(policy string) (string, error) {
+	if !strings.Contains(policy, "'nonce-{request_nonce}'") {
+		return "", nil
+	}
+	value := make([]byte, 16)
+	if _, err := rand.Read(value); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(value), nil
+}
+
+var cspNonceTagPattern = regexp.MustCompile(`(?is)<(script|style)\b([^>]*)>`)
+var cspNonceAttributePattern = regexp.MustCompile(`(?i)\bnonce\s*=`)
+
+func addCSPNonceToMarkup(markup []byte, nonce string) []byte {
+	return cspNonceTagPattern.ReplaceAllFunc(markup, func(tag []byte) []byte {
+		parts := cspNonceTagPattern.FindSubmatch(tag)
+		if len(parts) != 3 || cspNonceAttributePattern.Match(parts[2]) {
+			return tag
+		}
+		result := make([]byte, 0, len(tag)+len(nonce)+10)
+		result = append(result, '<')
+		result = append(result, parts[1]...)
+		result = append(result, ` nonce="`...)
+		result = append(result, nonce...)
+		result = append(result, '"')
+		result = append(result, parts[2]...)
+		result = append(result, '>')
+		return result
+	})
+}
+
+type cspNonceResponseWriter struct {
+	http.ResponseWriter
+	nonce      string
+	statusCode int
+	body       bytes.Buffer
+	finished   bool
+}
+
+func (w *cspNonceResponseWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
+func (w *cspNonceResponseWriter) WriteHeader(statusCode int) {
+	if w.finished || w.statusCode != 0 {
+		return
+	}
+	w.statusCode = statusCode
+}
+
+func (w *cspNonceResponseWriter) Write(data []byte) (int, error) {
+	if w.finished {
+		return w.ResponseWriter.Write(data)
+	}
+	if w.statusCode == 0 {
+		w.statusCode = http.StatusOK
+	}
+	return w.body.Write(data)
+}
+
+func (w *cspNonceResponseWriter) Flush() {
+	if !w.finished {
+		mediaType, _, _ := mime.ParseMediaType(w.Header().Get("Content-Type"))
+		if mediaType == "text/html" {
+			w.finish()
+		} else {
+			w.finishUnmodified()
+		}
+	}
+	if flusher, ok := w.ResponseWriter.(http.Flusher); ok {
+		flusher.Flush()
+	}
+}
+
+func (w *cspNonceResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	w.finishUnmodified()
+	hijacker, ok := w.ResponseWriter.(http.Hijacker)
+	if !ok {
+		return nil, nil, http.ErrNotSupported
+	}
+	return hijacker.Hijack()
+}
+
+func (w *cspNonceResponseWriter) Push(target string, options *http.PushOptions) error {
+	pusher, ok := w.ResponseWriter.(http.Pusher)
+	if !ok {
+		return http.ErrNotSupported
+	}
+	return pusher.Push(target, options)
+}
+
+func (w *cspNonceResponseWriter) ReadFrom(reader io.Reader) (int64, error) {
+	return io.Copy(struct{ io.Writer }{w}, reader)
+}
+
+func (w *cspNonceResponseWriter) finish() {
+	if w.finished {
+		return
+	}
+	mediaType, _, _ := mime.ParseMediaType(w.Header().Get("Content-Type"))
+	if mediaType != "text/html" {
+		w.finishUnmodified()
+		return
+	}
+	body := addCSPNonceToMarkup(w.body.Bytes(), w.nonce)
+	w.Header().Del("Content-Length")
+	w.writeFinal(body)
+}
+
+func (w *cspNonceResponseWriter) finishUnmodified() {
+	if w.finished {
+		return
+	}
+	w.writeFinal(w.body.Bytes())
+}
+
+func (w *cspNonceResponseWriter) writeFinal(body []byte) {
+	w.finished = true
+	statusCode := w.statusCode
+	if statusCode == 0 {
+		statusCode = http.StatusOK
+	}
+	w.ResponseWriter.WriteHeader(statusCode)
+	_, _ = w.ResponseWriter.Write(body)
 }
 
 func (s *Server) serverTimingMiddleware(next http.Handler) http.Handler {
@@ -1642,6 +1788,7 @@ func (s *Server) responseCacheWriter(w http.ResponseWriter, r *http.Request) htt
 		}
 	} else if strings.HasPrefix(requestPath, "/api/") {
 		publicRead := publicCacheableAPIRead(s.appConfig, r)
+		graphqlRoute := publicGraphQLCacheRoute(s.appConfig, requestPath)
 		if publicRead {
 			w.Header().Del("Cache-Control")
 		} else {
@@ -1650,6 +1797,7 @@ func (s *Server) responseCacheWriter(w http.ResponseWriter, r *http.Request) htt
 		targetWriter = &apiCacheResponseWriter{
 			ResponseWriter: w,
 			publicRead:     publicRead,
+			graphqlRoute:   graphqlRoute,
 		}
 	} else {
 		w.Header().Set("Cache-Control", "no-store, must-revalidate")
@@ -1672,8 +1820,9 @@ func (s *Server) responseCacheWriter(w http.ResponseWriter, r *http.Request) htt
 
 type apiCacheResponseWriter struct {
 	http.ResponseWriter
-	committed  bool
-	publicRead bool
+	committed    bool
+	publicRead   bool
+	graphqlRoute bool
 }
 
 func (w *apiCacheResponseWriter) WriteHeader(status int) {
@@ -1682,17 +1831,25 @@ func (w *apiCacheResponseWriter) WriteHeader(status int) {
 	}
 	w.committed = true
 	mediaType, _, mediaTypeErr := mime.ParseMediaType(w.Header().Get("Content-Type"))
+	cacheControl := strings.ToLower(w.Header().Get("Cache-Control"))
+	graphqlPublic := w.graphqlRoute && cacheControl == "public, max-age=30"
 	if status != http.StatusOK || len(w.Header().Values("Set-Cookie")) > 0 ||
 		mediaTypeErr != nil || (mediaType != "application/json" && mediaType != "text/plain") ||
-		strings.Contains(strings.ToLower(w.Header().Get("Cache-Control")), "private") ||
-		strings.Contains(strings.ToLower(w.Header().Get("Cache-Control")), "no-store") {
+		(strings.Contains(cacheControl, "private") || strings.Contains(cacheControl, "no-store")) && !graphqlPublic ||
+		(!w.publicRead && !graphqlPublic) {
 		w.Header().Set("Cache-Control", "private, no-store")
 	} else if w.publicRead {
 		w.Header().Set("Cache-Control", "public, max-age=30")
 		w.Header().Add("Vary", "Accept")
 		w.Header().Add("Vary", "User-Agent")
+	} else if graphqlPublic {
+		w.Header().Set("Cache-Control", "public, max-age=30")
 	}
 	w.ResponseWriter.WriteHeader(status)
+}
+
+func publicGraphQLCacheRoute(cfg *config.AppConfig, path string) bool {
+	return cfg != nil && (path == cfg.APIBasePath()+"/server/graphql" || path == "/api/graphql")
 }
 
 func publicCacheableAPIRead(cfg *config.AppConfig, r *http.Request) bool {
@@ -2320,13 +2477,32 @@ func (s *Server) setupRoutes() {
 	h, secretsMgr := s.configureSearchHandler()
 	s.setupRouteMiddlewareAndAssets(h)
 	gql := s.configureGraphQLHandler(h)
-	s.registerGraphQLDocsPages()
-	s.registerAgeVerifiedProjectRoutes(h)
 	server := s.configureServerHandler(secretsMgr)
 	server.SetGraphQLAPIHandler(gql.HandleGraphQLRequest)
-	s.registerServerPages(server)
+	frontend := chi.NewRouter()
+	if s.appConfig.Web.CSRF.Enabled {
+		frontend.Use(newCSRFMiddleware(s.appConfig.Web.CSRF, s.logger, s.secretsMgr, h.RenderErrorPage))
+	}
+	frontend.NotFound(h.NotFoundHandler)
+	frontend.MethodNotAllowed(s.methodNotAllowedHandler(h))
+	s.registerFrontendRoutes(frontend, h, server)
 	s.registerAPIContractRoutes(h, server, gql, s.appConfig.APIBasePath())
+	s.router.Mount("/", frontend)
 	s.configureRouterFallbacks(h, server)
+}
+
+func (s *Server) registerFrontendRoutes(r chi.Router, h *handler.SearchHandler, server *handler.ServerHandler) {
+	r.Get("/age-verify", h.AgeVerifyPage)
+	r.Post("/age-verify", h.AgeVerifySubmit)
+	r.Get("/server/healthz", h.HealthCheck)
+	r.Get("/server/healthz.txt", h.HealthCheck)
+	if s.appConfig.Server.Healthz.Root.Enabled {
+		r.Get("/healthz", h.HealthCheck)
+	}
+	r.Post("/server/announcements/dismiss", h.AnnouncementDismiss)
+	s.registerGraphQLDocsPages(r)
+	s.registerAgeVerifiedProjectRoutes(r, h)
+	s.registerServerPages(r, server)
 }
 
 func (s *Server) configureSearchHandler() (*handler.SearchHandler, *secret.Manager) {
@@ -2410,9 +2586,6 @@ func (s *Server) setupRouteMiddlewareAndAssets(h *handler.SearchHandler) {
 	s.router.Use(torRequestMetricMiddleware)
 	s.router.Use(s.headRoutingMiddleware)
 	s.registerStaticAssetRoutes()
-	s.router.Get("/age-verify", h.AgeVerifyPage)
-	s.router.Post("/age-verify", h.AgeVerifySubmit)
-	s.router.Post("/server/announcements/dismiss", h.AnnouncementDismiss)
 	s.registerPublicMetadataRoutes(h)
 	s.registerPWAAssetRoutes()
 	s.registerDebugRoutes(s.router)
@@ -2426,13 +2599,13 @@ func (s *Server) configureGraphQLHandler(h *handler.SearchHandler) *graphql.Grap
 	return gql
 }
 
-func (s *Server) registerGraphQLDocsPages() {
-	s.router.Get("/server/docs/swagger", func(w http.ResponseWriter, r *http.Request) { s.serverHandler.SwaggerDocsPage(w, r) })
-	s.router.Get("/server/docs/graphql", func(w http.ResponseWriter, r *http.Request) { s.serverHandler.GraphQLDocsPage(w, r) })
+func (s *Server) registerGraphQLDocsPages(router chi.Router) {
+	router.Get("/server/docs/swagger", func(w http.ResponseWriter, r *http.Request) { s.serverHandler.SwaggerDocsPage(w, r) })
+	router.Get("/server/docs/graphql", func(w http.ResponseWriter, r *http.Request) { s.serverHandler.GraphQLDocsPage(w, r) })
 }
 
-func (s *Server) registerAgeVerifiedProjectRoutes(h *handler.SearchHandler) {
-	s.router.Group(func(r chi.Router) {
+func (s *Server) registerAgeVerifiedProjectRoutes(router chi.Router, h *handler.SearchHandler) {
+	router.Group(func(r chi.Router) {
 		r.Use(h.AgeVerifyMiddleware)
 		r.Get("/", h.HomePage)
 		r.Get("/search", h.SearchPage)
@@ -2502,8 +2675,8 @@ func (s *Server) resolveOwnerIDFromRequest(ctx context.Context, r *http.Request)
 	return principal.OwnerID, true
 }
 
-func (s *Server) registerServerPages(server *handler.ServerHandler) {
-	s.router.Route("/server", func(r chi.Router) {
+func (s *Server) registerServerPages(router chi.Router, server *handler.ServerHandler) {
+	router.Route("/server", func(r chi.Router) {
 		r.Get("/", func(w http.ResponseWriter, req *http.Request) {
 			http.Redirect(w, req, "/server/about", http.StatusMovedPermanently)
 		})
@@ -2738,15 +2911,9 @@ func (s *Server) registerStaticAssetRoutes() {
 }
 
 func (s *Server) registerPublicMetadataRoutes(h *handler.SearchHandler) {
-	s.router.Get("/server/healthz", h.HealthCheck)
-	s.router.Get("/server/healthz.json", h.HealthCheck)
-	s.router.Get("/server/healthz.txt", h.HealthCheck)
-	// The optional root health path maps directly to the same handler; it never redirects.
-	if s.appConfig.Server.Healthz.Root.Enabled {
-		s.router.Get("/healthz", h.HealthCheck)
-	}
 	s.router.Get("/robots.txt", h.RobotsTxt)
 	s.router.Get("/sitemap.xml", h.SitemapXML)
+	s.router.Get("/sitemap-{n:[0-9]+}.xml", h.SitemapChildXML)
 	s.router.Get("/feed.xml", func(w http.ResponseWriter, r *http.Request) { h.PublicFeed(w, r, true) })
 	s.router.Head("/feed.xml", func(w http.ResponseWriter, r *http.Request) { h.PublicFeed(w, r, true) })
 	s.router.Get("/rss.xml", func(w http.ResponseWriter, r *http.Request) { h.PublicFeed(w, r, false) })
@@ -3223,7 +3390,7 @@ func (s *Server) httpRedirectHandler(httpsPort string) http.Handler {
 		}
 		_, host, _ := urlvar.GlobalResolver().GetURLVars(r)
 		if host == "" {
-			http.Error(w, "public host is unresolved", http.StatusServiceUnavailable)
+			http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.server"), http.StatusServiceUnavailable)
 			return
 		}
 		target := "https://" + host

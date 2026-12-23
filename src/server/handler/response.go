@@ -23,6 +23,7 @@ import (
 	"github.com/apimgr/vidveil/src/common/i18n"
 	"github.com/apimgr/vidveil/src/common/outsan"
 	"github.com/apimgr/vidveil/src/config"
+	"github.com/apimgr/vidveil/src/mode"
 	"github.com/apimgr/vidveil/src/server/service/urlvar"
 )
 
@@ -465,7 +466,39 @@ func (w *deferredStatusResponseWriter) Write(data []byte) (int, error) {
 // marshalPublicJSON is the shared sanitization chokepoint for every public
 // JSON response, including canonical success and error envelopes.
 func marshalPublicJSON(data any) ([]byte, error) {
-	return json.MarshalIndent(outsan.Sanitize(data, config.IsProductionMode()), "", "  ")
+	production := config.IsProductionMode() && !mode.IsDebugEnabled()
+	return json.MarshalIndent(outsan.Sanitize(addDebugErrorContext(data), production), "", "  ")
+}
+
+func sanitizePublicTemplateData(data any) any {
+	return outsan.SanitizeValue(data, config.IsProductionMode() && !mode.IsDebugEnabled())
+}
+
+func addDebugErrorContext(data any) any {
+	if !mode.IsDebugEnabled() {
+		return data
+	}
+	encoded, err := json.Marshal(data)
+	if err != nil {
+		return data
+	}
+	var response map[string]any
+	if err := json.Unmarshal(encoded, &response); err != nil || response["ok"] != false {
+		return data
+	}
+	debug, ok := response["_debug"].(map[string]any)
+	if !ok {
+		debug = make(map[string]any)
+	}
+	if code, ok := response["error"].(string); ok && code != "" {
+		debug["error_code"] = code
+	}
+	if details, ok := response["details"]; ok {
+		debug["details"] = details
+	}
+	debug["mode"] = mode.AppModeString()
+	response["_debug"] = debug
+	return response
 }
 
 // SendOK sends a success response per AI.md PART 9
@@ -543,6 +576,9 @@ func SendError(w http.ResponseWriter, code string, message string) {
 // content negotiation. Middleware that runs ahead of routing uses this so an
 // /api/** rejection never returns a bare non-canonical body.
 func SendNegotiatedError(w http.ResponseWriter, r *http.Request, code string, message string) {
+	if sanitized, ok := sanitizePublicTemplateData(message).(string); ok {
+		message = sanitized
+	}
 	if strings.HasPrefix(r.URL.Path, "/api/") {
 		if getAPIResponseFormat(r) == "text" {
 			w.Header().Set("Cache-Control", "no-store")
@@ -961,28 +997,12 @@ func isTextBrowser(r *http.Request) bool {
 }
 
 func isHttpTool(r *http.Request) bool {
-	ua := r.Header.Get("User-Agent")
-	if ua == "" {
-		return false
-	}
-	if len(ua) < 4 {
-		return false
-	}
-	ual := ""
-	for i := 0; i < len(ua) && i < 7; i++ {
-		c := ua[i]
-		if c >= 'A' && c <= 'Z' {
-			c = c + 32
-		}
-		ual += string(c)
-	}
-	return (len(ual) >= 4 && ual[:4] == "curl") ||
-		(len(ual) >= 4 && ual[:4] == "wget") ||
-		(len(ual) >= 6 && ual[:6] == "httpie")
+	return commonhttputil.IsHttpTool(r)
 }
 
 // renderSimpleHTML creates basic HTML for HTTP tools (to be converted to text)
 func (h *SearchHandler) renderSimpleHTML(name string, data map[string]interface{}) string {
+	data, _ = sanitizePublicTemplateData(data).(map[string]interface{})
 	return "<html><body>" + simpleHTMLContent(name, data) + "</body></html>"
 }
 

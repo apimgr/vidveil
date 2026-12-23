@@ -267,6 +267,60 @@ func (h *SearchHandler) listFavorites(ownerID string) ([]Favorite, error) {
 	return out, nil
 }
 
+func (h *SearchHandler) refreshFavoriteMedia(ctx context.Context, ownerID string, favorites []Favorite) []Favorite {
+	if h.store == nil || ownerID == "" || ownerID == "*" || len(favorites) == 0 {
+		return favorites
+	}
+	entries := make([]importFavoriteEntry, 0, min(len(favorites), maxFavoriteImportURLs))
+	indices := make([]int, 0, cap(entries))
+	for index, favorite := range favorites {
+		if favorite.Thumbnail != "" && favorite.PreviewURL != "" {
+			continue
+		}
+		entries = append(entries, importFavoriteEntry{
+			URL: favorite.URL, Title: favorite.Title, Description: favorite.Description,
+			Thumbnail: favorite.Thumbnail, PreviewURL: favorite.PreviewURL, Source: favorite.Source,
+		})
+		indices = append(indices, index)
+		if len(entries) == maxFavoriteImportURLs {
+			break
+		}
+	}
+	if len(entries) == 0 {
+		return favorites
+	}
+	metadataByURL := make(map[string]importFavoriteEntry, len(entries))
+	for _, entry := range h.enrichFavoriteMedia(ctx, entries) {
+		metadataByURL[entry.URL] = entry
+	}
+	updates := make(map[int]importFavoriteEntry, len(indices))
+	for position, favoriteIndex := range indices {
+		if metadata, ok := metadataByURL[favorites[favoriteIndex].URL]; ok &&
+			(metadata.Thumbnail != favorites[favoriteIndex].Thumbnail || metadata.PreviewURL != favorites[favoriteIndex].PreviewURL) {
+			updates[position] = metadata
+		}
+	}
+	writeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := h.store.Write(writeCtx, func(tx *sql.Tx) error {
+		for position, entry := range updates {
+			favoriteIndex := indices[position]
+			if _, err := tx.ExecContext(writeCtx, `UPDATE favorites SET thumbnail = COALESCE(NULLIF(thumbnail, ''), ?), preview_url = COALESCE(NULLIF(preview_url, ''), ?) WHERE id = ? AND owner_id = ?`, entry.Thumbnail, entry.PreviewURL, favorites[favoriteIndex].ID, ownerID); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		return favorites
+	}
+	for position, entry := range updates {
+		favoriteIndex := indices[position]
+		favorites[favoriteIndex].Thumbnail = entry.Thumbnail
+		favorites[favoriteIndex].PreviewURL = entry.PreviewURL
+	}
+	return favorites
+}
+
 // addFavorite inserts a favorite for an owner. Duplicate url (per the
 // UNIQUE(visitor_id, url) compatibility constraint) is treated as success — favoriting an
 // already-favorited video is idempotent, not an error.
@@ -359,6 +413,9 @@ func (h *SearchHandler) FavoritesPage(w http.ResponseWriter, r *http.Request) {
 		SendOK(w, map[string]interface{}{"favorites": favs})
 
 	default:
+		refreshCtx, cancelRefresh := context.WithTimeout(r.Context(), 60*time.Second)
+		favs = h.refreshFavoriteMedia(refreshCtx, ownerID, favs)
+		cancelRefresh()
 		tokenReveal := ""
 		if reveal, ok := OwnerTokenRevealFromContext(r.Context()); ok && reveal.Primary && ownerID != "" {
 			if cookie, err := r.Cookie(apitoken.OwnerCookieName); err == nil {

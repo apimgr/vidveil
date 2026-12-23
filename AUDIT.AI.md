@@ -4,6 +4,9 @@ Started: 2026-12-02
 
 ## Verification Update: 2026-12-23 (current continuation)
 
+- [x] Favorites-page regression: saved favorites with missing thumbnail or preview metadata now refresh from the already registered and validated source lookup when the owner opens the HTML favorites page. Successful metadata fills only empty saved fields, and the database update is scoped to the favorite and owner. The new regression passed in the full wrapped test gate. The current tree also passed wrapped `make test` (68.4% coverage, 152/152 content negotiation checks, 80/80 completion checks), wrapped containerized `golangci-lint` (0 issues), all-platform debug and release builds (18 server/client binaries), the Docker image/runtime target, and strict MkDocs. Read-only diff review found no concrete correctness, security, or reliability findings. The AI.md fingerprint remained `b6425b423096e52b45e8ac638b16cdb8c10c9a59511f21a052bf8c92a5b31b98`.
+- [ ] Full PART-by-PART audit and supported-display native GUI validation remain open. The current branch changes still require commit, push, and provider CI verification.
+
 - [x] Current-tree wrapped `make test DOCKER_TIMEOUT=7200` passed with 68.4% coverage, no reachable vulnerabilities, 153/153 content-negotiation checks, and 79/79 shell-completion checks. Direct containerized `golangci-lint run --timeout=15m ./...` passed with 0 issues. `make build DOCKER_TIMEOUT=7200 DOCKER_MEM=12g DOCKER_CPUS=8` completed all 18 server/client binaries for Linux, Darwin, Windows, and FreeBSD on amd64/arm64.
 - [x] Current-tree browser E2E passed through `bash "$HOME/.codex/hooks/test-lint-run.sh" test -- bash tests/e2e.sh`: 502.460 seconds, including dark/light accessibility at 320/768/1280px, standard server pages, no-JavaScript form behavior, and missing-CSRF rejection. Current documentation built with MkDocs in a disposable Python 3.12 container.
 - [x] Review correction: early DNS key-file path/file reads now happen before privilege drop only in system mode; user mode loads the full config first and reads the file as that user. The user-mode peek and deferred-import regressions pass; the corrected full test, lint (0 issues), and 18-binary all-platform build gates pass.
@@ -18,6 +21,7 @@ Started: 2026-12-02
 - [ ] The exhaustive current AI.md PART-by-PART implementation/docs/provider audit remains open. `TODO.AI.md` retains it and the supported-display GUI interaction as unfinished. This environment has no `DISPLAY` or `WAYLAND_DISPLAY`, no `qemu-system-x86_64`, and the recorded Xvfb attempt failed in goffi EGL initialization.
 - [x] The PART 9/PART 14 cache rules agree on health being private; no cache contradiction was added. A separate engine criticality conflict was confirmed between AI.md lines 12053/20167 and 20730 and recorded in `/root/Projects/github/apimgr/TODO.API.md`.
 - [ ] GitHub provider CI for this working tree has not run yet; it must be checked after the commit/push.
+- [x] Client environment documentation now separates config variables from OS/terminal inputs, and macOS display detection follows AI.md PART 7. Current wrapped tests, direct lint, and all-platform debug builds pass; strict MkDocs succeeds.
 
 ## Verification Update: 2026-12-19 (current continuation)
 

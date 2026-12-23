@@ -29,7 +29,7 @@ func (s *Server) privacySignalsMiddleware(next http.Handler) http.Handler {
 		optOut := false
 		reason := ""
 
-		if r.Header.Get("Sec-GPC") == "1" {
+		if s.appConfig.Web.Headers.HonorSecGPC && r.Header.Get("Sec-GPC") == "1" {
 			optOut = true
 			reason = "sec-gpc"
 		} else if s.appConfig.Web.Headers.HonorDNT && r.Header.Get("DNT") == "1" {

@@ -2989,6 +2989,9 @@ func prepareLoadedConfigSecrets(configPath, secretsPath string, dropins []string
 
 func decryptLoadedConfigCredentials(cfg *AppConfig, secretsUnreadable bool) error {
 	for name, value := range cfg.Server.SSL.LetsEncrypt.DNSCredentials {
+		if name == "DNSUPDATE_TSIG_FILE" {
+			continue
+		}
 		if secretsUnreadable {
 			cfg.Server.SSL.LetsEncrypt.DNSCredentials[name] = ""
 			continue
@@ -3093,22 +3096,14 @@ func ignoreSQLiteDatabaseTLSFiles(cfg *AppConfig, database *DatabaseConfig) {
 }
 
 func validateLibSQLDatabaseTLS(cfg *AppConfig, database *DatabaseConfig) bool {
-	if strings.TrimSpace(database.SSLCA) != "" {
-		warnConfigValueWithSources([]*AppConfig{cfg}, "db.ssl_ca", "unsupported by the libSQL driver; ignoring it")
-		database.SSLCA = ""
-	}
-	parsed, err := url.Parse(strings.TrimSpace(database.URL))
+	// libSQL always verifies TLS with the system trust store and has no
+	// per-connection CA or client-certificate settings.
+	database.SSLCA = ""
+	database.SSLCert = ""
+	database.SSLKey = ""
+	_, err := url.Parse(strings.TrimSpace(database.URL))
 	if err != nil {
 		rejectDatabaseTLSSettings(cfg, "db.sslmode", "cannot determine the libSQL connection scheme")
-		return false
-	}
-	tlsURL := strings.EqualFold(parsed.Scheme, "libsql") || strings.EqualFold(parsed.Scheme, "https")
-	if tlsURL && strings.EqualFold(strings.TrimSpace(database.SSLMode), "disable") {
-		rejectDatabaseTLSSettings(cfg, "db.sslmode", "libSQL URLs require TLS")
-		return false
-	}
-	if !tlsURL && (database.SSLCA != "" || database.SSLCert != "" || database.SSLKey != "" || (database.SSLMode != "" && !strings.EqualFold(database.SSLMode, "disable"))) {
-		rejectDatabaseTLSSettings(cfg, "db.ssl", "TLS settings require a libsql:// or https:// URL")
 		return false
 	}
 	return true
@@ -3304,6 +3299,7 @@ type ServerStartupPeek struct {
 	PIDFileSet    bool
 	AuditGroup    string
 	AuditFilename string
+	DNSKeyFile    string
 }
 
 // PeekServerStartupSettings reads only permitted early-startup settings from
@@ -3322,7 +3318,22 @@ func PeekServerStartupSettings(configPath string, systemMode ...bool) ServerStar
 	settings = readStartupDirectoryAndUpdateSettings(root)
 	settings = readStartupServerSettings(root, settings)
 	if len(systemMode) > 0 && systemMode[0] {
+		settings = readStartupDNSSettings(root, settings)
 		settings = readStartupAuditSettings(root, settings)
+	}
+	return settings
+}
+
+func readStartupDNSSettings(root *yaml.Node, settings ServerStartupPeek) ServerStartupPeek {
+	sslNode := startupConfigValue(root, "ssl")
+	if sslNode == nil {
+		sslNode = startupConfigValue(startupConfigValue(root, "server"), "ssl")
+	}
+	letsencryptNode := startupConfigValue(sslNode, "letsencrypt")
+	credentialsNode := startupConfigValue(letsencryptNode, "dns_credentials")
+	keyFileNode := startupConfigValue(credentialsNode, "DNSUPDATE_TSIG_FILE")
+	if keyFileNode != nil && keyFileNode.Kind == yaml.ScalarNode {
+		settings.DNSKeyFile = strings.TrimSpace(keyFileNode.Value)
 	}
 	return settings
 }
@@ -5917,6 +5928,9 @@ func protectDNSCredentials(credentials *yaml.Node, key, file string) (bool, erro
 		return changed, nil
 	}
 	for i := 1; i < len(credentials.Content); i += 2 {
+		if credentials.Content[i-1].Value == "DNSUPDATE_TSIG_FILE" {
+			continue
+		}
 		value := credentials.Content[i]
 		if strings.HasPrefix(value.Value, "enc:v1:") {
 			continue
@@ -6178,7 +6192,7 @@ func SaveAppConfig(cfg *AppConfig, path string) (saveErr error) {
 	if backupPassword == "" {
 		backupPassword = configToSave.Server.Backup.EncryptionPassword
 	}
-	if (len(configToSave.Server.SSL.LetsEncrypt.DNSCredentials) > 0 || backupPassword != "") && configToSave.Server.Security.EncryptionKey == "" {
+	if (hasDNSCredentialSecret(configToSave.Server.SSL.LetsEncrypt.DNSCredentials) || backupPassword != "") && configToSave.Server.Security.EncryptionKey == "" {
 		configToSave.Server.Security.EncryptionKey = generateToken(32)
 		configToSave.Server.Security.EncryptionKeyVersion = 1
 		cfg.Server.Security.EncryptionKey = configToSave.Server.Security.EncryptionKey
@@ -6188,6 +6202,10 @@ func SaveAppConfig(cfg *AppConfig, path string) (saveErr error) {
 	plainConfig := *cfg
 	configToSave.Server.SSL.LetsEncrypt.DNSCredentials = make(map[string]string, len(cfg.Server.SSL.LetsEncrypt.DNSCredentials))
 	for name, value := range cfg.Server.SSL.LetsEncrypt.DNSCredentials {
+		if name == "DNSUPDATE_TSIG_FILE" {
+			configToSave.Server.SSL.LetsEncrypt.DNSCredentials[name] = value
+			continue
+		}
 		encrypted, encryptErr := encryptDNSCredential(value, cfg.Server.Security.EncryptionKey)
 		if encryptErr != nil {
 			return fmt.Errorf("encrypt DNS credential %s: %w", name, encryptErr)
@@ -6210,6 +6228,15 @@ func SaveAppConfig(cfg *AppConfig, path string) (saveErr error) {
 	}
 	configToSave.Server.Logs = sparseLogsConfig(configToSave.Server.Logs)
 	return saveConfigChanges(&plainConfig, &configToSave, path)
+}
+
+func hasDNSCredentialSecret(credentials map[string]string) bool {
+	for name, value := range credentials {
+		if name != "DNSUPDATE_TSIG_FILE" && strings.TrimSpace(value) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 func saveInitialServerConfig(cfg *AppConfig, path string) error {

@@ -199,3 +199,14 @@ func (r *Registry) Snapshot() []CheckResult {
 	}
 	return results
 }
+
+// Status returns one cached check status without running its probe.
+func (r *Registry) Status(key string) (string, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	index, ok := r.byKey[key]
+	if !ok {
+		return "", false
+	}
+	return r.entries[index].status, true
+}

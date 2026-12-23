@@ -12,6 +12,7 @@ import (
 
 	"github.com/apimgr/vidveil/src/config"
 	"github.com/apimgr/vidveil/src/server/model"
+	"github.com/apimgr/vidveil/src/server/service/health"
 )
 
 // EngineManager manages all search engines
@@ -37,6 +38,10 @@ type EngineManager struct {
 	// (sized from Search.ConcurrentRequests). See searchSem acquisition in
 	// SearchWithOperators for why this exists.
 	searchSem chan struct{}
+}
+
+type configuredEngine interface {
+	IsEnabled() bool
 }
 
 // defaultSearchConcurrency is used when Search.ConcurrentRequests is unset
@@ -89,6 +94,104 @@ func (m *EngineManager) InitializeEngines() {
 	m.registerTierFiveEngines()
 	m.registerTierSixEngines()
 	m.applyConfig()
+}
+
+// RegisterHealthChecks publishes enabled engines through the shared health registry.
+func (m *EngineManager) RegisterHealthChecks(registry *health.Registry) {
+	if registry == nil {
+		return
+	}
+	m.mu.RLock()
+	engines := make(map[string]SearchEngine, len(m.engines))
+	for name, item := range m.engines {
+		if engineIsEnabled(item) {
+			engines[name] = item
+		}
+	}
+	m.mu.RUnlock()
+	for name, item := range engines {
+		key := EngineHealthCheckKey(name)
+		if err := registry.Register(key, false, func() string {
+			return engineHealthStatus(item)
+		}); err != nil {
+			log.Printf("WARN: failed to register engine health check %s: %v", key, err)
+		}
+	}
+	if err := registry.Register("engines", false, func() string {
+		return m.engineAggregateHealth()
+	}); err != nil {
+		log.Printf("WARN: failed to register aggregate engine health check: %v", err)
+	}
+	if err := registry.RegisterStat("engines_total", func() uint64 {
+		return uint64(len(engines))
+	}); err != nil {
+		log.Printf("WARN: failed to register engines_total health stat: %v", err)
+	}
+	if err := registry.RegisterStat("engines_healthy", func() uint64 {
+		m.mu.RLock()
+		defer m.mu.RUnlock()
+		var healthy uint64
+		for _, item := range m.engines {
+			if engineIsEnabled(item) && engineHealthStatus(item) == health.StatusOK {
+				healthy++
+			}
+		}
+		return healthy
+	}); err != nil {
+		log.Printf("WARN: failed to register engines_healthy health stat: %v", err)
+	}
+}
+
+// EngineHealthCheckKey returns the stable dependency-check key for an engine.
+func EngineHealthCheckKey(name string) string {
+	return "engine_" + strings.NewReplacer("-", "_", " ", "_").Replace(strings.ToLower(name))
+}
+
+func (m *EngineManager) engineAggregateHealth() string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	enabled, healthy := 0, 0
+	for _, item := range m.engines {
+		if !engineIsEnabled(item) {
+			continue
+		}
+		enabled++
+		if engineHealthStatus(item) == health.StatusOK {
+			healthy++
+		}
+	}
+	if enabled == 0 || healthy == 0 {
+		return health.StatusError
+	}
+	if healthy < enabled {
+		return health.StatusDegraded
+	}
+	return health.StatusOK
+}
+
+func engineIsEnabled(item SearchEngine) bool {
+	if configured, ok := item.(configuredEngine); ok {
+		return configured.IsEnabled()
+	}
+	return item.IsAvailable()
+}
+
+func engineHealthStatus(item SearchEngine) string {
+	if !item.IsAvailable() {
+		return health.StatusError
+	}
+	tracker, ok := item.(HealthTracker)
+	if !ok {
+		return health.StatusOK
+	}
+	switch tracker.GetStats().CircuitState {
+	case "open", "error":
+		return health.StatusError
+	case "half-open":
+		return health.StatusDegraded
+	default:
+		return health.StatusOK
+	}
 }
 
 func (m *EngineManager) registerTierOneEngines() {

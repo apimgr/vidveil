@@ -1423,6 +1423,8 @@ func extractSecretSettings(root map[string]interface{}) map[string]interface{} {
 }
 
 func extractLegacySecretPaths(root, secrets map[string]interface{}) {
+	extractDNSCredentialSettings(root, secrets, []string{"server", "ssl", "letsencrypt", "dns_credentials"})
+	extractDNSCredentialSettings(root, secrets, []string{"ssl", "letsencrypt", "dns_credentials"})
 	for _, path := range [][]string{
 		{"server", "token"}, {"server", "security", "encryption_key"}, {"server", "security", "encryption_key_version"},
 		{"security", "encryption_key"}, {"security", "encryption_key_version"},
@@ -1430,8 +1432,8 @@ func extractLegacySecretPaths(root, secrets map[string]interface{}) {
 		{"notify", "email", "smtp_password"}, {"cache", "password"},
 		{"server", "database", "password"}, {"server", "database", "token"}, {"server", "pages", "contact", "captcha_secret_key"},
 		{"db", "password"}, {"db", "token"}, {"page", "contact", "captcha_secret_key"},
-		{"server", "ssl", "letsencrypt", "dns_credentials"}, {"data", "cve", "api_key"}, {"server", "backup", "encryption_password"},
-		{"ssl", "letsencrypt", "dns_credentials"}, {"backup", "encryption", "password"}, {"backup", "encryption_password"},
+		{"data", "cve", "api_key"}, {"server", "backup", "encryption_password"},
+		{"backup", "encryption", "password"}, {"backup", "encryption_password"},
 		{"server", "metrics", "auth", "tokens", "prometheus"}, {"server", "metrics", "auth", "tokens", "grafana"},
 		{"metrics", "prometheus", "token"}, {"metrics", "grafana", "token"}, {"metrics", "loki", "token", "pull"},
 		{"server", "metrics", "auth", "tokens", "loki"},
@@ -1452,6 +1454,37 @@ func extractLegacySecretPaths(root, secrets map[string]interface{}) {
 			setPathValue(secrets, value, secretPath...)
 			deletePathValue(root, path...)
 		}
+	}
+}
+
+func extractDNSCredentialSettings(root, secrets map[string]interface{}, path []string) {
+	value, exists := pathValue(root, path...)
+	credentials, ok := value.(map[string]interface{})
+	if !exists || !ok {
+		return
+	}
+	secretCredentials := make(map[string]interface{}, len(credentials))
+	for name, credential := range credentials {
+		if name != "DNSUPDATE_TSIG_FILE" {
+			secretCredentials[name] = credential
+		}
+	}
+	if len(secretCredentials) > 0 {
+		secretPath := path
+		if len(path) == 4 && path[0] == "server" {
+			secretPath = path[1:]
+		}
+		setPathValue(secrets, secretCredentials, secretPath...)
+	}
+	if len(secretCredentials) == 0 {
+		return
+	}
+	if len(credentials) == len(secretCredentials) {
+		deletePathValue(root, path...)
+		return
+	}
+	for name := range secretCredentials {
+		delete(credentials, name)
 	}
 }
 

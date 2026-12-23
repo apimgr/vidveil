@@ -2,6 +2,7 @@
 package outsan
 
 import (
+	"html/template"
 	"strings"
 	"testing"
 )
@@ -87,12 +88,21 @@ func TestSanitize_DoesNotTruncateOrdinaryLongContent(t *testing.T) {
 
 func TestSanitize_StripsDevOnlyFieldsInProduction(t *testing.T) {
 	in := map[string]interface{}{
-		"ok":     true,
-		"_debug": map[string]interface{}{"stack": "trace here"},
+		"ok":           true,
+		"_debug":       map[string]interface{}{"stack": "trace here"},
+		"_internal_id": "private",
+		"__schema":     map[string]interface{}{"queryType": "Query"},
+		"__typename":   "Query",
 	}
 	out := Sanitize(in, true).(map[string]interface{})
 	if _, ok := out["_debug"]; ok {
 		t.Fatalf("expected _debug stripped in production, got %v", out)
+	}
+	if _, ok := out["_internal_id"]; ok {
+		t.Fatalf("expected _internal_id stripped in production, got %v", out)
+	}
+	if out["__typename"] != "Query" || out["__schema"].(map[string]interface{})["queryType"] != "Query" {
+		t.Fatalf("expected GraphQL introspection fields preserved in production, got %v", out)
 	}
 	out = Sanitize(in, false).(map[string]interface{})
 	if _, ok := out["_debug"]; !ok {
@@ -114,5 +124,39 @@ func TestSanitize_RecursesIntoArrays(t *testing.T) {
 		if strings.Contains(u, "secret1") || strings.Contains(u, "secret2") {
 			t.Fatalf("expected token redacted inside array element, got %q", u)
 		}
+	}
+}
+
+func TestSanitizeValue_PreservesTemplateTypesAndRedactsFields(t *testing.T) {
+	type view struct {
+		Message string        `json:"message"`
+		URL     string        `json:"url"`
+		Body    template.HTML `json:"body"`
+		Debug   string        `json:"_debug,omitempty"`
+		Private string        `json:"private" dev_only:"true"`
+	}
+	in := view{
+		Message: "failed at /etc/vidveil/server.yml on 10.0.0.5",
+		URL:     "https://example.test/watch?token=secret&video=1",
+		Body:    template.HTML("<p>served from /var/lib/vidveil</p>"),
+		Debug:   "internal trace",
+		Private: "internal value",
+	}
+	out := SanitizeValue(in, false).(view)
+	if strings.Contains(out.Message, "/etc/vidveil/server.yml") || strings.Contains(out.Message, "10.0.0.5") {
+		t.Fatalf("message was not sanitized: %q", out.Message)
+	}
+	if strings.Contains(out.URL, "token=secret") || !strings.Contains(out.URL, "video=1") {
+		t.Fatalf("URL was not sanitized: %q", out.URL)
+	}
+	if strings.Contains(string(out.Body), "/var/lib/vidveil") {
+		t.Fatalf("template.HTML was not sanitized: %q", out.Body)
+	}
+	if out.Debug != "internal trace" {
+		t.Fatalf("debug field changed outside production: %q", out.Debug)
+	}
+	prod := SanitizeValue(in, true).(view)
+	if prod.Debug != "" || prod.Private != "" {
+		t.Fatalf("production retained dev-only fields: %#v", prod)
 	}
 }

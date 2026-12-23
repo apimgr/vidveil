@@ -603,14 +603,14 @@ func TestLocalUpdateHealthURLUsesBoundPortAndScheme(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(httpURL, "http://127.0.0.1:") || !strings.HasSuffix(httpURL, "/server/healthz.json") {
+	if !strings.HasPrefix(httpURL, "http://127.0.0.1:") || !strings.HasSuffix(httpURL, "/server/healthz") {
 		t.Fatalf("HTTP readiness URL = %q", httpURL)
 	}
 	httpsURL, err := localUpdateHealthURL(listener, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(httpsURL, "https://127.0.0.1:") || !strings.HasSuffix(httpsURL, "/server/healthz.json") {
+	if !strings.HasPrefix(httpsURL, "https://127.0.0.1:") || !strings.HasSuffix(httpsURL, "/server/healthz") {
 		t.Fatalf("HTTPS readiness URL = %q", httpsURL)
 	}
 }
@@ -622,7 +622,7 @@ func TestWaitForLocalUpdateReadinessRequiresSuccessfulHealthResponse(t *testing.
 	}
 	defer func() { _ = listener.Close() }()
 	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/server/healthz.json" || r.Method != http.MethodGet {
+		if r.URL.Path != "/server/healthz" || r.Method != http.MethodGet {
 			t.Errorf("readiness request = %s %s", r.Method, r.URL.Path)
 		}
 		w.WriteHeader(http.StatusOK)

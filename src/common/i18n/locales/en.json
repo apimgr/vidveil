@@ -453,6 +453,7 @@
   "cli.tor.confirm_regenerate": "Regenerating the onion address permanently invalidates the current address. Continue? [y/N]: ",
   "cli.tor.confirm_vanity_apply": "Applying the vanity address permanently invalidates the current address. Continue? [y/N]: ",
   "cli.tor.confirmation_cancelled": "Operation cancelled; no changes were made.",
+  "cli.tor.no_server": "Error: no running server detected — start the server first",
   "cli.update.available": "Update available: {version}",
   "cli.update.available_notice": "CLI update {version} is available; run '{binary} --update yes' to install it.",
   "cli.update.available_plain": "Update available.",

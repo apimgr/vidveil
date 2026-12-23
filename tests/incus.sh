@@ -43,6 +43,8 @@ BIN_DIR="${INCUS_TEMP_DIR}/bin"
 INCUS_GO_CACHE="${GO_CACHE:-${INCUS_PROJECT_TMP_DIR}/go/mod}"
 INCUS_GO_BUILD="${GO_BUILD:-${INCUS_PROJECT_TMP_DIR}/go/build}"
 INCUS_BUILD_NAME="${CONTAINER_PREFIX}"
+INCUS_RUN_ID="${CONTAINER_PREFIX##*-}"
+INCUS_DOCKER_DEADLINE="$(($(date +%s) + INCUS_RUN_TIMEOUT + 60))"
 
 # Incus images, one per init system: systemd uses the latest Debian stable, OpenRC uses the
 # latest stable Alpine release (update both when new stable releases ship)
@@ -108,7 +110,8 @@ echo "Building host debug binaries in casjaysdev/go:latest..."
 # ShellCheck does not expand variables that are evaluated inside the toolchain container.
 # shellcheck disable=SC2016
 timeout -k 30 3600 docker run --rm --name "$INCUS_BUILD_NAME" --no-healthcheck \
-  --memory=4g --cpus=2 \
+  --label "owner=${PROJECT_NAME}" --label "deadline=${INCUS_DOCKER_DEADLINE}" --label "run=${INCUS_RUN_ID}" \
+  --memory=4g --cpus=2 --cpu-shares=256 \
   -v "$PROJECT_ROOT:/app" \
   -v "$INCUS_PROJECT_TMP_DIR:$INCUS_PROJECT_TMP_DIR" \
   -e INCUS_PROJECT_TMP_DIR="$INCUS_PROJECT_TMP_DIR" \

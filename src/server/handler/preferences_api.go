@@ -150,6 +150,15 @@ func preferenceNames(values url.Values) []string {
 func (h *SearchHandler) applyPreferences(w http.ResponseWriter, r *http.Request, values url.Values) preferenceResult {
 	result := h.effectivePreferences(r)
 	result.Applied, result.Ignored = []string{}, []string{}
+	if GPCOptOut(r) {
+		for _, name := range preferenceNames(values) {
+			if !isPreferenceControlField(name) {
+				result.Ignored = append(result.Ignored, name)
+			}
+		}
+		result.ConsentRequired = true
+		return result
+	}
 	preferencesConsent := preferencesConsentForWrite(r, values)
 	secure := urlvar.SecureCookieRequest(r)
 	considered := 0
@@ -233,7 +242,7 @@ func preferenceConsentCookie(r *http.Request, values url.Values) *http.Cookie {
 }
 
 func (h *SearchHandler) applyWebConsent(w http.ResponseWriter, r *http.Request, values url.Values) {
-	if values.Get("consent_form") != "1" {
+	if values.Get("consent_form") != "1" || GPCOptOut(r) {
 		return
 	}
 	preferencesBefore := consentPreferencesEnabled(r, false)

@@ -4,6 +4,9 @@ package retry
 import (
 	"context"
 	"errors"
+	"net"
+	"net/url"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -11,8 +14,8 @@ import (
 func TestDefaultRetryConfig(t *testing.T) {
 	cfg := defaultRetryConfig()
 
-	if cfg.MaxAttempts != 5 {
-		t.Errorf("Expected MaxAttempts 5, got %d", cfg.MaxAttempts)
+	if cfg.MaxAttempts != 4 {
+		t.Errorf("Expected MaxAttempts 4, got %d", cfg.MaxAttempts)
 	}
 
 	if cfg.InitialDelay != 1*time.Second {
@@ -27,13 +30,10 @@ func TestDefaultRetryConfig(t *testing.T) {
 		t.Errorf("Expected Multiplier 2.0, got %f", cfg.Multiplier)
 	}
 
-	if cfg.Jitter != 0.1 {
-		t.Errorf("Expected Jitter 0.1, got %f", cfg.Jitter)
+	if cfg.Jitter != 0.5 {
+		t.Errorf("Expected Jitter 0.5, got %f", cfg.Jitter)
 	}
 
-	if len(cfg.RetryableErrors) != 5 {
-		t.Errorf("Expected 5 default retryable errors, got %d", len(cfg.RetryableErrors))
-	}
 }
 
 func TestExecuteWithRetrySuccess(t *testing.T) {
@@ -58,18 +58,17 @@ func TestExecuteWithRetryRetryThenSuccess(t *testing.T) {
 	ctx := context.Background()
 	attempts := 0
 	cfg := &RetryConfig{
-		MaxAttempts:     3,
-		InitialDelay:    10 * time.Millisecond,
-		MaxDelay:        100 * time.Millisecond,
-		Multiplier:      2.0,
-		Jitter:          0,
-		RetryableErrors: []error{ErrTemporary},
+		MaxAttempts:  3,
+		InitialDelay: 10 * time.Millisecond,
+		MaxDelay:     100 * time.Millisecond,
+		Multiplier:   2.0,
+		Jitter:       0,
 	}
 
 	err := ExecuteWithRetry(ctx, cfg, func() error {
 		attempts++
 		if attempts < 3 {
-			return ErrTemporary
+			return context.DeadlineExceeded
 		}
 		return nil
 	})
@@ -88,13 +87,12 @@ func TestExecuteWithRetryHonorsZeroRetryAfter(t *testing.T) {
 	defer cancel()
 	cfg := &RetryConfig{
 		MaxAttempts: 2, InitialDelay: time.Second, MaxDelay: time.Second,
-		Multiplier: 2, Jitter: 0, RetryableErrors: []error{ErrRateLimit},
 	}
 	attempts := 0
 	err := ExecuteWithRetry(ctx, cfg, func() error {
 		attempts++
 		if attempts == 1 {
-			return WithRetryAfter(ErrRateLimit, "0")
+			return &HTTPStatusError{Status: 429, RetryAfter: 0}
 		}
 		return nil
 	})
@@ -109,7 +107,7 @@ func TestExecuteWithRetryHonorsZeroRetryAfter(t *testing.T) {
 func TestExecuteWithRetryRetryAfterDoesNotResetBackoff(t *testing.T) {
 	cfg := &RetryConfig{
 		MaxAttempts: 3, InitialDelay: 100 * time.Millisecond, MaxDelay: time.Second,
-		Multiplier: 2, Jitter: 0, RetryableErrors: []error{ErrRateLimit, ErrTemporary},
+		Multiplier: 2,
 	}
 	var secondAttempt, thirdAttempt time.Time
 	attempts := 0
@@ -117,10 +115,10 @@ func TestExecuteWithRetryRetryAfterDoesNotResetBackoff(t *testing.T) {
 		attempts++
 		switch attempts {
 		case 1:
-			return WithRetryAfter(ErrRateLimit, "0")
+			return &HTTPStatusError{Status: 429, RetryAfter: 0}
 		case 2:
 			secondAttempt = time.Now()
-			return ErrTemporary
+			return context.DeadlineExceeded
 		default:
 			thirdAttempt = time.Now()
 			return nil
@@ -138,17 +136,16 @@ func TestExecuteWithRetryMaxAttemptsExceeded(t *testing.T) {
 	ctx := context.Background()
 	attempts := 0
 	cfg := &RetryConfig{
-		MaxAttempts:     3,
-		InitialDelay:    10 * time.Millisecond,
-		MaxDelay:        100 * time.Millisecond,
-		Multiplier:      2.0,
-		Jitter:          0,
-		RetryableErrors: []error{ErrTemporary},
+		MaxAttempts:  3,
+		InitialDelay: 10 * time.Millisecond,
+		MaxDelay:     100 * time.Millisecond,
+		Multiplier:   2.0,
+		Jitter:       0,
 	}
 
 	err := ExecuteWithRetry(ctx, cfg, func() error {
 		attempts++
-		return ErrTemporary
+		return context.DeadlineExceeded
 	})
 
 	if err == nil {
@@ -165,12 +162,11 @@ func TestExecuteWithRetryNonRetryableError(t *testing.T) {
 	attempts := 0
 	nonRetryable := errors.New("non-retryable error")
 	cfg := &RetryConfig{
-		MaxAttempts:     3,
-		InitialDelay:    10 * time.Millisecond,
-		MaxDelay:        100 * time.Millisecond,
-		Multiplier:      2.0,
-		Jitter:          0,
-		RetryableErrors: []error{ErrTemporary},
+		MaxAttempts:  3,
+		InitialDelay: 10 * time.Millisecond,
+		MaxDelay:     100 * time.Millisecond,
+		Multiplier:   2.0,
+		Jitter:       0,
 	}
 
 	err := ExecuteWithRetry(ctx, cfg, func() error {
@@ -192,12 +188,11 @@ func TestExecuteWithRetryContextCanceled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	attempts := 0
 	cfg := &RetryConfig{
-		MaxAttempts:     5,
-		InitialDelay:    100 * time.Millisecond,
-		MaxDelay:        1 * time.Second,
-		Multiplier:      2.0,
-		Jitter:          0,
-		RetryableErrors: []error{ErrTemporary},
+		MaxAttempts:  5,
+		InitialDelay: 100 * time.Millisecond,
+		MaxDelay:     1 * time.Second,
+		Multiplier:   2.0,
+		Jitter:       0,
 	}
 
 	// Cancel after a short delay
@@ -208,7 +203,7 @@ func TestExecuteWithRetryContextCanceled(t *testing.T) {
 
 	err := ExecuteWithRetry(ctx, cfg, func() error {
 		attempts++
-		return ErrTemporary
+		return context.DeadlineExceeded
 	})
 
 	if !errors.Is(err, context.Canceled) {
@@ -223,7 +218,7 @@ func TestExecuteWithRetryResult(t *testing.T) {
 	result, err := ExecuteWithRetryResult(ctx, nil, func() (string, error) {
 		attempts++
 		if attempts < 2 {
-			return "", ErrTemporary
+			return "", context.DeadlineExceeded
 		}
 		return "success", nil
 	})
@@ -285,27 +280,23 @@ func TestBackoffMaxDelay(t *testing.T) {
 }
 
 func TestIsRetryableEmpty(t *testing.T) {
-	// When no retryable errors defined, nothing is retryable (safe-by-default
-	// per AI.md PART 9: never retry a 4xx or a non-idempotent write on
-	// transient failure).
-	if isRetryable(errors.New("any error"), nil) {
-		t.Error("Expected no errors to be retryable when list is empty")
+	if isRetryable(errors.New("any error")) {
+		t.Error("untyped errors must not be retryable")
 	}
 }
 
 func TestIsRetryableSpecific(t *testing.T) {
-	retryable := []error{ErrTemporary, ErrTimeout}
-
-	if !isRetryable(ErrTemporary, retryable) {
-		t.Error("ErrTemporary should be retryable")
+	if !isRetryable(context.DeadlineExceeded) {
+		t.Error("typed deadline errors should be retryable")
 	}
-
-	if !isRetryable(ErrTimeout, retryable) {
-		t.Error("ErrTimeout should be retryable")
+	if isRetryable(errors.New("timeout")) {
+		t.Error("error text must not classify an error as retryable")
 	}
-
-	if isRetryable(ErrNetworkError, retryable) {
-		t.Error("ErrNetworkError should not be retryable")
+	if !isRetryable(&net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}) {
+		t.Error("typed connection failures should be retryable")
+	}
+	if isRetryable(&url.Error{Op: "Get", URL: "https://example.test", Err: errors.New("redirect blocked")}) {
+		t.Error("non-network URL errors should not be retryable")
 	}
 }
 
@@ -334,10 +325,36 @@ func TestAddJitter(t *testing.T) {
 	for i := 0; i < 100; i++ {
 		result := addJitter(d, 0.5)
 		min := time.Duration(float64(d) * 0.5)
-		max := time.Duration(float64(d) * 1.5)
+		max := d
 		if result < min || result > max {
 			t.Errorf("Jittered result %v outside range [%v, %v]", result, min, max)
 		}
+	}
+}
+
+func TestIsRetryableUsesTypedHTTPStatusesAndNetworkErrors(t *testing.T) {
+	for _, status := range []int{408, 429, 502, 503, 504} {
+		if !isRetryable(&HTTPStatusError{Status: status}) {
+			t.Errorf("status %d should retry", status)
+		}
+	}
+	for _, status := range []int{400, 500, 501} {
+		if isRetryable(&HTTPStatusError{Status: status}) {
+			t.Errorf("status %d should not retry", status)
+		}
+	}
+	if isRetryable(errors.New("connection refused")) {
+		t.Fatal("plain error text should not be classified as a network error")
+	}
+}
+
+func TestRetryWaitReturnsLastErrorWhenDeadlineIsTooShort(t *testing.T) {
+	lastErr := errors.New("temporary network failure")
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(20*time.Millisecond))
+	defer cancel()
+	_, got := waitForRetry(ctx, time.Second, &RetryConfig{}, lastErr)
+	if !errors.Is(got, lastErr) {
+		t.Fatalf("waitForRetry() error = %v, want last error %v", got, lastErr)
 	}
 }
 
@@ -356,12 +373,11 @@ func TestExecuteWithRetryContextCancelledDuringWait(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	attempts := 0
 	cfg := &RetryConfig{
-		MaxAttempts:     10,
-		InitialDelay:    200 * time.Millisecond,
-		MaxDelay:        5 * time.Second,
-		Multiplier:      2.0,
-		Jitter:          0,
-		RetryableErrors: []error{ErrTemporary},
+		MaxAttempts:  10,
+		InitialDelay: 200 * time.Millisecond,
+		MaxDelay:     5 * time.Second,
+		Multiplier:   2.0,
+		Jitter:       0,
 	}
 
 	// Cancel after the first attempt has returned an error but before the sleep ends.
@@ -372,7 +388,7 @@ func TestExecuteWithRetryContextCancelledDuringWait(t *testing.T) {
 
 	err := ExecuteWithRetry(ctx, cfg, func() error {
 		attempts++
-		return ErrTemporary
+		return context.DeadlineExceeded
 	})
 
 	if !errors.Is(err, context.Canceled) {
@@ -405,18 +421,17 @@ func TestExecuteWithRetryResultContextCancelledBeforeStart(t *testing.T) {
 }
 
 // TestExecuteWithRetryResultNonRetryableError covers the early-return path when the
-// operation returns an error that is not in RetryableErrors.
+// operation returns an untyped error outside the retry set.
 func TestExecuteWithRetryResultNonRetryableError(t *testing.T) {
 	ctx := context.Background()
 	nonRetryable := errors.New("permanent failure")
 	attempts := 0
 	cfg := &RetryConfig{
-		MaxAttempts:     3,
-		InitialDelay:    10 * time.Millisecond,
-		MaxDelay:        100 * time.Millisecond,
-		Multiplier:      2.0,
-		Jitter:          0,
-		RetryableErrors: []error{ErrTemporary},
+		MaxAttempts:  3,
+		InitialDelay: 10 * time.Millisecond,
+		MaxDelay:     100 * time.Millisecond,
+		Multiplier:   2.0,
+		Jitter:       0,
 	}
 
 	result, err := ExecuteWithRetryResult(ctx, cfg, func() (int, error) {
@@ -442,12 +457,11 @@ func TestExecuteWithRetryResultNonRetryableError(t *testing.T) {
 func TestExecuteWithRetryResultContextCancelledDuringWait(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cfg := &RetryConfig{
-		MaxAttempts:     10,
-		InitialDelay:    200 * time.Millisecond,
-		MaxDelay:        5 * time.Second,
-		Multiplier:      2.0,
-		Jitter:          0,
-		RetryableErrors: []error{ErrTemporary},
+		MaxAttempts:  10,
+		InitialDelay: 200 * time.Millisecond,
+		MaxDelay:     5 * time.Second,
+		Multiplier:   2.0,
+		Jitter:       0,
 	}
 
 	go func() {
@@ -456,7 +470,7 @@ func TestExecuteWithRetryResultContextCancelledDuringWait(t *testing.T) {
 	}()
 
 	_, err := ExecuteWithRetryResult(ctx, cfg, func() (string, error) {
-		return "", ErrTemporary
+		return "", context.DeadlineExceeded
 	})
 
 	if !errors.Is(err, context.Canceled) {
@@ -482,10 +496,10 @@ func TestExecuteWithRetryContextCancelledBeforeStart(t *testing.T) {
 		cancel()
 
 		err := ExecuteWithRetry(ctx, cfg, func() error {
-			return ErrTemporary
+			return context.DeadlineExceeded
 		})
 
-		if !errors.Is(err, context.Canceled) && !errors.Is(err, ErrTemporary) {
+		if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
 			t.Errorf("iter %d: expected Canceled or ErrTemporary (after exhaustion), got %v", i, err)
 		}
 	}
@@ -497,17 +511,16 @@ func TestExecuteWithRetryDelayCapExceeded(t *testing.T) {
 	ctx := context.Background()
 	attempts := 0
 	cfg := &RetryConfig{
-		MaxAttempts:     3,
-		InitialDelay:    10 * time.Millisecond,
-		MaxDelay:        11 * time.Millisecond,
-		Multiplier:      100.0,
-		Jitter:          0,
-		RetryableErrors: []error{ErrTemporary},
+		MaxAttempts:  3,
+		InitialDelay: 10 * time.Millisecond,
+		MaxDelay:     11 * time.Millisecond,
+		Multiplier:   100.0,
+		Jitter:       0,
 	}
 
 	err := ExecuteWithRetry(ctx, cfg, func() error {
 		attempts++
-		return ErrTemporary
+		return context.DeadlineExceeded
 	})
 
 	if err == nil {
@@ -526,12 +539,11 @@ func TestExecuteWithRetryContextCancelledAtLoopTop(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	attempts := 0
 	cfg := &RetryConfig{
-		MaxAttempts:     5,
-		InitialDelay:    1 * time.Millisecond,
-		MaxDelay:        5 * time.Millisecond,
-		Multiplier:      1.0,
-		Jitter:          0,
-		RetryableErrors: []error{ErrTemporary},
+		MaxAttempts:  5,
+		InitialDelay: 1 * time.Millisecond,
+		MaxDelay:     5 * time.Millisecond,
+		Multiplier:   1.0,
+		Jitter:       0,
 	}
 
 	err := ExecuteWithRetry(ctx, cfg, func() error {
@@ -541,7 +553,7 @@ func TestExecuteWithRetryContextCancelledAtLoopTop(t *testing.T) {
 		if attempts == 1 {
 			cancel()
 		}
-		return ErrTemporary
+		return context.DeadlineExceeded
 	})
 
 	if !errors.Is(err, context.Canceled) {
@@ -555,17 +567,16 @@ func TestExecuteWithRetryResultMaxAttemptsExhausted(t *testing.T) {
 	ctx := context.Background()
 	attempts := 0
 	cfg := &RetryConfig{
-		MaxAttempts:     3,
-		InitialDelay:    10 * time.Millisecond,
-		MaxDelay:        11 * time.Millisecond,
-		Multiplier:      100.0,
-		Jitter:          0,
-		RetryableErrors: []error{ErrTemporary},
+		MaxAttempts:  3,
+		InitialDelay: 10 * time.Millisecond,
+		MaxDelay:     11 * time.Millisecond,
+		Multiplier:   100.0,
+		Jitter:       0,
 	}
 
 	result, err := ExecuteWithRetryResult(ctx, cfg, func() (string, error) {
 		attempts++
-		return "", ErrTemporary
+		return "", context.DeadlineExceeded
 	})
 
 	if err == nil {
@@ -587,12 +598,11 @@ func TestExecuteWithRetryResultContextCancelledAtLoopTop(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	attempts := 0
 	cfg := &RetryConfig{
-		MaxAttempts:     5,
-		InitialDelay:    1 * time.Millisecond,
-		MaxDelay:        5 * time.Millisecond,
-		Multiplier:      1.0,
-		Jitter:          0,
-		RetryableErrors: []error{ErrTemporary},
+		MaxAttempts:  5,
+		InitialDelay: 1 * time.Millisecond,
+		MaxDelay:     5 * time.Millisecond,
+		Multiplier:   1.0,
+		Jitter:       0,
 	}
 
 	_, err := ExecuteWithRetryResult(ctx, cfg, func() (int, error) {
@@ -600,7 +610,7 @@ func TestExecuteWithRetryResultContextCancelledAtLoopTop(t *testing.T) {
 		if attempts == 1 {
 			cancel()
 		}
-		return 0, ErrTemporary
+		return 0, context.DeadlineExceeded
 	})
 
 	if !errors.Is(err, context.Canceled) {

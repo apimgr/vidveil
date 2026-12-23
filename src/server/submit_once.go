@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/apimgr/vidveil/src/common/i18n"
 	"github.com/apimgr/vidveil/src/server/handler"
 	"github.com/apimgr/vidveil/src/server/service/urlvar"
 )
@@ -67,7 +68,7 @@ func (s *SubmitOnceStore) serveOnceForm(w http.ResponseWriter, r *http.Request, 
 		next.ServeHTTP(w, r)
 		return
 	}
-	release, ok := s.acquireSubmissionSlot(w)
+	release, ok := s.acquireSubmissionSlot(w, r)
 	if !ok {
 		return
 	}
@@ -94,13 +95,13 @@ func isSubmitOnceForm(r *http.Request) bool {
 	return err == nil && (mediaType == "application/x-www-form-urlencoded" || mediaType == "multipart/form-data")
 }
 
-func (s *SubmitOnceStore) acquireSubmissionSlot(w http.ResponseWriter) (func(), bool) {
+func (s *SubmitOnceStore) acquireSubmissionSlot(w http.ResponseWriter, r *http.Request) (func(), bool) {
 	select {
 	case s.slots <- struct{}{}:
 		return func() { <-s.slots }, true
 	default:
 		w.Header().Set("Retry-After", "1")
-		http.Error(w, "Too many form submissions", http.StatusServiceUnavailable)
+		http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.rate_limited"), http.StatusServiceUnavailable)
 		return nil, false
 	}
 }
@@ -114,7 +115,7 @@ func readSubmitOnceBody(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
 	if errors.As(err, &maxBytesError) {
 		handler.SendRequestBodyTooLarge(w, r)
 	} else {
-		http.Error(w, "Invalid form submission", http.StatusBadRequest)
+		http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.invalid_input"), http.StatusBadRequest)
 	}
 	return nil, false
 }

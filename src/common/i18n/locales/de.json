@@ -453,6 +453,7 @@
   "cli.tor.confirm_regenerate": "Die Onion-Adresse wird neu erstellt; die aktuelle Adresse wird dauerhaft ungültig. Fortfahren? [y/N]: ",
   "cli.tor.confirm_vanity_apply": "Die Vanity-Adresse wird angewendet; die aktuelle Adresse wird dauerhaft ungültig. Fortfahren? [y/N]: ",
   "cli.tor.confirmation_cancelled": "Vorgang abgebrochen; es wurden keine Änderungen vorgenommen.",
+  "cli.tor.no_server": "Error: Kein laufender Server erkannt; starten Sie zuerst den Server",
   "cli.update.available": "Update verfügbar: {version}",
   "cli.update.available_notice": "CLI-Update {version} ist verfügbar; zur Installation '{binary} --update yes' ausführen.",
   "cli.update.available_plain": "Ein Update ist verfügbar.",

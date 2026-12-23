@@ -2,7 +2,6 @@
 package config
 
 import (
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -163,24 +162,13 @@ func TestIncompleteDatabaseTLSCertificateDoesNotStopConfigurationLoad(t *testing
 	}
 }
 
-func TestLibSQLTLSIgnoresCAAndResolvesClientCertificateFiles(t *testing.T) {
-	configDir := t.TempDir()
-	sslDir := filepath.Join(configDir, "ssl")
-	if err := os.Mkdir(sslDir, 0700); err != nil {
-		t.Fatal("create TLS directory:", err)
-	}
-	for _, name := range []string{"ca.pem", "client.pem", "client.key"} {
-		if err := os.WriteFile(filepath.Join(sslDir, name), []byte("test material"), 0600); err != nil {
-			t.Fatalf("write %s: %v", name, err)
-		}
-	}
+func TestLibSQLTLSSettingsAreIgnoredWithoutWarning(t *testing.T) {
 	cfg := DefaultAppConfig()
 	cfg.Server.Database.Driver = "libsql"
 	cfg.Server.Database.URL = "libsql://db.example.invalid"
-	cfg.Server.Database.SSLCA = "ca.pem"
-	cfg.Server.Database.SSLCert = "client.pem"
-	cfg.Server.Database.SSLKey = "client.key"
-	cfg.Runtime.ConfigDir = configDir
+	cfg.Server.Database.SSLCA = "missing-ca.pem"
+	cfg.Server.Database.SSLCert = "missing-client.pem"
+	cfg.Server.Database.SSLKey = "missing-client.key"
 	diagnostics, err := captureConfigWarnings(t, func() {
 		if resolveErr := resolveDatabaseSSLPaths(cfg); resolveErr != nil {
 			t.Errorf("resolveDatabaseSSLPaths() error: %v", resolveErr)
@@ -189,26 +177,18 @@ func TestLibSQLTLSIgnoresCAAndResolvesClientCertificateFiles(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolveDatabaseSSLPaths() error: %v", err)
 	}
-	if strings.Count(diagnostics, "Warning:") != 1 || !strings.Contains(diagnostics, "db.ssl_ca") || !strings.Contains(diagnostics, "ignoring it") {
-		t.Fatalf("libSQL CA diagnostic = %q, want one warning naming db.ssl_ca", diagnostics)
+	if diagnostics != "" {
+		t.Fatalf("libSQL TLS settings produced diagnostics: %q", diagnostics)
 	}
 	if cfg.Server.Database.Driver != "libsql" {
 		t.Fatalf("database driver = %q, want libsql", cfg.Server.Database.Driver)
 	}
-	if cfg.Server.Database.SSLMode != "" || cfg.Server.Database.SSLCA != "" {
-		t.Fatalf("libSQL TLS settings = mode %q, CA %q; want default system trust and no per-connection CA", cfg.Server.Database.SSLMode, cfg.Server.Database.SSLCA)
-	}
-	for key, path := range map[string]string{
-		"db.ssl_cert": cfg.Server.Database.SSLCert,
-		"db.ssl_key":  cfg.Server.Database.SSLKey,
-	} {
-		if filepath.Dir(path) != sslDir {
-			t.Errorf("%s resolved to %q, want a file under config_dir/ssl", key, path)
-		}
+	if cfg.Server.Database.SSLCA != "" || cfg.Server.Database.SSLCert != "" || cfg.Server.Database.SSLKey != "" {
+		t.Fatalf("libSQL TLS file settings remain active: CA %q, cert %q, key %q", cfg.Server.Database.SSLCA, cfg.Server.Database.SSLCert, cfg.Server.Database.SSLKey)
 	}
 }
 
-func TestLibSQLTLSRejectsDisabledTLSForSecureURL(t *testing.T) {
+func TestLibSQLTLSModeIsIgnoredForSecureURL(t *testing.T) {
 	cfg := DefaultAppConfig()
 	cfg.Server.Database.Driver = "libsql"
 	cfg.Server.Database.URL = "libsql://db.example.invalid"
@@ -217,12 +197,12 @@ func TestLibSQLTLSRejectsDisabledTLSForSecureURL(t *testing.T) {
 	if err := resolveDatabaseSSLPaths(cfg); err != nil {
 		t.Fatalf("resolveDatabaseSSLPaths() error: %v", err)
 	}
-	if cfg.Server.Database.Driver != "invalid" {
-		t.Fatalf("database driver = %q, want invalid so startup remains in maintenance", cfg.Server.Database.Driver)
+	if cfg.Server.Database.Driver != "libsql" {
+		t.Fatalf("database driver = %q, want libsql", cfg.Server.Database.Driver)
 	}
 }
 
-func TestLibSQLTLSRejectsClientCertificatesForPlainHTTPURL(t *testing.T) {
+func TestLibSQLTLSFileSettingsAreIgnoredForPlainHTTPURL(t *testing.T) {
 	cfg := DefaultAppConfig()
 	cfg.Server.Database.Driver = "libsql"
 	cfg.Server.Database.URL = "http://127.0.0.1:8080"
@@ -232,8 +212,8 @@ func TestLibSQLTLSRejectsClientCertificatesForPlainHTTPURL(t *testing.T) {
 	if err := resolveDatabaseSSLPaths(cfg); err != nil {
 		t.Fatalf("resolveDatabaseSSLPaths() error: %v", err)
 	}
-	if cfg.Server.Database.Driver != "invalid" {
-		t.Fatalf("database driver = %q, want invalid so startup remains in maintenance", cfg.Server.Database.Driver)
+	if cfg.Server.Database.Driver != "libsql" {
+		t.Fatalf("database driver = %q, want libsql", cfg.Server.Database.Driver)
 	}
 }
 

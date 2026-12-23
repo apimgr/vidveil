@@ -104,6 +104,7 @@ type ErrorEnvelope struct {
 type SearchQueryParameters struct {
 	Q             string `json:"q"`
 	Page          int    `json:"page,omitempty"`
+	Limit         int    `json:"limit,omitempty"`
 	Engines       string `json:"engines,omitempty"`
 	ShowAI        string `json:"show_ai,omitempty"`
 	PreviewFirst  string `json:"preview_first,omitempty"`

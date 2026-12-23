@@ -453,6 +453,7 @@
   "cli.tor.confirm_regenerate": "L’adresse onion sera régénérée et l’adresse actuelle deviendra définitivement invalide. Continuer ? [y/N] : ",
   "cli.tor.confirm_vanity_apply": "L’adresse personnalisée remplacera définitivement l’adresse actuelle. Continuer ? [y/N] : ",
   "cli.tor.confirmation_cancelled": "Opération annulée ; aucune modification effectuée.",
+  "cli.tor.no_server": "Error: aucun serveur en cours d’exécution détecté ; démarrez d’abord le serveur",
   "cli.update.available": "Mise à jour disponible : {version}",
   "cli.update.available_notice": "La mise à jour {version} du CLI est disponible ; exécutez '{binary} --update yes' pour l’installer.",
   "cli.update.available_plain": "Une mise à jour est disponible.",

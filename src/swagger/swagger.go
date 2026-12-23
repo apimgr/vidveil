@@ -101,6 +101,7 @@ func searchQueryParameters() []map[string]interface{} {
 	return []map[string]interface{}{
 		querySpecParameter("q", "Search query; supports bang syntax such as !ph and !xv.", "string", true),
 		querySpecParameter("page", "Page number (default: 1).", "integer", false),
+		querySpecParameter("limit", "Optional result count from 1 through 250; omitted values use the saved preference or configured default.", "integer", false),
 		querySpecParameter("engines", "Comma-separated or repeated engine names; overrides the browser's engine selection.", "string", false),
 		querySpecParameter("show_ai", "Include AI-generated results (0 or 1); otherwise use the saved preference.", "string", false),
 		querySpecParameter("preview_first", "Put previewable results first (0 or 1); otherwise use the saved preference.", "string", false),
@@ -143,7 +144,12 @@ func sourceEnginesPath() map[string]interface{} {
 		"description": "Get all search engines with status and privacy scores",
 		"responses": map[string]interface{}{"200": map[string]interface{}{
 			"description": "Engine list with privacy metadata",
-			"content":     map[string]interface{}{"application/json": map[string]interface{}{"schema": map[string]string{"type": "array"}}},
+			"content": map[string]interface{}{"application/json": map[string]interface{}{"schema": map[string]interface{}{
+				"type": "array",
+				"items": map[string]interface{}{"type": "object", "properties": map[string]interface{}{
+					"check_status": map[string]interface{}{"type": "string", "enum": []string{"ok", "degraded", "error"}},
+				}},
+			}}},
 		}},
 	}}
 }
@@ -151,10 +157,16 @@ func sourceEnginesPath() map[string]interface{} {
 func sourceEngineHealthPath() map[string]interface{} {
 	return map[string]interface{}{"get": map[string]interface{}{
 		"operationId": "getEngineHealth", "summary": "Engine health",
-		"description": "Get health status including circuit breaker state for each engine",
+		"description": "Get engine health including circuit breaker state and the cached health registry status for each enabled engine.",
 		"responses": map[string]interface{}{"200": map[string]interface{}{
 			"description": "Engine health data",
-			"content":     map[string]interface{}{"application/json": map[string]interface{}{"schema": map[string]string{"type": "array"}}},
+			"content": map[string]interface{}{"application/json": map[string]interface{}{"schema": map[string]interface{}{
+				"type": "array",
+				"items": map[string]interface{}{"type": "object", "properties": map[string]interface{}{
+					"check_status": map[string]interface{}{"type": "string", "enum": []string{"ok", "degraded", "error"}, "description": "Cached status from the shared health registry for enabled engines; omitted when the engine is disabled."},
+					"health":       map[string]interface{}{"type": "object", "description": "Detailed engine health statistics."},
+				}},
+			}}},
 		}},
 	}}
 }

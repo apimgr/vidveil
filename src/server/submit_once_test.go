@@ -2,6 +2,7 @@
 package server
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -9,7 +10,15 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/apimgr/vidveil/src/common/i18n"
 )
+
+type failedSubmitBody struct{}
+
+func (failedSubmitBody) Read([]byte) (int, error) { return 0, errors.New("read failure") }
+
+func (failedSubmitBody) Close() error { return nil }
 
 func submitForm(store *SubmitOnceStore, path, body, identity string, next http.Handler) *httptest.ResponseRecorder {
 	request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
@@ -145,5 +154,32 @@ func TestSubmitOnceMiddlewareSkipsNonFormGETAndAPIRequests(t *testing.T) {
 	}
 	if calls.Load() != 3 {
 		t.Fatalf("skipped paths reached handler %d times, want 3", calls.Load())
+	}
+}
+
+func TestSubmitOnceErrorsUseLocalizedMessages(t *testing.T) {
+	request := httptest.NewRequest(http.MethodPost, "/favorites", nil)
+	request.Header.Set("Accept-Language", "es")
+	request.Body = failedSubmitBody{}
+	response := httptest.NewRecorder()
+	if _, ok := readSubmitOnceBody(response, request); ok {
+		t.Fatal("readSubmitOnceBody accepted a failed body read")
+	}
+	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), i18n.Translate(i18n.DetectLocale(request), "error.invalid_input")) {
+		t.Fatalf("invalid body response = %d %q", response.Code, response.Body.String())
+	}
+
+	store := NewSubmitOnceStore("session_id")
+	for range submitOnceMaxConcurrent {
+		store.slots <- struct{}{}
+	}
+	request = httptest.NewRequest(http.MethodPost, "/favorites", nil)
+	request.Header.Set("Accept-Language", "es")
+	response = httptest.NewRecorder()
+	if _, ok := store.acquireSubmissionSlot(response, request); ok {
+		t.Fatal("acquireSubmissionSlot accepted a full submission queue")
+	}
+	if response.Code != http.StatusServiceUnavailable || response.Header().Get("Retry-After") != "1" || !strings.Contains(response.Body.String(), i18n.Translate(i18n.DetectLocale(request), "error.rate_limited")) {
+		t.Fatalf("full queue response = %d headers=%v body=%q", response.Code, response.Header(), response.Body.String())
 	}
 }

@@ -177,8 +177,12 @@ func buildDNSProvider(providerName string, credentials map[string]string) (chall
 	}
 	dnsProviderEnvMu.Lock()
 	defer dnsProviderEnvMu.Unlock()
+	credentials = withDefaultRFC2136Algorithm(credentials)
 	saved := make(map[string]dnsSavedEnv, len(credentials))
 	for name, value := range credentials {
+		if name == "DNSUPDATE_TSIG_FILE" {
+			continue
+		}
 		old, set := os.LookupEnv(name)
 		saved[name] = dnsSavedEnv{value: old, set: set}
 		if err := os.Setenv(name, value); err != nil {
@@ -198,6 +202,22 @@ func buildDNSProvider(providerName string, credentials map[string]string) (chall
 		return nil, fmt.Errorf("dns_provider %q: %s", providerName, message)
 	}
 	return provider, nil
+}
+
+func withDefaultRFC2136Algorithm(credentials map[string]string) map[string]string {
+	result := make(map[string]string, len(credentials)+1)
+	for name, value := range credentials {
+		result[name] = value
+	}
+	for _, prefix := range []string{"DNSUPDATE_", "RFC2136_"} {
+		key := result[prefix+"TSIG_KEY"]
+		secret := result[prefix+"TSIG_SECRET"]
+		algorithmName := prefix + "TSIG_ALGORITHM"
+		if key != "" && secret != "" && strings.TrimSpace(result[algorithmName]) == "" {
+			result[algorithmName] = "hmac-sha256."
+		}
+	}
+	return result
 }
 
 func restoreDNSEnvironment(saved map[string]dnsSavedEnv) {

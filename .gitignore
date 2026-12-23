@@ -109,11 +109,9 @@ volumes/
 *.swp
 *.swo
 
-# AI config directories (team rules and shared config are committed)
-.cursor/
-.aider/
-.ai/
-.windsurf/
+# Personal AI tool settings
+.cursor/settings.json
+.windsurf/settings.json
 
 # Claude Code personal settings
 .claude/settings.local.json

@@ -130,12 +130,6 @@ func (s *Server) handleDebugVars(w http.ResponseWriter, r *http.Request) {
 		}
 		values[kv.Key] = encoded
 	})
-	cmdline, err := json.Marshal([]string{filepath.Base(os.Args[0])})
-	if err != nil {
-		http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.server"), http.StatusInternalServerError)
-		return
-	}
-	values["cmdline"] = cmdline
 	if marshalErr != nil {
 		http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.server"), http.StatusInternalServerError)
 		return

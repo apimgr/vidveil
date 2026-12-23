@@ -261,3 +261,34 @@ func TestParseRuntimeRejectsDisabledCommandFlags(t *testing.T) {
 		})
 	}
 }
+
+func TestParseRuntimeBooleanFlagsAcceptSharedTruthyValues(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+		want []string
+	}{
+		{name: "command", args: []string{"--status=yes"}, want: []string{"--status"}},
+		{name: "service subcommand", args: []string{"--service", "--install=on"}, want: []string{"--service", "--install"}},
+		{name: "help", args: []string{"--help=1"}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			parsed, err := parseRuntimeFlags(test.args)
+			if err != nil {
+				t.Fatalf("parseRuntimeFlags(%#v): %v", test.args, err)
+			}
+			if len(parsed.command) != len(test.want) {
+				t.Fatalf("command = %#v, want %#v", parsed.command, test.want)
+			}
+			for index := range test.want {
+				if parsed.command[index] != test.want[index] {
+					t.Errorf("command[%d] = %q, want %q", index, parsed.command[index], test.want[index])
+				}
+			}
+			if test.name == "help" && (parsed.showHelp == nil || !*parsed.showHelp) {
+				t.Fatal("--help=1 did not set global help")
+			}
+		})
+	}
+}

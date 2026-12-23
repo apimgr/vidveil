@@ -877,6 +877,110 @@ func TestDNSCredentialsAreEncryptedOnDiskAndHiddenFromJSON(t *testing.T) {
 	}
 }
 
+func TestDNSCredentialFilePathStaysInServerConfig(t *testing.T) {
+	configDir := t.TempDir()
+	dataDir := t.TempDir()
+	cfg := DefaultAppConfig()
+	cfg.Server.SSL.LetsEncrypt.DNSCredentials = map[string]string{
+		"DNSUPDATE_TSIG_FILE":   "dns.conf",
+		"DNSUPDATE_TSIG_KEY":    "acme-key",
+		"DNSUPDATE_TSIG_SECRET": "c2VjcmV0",
+	}
+	configPath := filepath.Join(configDir, "server.yml")
+	if err := SaveAppConfig(cfg, configPath); err != nil {
+		t.Fatalf("SaveAppConfig: %v", err)
+	}
+	serverData, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatalf("read server config: %v", err)
+	}
+	secretData, err := os.ReadFile(filepath.Join(configDir, "secrets.yml"))
+	if err != nil {
+		t.Fatalf("read secrets: %v", err)
+	}
+	if !strings.Contains(string(serverData), "DNSUPDATE_TSIG_FILE: dns.conf") {
+		t.Fatalf("key-file path is not in server.yml: %s", serverData)
+	}
+	if strings.Contains(string(secretData), "DNSUPDATE_TSIG_FILE") || strings.Contains(string(secretData), "acme-key") || strings.Contains(string(secretData), "c2VjcmV0") || !strings.Contains(string(secretData), "enc:v1:") {
+		t.Fatalf("DNS key path or plaintext credentials found in secrets.yml: %s", secretData)
+	}
+	loaded, _, err := LoadAppConfig(configDir, dataDir)
+	if err != nil {
+		t.Fatalf("LoadAppConfig: %v", err)
+	}
+	credentials := loaded.Server.SSL.LetsEncrypt.DNSCredentials
+	if credentials["DNSUPDATE_TSIG_FILE"] != "dns.conf" || credentials["DNSUPDATE_TSIG_KEY"] != "acme-key" || credentials["DNSUPDATE_TSIG_SECRET"] != "c2VjcmV0" {
+		t.Fatalf("loaded DNS credentials = %#v", credentials)
+	}
+	if err := SaveAppConfig(loaded, configPath); err != nil {
+		t.Fatalf("SaveAppConfig unchanged import: %v", err)
+	}
+	serverAfterUnchangedSave, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secretsAfterUnchangedSave, err := os.ReadFile(filepath.Join(configDir, "secrets.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, beforeErr := decodeConfigMap(serverData)
+	after, afterErr := decodeConfigMap(serverAfterUnchangedSave)
+	beforePath, beforeOK := pathValue(before, "ssl", "letsencrypt", "dns_credentials", "DNSUPDATE_TSIG_FILE")
+	afterPath, afterOK := pathValue(after, "ssl", "letsencrypt", "dns_credentials", "DNSUPDATE_TSIG_FILE")
+	if beforeErr != nil || afterErr != nil || !beforeOK || !afterOK || beforePath != afterPath {
+		t.Fatalf("unchanged imported key-file path changed during config save")
+	}
+	if !reflect.DeepEqual(secretsAfterUnchangedSave, secretData) {
+		before, beforeErr := decodeConfigMap(secretData)
+		after, afterErr := decodeConfigMap(secretsAfterUnchangedSave)
+		beforeDNS, beforeOK := pathValue(before, "ssl", "letsencrypt", "dns_credentials")
+		afterDNS, afterOK := pathValue(after, "ssl", "letsencrypt", "dns_credentials")
+		if beforeErr != nil || afterErr != nil || !beforeOK || !afterOK || !reflect.DeepEqual(beforeDNS, afterDNS) {
+			t.Fatalf("unchanged imported DNS credentials were rewritten")
+		}
+	}
+	loaded.Server.SSL.LetsEncrypt.DNSCredentials["DNSUPDATE_TSIG_KEY"] = "changed-acme-key"
+	loaded.Server.SSL.LetsEncrypt.DNSCredentials["DNSUPDATE_TSIG_SECRET"] = "bmV3c2VjcmV0"
+	if err := SaveAppConfig(loaded, configPath); err != nil {
+		t.Fatalf("SaveAppConfig changed import: %v", err)
+	}
+	reloaded, _, err := LoadAppConfig(configDir, dataDir)
+	if err != nil {
+		t.Fatalf("LoadAppConfig after changed import: %v", err)
+	}
+	if reloaded.Server.SSL.LetsEncrypt.DNSCredentials["DNSUPDATE_TSIG_KEY"] != "changed-acme-key" || reloaded.Server.SSL.LetsEncrypt.DNSCredentials["DNSUPDATE_TSIG_SECRET"] != "bmV3c2VjcmV0" || reloaded.Server.SSL.LetsEncrypt.DNSCredentials["DNSUPDATE_TSIG_FILE"] != "dns.conf" {
+		t.Fatalf("changed file import was not persisted: %#v", reloaded.Server.SSL.LetsEncrypt.DNSCredentials)
+	}
+}
+
+func TestPeekServerStartupSettingsReadsOnlyDNSKeyFilePath(t *testing.T) {
+	configDir := t.TempDir()
+	configPath := filepath.Join(configDir, "server.yml")
+	contents := "ssl:\n  letsencrypt:\n    dns_credentials:\n      DNSUPDATE_TSIG_FILE: key.conf\n      DNSUPDATE_TSIG_SECRET: do-not-read-before-drop\n"
+	if err := os.WriteFile(configPath, []byte(contents), 0600); err != nil {
+		t.Fatal(err)
+	}
+	peek := PeekServerStartupSettings(configPath, true)
+	if peek.DNSKeyFile != "key.conf" {
+		t.Fatalf("DNSKeyFile = %q, want key.conf", peek.DNSKeyFile)
+	}
+	if peek.Address != "" || peek.Port != "" {
+		t.Fatalf("DNS-only early peek read unrelated settings: %#v", peek)
+	}
+}
+
+func TestPeekServerStartupSettingsDoesNotReadDNSKeyFileInUserMode(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "server.yml")
+	contents := "ssl:\n  letsencrypt:\n    dns_credentials:\n      DNSUPDATE_TSIG_FILE: /root-only/dns.conf\n"
+	if err := os.WriteFile(configPath, []byte(contents), 0600); err != nil {
+		t.Fatal(err)
+	}
+	peek := PeekServerStartupSettings(configPath, false)
+	if peek.DNSKeyFile != "" {
+		t.Fatalf("user-mode peek exposed DNS key file path %q", peek.DNSKeyFile)
+	}
+}
+
 func TestBackupPasswordIsStoredInSecretsFile(t *testing.T) {
 	configDir := t.TempDir()
 	dataDir := t.TempDir()

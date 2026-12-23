@@ -11,6 +11,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"html/template"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -21,6 +22,7 @@ import (
 	"time"
 
 	"github.com/apimgr/vidveil/src/common/i18n"
+	"github.com/apimgr/vidveil/src/mode"
 	"github.com/apimgr/vidveil/src/server/service/database"
 )
 
@@ -74,6 +76,53 @@ func TestAPIErrorCallsitesUseTranslationKeys(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestMarshalPublicJSONAddsDebugContextOnlyWhenEnabled(t *testing.T) {
+	wasEnabled := mode.IsDebugEnabled()
+	t.Cleanup(func() { mode.SetDebug(wasEnabled) })
+	response := map[string]any{"ok": false, "error": "CSRF_FAILED", "message": "CSRF token validation failed"}
+
+	mode.SetDebug(true)
+	debugBody, err := marshalPublicJSON(response)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var debugResponse map[string]any
+	if err := json.Unmarshal(debugBody, &debugResponse); err != nil {
+		t.Fatal(err)
+	}
+	debug, ok := debugResponse["_debug"].(map[string]any)
+	if !ok || debug["error_code"] != "CSRF_FAILED" {
+		t.Fatalf("debug error context = %#v, want error_code CSRF_FAILED", debugResponse["_debug"])
+	}
+
+	mode.SetDebug(false)
+	productionBody, err := marshalPublicJSON(response)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var productionResponse map[string]any
+	if err := json.Unmarshal(productionBody, &productionResponse); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := productionResponse["_debug"]; ok {
+		t.Fatalf("production response retained _debug: %#v", productionResponse["_debug"])
+	}
+}
+
+func TestExecuteServerTemplateSanitizesPublicTemplateValues(t *testing.T) {
+	tmpl := template.Must(template.New("page").Parse("{{.Message}}"))
+	request := httptest.NewRequest(http.MethodGet, "/server/test", nil)
+	buffer, _, err := executeServerTemplate(tmpl, request, "page", map[string]interface{}{
+		"Message": "failed to open /etc/vidveil/server.yml at 10.0.0.5",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(buffer.String(), "/etc/vidveil/server.yml") || strings.Contains(buffer.String(), "10.0.0.5") {
+		t.Fatalf("public template leaked unsanitized data: %q", buffer.String())
 	}
 }
 

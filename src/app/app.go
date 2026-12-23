@@ -728,7 +728,7 @@ func dispatchRuntimeCommand(sub []string, configDir, dataDir, serviceLanguage st
 		handleUpdateCommand(command, argument)
 		return true
 	case "--maintenance":
-		return dispatchMaintenanceCommand(rest, configDir, dataDir)
+		return dispatchMaintenanceCommand(rest, configDir, dataDir, serviceLanguage)
 	default:
 		return false
 	}
@@ -753,12 +753,12 @@ func dispatchShellCommand(arguments []string) {
 	requestExit(0)
 }
 
-func dispatchMaintenanceCommand(arguments []string, configDir, dataDir string) bool {
+func dispatchMaintenanceCommand(arguments []string, configDir, dataDir, serviceLanguage string) bool {
 	if len(arguments) == 0 {
 		return false
 	}
 	if arguments[0] == "tor" {
-		requestExit(handleTorCommand(arguments[1:], configDir, dataDir))
+		requestExit(handleTorCommand(arguments[1:], configDir, dataDir, serviceLanguage))
 		return true
 	}
 	if arguments[0] == "scheduler" {
@@ -2108,7 +2108,7 @@ func setupStartupPIDFile(serverConfig *config.AppConfig, runtimeConfig config.Ru
 	if testMode || (!explicit && !enabled) || pidFile == "" || runtime.GOOS == "windows" || system.IsRunningInContainer() {
 		return pidFile, func() {}
 	}
-	if err := signalpkg.WritePIDFile(pidFile, appName); err != nil {
+	if err := signalpkg.WritePIDFile(pidFile, appName, startedElevated); err != nil {
 		fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" %v\n", err)
 		requestExit(1)
 	}
@@ -2951,7 +2951,8 @@ func initializeGeoIPService(appConfig *config.AppConfig, logger *logging.AppLogg
 	return service
 }
 
-func registerStartupHealthChecks(registry *health.Registry, geoipSvc *geoip.GeoIPService, blocklistSvc *blocklist.BlocklistService, cveSvc *cve.CVEService) {
+func registerStartupHealthChecks(registry *health.Registry, engineMgr *engine.EngineManager, geoipSvc *geoip.GeoIPService, blocklistSvc *blocklist.BlocklistService, cveSvc *cve.CVEService) {
+	engineMgr.RegisterHealthChecks(registry)
 	geoipSvc.RegisterHealthChecks(registry)
 	blocklistSvc.RegisterHealthChecks(registry)
 	cveSvc.RegisterHealthChecks(registry)
@@ -3043,7 +3044,7 @@ func initializeStartupServices(appConfig *config.AppConfig, paths *config.AppPat
 		services.cancelI2P()
 		return startupServices{}, err
 	}
-	registerStartupHealthChecks(services.healthRegistry, services.geoipSvc, services.blocklistSvc, services.cveSvc)
+	registerStartupHealthChecks(services.healthRegistry, services.engineMgr, services.geoipSvc, services.blocklistSvc, services.cveSvc)
 	return services, nil
 }
 
@@ -3133,14 +3134,58 @@ func initializeStartupLogging(serverConfig *config.AppConfig, runtimeConfig conf
 }
 
 type startupPreparation struct {
-	paths            *config.AppPaths
-	appName          string
-	updateManager    *maintenance.MaintenanceManager
-	updateAttempt    string
-	updateReadiness  *maintenance.UpdateReadinessWatchdog
-	stopReadiness    func()
-	auditFileMode    os.FileMode
-	preboundListener map[string]net.Listener
+	paths               *config.AppPaths
+	dnsCredentialImport map[string]string
+	appName             string
+	updateManager       *maintenance.MaintenanceManager
+	updateAttempt       string
+	updateReadiness     *maintenance.UpdateReadinessWatchdog
+	stopReadiness       func()
+	auditFileMode       os.FileMode
+	preboundListener    map[string]net.Listener
+}
+
+func readStartupDNSCredentials(configDir, configuredPath string) map[string]string {
+	if strings.TrimSpace(configuredPath) == "" {
+		return nil
+	}
+	credentials, warnPermissions, err := ssl.ReadRFC2136CredentialFile(configDir, configuredPath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "WARN: DNSUPDATE_TSIG_FILE %q %s; existing DNS credentials retained\n", configuredPath, err.Error())
+		return nil
+	}
+	if warnPermissions {
+		fmt.Fprintf(os.Stderr, "WARN: DNSUPDATE_TSIG_FILE %q is readable by group or others\n", configuredPath)
+	}
+	return credentials
+}
+
+func startupDNSCredentialImport(configDir string, appConfig *config.AppConfig, systemMode bool, earlyImport map[string]string) map[string]string {
+	if systemMode || appConfig == nil {
+		return earlyImport
+	}
+	return readStartupDNSCredentials(configDir, appConfig.Server.SSL.LetsEncrypt.DNSCredentials["DNSUPDATE_TSIG_FILE"])
+}
+
+func applyStartupDNSCredentialImport(appConfig *config.AppConfig, imported map[string]string) []string {
+	if appConfig == nil || len(imported) == 0 {
+		return nil
+	}
+	credentials := appConfig.Server.SSL.LetsEncrypt.DNSCredentials
+	if credentials == nil {
+		credentials = make(map[string]string)
+		appConfig.Server.SSL.LetsEncrypt.DNSCredentials = credentials
+	}
+	keys := make([]string, 0, len(imported))
+	for _, name := range []string{"DNSUPDATE_TSIG_KEY", "DNSUPDATE_TSIG_SECRET", "DNSUPDATE_TSIG_ALGORITHM", "DNSUPDATE_NAMESERVER"} {
+		value, ok := imported[name]
+		if !ok || (name == "DNSUPDATE_NAMESERVER" && strings.TrimSpace(credentials[name]) != "") || credentials[name] == value {
+			continue
+		}
+		credentials[name] = value
+		keys = append(keys, "ssl.letsencrypt.dns_credentials."+name)
+	}
+	return keys
 }
 
 type startupUpdatePhase struct {
@@ -3168,10 +3213,14 @@ func prepareStartupEnvironment(serverConfig *config.AppConfig, resolved resolved
 		}
 		return startupPreparation{}, err
 	}
+	var dnsCredentialImport map[string]string
+	if startedElevated {
+		dnsCredentialImport = readStartupDNSCredentials(paths.Config, resolved.peek.DNSKeyFile)
+	}
 	daemonizeStartup(testMode, options.daemon, options.runtimeConfig.DaemonSet, resolved.peek)
 	prebound := prebindStartupListeners(resolved.port, resolved.address, serverConfig.Server.SSL.Enabled, options.runtimeConfig.Listener)
 	dropStartupPrivileges(testMode, appName, paths)
-	return startupPreparation{paths: paths, appName: appName, updateManager: updatePhase.manager, updateAttempt: updatePhase.attempt,
+	return startupPreparation{paths: paths, dnsCredentialImport: dnsCredentialImport, appName: appName, updateManager: updatePhase.manager, updateAttempt: updatePhase.attempt,
 		updateReadiness: updatePhase.readiness,
 		stopReadiness:   updatePhase.stopReadiness, auditFileMode: auditFileMode, preboundListener: prebound}, nil
 }
@@ -3183,13 +3232,29 @@ type loadedStartupServer struct {
 	listeners  startupListeners
 }
 
-func loadStartupServer(configDir, dataDir string, runtimeConfig config.RuntimeConfig, address, port, baseURL, mode string, debug bool, logger **logging.AppLogger, auditFileMode os.FileMode, preboundListeners map[string]net.Listener) (loadedStartupServer, error) {
+func loadStartupServer(configDir, dataDir string, runtimeConfig config.RuntimeConfig, address, port, baseURL, mode string, debug bool, logger **logging.AppLogger, auditFileMode os.FileMode, preboundListeners map[string]net.Listener, dnsCredentialImport map[string]string) (loadedStartupServer, error) {
 	appConfig, configPath, mode, err := loadConfiguredServer(configDir, dataDir, runtimeConfig, address, port, baseURL, mode, debug)
 	if err != nil {
 		return loadedStartupServer{}, err
 	}
+	dnsCredentialImport = startupDNSCredentialImport(configDir, appConfig, startedElevated, dnsCredentialImport)
+	changedDNSKeys := applyStartupDNSCredentialImport(appConfig, dnsCredentialImport)
+	dnsImportPersisted := true
+	if len(changedDNSKeys) > 0 {
+		encryptionKeyWasUnset := appConfig.Server.Security.EncryptionKey == ""
+		if err := config.SaveAppConfig(appConfig, configPath); err != nil {
+			dnsImportPersisted = false
+			(*logger).Error("failed to persist imported RFC 2136 DNS credentials", map[string]interface{}{"error": err.Error()})
+		} else if encryptionKeyWasUnset && appConfig.Server.Security.EncryptionKey != "" {
+			changedDNSKeys = append(changedDNSKeys, "security.encryption_key")
+			sort.Strings(changedDNSKeys)
+		}
+	}
 	if err := configureServerLogger(logger, appConfig, auditFileMode); err != nil {
 		return loadedStartupServer{}, err
+	}
+	if len(changedDNSKeys) > 0 && dnsImportPersisted {
+		(*logger).Audit("config.updated", "system", "system", "", "success", map[string]interface{}{"changed_keys": changedDNSKeys, "source": "startup"})
 	}
 	return loadedStartupServer{appConfig: appConfig, configPath: configPath, mode: mode, listeners: configureStartupListeners(appConfig, preboundListeners)}, nil
 }
@@ -3431,7 +3496,7 @@ func (s *startupExecution) initializeLogging() error {
 func (s *startupExecution) loadServerAndServices() error {
 	options := s.options
 	loaded, err := loadStartupServer(options.configDir, options.dataDir, options.runtimeConfig, s.resolved.address,
-		s.resolved.port, options.baseURL, options.mode, options.debug, &s.logger, s.auditFileMode, s.preboundListeners)
+		s.resolved.port, options.baseURL, options.mode, options.debug, &s.logger, s.auditFileMode, s.preboundListeners, s.preparation.dnsCredentialImport)
 	if err != nil {
 		if errors.Is(err, config.ErrPrivatePath) {
 			fmt.Fprintf(os.Stderr, "vidveil: private path enforcement failed: %v\n", err)
@@ -4377,7 +4442,7 @@ func localUpdateHealthURL(listener net.Listener, useTLS bool) (string, error) {
 	if useTLS {
 		protocol = "https"
 	}
-	return protocol + "://" + net.JoinHostPort(host, strconv.Itoa(address.Port)) + "/server/healthz.json", nil
+	return protocol + "://" + net.JoinHostPort(host, strconv.Itoa(address.Port)) + "/server/healthz", nil
 }
 
 func probeLocalHealthEndpoint(ctx context.Context, listener net.Listener, useTLS bool, basePath string) error {

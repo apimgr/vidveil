@@ -31,7 +31,7 @@ func TestLibSQLTLSEndpointUsesNormalizedHostAndPort(t *testing.T) {
 	}
 }
 
-func TestLibSQLTLSConfigDefaultsToRequiredUnverifiedTLS(t *testing.T) {
+func TestLibSQLTLSConfigUsesSystemVerification(t *testing.T) {
 	configuration, err := libSQLTLSConfig("db.example.invalid", DatabaseConfig{})
 	if err != nil {
 		t.Fatalf("libSQLTLSConfig() error: %v", err)
@@ -39,45 +39,42 @@ func TestLibSQLTLSConfigDefaultsToRequiredUnverifiedTLS(t *testing.T) {
 	if configuration.MinVersion != tls.VersionTLS12 {
 		t.Fatalf("TLS minimum version = %d, want TLS 1.2", configuration.MinVersion)
 	}
-	if !configuration.InsecureSkipVerify {
-		t.Fatal("default require mode must leave the certificate unverified per AI.md")
+	if configuration.InsecureSkipVerify {
+		t.Fatal("libSQL TLS must verify the certificate with system roots")
 	}
 	if configuration.ServerName != "db.example.invalid" {
 		t.Fatalf("TLS server name = %q, want db.example.invalid", configuration.ServerName)
 	}
 }
 
-func TestLibSQLTLSConfigVerifiesCAAndUsesClientCertificate(t *testing.T) {
-	certificatePath, keyPath := writeTestClientCertificate(t)
+func TestLibSQLTLSConfigIgnoresDatabaseTLSSettings(t *testing.T) {
 	configuration, err := libSQLTLSConfig("db.example.invalid", DatabaseConfig{
-		SSLMode: "verify-full",
-		SSLCert: certificatePath,
-		SSLKey:  keyPath,
+		SSLMode: "disable",
+		SSLCA:   "missing-ca.pem",
+		SSLCert: "missing-client.pem",
+		SSLKey:  "missing-client.key",
 	})
 	if err != nil {
 		t.Fatalf("libSQLTLSConfig() error: %v", err)
 	}
-	if configuration.InsecureSkipVerify {
-		t.Fatal("verify-full mode must verify the certificate chain and hostname")
-	}
 	if configuration.RootCAs != nil {
 		t.Fatal("verify-full mode must use the system trust store for libSQL")
 	}
-	if len(configuration.Certificates) != 1 {
-		t.Fatalf("client certificates = %d, want 1", len(configuration.Certificates))
+	if len(configuration.Certificates) != 0 {
+		t.Fatalf("client certificates = %d, want none", len(configuration.Certificates))
 	}
 }
 
-func TestLibSQLTLSConfigVerifyCAModeChecksChainWithoutHostname(t *testing.T) {
-	configuration, err := libSQLTLSConfig("db.example.invalid", DatabaseConfig{SSLMode: "verify-ca"})
+func TestLibSQLTLSConfigIgnoresInvalidMode(t *testing.T) {
+	configuration, err := libSQLTLSConfig("db.example.invalid", DatabaseConfig{SSLMode: "invalid"})
 	if err != nil {
 		t.Fatalf("libSQLTLSConfig() error: %v", err)
 	}
-	if !configuration.InsecureSkipVerify || configuration.VerifyConnection == nil {
-		t.Fatal("verify-ca mode must check the chain while skipping hostname verification")
+	if configuration.InsecureSkipVerify || configuration.VerifyConnection != nil {
+		t.Fatal("libSQL TLS must use the standard system and hostname verification")
 	}
 	if configuration.RootCAs != nil {
-		t.Fatal("verify-ca mode must use the system trust store for libSQL")
+		t.Fatal("libSQL TLS must use the system trust store")
 	}
 }
 

@@ -8,8 +8,8 @@
 //  3. Strip internal IPs / filesystem paths from any string field.
 //  4. Truncate long fields (URL-like, message-like, stack-like, and a
 //     generic hard cap as a DOS backstop).
-//  5. Strip dev-only fields (JSON keys with a leading underscore, e.g.
-//     "_debug", "_internal_id") when running in production mode.
+//  5. Strip dev-only fields ("_debug", "_internal_id", or dev_only tags)
+//     when running in production mode.
 //
 // Stage 1 (allow-list fields) is satisfied by construction: every handler
 // in this codebase marshals a purpose-built response struct/map rather than
@@ -21,6 +21,7 @@ package outsan
 import (
 	"encoding/json"
 	"net/url"
+	"reflect"
 	"regexp"
 	"strings"
 )
@@ -83,6 +84,112 @@ func Sanitize(data interface{}, production bool) interface{} {
 	return walk("", tree, production)
 }
 
+// SanitizeValue applies the output pipeline to typed template data while
+// preserving named string types such as template.HTML and template.JS.
+func SanitizeValue(data any, production bool) any {
+	if data == nil {
+		return nil
+	}
+	value := sanitizeReflect(reflect.ValueOf(data), "", production)
+	if !value.IsValid() {
+		return nil
+	}
+	return value.Interface()
+}
+
+func sanitizeReflect(value reflect.Value, key string, production bool) reflect.Value {
+	if !value.IsValid() {
+		return value
+	}
+	switch value.Kind() {
+	case reflect.Interface:
+		if value.IsNil() {
+			return reflect.Zero(value.Type())
+		}
+		child := sanitizeReflect(value.Elem(), key, production)
+		result := reflect.New(value.Type()).Elem()
+		result.Set(child)
+		return result
+	case reflect.Pointer:
+		if value.IsNil() {
+			return reflect.Zero(value.Type())
+		}
+		child := sanitizeReflect(value.Elem(), key, production)
+		result := reflect.New(value.Type().Elem())
+		result.Elem().Set(child)
+		return result
+	case reflect.String:
+		result := reflect.New(value.Type()).Elem()
+		result.SetString(sanitizeString(key, value.String()))
+		return result
+	case reflect.Map:
+		if value.IsNil() {
+			return reflect.Zero(value.Type())
+		}
+		result := reflect.MakeMapWithSize(value.Type(), value.Len())
+		iterator := value.MapRange()
+		for iterator.Next() {
+			mapKey := iterator.Key()
+			fieldName := ""
+			if mapKey.Kind() == reflect.String {
+				fieldName = mapKey.String()
+				if production && isDevOnlyField(fieldName) {
+					continue
+				}
+			}
+			child := sanitizeReflect(iterator.Value(), fieldName, production)
+			result.SetMapIndex(mapKey, child)
+		}
+		return result
+	case reflect.Slice:
+		if value.IsNil() {
+			return reflect.Zero(value.Type())
+		}
+		result := reflect.MakeSlice(value.Type(), value.Len(), value.Len())
+		for index := 0; index < value.Len(); index++ {
+			result.Index(index).Set(sanitizeReflect(value.Index(index), key, production))
+		}
+		return result
+	case reflect.Array:
+		result := reflect.New(value.Type()).Elem()
+		for index := 0; index < value.Len(); index++ {
+			result.Index(index).Set(sanitizeReflect(value.Index(index), key, production))
+		}
+		return result
+	case reflect.Struct:
+		result := reflect.New(value.Type()).Elem()
+		result.Set(value)
+		for index := 0; index < value.NumField(); index++ {
+			field := value.Type().Field(index)
+			if field.PkgPath != "" || !result.Field(index).CanSet() {
+				continue
+			}
+			name := field.Name
+			if tag := field.Tag.Get("json"); tag != "" {
+				tagName := strings.Split(tag, ",")[0]
+				if tagName == "-" {
+					continue
+				}
+				if tagName != "" {
+					name = tagName
+				}
+			}
+			if production && (field.Tag.Get("dev_only") == "true" || isDevOnlyField(name)) {
+				result.Field(index).Set(reflect.Zero(result.Field(index).Type()))
+				continue
+			}
+			result.Field(index).Set(sanitizeReflect(value.Field(index), name, production))
+		}
+		return result
+	default:
+		return value
+	}
+}
+
+func isDevOnlyField(name string) bool {
+	return name == "_debug" || name == "_internal_id"
+}
+
 // RedactURL removes known-sensitive query parameters before a URL is written
 // to a log or other diagnostic output.
 func RedactURL(raw string) string {
@@ -104,7 +211,7 @@ func walk(key string, v interface{}, production bool) interface{} {
 		out := make(map[string]interface{}, len(val))
 		for k, child := range val {
 			// Stage 5: drop dev-only fields (leading underscore) in production.
-			if production && strings.HasPrefix(k, "_") {
+			if production && isDevOnlyField(k) {
 				continue
 			}
 			out[k] = walk(k, child, production)

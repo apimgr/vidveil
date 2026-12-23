@@ -39,6 +39,14 @@ func TestPrivacySignals_SecGPCHonored(t *testing.T) {
 	}
 }
 
+func TestPrivacySignals_SecGPCCanBeExplicitlyDisabled(t *testing.T) {
+	cfg := config.DefaultAppConfig()
+	cfg.Web.Headers.HonorSecGPC = false
+	if runPrivacySignals(cfg, map[string]string{"Sec-GPC": "1"}) {
+		t.Error("Sec-GPC: 1 must be ignored when web.headers.honor_sec_gpc is false")
+	}
+}
+
 func TestPrivacySignals_NoSignal(t *testing.T) {
 	cfg := config.DefaultAppConfig()
 	if runPrivacySignals(cfg, nil) {

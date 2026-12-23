@@ -278,7 +278,7 @@ func CheckPIDFile(pidPath string, binaryName string) (bool, int, error) {
 
 // WritePIDFile writes current process PID to file
 // Per AI.md PART 8
-func WritePIDFile(pidPath string, binaryName string) error {
+func WritePIDFile(pidPath string, binaryName string, startedElevated bool) error {
 	// Check for existing running instance first
 	running, existingPID, err := CheckPIDFile(pidPath, binaryName)
 	if err != nil {
@@ -300,9 +300,9 @@ func WritePIDFile(pidPath string, binaryName string) error {
 
 	// Write our PID
 	pid := os.Getpid()
-	filePerm := os.FileMode(0644)
-	if os.Getuid() != 0 {
-		filePerm = 0600
+	filePerm := os.FileMode(0600)
+	if startedElevated {
+		filePerm = 0644
 	}
 	return os.WriteFile(pidPath, []byte(strconv.Itoa(pid)), filePerm)
 }

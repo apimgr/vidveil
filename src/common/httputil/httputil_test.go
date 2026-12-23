@@ -148,6 +148,24 @@ func TestIsHttpToolGoHTTPClient(t *testing.T) {
 	}
 }
 
+func TestIsHttpToolAllAIMDSignatures(t *testing.T) {
+	userAgents := []string{
+		"xh/0.20.1", "hurl/4.3.0", "python-urllib/3.12", "python-httpx/0.27", "aiohttp/3.9", "urllib3/2.2",
+		"go-resty/2.12", "fasthttp", "reqwest/0.12", "ureq/2.9", "hyper/1.4", "undici", "superagent/9.0", "deno/1.45", "bun/1.1",
+		"okhttp/4.12", "apache-httpclient/5.3", "java/21", "guzzlehttp/7.8", "libwww-perl/6.77", "lwp-trivial/6.77", "faraday/2.10", "dart/3.4", "WindowsPowerShell/5.1",
+		"PostmanRuntime/7.42", "insomnia/10.1", "bruno-runtime/1.33", "k6/0.53",
+	}
+	for _, userAgent := range userAgents {
+		t.Run(userAgent, func(t *testing.T) {
+			r := httptest.NewRequest("GET", "/", nil)
+			r.Header.Set("User-Agent", userAgent)
+			if !IsHttpTool(r) {
+				t.Errorf("IsHttpTool() = false for AI.md HTTP tool %q", userAgent)
+			}
+		})
+	}
+}
+
 // A missing User-Agent header follows the browser HTML default.
 func TestIsHttpToolNoUA(t *testing.T) {
 	r := httptest.NewRequest("GET", "/", nil)

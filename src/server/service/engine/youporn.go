@@ -74,6 +74,9 @@ func parseYouPornCard(card *goquery.Selection, engine *YouPornEngine) (model.Vid
 		return model.VideoResult{}, false
 	}
 	img := card.Find("img.thumb-image").First()
+	if img.Length() == 0 {
+		img = card.Find("img").First()
+	}
 	views, viewsCount, rating := youPornMetrics(card)
 	duration, durationSeconds := parser.ParseDuration(parser.CleanText(card.Find(".video-duration").First().Text()))
 	downloadURL := parser.ExtractAttr(img, "data-video-url", "data-download", "data-mp4")
@@ -85,7 +88,7 @@ func parseYouPornCard(card *goquery.Selection, engine *YouPornEngine) (model.Vid
 	}
 	return model.VideoResult{
 		ID: GenerateResultID(videoURL, engine.Name()), URL: videoURL, Title: title,
-		Thumbnail:   resolveSourceURL(engine.baseURL, parser.ExtractAttr(img, "data-src", "data-thumb", "src")),
+		Thumbnail:   resultThumbnail(card, img, engine.baseURL),
 		PreviewURL:  resolveSourceURL(engine.baseURL, parser.ExtractAttr(img, "data-mediabook")),
 		DownloadURL: resolveSourceURL(engine.baseURL, downloadURL), Duration: duration,
 		DurationSeconds: durationSeconds, Views: views, ViewsCount: viewsCount, Rating: rating,

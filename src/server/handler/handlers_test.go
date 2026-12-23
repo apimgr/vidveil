@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -257,7 +258,7 @@ func TestSitemapXML(t *testing.T) {
 	if !strings.Contains(body, "<loc>") {
 		t.Error("SitemapXML should contain <loc> elements")
 	}
-	for _, expected := range []string{"/server/docs/swagger", "/server/docs/graphql", "/server/security/policy"} {
+	for _, expected := range []string{"/server/docs/swagger", "/server/docs/graphql", "/server/help/mcp", "/server/security/policy", "/server/security/thanks"} {
 		if !strings.Contains(body, expected) {
 			t.Errorf("SitemapXML should contain %q", expected)
 		}
@@ -290,8 +291,30 @@ func TestSitemapXMLHonorsConfig(t *testing.T) {
 	cfg.Server.SEO.Sitemap.MaxURLs = 1
 	rr = httptest.NewRecorder()
 	h.SitemapXML(rr, httptest.NewRequest("GET", "https://test.example.com/sitemap.xml", nil))
+	if !strings.Contains(rr.Body.String(), "<sitemapindex") || !strings.Contains(rr.Body.String(), "https://test.example.com/sitemap-1.xml") {
+		t.Fatalf("sitemap index is missing its first absolute child URL: %s", rr.Body.String())
+	}
+
+	rr = httptest.NewRecorder()
+	h.SitemapChildXML(rr, httptest.NewRequest("GET", "https://test.example.com/sitemap-1.xml", nil))
+	if got := rr.Code; got != http.StatusOK {
+		t.Fatalf("first child sitemap status = %d, want %d", got, http.StatusOK)
+	}
 	if got := strings.Count(rr.Body.String(), "<url>"); got != 1 {
-		t.Fatalf("sitemap URL count = %d, want 1", got)
+		t.Fatalf("first child sitemap URL count = %d, want 1", got)
+	}
+
+	rr = httptest.NewRecorder()
+	h.SitemapChildXML(rr, httptest.NewRequest("GET", "https://test.example.com/sitemap-13.xml", nil))
+	if got := rr.Code; got != http.StatusNotFound {
+		t.Fatalf("out-of-range child sitemap status = %d, want %d", got, http.StatusNotFound)
+	}
+
+	maxInt := int(^uint(0) >> 1)
+	rr = httptest.NewRecorder()
+	h.SitemapChildXML(rr, httptest.NewRequest("GET", "https://test.example.com/sitemap-"+strconv.Itoa(maxInt)+".xml", nil))
+	if got := rr.Code; got != http.StatusNotFound {
+		t.Fatalf("maximum integer child sitemap status = %d, want %d", got, http.StatusNotFound)
 	}
 }
 

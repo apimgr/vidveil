@@ -18,18 +18,31 @@ CHECK_IMAGE_REF="$1"
 CHECK_IMAGE_SUFFIX="$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
 CHECK_PACKAGE_CONTAINER="vidveil-${CHECK_IMAGE_SUFFIX}"
 CHECK_HEALTH_CONTAINER="vidveil-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
+CHECK_RUN_ID="${VIDVEIL_RUN_ID:-${CHECK_IMAGE_SUFFIX}}"
+CHECK_DEADLINE="$(($(date +%s) + ${CHECK_TIMEOUT:-300} + 60))"
+
+# shellcheck disable=SC2329
+cleanup() {
+  docker stop "$CHECK_HEALTH_CONTAINER" >/dev/null 2>&1 || true
+  docker rm -v "$CHECK_HEALTH_CONTAINER" >/dev/null 2>&1 || true
+}
+
+trap 'cleanup' EXIT INT TERM
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 if ! docker image inspect "$CHECK_IMAGE_REF" >/dev/null 2>&1; then
   docker pull "$CHECK_IMAGE_REF"
 fi
 
-docker run --rm --name "$CHECK_PACKAGE_CONTAINER" --entrypoint sh "$CHECK_IMAGE_REF" -c \
+docker run --rm --no-healthcheck --name "$CHECK_PACKAGE_CONTAINER" \
+  --label "owner=vidveil" --label "deadline=${CHECK_DEADLINE}" --label "run=${CHECK_RUN_ID}" \
+  --memory=2g --cpus=2 --cpu-shares=256 --entrypoint sh "$CHECK_IMAGE_REF" -c \
   'for c in bash curl tor i2pd tini; do command -v "$c" >/dev/null || exit 1; done; test -s /etc/ssl/certs/ca-certificates.crt; test -f /usr/share/zoneinfo/America/New_York'
 
-trap 'docker stop "$CHECK_HEALTH_CONTAINER" >/dev/null 2>&1 || true' EXIT
-docker run -d --rm --name "$CHECK_HEALTH_CONTAINER" "$CHECK_IMAGE_REF" >/dev/null
-trap 'exit 130' INT
-trap 'exit 143' TERM
+docker run -d --rm --no-healthcheck --name "$CHECK_HEALTH_CONTAINER" \
+  --label "owner=vidveil" --label "deadline=${CHECK_DEADLINE}" --label "run=${CHECK_RUN_ID}" \
+  --memory=2g --cpus=2 --cpu-shares=256 "$CHECK_IMAGE_REF" >/dev/null
 
 CHECK_OUTBOUND=false
 for CHECK_URL in https://check.torproject.org/ https://example.com/; do

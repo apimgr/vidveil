@@ -492,10 +492,10 @@ func externalThemeSelector(selector string) bool {
 func bareElementAllowed(parent, tag string) bool {
 	allowed := map[string]map[string]bool{
 		".site-footer": {"a": true},
-		".info-list":  {"dt": true, "dd": true},
-		".data-table": {"th": true, "td": true},
-		".toggle":     {"input": true, "label": true},
-		".code-block": {"pre": true},
+		".info-list":   {"dt": true, "dd": true},
+		".data-table":  {"th": true, "td": true},
+		".toggle":      {"input": true, "label": true},
+		".code-block":  {"pre": true},
 	}
 	for component, tags := range allowed {
 		if strings.Contains(parent, component) && tags[tag] {

@@ -4,6 +4,7 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"html/template"
 	"net/http"
@@ -669,6 +670,25 @@ func TestTrackingJavaScriptRequiresConsent(t *testing.T) {
 	h.TrackingJavaScript(allowed, req)
 	if allowed.Code != http.StatusOK || !strings.Contains(allowed.Header().Get("Content-Type"), "application/javascript") || !strings.Contains(allowed.Body.String(), "G-ABC123") {
 		t.Fatalf("tracking with consent: status=%d type=%q body=%q", allowed.Code, allowed.Header().Get("Content-Type"), allowed.Body.String())
+	}
+	optOut := httptest.NewRequest(http.MethodGet, "/server/tracking.js", nil)
+	optOut.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.QueryEscape(`{"analytics":true}`)})
+	optOut = optOut.WithContext(context.WithValue(optOut.Context(), GPCOptOutKey, true))
+	blockedByGPC := httptest.NewRecorder()
+	h.TrackingJavaScript(blockedByGPC, optOut)
+	if blockedByGPC.Code != http.StatusNotFound {
+		t.Fatalf("tracking with analytics consent and GPC: status=%d, want 404", blockedByGPC.Code)
+	}
+}
+
+func TestConsentSubmitHonorsGPCWithoutWritingConsentCookie(t *testing.T) {
+	request := httptest.NewRequest(http.MethodPost, "/server/consent", strings.NewReader("choice=accept"))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	request = request.WithContext(context.WithValue(request.Context(), GPCOptOutKey, true))
+	response := httptest.NewRecorder()
+	NewServerHandler(config.DefaultAppConfig()).ConsentSubmit(response, request)
+	if response.Code != http.StatusSeeOther || len(response.Result().Cookies()) != 0 {
+		t.Fatalf("GPC consent submission = status %d cookies %#v, want redirect without cookies", response.Code, response.Result().Cookies())
 	}
 }
 

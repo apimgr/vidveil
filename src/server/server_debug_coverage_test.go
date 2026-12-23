@@ -34,6 +34,9 @@ func TestDebugCommandLineRedactsArguments(t *testing.T) {
 	if got := recorder.Body.String(); got != "vidveil" {
 		t.Fatalf("command line output = %q, want binary name only", got)
 	}
+	if strings.Contains(recorder.Body.String(), "secret-value") {
+		t.Fatal("command line response exposed a process argument")
+	}
 }
 
 func TestDebugVarsRedactsCommandLineArguments(t *testing.T) {
@@ -47,12 +50,8 @@ func TestDebugVarsRedactsCommandLineArguments(t *testing.T) {
 	if err := json.Unmarshal(recorder.Body.Bytes(), &values); err != nil {
 		t.Fatalf("debug vars response is invalid JSON: %v", err)
 	}
-	var command []string
-	if err := json.Unmarshal(values["cmdline"], &command); err != nil {
-		t.Fatalf("debug vars cmdline is invalid: %v", err)
-	}
-	if len(command) != 1 || command[0] != "vidveil" {
-		t.Fatalf("debug vars cmdline = %#v, want binary name only", command)
+	if _, ok := values["cmdline"]; ok {
+		t.Fatal("debug vars response included the command line")
 	}
 	if strings.Contains(recorder.Body.String(), "secret-value") {
 		t.Fatal("debug vars response exposed a process argument")

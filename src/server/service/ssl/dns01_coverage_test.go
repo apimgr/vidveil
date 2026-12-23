@@ -308,3 +308,35 @@ func TestRFC2136NameserverWithoutPortUsesDNSDefault(t *testing.T) {
 		t.Fatalf("port-less nameserver update: %v", err)
 	}
 }
+
+func TestRFC2136DefaultsTSIGAlgorithmToSHA256(t *testing.T) {
+	secret := base64.StdEncoding.EncodeToString([]byte("0123456789abcdef0123456789abcdef"))
+	address, capture := startRFC2136TestServer(t, "127.0.0.1:0", secret, false)
+	credentials := map[string]string{
+		"DNSUPDATE_NAMESERVER":  address,
+		"DNSUPDATE_ZONES":       "example.org",
+		"DNSUPDATE_TSIG_KEY":    "acme.example.",
+		"DNSUPDATE_TSIG_SECRET": secret,
+	}
+	provider, err := buildDNSProvider("rfc2136", credentials)
+	if err != nil {
+		t.Fatalf("construct provider with default TSIG algorithm: %v", err)
+	}
+	challenge, ok := provider.(interface {
+		Present(string, string, string) error
+	})
+	if !ok {
+		t.Fatal("RFC2136 provider does not implement challenge lifecycle")
+	}
+	if err := challenge.Present("example.org", "default-algorithm", "default-algorithm-auth"); err != nil {
+		t.Fatalf("signed update with default TSIG algorithm: %v", err)
+	}
+	if _, ok := credentials["DNSUPDATE_TSIG_ALGORITHM"]; ok {
+		t.Fatal("provider construction modified the caller's credentials")
+	}
+	capture.mu.Lock()
+	defer capture.mu.Unlock()
+	if capture.signed != 1 || capture.badTSIG != 0 {
+		t.Fatalf("default algorithm update: signed=%d badTSIG=%d", capture.signed, capture.badTSIG)
+	}
+}

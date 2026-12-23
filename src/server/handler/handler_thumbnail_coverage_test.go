@@ -68,6 +68,32 @@ func TestCacheThumbnailReportsReplaceFailureAndRemovesTemporaryFile(t *testing.T
 	}
 }
 
+func TestThumbnailRefererUsesSourceOriginForProtectedCDNs(t *testing.T) {
+	tests := []struct {
+		name string
+		url  string
+		want string
+	}{
+		{name: "YouPorn CDN", url: "https://fi1-ph.ypncdn.com/thumb.jpg", want: "https://www.youporn.com/"},
+		{name: "Pornhub CDN", url: "https://cdn.phncdn.com/thumb.jpg", want: "https://www.pornhub.com/"},
+		{name: "Pornhub source", url: "https://www.pornhub.com/thumb.jpg", want: "https://www.pornhub.com/"},
+		{name: "xHamster CDN", url: "https://thumb.xhcdn.com/thumb.jpg", want: "https://xhamster.com/"},
+		{name: "xHamster source", url: "https://xhamster.com/thumb.jpg", want: "https://xhamster.com/"},
+		{name: "other source", url: "https://cdn.eporner.com/thumb.jpg", want: "https://cdn.eporner.com/"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			parsed, err := url.Parse(tt.url)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := thumbnailReferer(parsed); got != tt.want {
+				t.Fatalf("thumbnailReferer(%q) = %q, want %q", tt.url, got, tt.want)
+			}
+		})
+	}
+}
+
 // ── ProxyThumbnail — cache-hit path ──────────────────────────────────────────
 
 func TestProxyThumbnail_CacheHit_JPEG_Returns200(t *testing.T) {

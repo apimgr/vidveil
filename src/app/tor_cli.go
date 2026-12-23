@@ -30,22 +30,23 @@ import (
 	"github.com/apimgr/vidveil/src/server/service/system"
 )
 
-// errNoRunningServer is the exact message required by AI.md PART 31 for
-// every mutating tor subcommand when no running server can be reached.
-const errNoRunningServer = "Error: no running server detected — start the server first"
+const (
+	errNoRunningServer         = "Error: no running server detected — start the server first"
+	errNoRunningServerExitCode = 69
+)
 
 var errTorControlUnauthorized = errors.New("operator token missing or invalid")
 
 // handleTorCommand dispatches the `tor` CLI subcommands per AI.md PART 31:
 // --maintenance tor status | validate | restart | regenerate | vanity start | vanity stop | vanity apply | import-keys <path>
-func handleTorCommand(args []string, configDir, dataDir string) int {
+func handleTorCommand(args []string, configDir, dataDir string, serviceLanguage ...string) int {
 	args, yes, exitCode := prepareTorCommand(args)
 	if exitCode >= 0 {
 		return exitCode
 	}
 	if torCommandRequiresRunningServer(args) {
-		if _, ok := requireRunningServer(configDir, dataDir); !ok {
-			return 1
+		if _, ok := requireRunningServer(configDir, dataDir, serviceLanguage...); !ok {
+			return errNoRunningServerExitCode
 		}
 	}
 
@@ -277,6 +278,7 @@ Destructive actions prompt for confirmation unless --yes is supplied.
 Exit Codes:
   65 input is malformed or fails validation
   66 requested input or resource is missing
+  69 required server is unavailable
   77 operator token missing or invalid
   78 required configuration cannot be loaded
 `, binaryName, binaryName, binaryName, binaryName, binaryName, binaryName, binaryName, binaryName)
@@ -506,13 +508,17 @@ func serverReachable(addr string) bool {
 	return true
 }
 
-// requireRunningServer resolves the server address and enforces the
-// mandatory "no running server" exit-1 error for mutating tor subcommands
-// per AI.md PART 31.
-func requireRunningServer(configDir, dataDir string) (string, bool) {
+// requireRunningServer resolves the server address and reports an unavailable
+// server using the PART 31 localized error contract.
+func requireRunningServer(configDir, dataDir string, serviceLanguage ...string) (string, bool) {
 	addr := resolveServerAddr(configDir, dataDir)
 	if !serverReachable(addr) {
-		fmt.Fprintln(os.Stderr, errNoRunningServer)
+		language := ""
+		if len(serviceLanguage) > 0 {
+			language = serviceLanguage[0]
+		}
+		locale := cliOutputLocale(language, configDir, dataDir)
+		fmt.Fprintln(os.Stderr, serviceText(locale, "cli.tor.no_server"))
 		return "", false
 	}
 	return addr, true
@@ -652,7 +658,7 @@ func validateTorLiveConnection(configDir, dataDir, token string) int {
 func torRestart(configDir, dataDir, token string) int {
 	addr, ok := requireRunningServer(configDir, dataDir)
 	if !ok {
-		return 1
+		return errNoRunningServerExitCode
 	}
 
 	if _, err := torControlRequest(http.MethodPost, addr, "/server/tor/restart", token, nil); err != nil {
@@ -672,7 +678,7 @@ func torRegenerate(configDir, dataDir string, yes bool, token string) int {
 	}
 	addr, ok := requireRunningServer(configDir, dataDir)
 	if !ok {
-		return 1
+		return errNoRunningServerExitCode
 	}
 
 	data, err := torControlRequest(http.MethodPost, addr, "/server/tor/regenerate", token, map[string]bool{"confirm": true})
@@ -691,7 +697,7 @@ func torRegenerate(configDir, dataDir string, yes bool, token string) int {
 func torVanityStart(configDir, dataDir, token, prefix string, requestedWorkers ...int) int {
 	addr, ok := requireRunningServer(configDir, dataDir)
 	if !ok {
-		return 1
+		return errNoRunningServerExitCode
 	}
 
 	workers := 0
@@ -771,7 +777,7 @@ func torVanityApply(configDir, dataDir string, yes bool, token string, address .
 	}
 	addr, ok := requireRunningServer(configDir, dataDir)
 	if !ok {
-		return 1
+		return errNoRunningServerExitCode
 	}
 
 	wanted := ""
@@ -791,7 +797,7 @@ func torVanityApply(configDir, dataDir string, yes bool, token string, address .
 func torVanityStop(configDir, dataDir, token string) int {
 	addr, ok := requireRunningServer(configDir, dataDir)
 	if !ok {
-		return 1
+		return errNoRunningServerExitCode
 	}
 	data, err := torControlRequest(http.MethodPost, addr, "/server/tor/vanity/stop", token, nil)
 	if err != nil {
@@ -828,7 +834,7 @@ func torImportKeys(configDir, dataDir, keyPath string, yes bool, token string) i
 	}
 	addr, ok := requireRunningServer(configDir, dataDir)
 	if !ok {
-		return 1
+		return errNoRunningServerExitCode
 	}
 
 	data, err := torControlRequest(http.MethodPost, addr, "/server/tor/import-keys", token, map[string]interface{}{

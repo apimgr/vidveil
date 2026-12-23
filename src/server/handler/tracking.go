@@ -45,7 +45,7 @@ func (h *ServerHandler) privacyConfigForDisplay() config.PrivacyConfig {
 }
 
 func trackingAllowed(cfg config.TrackingConfig, r *http.Request) bool {
-	return trackingConfigured(cfg) && consentAnalyticsEnabled(r) && !urlvar.GlobalResolver().IsOverlayRequest(r)
+	return trackingConfigured(cfg) && consentAnalyticsEnabled(r) && !GPCOptOut(r) && !urlvar.GlobalResolver().IsOverlayRequest(r)
 }
 
 func trackingScriptMarkup(cfg config.TrackingConfig, r *http.Request) template.HTML {

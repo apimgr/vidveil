@@ -1750,14 +1750,14 @@ body[data-toast-position="bottom-left"] .toast-container {
     line-height: 1.6;
 }
 
-.modal-footer {
+.modal-actions {
     margin-block-start: var(--space-6);
     display: flex;
     gap: var(--space-4);
     justify-content: flex-end;
 }
 
-.modal-footer .btn {
+.modal-actions .btn {
     padding-block: var(--space-3);
     padding-inline: var(--space-6);
     border-radius: var(--radius-md);
@@ -1766,23 +1766,23 @@ body[data-toast-position="bottom-left"] .toast-container {
     transition: background-color var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
 }
 
-.modal-footer .btn-primary {
+.modal-actions .btn-primary {
     background: var(--color-primary);
     color: var(--color-bg);
     border: none;
 }
 
-.modal-footer .btn-primary:hover {
+.modal-actions .btn-primary:hover {
     background: color-mix(in srgb, var(--color-primary) 88%, var(--color-text));
 }
 
-.modal-footer .btn-secondary {
+.modal-actions .btn-secondary {
     background: var(--color-transparent);
     color: var(--color-muted);
     border: 1px solid var(--color-border);
 }
 
-.modal-footer .btn-secondary:hover {
+.modal-actions .btn-secondary:hover {
     border-color: var(--color-primary);
     color: var(--color-primary);
 }
@@ -2366,7 +2366,7 @@ dialog:target:not([open]) .modal-native-close {
     padding: var(--space-6);
 }
 
-.modal-dialog .modal-footer {
+.modal-dialog .modal-actions {
     display: flex;
     justify-content: flex-end;
     gap: var(--space-2);
@@ -4403,7 +4403,7 @@ dialog {
   padding: var(--space-4);
 }
 
-.modal-footer {
+.modal-actions {
   padding: var(--space-4);
   border-block-start: 1px solid var(--color-border);
   display: flex;

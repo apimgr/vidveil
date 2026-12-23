@@ -37,11 +37,13 @@ if ! command -v docker >/dev/null 2>&1; then
   exit 69
 fi
 DOCKER_TEST_SUFFIX="$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8)"
+VIDVEIL_RUN_ID="${VIDVEIL_RUN_ID:-${DOCKER_TEST_SUFFIX}}"
 DOCKER_TEST_CONTAINER="${DOCKER_PROJECT_NAME}-${DOCKER_TEST_SUFFIX}"
 DOCKER_MEM="${DOCKER_MEM:-6g}"
 DOCKER_CPUS="${DOCKER_CPUS:-2}"
 DOCKER_CPU_SHARES="${DOCKER_CPU_SHARES:-256}"
 DOCKER_TIMEOUT="${DOCKER_TIMEOUT:-3600}"
+DOCKER_DEADLINE="$(($(date +%s) + DOCKER_TIMEOUT + 60))"
 
 # Colors
 DOCKER_RED='\033[0;31m'
@@ -141,8 +143,8 @@ __docker_resource_matches_run() {
   local kind="$1" name="$2" label=""
   [ "${kind}" = container ] || return 1
   label=$(timeout -k 5 "${VIDVEIL_EXEC_TIMEOUT:-60}" docker inspect \
-    --format '{{ index .Config.Labels "vidveil.test-run" }}' "${name}" 2>/dev/null || true)
-  [ "${label}" = "${DOCKER_TEST_SUFFIX}" ]
+    --format '{{ index .Config.Labels "run" }}' "${name}" 2>/dev/null || true)
+  [ "${label}" = "${VIDVEIL_RUN_ID}" ]
 }
 trap __cleanup_docker_test_artifacts EXIT
 trap 'exit 130' INT
@@ -179,7 +181,7 @@ __docker_run() {
   printf '%s\n' "${container_name}" >>"${DOCKER_CONTAINER_REGISTRY}"
   timeout -k 30 "${DOCKER_TIMEOUT}" docker run --rm --no-healthcheck \
     --name "${container_name}" \
-    --label "vidveil.test-run=${DOCKER_TEST_SUFFIX}" \
+    --label "owner=${DOCKER_PROJECT_NAME}" --label "deadline=${DOCKER_DEADLINE}" --label "run=${VIDVEIL_RUN_ID}" \
     --memory="${DOCKER_MEM}" --cpus="${DOCKER_CPUS}" --cpu-shares="${DOCKER_CPU_SHARES}" \
     "$@"
 }
@@ -402,7 +404,7 @@ chmod 0755 "${DOCKER_BIN_DIR}"
 # shellcheck disable=SC2016
 timeout -k 30 "${DOCKER_TIMEOUT}" docker run --rm --no-healthcheck \
   --name "${DOCKER_BUILD_CONTAINER}" \
-  --label "vidveil.test-run=${DOCKER_TEST_SUFFIX}" \
+  --label "owner=${DOCKER_PROJECT_NAME}" --label "deadline=${DOCKER_DEADLINE}" --label "run=${VIDVEIL_RUN_ID}" \
   --memory="${DOCKER_MEM}" --cpus="${DOCKER_CPUS}" --cpu-shares="${DOCKER_CPU_SHARES}" \
   -v "${DOCKER_PROJECT_ROOT}:/app:ro" \
   -v "${DOCKER_PROJECT_TMP_DIR}:${DOCKER_PROJECT_TMP_DIR}" \
@@ -414,6 +416,7 @@ timeout -k 30 "${DOCKER_TIMEOUT}" docker run --rm --no-healthcheck \
   -e GOMODCACHE="${DOCKER_GO_CACHE}" \
   -e GOCACHE="${DOCKER_GO_BUILD}" \
   -e PROJECT_NAME="${DOCKER_PROJECT_NAME}" \
+  -e VIDVEIL_RUN_ID="${VIDVEIL_RUN_ID}" \
   -e BUILD_LDFLAGS="${DOCKER_BUILD_LDFLAGS}" -e CLI_LDFLAGS="${DOCKER_CLI_LDFLAGS}" \
   casjaysdev/go:latest sh -c 'set -eu; go mod download; go run ./src/specgen --check --output-dir "$RUN_DIR/generated-api"; \
     go build -buildvcs=false -gcflags "all=-N -l" -ldflags "$BUILD_LDFLAGS" -o "/build/$PROJECT_NAME" ./src; \
@@ -489,7 +492,7 @@ fi
 printf '%s\n' "${DOCKER_TEST_CONTAINER}" >>"${DOCKER_CONTAINER_REGISTRY}"
 timeout -k 30 "${DOCKER_TIMEOUT}" docker run -d --no-healthcheck \
   --name "${DOCKER_TEST_CONTAINER}" \
-  --label "vidveil.test-run=${DOCKER_TEST_SUFFIX}" \
+  --label "owner=${DOCKER_PROJECT_NAME}" --label "deadline=${DOCKER_DEADLINE}" --label "run=${VIDVEIL_RUN_ID}" \
   --memory="${DOCKER_MEM}" --cpus="${DOCKER_CPUS}" --cpu-shares="${DOCKER_CPU_SHARES}" \
   -v "${DOCKER_TEMP_DIR}":/app \
   -v "${DOCKER_TEMP_DIR}/config":/config \
@@ -711,7 +714,7 @@ __test_endpoint GET "/api/v1/engines.txt" "200" "Engines .txt extension"
 __test_endpoint GET "/api/v1/bangs.txt" "200" "Bangs .txt extension"
 __test_endpoint GET "/api/v1/stats.txt" "200" "Stats .txt extension"
 __test_endpoint GET "/server/healthz.txt" "200" "Health check .txt extension"
-__test_endpoint GET "/server/healthz.json" "200" "Health check .json extension"
+__test_endpoint GET "/server/healthz.json" "404" "Undocumented health .json suffix removed"
 
 # Step 10: Test well-known and static files
 __info "Testing well-known and static files..."
@@ -800,6 +803,7 @@ fi
 # Step 15: Test comprehensive content negotiation (PART 28 — ALL routes ALL headers)
 __info "Running comprehensive content negotiation tests..."
 EXEC_PREFIX="timeout -k 5 ${VIDVEIL_EXEC_TIMEOUT:-60} docker exec ${DOCKER_TEST_CONTAINER}" \
+  VIDVEIL_RUN_ID="${VIDVEIL_RUN_ID}" \
   BASE_URL="http://localhost:8080" \
   "${DOCKER_SCRIPT_DIR}/test_content_negotiation.sh" ||
   DOCKER_TESTS_FAILED=$((DOCKER_TESTS_FAILED + 1))

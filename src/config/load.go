@@ -97,7 +97,7 @@ func (f *runtimeCommandFlag) String() string {
 }
 
 func (f *runtimeCommandFlag) Set(value string) error {
-	enabled, err := strconv.ParseBool(value)
+	enabled, err := ParseBool(value, false)
 	if err != nil {
 		return err
 	}
@@ -123,7 +123,7 @@ type runtimeCommandSubflag struct {
 func (f *runtimeCommandSubflag) String() string { return "false" }
 
 func (f *runtimeCommandSubflag) Set(value string) error {
-	enabled, err := strconv.ParseBool(value)
+	enabled, err := ParseBool(value, false)
 	if err != nil {
 		return err
 	}
@@ -147,7 +147,7 @@ type runtimeHelpFlag struct {
 func (f *runtimeHelpFlag) String() string { return "false" }
 
 func (f *runtimeHelpFlag) Set(value string) error {
-	enabled, err := strconv.ParseBool(value)
+	enabled, err := ParseBool(value, false)
 	if err != nil {
 		return err
 	}

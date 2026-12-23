@@ -25,7 +25,6 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/binary"
-	"fmt"
 	"io"
 	"net/http"
 	"path/filepath"
@@ -46,10 +45,14 @@ import (
 
 // newCSRFMiddleware returns a middleware that implements the double-submit cookie
 // pattern for CSRF protection per AI.md PART 16 → CSRF Protection.
-func newCSRFMiddleware(cfg config.CSRFConfig, logger *logging.AppLogger, secretManager *secret.Manager) func(http.Handler) http.Handler {
+func newCSRFMiddleware(cfg config.CSRFConfig, logger *logging.AppLogger, secretManager *secret.Manager, renderers ...func(http.ResponseWriter, *http.Request, int, string, string)) func(http.Handler) http.Handler {
+	var renderErrorPage func(http.ResponseWriter, *http.Request, int, string, string)
+	if len(renderers) > 0 {
+		renderErrorPage = renderers[0]
+	}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			serveCSRFRequest(w, r, next, cfg, logger, secretManager)
+			serveCSRFRequest(w, r, next, cfg, logger, secretManager, renderErrorPage)
 		})
 	}
 }
@@ -61,7 +64,7 @@ type csrfCookieState struct {
 	secureCookie  bool
 }
 
-func serveCSRFRequest(w http.ResponseWriter, r *http.Request, next http.Handler, cfg config.CSRFConfig, logger *logging.AppLogger, secretManager *secret.Manager) {
+func serveCSRFRequest(w http.ResponseWriter, r *http.Request, next http.Handler, cfg config.CSRFConfig, logger *logging.AppLogger, secretManager *secret.Manager, renderErrorPage func(http.ResponseWriter, *http.Request, int, string, string)) {
 	if csrfRequestOutsideScope(r) {
 		next.ServeHTTP(w, r)
 		return
@@ -79,7 +82,7 @@ func serveCSRFRequest(w http.ResponseWriter, r *http.Request, next http.Handler,
 		writeCSRFInternalError(w, r)
 		return
 	}
-	if !csrfBypass(cfg, r) && !validateCSRFRequest(w, r, logger, state) {
+	if !csrfBypass(cfg, r) && !validateCSRFRequest(w, r, logger, state, renderErrorPage) {
 		return
 	}
 	token, ok := issueCSRFCookie(w, r, state)
@@ -123,22 +126,32 @@ func loadCSRFCookieState(r *http.Request, cfg config.CSRFConfig, secretManager *
 	return state, err
 }
 
-func validateCSRFRequest(w http.ResponseWriter, r *http.Request, logger *logging.AppLogger, state csrfCookieState) bool {
+func validateCSRFRequest(w http.ResponseWriter, r *http.Request, logger *logging.AppLogger, state csrfCookieState, renderErrorPage func(http.ResponseWriter, *http.Request, int, string, string)) bool {
 	authStart := time.Now()
 	if !state.valid {
 		authpad.Wait(authStart)
-		csrfDeny(w, r, "token_absent", r.URL.Path, logger)
+		csrfDeny(w, r, "token_absent", r.URL.Path, logger, renderErrorPage)
 		return false
 	}
-	submitted := r.Header.Get(csrfTokenHeaderName)
-	if submitted == "" {
+	submittedHeaders := []string{r.Header.Get(csrfTokenHeaderName), r.Header.Get(csrfXSRFTokenHeaderName)}
+	hasSubmittedHeader := false
+	validSubmittedToken := true
+	for _, submitted := range submittedHeaders {
+		if submitted == "" {
+			continue
+		}
+		hasSubmittedHeader = true
+		validSubmittedToken = csrfTokensMatch(submitted, state.existingToken) && validSubmittedToken
+	}
+	if !hasSubmittedHeader {
 		// FormTextValue parses multipart bodies itself; ParseForm first blocks its
 		// multipart fallback when the request query is empty.
-		submitted = httputil.FormTextValue(r, csrfTokenCookieName)
+		submitted := httputil.FormTextValue(r, csrfTokenCookieName)
+		validSubmittedToken = csrfTokensMatch(submitted, state.existingToken)
 	}
-	if !csrfTokensMatch(submitted, state.existingToken) {
+	if !validSubmittedToken {
 		authpad.Wait(authStart)
-		csrfDeny(w, r, "token_mismatch", r.URL.Path, logger)
+		csrfDeny(w, r, "token_mismatch", r.URL.Path, logger, renderErrorPage)
 		return false
 	}
 	authpad.Wait(authStart)
@@ -234,7 +247,7 @@ func csrfPathMatches(pattern, urlPath string) bool {
 
 // csrfDeny writes a 403 Forbidden with the canonical CSRF error body per PART 14
 // and logs the failure to the security log per AI.md PART 11.
-func csrfDeny(w http.ResponseWriter, r *http.Request, reason, endpoint string, logger *logging.AppLogger) {
+func csrfDeny(w http.ResponseWriter, r *http.Request, reason, endpoint string, logger *logging.AppLogger, renderers ...func(http.ResponseWriter, *http.Request, int, string, string)) {
 	if logger != nil {
 		clientIP := urlvar.ClientLogLabel(r)
 		logger.Security("security.csrf_failure", clientIP, map[string]interface{}{
@@ -244,37 +257,40 @@ func csrfDeny(w http.ResponseWriter, r *http.Request, reason, endpoint string, l
 		})
 	}
 	const message = "CSRF token validation failed"
-	accept := r.Header.Get("Accept")
-	// Per AI.md PART 16 → CSRF Protection: JSON only for API/Bearer-style
-	// clients; browser/frontend requests get content-negotiated text or HTML
-	// instead of a raw JSON body (no-JS-first, PART 16).
-	wantsJSON := strings.HasPrefix(r.URL.Path, "/api/") || strings.Contains(accept, "application/json")
-	if wantsJSON {
-		handler.WriteJSON(w, http.StatusForbidden, map[string]interface{}{
-			"ok":      false,
-			"error":   "CSRF_FAILED",
-			"message": message,
-		})
+	var renderErrorPage func(http.ResponseWriter, *http.Request, int, string, string)
+	if len(renderers) > 0 {
+		renderErrorPage = renderers[0]
+	}
+	if strings.Contains(r.Header.Get("Accept"), "text/html") && renderErrorPage != nil {
+		renderErrorPage(w, r, http.StatusForbidden, "Forbidden", message)
 		return
 	}
-	if strings.Contains(accept, "text/plain") {
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		w.WriteHeader(http.StatusForbidden)
-		_, _ = fmt.Fprintf(w, "403 Forbidden: %s\n", message)
+	if strings.Contains(r.Header.Get("Accept"), "text/plain") && !strings.Contains(r.Header.Get("Accept"), "application/json") {
+		http.Error(w, message, http.StatusForbidden)
 		return
 	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.WriteHeader(http.StatusForbidden)
-	_, _ = fmt.Fprintf(w, `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>403 Forbidden</title></head><body><h1>403 Forbidden</h1><p>%s</p></body></html>`, message)
+	handler.WriteJSON(w, http.StatusForbidden, map[string]interface{}{
+		"ok":      false,
+		"error":   "CSRF_FAILED",
+		"message": message,
+		"_debug": map[string]interface{}{
+			"check":          reason,
+			"endpoint":       endpoint,
+			"method":         r.Method,
+			"request_origin": r.Header.Get("Origin"),
+			"request_host":   r.Host,
+		},
+	})
 }
 
 const (
-	csrfTokenCookieName = "csrf_token"
-	csrfTokenHeaderName = "X-CSRF-Token"
-	csrfTokenBytes      = 64
-	csrfNonceBytes      = 32
-	csrfTokenEncodedLen = 86
-	csrfDomainSeparator = "csrf-v1\x00"
+	csrfTokenCookieName     = "csrf_token"
+	csrfTokenHeaderName     = "X-CSRF-Token"
+	csrfXSRFTokenHeaderName = "X-XSRF-Token"
+	csrfTokenBytes          = 64
+	csrfNonceBytes          = 32
+	csrfTokenEncodedLen     = 86
+	csrfDomainSeparator     = "csrf-v1\x00"
 )
 
 func csrfOwnerToken(r *http.Request) string {

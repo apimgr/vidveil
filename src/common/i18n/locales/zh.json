@@ -453,6 +453,7 @@
   "cli.tor.confirm_regenerate": "重新生成 onion 地址会永久使当前地址失效。继续吗？[y/N]：",
   "cli.tor.confirm_vanity_apply": "应用自定义地址会永久使当前地址失效。继续吗？[y/N]：",
   "cli.tor.confirmation_cancelled": "操作已取消；没有进行任何更改。",
+  "cli.tor.no_server": "Error: 未检测到正在运行的服务器；请先启动服务器",
   "cli.update.available": "有可用更新：{version}",
   "cli.update.available_notice": "CLI 更新 {version} 可用；运行 '{binary} --update yes' 进行安装。",
   "cli.update.available_plain": "有可用更新。",

@@ -453,6 +453,7 @@
   "cli.tor.confirm_regenerate": "onion アドレスを再生成すると現在のアドレスは永久に無効になります。続行しますか？ [y/N]: ",
   "cli.tor.confirm_vanity_apply": "カスタムアドレスを適用すると現在のアドレスは永久に無効になります。続行しますか？ [y/N]: ",
   "cli.tor.confirmation_cancelled": "操作をキャンセルしました。変更はありません。",
+  "cli.tor.no_server": "Error: 実行中のサーバーが見つかりません。先にサーバーを起動してください",
   "cli.update.available": "利用可能な更新: {version}",
   "cli.update.available_notice": "CLI 更新 {version} が利用可能です。インストールするには '{binary} --update yes' を実行してください。",
   "cli.update.available_plain": "利用可能な更新があります。",

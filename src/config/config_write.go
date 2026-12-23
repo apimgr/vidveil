@@ -55,6 +55,9 @@ func collectConfigSaveChanges(configPath string, plainRoot, plainSecrets map[str
 		if err := UnmarshalConfigYAML(currentData, baseline); err != nil {
 			return nil, nil, false, fmt.Errorf("decode current configuration before saving: %w", err)
 		}
+		if err := decryptLoadedConfigCredentials(baseline, false); err != nil {
+			return nil, nil, false, fmt.Errorf("decode existing encrypted settings before saving: %w", err)
+		}
 	}
 	baselineData, err := marshalYAML(baseline)
 	if err != nil {

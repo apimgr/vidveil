@@ -2,6 +2,7 @@
 package display
 
 import (
+	"errors"
 	"testing"
 )
 
@@ -398,74 +399,48 @@ func TestDetectPlatformDisplay_Linux_NoPanic(t *testing.T) {
 	_ = e.DisplayType
 }
 
-// ── detectMacOSDisplay — all three execution paths ────────────────────────────
+// ── detectMacOSDisplay — all execution paths ──────────────────────────────────
 // detectMacOSDisplay is defined in detect_unix.go (package display) so it can
 // be called directly from within-package tests on Linux.
 
-// TERM_PROGRAM set → graphical macOS session detected immediately.
-func TestDetectMacOSDisplay_TermProgramSet(t *testing.T) {
-	t.Setenv("TERM_PROGRAM", "iTerm.app")
-	t.Setenv("Apple_PubSub_Socket_Render", "")
+// A bundled process identifies a graphical macOS session immediately.
+func TestDetectMacOSDisplay_BundleIdentifierSet(t *testing.T) {
+	t.Setenv("__CFBundleIdentifier", "com.example.VidVeil")
 
 	e := &DisplayEnv{}
 	e.detectMacOSDisplay()
 
 	if e.DisplayType != "macos" {
-		t.Errorf("detectMacOSDisplay() TERM_PROGRAM set: DisplayType = %q, want macos", e.DisplayType)
+		t.Errorf("detectMacOSDisplay() bundle identifier set: DisplayType = %q, want macos", e.DisplayType)
 	}
 	if !e.HasDisplay {
-		t.Error("detectMacOSDisplay() TERM_PROGRAM set: HasDisplay = false, want true")
+		t.Error("detectMacOSDisplay() bundle identifier set: HasDisplay = false, want true")
 	}
 }
 
-// Apple_PubSub_Socket_Render set (and TERM_PROGRAM empty) → also detected as macOS graphical.
-func TestDetectMacOSDisplay_ApplePubSubSet(t *testing.T) {
-	t.Setenv("TERM_PROGRAM", "")
-	t.Setenv("Apple_PubSub_Socket_Render", "/private/tmp/com.apple.launchd.xxx/Render")
-
-	e := &DisplayEnv{}
-	e.detectMacOSDisplay()
-
-	if e.DisplayType != "macos" {
-		t.Errorf("detectMacOSDisplay() Apple_PubSub set: DisplayType = %q, want macos", e.DisplayType)
+func TestMacOSDisplayAvailable(t *testing.T) {
+	if !macOSDisplayAvailable([]byte("Aqua"), nil) {
+		t.Error("macOSDisplayAvailable(Aqua, nil) = false, want true")
 	}
-	if !e.HasDisplay {
-		t.Error("detectMacOSDisplay() Apple_PubSub set: HasDisplay = false, want true")
+	if macOSDisplayAvailable([]byte("Background"), nil) {
+		t.Error("macOSDisplayAvailable(Background, nil) = true, want false")
+	}
+	if macOSDisplayAvailable([]byte("Aqua"), errors.New("launchctl failed")) {
+		t.Error("macOSDisplayAvailable(Aqua, error) = true, want false")
 	}
 }
 
-// Neither env var set, IsSSH=true → no local display access (SSH into headless macOS).
-func TestDetectMacOSDisplay_SSHNoTermProgram(t *testing.T) {
-	t.Setenv("TERM_PROGRAM", "")
-	t.Setenv("Apple_PubSub_Socket_Render", "")
+// SSH takes precedence over a local macOS display signal.
+func TestDetectMacOSDisplay_SSH(t *testing.T) {
+	t.Setenv("__CFBundleIdentifier", "com.example.VidVeil")
 
 	e := &DisplayEnv{IsSSH: true}
 	e.detectMacOSDisplay()
 
 	if e.DisplayType != "none" {
-		t.Errorf("detectMacOSDisplay() SSH+no env: DisplayType = %q, want none", e.DisplayType)
+		t.Errorf("detectMacOSDisplay() SSH: DisplayType = %q, want none", e.DisplayType)
 	}
 	if e.HasDisplay {
-		t.Error("detectMacOSDisplay() SSH+no env: HasDisplay = true, want false")
-	}
-}
-
-// Neither env var set and not SSH → assume display available (console macOS session).
-func TestDetectMacOSDisplay_NoEnvNoSSH(t *testing.T) {
-	t.Setenv("TERM_PROGRAM", "")
-	t.Setenv("Apple_PubSub_Socket_Render", "")
-
-	e := &DisplayEnv{IsSSH: false}
-	e.detectMacOSDisplay()
-
-	wantType := "none"
-	if macOSUserGUIAvailable() {
-		wantType = "macos"
-	}
-	if e.DisplayType != wantType {
-		t.Errorf("detectMacOSDisplay() no-env+no-SSH: DisplayType = %q, want %s", e.DisplayType, wantType)
-	}
-	if e.HasDisplay != (wantType == "macos") {
-		t.Errorf("detectMacOSDisplay() no-env+no-SSH: HasDisplay = %t, want %t", e.HasDisplay, wantType == "macos")
+		t.Error("detectMacOSDisplay() SSH: HasDisplay = true, want false")
 	}
 }

@@ -674,3 +674,33 @@ func TestServer_GuestPreferenceAPIUsesCanonicalRoutesWithoutCSRF(t *testing.T) {
 		t.Errorf("preference API set unexpected cookies: %#v", cookies)
 	}
 }
+
+func TestCSRFMiddlewareIsLimitedToFrontendRoutes(t *testing.T) {
+	s := newTestServer(t)
+
+	frontend := httptest.NewRecorder()
+	s.router.ServeHTTP(frontend, httptest.NewRequest(http.MethodGet, "/age-verify", nil))
+	if frontend.Code != http.StatusOK {
+		t.Fatalf("GET /age-verify status = %d, want %d", frontend.Code, http.StatusOK)
+	}
+	frontendHasCSRF := false
+	for _, cookie := range frontend.Result().Cookies() {
+		frontendHasCSRF = frontendHasCSRF || cookie.Name == csrfTokenCookieName
+	}
+	if !frontendHasCSRF {
+		t.Fatal("frontend route did not receive a CSRF token")
+	}
+
+	api := httptest.NewRecorder()
+	apiRequest := httptest.NewRequest(http.MethodGet, "/api/v1/version", nil)
+	apiRequest.Header.Set("Accept", "application/json")
+	s.router.ServeHTTP(api, apiRequest)
+	if api.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/version status = %d, want %d", api.Code, http.StatusOK)
+	}
+	for _, cookie := range api.Result().Cookies() {
+		if cookie.Name == csrfTokenCookieName {
+			t.Fatal("API route received a CSRF token cookie")
+		}
+	}
+}

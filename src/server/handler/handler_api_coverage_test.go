@@ -17,6 +17,7 @@ import (
 
 	"github.com/apimgr/vidveil/src/config"
 	"github.com/apimgr/vidveil/src/server/service/engine"
+	"github.com/apimgr/vidveil/src/server/service/health"
 )
 
 // newAPITestHandler builds a SearchHandler with an empty EngineManager for API tests.
@@ -67,6 +68,40 @@ func TestAPISearch_WithPage_ReturnsJSON(t *testing.T) {
 	h.APISearch(w, r)
 	if w.Code != http.StatusOK {
 		t.Errorf("APISearch with page: status = %d, want 200", w.Code)
+	}
+}
+
+func TestAPISearch_LimitControlsPagination(t *testing.T) {
+	h := newAPITestHandler()
+	r := httptest.NewRequest(http.MethodGet, "/api/v1/search?q=test&limit=12", nil)
+	w := httptest.NewRecorder()
+	h.APISearch(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("APISearch with limit: status = %d, want 200: %s", w.Code, w.Body.String())
+	}
+	var response struct {
+		Pagination struct {
+			Limit int `json:"limit"`
+		} `json:"pagination"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode APISearch response: %v", err)
+	}
+	if response.Pagination.Limit != 12 {
+		t.Fatalf("APISearch pagination.limit = %d, want 12", response.Pagination.Limit)
+	}
+}
+
+func TestAPISearch_RejectsLimitOutsideRange(t *testing.T) {
+	h := newAPITestHandler()
+	r := httptest.NewRequest(http.MethodGet, "/api/v1/search?q=test&limit=251", nil)
+	w := httptest.NewRecorder()
+	h.APISearch(w, r)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("APISearch limit=251: status = %d, want 400", w.Code)
+	}
+	if !strings.Contains(w.Body.String(), `"field": "limit"`) {
+		t.Fatalf("APISearch limit=251: response lacks field detail: %s", w.Body.String())
 	}
 }
 
@@ -576,6 +611,82 @@ func TestAPIEngines_InitializedManager_PlainText(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Errorf("APIEngines plain text initialized: status = %d, want 200", rr.Code)
 	}
+}
+
+func TestEngineDetailEndpointsReadSharedHealthRegistry(t *testing.T) {
+	cfg := config.DefaultAppConfig()
+	manager := engine.NewEngineManager(cfg)
+	manager.InitializeEngines()
+	registry := health.NewRegistry()
+	manager.RegisterHealthChecks(registry)
+	registry.Refresh()
+	handler := NewSearchHandler(cfg, manager)
+	handler.SetHealthRegistry(registry)
+	name := manager.ListEngines()[0].Name
+	wantStatus, ok := registry.Status(engine.EngineHealthCheckKey(name))
+	if !ok {
+		t.Fatalf("health check for enabled engine %q was not registered", name)
+	}
+
+	listResponse := httptest.NewRecorder()
+	handler.APIEngines(listResponse, httptest.NewRequest(http.MethodGet, "/api/v1/engines", nil))
+	var listBody struct {
+		Data []struct {
+			Name        string `json:"name"`
+			CheckStatus string `json:"check_status"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(listResponse.Body.Bytes(), &listBody); err != nil {
+		t.Fatalf("decode engine list: %v", err)
+	}
+	if status := engineStatusByName(listBody.Data, name); status != wantStatus {
+		t.Fatalf("engine list check_status = %q, want registry status %q", status, wantStatus)
+	}
+
+	routeContext := chi.NewRouteContext()
+	routeContext.URLParams.Add("name", name)
+	detailRequest := httptest.NewRequest(http.MethodGet, "/api/v1/engines/"+name, nil)
+	detailRequest = detailRequest.WithContext(context.WithValue(detailRequest.Context(), chi.RouteCtxKey, routeContext))
+	detailResponse := httptest.NewRecorder()
+	handler.APIEngineDetails(detailResponse, detailRequest)
+	var detailBody struct {
+		Data struct {
+			CheckStatus string `json:"check_status"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(detailResponse.Body.Bytes(), &detailBody); err != nil {
+		t.Fatalf("decode engine detail: %v", err)
+	}
+	if detailBody.Data.CheckStatus != wantStatus {
+		t.Fatalf("engine detail check_status = %q, want registry status %q", detailBody.Data.CheckStatus, wantStatus)
+	}
+
+	healthResponse := httptest.NewRecorder()
+	handler.APIEngineHealth(healthResponse, httptest.NewRequest(http.MethodGet, "/api/v1/engines/health", nil))
+	var healthBody struct {
+		Data []struct {
+			Name        string `json:"name"`
+			CheckStatus string `json:"check_status"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(healthResponse.Body.Bytes(), &healthBody); err != nil {
+		t.Fatalf("decode engine health: %v", err)
+	}
+	if status := engineStatusByName(healthBody.Data, name); status != wantStatus {
+		t.Fatalf("engine health check_status = %q, want registry status %q", status, wantStatus)
+	}
+}
+
+func engineStatusByName(engines []struct {
+	Name        string `json:"name"`
+	CheckStatus string `json:"check_status"`
+}, name string) string {
+	for _, item := range engines {
+		if item.Name == name {
+			return item.CheckStatus
+		}
+	}
+	return ""
 }
 
 // ── APISearch — min_quality, min_duration, show_ai, preview_first params ─────

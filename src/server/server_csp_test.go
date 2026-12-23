@@ -94,3 +94,43 @@ func TestBuildCSPHeaderAllowsOnlyNarrowScriptOverrides(t *testing.T) {
 		})
 	}
 }
+
+func TestCSPNonceMiddlewareRewritesPolicyAndEveryRenderedTag(t *testing.T) {
+	s := &Server{appConfig: &config.AppConfig{Web: config.WebConfig{CSP: config.CSPConfig{
+		Enabled:           true,
+		ScriptSrcOverride: "'self' 'nonce-{request_nonce}'",
+		StyleSrcOverride:  "'self' 'nonce-{request_nonce}'",
+	}}}}
+	handler := s.securityHeadersMiddleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(`<script src="/app.js"></script><style>.test{}</style><script type="application/json">{}</script>`))
+	}))
+	nonces := make([]string, 0, 2)
+	for index := 0; index < 2; index++ {
+		response := httptest.NewRecorder()
+		request := httptest.NewRequest(http.MethodGet, "https://vidveil.example/", nil)
+		handler.ServeHTTP(response, request)
+		policy := response.Header().Get("Content-Security-Policy")
+		if strings.Contains(policy, "{request_nonce}") {
+			t.Fatalf("CSP placeholder was not replaced: %q", policy)
+		}
+		start := strings.Index(policy, "'nonce-")
+		if start < 0 {
+			t.Fatalf("CSP nonce is missing: %q", policy)
+		}
+		start += len("'nonce-")
+		end := strings.IndexByte(policy[start:], '\'')
+		if end < 0 {
+			t.Fatalf("CSP nonce is malformed: %q", policy)
+		}
+		nonce := policy[start : start+end]
+		body := response.Body.String()
+		if strings.Count(body, `nonce="`+nonce+`"`) != 3 {
+			t.Fatalf("rendered script/style nonce count = %d, want 3: %s", strings.Count(body, `nonce="`+nonce+`"`), body)
+		}
+		nonces = append(nonces, nonce)
+	}
+	if nonces[0] == nonces[1] {
+		t.Fatal("CSP nonce was reused across responses")
+	}
+}

@@ -453,8 +453,7 @@ func TestDetectDisplayEnvHeadlessMode(t *testing.T) {
 	// Clear all display-related env vars that could trigger GUI/TUI paths.
 	t.Setenv("DISPLAY", "")
 	t.Setenv("WAYLAND_DISPLAY", "")
-	t.Setenv("TERM_PROGRAM", "")
-	t.Setenv("Apple_PubSub_Socket_Render", "")
+	t.Setenv("__CFBundleIdentifier", "")
 	t.Setenv("SSH_CLIENT", "")
 	t.Setenv("SSH_TTY", "")
 

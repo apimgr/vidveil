@@ -95,6 +95,7 @@ DOCKER_TIMEOUT ?= 3600
 # (e.g. cross-compile with -e GOOS/-e GOARCH).
 GO_DOCKER_RUN = timeout -k 30 $(DOCKER_TIMEOUT) docker run --rm --no-healthcheck \
 	--name $(PROJECT_NAME)-$$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8) \
+	--label owner=$(PROJECT_NAME) --label deadline=$$(( $$(date +%s) + $(DOCKER_TIMEOUT) + 60 )) --label run=$(RUN_ID) \
 	--memory=$(DOCKER_MEM) --cpus=$(DOCKER_CPUS) --cpu-shares=$(DOCKER_CPU_SHARES) \
 	-v "$(PWD):/app" \
 	-v "$(PROJECT_TMP_DIR):$(PROJECT_TMP_DIR)" \
@@ -114,6 +115,7 @@ GO_DOCKER_RUN = timeout -k 30 $(DOCKER_TIMEOUT) docker run --rm --no-healthcheck
 GO_DOCKER = $(GO_DOCKER_RUN) casjaysdev/go:latest
 
 .DEFAULT_GOAL := help
+RUN_ID ?= $(shell head -c6 /dev/urandom | od -An -tx1 | tr -d ' \\n' | cut -c1-8)
 .PHONY: build test release docker clean help
 
 # =============================================================================
@@ -162,6 +164,8 @@ release:
 		done'; \
 	echo "$(VERSION)" > "$(RELDIR)/version.txt"; \
 	tar --exclude='.git' --exclude='.github' --exclude='.gitea' --exclude='.forgejo' --exclude='.ci-tmp' \
+		--exclude='.claude/settings.local.json' --exclude='.cursor/settings.json' \
+		--exclude='.windsurf/settings.json' --exclude='CLAUDE.local.md' \
 		--exclude='binaries' --exclude='releases' \
 		--exclude='*.tar.gz' \
 		-C "$(PWD)" -czf "$(RELDIR)/$(PROJECT_NAME)-$(VERSION)-source.tar.gz" .; \
@@ -223,6 +227,7 @@ docker:
 		image="$(REGISTRY):$(VERSION)"; \
 		suffix=$$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n'); \
 		container="$(PROJECT_NAME)-$$suffix"; \
+		deadline=$$(( $$(date +%s) + $(DOCKER_TIMEOUT) + 60 )); \
 		created=false; \
 		cleanup_image_check() { \
 			status=$$?; \
@@ -232,7 +237,7 @@ docker:
 					docker logs --tail 100 "$$container" 2>&1 | sed -E -e 's/((Admin )?[Tt]oken[^:]*: ).*/\1xxxxx/' -e 's/(Bearer[[:space:]]+)[^[:space:]]+/\1xxxxx/Ig' -e 's/((token|password|secret)[=:][[:space:]]*)[^[:space:],"]+/\1xxxxx/Ig' -e 's/(adm|own)_[A-Za-z0-9]+/xxxxx/g' >&2 || true; \
 				fi; \
 				docker stop "$$container" >/dev/null 2>&1 || true; \
-				docker rm "$$container" >/dev/null 2>&1 || true; \
+				docker rm -v "$$container" >/dev/null 2>&1 || true; \
 			fi; \
 			return "$$status"; \
 		}; \
@@ -240,8 +245,8 @@ docker:
 		trap 'exit 130' INT; \
 		trap 'exit 143' TERM; \
 		if docker container inspect "$$container" >/dev/null 2>&1; then echo "ERROR: refusing to replace existing container $$container" >&2; exit 73; fi; \
-		timeout -k 30 $(DOCKER_TIMEOUT) docker run --rm --no-healthcheck --name "$(PROJECT_NAME)-$$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" --memory=$(DOCKER_MEM) --cpus=$(DOCKER_CPUS) --cpu-shares=$(DOCKER_CPU_SHARES) --entrypoint sh "$$image" -c 'for c in bash curl tor i2pd tini; do command -v "$$c" || exit 1; done'; \
-		timeout -k 30 $(DOCKER_TIMEOUT) docker run -d --no-healthcheck --name "$$container" --label "vidveil.image-check=$$suffix" --memory=$(DOCKER_MEM) --cpus=$(DOCKER_CPUS) --cpu-shares=$(DOCKER_CPU_SHARES) "$$image" >/dev/null; \
+		timeout -k 30 $(DOCKER_TIMEOUT) docker run --rm --no-healthcheck --name "$(PROJECT_NAME)-$$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" --label "owner=$(PROJECT_NAME)" --label "deadline=$$deadline" --label "run=$(RUN_ID)" --memory=$(DOCKER_MEM) --cpus=$(DOCKER_CPUS) --cpu-shares=$(DOCKER_CPU_SHARES) --entrypoint sh "$$image" -c 'for c in bash curl tor i2pd tini; do command -v "$$c" || exit 1; done'; \
+		timeout -k 30 $(DOCKER_TIMEOUT) docker run -d --rm --no-healthcheck --name "$$container" --label "owner=$(PROJECT_NAME)" --label "deadline=$$deadline" --label "run=$(RUN_ID)" --label "vidveil.image-check=$$suffix" --memory=$(DOCKER_MEM) --cpus=$(DOCKER_CPUS) --cpu-shares=$(DOCKER_CPU_SHARES) "$$image" >/dev/null; \
 		created=true; \
 		outbound=false; \
 		for url in https://check.torproject.org/ https://example.com/; do \

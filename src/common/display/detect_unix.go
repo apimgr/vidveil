@@ -7,7 +7,9 @@ package display
 
 import (
 	"os"
+	"os/exec"
 	"runtime"
+	"strings"
 )
 
 // detectPlatformDisplay detects the display environment for Unix-like systems
@@ -52,11 +54,23 @@ func (e *DisplayEnv) detectMacOSDisplay() {
 		return
 	}
 
-	if os.Getenv("TERM_PROGRAM") != "" || os.Getenv("Apple_PubSub_Socket_Render") != "" || macOSUserGUIAvailable() {
+	if os.Getenv("__CFBundleIdentifier") != "" {
+		e.DisplayType = "macos"
+		e.HasDisplay = true
+		return
+	}
+
+	command := exec.Command("launchctl", "managername")
+	output, err := command.Output()
+	if macOSDisplayAvailable(output, err) {
 		e.DisplayType = "macos"
 		e.HasDisplay = true
 		return
 	}
 	e.DisplayType = "none"
 	e.HasDisplay = false
+}
+
+func macOSDisplayAvailable(output []byte, err error) bool {
+	return err == nil && strings.Contains(string(output), "Aqua")
 }

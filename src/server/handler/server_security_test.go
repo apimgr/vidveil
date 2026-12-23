@@ -28,6 +28,7 @@ import (
 	"github.com/apimgr/vidveil/src/paths"
 	"github.com/apimgr/vidveil/src/server/service/database"
 	"github.com/apimgr/vidveil/src/server/service/email"
+	"github.com/apimgr/vidveil/src/server/service/logging"
 	"github.com/apimgr/vidveil/src/server/service/pgp"
 	"github.com/apimgr/vidveil/src/server/service/secreport"
 	"github.com/apimgr/vidveil/src/server/service/secret"
@@ -41,6 +42,34 @@ func TestSanitizedSecurityReportErrorRedactsCredentials(t *testing.T) {
 	}
 	if !strings.Contains(got, "password=[REDACTED]") {
 		t.Fatalf("security report error did not retain a redacted diagnostic: %q", got)
+	}
+}
+
+func TestSecurityReportReceivedLogContainsNoResearcherPII(t *testing.T) {
+	cfg := config.DefaultAppConfig()
+	cfg.Server.Logs.Dir = t.TempDir()
+	cfg.Server.Logs.Security.Filename = filepath.Join(cfg.Server.Logs.Dir, "security.log")
+	logger, err := logging.NewAppLogger(cfg)
+	if err != nil {
+		t.Fatal("create security logger:", err)
+	}
+	h := NewServerHandler(cfg)
+	h.SetLogger(logger)
+	h.logSecurityReportReceived(h.securityReportReceivedDetails("sec_0123456789abcdef", true, "high", "video processor"))
+	logger.Close()
+	contents, err := os.ReadFile(cfg.Server.Logs.Security.Filename)
+	if err != nil {
+		t.Fatal("read security log:", err)
+	}
+	for _, forbidden := range []string{"192.0.2.123", "researcher@example.test", "ResearcherBrowser/1.0"} {
+		if strings.Contains(string(contents), forbidden) {
+			t.Fatalf("security report log contains researcher PII %q: %s", forbidden, contents)
+		}
+	}
+	for _, required := range []string{"security.report_received", "sec_0123456789abcdef", "notified=true", "severity=high", "component=other"} {
+		if !strings.Contains(string(contents), required) {
+			t.Errorf("security report log omits %q: %s", required, contents)
+		}
 	}
 }
 

@@ -205,7 +205,7 @@ func CheckPIDFile(pidPath string, binaryName string) (bool, int, error) {
 
 // WritePIDFile writes current process PID to file
 // Per AI.md PART 8
-func WritePIDFile(pidPath string, binaryName string) error {
+func WritePIDFile(pidPath string, binaryName string, startedElevated bool) error {
 	// Check for existing running instance first
 	running, existingPID, err := CheckPIDFile(pidPath, binaryName)
 	if err != nil {
@@ -221,9 +221,13 @@ func WritePIDFile(pidPath string, binaryName string) error {
 		return fmt.Errorf("creating pid directory: %w", err)
 	}
 
-	// Write our PID
+	// Write our PID with the mode selected from the startup privilege state.
+	filePerm := os.FileMode(0600)
+	if startedElevated {
+		filePerm = 0644
+	}
 	pid := os.Getpid()
-	return os.WriteFile(pidPath, []byte(strconv.Itoa(pid)), 0644)
+	return os.WriteFile(pidPath, []byte(strconv.Itoa(pid)), filePerm)
 }
 
 // RemovePIDFile removes PID file on shutdown

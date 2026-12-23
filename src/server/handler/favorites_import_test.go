@@ -212,6 +212,56 @@ func TestFavoritesJSONImportSkipsUnavailableAndFillsMissingMedia(t *testing.T) {
 	}
 }
 
+func TestFavoritesPageRefreshesMissingSavedMediaMetadata(t *testing.T) {
+	schema, err := database.NewSchemaManager(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = schema.Close() }()
+	if err := schema.EnsureSchema(); err != nil {
+		t.Fatal(err)
+	}
+	manager, err := apitoken.NewManager(schema.GetAppDatabase(), strings.Repeat("59", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newAPITestHandler()
+	h.SetDatabase(schema.GetAppDatabase())
+	h.SetOwnerTokenManager(manager)
+	owner, err := manager.IssuePrimary(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := schema.GetAppDatabase().Write(context.Background(), func(tx *sql.Tx) error {
+		_, err := tx.Exec(`INSERT INTO favorites (owner_id, visitor_id, url, title) VALUES (?, ?, ?, ?)`, owner.OwnerID, owner.OwnerID, "https://www.youporn.com/watch/42", "Saved video")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var fetched atomic.Int32
+	h.favoriteMetadataFetcher = func(_ context.Context, raw string) (importFavoriteEntry, bool) {
+		fetched.Add(1)
+		return importFavoriteEntry{URL: raw, Thumbnail: "https://cdn.youporn.com/thumb.jpg", PreviewURL: "https://cdn.youporn.com/preview.mp4"}, true
+	}
+	request := httptest.NewRequest(http.MethodGet, "/favorites", nil)
+	request.AddCookie(&http.Cookie{Name: apitoken.OwnerCookieName, Value: owner.Token})
+	response := httptest.NewRecorder()
+	h.FavoritesPage(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("favorites page status = %d, body = %s", response.Code, response.Body.String())
+	}
+	if got := fetched.Load(); got != 1 {
+		t.Fatalf("metadata fetches = %d, want 1", got)
+	}
+	var thumbnail, preview string
+	if err := schema.GetAppDatabase().QueryRow(`SELECT thumbnail, preview_url FROM favorites WHERE owner_id = ?`, owner.OwnerID).Scan(&thumbnail, &preview); err != nil {
+		t.Fatal(err)
+	}
+	if thumbnail != "https://cdn.youporn.com/thumb.jpg" || preview != "https://cdn.youporn.com/preview.mp4" {
+		t.Fatalf("saved media metadata = (%q, %q), want fetched thumbnail and preview", thumbnail, preview)
+	}
+}
+
 func TestImportFavoriteURLsUsesBoundedParallelFetchesAndPreservesOrder(t *testing.T) {
 	const urlCount = 32
 	h := &SearchHandler{}

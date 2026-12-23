@@ -20,6 +20,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/apimgr/vidveil/src/common/i18n"
 )
 
 // fakeTLSProvider is a minimal TLSProvider for exercising the serve wiring.
@@ -190,6 +192,25 @@ func TestHTTPRedirectHandler_CustomHTTPSPort(t *testing.T) {
 	loc := rr.Header().Get("Location")
 	if loc != "https://example.com:8443/" {
 		t.Fatalf("expected custom https port in target, got %q", loc)
+	}
+}
+
+func TestHTTPRedirectHandler_UnresolvedHostUsesLocalizedError(t *testing.T) {
+	t.Setenv("DOMAIN", "")
+	s := newTestServer(t)
+	h := s.httpRedirectHandler("443")
+	req := httptest.NewRequest(http.MethodGet, "http://", nil)
+	req.Host = ""
+	req.RemoteAddr = "203.0.113.10:12345"
+	req.Header.Set("Accept-Language", "es")
+	response := httptest.NewRecorder()
+	h.ServeHTTP(response, req)
+	if response.Code != http.StatusServiceUnavailable {
+		t.Fatalf("unresolved host status = %d, want %d", response.Code, http.StatusServiceUnavailable)
+	}
+	want := i18n.Translate(i18n.DetectLocale(req), "error.server")
+	if strings.TrimSpace(response.Body.String()) != want {
+		t.Fatalf("unresolved host body = %q, want localized %q", response.Body.String(), want)
 	}
 }
 

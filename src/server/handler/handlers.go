@@ -247,34 +247,35 @@ func getClientIP(r *http.Request) string {
 
 // SearchHandler holds dependencies for HTTP handlers
 type SearchHandler struct {
-	appConfig                *config.AppConfig
-	dataDir                  string
-	configDir                string
-	engineMgr                *engine.EngineManager
-	searchCache              cache.SearchResultCache
-	cacheDegraded            bool
-	rateLimitFallback        func() bool
-	metrics                  *ServerMetrics
-	torSvc                   TorStatusChecker
-	i2pSvc                   I2PStatusChecker
-	geoipSvc                 GeoIPChecker
-	secretsMgr               *secret.Manager
-	store                    *database.AppDatabase
-	healthRegistry           *health.Registry
-	healthSnapshotMu         sync.RWMutex
-	healthSnapshot           *healthResponseSnapshot
-	maintenanceStatus        atomic.Pointer[maintenance.MaintenanceStatus]
-	tokenManager             *apitoken.Manager
-	ownerAudit               OwnerTokenAuditLogger
-	ownerTokenDelivery       func(http.ResponseWriter, *http.Request, string)
-	ownerTokenImportDelivery func(http.ResponseWriter, *http.Request, string)
-	favoriteMetadataFetcher  func(context.Context, string) (importFavoriteEntry, bool)
-	sched                    SchedulerHealth
-	recentSearchMu           sync.Mutex
-	recentSearches           []recentSearch
-	cliVersionsMu            sync.Mutex
-	cliVersionsSig           string
-	cliVersionsCache         map[string]cliBinarySnapshot
+	appConfig                 *config.AppConfig
+	dataDir                   string
+	configDir                 string
+	engineMgr                 *engine.EngineManager
+	searchCache               cache.SearchResultCache
+	cacheDegraded             bool
+	rateLimitFallback         func() bool
+	metrics                   *ServerMetrics
+	torSvc                    TorStatusChecker
+	i2pSvc                    I2PStatusChecker
+	geoipSvc                  GeoIPChecker
+	secretsMgr                *secret.Manager
+	store                     *database.AppDatabase
+	healthRegistry            *health.Registry
+	healthSnapshotMu          sync.RWMutex
+	healthSnapshot            *healthResponseSnapshot
+	maintenanceStatus         atomic.Pointer[maintenance.MaintenanceStatus]
+	tokenManager              *apitoken.Manager
+	ownerAudit                OwnerTokenAuditLogger
+	ownerTokenDelivery        func(http.ResponseWriter, *http.Request, string)
+	ownerTokenImportDelivery  func(http.ResponseWriter, *http.Request, string)
+	favoriteMetadataFetcher   func(context.Context, string) (importFavoriteEntry, bool)
+	sched                     SchedulerHealth
+	recentSearchMu            sync.Mutex
+	recentSearches            []recentSearch
+	recentSearchFeedCreatedAt time.Time
+	cliVersionsMu             sync.Mutex
+	cliVersionsSig            string
+	cliVersionsCache          map[string]cliBinarySnapshot
 }
 
 func (h *SearchHandler) SetMaintenanceStatus(status *maintenance.MaintenanceStatus) {
@@ -349,10 +350,11 @@ func NewSearchHandler(appConfig *config.AppConfig, engineMgr *engine.EngineManag
 	searchCache, cacheDegraded := newSearchResultCache(appConfig.Server.Cache, appConfig.Runtime.ConfigDir)
 
 	return &SearchHandler{
-		appConfig:     appConfig,
-		engineMgr:     engineMgr,
-		searchCache:   searchCache,
-		cacheDegraded: cacheDegraded,
+		appConfig:                 appConfig,
+		engineMgr:                 engineMgr,
+		searchCache:               searchCache,
+		cacheDegraded:             cacheDegraded,
+		recentSearchFeedCreatedAt: time.Now().UTC().Truncate(time.Second),
 	}
 }
 
@@ -753,8 +755,8 @@ var proxyHostSuffixes = []string{
 	"pornerbros.com", "pornflip.com", "pornhat.com", "pornhd.com", "pornhub.com",
 	"pornmd.com", "pornone.com", "porntop.com", "porntrex.com", "porntube.com", "rdtcdn.com",
 	"redtube.com", "sunporno.com", "tnaflix.com", "tube8.com", "tubegalore.com",
-	"txxx.com", "vjav.com", "xbabe.com", "xhamster.com", "xnxx-cdn.com", "xnxx.com",
-	"xvideos-cdn.com", "xvideos.com", "phncdn.com",
+	"txxx.com", "vjav.com", "xbabe.com", "xhcdn.com", "xhamster.com", "xnxx-cdn.com", "xnxx.com",
+	"xvideos-cdn.com", "xvideos.com", "ypncdn.com", "phncdn.com",
 	"xxxymovies.com", "youjizz.com", "youporn.com",
 }
 
@@ -937,7 +939,7 @@ func (h *SearchHandler) MaintenanceModeMiddleware(next http.Handler) http.Handle
 }
 
 func maintenanceExemptPath(path, apiBase string) bool {
-	return path == "/healthz" || path == "/server/healthz" || path == "/server/healthz.json" || path == "/server/healthz.txt" ||
+	return path == "/healthz" || path == "/server/healthz" || path == "/server/healthz.txt" ||
 		path == apiBase+"/server/healthz" || path == "/api/healthz" || path == "/version" || path == apiBase+"/version" ||
 		strings.HasPrefix(path, "/static/") || strings.HasPrefix(path, "/branding/") || path == "/sw.js" || path == "/manifest.json"
 }
@@ -1162,7 +1164,7 @@ func (h *SearchHandler) AnnouncementDismiss(w http.ResponseWriter, r *http.Reque
 	}
 
 	id := strings.TrimSpace(httputil.PostFormTextValue(r, "id"))
-	if id != "" {
+	if id != "" && !GPCOptOut(r) {
 		dismissed := dismissedAnnouncementIDs(r)
 		if dismissed == nil {
 			dismissed = make(map[string]bool)
@@ -1937,7 +1939,9 @@ func (h *SearchHandler) getRequestOpenNewTab(r *http.Request) bool {
 func (h *SearchHandler) getRequestPreviewFirst(w http.ResponseWriter, r *http.Request) bool {
 	if v := httputil.QueryTextValue(r, "preview_first"); v == "0" || v == "1" {
 		previewFirst := v == "1"
-		http.SetCookie(w, newSecureCookie(previewFirstCookieName, v, "/", 365*24*60*60, urlvar.SecureCookieRequest(r)))
+		if !GPCOptOut(r) {
+			http.SetCookie(w, newSecureCookie(previewFirstCookieName, v, "/", 365*24*60*60, urlvar.SecureCookieRequest(r)))
+		}
 		return previewFirst
 	}
 	return requestPreviewFirst(r)
@@ -2095,7 +2099,7 @@ func (h *SearchHandler) applyEngineSelectionPreferences(w http.ResponseWriter, r
 	if r.PostForm.Get("engines_selection_set") != "1" {
 		return true
 	}
-	if !preferencesConsentForWrite(r, r.PostForm) {
+	if GPCOptOut(r) || !preferencesConsentForWrite(r, r.PostForm) {
 		result.ConsentRequired = true
 		result.Ignored = append(result.Ignored, "engines")
 		return true
@@ -2622,18 +2626,9 @@ func getAPIResponseFormat(r *http.Request) string {
 		return "text"
 	}
 
-	// 3. Check if non-interactive client (CLI tools like curl, wget)
-	// Per AI.md PART 14: CLI Tool column shows "Text"
-	ua := strings.ToLower(r.Header.Get("User-Agent"))
-	cliTools := []string{
-		"curl/", "wget/", "httpie/",
-		"libcurl/", "python-requests/",
-		"go-http-client/", "axios/", "node-fetch/",
-	}
-	for _, tool := range cliTools {
-		if strings.Contains(ua, tool) {
-			return "text"
-		}
+	// 3. HTTP tools need preformatted text; text browsers get the no-JS text variant.
+	if isHttpTool(r) || isTextBrowser(r) {
+		return "text"
 	}
 
 	// 4. Default to JSON for API routes (browsers, API clients)
@@ -4159,6 +4154,9 @@ func (h *SearchHandler) parseHealthzTemplate(lang string, r *http.Request) (*tem
 }
 
 func writeHealthzTemplate(w http.ResponseWriter, r *http.Request, httpStatus int, tmpl *template.Template, data HealthzHTMLData) {
+	if sanitized, ok := sanitizePublicTemplateData(data).(HealthzHTMLData); ok {
+		data = sanitized
+	}
 	// Buffer template output to prevent proxy truncation issues
 	var buf bytes.Buffer
 	healthTemplate := "healthz"
@@ -4885,6 +4883,16 @@ type sitemapXMLDocument struct {
 	URLItems []sitemapURLEntry `xml:"url"`
 }
 
+type sitemapIndexEntry struct {
+	Loc string `xml:"loc"`
+}
+
+type sitemapIndexDocument struct {
+	XMLName xml.Name            `xml:"sitemapindex"`
+	XMLNS   string              `xml:"xmlns,attr"`
+	Entries []sitemapIndexEntry `xml:"sitemap"`
+}
+
 // SitemapXML returns sitemap.xml per AI.md PART 16.
 func (h *SearchHandler) SitemapXML(w http.ResponseWriter, r *http.Request) {
 	appConfig := h.appConfig
@@ -4895,8 +4903,25 @@ func (h *SearchHandler) SitemapXML(w http.ResponseWriter, r *http.Request) {
 	if sitemapConfig.MaxURLs < 1 || sitemapConfig.MaxURLs > 50000 {
 		sitemapConfig.MaxURLs = 50000
 	}
-	doc := h.buildSitemapDocument(r, appConfig, sitemapConfig)
-	data, err := xml.Marshal(doc)
+	pages := sitemapPages(appConfig)
+	if len(pages) > sitemapConfig.MaxURLs {
+		doc := sitemapIndexDocument{XMLNS: "http://www.sitemaps.org/schemas/sitemap/0.9"}
+		for start, index := 0, 1; start < len(pages); start, index = start+sitemapConfig.MaxURLs, index+1 {
+			location, ok := urlvar.BuildAbsoluteURL(r, fmt.Sprintf("/sitemap-%d.xml", index))
+			if ok {
+				doc.Entries = append(doc.Entries, sitemapIndexEntry{Loc: location})
+			}
+		}
+		data, err := xml.Marshal(sanitizePublicTemplateData(doc))
+		if err != nil {
+			http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.server"), http.StatusInternalServerError)
+			return
+		}
+		h.writeSitemapXML(w, data)
+		return
+	}
+	doc := h.buildSitemapDocument(r, appConfig, sitemapConfig, pages)
+	data, err := xml.Marshal(sanitizePublicTemplateData(doc))
 	if err != nil {
 		http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.server"), http.StatusInternalServerError)
 		return
@@ -4904,32 +4929,69 @@ func (h *SearchHandler) SitemapXML(w http.ResponseWriter, r *http.Request) {
 	h.writeSitemapXML(w, data)
 }
 
-func sitemapPages(appConfig *config.AppConfig, maxURLs int) []sitemapPage {
+// SitemapChildXML returns 404 until the public sitemap exceeds its configured limit.
+func (h *SearchHandler) SitemapChildXML(w http.ResponseWriter, r *http.Request) {
+	appConfig := h.appConfig
+	if appConfig == nil {
+		appConfig = config.DefaultAppConfig()
+	}
+	sitemapConfig := appConfig.Server.SEO.Sitemap
+	if sitemapConfig.MaxURLs < 1 || sitemapConfig.MaxURLs > 50000 {
+		sitemapConfig.MaxURLs = 50000
+	}
+	pageNumber, err := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/sitemap-"), ".xml"))
+	pages := sitemapPages(appConfig)
+	if err != nil || pageNumber < 1 || len(pages) <= sitemapConfig.MaxURLs {
+		http.NotFound(w, r)
+		return
+	}
+	pageCount := len(pages) / sitemapConfig.MaxURLs
+	if len(pages)%sitemapConfig.MaxURLs != 0 {
+		pageCount++
+	}
+	if pageNumber > pageCount {
+		http.NotFound(w, r)
+		return
+	}
+	start := (pageNumber - 1) * sitemapConfig.MaxURLs
+	pageSize := len(pages) - start
+	if pageSize > sitemapConfig.MaxURLs {
+		pageSize = sitemapConfig.MaxURLs
+	}
+	doc := h.buildSitemapDocument(r, appConfig, sitemapConfig, pages[start:start+pageSize])
+	data, err := xml.Marshal(sanitizePublicTemplateData(doc))
+	if err != nil {
+		http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.server"), http.StatusInternalServerError)
+		return
+	}
+	h.writeSitemapXML(w, data)
+}
+
+func sitemapPages(appConfig *config.AppConfig) []sitemapPage {
 	pages := []sitemapPage{
 		{path: "/", changefreq: "daily", priority: "1.0"},
 		{path: "/server/about", changefreq: "weekly", priority: "0.8"},
 		{path: "/server/privacy", changefreq: "weekly", priority: "0.8"},
 		{path: "/server/dpo", changefreq: "weekly", priority: "0.8"},
 		{path: "/server/help", changefreq: "weekly", priority: "0.8"},
+		{path: "/server/help/mcp", changefreq: "weekly", priority: "0.8"},
 		{path: "/server/terms", changefreq: "weekly", priority: "0.8"},
 		{path: "/server/security", changefreq: "weekly", priority: "0.8"},
 		{path: "/server/security/policy", changefreq: "weekly", priority: "0.8"},
+		{path: "/server/security/thanks", changefreq: "weekly", priority: "0.8"},
 		{path: "/server/docs/swagger", changefreq: "weekly", priority: "0.7"},
 		{path: "/server/docs/graphql", changefreq: "weekly", priority: "0.7"},
 	}
 	allowed := pages[:0]
 	for _, page := range pages {
-		if !isRegisteredHubPage(page.path, appConfig) && robotsAllowsPath(page.path, appConfig.Web.Robots) {
+		if !isPersonalizedHubPage(page.path, appConfig) && robotsAllowsPath(page.path, appConfig.Web.Robots) {
 			allowed = append(allowed, page)
 		}
-	}
-	if len(allowed) > maxURLs {
-		allowed = allowed[:maxURLs]
 	}
 	return allowed
 }
 
-func (h *SearchHandler) buildSitemapDocument(r *http.Request, appConfig *config.AppConfig, sitemapConfig config.SEOSitemapConfig) sitemapXMLDocument {
+func (h *SearchHandler) buildSitemapDocument(r *http.Request, appConfig *config.AppConfig, sitemapConfig config.SEOSitemapConfig, pages []sitemapPage) sitemapXMLDocument {
 	doc := sitemapXMLDocument{XMLNS: "http://www.sitemaps.org/schemas/sitemap/0.9"}
 	if sitemapConfig.IncludeImages {
 		doc.ImageNS = "http://www.google.com/schemas/sitemap-image/1.1"
@@ -4937,7 +4999,7 @@ func (h *SearchHandler) buildSitemapDocument(r *http.Request, appConfig *config.
 	if _, ok := urlvar.BuildAbsoluteURL(r, ""); !ok {
 		return doc
 	}
-	for _, page := range sitemapPages(appConfig, sitemapConfig.MaxURLs) {
+	for _, page := range pages {
 		location, ok := urlvar.BuildAbsoluteURL(r, page.path)
 		if !ok {
 			continue
@@ -5070,6 +5132,18 @@ func (h *SearchHandler) parseAPISearchRequest(w http.ResponseWriter, r *http.Req
 	state.sessionID = httputil.QueryTextValue(r, "session")
 	if count, err := strconv.Atoi(h.getRequestResultsPerPage(r)); err == nil {
 		state.resultsPerPage = count
+	}
+	if values, present := r.URL.Query()["limit"]; present {
+		if len(values) != 1 {
+			h.jsonErrorDetails(w, "Limit must be an integer from 1 through 250", CodeValidation, http.StatusBadRequest, map[string]interface{}{"field": "limit", "rule": "range"})
+			return state, false
+		}
+		limit, err := strconv.Atoi(values[0])
+		if err != nil || limit < 1 || limit > 250 {
+			h.jsonErrorDetails(w, "Limit must be an integer from 1 through 250", CodeValidation, http.StatusBadRequest, map[string]interface{}{"field": "limit", "rule": "range"})
+			return state, false
+		}
+		state.resultsPerPage = limit
 	}
 	return state, true
 }
@@ -5506,6 +5580,11 @@ func (h *SearchHandler) APIEngines(w http.ResponseWriter, r *http.Request) {
 	format := detectResponseFormat(r)
 
 	engines := h.engineMgr.ListEngines()
+	for index := range engines {
+		if h.healthRegistry != nil {
+			engines[index].CheckStatus, _ = h.healthRegistry.Status(engine.EngineHealthCheckKey(engines[index].Name))
+		}
+	}
 
 	// Plain text format
 	if format == "text/plain" {
@@ -5517,7 +5596,7 @@ func (h *SearchHandler) APIEngines(w http.ResponseWriter, r *http.Request) {
 			if !e.Enabled {
 				status = "disabled"
 			}
-			_, _ = fmt.Fprintf(w, "%s (%s) - tier %d [%s]\n", e.Name, e.DisplayName, e.Tier, status)
+			_, _ = fmt.Fprintf(w, "%s (%s) - tier %d [%s] [health: %s]\n", e.Name, e.DisplayName, e.Tier, status, e.CheckStatus)
 		}
 		return
 	}
@@ -5541,6 +5620,10 @@ func (h *SearchHandler) APIEngineDetails(w http.ResponseWriter, r *http.Request)
 	}
 
 	caps := eng.Capabilities()
+	checkStatus := ""
+	if h.healthRegistry != nil {
+		checkStatus, _ = h.healthRegistry.Status(engine.EngineHealthCheckKey(eng.Name()))
+	}
 
 	// Plain text format
 	if format == "text/plain" {
@@ -5550,6 +5633,7 @@ func (h *SearchHandler) APIEngineDetails(w http.ResponseWriter, r *http.Request)
 		_, _ = fmt.Fprintf(w, "display_name: %s\n", eng.DisplayName())
 		_, _ = fmt.Fprintf(w, "tier: %d\n", eng.Tier())
 		_, _ = fmt.Fprintf(w, "enabled: %t\n", eng.IsAvailable())
+		_, _ = fmt.Fprintf(w, "check_status: %s\n", checkStatus)
 		_, _ = fmt.Fprintf(w, "has_preview: %t\n", caps.HasPreview)
 		_, _ = fmt.Fprintf(w, "has_download: %t\n", caps.HasDownload)
 		return
@@ -5562,6 +5646,7 @@ func (h *SearchHandler) APIEngineDetails(w http.ResponseWriter, r *http.Request)
 			DisplayName: eng.DisplayName(),
 			Enabled:     eng.IsAvailable(),
 			Available:   eng.IsAvailable(),
+			CheckStatus: checkStatus,
 			Tier:        eng.Tier(),
 			Capabilities: &model.EngineCapabilities{
 				HasPreview:  caps.HasPreview,
@@ -5574,6 +5659,11 @@ func (h *SearchHandler) APIEngineDetails(w http.ResponseWriter, r *http.Request)
 // APIEngineHealth returns health stats for all engines (circuit breaker state, latency, uptime).
 func (h *SearchHandler) APIEngineHealth(w http.ResponseWriter, r *http.Request) {
 	engines := h.engineMgr.ListEnginesWithHealth()
+	for index := range engines {
+		if h.healthRegistry != nil {
+			engines[index].CheckStatus, _ = h.healthRegistry.Status(engine.EngineHealthCheckKey(engines[index].Name))
+		}
+	}
 
 	// Plain text format per AI.md PART 14 content negotiation
 	if detectResponseFormat(r) == "text/plain" {
@@ -6425,6 +6515,7 @@ func (h *SearchHandler) preparePageRenderData(w http.ResponseWriter, r *http.Req
 }
 
 func (h *SearchHandler) executePageTemplate(r *http.Request, templateFile, templateName, locale string, data map[string]interface{}) (*bytes.Buffer, error) {
+	data, _ = sanitizePublicTemplateData(data).(map[string]interface{})
 	tmpl := template.New(templateName).Funcs(h.pageTemplateFuncMap(r, locale))
 	if err := parsePageTemplate(tmpl, templateFile); err != nil {
 		return nil, fmt.Errorf("parse %s: %w", templateName, err)
@@ -6604,7 +6695,7 @@ func (h *SearchHandler) fetchThumbnail(w http.ResponseWriter, r *http.Request, r
 		return nil, "", false
 	}
 	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
-	req.Header.Set("Referer", parsedURL.Scheme+"://"+parsedURL.Host+"/")
+	req.Header.Set("Referer", thumbnailReferer(parsedURL))
 	resp, err := h.getProxyClient(10 * time.Second).Do(req)
 	if err != nil {
 		writeThumbnailFallback(w, etag)
@@ -6622,6 +6713,20 @@ func (h *SearchHandler) fetchThumbnail(w http.ResponseWriter, r *http.Request, r
 		return nil, "", false
 	}
 	return body, http.DetectContentType(body), true
+}
+
+func thumbnailReferer(parsedURL *url.URL) string {
+	host := strings.TrimSuffix(strings.ToLower(parsedURL.Hostname()), ".")
+	switch {
+	case host == "youporn.com", strings.HasSuffix(host, ".youporn.com"), host == "ypncdn.com", strings.HasSuffix(host, ".ypncdn.com"):
+		return "https://www.youporn.com/"
+	case host == "pornhub.com", strings.HasSuffix(host, ".pornhub.com"), host == "phncdn.com", strings.HasSuffix(host, ".phncdn.com"):
+		return "https://www.pornhub.com/"
+	case host == "xhamster.com", strings.HasSuffix(host, ".xhamster.com"), host == "xhcdn.com", strings.HasSuffix(host, ".xhcdn.com"):
+		return "https://xhamster.com/"
+	default:
+		return parsedURL.Scheme + "://" + parsedURL.Host + "/"
+	}
 }
 
 func encodeThumbnail(body []byte, contentType string) ([]byte, string) {
@@ -6902,12 +7007,13 @@ type atomLink struct {
 }
 
 type atomEntry struct {
-	Title   string   `xml:"title"`
-	ID      string   `xml:"id"`
-	Updated string   `xml:"updated"`
-	Link    atomLink `xml:"link"`
-	Summary string   `xml:"summary,omitempty"`
-	Source  string   `xml:"source>title,omitempty"`
+	Title     string   `xml:"title"`
+	ID        string   `xml:"id"`
+	Published string   `xml:"published,omitempty"`
+	Updated   string   `xml:"updated"`
+	Link      atomLink `xml:"link"`
+	Summary   string   `xml:"summary,omitempty"`
+	Source    string   `xml:"source>title,omitempty"`
 }
 
 // renderSearchAtom writes an Atom 1.0 feed for the given search results.

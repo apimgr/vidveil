@@ -141,6 +141,27 @@ func TestCSRFMiddlewareSignsAndReissuesTokensAfterSecretRotation(t *testing.T) {
 	}
 }
 
+func TestCSRFMiddlewareAcceptsXSRFTokenHeaderAlias(t *testing.T) {
+	manager := csrfTestSecretManager(t)
+	middleware := newCSRFMiddleware(csrfTestConfig(), nil, manager)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	get := httptest.NewRecorder()
+	middleware.ServeHTTP(get, httptest.NewRequest(http.MethodGet, "/", nil))
+	cookies := get.Result().Cookies()
+	if len(cookies) == 0 {
+		t.Fatal("GET did not issue a CSRF cookie")
+	}
+	post := httptest.NewRequest(http.MethodPost, "/server/preferences", nil)
+	post.AddCookie(cookies[0])
+	post.Header.Set("X-XSRF-Token", cookies[0].Value)
+	response := httptest.NewRecorder()
+	middleware.ServeHTTP(response, post)
+	if response.Code != http.StatusNoContent {
+		t.Fatalf("POST with X-XSRF-Token status = %d, want %d", response.Code, http.StatusNoContent)
+	}
+}
+
 // TestCsrfSecureFlag covers the true/false/auto branches, including both auto
 // signals (TLS and X-Forwarded-Proto).
 func TestCsrfSecureFlag(t *testing.T) {

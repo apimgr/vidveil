@@ -89,7 +89,7 @@ func TestSSRFCheckRedirect(t *testing.T) {
 }
 
 func TestIsAllowedProxyHost(t *testing.T) {
-	for _, host := range []string{"pornhub.com", "www.pornhub.com", "cdn.eporner.com", "thumb.xhamster.com"} {
+	for _, host := range []string{"pornhub.com", "www.pornhub.com", "cdn.eporner.com", "thumb.xhamster.com", "static-ah.xhcdn.com", "fi1-ph.ypncdn.com"} {
 		if !isAllowedProxyHost(host) {
 			t.Errorf("isAllowedProxyHost(%q) = false, want true", host)
 		}

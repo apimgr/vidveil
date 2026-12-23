@@ -102,6 +102,7 @@ type EngineInfo struct {
 	DisplayName  string              `json:"display_name"`
 	Enabled      bool                `json:"enabled"`
 	Available    bool                `json:"available"`
+	CheckStatus  string              `json:"check_status,omitempty"`
 	Features     []string            `json:"features"`
 	Tier         int                 `json:"tier"`
 	Capabilities *EngineCapabilities `json:"capabilities,omitempty"`

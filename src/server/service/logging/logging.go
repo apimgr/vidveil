@@ -1713,6 +1713,10 @@ func (l *AppLogger) securityLogLine(format, event, maskedIP string, details map[
 	switch format {
 	case "fail2ban":
 		// "YYYY-MM-DDTHH:MM:SS±HH:MM [security] <event description> from <ip>"
+		if event == "security.report_received" {
+			safe := SanitizeLogFields(details)
+			return fmt.Sprintf("%s [security] %s tracking_id=%v notified=%v severity=%v component=%v from %s", timestamp, event, safe["tracking_id"], safe["notified"], safe["severity"], safe["component"], maskedIP)
+		}
 		return fmt.Sprintf("%s [security] %s from %s", timestamp, event, maskedIP)
 	case "syslog":
 		syslog := config.DefaultAppConfig().Server.Logs.Remote.Syslog

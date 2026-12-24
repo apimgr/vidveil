@@ -17,14 +17,15 @@
                 <form action="{{ path "/search" }}" method="get" class="search-form search-form--inline" role="search" aria-label="{{ t "a11y.refine_search" }}" data-action="search-submit">
                     <input type="hidden" name="engines" value="__none__">
                     <div class="search-wrapper search-wrapper--compact">
-                        <input type="text"
+                        <label class="visually-hidden" for="results-search-input">{{ t "a11y.search_query" }}</label>
+                        <input type="search"
                                id="results-search-input"
                                name="q"
                                value="{{.Query}}"
                                placeholder="{{ t "a11y.refine_search" }}..."
+                               enterkeyhint="search"
                                autocomplete="off"
                                class="search-input search-input--compact"
-                               aria-label="{{ t "a11y.search_query" }}"
                                aria-autocomplete="list"
                                aria-controls="autocomplete-dropdown-results">
                         <div id="autocomplete-dropdown-results"

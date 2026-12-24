@@ -93,7 +93,11 @@ func TestSearchQueryAndFiltersShareGetForm(t *testing.T) {
 	if strings.Count(form, "<form ") != 1 ||
 		!strings.Contains(form, `method="get"`) ||
 		!strings.Contains(form, `action="/search"`) ||
+		!strings.Contains(form, `<label class="visually-hidden" for="results-search-input">`) ||
+		!strings.Contains(form, `id="results-search-input"`) ||
 		!strings.Contains(form, `name="q"`) ||
+		!strings.Contains(form, `type="search"`) ||
+		!strings.Contains(form, `enterkeyhint="search"`) ||
 		!strings.Contains(form, `id="filters-panel"`) ||
 		!strings.Contains(form, `id="filter-duration"`) ||
 		!strings.Contains(form, `id="filters-apply-btn"`) {

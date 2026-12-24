@@ -47,10 +47,10 @@ The CLI automatically selects the appropriate interface:
 | Condition | Mode |
 |-----------|------|
 | Local display + GUI-enabled build + no command | Native GUI |
-| Interactive terminal + no command (or GUI support not built) | TUI (interactive) |
-| Interactive terminal + command | CLI output |
-| Piped/redirected output | Plain text (no TUI) |
-| First run without server configured | Setup wizard |
+| Interactive terminal + no command, when GUI is unavailable | TUI (interactive) |
+| No command, no usable GUI, and no interactive terminal | Headless usage error |
+| Command provided | CLI output; plain text when output is redirected |
+| First run without server configured in an interactive terminal | Setup wizard |
 
 The default client is a static build without the `gui` build tag; it opens the
 TUI when launched in an interactive terminal. The optional desktop client is

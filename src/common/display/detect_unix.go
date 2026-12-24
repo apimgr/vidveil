@@ -12,6 +12,17 @@ import (
 	"strings"
 )
 
+func platformSupportsUnicode() bool {
+	for _, variable := range []string{"LC_ALL", "LC_CTYPE", "LANG"} {
+		locale := strings.ToUpper(strings.TrimSpace(os.Getenv(variable)))
+		if locale == "" {
+			continue
+		}
+		return strings.Contains(locale, "UTF-8") || strings.Contains(locale, "UTF8")
+	}
+	return false
+}
+
 // detectPlatformDisplay detects the display environment for Unix-like systems
 func (e *DisplayEnv) detectPlatformDisplay() {
 	switch runtime.GOOS {

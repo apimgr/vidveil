@@ -131,11 +131,10 @@ func (e DisplayEnv) SupportsColors() bool {
 
 // SupportsUnicode returns true if the terminal supports Unicode
 func (e DisplayEnv) SupportsUnicode() bool {
-	// Check locale for UTF-8 support
-	lang := os.Getenv("LANG")
-	lcAll := os.Getenv("LC_ALL")
-	return strings.Contains(strings.ToUpper(lang), "UTF") ||
-		strings.Contains(strings.ToUpper(lcAll), "UTF")
+	if !e.IsTerminal || e.IsDumbTerminal() {
+		return false
+	}
+	return platformSupportsUnicode()
 }
 
 // IsRemoteSession returns true if running over SSH or mosh

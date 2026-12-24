@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/apimgr/vidveil/src/client/gui"
+	"github.com/apimgr/vidveil/src/common/display"
 	"gopkg.in/yaml.v3"
 )
 
@@ -68,6 +70,32 @@ func TestFormatCLITimeoutDuration(t *testing.T) {
 				t.Fatalf("duration = %q, want %q", got, testCase.want)
 			}
 		})
+	}
+}
+
+func TestResolveCLIInteractiveDisplayModeMapsUnavailableGUI(t *testing.T) {
+	originalConfig := cliConfig
+	t.Cleanup(func() { cliConfig = originalConfig })
+	cliConfig = defaultCLIConfig()
+	cliConfig.Display.Mode = "auto"
+	t.Setenv("TERM", "xterm-256color")
+
+	environment := display.DisplayEnv{
+		Mode:         display.DisplayModeGUI,
+		HasDisplay:   true,
+		IsTerminal:   false,
+		TerminalType: "xterm-256color",
+	}
+	got, err := resolveCLIInteractiveDisplayMode(environment)
+	if err != nil {
+		t.Fatalf("resolveCLIInteractiveDisplayMode() error = %v", err)
+	}
+	want := display.DisplayModeGUI
+	if !gui.IsGUIAvailable() {
+		want = display.DisplayModeHeadless
+	}
+	if got.Mode != want {
+		t.Fatalf("resolved mode = %s, want %s", got.Mode, want)
 	}
 }
 

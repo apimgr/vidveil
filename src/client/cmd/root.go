@@ -451,6 +451,13 @@ func resolveCLIInteractiveDisplayMode(displayEnv display.DisplayEnv) (display.Di
 		}
 		displayEnv.Mode = display.DisplayModeTUI
 	case "", "auto":
+		if displayEnv.Mode == display.DisplayModeGUI && !gui.IsGUIAvailable() {
+			if displayEnv.IsTerminal && term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd())) {
+				displayEnv.Mode = display.DisplayModeTUI
+			} else {
+				displayEnv.Mode = display.DisplayModeHeadless
+			}
+		}
 	default:
 		return display.DisplayEnv{}, NewExitError(ExitConfig, fmt.Errorf("%s", translateCLIMessage("error.display.invalid", "mode", cliConfig.Display.Mode)))
 	}
@@ -459,7 +466,8 @@ func resolveCLIInteractiveDisplayMode(displayEnv display.DisplayEnv) (display.Di
 
 func shouldRunCLIInlineSetup(displayEnv display.DisplayEnv) bool {
 	return !IsServerConfigured() && displayEnv.Mode != display.DisplayModeGUI &&
-		(displayEnv.Mode == display.DisplayModeCLI || displayEnv.Cols < 40 || !term.IsTerminal(int(os.Stdin.Fd())))
+		term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd())) &&
+		(displayEnv.Mode == display.DisplayModeCLI || displayEnv.Cols < 40)
 }
 
 func runCLIInlineSetup() error {

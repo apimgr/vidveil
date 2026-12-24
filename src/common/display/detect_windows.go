@@ -12,6 +12,11 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+func platformSupportsUnicode() bool {
+	codePage, err := windows.GetConsoleOutputCP()
+	return err == nil && codePage == 65001
+}
+
 // detectPlatformDisplay detects the display environment for Windows
 func (e *DisplayEnv) detectPlatformDisplay() {
 	e.detectWindowsDisplay()

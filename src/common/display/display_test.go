@@ -5,6 +5,7 @@ package display
 
 import (
 	"os"
+	"runtime"
 	"testing"
 )
 
@@ -273,9 +274,13 @@ func TestSupportsColorsEmptyTerm(t *testing.T) {
 
 // LANG=en_US.UTF-8 must return true.
 func TestSupportsUnicodeLangUTF8(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows Unicode support follows the console output code page")
+	}
 	t.Setenv("LANG", "en_US.UTF-8")
 	t.Setenv("LC_ALL", "")
-	e := DisplayEnv{}
+	t.Setenv("LC_CTYPE", "")
+	e := DisplayEnv{IsTerminal: true, TerminalType: "xterm"}
 	if !e.SupportsUnicode() {
 		t.Error("SupportsUnicode() = false for LANG=en_US.UTF-8, want true")
 	}
@@ -283,9 +288,13 @@ func TestSupportsUnicodeLangUTF8(t *testing.T) {
 
 // LC_ALL=en_US.UTF-8 must return true even if LANG is empty.
 func TestSupportsUnicodeLCAllUTF8(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows Unicode support follows the console output code page")
+	}
 	t.Setenv("LANG", "")
 	t.Setenv("LC_ALL", "en_US.UTF-8")
-	e := DisplayEnv{}
+	t.Setenv("LC_CTYPE", "")
+	e := DisplayEnv{IsTerminal: true, TerminalType: "xterm"}
 	if !e.SupportsUnicode() {
 		t.Error("SupportsUnicode() = false for LC_ALL=en_US.UTF-8, want true")
 	}
@@ -293,9 +302,13 @@ func TestSupportsUnicodeLCAllUTF8(t *testing.T) {
 
 // No UTF-8 in either var must return false.
 func TestSupportsUnicodeNoUTF8(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows Unicode support follows the console output code page")
+	}
 	t.Setenv("LANG", "C")
 	t.Setenv("LC_ALL", "C")
-	e := DisplayEnv{}
+	t.Setenv("LC_CTYPE", "")
+	e := DisplayEnv{IsTerminal: true, TerminalType: "xterm"}
 	if e.SupportsUnicode() {
 		t.Error("SupportsUnicode() = true for LANG=C/LC_ALL=C, want false")
 	}
@@ -303,9 +316,13 @@ func TestSupportsUnicodeNoUTF8(t *testing.T) {
 
 // Both vars empty must return false.
 func TestSupportsUnicodeEmptyVars(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows Unicode support follows the console output code page")
+	}
 	t.Setenv("LANG", "")
 	t.Setenv("LC_ALL", "")
-	e := DisplayEnv{}
+	t.Setenv("LC_CTYPE", "")
+	e := DisplayEnv{IsTerminal: true, TerminalType: "xterm"}
 	if e.SupportsUnicode() {
 		t.Error("SupportsUnicode() = true with no locale vars, want false")
 	}
@@ -313,11 +330,50 @@ func TestSupportsUnicodeEmptyVars(t *testing.T) {
 
 // Case-insensitive match: "utf-8" lowercase variant.
 func TestSupportsUnicodeCaseInsensitive(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows Unicode support follows the console output code page")
+	}
 	t.Setenv("LANG", "en_US.utf-8")
 	t.Setenv("LC_ALL", "")
-	e := DisplayEnv{}
+	t.Setenv("LC_CTYPE", "")
+	e := DisplayEnv{IsTerminal: true, TerminalType: "xterm"}
 	if !e.SupportsUnicode() {
 		t.Error("SupportsUnicode() = false for LANG=en_US.utf-8, want true (case-insensitive)")
+	}
+}
+
+func TestSupportsUnicodeUsesFirstNonemptyLocale(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows Unicode support follows the console output code page")
+	}
+	t.Setenv("LC_ALL", "C")
+	t.Setenv("LC_CTYPE", "en_US.UTF8")
+	t.Setenv("LANG", "en_US.UTF-8")
+	environment := DisplayEnv{IsTerminal: true, TerminalType: "xterm"}
+	if environment.SupportsUnicode() {
+		t.Fatal("SupportsUnicode() = true, want false when LC_ALL selects non-UTF-8")
+	}
+
+	t.Setenv("LC_ALL", "")
+	if !environment.SupportsUnicode() {
+		t.Fatal("SupportsUnicode() = false, want true when LC_CTYPE selects UTF-8")
+	}
+}
+
+func TestSupportsUnicodeRequiresUsableTerminal(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows Unicode support follows the console output code page")
+	}
+	t.Setenv("LC_ALL", "")
+	t.Setenv("LC_CTYPE", "")
+	t.Setenv("LANG", "en_US.UTF-8")
+	for _, environment := range []DisplayEnv{
+		{IsTerminal: false, TerminalType: "xterm"},
+		{IsTerminal: true, TerminalType: "dumb"},
+	} {
+		if environment.SupportsUnicode() {
+			t.Fatalf("SupportsUnicode() = true for terminal environment %+v", environment)
+		}
 	}
 }
 
@@ -504,10 +560,14 @@ func TestDetectDisplayEnvColsRowsNonTTY(t *testing.T) {
 
 // Ensure SupportsUnicode reads live env vars (not cached).
 func TestSupportsUnicodeLiveLookup(t *testing.T) {
-	e := DisplayEnv{}
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows Unicode support follows the console output code page")
+	}
+	e := DisplayEnv{IsTerminal: true, TerminalType: "xterm"}
 
 	t.Setenv("LANG", "en_US.UTF-8")
 	t.Setenv("LC_ALL", "")
+	t.Setenv("LC_CTYPE", "")
 	if !e.SupportsUnicode() {
 		t.Error("SupportsUnicode() = false after setting LANG=en_US.UTF-8")
 	}

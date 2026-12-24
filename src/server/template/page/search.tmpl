@@ -96,7 +96,7 @@
 
             {{/* Server-rendered results remain visible without JavaScript. The
                  search page may replace them with current streamed results. */}}
-            <div class="video-grid{{if eq .GridDensity "comfortable"}} grid-comfortable{{else if eq .GridDensity "compact"}} grid-compact{{end}}{{if eq .ThumbnailSize "small"}} thumbs-small{{else if eq .ThumbnailSize "large"}} thumbs-large{{end}}" id="video-grid" data-js-video-previews data-autoplay-preview="{{.AutoplayPreview}}" data-preview-delay="{{.PreviewDelay}}" role="list" aria-label="{{ t "a11y.video_results" }}">
+            <div class="video-grid result-list--grid{{if eq .GridDensity "comfortable"}} grid-comfortable{{else if eq .GridDensity "compact"}} grid-compact{{end}}{{if eq .ThumbnailSize "small"}} thumbs-small{{else if eq .ThumbnailSize "large"}} thumbs-large{{end}}" id="video-grid" data-js-video-previews data-autoplay-preview="{{.AutoplayPreview}}" data-preview-delay="{{.PreviewDelay}}" role="list" aria-label="{{ t "a11y.video_results" }}">
                 {{$csrf := .CSRFToken}}
                 {{$favs := .FavoriteURLs}}
                 {{range .Results}}
@@ -163,11 +163,11 @@
             {{if or (gt .Page 1) .HasMore}}
             <noscript>
                 <nav class="pagination-container" aria-label="{{ t "a11y.pagination" }}">
-                    {{if gt .Page 1}}<a href="{{.PrevURL}}" class="btn btn--secondary" rel="prev">{{ t "search.prev_page" }}</a>{{end}}
-                    {{if eq .Page 1}}<span class="btn btn--secondary pagination-link pagination-prev" aria-disabled="true">{{ t "search.prev_page" }}</span>{{end}}
-                    <a href="{{.PageURL}}" class="btn btn--secondary pagination-link pagination-current" aria-current="page">{{.Page}}</a>
-                    {{if .HasMore}}<a href="{{.NextURL}}" class="btn btn--secondary" rel="next">{{ t "search.next_page" }}</a>{{end}}
-                    {{if not .HasMore}}<span class="btn btn--secondary pagination-link pagination-next" aria-disabled="true">{{ t "search.next_page" }}</span>{{end}}
+                    {{if gt .Page 1}}<a href="{{.PrevURL}}" class="btn btn-secondary" rel="prev">{{ t "search.prev_page" }}</a>{{end}}
+                    {{if eq .Page 1}}<span class="btn btn-secondary pagination-link pagination-prev" aria-disabled="true">{{ t "search.prev_page" }}</span>{{end}}
+                    <a href="{{.PageURL}}" class="btn btn-secondary pagination-link pagination-current" aria-current="page">{{.Page}}</a>
+                    {{if .HasMore}}<a href="{{.NextURL}}" class="btn btn-secondary" rel="next">{{ t "search.next_page" }}</a>{{end}}
+                    {{if not .HasMore}}<span class="btn btn-secondary pagination-link pagination-next" aria-disabled="true">{{ t "search.next_page" }}</span>{{end}}
                 </nav>
             </noscript>
             {{end}}
@@ -175,15 +175,15 @@
             {{if or (gt .Page 1) .HasMore}}
             <nav class="pagination-container" id="pagination-container" aria-label="{{ t "a11y.pagination" }}">
                 {{if gt .Page 1}}
-                <a href="{{.PrevURL}}" class="btn btn--secondary pagination-link pagination-prev" id="pagination-prev-link" rel="prev">{{ t "search.prev_page" }}</a>
+                <a href="{{.PrevURL}}" class="btn btn-secondary pagination-link pagination-prev" id="pagination-prev-link" rel="prev">{{ t "search.prev_page" }}</a>
                 {{else}}
-                <span class="btn btn--secondary pagination-link pagination-prev" aria-disabled="true">{{ t "search.prev_page" }}</span>
+                <span class="btn btn-secondary pagination-link pagination-prev" aria-disabled="true">{{ t "search.prev_page" }}</span>
                 {{end}}
-                <a href="{{.PageURL}}" class="btn btn--secondary pagination-link pagination-current" aria-current="page">{{.Page}}</a>
+                <a href="{{.PageURL}}" class="btn btn-secondary pagination-link pagination-current" aria-current="page">{{.Page}}</a>
                 {{if .HasMore}}
-                <a href="{{.NextURL}}" class="btn btn--secondary pagination-link pagination-next" id="pagination-next-link" rel="next">{{ t "search.next_page" }}</a>
+                <a href="{{.NextURL}}" class="btn btn-secondary pagination-link pagination-next" id="pagination-next-link" rel="next">{{ t "search.next_page" }}</a>
                 {{else}}
-                <span class="btn btn--secondary pagination-link pagination-next" aria-disabled="true">{{ t "search.next_page" }}</span>
+                <span class="btn btn-secondary pagination-link pagination-next" aria-disabled="true">{{ t "search.next_page" }}</span>
                 {{end}}
             </nav>
             {{end}}

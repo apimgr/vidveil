@@ -6,6 +6,7 @@ package app
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"crypto/tls"
@@ -13,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/big"
 	"net"
 	"net/http"
 	"net/netip"
@@ -227,7 +229,7 @@ func maintenanceDiagnostic(databaseErr, fileWriteErr error) string {
 	return errors.Join(databaseErr, fileWriteErr).Error()
 }
 
-func applySchedulerConfig(sched *scheduler.Scheduler, appConfig *config.AppConfig, logger *logging.AppLogger) {
+func applySchedulerConfig(sched *scheduler.Scheduler, appConfig *config.AppConfig, logger *logging.AppLogger) error {
 	if zone := appConfig.Server.Schedule.Timezone; zone != "" {
 		if err := sched.SetTimezone(zone); err != nil {
 			logger.Warn("invalid scheduler.timezone; using America/New_York", map[string]interface{}{"key": "scheduler.timezone", "value": zone, "default": "America/New_York", "error": err.Error()})
@@ -244,9 +246,51 @@ func applySchedulerConfig(sched *scheduler.Scheduler, appConfig *config.AppConfi
 			logger.Warn("invalid scheduler.catch_up_window; retaining current value", map[string]interface{}{"key": "scheduler.catch_up_window", "value": window, "error": err.Error()})
 		}
 	}
+	if appConfig.Server.Schedule.Tasks == nil {
+		appConfig.Server.Schedule.Tasks = make(map[string]config.ScheduleTaskConfig)
+	}
+	updatedRandomSchedules := false
+	randomDefaults := map[string]string{
+		"geoip_update":     "0 3 * * 0",
+		"blocklist_update": "0 4 * * *",
+		"cve_update":       "0 5 * * *",
+		"update_check":     "0 6 * * *",
+	}
+	for id, oldDefault := range randomDefaults {
+		taskConfig, exists := appConfig.Server.Schedule.Tasks[id]
+		if exists && taskConfig.Schedule != "" && taskConfig.Schedule != oldDefault {
+			continue
+		}
+		minute, err := rand.Int(rand.Reader, big.NewInt(180))
+		if err != nil {
+			return fmt.Errorf("generate randomized schedule for %s: %w", id, err)
+		}
+		totalMinutes := int(minute.Int64())
+		hour := 3 + totalMinutes/60
+		minuteOfHour := totalMinutes % 60
+		weekday := "*"
+		if id == "geoip_update" {
+			weekday = "0"
+		}
+		taskConfig.Schedule = fmt.Sprintf("%d %d * * %s", minuteOfHour, hour, weekday)
+		appConfig.Server.Schedule.Tasks[id] = taskConfig
+		updatedRandomSchedules = true
+	}
+	if updatedRandomSchedules {
+		if appConfig.Runtime.ConfigPath == "" {
+			if logger != nil {
+				logger.Warn("cannot persist randomized scheduler schedules without a configuration path; using them for this run", map[string]interface{}{})
+			}
+		} else if err := config.SaveAppConfig(appConfig, appConfig.Runtime.ConfigPath); err != nil {
+			if logger != nil {
+				logger.Warn("cannot persist randomized scheduler schedules; using them for this run", map[string]interface{}{"error": err.Error()})
+			}
+		}
+	}
 	for id, taskConfig := range appConfig.Server.Schedule.Tasks {
 		applySchedulerTaskConfig(sched, appConfig, logger, id, taskConfig)
 	}
+	return nil
 }
 
 func applySchedulerTaskConfig(sched *scheduler.Scheduler, appConfig *config.AppConfig, logger *logging.AppLogger, id string, taskConfig config.ScheduleTaskConfig) {
@@ -1698,7 +1742,9 @@ func applyConfigReload(state *configReloadState, newConfig *config.AppConfig) {
 	if err := state.logger.ReloadRemoteSinks(newConfig); err != nil {
 		state.logger.Warn("remote log sink reload failed", map[string]interface{}{"error": err.Error()})
 	}
-	applySchedulerConfig(state.sched, newConfig, state.logger)
+	if err := applySchedulerConfig(state.sched, newConfig, state.logger); err != nil {
+		state.logger.Error("scheduler configuration reload failed", map[string]interface{}{"error": err.Error()})
+	}
 	if err := state.ipBlockSvc.SetConfig(newConfig.Server.Security.Allowlist, newConfig.Server.Security.BlockedIPs); err != nil {
 		state.logger.Warn("IP block config reload could not release allowlisted blocks", map[string]interface{}{"error": err.Error()})
 	}
@@ -1905,7 +1951,7 @@ func restartI2PAfterReload(state *configReloadState, newConfig config.I2PConfig)
 	}()
 }
 
-func createStartupServer(appConfig *config.AppConfig, configDir, dataDir string, engineMgr *engine.EngineManager, migrationMgr *database.SchemaManager, sched *scheduler.Scheduler, logger *logging.AppLogger, databaseReady bool) *server.Server {
+func createStartupServer(appConfig *config.AppConfig, configDir, dataDir string, engineMgr *engine.EngineManager, migrationMgr *database.SchemaManager, sched *scheduler.Scheduler, logger *logging.AppLogger, databaseReady bool) (*server.Server, error) {
 	appServer := server.NewServer(appConfig, configDir, dataDir, engineMgr, migrationMgr, sched, logger)
 	fallbackActive := migrationMgr.GetAppDatabase().RemoteFallbackActive(context.Background())
 	if databaseRequiresMaintenance(databaseReady, fallbackActive) {
@@ -1913,11 +1959,13 @@ func createStartupServer(appConfig *config.AppConfig, configDir, dataDir string,
 	} else if fallbackActive {
 		clearInitialDatabaseMaintenance(appServer, configDir, dataDir, logger)
 	}
-	applySchedulerConfig(sched, appConfig, logger)
+	if err := applySchedulerConfig(sched, appConfig, logger); err != nil {
+		return nil, err
+	}
 	if err := sched.RecoverInterruptedTasks(); err != nil {
 		logger.Warn("scheduler startup recovery failed", map[string]interface{}{"error": err.Error()})
 	}
-	return appServer
+	return appServer, nil
 }
 
 func databaseRequiresMaintenance(databaseReady, fallbackActive bool) bool {
@@ -3070,7 +3118,7 @@ func registerStartupScheduler(appConfig *config.AppConfig, paths *config.AppPath
 	}
 	engineMgr.SetTorProvider(torSvc)
 	if err := sched.LoadHistoryFromDB(100); err != nil {
-		fmt.Fprintf(os.Stderr, terminal.WarningIcon()+" Failed to load scheduler history: %v\n", err)
+		logger.Warn("failed to load scheduler history", map[string]interface{}{"error": err.Error()})
 	}
 	return sched, nil
 }
@@ -3094,7 +3142,10 @@ func sweepBackupDirectory(backupDir string) error {
 }
 
 func createAndWireStartupServer(ctx context.Context, appConfig *config.AppConfig, configDir, dataDir string, engineMgr *engine.EngineManager, migrationMgr *database.SchemaManager, sched *scheduler.Scheduler, logger *logging.AppLogger, databaseReady bool, sub []string, configPath string, torSvc *tor.TorService, i2pSvc *i2p.Service, healthRegistry *health.Registry, geoipSvc *geoip.GeoIPService, blocklistSvc *blocklist.BlocklistService, ipBlockSvc *ipblock.Service, sslSvc *ssl.SSLManager, updateManager *maintenance.MaintenanceManager, paths *config.AppPaths, updateAttempt string, updatePhase startupUpdatePhase) (*server.Server, error) {
-	appServer := createStartupServer(appConfig, configDir, dataDir, engineMgr, migrationMgr, sched, logger, databaseReady)
+	appServer, err := createStartupServer(appConfig, configDir, dataDir, engineMgr, migrationMgr, sched, logger, databaseReady)
+	if err != nil {
+		return nil, err
+	}
 	if len(sub) >= 2 && sub[0] == "--maintenance" && sub[1] == "scheduler" {
 		requestExit(handleSchedulerCommand(sched, sub[2:], appConfig, configPath, logger))
 	}

@@ -130,8 +130,11 @@ func (s *EmailService) Render(templateName string, vars map[string]string) (stri
 	}
 	globalVars := s.getGlobalVars()
 	localizedVars := s.localizedTemplateVars(templateName, renderVars["locale"])
-	translationVars := make(map[string]string, len(globalVars)+len(renderVars))
+	translationVars := make(map[string]string, len(globalVars)+len(renderVars)+len(localizedVars))
 	for key, value := range globalVars {
+		translationVars[key] = value
+	}
+	for key, value := range localizedVars {
 		translationVars[key] = value
 	}
 	for key, value := range renderVars {
@@ -139,16 +142,14 @@ func (s *EmailService) Render(templateName string, vars map[string]string) (stri
 	}
 	for key, value := range localizedVars {
 		localizedVars[key] = s.applyVars(value, translationVars)
-		renderVars[key] = localizedVars[key]
+		translationVars[key] = localizedVars[key]
 	}
-	subject = s.applyVars(subject, renderVars)
-	body = s.applyVars(body, renderVars)
+	subject = s.applyVars(subject, translationVars)
+	body = s.applyVars(body, translationVars)
 	if strings.Contains(template, "{app_url}") && strings.TrimSpace(globalVars["app_url"]) == "" {
 		log.Printf("WARN email %s not sent: no public origin is configured or detected", templateName)
 		return "", "", fmt.Errorf("email %s requires a public origin, but none is configured or detected", templateName)
 	}
-	subject = s.applyVars(subject, globalVars)
-	body = s.applyVars(body, globalVars)
 	return subject, body, nil
 }
 
@@ -307,13 +308,13 @@ func SMTPTLSVerificationSkipped(host string) bool {
 }
 
 func newMessageID(fromAddr string) (string, error) {
-	parsed, err := mail.ParseAddress(fromAddr)
+	_, err := mail.ParseAddress(fromAddr)
 	if err != nil {
 		return "", fmt.Errorf("parse sender address: %w", err)
 	}
-	_, domain, ok := strings.Cut(parsed.Address, "@")
-	if !ok || domain == "" {
-		return "", fmt.Errorf("sender address has no domain")
+	domain := strings.TrimSpace(config.GetFQDN())
+	if domain == "" {
+		return "", fmt.Errorf("application FQDN is empty")
 	}
 	var random [16]byte
 	if _, err := rand.Read(random[:]); err != nil {
@@ -487,7 +488,29 @@ func (s *EmailService) DryRunTemplates() ([]TemplatePreview, []error) {
 			continue
 		}
 		subject, body := s.parseTemplate(string(content))
-		previews = append(previews, TemplatePreview{Name: name, Subject: s.applyVars(s.applyVars(subject, sample), s.getGlobalVars()), Body: s.applyVars(s.applyVars(body, sample), s.getGlobalVars())})
+		previewSubject := s.applyVars(subject, sample)
+		previewBody := s.applyVars(body, sample)
+		globalVars := s.getGlobalVars()
+		previewSubject = s.applyVars(previewSubject, globalVars)
+		previewBody = s.applyVars(previewBody, globalVars)
+		if templateVariablePattern.MatchString(previewSubject) || templateVariablePattern.MatchString(previewBody) {
+			errors = append(errors, fmt.Errorf("%s: dry-run left an unresolved template variable", name))
+			continue
+		}
+		noEventVars := make(map[string]string, len(globalVars))
+		for key, value := range globalVars {
+			noEventVars[key] = value
+		}
+		for key, value := range s.localizedTemplateVars(name) {
+			noEventVars[key] = s.applyVars(value, noEventVars)
+		}
+		noEventSubject := s.applyVars(subject, noEventVars)
+		noEventBody := s.applyVars(body, noEventVars)
+		if templateVariablePattern.MatchString(noEventSubject) || templateVariablePattern.MatchString(noEventBody) {
+			errors = append(errors, fmt.Errorf("%s: no-event dry-run left an unresolved template variable", name))
+			continue
+		}
+		previews = append(previews, TemplatePreview{Name: name, Subject: previewSubject, Body: previewBody})
 	}
 	return previews, errors
 }
@@ -516,10 +539,10 @@ func (s *EmailService) parseTemplate(template string) (subject, body string) {
 func (s *EmailService) applyVars(text string, vars map[string]string) string {
 	return templateVariablePattern.ReplaceAllStringFunc(text, func(placeholder string) string {
 		key := strings.TrimSuffix(strings.TrimPrefix(placeholder, "{"), "}")
-		if value, ok := vars[key]; ok {
+		if value, ok := vars[key]; ok && strings.TrimSpace(value) != "" {
 			return value
 		}
-		return placeholder
+		return "n/a"
 	})
 }
 

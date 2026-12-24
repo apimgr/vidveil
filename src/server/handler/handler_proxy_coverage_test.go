@@ -5,8 +5,6 @@
 package handler
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -53,18 +51,16 @@ func TestProxyHostAllowlistIncludesEveryRegisteredEngine(t *testing.T) {
 
 func TestProxyThumbnailPreservesPercentEscapesFromQuery(t *testing.T) {
 	usePublicProxyDNS(t)
-	h := &SearchHandler{appConfig: createTestConfig()}
 	thumbURL := "https://xvideos.com/thumb%20one.jpg?token=a%2Fb"
-	sum := sha256.Sum256([]byte(thumbURL))
-	etag := `"` + hex.EncodeToString(sum[:16]) + `"`
 	req := httptest.NewRequest("GET", "/proxy/thumbnail?url="+url.QueryEscape(thumbURL), nil)
-	req.Header.Set("If-None-Match", etag)
 	rr := httptest.NewRecorder()
 
-	h.ProxyThumbnail(rr, req)
-
-	if rr.Code != http.StatusNotModified {
-		t.Fatalf("ProxyThumbnail status = %d, want %d (ETag %q, body %s)", rr.Code, http.StatusNotModified, rr.Header().Get("ETag"), rr.Body.String())
+	got, _, ok := thumbnailRequestURL(rr, req)
+	if !ok {
+		t.Fatalf("thumbnailRequestURL rejected escaped URL: status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	if got != thumbURL {
+		t.Fatalf("thumbnailRequestURL URL = %q, want %q", got, thumbURL)
 	}
 }
 
@@ -157,7 +153,7 @@ func TestProxyThumbnail_PrivateHost_10_Returns400(t *testing.T) {
 	}
 }
 
-func TestProxyThumbnail_IfNoneMatch_304(t *testing.T) {
+func TestProxyThumbnail_IfNoneMatchWithoutServerCacheRefetches(t *testing.T) {
 	h := &SearchHandler{appConfig: createTestConfig()}
 	thumbURL := "https://eporner.com/thumb.jpg"
 	encodedURL := url.QueryEscape(thumbURL)
@@ -172,13 +168,14 @@ func TestProxyThumbnail_IfNoneMatch_304(t *testing.T) {
 		t.Skip("ProxyThumbnail: no ETag returned (may have fetched remote or failed)")
 	}
 
-	// Second request with If-None-Match — should get 304
+	// A matching validator is not sufficient when no fresh server cache exists.
+	// In particular, a prior fallback response must not hide a recovered image.
 	req2 := httptest.NewRequest("GET", "/proxy/thumbnail?url="+encodedURL, nil)
 	req2.Header.Set("If-None-Match", etag)
 	rr2 := httptest.NewRecorder()
 	h.ProxyThumbnail(rr2, req2)
-	if rr2.Code != http.StatusNotModified {
-		t.Errorf("ProxyThumbnail(If-None-Match match): status = %d, want 304", rr2.Code)
+	if rr2.Code == http.StatusNotModified {
+		t.Errorf("ProxyThumbnail(If-None-Match without server cache): status = 304, want upstream revalidation")
 	}
 }
 

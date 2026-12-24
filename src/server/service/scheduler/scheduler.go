@@ -74,6 +74,8 @@ type ScheduledTask struct {
 	retryOnFail bool
 	retryDelay  time.Duration
 	timeout     time.Duration
+	timeoutText string
+	timeoutSet  bool
 	// running marks a task whose execution is currently in flight, used to
 	// enforce the PART 18 overlap policy (a still-running task is skipped, not
 	// run concurrently). In-memory only, guarded by Scheduler.mu.
@@ -356,7 +358,7 @@ func (s *Scheduler) SetRetryPolicy(taskID string, enabled bool, delay string) er
 
 // SetTaskTimeout configures the task execution limit and lock lease basis.
 func (s *Scheduler) SetTaskTimeout(taskID, timeout string) error {
-	duration := time.Hour
+	var duration time.Duration
 	if timeout != "" {
 		parsed, err := time.ParseDuration(timeout)
 		if err != nil || parsed <= 0 {
@@ -370,8 +372,46 @@ func (s *Scheduler) SetTaskTimeout(taskID, timeout string) error {
 	if !ok {
 		return fmt.Errorf("task not found: %s", taskID)
 	}
-	task.timeout = duration
+	task.timeoutSet = timeout != ""
+	if task.timeoutSet {
+		task.timeout = duration
+		task.timeoutText = timeout
+	} else {
+		task.timeout = defaultTaskTimeout(task, s.now())
+		task.timeoutText = task.timeout.String()
+	}
 	return nil
+}
+
+func defaultTaskTimeout(task *ScheduledTask, from time.Time) time.Duration {
+	var gap time.Duration
+	if task.cronSched != nil {
+		first := nextTaskRun(task, from)
+		second := nextTaskRun(task, first)
+		gap = second.Sub(first)
+	} else {
+		gap = task.Interval
+	}
+	if gap <= 0 {
+		return 10 * time.Second
+	}
+	timeout := gap / 2
+	if timeout > time.Hour {
+		timeout = time.Hour
+	}
+	if timeout < 10*time.Second {
+		timeout = 10 * time.Second
+	}
+	return timeout
+}
+
+type permanentScheduledTaskFailure interface {
+	PermanentTaskFailure() bool
+}
+
+func isPermanentScheduledTaskFailure(err error) bool {
+	var failure permanentScheduledTaskFailure
+	return errors.As(err, &failure) && failure.PermanentTaskFailure()
 }
 
 // Query timeout helpers per AI.md PART 10: All queries MUST have timeouts
@@ -835,7 +875,6 @@ func (s *Scheduler) newScheduledTask(id, name, description, schedule string, fn 
 		Enabled:     true,
 		LastResult:  "pending",
 		fn:          fn,
-		timeout:     time.Hour,
 	}
 
 	// Try parsing as cron expression first (per AI.md PART 18)
@@ -851,6 +890,8 @@ func (s *Scheduler) newScheduledTask(id, name, description, schedule string, fn 
 		task.Interval = interval
 		task.NextRun = s.now().Add(interval)
 	}
+	task.timeout = defaultTaskTimeout(task, s.now())
+	task.timeoutText = task.timeout.String()
 	return task, nil
 }
 
@@ -1333,6 +1374,9 @@ func (s *Scheduler) runTaskWithOwner(task *ScheduledTask, owner string) {
 	ctx, cancel := s.taskExecutionContext(task)
 	defer cancel()
 	runErr := invokeTask(ctx, task.fn)
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		runErr = fmt.Errorf("task exceeded its %s deadline", task.timeoutText)
+	}
 	if s.finishInterruptedTaskRun(task, owner) {
 		return
 	}
@@ -1478,12 +1522,16 @@ func (s *Scheduler) scheduleNextTaskRun(task *ScheduledTask, startTime time.Time
 }
 
 func (s *Scheduler) applyTaskRunFailure(task *ScheduledTask, runErr error, startTime time.Time, completion *taskRunCompletion) {
-	completion.status = "error"
+	completion.status = "failed"
 	completion.history.Result = "failed"
 	completion.history.Error = runErr.Error()
 	task.LastResult = "failed"
 	task.LastError = runErr.Error()
 	task.FailCount++
+	if isPermanentScheduledTaskFailure(runErr) {
+		task.retryCount = 0
+		return
+	}
 	if !task.retryOnFail || task.retryCount >= schedulerMaxRetries {
 		completion.retriesExhausted = task.retryOnFail
 		task.retryCount = 0
@@ -1731,6 +1779,8 @@ func (s *Scheduler) SetSchedule(taskID, schedule string) error {
 	previousInterval := task.Interval
 	previousCron := task.cronSched
 	previousNextRun := task.NextRun
+	previousTimeout := task.timeout
+	previousTimeoutText := task.timeoutText
 
 	// Try parsing as cron expression first
 	if cronSched, err := parseCronSchedule(schedule); err == nil {
@@ -1750,12 +1800,18 @@ func (s *Scheduler) SetSchedule(taskID, schedule string) error {
 	}
 
 	task.Schedule = schedule
+	if !task.timeoutSet {
+		task.timeout = defaultTaskTimeout(task, s.now())
+		task.timeoutText = task.timeout.String()
+	}
 	taskCopy := *task
 	if err := s.saveTaskStateToDB(&taskCopy); err != nil {
 		task.Schedule = previousSchedule
 		task.Interval = previousInterval
 		task.cronSched = previousCron
 		task.NextRun = previousNextRun
+		task.timeout = previousTimeout
+		task.timeoutText = previousTimeoutText
 		s.mu.Unlock()
 		return fmt.Errorf("persist schedule for task %q: %w", taskID, err)
 	}

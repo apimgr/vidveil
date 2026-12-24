@@ -59,6 +59,10 @@ func TestBuildEmailMessageUsesRFC5322AndAlternativeParts(t *testing.T) {
 			t.Errorf("missing required %s header", name)
 		}
 	}
+	messageID := strings.Trim(parsed.Header.Get("Message-Id"), "<>")
+	if _, domain, ok := strings.Cut(messageID, "@"); !ok || domain != config.GetFQDN() {
+		t.Errorf("Message-ID = %q, want application FQDN %q", parsed.Header.Get("Message-Id"), config.GetFQDN())
+	}
 	if got := parsed.Header.Get("Auto-Submitted"); got != "auto-generated" {
 		t.Errorf("Auto-Submitted = %q, want auto-generated", got)
 	}
@@ -497,12 +501,12 @@ func TestApplyVars_BasicSubstitution(t *testing.T) {
 	}
 }
 
-func TestApplyVars_MissingVarUnchanged(t *testing.T) {
+func TestApplyVars_MissingVarUsesNA(t *testing.T) {
 	svc := newTestEmailService(t)
 	input := "Hello {missing}"
 	result := svc.applyVars(input, map[string]string{"other": "value"})
-	if result != input {
-		t.Errorf("applyVars with missing var = %q, want original %q", result, input)
+	if result != "Hello n/a" {
+		t.Errorf("applyVars with missing var = %q, want %q", result, "Hello n/a")
 	}
 }
 
@@ -510,8 +514,8 @@ func TestApplyVars_EmptyVarsMap(t *testing.T) {
 	svc := newTestEmailService(t)
 	input := "No {substitution} here"
 	result := svc.applyVars(input, map[string]string{})
-	if result != input {
-		t.Errorf("applyVars empty map = %q, want %q", result, input)
+	if result != "No n/a here" {
+		t.Errorf("applyVars empty map = %q, want %q", result, "No n/a here")
 	}
 }
 
@@ -519,8 +523,8 @@ func TestApplyVars_NilVarsMap(t *testing.T) {
 	svc := newTestEmailService(t)
 	input := "No {substitution} here"
 	result := svc.applyVars(input, nil)
-	if result != input {
-		t.Errorf("applyVars nil map = %q, want %q", result, input)
+	if result != "No n/a here" {
+		t.Errorf("applyVars nil map = %q, want %q", result, "No n/a here")
 	}
 }
 
@@ -535,8 +539,8 @@ func TestApplyVars_MultipleOccurrencesOfSameVar(t *testing.T) {
 func TestApplyVars_EmptyValue(t *testing.T) {
 	svc := newTestEmailService(t)
 	result := svc.applyVars("before {empty} after", map[string]string{"empty": ""})
-	if result != "before  after" {
-		t.Errorf("applyVars empty value = %q, want %q", result, "before  after")
+	if result != "before n/a after" {
+		t.Errorf("applyVars empty value = %q, want %q", result, "before n/a after")
 	}
 }
 
@@ -664,6 +668,22 @@ func TestEmbeddedEmailTemplatesValidate(t *testing.T) {
 				t.Errorf("embedded template is invalid: %v", err)
 			}
 		})
+	}
+}
+
+func TestDryRunTemplatesResolvesMissingEventVariables(t *testing.T) {
+	svc := newTestEmailService(t)
+	previews, validationErrors := svc.DryRunTemplates()
+	if len(validationErrors) > 0 {
+		t.Fatalf("DryRunTemplates errors = %v", validationErrors)
+	}
+	if len(previews) == 0 {
+		t.Fatal("DryRunTemplates returned no previews")
+	}
+	for _, preview := range previews {
+		if templateVariablePattern.MatchString(preview.Subject) || templateVariablePattern.MatchString(preview.Body) {
+			t.Errorf("template %s preview contains an unresolved variable: subject=%q body=%q", preview.Name, preview.Subject, preview.Body)
+		}
 	}
 }
 

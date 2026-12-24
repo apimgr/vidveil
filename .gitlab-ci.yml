@@ -286,6 +286,7 @@ lint:
   script:
     - go vet ./...
     - staticcheck ./...
+    - if ls tests/*.sh >/dev/null 2>&1; then shellcheck tests/*.sh && shfmt -d -i 2 -ci tests/*.sh; fi
   after_script:
     - PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/$PROJECT_ORG/$INTERNAL_NAME"
     - RUN_DIR="$PROJECT_TMP_DIR/runs/${CI_PIPELINE_ID}-${CI_JOB_ID}"
@@ -345,12 +346,19 @@ secret-scan:
         trufflehog git file://. --results=verified --exclude-paths=.github/trufflehog-exclude.txt --fail
       fi
 
+
+check-licenses:
+  image: ${BUILD_IMAGE}
+  stage: security
+  script:
+    - bash scripts/verify-licenses.sh
+
 workflow-policy:
   image: ${BUILD_IMAGE}
   stage: security
   script:
     - |
-      bad=$(grep -RnE '^[[:space:]]*uses:' .github/ .gitea/ .forgejo/ 2>/dev/null | grep -vE '@[0-9a-f]{40}([[:space:]]|$)' || true)
+      bad=$(grep -RnE '^[[:space:]]*(-[[:space:]]*)?uses:|^[[:space:]]*-[[:space:]]*\{[^}]*uses:' .github/ .gitea/ .forgejo/ 2>/dev/null | grep -vE 'uses:[[:space:]]*\./|uses:[[:space:]]*[^[:space:]]+@[0-9a-f]{40}([[:space:],}]|$)' || true)
       if [ -n "$bad" ]; then
         echo "unpinned actions found:"
         echo "$bad"
@@ -361,7 +369,7 @@ workflow-policy:
         function ind(s) { match(s, /^ */); return RLENGTH }
         function chk(r) {
           gsub("[^-A-Za-z0-9._/:@$]", "", r)
-          if (r != "" && r != "$BUILD_IMAGE" && r != "casjaysdev/go:latest" && r !~ /@sha256:[0-9a-f]+$/) print FILENAME ":" FNR ": " r
+          if (r != "" && r != "$BUILD_IMAGE" && r != "casjaysdev/go:latest" && r !~ /^local\// && r !~ /@sha256:[0-9a-f]+$/) print FILENAME ":" FNR ": " r
         }
         { sub(/[[:space:]]+#.*$/, "") }
         /^[[:space:]]*$/ { next }

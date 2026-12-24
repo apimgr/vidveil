@@ -1497,10 +1497,9 @@ type DataConfig struct {
 	Trivy       TrivyConfig `yaml:"trivy"`
 }
 
-// CVEConfig holds NVD API settings per AI.md PART 11.
+// CVEConfig holds NVD JSON 2.0 feed settings per AI.md PART 11.
 type CVEConfig struct {
 	Source string `yaml:"source"`
-	APIKey string `yaml:"api_key"`
 }
 
 // TrivyConfig holds optional Trivy vulnerability database settings.
@@ -2250,7 +2249,7 @@ func DefaultAppConfig() *AppConfig {
 	return &AppConfig{
 		Data: DataConfig{
 			SecurityDir: "{data_dir}/security",
-			CVE:         CVEConfig{Source: "https://services.nvd.nist.gov/rest/json/cves/2.0"},
+			CVE:         CVEConfig{Source: "https://nvd.nist.gov/feeds/json/cve/2.0"},
 			Trivy:       TrivyConfig{Enabled: false, Source: "ghcr.io/aquasecurity/trivy-db:2"},
 		},
 		CLI:     CLIConfig{BinaryDownload: CLIBinaryDownloadConfig{Dir: "{data_dir}/cli"}},
@@ -2580,26 +2579,26 @@ func defaultScheduleConfig() ScheduleConfig {
 		Timezone:      "America/New_York",
 		CatchUpWindow: "1h",
 		Tasks: map[string]ScheduleTaskConfig{
-			"ssl_renewal":         {Schedule: "0 3 * * *", Enabled: true, Timeout: "1h"},
-			"geoip_update":        {Schedule: "0 3 * * 0", Enabled: true, RetryOnFail: true, RetryDelay: "1h", Timeout: "1h"},
-			"blocklist_update":    {Schedule: "0 4 * * *", Enabled: true, RetryOnFail: true, RetryDelay: "1h", Timeout: "1h"},
-			"security_cleanup":    {Schedule: "30 3 * * *", Enabled: true, Timeout: "1h"},
-			"keyserver_retry":     {Schedule: "@every 15m", Enabled: true, Timeout: "1h"},
-			"cve_update":          {Schedule: "0 5 * * *", Enabled: true, RetryOnFail: true, RetryDelay: "5m", Timeout: "1h"},
-			"cookie_key_rotation": {Schedule: "20 3 * * *", Enabled: true, Timeout: "1h"},
-			"update_check":        {Schedule: "0 6 * * *", Enabled: true, Timeout: "1h"},
-			"token_cleanup":       {Schedule: "@every 15m", Enabled: true, Timeout: "1h"},
-			"ip_block_cleanup":    {Schedule: "@every 1m", Enabled: true, Timeout: "1h"},
-			"log_rotation":        {Schedule: "0 0 * * *", Enabled: true, Timeout: "1h"},
-			"backup_daily":        {Schedule: "0 2 * * *", Enabled: true, Timeout: "1h"},
-			"backup_hourly":       {Schedule: "@hourly", Enabled: false, Timeout: "1h"},
-			"disk_check":          {Schedule: "@every 5m", Enabled: true, Timeout: "1h"},
-			"database_check":      {Schedule: "@every 1m", Enabled: true, Timeout: "1h"},
-			"healthcheck_self":    {Schedule: "@every 5m", Enabled: true, Timeout: "1h"},
-			"health_probe":        {Schedule: "@every 30s", Enabled: true, Timeout: "1h"},
-			"public_ip_refresh":   {Schedule: "@every 12h", Enabled: true, Timeout: "1h"},
-			"tor_health":          {Schedule: "@every 10m", Enabled: true, Timeout: "1h"},
-			"i2p_health":          {Schedule: "@every 10m", Enabled: true, Timeout: "1h"},
+			"ssl_renewal":         {Schedule: "0 3 * * *", Enabled: true},
+			"geoip_update":        {Schedule: "0 3 * * 0", Enabled: true, RetryOnFail: true, RetryDelay: "1h"},
+			"blocklist_update":    {Schedule: "0 4 * * *", Enabled: true, RetryOnFail: true, RetryDelay: "1h"},
+			"security_cleanup":    {Schedule: "30 3 * * *", Enabled: true},
+			"keyserver_retry":     {Schedule: "@every 15m", Enabled: true},
+			"cve_update":          {Schedule: "0 5 * * *", Enabled: true, RetryOnFail: true, RetryDelay: "5m"},
+			"cookie_key_rotation": {Schedule: "20 3 * * *", Enabled: true},
+			"update_check":        {Schedule: "0 6 * * *", Enabled: true},
+			"token_cleanup":       {Schedule: "@every 15m", Enabled: true},
+			"ip_block_cleanup":    {Schedule: "@every 1m", Enabled: true},
+			"log_rotation":        {Schedule: "0 0 * * *", Enabled: true},
+			"backup_daily":        {Schedule: "0 2 * * *", Enabled: true},
+			"backup_hourly":       {Schedule: "@hourly", Enabled: false},
+			"disk_check":          {Schedule: "@every 5m", Enabled: true},
+			"database_check":      {Schedule: "@every 1m", Enabled: true},
+			"healthcheck_self":    {Schedule: "@every 5m", Enabled: true},
+			"health_probe":        {Schedule: "@every 30s", Enabled: true},
+			"public_ip_refresh":   {Schedule: "@every 12h", Enabled: true},
+			"tor_health":          {Schedule: "@every 10m", Enabled: true},
+			"i2p_health":          {Schedule: "@every 10m", Enabled: true},
 		},
 	}
 }
@@ -3254,7 +3253,6 @@ func clearUnavailableConfigSecrets(cfg *AppConfig) {
 	cfg.Server.Backup.EncryptionPassword = ""
 	cfg.Server.Backup.Encryption.Password = ""
 	cfg.Server.Backup.PasswordUnreadable = true
-	cfg.Data.CVE.APIKey = ""
 }
 
 func removeConnectionCredentials(raw string) string {
@@ -4666,8 +4664,8 @@ func validateSSLConfig(cfg *AppConfig, defaults SSLConfig) {
 	var domains []string
 	seen := make(map[string]struct{}, len(cfg.Server.SSL.LetsEncrypt.Domains))
 	for index, domain := range cfg.Server.SSL.LetsEncrypt.Domains {
-		domain = strings.ToLower(strings.TrimSpace(domain))
-		if !IsValidSSLHost(domain) {
+		domain, _ = NormalizeDomainEntry(domain)
+		if domain == "" || !IsValidSSLHost(domain) {
 			warnConfigValue(cfg, fmt.Sprintf("ssl.letsencrypt.domains[%d]", index), "invalid certificate domain; ignoring this entry")
 			continue
 		}
@@ -5259,7 +5257,7 @@ func validateDataConfig(cfg *DataConfig, defaults DataConfig, sources ...*AppCon
 	}
 	cfg.CVE.Source = strings.TrimSpace(cfg.CVE.Source)
 	parsed, err := url.Parse(cfg.CVE.Source)
-	if err != nil || parsed.Scheme != "https" || parsed.Host != "services.nvd.nist.gov" || parsed.Path != "/rest/json/cves/2.0" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+	if err != nil || parsed.Scheme != "https" || parsed.Host != "nvd.nist.gov" || parsed.Path != "/feeds/json/cve/2.0" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
 		warnConfigValueWithSources(sources, "data.cve.source", "invalid value; using %s", defaults.CVE.Source)
 		cfg.CVE.Source = defaults.CVE.Source
 	}
@@ -6443,6 +6441,9 @@ func isPublicSuffixHost(host string, devMode bool) bool {
 // IsValidSSLHost validates host for SSL/Let's Encrypt per AI.md
 // SSL always requires production-valid host (devMode=false)
 func IsValidSSLHost(host string) bool {
+	if host == "" || host != strings.TrimSpace(host) || strings.ContainsAny(host, ":/?#@\\") {
+		return false
+	}
 	return IsValidHost(host, false, paths.ProjectName)
 }
 

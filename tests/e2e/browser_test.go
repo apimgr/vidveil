@@ -546,8 +546,8 @@ func TestBrowserCardMenuSupportsContextAndLongPress(t *testing.T) {
 	}
 	err := chromedp.Run(tb.ctx,
 		chromedp.EmulateViewport(320, 720),
-		chromedp.Navigate(s.browserBase+"/"),
-		chromedp.WaitVisible(`form input[name="q"]`, chromedp.ByQuery),
+		chromedp.Navigate(s.browserBase+"/search?q=card+menu"),
+		chromedp.WaitVisible(`#video-grid`, chromedp.ByQuery),
 		chromedp.Evaluate(`(() => {
 			const card = document.createElement('article');
 			card.className = 'video-card';

@@ -66,6 +66,7 @@ jobs:
           go run ./src/specgen --check --output-dir "$RUN_DIR/generated-api"
       - run: go vet ./...
       - run: staticcheck ./...
+      - run: if ls tests/*.sh >/dev/null 2>&1; then shellcheck tests/*.sh && shfmt -d -i 2 -ci tests/*.sh; fi
       - name: Remove lint run directory
         if: always()
         run: |
@@ -110,7 +111,7 @@ jobs:
       - name: Enforce SHA-pinned third-party actions
         run: |
           # Every third-party action must be pinned to a full 40-char commit SHA
-          bad=$(grep -RnE '^[[:space:]]*uses:' .github/ .gitea/ .forgejo/ 2>/dev/null | grep -vE '@[0-9a-f]{40}([[:space:]]|$)' || true)
+          bad=$(grep -RnE '^[[:space:]]*(-[[:space:]]*)?uses:|^[[:space:]]*-[[:space:]]*\{[^}]*uses:' .github/ .gitea/ .forgejo/ 2>/dev/null | grep -vE 'uses:[[:space:]]*\./|uses:[[:space:]]*[^[:space:]]+@[0-9a-f]{40}([[:space:],}]|$)' || true)
           if [ -n "$bad" ]; then
             echo "::error::unpinned actions found:"
             echo "$bad"

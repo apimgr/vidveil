@@ -378,7 +378,6 @@ func configuredRemoteSecrets(cfg *config.AppConfig) []string {
 		cfg.Server.Database.Token,
 		cfg.Server.Pages.Contact.CaptchaSecretKey,
 		cfg.Server.Backup.EncryptionPassword,
-		cfg.Data.CVE.APIKey,
 		cfg.Server.Metrics.Auth.Tokens.Prometheus,
 		cfg.Server.Metrics.Auth.Tokens.Grafana,
 		cfg.Server.Metrics.Auth.Tokens.Loki,

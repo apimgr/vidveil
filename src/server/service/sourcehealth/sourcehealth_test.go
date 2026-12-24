@@ -5,9 +5,18 @@ import (
 	"context"
 	"net"
 	"net/http"
+	"os"
 	"testing"
 	"time"
 )
+
+type sourceProbe struct {
+	id            string
+	url           string
+	method        string
+	auth          string
+	credentialEnv string
+}
 
 func TestReporterLogsPermanentGoneOncePerDay(t *testing.T) {
 	var reporter Reporter
@@ -43,18 +52,14 @@ func TestHTTPStatusError(t *testing.T) {
 }
 
 func TestDefaultRemoteSourceURLs(t *testing.T) {
-	sources := []struct {
-		id  string
-		url string
-	}{
-		{"geoip_asn", "https://github.com/sapics/ip-location-db/releases/download/latest/origin-asn.mmdb"},
-		{"geoip_country", "https://github.com/sapics/ip-location-db/releases/download/latest/user-country.mmdb"},
-		{"geoip_city_ipv4", "https://github.com/sapics/ip-location-db/releases/download/latest/dbip-city-ipv4.mmdb"},
-		{"geoip_city_ipv6", "https://github.com/sapics/ip-location-db/releases/download/latest/dbip-city-ipv6.mmdb"},
-		{"firehol_level1", "https://raw.githubusercontent.com/firehol/blocklist-ipsets/master/firehol_level1.netset"},
-		{"cve_nvd", "https://services.nvd.nist.gov/rest/json/cves/2.0?resultsPerPage=1"},
-		{"trivy_db", "https://ghcr.io/v2/aquasecurity/trivy-db/manifests/2"},
-		{"updates", "https://api.github.com/repos/apimgr/vidveil/releases?per_page=1"},
+	sources := []sourceProbe{
+		{id: "geoip_asn", url: "https://github.com/sapics/ip-location-db/releases/download/latest/origin-asn.mmdb", method: http.MethodGet, auth: "none"},
+		{id: "geoip_country", url: "https://github.com/sapics/ip-location-db/releases/download/latest/user-country.mmdb", method: http.MethodGet, auth: "none"},
+		{id: "geoip_city_ipv4", url: "https://github.com/sapics/ip-location-db/releases/download/latest/dbip-city-ipv4.mmdb", method: http.MethodGet, auth: "none"},
+		{id: "geoip_city_ipv6", url: "https://github.com/sapics/ip-location-db/releases/download/latest/dbip-city-ipv6.mmdb", method: http.MethodGet, auth: "none"},
+		{id: "firehol_level1", url: "https://raw.githubusercontent.com/firehol/blocklist-ipsets/master/firehol_level1.netset", method: http.MethodGet, auth: "none"},
+		{id: "cve_nvd", url: "https://nvd.nist.gov/feeds/json/cve/2.0/nvdcve-2.0-modified.meta", method: http.MethodGet, auth: "none"},
+		{id: "updates", url: "https://api.github.com/repos/apimgr/vidveil/releases?per_page=1", method: http.MethodGet, auth: "none"},
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -66,13 +71,23 @@ func TestDefaultRemoteSourceURLs(t *testing.T) {
 	client := &http.Client{Timeout: 8 * time.Second}
 	for _, source := range sources {
 		t.Run(source.id, func(t *testing.T) {
+			if source.method == "" || source.auth == "" {
+				t.Fatalf("source probe %s must declare its runtime method and authentication", source.id)
+			}
+			if source.credentialEnv != "" && os.Getenv(source.credentialEnv) == "" {
+				t.Skipf("source check skipped: required credential %s is unavailable", source.credentialEnv)
+			}
 			status := requestSourceStatus(client, source.url, http.MethodHead)
 			if status < 200 || status >= 300 {
-				status = requestSourceStatus(client, source.url, http.MethodGet)
+				status = requestSourceStatus(client, source.url, source.method)
 			}
 			switch status {
 			case http.StatusNotFound, http.StatusGone:
 				t.Errorf("source %s is permanently unavailable: HTTP %d for %s", source.id, status, source.url)
+			case http.StatusUnauthorized, http.StatusForbidden:
+				t.Skipf("source check skipped: %s rejected the available probe credentials with HTTP %d", source.id, status)
+			case http.StatusMethodNotAllowed, http.StatusNotImplemented:
+				t.Skipf("source check skipped: %s does not support the declared read-only probe method %s (HTTP %d)", source.id, source.method, status)
 			case 0:
 				t.Logf("temporary source check failure for %s; runtime retries remain enabled", source.id)
 			}

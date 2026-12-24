@@ -166,6 +166,36 @@ func TestNoJSSearchRendersResultsPaginationAndEmptyState(t *testing.T) {
 	dumpOnFail(t, tb, "nojs-search-results")
 }
 
+func TestNoJSResultGridBreakpoints(t *testing.T) {
+	tb := noJSTab(t)
+	for _, path := range []string{"/search?q=grid+breakpoints", "/favorites"} {
+		for _, check := range []struct {
+			width   int64
+			columns int
+		}{
+			{320, 1}, {639, 1}, {640, 1}, {767, 1},
+			{768, 2}, {1023, 2}, {1024, 3}, {1279, 3}, {1280, 4},
+		} {
+			var columns int
+			err := chromedp.Run(tb.ctx,
+				emulation.SetDeviceMetricsOverride(check.width, 900, 1, false),
+				chromedp.Navigate(s.browserBase+path),
+				chromedp.WaitReady("body", chromedp.ByQuery),
+				chromedp.Evaluate(`(function() {
+					var grid = document.querySelector('.result-list--grid');
+					return grid ? getComputedStyle(grid).gridTemplateColumns.trim().split(/\s+/).length : 0;
+				})()`, &columns),
+			)
+			if err != nil {
+				t.Fatalf("load %s at %dpx: %v", path, check.width, err)
+			}
+			if columns != check.columns {
+				t.Errorf("%s at %dpx has %d result columns, want %d", path, check.width, columns, check.columns)
+			}
+		}
+	}
+}
+
 func TestNoJSNavigationLinksWork(t *testing.T) {
 	tb := noJSTab(t)
 	for _, path := range []string{"/favorites", "/server/preferences", "/server/preferences/tokens", "/server/about", "/server/help", "/server/help/mcp", "/server/privacy", "/server/dpo", "/server/healthz"} {

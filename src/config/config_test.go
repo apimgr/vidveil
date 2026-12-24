@@ -54,7 +54,7 @@ func TestDefaultAppConfig(t *testing.T) {
 	if !cfg.Server.Metrics.Enabled || !cfg.Server.Metrics.Root.Enabled || cfg.Server.Metrics.Auth.AllowUnauthenticated {
 		t.Errorf("metrics defaults = %+v, want enabled endpoints, root alias, and token authentication", cfg.Server.Metrics)
 	}
-	if cfg.Data.SecurityDir != "{data_dir}/security" || cfg.Data.CVE.Source != "https://services.nvd.nist.gov/rest/json/cves/2.0" || cfg.Data.Trivy.Enabled {
+	if cfg.Data.SecurityDir != "{data_dir}/security" || cfg.Data.CVE.Source != "https://nvd.nist.gov/feeds/json/cve/2.0" || cfg.Data.Trivy.Enabled {
 		t.Errorf("security data defaults = %+v, want canonical NVD settings and disabled Trivy", cfg.Data)
 	}
 	if !cfg.Web.LLMS.IncludeEndpoints || cfg.Web.LLMS.IncludeSchemas {
@@ -317,9 +317,9 @@ func TestSecurityDataDirResolvesConfiguredRoot(t *testing.T) {
 func TestDataConfigRejectsNonCanonicalNVDEndpoint(t *testing.T) {
 	defaults := DefaultAppConfig().Data
 	for _, source := range []string{
-		"https://services.nvd.nist.gov/",
-		"https://services.nvd.nist.gov/rest/json/cves/2.0/extra",
-		"https://services.nvd.nist.gov/rest/json/cves/2.0?redirect=https://example.com",
+		"https://nvd.nist.gov/",
+		"https://nvd.nist.gov/feeds/json/cve/2.0/extra",
+		"https://nvd.nist.gov/feeds/json/cve/2.0?redirect=https://example.com",
 	} {
 		t.Run(source, func(t *testing.T) {
 			cfg := defaults
@@ -828,7 +828,7 @@ data:
 	if loaded.Server.Pages.Contact.CaptchaSecretKey != "" || loaded.Server.Notifications.Email.SMTP.Password != "" || len(loaded.Server.Contact.Admin.Webhooks) != 0 {
 		t.Fatal("malformed secrets left contact or SMTP credentials available")
 	}
-	if loaded.Server.Logs.Remote.Loki.Auth.BearerToken != "" || loaded.Server.Backup.EncryptionPassword != "" || !loaded.Server.Backup.PasswordUnreadable || len(loaded.Server.SSL.LetsEncrypt.DNSCredentials) != 0 || loaded.Data.CVE.APIKey != "" || loaded.Server.Metrics.Auth.Tokens.Prometheus != "" {
+	if loaded.Server.Logs.Remote.Loki.Auth.BearerToken != "" || loaded.Server.Backup.EncryptionPassword != "" || !loaded.Server.Backup.PasswordUnreadable || len(loaded.Server.SSL.LetsEncrypt.DNSCredentials) != 0 || loaded.Server.Metrics.Auth.Tokens.Prometheus != "" {
 		t.Fatal("malformed secrets left service credentials available")
 	}
 	got, err := os.ReadFile(secretsPath)
@@ -1599,6 +1599,11 @@ func TestIsValidSSLHost(t *testing.T) {
 	if IsValidSSLHost("test.local") {
 		t.Error("IsValidSSLHost(\"test.local\") = true, want false")
 	}
+	for _, host := range []string{" https://example.com ", "example.com:443", "example.com/path", "user@example.com", "example.com?query"} {
+		if IsValidSSLHost(host) {
+			t.Errorf("IsValidSSLHost(%q) = true, want false for non-bare input", host)
+		}
+	}
 }
 
 // TestGetPublicURL uses detected host inputs and omits unresolved origins.
@@ -1704,6 +1709,17 @@ func TestNormalizeDomainEntry(t *testing.T) {
 				t.Errorf("NormalizeDomainEntry(%q) = (%q, %t), want (%q, %t)", test.input, got, changed, test.want, test.changed)
 			}
 		})
+	}
+}
+
+func TestValidateSSLConfigKeepsNormalizedDomains(t *testing.T) {
+	cfg := DefaultAppConfig()
+	defaults := DefaultAppConfig()
+	cfg.Server.SSL.LetsEncrypt.Domains = []string{"Example.COM.", "example.net"}
+	validateSSLConfig(cfg, defaults.Server.SSL)
+	want := []string{"example.com", "example.net"}
+	if !reflect.DeepEqual(cfg.Server.SSL.LetsEncrypt.Domains, want) {
+		t.Fatalf("validated SSL domains = %q, want %q", cfg.Server.SSL.LetsEncrypt.Domains, want)
 	}
 }
 

@@ -196,9 +196,8 @@ favorites and no token use during that period. Owners with favorites are
 retained. The default value `0` disables purging.
 
 Security data sources are configured in `server.d/security.yml`. NVD is
-refreshed by the built-in scheduler; its API key is an optional secret and
-belongs in `secrets.yml`. The server downloads the full NVD feed. Trivy
-database updates are optional and disabled by default.
+refreshed by the built-in scheduler from the JSON 2.0 data feeds; it does not
+use an API key. Trivy database updates are optional and disabled by default.
 
 GeoIP is always active and updates its databases through the built-in
 scheduler. `geoip.presets` stores empty-by-default, operator-authored
@@ -217,15 +216,16 @@ does not classify clearnet traffic from a Tor exit node.
 data:
   security_dir: "{data_dir}/security"
   cve:
-    source: https://services.nvd.nist.gov/rest/json/cves/2.0
+    source: https://nvd.nist.gov/feeds/json/cve/2.0
   trivy:
     enabled: false
     source: ghcr.io/aquasecurity/trivy-db:2
 ```
 
-To use an NVD API key, set `data.cve.api_key` in `secrets.yml`. When Trivy
-updates are enabled, the server pulls the configured OCI database artifact and
-refreshes it according to its embedded `NextUpdate` metadata.
+NVD data is read from the JSON 2.0 data feeds; no NVD API key is used or
+required. When Trivy updates are enabled, the server pulls the configured OCI
+database artifact and refreshes it according to its embedded `NextUpdate`
+metadata.
 `page.help.mcp` is VidVeil-specific Markdown appended to the base guide
 at `/server/help/mcp`; it defaults to the project guidance above and can be
 edited in `server.d/pages.yml`.
@@ -602,8 +602,7 @@ converted into a global setting.
 | Key | Type | Default | Restart required | Description |
 |-----|------|---------|------------------|-------------|
 | `data.dir` | string | `{data_dir}` | Yes | Data directory (`--data`, then `DATA_DIR`, then this key) |
-| `data.cve.source` | string | `"https://services.nvd.nist.gov/rest/json/cves/2.0"` | No | NVD (NIST National Vulnerability Database) |
-| `data.cve.api_key` | string | `""` | No | Optional NVD API key (secret) |
+| `data.cve.source` | string | `"https://nvd.nist.gov/feeds/json/cve/2.0"` | No | Base URL of the NVD JSON 2.0 data feeds |
 | `data.trivy.enabled` | boolean | `false` | No | Aqua Trivy vulnerability database (optional, for container scanning) |
 | `data.trivy.source` | string | `"ghcr.io/aquasecurity/trivy-db:2"` | No | Trivy database source (OCI layer, schema version 2) |
 
@@ -948,15 +947,15 @@ shorter `@every` intervals to prevent busy loops.
 | Key | Type | Default | Restart required | Description |
 |-----|------|---------|------------------|-------------|
 | `scheduler.geoip_update.enabled` | boolean | `true` | No | Run the geoip update task |
-| `scheduler.geoip_update.schedule` | string | `"0 3 * * 0"` | No | Cron expression or `@every {duration}` |
+| `scheduler.geoip_update.schedule` | string | `random minute on Sunday from 03:00 to 05:59, saved at first run ("Randomized start time")` | No | Cron expression or `@every {duration}` |
 | `scheduler.geoip_update.retry_on_fail` | boolean | `true` | No | Retry the geoip update task after a failure |
 | `scheduler.geoip_update.retry_delay` | string | `1h` | No | Wait before the retry |
 | `scheduler.blocklist_update.enabled` | boolean | `true` | No | Run the blocklist update task |
-| `scheduler.blocklist_update.schedule` | string | `"0 4 * * *"` | No | Cron expression or `@every {duration}` |
+| `scheduler.blocklist_update.schedule` | string | `random minute from 03:00 to 05:59, saved at first run ("Randomized start time")` | No | Cron expression or `@every {duration}` |
 | `scheduler.blocklist_update.retry_on_fail` | boolean | `true` | No | Retry the blocklist update task after a failure |
 | `scheduler.blocklist_update.retry_delay` | string | `1h` | No | Wait before the retry |
 | `scheduler.cve_update.enabled` | boolean | `true` | No | Run the cve update task |
-| `scheduler.cve_update.schedule` | string | `"0 5 * * *"` | No | Cron expression or `@every {duration}` |
+| `scheduler.cve_update.schedule` | string | `random minute from 03:00 to 05:59, saved at first run ("Randomized start time")` | No | Cron expression or `@every {duration}` |
 | `scheduler.cve_update.retry_on_fail` | boolean | `true` | No | Retry the cve update task after a failure |
 | `scheduler.cve_update.retry_delay` | string | `5m` | No | Wait before the retry |
 | `scheduler.log_rotation.enabled` | boolean | `true` | No | Run the log rotation task |
@@ -974,7 +973,7 @@ shorter `@every` intervals to prevent busy loops.
 | `scheduler.timezone` | string | `America/New_York` | No | Timezone of scheduled tasks |
 | `scheduler.catch_up_window` | string | `1h` | No | Catch-up window |
 | `scheduler.cookie_key_rotation.schedule` | string | `"20 3 * * *"` | No | Required task; checks daily whether `cookie_signing_key` is at least 90 days old, retaining the previous key for seven days. The schedule can be changed, but the task cannot be disabled. |
-| `scheduler.update_check.schedule` | string | `"0 6 * * *"` | No | Cron expression or `@every {duration}` |
+| `scheduler.update_check.schedule` | string | `random minute from 03:00 to 05:59, saved at first run ("Randomized start time")` | No | Cron expression or `@every {duration}` |
 | `scheduler.update_check.enabled` | boolean | `true` | No | Run the update check task |
 | `scheduler.public_ip_refresh.schedule` | string | `"@every 12h"` | No | Cron expression or `@every {duration}` |
 | `scheduler.public_ip_refresh.enabled` | boolean | `true` | No | Run the public ip refresh task |

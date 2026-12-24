@@ -1656,10 +1656,10 @@ func TestSearchPage_NoJS_RendersResultsInVisibleGrid(t *testing.T) {
 	if !strings.Contains(body, `href="/search?page=2&amp;q=test"`) {
 		t.Errorf("search render: server-rendered next-page link missing")
 	}
-	if !strings.Contains(body, `href="/search?page=1&amp;q=test" class="btn btn--secondary pagination-link pagination-current" aria-current="page">1</a>`) {
+	if !strings.Contains(body, `href="/search?page=1&amp;q=test" class="btn btn-secondary pagination-link pagination-current" aria-current="page">1</a>`) {
 		t.Errorf("search render: server-rendered current-page link missing")
 	}
-	if !strings.Contains(body, `class="btn btn--secondary pagination-link pagination-prev" aria-disabled="true"`) {
+	if !strings.Contains(body, `class="btn btn-secondary pagination-link pagination-prev" aria-disabled="true"`) {
 		t.Errorf("search render: first page must expose a disabled previous control")
 	}
 	if !strings.Contains(body, `id="no-results-message"`) {

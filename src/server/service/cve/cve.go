@@ -25,18 +25,17 @@ const maxNVDDataAge = 72 * time.Hour
 
 // CVEService manages the last-known-good NVD vulnerability dataset.
 type CVEService struct {
-	appConfig       *config.AppConfig
-	securityDir     string
-	dataDir         string
-	mu              sync.RWMutex
-	cveData         map[string]CVEItem
-	updateFailed    bool
-	sourceGone      bool
-	logger          *logging.AppLogger
-	trivyFailed     bool
-	trivyValid      bool
-	requestInterval time.Duration
-	httpClient      *http.Client
+	appConfig    *config.AppConfig
+	securityDir  string
+	dataDir      string
+	mu           sync.RWMutex
+	cveData      map[string]CVEItem
+	updateFailed bool
+	sourceGone   bool
+	logger       *logging.AppLogger
+	trivyFailed  bool
+	trivyValid   bool
+	httpClient   *http.Client
 }
 
 // SetLogger attaches the application logger used for permanent source warnings.
@@ -44,13 +43,26 @@ func (s *CVEService) SetLogger(logger *logging.AppLogger) {
 	s.logger = logger
 }
 
-func (s *CVEService) reportNVDGone(sourceURL string, statusCode int) {
+func (s *CVEService) reportNVDStatus(err error) {
+	var statusErr *nvdHTTPError
+	if !errors.As(err, &statusErr) {
+		return
+	}
+	if statusErr.statusCode != http.StatusUnauthorized && statusErr.statusCode != http.StatusForbidden && statusErr.statusCode != http.StatusMethodNotAllowed && statusErr.statusCode != http.StatusNotFound && statusErr.statusCode != http.StatusGone {
+		return
+	}
 	s.mu.Lock()
 	s.sourceGone = true
 	logger := s.logger
 	s.mu.Unlock()
+	if statusErr.statusCode == http.StatusNotFound || statusErr.statusCode == http.StatusGone {
+		if logger != nil {
+			sourcehealth.ReportGone("cve_nvd", statusErr.sourceURL, statusErr.statusCode, time.Now(), logger.Warn)
+		}
+		return
+	}
 	if logger != nil {
-		sourcehealth.ReportGone("cve_nvd", sourceURL, statusCode, time.Now(), logger.Warn)
+		logger.Warn("NVD feed request is permanently misconfigured", map[string]interface{}{"status": statusErr.statusCode})
 	}
 }
 
@@ -278,7 +290,7 @@ func (s *CVEService) LastUpdate() time.Time {
 	return updated
 }
 
-// Update downloads a full or incremental NVD API snapshot and atomically installs it.
+// Update applies the NVD JSON 2.0 feeds and atomically installs the merged dataset.
 func (s *CVEService) Update(ctx context.Context) (retErr error) {
 	if err := os.MkdirAll(s.dataDir, 0o755); err != nil {
 		s.mu.Lock()
@@ -293,11 +305,13 @@ func (s *CVEService) Update(ctx context.Context) (retErr error) {
 		return fmt.Errorf("NVD configuration is unavailable")
 	}
 	nvdErr := s.updateNVD(ctx)
+	if nvdErr != nil {
+		s.reportNVDStatus(nvdErr)
+	}
 	s.mu.Lock()
 	s.updateFailed = nvdErr != nil
-	if nvdErr == nil {
-		s.sourceGone = false
-	}
+	var permanentFailure *nvdPermanentFailure
+	s.sourceGone = errors.As(nvdErr, &permanentFailure)
 	s.mu.Unlock()
 	trivyErr := s.updateTrivy(ctx)
 	s.mu.Lock()

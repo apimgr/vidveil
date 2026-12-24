@@ -270,9 +270,17 @@ func TestExitDatabaseMaintenanceAuditsWhenRecoveryEmailIsDisabled(t *testing.T) 
 
 func TestApplySchedulerConfig(t *testing.T) {
 	appConfig := config.DefaultAppConfig()
+	appConfig.Runtime.ConfigPath = filepath.Join(t.TempDir(), "server.yml")
+	if err := config.SaveAppConfig(config.DefaultAppConfig(), appConfig.Runtime.ConfigPath); err != nil {
+		t.Fatalf("create config fixture: %v", err)
+	}
 	appConfig.Server.Schedule.Timezone = "Asia/Tokyo"
 	appConfig.Server.Schedule.Tasks = map[string]config.ScheduleTaskConfig{
 		"configured":          {Schedule: "@every 2h", Enabled: true, RetryOnFail: true, RetryDelay: "1h"},
+		"geoip_update":        {Schedule: "0 3 * * 0", Enabled: true},
+		"blocklist_update":    {Schedule: "0 4 * * *", Enabled: true},
+		"cve_update":          {Schedule: "0 5 * * *", Enabled: true},
+		"update_check":        {Schedule: "0 6 * * *", Enabled: true},
 		"database_check":      {Schedule: "@every 3m", Enabled: true},
 		"backup_hourly":       {Schedule: "@hourly", Enabled: false},
 		"security_cleanup":    {Schedule: "30 3 * * *", Enabled: false},
@@ -294,7 +302,20 @@ func TestApplySchedulerConfig(t *testing.T) {
 	if err := sched.RegisterTask("cookie_key_rotation", "Cookie Key Rotation", "test", "20 3 * * *", func(context.Context) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
-	applySchedulerConfig(sched, appConfig, nil)
+	if err := applySchedulerConfig(sched, appConfig, nil); err != nil {
+		t.Fatalf("applySchedulerConfig(): %v", err)
+	}
+	for id, task := range appConfig.Server.Schedule.Tasks {
+		if id != "geoip_update" && id != "blocklist_update" && id != "cve_update" && id != "update_check" {
+			continue
+		}
+		if task.Schedule == "" || task.Schedule == map[string]string{"geoip_update": "0 3 * * 0", "blocklist_update": "0 4 * * *", "cve_update": "0 5 * * *", "update_check": "0 6 * * *"}[id] {
+			t.Fatalf("%s schedule was not randomized: %q", id, task.Schedule)
+		}
+	}
+	if _, err := os.Stat(appConfig.Runtime.ConfigPath); err != nil {
+		t.Fatalf("randomized schedule config was not persisted: %v", err)
+	}
 	configured, err := sched.GetTask("configured")
 	if err != nil {
 		t.Fatal(err)

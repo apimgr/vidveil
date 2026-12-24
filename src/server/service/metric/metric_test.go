@@ -486,7 +486,7 @@ func TestSchedulerLastRunTimestampNotNil(t *testing.T) {
 
 func TestSchedulerTasksTotalCanInc(t *testing.T) {
 	SchedulerTasksTotal.WithLabelValues("backup", "success").Inc()
-	SchedulerTasksTotal.WithLabelValues("geoip_update", "error").Inc()
+	SchedulerTasksTotal.WithLabelValues("geoip_update", "failed").Inc()
 }
 
 func TestSchedulerTaskDurationCanObserve(t *testing.T) {

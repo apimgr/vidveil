@@ -759,7 +759,7 @@ func TestRunTaskNow_UpdatesHistory(t *testing.T) {
 // recorded as a failure in history.
 func TestRunTaskNow_FailingTask(t *testing.T) {
 	s := NewScheduler()
-	errorMetric := svcmetrics.SchedulerTasksTotal.WithLabelValues("fail1", "error")
+	errorMetric := svcmetrics.SchedulerTasksTotal.WithLabelValues("fail1", "failed")
 	errorBefore := testutil.ToFloat64(errorMetric)
 
 	done := make(chan struct{}, 1)
@@ -793,7 +793,7 @@ func TestRunTaskNow_FailingTask(t *testing.T) {
 		t.Errorf("history Result = %q, want 'failed'", hist[0].Result)
 	}
 	if got := testutil.ToFloat64(errorMetric) - errorBefore; got != 1 {
-		t.Errorf("scheduler error metric delta = %v, want 1", got)
+		t.Errorf("scheduler failed metric delta = %v, want 1", got)
 	}
 }
 
@@ -986,8 +986,8 @@ func TestSetTaskTimeout(t *testing.T) {
 	if err := s.RegisterTask("timeout-task", "Timeout", "test", "@hourly", noop); err != nil {
 		t.Fatal(err)
 	}
-	if got := s.tasks["timeout-task"].timeout; got != time.Hour {
-		t.Fatalf("default task timeout = %s, want 1h", got)
+	if got := s.tasks["timeout-task"].timeout; got != 30*time.Minute {
+		t.Fatalf("default task timeout = %s, want 30m", got)
 	}
 	if err := s.SetTaskTimeout("timeout-task", "2m"); err != nil {
 		t.Fatal(err)
@@ -997,6 +997,65 @@ func TestSetTaskTimeout(t *testing.T) {
 	}
 	if err := s.SetTaskTimeout("timeout-task", "0s"); err == nil {
 		t.Fatal("SetTaskTimeout accepted zero")
+	}
+}
+
+func TestDefaultTaskTimeoutUsesHalfIntervalAndTenSecondFloor(t *testing.T) {
+	for _, test := range []struct {
+		schedule string
+		want     time.Duration
+	}{
+		{schedule: "@every 30s", want: 15 * time.Second},
+		{schedule: "@every 10m", want: 5 * time.Minute},
+		{schedule: "@every 10s", want: 10 * time.Second},
+		{schedule: "0 0 * * *", want: time.Hour},
+	} {
+		t.Run(test.schedule, func(t *testing.T) {
+			s := NewScheduler()
+			if err := s.RegisterTask("deadline", "Deadline", "test", test.schedule, noop); err != nil {
+				t.Fatal(err)
+			}
+			if got := s.tasks["deadline"].timeout; got != test.want {
+				t.Fatalf("default timeout = %s, want %s", got, test.want)
+			}
+		})
+	}
+}
+
+func TestPermanentTaskFailureDoesNotRetry(t *testing.T) {
+	s := NewScheduler()
+	task := &ScheduledTask{ID: "permanent", retryOnFail: true, retryCount: 1, retryDelay: time.Minute}
+	completion := taskRunCompletion{}
+	s.applyTaskRunFailure(task, &permanentFailureForTest{}, time.Now(), &completion)
+	if task.retryCount != 0 || completion.retryLog != nil {
+		t.Fatalf("permanent failure scheduled a retry: retries=%d retryLog=%v", task.retryCount, completion.retryLog)
+	}
+	if completion.status != "failed" {
+		t.Fatalf("permanent failure status = %q, want failed", completion.status)
+	}
+}
+
+type permanentFailureForTest struct{}
+
+func (*permanentFailureForTest) Error() string { return "permanent test failure" }
+
+func (*permanentFailureForTest) PermanentTaskFailure() bool { return true }
+
+func TestTaskDeadlineRecordsConfiguredValue(t *testing.T) {
+	s := NewScheduler()
+	s.ctx = context.Background()
+	if err := s.RegisterTask("deadline", "Deadline", "test", "@hourly", func(ctx context.Context) error {
+		<-ctx.Done()
+		return ctx.Err()
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetTaskTimeout("deadline", "20ms"); err != nil {
+		t.Fatal(err)
+	}
+	s.runTask(s.tasks["deadline"])
+	if got := s.tasks["deadline"].LastError; got != "task exceeded its 20ms deadline" {
+		t.Fatalf("deadline error = %q, want configured duration", got)
 	}
 }
 

@@ -51,7 +51,7 @@ func DetectDisplayEnv() DisplayEnv {
 	env.TerminalType = os.Getenv("TERM")
 
 	// Check remote session
-	env.IsSSH = os.Getenv("SSH_CLIENT") != "" || os.Getenv("SSH_TTY") != ""
+	env.IsSSH = os.Getenv("SSH_CLIENT") != "" || os.Getenv("SSH_TTY") != "" || os.Getenv("SSH_CONNECTION") != ""
 	env.IsMosh = os.Getenv("MOSH") != "" || strings.Contains(os.Getenv("TERM"), "mosh")
 	env.IsScreen = os.Getenv("STY") != "" || os.Getenv("TMUX") != ""
 

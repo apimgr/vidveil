@@ -6610,13 +6610,8 @@ func (h *SearchHandler) ProxyThumbnail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	etag := thumbnailETag(thumbURL)
-	if r.Header.Get("If-None-Match") == etag {
-		w.Header().Set("ETag", etag)
-		w.WriteHeader(http.StatusNotModified)
-		return
-	}
 	cacheEnabled, cacheDir, cacheFile, ttl := h.thumbnailCachePaths(thumbURL, etag)
-	if cacheEnabled && serveCachedThumbnail(w, cacheFile, etag, ttl) {
+	if cacheEnabled && serveCachedThumbnail(w, cacheFile, etag, ttl, r.Header.Get("If-None-Match")) {
 		return
 	}
 	body, contentType, ok := h.fetchThumbnail(w, r, thumbURL, parsedURL, etag)
@@ -6666,7 +6661,7 @@ func (h *SearchHandler) thumbnailCachePaths(rawURL, etag string) (bool, string, 
 	return ttlMinutes > 0 && h.dataDir != "", cacheDir, cacheFile, time.Duration(ttlMinutes) * time.Minute
 }
 
-func serveCachedThumbnail(w http.ResponseWriter, cacheFile, etag string, ttl time.Duration) bool {
+func serveCachedThumbnail(w http.ResponseWriter, cacheFile, etag string, ttl time.Duration, ifNoneMatch string) bool {
 	info, err := os.Stat(cacheFile)
 	if err != nil || time.Since(info.ModTime()) >= ttl {
 		return false
@@ -6674,6 +6669,11 @@ func serveCachedThumbnail(w http.ResponseWriter, cacheFile, etag string, ttl tim
 	body, err := os.ReadFile(cacheFile)
 	if err != nil || !isImagePayload(body) {
 		return false
+	}
+	if ifNoneMatch == etag {
+		w.Header().Set("ETag", etag)
+		w.WriteHeader(http.StatusNotModified)
+		return true
 	}
 	writeThumbnailResponse(w, etag, http.DetectContentType(body), body)
 	return true

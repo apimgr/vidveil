@@ -138,6 +138,17 @@ func TestDetectDisplayEnvSSHClientSetsIsSSH(t *testing.T) {
 	}
 }
 
+// SSH_CONNECTION alone must mark the display environment as remote.
+func TestDetectDisplayEnvSSHConnectionSetsIsSSH(t *testing.T) {
+	t.Setenv("SSH_CLIENT", "")
+	t.Setenv("SSH_TTY", "")
+	t.Setenv("SSH_CONNECTION", "192.0.2.1 50000 192.0.2.2 22")
+	e := DetectDisplayEnv()
+	if !e.IsSSH {
+		t.Error("DetectDisplayEnv().IsSSH = false with SSH_CONNECTION set, want true")
+	}
+}
+
 // Both SSH vars cleared must produce IsSSH=false.
 func TestDetectDisplayEnvNoSSHClearsIsSSH(t *testing.T) {
 	t.Setenv("SSH_CLIENT", "")

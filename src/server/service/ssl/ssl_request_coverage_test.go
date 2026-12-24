@@ -85,6 +85,16 @@ func TestRequestCertificate_DefaultChallenge_ConfiguresAutocert(t *testing.T) {
 	}
 }
 
+func TestRequestCertificateNormalizesValidDomain(t *testing.T) {
+	m := newSSLManagerForRequest(t, "http-01")
+	if err := m.RequestCertificate(" EXAMPLE.COM. "); err != nil {
+		t.Fatalf("RequestCertificate(normalizable domain): %v", err)
+	}
+	if m.autocertMgr == nil {
+		t.Fatal("RequestCertificate(normalizable domain) did not configure autocert")
+	}
+}
+
 func TestRequestCertificate_UnknownChallenge_FallsBackToHTTP01(t *testing.T) {
 	m := newSSLManagerForRequest(t, "unknown-challenge")
 	if err := m.RequestCertificate("example.com"); err != nil {

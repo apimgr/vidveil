@@ -450,7 +450,11 @@ func writeSelfSignedCertificate(certPath string, certDER, keyBytes []byte) (stri
 // RequestCertificate requests a certificate from Let's Encrypt
 // Supports HTTP-01, TLS-ALPN-01, and DNS-01 challenges per AI.md PART 15
 func (m *SSLManager) RequestCertificate(domain string) error {
-	domains := m.certificateDomains(domain)
+	cleanedDomain, _ := config.NormalizeDomainEntry(domain)
+	if cleanedDomain == "" {
+		return fmt.Errorf("no valid certificate domain is configured")
+	}
+	domains := m.certificateDomains(cleanedDomain)
 	if len(domains) == 0 {
 		return fmt.Errorf("no valid certificate domain is configured")
 	}
@@ -487,7 +491,6 @@ func (m *SSLManager) certificateDomains(fallback string) []string {
 	domains := make([]string, 0, len(configured))
 	seen := make(map[string]struct{}, len(configured))
 	for _, candidate := range configured {
-		candidate = strings.TrimSpace(strings.ToLower(candidate))
 		if !config.IsValidSSLHost(candidate) {
 			continue
 		}

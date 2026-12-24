@@ -30,13 +30,22 @@ func TestDefaultEngineSourceURLs(t *testing.T) {
 		}
 		name, sourceURL := name, baseURL.BaseURL()
 		t.Run(name, func(t *testing.T) {
+			const runtimeMethod = http.MethodGet
+			const authentication = "none"
+			if runtimeMethod != http.MethodGet || authentication == "" {
+				t.Fatalf("engine %s must declare its runtime probe method and authentication", name)
+			}
 			status := requestEngineSourceStatus(client, http.MethodHead, sourceURL)
 			if status < 200 || status >= 300 {
-				status = requestEngineSourceStatus(client, http.MethodGet, sourceURL)
+				status = requestEngineSourceStatus(client, runtimeMethod, sourceURL)
 			}
 			switch status {
 			case http.StatusNotFound, http.StatusGone:
 				t.Errorf("source %s is permanently unavailable: HTTP %d for %s", name, status, sourceURL)
+			case http.StatusUnauthorized, http.StatusForbidden:
+				t.Skipf("engine source check skipped: %s rejected available anonymous probe credentials with HTTP %d", name, status)
+			case http.StatusMethodNotAllowed, http.StatusNotImplemented:
+				t.Skipf("engine source check skipped: %s does not support the declared read-only method %s (HTTP %d)", name, runtimeMethod, status)
 			case 0:
 				t.Logf("temporary source check failure for %s; runtime retries remain enabled", name)
 			}

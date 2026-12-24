@@ -587,7 +587,7 @@ pipeline {
                         -w /app \
                         -e CGO_ENABLED=0 \
                         casjaysdev/go:latest \
-                        sh -c 'go vet ./... && staticcheck ./...'
+                        sh -c 'go vet ./... && staticcheck ./... && if ls tests/*.sh >/dev/null 2>&1; then shellcheck tests/*.sh && shfmt -d -i 2 -ci tests/*.sh; fi'
                 '''
             }
         }
@@ -654,13 +654,13 @@ pipeline {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            bad=$(grep -RnE '^[[:space:]]*uses:' .github/ .gitea/ .forgejo/ 2>/dev/null | grep -vE '@[0-9a-f]{40}([[:space:]]|$)' || true)
+                            bad=$(grep -RnE '^[[:space:]]*(-[[:space:]]*)?uses:|^[[:space:]]*-[[:space:]]*\{[^}]*uses:' .github/ .gitea/ .forgejo/ 2>/dev/null | grep -vE 'uses:[[:space:]]*\./|uses:[[:space:]]*[^[:space:]]+@[0-9a-f]{40}([[:space:],}]|$)' || true)
                             if [ -n "$bad" ]; then echo "unpinned actions found:"; echo "$bad"; exit 1; fi
                             bad=$(awk '
                                 function check(s, r) {
                                     if (match(s, /([A-Za-z0-9.-]+\.[A-Za-z0-9.-]+\/[A-Za-z0-9._:@/-]+|casjaysdev\/[A-Za-z0-9._:@/-]+)/)) {
                                         r = substr(s, RSTART, RLENGTH)
-                                        if (r != "casjaysdev/go:latest" && r !~ /@sha256:[0-9a-f]+$/) print FNR ": " r
+                                        if (r != "casjaysdev/go:latest" && r !~ /@sha256:[0-9a-f]+$/ && r !~ "^local/") print FNR ": " r
                                     }
                                 }
                                 /docker run/ { command = $0; active = 1; if ($0 !~ /\\[[:space:]]*$/) { check(command); active = 0 }; next }
@@ -668,6 +668,20 @@ pipeline {
                                 /docker\.image\(/ || /agent.*docker/ || /image[[:space:]]+[\042\047]/ { check($0) }
                             ' Jenkinsfile)
                             if [ -n "$bad" ]; then echo "unpinned Jenkins images found:"; echo "$bad"; exit 1; fi
+                        '''
+                    }
+                }
+                stage('Check licenses') {
+                    agent { label 'amd64' }
+                    steps {
+                        sh '''
+                            docker run --rm --no-healthcheck \
+                                --name "${PROJECT_NAME}-licenses-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
+                                -v ${WORKSPACE}:/app \
+                                -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
+                                -w /app \
+                                casjaysdev/go:latest \
+                                bash scripts/verify-licenses.sh
                         '''
                     }
                 }

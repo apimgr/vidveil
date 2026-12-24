@@ -2,6 +2,13 @@
 
 Started: 2026-12-02
 
+## Verification Update: 2026-12-24 (PART 13 and current spec)
+
+- [x] PART 13 API plain-text health output now includes `db_type` and `db_locality` after `mode`; the regression test checks both values and canonical field order. The change is committed and pushed as `95b2e47832a48ef5cbf2864f9c54e5744835f5de`.
+- [x] Current-tree validation passed: focused API health regression; wrapped `golangci-lint run --timeout=15m ./...` with 0 issues; wrapped `make build` for all eight server/client OS and architecture pairs; wrapped `make test DOCKER_TIMEOUT=14400 DOCKER_CPUS=4` including coverage, vulnerability scan, installer/runtime integration, 152/152 content-negotiation checks, and 79/79 completion checks. Provider CI, Devel Build, and License Check passed for the commit; Docker Build is still running.
+- [x] AI.md remains read-only. Its current SHA-256 is `40e6b4401832f63a519b7ce4fe6dcb3c157de620e91490b61f8864363ce92cb5`; IDEA.md remains unchanged because this fix changes the API representation contract and does not alter visitor-facing product behavior or project variables.
+- [ ] Full current PART-by-PART implementation/docs/server-page audit and native GUI interaction remain open in `TODO.AI.md`.
+
 ## Verification Update: 2026-12-24 (PART 10/11 continuation)
 
 - [x] Corrected `docs/security.md` so its CSRF summary matches AI.md PART 11: CSRF tokens protect cookie-authenticated state-changing frontend requests; `/api/**` and compatibility layers do not use them. Reviewed the PART 10 database routing/SQLite concurrency and PART 11 audit-chain behavior in this bounded pass; no concrete implementation mismatch was found in those checked areas.

@@ -55,6 +55,9 @@ func TestSearchPageDataIslandsStayInsideMain(t *testing.T) {
 		t.Fatalf("search page main landmark is missing: %s", body)
 	}
 	main := body[mainStart:mainEnd]
+	if strings.Count(main, `class="container container-lg"`) != 1 {
+		t.Errorf("search page must wrap its content in exactly one .container.container-lg: %s", main)
+	}
 	for _, id := range []string{"autocomplete-bang-template", "autocomplete-search-template", "autocomplete-performer-template", "search-i18n"} {
 		if !strings.Contains(main, `id="`+id+`"`) {
 			t.Errorf("search data island %q must be inside main", id)

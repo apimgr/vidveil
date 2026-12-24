@@ -715,7 +715,7 @@ func TestBrowserFavoritesEnhancedFlow(t *testing.T) {
 	tb := newTab(t)
 	var err error
 	var added bool
-	var imageClass, imageFallback, imageAlt, imageSource, imageAfterFailure, storedOwnerToken string
+	var imageClass, imageFallback, imageAlt, imageSource, imageAfterFailure, storedOwnerToken, previewScriptCount string
 	var renderedFavorite bool
 	var favoritesGridFillsMobileWidth bool
 	err = chromedp.Run(tb.ctx,
@@ -784,6 +784,7 @@ func TestBrowserFavoritesEnhancedFlow(t *testing.T) {
 		chromedp.Evaluate(`document.querySelector('#favorites-grid .video-card img')?.getAttribute('data-fallback') || ''`, &imageFallback),
 		chromedp.Evaluate(`document.querySelector('#favorites-grid .video-card img')?.getAttribute('alt') || ''`, &imageAlt),
 		chromedp.Evaluate(`document.querySelector('#favorites-grid .video-card img')?.getAttribute('src') || ''`, &imageSource),
+		chromedp.Evaluate(`document.querySelectorAll('script[src^="/static/js/components/video-previews.js"]').length.toString()`, &previewScriptCount),
 		chromedp.Evaluate(`(() => {
 			const image = document.querySelector('#favorites-grid .video-card img');
 			image.setAttribute('src', '/missing-thumbnail.png');
@@ -802,6 +803,9 @@ func TestBrowserFavoritesEnhancedFlow(t *testing.T) {
 	}
 	if !renderedFavorite {
 		t.Error("the saved favorite was not rendered in the browser page")
+	}
+	if previewScriptCount != "1" {
+		t.Errorf("favorite preview component script count = %q, want 1", previewScriptCount)
 	}
 	if imageClass != "thumb-static" {
 		t.Errorf("favorite thumbnail class = %q, want thumb-static", imageClass)

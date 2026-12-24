@@ -2,7 +2,7 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 c40e07b794074f505373700118f7e3fe6f464dfbb276058d01f6b87e773b495d on 2026-12-23. -->
+<!-- Refreshed against AI.md SHA-256 d29fd21d6691eec0c288f18c29ecf53567c7bbe14b94d01162167437697e3a22 on 2026-12-24. -->
 
 ## CRITICAL - NEVER DO
 - Run the long-lived server permanently with elevated privileges when the specified privilege drop is available.
@@ -15,6 +15,7 @@
 - Detect whether service actions target an installed system service: escalate for system-wide start/stop/restart/reload/disable/uninstall, fail if unavailable, and use user scope only for a user service.
 - Bind privileged resources before dropping privileges where required, then run as the dedicated service account.
 - Provide and maintain service templates for each required init/service manager in PART 24.
+- Add the answering canonical documentation URL as the systemd `Documentation=` entry immediately after `Description=`.
 - Set service paths, environment, working directory, permissions, restart behavior, and signal handling exactly as specified.
 - Keep service install/uninstall/help output accurate and safe to run repeatedly.
 - For runit, install under `/etc/sv/{internal_name}`, find the active `runsvdir` scan directory from its process arguments (fallback `/var/service`, `/etc/service`, `/service`), enable by symlink, and wait up to 10 seconds for `supervise/ok`. `sv` lifecycle commands target that scan-directory link; both scripts are mode `0755`.

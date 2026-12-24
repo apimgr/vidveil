@@ -1803,7 +1803,7 @@ func (sm *ServiceManager) systemdUnit() string {
 
 	return fmt.Sprintf(`[Unit]
 Description=%s service
-Documentation=https://%s.github.io/%s
+Documentation=https://vidveil.readthedocs.io/
 After=network-online.target
 Wants=network-online.target
 
@@ -1826,7 +1826,7 @@ ReadWritePaths=-/usr/local/bin
 [Install]
 WantedBy=multi-user.target
 
-	`, sm.appName, sm.projectOrg, sm.appName, sm.binaryPath,
+	`, sm.appName, sm.binaryPath,
 		execStartPre,
 		strings.Join(readWritePaths, "\n"))
 }

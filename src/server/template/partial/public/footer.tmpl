@@ -32,6 +32,8 @@
         <span class="site-footer-separator">&#8226;</span>
         <a class="site-footer-link" href="{{ path "/server/docs/swagger" }}">{{ t "help.api_access" }}</a>
         <span class="site-footer-separator">&#8226;</span>
+        {{if overlayRequest}}{{ t "about.link_docs" }}{{else}}<a class="site-footer-link" href="https://vidveil.readthedocs.io/" target="_blank" rel="noopener noreferrer">{{ t "about.link_docs" }}</a>{{end}}
+        <span class="site-footer-separator">&#8226;</span>
         <a class="site-footer-link" href="{{ path "/server/preferences" }}">{{ t "prefs.title" }}</a>
         <span class="site-footer-separator">&#8226;</span>
         <a class="site-footer-link" href="{{ path "/server/preferences" }}#language">{{.LanguageName}}</a>

@@ -2,7 +2,7 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 c40e07b794074f505373700118f7e3fe6f464dfbb276058d01f6b87e773b495d on 2026-12-23. -->
+<!-- Refreshed against AI.md SHA-256 d29fd21d6691eec0c288f18c29ecf53567c7bbe14b94d01162167437697e3a22 on 2026-12-24. -->
 
 ## CRITICAL - NEVER DO
 - Add code dependencies blocked by the default license scanner without the documented IDEA.md exception and compatibility review; attribution alone is not permission.
@@ -20,6 +20,7 @@
 - Keep the service single-instance; one selected remote database may be libSQL, PostgreSQL, MySQL/MariaDB, or MSSQL.
 - Include the prescribed pure-Go remote SQL drivers and their license notices: pgx for PostgreSQL, go-sql-driver/mysql for MySQL/MariaDB, and go-mssqldb for MSSQL.
 - Keep LICENSE.md dependency and embedded-data provenance current.
+- Set `mkdocs.yml` `site_url`, the README docs badge, public footer link, and generated systemd `Documentation=` line to the same canonical docs URL that answers; omit optional links only when no canonical destination is available.
 - Keep generated local binaries and release outputs outside the checkout under `$PROJECT_TMP_DIR/go/{bin,release}/`.
 
 ## KEY RULES

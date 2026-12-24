@@ -7,7 +7,7 @@ description: "Testing Rules (PART 28, 29, 30)"
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 c40e07b794074f505373700118f7e3fe6f464dfbb276058d01f6b87e773b495d on 2026-12-23. -->
+<!-- Refreshed against AI.md SHA-256 d29fd21d6691eec0c288f18c29ecf53567c7bbe14b94d01162167437697e3a22 on 2026-12-24. -->
 
 ## CRITICAL - NEVER DO
 - Keep test data, output, config, and runtime state out of the checkout and bare `/tmp`.
@@ -22,6 +22,7 @@ description: "Testing Rules (PART 28, 29, 30)"
 - Reuse the same project Go module and build caches for build, test, E2E, and CI; never make test-specific or build-specific cache copies.
 - Cover unit behavior, content negotiation, rendered pages with and without JavaScript, integration paths, and required edge/failure cases.
 - Enforce the 60% coverage target and follow the exact Docker/Incus tier split in PART 28.
+- Run the project test/build/lint gate once after all related changes are complete, not after each file or edit.
 - Keep translations synchronized with new health-state reasons and cookie-consent descriptions; verify rendered server pages, language catalogs, and accessibility together.
 - Keep every locale's message-key set and order aligned with `en.json`, preserve named placeholders, provide each language's required CLDR plural categories, and update every supported translation with AI-authored best-effort text in the same change as English.
 - Run vendored, version-pinned axe-core checks through chromedp on public/error pages at 320, 768, and 1280 pixels in dark and light themes; include WCAG 2.1 AA contrast and keep the upstream license/provenance.

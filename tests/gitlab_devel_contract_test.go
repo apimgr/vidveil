@@ -3,6 +3,7 @@ package tests
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -77,6 +78,113 @@ func TestCIWorkflowsCancelOlderRunsForTheSameRef(t *testing.T) {
 	}
 	if !strings.Contains(string(jenkins), "disableConcurrentBuilds(abortPrevious: true)") {
 		t.Error("Jenkins does not abort the previous build for the same multibranch job")
+	}
+}
+
+func TestJenkinsOptionalThirdPartyRegistryReceivesDockerTags(t *testing.T) {
+	data, err := os.ReadFile("../Jenkinsfile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	jenkins := string(data)
+	for _, required := range []string{
+		"if (env.DOCKER_USERNAME)",
+		"withCredentials([string(credentialsId: 'DOCKER_TOKEN', variable: 'DOCKER_TOKEN')])",
+		`DOCKER_CONFIG="\$RUN_DIR/docker-config-standard"`,
+		`DOCKER_CONFIG="\$RUN_DIR/docker-config-devel"`,
+		`trap 'docker logout "\${DOCKER_REGISTRY:-docker.io}" >/dev/null 2>&1 || true; rm -r -- "\$DOCKER_CONFIG"' EXIT`,
+		`printf '%s' "\$DOCKER_TOKEN" | docker login`,
+		`"\${DOCKER_REGISTRY:-docker.io}"`,
+		`\${DOCKER_ORG:-\$DOCKER_USERNAME}`,
+	} {
+		if !strings.Contains(jenkins, required) {
+			t.Errorf("Jenkins optional third-party registry publishing is missing %q", required)
+		}
+	}
+	if got := strings.Count(jenkins, "docker buildx imagetools create -t"); got != 2 {
+		t.Errorf("Jenkins third-party registry tag-copy commands = %d, want standard and devel", got)
+	}
+	standardStart := strings.Index(jenkins, "stage('Docker')")
+	develStart := strings.Index(jenkins, "stage('Docker: Devel')")
+	if standardStart < 0 || develStart <= standardStart {
+		t.Fatal("Jenkins standard and devel Docker stages were not found in order")
+	}
+	standard := jenkins[standardStart:develStart]
+	devel := jenkins[develStart:]
+	if !strings.Contains(standard, "for ref in ${tags}") {
+		t.Error("Jenkins standard image publishing does not copy every generated tag")
+	}
+	if !strings.Contains(devel, `"${REGISTRY}:devel"`) {
+		t.Error("Jenkins devel image publishing does not copy the devel tag")
+	}
+}
+
+func TestOCIImageDocumentationMetadataUsesCanonicalDocsURL(t *testing.T) {
+	checks := []struct {
+		path  string
+		value string
+		want  int
+	}{
+		{"../.github/workflows/docker.yml", "vars.DOCS_URL || format('{0}/{1}/tree/main/docs', github.server_url, github.repository)", 6},
+		{"../.gitea/workflows/docker.yml", "vars.DOCS_URL || format('{0}/{1}/src/branch/main/docs', github.server_url, github.repository)", 4},
+		{"../.forgejo/workflows/docker.yml", "vars.DOCS_URL || format('{0}/{1}/src/branch/main/docs', github.server_url, github.repository)", 4},
+		{"../.gitlab-ci.yml", "${DOCS_URL:-${CI_PROJECT_URL}/-/tree/main/docs}", 4},
+		{"../Jenkinsfile", "org.opencontainers.image.documentation=${DOCS_URL}", 4},
+		{"../Makefile", "org.opencontainers.image.documentation=$(DOCS_URL)", 2},
+	}
+	for _, check := range checks {
+		data, err := os.ReadFile(check.path)
+		if err != nil {
+			t.Fatalf("read %s: %v", check.path, err)
+		}
+		if got := strings.Count(string(data), check.value); got != check.want {
+			t.Errorf("%s canonical docs metadata count = %d, want %d", check.path, got, check.want)
+		}
+	}
+
+	jenkins, err := os.ReadFile("../Jenkinsfile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(jenkins), "DOCS_URL = 'https://vidveil.readthedocs.io/'") {
+		t.Fatal("Jenkins DOCS_URL does not match the answering canonical documentation host")
+	}
+	makefile, err := os.ReadFile("../Makefile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(makefile), "DOCS_URL ?= https://vidveil.readthedocs.io/") {
+		t.Fatal("Makefile DOCS_URL does not default to the answering canonical documentation host")
+	}
+}
+
+func TestGiteaAndForgejoWorkflowsUseSharedGitHubCompatibilityNames(t *testing.T) {
+	for _, provider := range []string{"gitea", "forgejo"} {
+		directory := "../." + provider + "/workflows"
+		files, err := os.ReadDir(directory)
+		if err != nil {
+			t.Fatalf("read %s workflows: %v", provider, err)
+		}
+		for _, file := range files {
+			if file.IsDir() || !strings.HasSuffix(file.Name(), ".yml") {
+				continue
+			}
+			path := filepath.Join(directory, file.Name())
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatalf("read %s: %v", path, err)
+			}
+			workflow := string(data)
+			for _, forbidden := range []string{
+				"${{ gitea.", "${{ forgejo.", "${{ forge.",
+				"$GITEA_ENV", "$FORGEJO_ENV", "$GITEA_OUTPUT", "$FORGEJO_OUTPUT",
+				"$GITEA_REF", "$FORGEJO_REF", "  GITHUB_REF: ${{ github.ref }}",
+			} {
+				if strings.Contains(workflow, forbidden) {
+					t.Errorf("%s uses unsupported compatibility name %q", path, forbidden)
+				}
+			}
+		}
 	}
 }
 

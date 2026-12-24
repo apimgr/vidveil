@@ -2,7 +2,7 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 c40e07b794074f505373700118f7e3fe6f464dfbb276058d01f6b87e773b495d on 2026-12-23. -->
+<!-- Refreshed against AI.md SHA-256 d29fd21d6691eec0c288f18c29ecf53567c7bbe14b94d01162167437697e3a22 on 2026-12-24. -->
 
 ## CRITICAL - NEVER DO
 - Use Makefile targets in workflows or weaken a provider’s tests, coverage, security, build, or release gates.
@@ -12,11 +12,12 @@
 
 ## CRITICAL - ALWAYS DO
 - Maintain equivalent GitHub, GitLab, Gitea, Forgejo, and Jenkins workflows using the prescribed provider syntax.
+- Set OCI documentation labels and manifest annotations from `DOCS_URL`, falling back to the provider-specific repository `docs/` URL when it is unset.
 - Use only `github.*` contexts and `GITHUB_*` variables in Gitea and Forgejo workflows; provider-specific contexts and variables are unavailable.
-- Use `secrets.PKG_REGISTRY_TOKEN` with `vars.PKG_REGISTRY_USER || github.actor` for Gitea/Forgejo registry login; keep API tokens separate and avoid secret or variable names starting with `GITEA_` or `GITHUB_`.
+- Use `secrets.PKG_REGISTRY_TOKEN` with `vars.PKG_REGISTRY_USER || github.actor` for Gitea/Forgejo registry login; use provider API tokens only for API calls explicitly requiring them.
 - Use the maintained `casjaysdev/go:latest` toolchain for Go jobs; never install tools inline in CI.
 - Run CI toolchain commands in provider job containers; only Jenkins uses `docker run` for its toolchain.
-- Jenkins publishing to Docker Hub or another third-party registry requires `DOCKER_USERNAME` and a `DOCKER_TOKEN` credential; keep the configured Git provider credentials separate.
+- On Jenkins, `DOCKER_USERNAME`, `DOCKER_REGISTRY`, and `DOCKER_ORG` are environment values; the `DOCKER_TOKEN` Secret text credential ID is bound with `withCredentials` to the `DOCKER_TOKEN` environment variable.
 - Pin actions to full SHAs; use least-privilege permissions, secret scanning, workflow-policy checks, vulnerability scans, and image scans.
 - Keep Renovate's version annotation inline after each SHA-pinned `uses:` reference; this is the sole exception to the no-inline-comment rule.
 - Release notes in GitHub, Gitea, and Forgejo workflows must include a Breaking changes section, listing matching commits or stating `None.`.

@@ -6,7 +6,7 @@ AI.md is the read-only source of truth. Read the relevant PART before editing; I
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 c40e07b794074f505373700118f7e3fe6f464dfbb276058d01f6b87e773b495d on 2026-12-23. -->
+<!-- Refreshed against AI.md SHA-256 d29fd21d6691eec0c288f18c29ecf53567c7bbe14b94d01162167437697e3a22 on 2026-12-24. -->
 
 ## CRITICAL - NEVER DO
 - Guess requirements, values, file locations, or product behavior; search AI.md and the repository, then ask only when the spec is silent or materially ambiguous.
@@ -21,7 +21,7 @@ AI.md is the read-only source of truth. Read the relevant PART before editing; I
 - Resolve project values from IDEA.md and runtime commands; never invent them.
 - Make complete changes, update IDEA.md when product features change, and keep README, docs, API specs, and implementation synchronized.
 - Treat the deployment as one instance using at most one database; do not add clustering or horizontal scaling.
-- Verify behavior with the project’s required tests, linters, and real post-push CI.
+- Make all related changes before running the project gate once over the complete change set; do not run tests, builds, or linters after each file or edit.
 - Reuse the same canonical project Go caches in build, test, E2E, and CI; keep generated outputs and run data in their prescribed temp paths.
 - Before changing a topic, inventory its names, synonyms, filenames, values, and rule words across source, tests, docs, configuration, templates, examples, CI, Makefiles, instructions, IDEA, TODO, and specs; read every hit, update each statement of the rule, then search again and account for remaining matches.
 - Follow the task lifecycle and final compliance checklist in AI.md PART 0.
@@ -44,7 +44,7 @@ For complete details, see AI.md PART 0, 1, 33.
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 c40e07b794074f505373700118f7e3fe6f464dfbb276058d01f6b87e773b495d on 2026-12-23. -->
+<!-- Refreshed against AI.md SHA-256 d29fd21d6691eec0c288f18c29ecf53567c7bbe14b94d01162167437697e3a22 on 2026-12-24. -->
 
 ## CRITICAL - NEVER DO
 - Leave a defined API route unimplemented, undocumented, or inconsistent with its contract.
@@ -78,7 +78,7 @@ For complete details, see AI.md PART 13, 14, 15.
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 c40e07b794074f505373700118f7e3fe6f464dfbb276058d01f6b87e773b495d on 2026-12-23. -->
+<!-- Refreshed against AI.md SHA-256 d29fd21d6691eec0c288f18c29ecf53567c7bbe14b94d01162167437697e3a22 on 2026-12-24. -->
 
 ## CRITICAL - NEVER DO
 - Return raw internal errors, secrets, tokens, paths, or unsafe diagnostics to callers or logs.
@@ -125,7 +125,7 @@ For complete details, see AI.md PART 9, 10, 11, 31.
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 c40e07b794074f505373700118f7e3fe6f464dfbb276058d01f6b87e773b495d on 2026-12-23. -->
+<!-- Refreshed against AI.md SHA-256 d29fd21d6691eec0c288f18c29ecf53567c7bbe14b94d01162167437697e3a22 on 2026-12-24. -->
 
 ## CRITICAL - NEVER DO
 - Enable CGO or ship a dynamically linked application binary.
@@ -166,7 +166,7 @@ For complete details, see AI.md PART 7, 8, 32.
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 c40e07b794074f505373700118f7e3fe6f464dfbb276058d01f6b87e773b495d on 2026-12-23. -->
+<!-- Refreshed against AI.md SHA-256 d29fd21d6691eec0c288f18c29ecf53567c7bbe14b94d01162167437697e3a22 on 2026-12-24. -->
 
 ## CRITICAL - NEVER DO
 - Use Makefile targets in workflows or weaken a provider’s tests, coverage, security, build, or release gates.
@@ -180,7 +180,7 @@ For complete details, see AI.md PART 7, 8, 32.
 - Use `secrets.PKG_REGISTRY_TOKEN` with `vars.PKG_REGISTRY_USER || github.actor` for Gitea/Forgejo registry login; keep API tokens separate and avoid secret or variable names starting with `GITEA_` or `GITHUB_`.
 - Use the maintained `casjaysdev/go:latest` toolchain for Go jobs; never install tools inline in CI.
 - Run CI toolchain commands in provider job containers; only Jenkins uses `docker run` for its toolchain.
-- Jenkins publishing to Docker Hub or another third-party registry requires `DOCKER_USERNAME` and a `DOCKER_TOKEN` credential; keep the configured Git provider credentials separate.
+- On Jenkins, `DOCKER_USERNAME`, `DOCKER_REGISTRY`, and `DOCKER_ORG` are environment values; the `DOCKER_TOKEN` Secret text credential ID is bound with `withCredentials` to the `DOCKER_TOKEN` environment variable.
 - Pin actions to full SHAs; use least-privilege permissions, secret scanning, workflow-policy checks, vulnerability scans, and image scans.
 - Keep Renovate's version annotation inline after each SHA-pinned `uses:` reference; this is the sole exception to the no-inline-comment rule.
 - Release notes in GitHub, Gitea, and Forgejo workflows must include a Breaking changes section, listing matching commits or stating `None.`.
@@ -208,7 +208,7 @@ For complete details, see AI.md PART 27.
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 c40e07b794074f505373700118f7e3fe6f464dfbb276058d01f6b87e773b495d on 2026-12-23. -->
+<!-- Refreshed against AI.md SHA-256 d29fd21d6691eec0c288f18c29ecf53567c7bbe14b94d01162167437697e3a22 on 2026-12-24. -->
 
 ## CRITICAL - NEVER DO
 - Put YAML comments after a setting; place them above the setting.
@@ -252,7 +252,7 @@ For complete details, see AI.md PART 5, 6, 12.
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 c40e07b794074f505373700118f7e3fe6f464dfbb276058d01f6b87e773b495d on 2026-12-23. -->
+<!-- Refreshed against AI.md SHA-256 d29fd21d6691eec0c288f18c29ecf53567c7bbe14b94d01162167437697e3a22 on 2026-12-24. -->
 
 ## CRITICAL - NEVER DO
 - Place Dockerfiles or compose files in the repository root.
@@ -282,7 +282,7 @@ For complete details, see AI.md PART 26.
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 c40e07b794074f505373700118f7e3fe6f464dfbb276058d01f6b87e773b495d on 2026-12-23. -->
+<!-- Refreshed against AI.md SHA-256 d29fd21d6691eec0c288f18c29ecf53567c7bbe14b94d01162167437697e3a22 on 2026-12-24. -->
 
 ## CRITICAL - NEVER DO
 - Replace the built-in scheduler with external cron or silently drop scheduled maintenance.
@@ -322,7 +322,7 @@ For complete details, see AI.md PART 17–22.
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 c40e07b794074f505373700118f7e3fe6f464dfbb276058d01f6b87e773b495d on 2026-12-23. -->
+<!-- Refreshed against AI.md SHA-256 d29fd21d6691eec0c288f18c29ecf53567c7bbe14b94d01162167437697e3a22 on 2026-12-24. -->
 
 ## CRITICAL - NEVER DO
 - Use client-side rendering (React, Vue, Angular, etc.), client-side routing, or JavaScript for core functionality.
@@ -360,7 +360,7 @@ For complete details, see AI.md PART 16.
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 c40e07b794074f505373700118f7e3fe6f464dfbb276058d01f6b87e773b495d on 2026-12-23. -->
+<!-- Refreshed against AI.md SHA-256 d29fd21d6691eec0c288f18c29ecf53567c7bbe14b94d01162167437697e3a22 on 2026-12-24. -->
 
 ## CRITICAL - NEVER DO
 - Invoke Makefile targets from CI/CD; workflows must use explicit provider commands.
@@ -394,7 +394,7 @@ For complete details, see AI.md PART 25.
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 c40e07b794074f505373700118f7e3fe6f464dfbb276058d01f6b87e773b495d on 2026-12-23. -->
+<!-- Refreshed against AI.md SHA-256 d29fd21d6691eec0c288f18c29ecf53567c7bbe14b94d01162167437697e3a22 on 2026-12-24. -->
 
 ## CRITICAL - NEVER DO
 - Add code dependencies blocked by the default license scanner without the documented IDEA.md exception and compatibility review; attribution alone is not permission.
@@ -429,7 +429,7 @@ For complete details, see AI.md PART 2, 3, 4.
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 c40e07b794074f505373700118f7e3fe6f464dfbb276058d01f6b87e773b495d on 2026-12-23. -->
+<!-- Refreshed against AI.md SHA-256 d29fd21d6691eec0c288f18c29ecf53567c7bbe14b94d01162167437697e3a22 on 2026-12-24. -->
 
 ## CRITICAL - NEVER DO
 - Run the long-lived server permanently with elevated privileges when the specified privilege drop is available.
@@ -460,7 +460,7 @@ For complete details, see AI.md PART 23, 24.
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 c40e07b794074f505373700118f7e3fe6f464dfbb276058d01f6b87e773b495d on 2026-12-23. -->
+<!-- Refreshed against AI.md SHA-256 d29fd21d6691eec0c288f18c29ecf53567c7bbe14b94d01162167437697e3a22 on 2026-12-24. -->
 
 ## CRITICAL - NEVER DO
 - Keep test data, output, config, and runtime state out of the checkout and bare `/tmp`.
@@ -475,6 +475,7 @@ For complete details, see AI.md PART 23, 24.
 - Reuse the same project Go module and build caches for build, test, E2E, and CI; never make test-specific or build-specific cache copies.
 - Cover unit behavior, content negotiation, rendered pages with and without JavaScript, integration paths, and required edge/failure cases.
 - Enforce the 60% coverage target and follow the exact Docker/Incus tier split in PART 28.
+- Run the project test/build/lint gate once after all related changes are complete, not after each file or edit.
 - Keep translations synchronized with new health-state reasons and cookie-consent descriptions; verify rendered server pages, language catalogs, and accessibility together.
 - Keep every locale's message-key set and order aligned with `en.json`, preserve named placeholders, provide each language's required CLDR plural categories, and update every supported translation with AI-authored best-effort text in the same change as English.
 - Run vendored, version-pinned axe-core checks through chromedp on public/error pages at 320, 768, and 1280 pixels in dark and light themes; include WCAG 2.1 AA contrast and keep the upstream license/provenance.
@@ -489,6 +490,7 @@ For complete details, see AI.md PART 23, 24.
 ## KEY RULES
 - `make test` runs Phase 1 and the basic Phase 2 tier; `tests/run_tests.sh` runs only the basic Docker tier, while `tests/compose.sh` is an optional explicit Compose stack check.
 - ReadTheDocs content and project metadata must use the paths and templates in PART 29.
+- The README docs badge, public footer link, `mkdocs.yml` `site_url`, and systemd `Documentation=` entry use the same canonical docs URL that answers; omit optional links only when none is available.
 - Documentation-only branch events are filtered from branch CI; scheduled full-history security scans remain active.
 - GitLab and Jenkins use `[skip ci]` for markdown-only commits; GitHub, Gitea, and Forgejo do not, because that marker would suppress GitHub's documentation build.
 - Reviewed against the current AI.md revision; its applicable PART 28, 29, and 30 requirements remain authoritative wherever this summary is brief.

@@ -3,6 +3,7 @@
 [![CI](https://github.com/apimgr/vidveil/actions/workflows/ci.yml/badge.svg)](https://github.com/apimgr/vidveil/actions/workflows/ci.yml)
 [![GitHub release](https://img.shields.io/github/v/release/apimgr/vidveil)](https://github.com/apimgr/vidveil/releases)
 [![License](https://img.shields.io/github/license/apimgr/vidveil)](LICENSE.md)
+[![Docs](https://readthedocs.org/projects/vidveil/badge/?version=latest)](https://vidveil.readthedocs.io/)
 
 ## About
 

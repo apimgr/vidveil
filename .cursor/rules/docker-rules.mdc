@@ -7,7 +7,7 @@ alwaysApply: true
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 c40e07b794074f505373700118f7e3fe6f464dfbb276058d01f6b87e773b495d on 2026-12-23. -->
+<!-- Refreshed against AI.md SHA-256 d29fd21d6691eec0c288f18c29ecf53567c7bbe14b94d01162167437697e3a22 on 2026-12-24. -->
 
 ## CRITICAL - NEVER DO
 - Place Dockerfiles or compose files in the repository root.
@@ -18,6 +18,7 @@ alwaysApply: true
 ## CRITICAL - ALWAYS DO
 - Use `docker/` for Dockerfiles/compose, `docker/rootfs/` for build-time overlay, and separate runtime volumes.
 - Use the required multi-stage build, maintained Go builder, runtime packages, OCI labels, and multi-architecture metadata.
+- Set the OCI documentation label and manifest annotation to the canonical docs URL; use `DOCS_URL` with the prescribed repository `docs/` fallback in provider workflows.
 - Run via `tini` and the prescribed entrypoint; preserve signal forwarding and health behavior.
 - Keep SQLite files under `/data/db/sqlite/` and apply the specified internal/external port, timezone, and environment defaults.
 - Maintain production, development, and AI test compose variants with the exact isolation and path rules.

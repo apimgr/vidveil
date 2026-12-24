@@ -407,6 +407,10 @@ func (h *SearchHandler) FavoritesPage(w http.ResponseWriter, r *http.Request) {
 		SendOK(w, map[string]interface{}{"favorites": favs})
 
 	default:
+		componentScripts := []string(nil)
+		if len(favs) > 0 {
+			componentScripts = []string{"video-previews"}
+		}
 		if !httputil.IsHeadRequest(r) {
 			refreshCtx, cancelRefresh := context.WithTimeout(r.Context(), 60*time.Second)
 			favs = h.refreshFavoriteMedia(refreshCtx, ownerID, favs)
@@ -419,12 +423,15 @@ func (h *SearchHandler) FavoritesPage(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		h.renderResponse(w, r, "favorites", map[string]interface{}{
+			"JavaScriptComponents": componentScripts,
 			"Title":         "Favorites - " + h.appConfig.Server.Branding.Title,
 			"Theme":         h.getRequestTheme(r),
 			"ActiveNav":     "favorites",
 			"Favorites":     favs,
 			"HasOwner":      ownerID != "",
 			"OpenNewTab":    h.getRequestOpenNewTab(r),
+			"AutoplayPreview": preferenceCookieValue(r, "vidveil_pref_autoplay_preview", "1") == "1",
+			"PreviewDelay":    preferenceCookieValue(r, "vidveil_pref_preview_delay", "0"),
 			"TokenReveal":   tokenReveal,
 			"BuildDateTime": BuildDateTime(),
 		})

@@ -69,7 +69,7 @@
             </form>
         </div>
 
-        <div class="video-grid{{if eq .GridDensity "comfortable"}} grid-comfortable{{else if eq .GridDensity "compact"}} grid-compact{{end}}{{if eq .ThumbnailSize "small"}} thumbs-small{{else if eq .ThumbnailSize "large"}} thumbs-large{{end}}" role="list" aria-label="{{ t "a11y.video_results" }}">
+        <div class="video-grid{{if eq .GridDensity "comfortable"}} grid-comfortable{{else if eq .GridDensity "compact"}} grid-compact{{end}}{{if eq .ThumbnailSize "small"}} thumbs-small{{else if eq .ThumbnailSize "large"}} thumbs-large{{end}}" data-js-video-previews data-autoplay-preview="{{.AutoplayPreview}}" data-preview-delay="{{.PreviewDelay}}" role="list" aria-label="{{ t "a11y.video_results" }}">
             {{$csrf := .CSRFToken}}
             {{$favs := .FavoriteURLs}}
             {{range .Results}}

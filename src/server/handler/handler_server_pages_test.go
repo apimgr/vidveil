@@ -101,6 +101,9 @@ func TestServerHandler_AboutPage_Returns200(t *testing.T) {
 	if docsLabel := i18n.Translate("en", "about.link_docs"); !strings.Contains(rr.Body.String(), `href="https://vidveil.readthedocs.io/"`) || !strings.Contains(rr.Body.String(), docsLabel) {
 		t.Error("AboutPage omitted its documentation link")
 	}
+	if strings.Count(rr.Body.String(), `href="https://vidveil.readthedocs.io/"`) < 2 {
+		t.Error("AboutPage footer omitted its canonical documentation link")
+	}
 	if strings.Contains(rr.Body.String(), "content-ID policies") || !strings.Contains(rr.Body.String(), "no durable public content records") {
 		t.Error("AboutPage GeoIP summary contradicts the IDEA.md content-restriction scope")
 	}
@@ -473,16 +476,20 @@ func TestFavoritesPageUsesSharedShellAndLinksToDedicatedImport(t *testing.T) {
 			request.Header.Set("User-Agent", test.userAgent)
 			response := httptest.NewRecorder()
 			h.renderResponse(response, request, "favorites", map[string]interface{}{
-				"Title":     "Favorites",
-				"Theme":     "dark",
-				"Favorites": []Favorite{{ID: 1, URL: "https://example.test/video", Title: "Saved video", Thumbnail: "https://cdn.youporn.com/thumb.jpg", PreviewURL: "https://cdn.youporn.com/preview.mp4"}},
-				"CSRFToken": "csrf-test-token",
+				"Title":                "Favorites",
+				"Theme":                "dark",
+				"Favorites":            []Favorite{{ID: 1, URL: "https://example.test/video", Title: "Saved video", Thumbnail: "https://cdn.youporn.com/thumb.jpg", PreviewURL: "https://cdn.youporn.com/preview.mp4"}},
+				"CSRFToken":            "csrf-test-token",
+				"JavaScriptComponents": []string{"video-previews"},
 			})
 			if response.Code != http.StatusOK {
 				t.Fatalf("render favorites: status=%d body=%s", response.Code, response.Body.String())
 			}
 			body := response.Body.String()
-			for _, want := range []string{
+			if test.name == "browser" && strings.Count(body, "/static/js/components/video-previews.js") != 1 {
+				t.Errorf("favorites page scoped preview script count = %d, want 1", strings.Count(body, "/static/js/components/video-previews.js"))
+			}
+			wants := []string{
 				`<main id="main-content" class="site-main page-favorites">`,
 				`<div class="container container-lg stack">`,
 				`<header class="page-header">`,
@@ -493,7 +500,11 @@ func TestFavoritesPageUsesSharedShellAndLinksToDedicatedImport(t *testing.T) {
 				`popovertarget="favorites-clear-popover"`,
 				`id="favorites-clear-popover" popover="auto"`,
 				`role="dialog" aria-labelledby="favorites-clear-confirm-heading" aria-describedby="favorites-clear-confirm-description"`,
-			} {
+			}
+			if test.name == "browser" {
+				wants = append(wants, `/static/js/components/video-previews.js`)
+			}
+			for _, want := range wants {
 				if !strings.Contains(body, want) {
 					t.Errorf("favorites page is missing %q", want)
 				}
@@ -1586,11 +1597,12 @@ func TestSearchPage_NoJS_RendersResultsInVisibleGrid(t *testing.T) {
 	rr := httptest.NewRecorder()
 
 	data := map[string]interface{}{
-		"Title":        "test - VidVeil",
-		"Query":        "test",
-		"SearchQuery":  "test",
-		"ResultsJSON":  template.JS(`[{"url":"https://example.com/v","title":"Sample Video","source":"testsrc"}]`),
-		"TotalResults": 1,
+		"JavaScriptComponents": []string{"video-previews"},
+		"Title":                "test - VidVeil",
+		"Query":                "test",
+		"SearchQuery":          "test",
+		"ResultsJSON":          template.JS(`[{"url":"https://example.com/v","title":"Sample Video","source":"testsrc"}]`),
+		"TotalResults":         1,
 		"Results": []map[string]interface{}{
 			{
 				"URL":       "https://example.com/v",
@@ -1633,6 +1645,9 @@ func TestSearchPage_NoJS_RendersResultsInVisibleGrid(t *testing.T) {
 	}
 	if !strings.Contains(body, "video-card") {
 		t.Errorf("search render: no .video-card rendered server-side")
+	}
+	if !strings.Contains(body, `data-js-video-previews`) || strings.Count(body, "/static/js/components/video-previews.js") != 1 {
+		t.Errorf("search render did not request the scoped video preview component exactly once")
 	}
 	// 2. The inline JSON payload is present so JS hydrates without a second search.
 	if !strings.Contains(body, `id="search-results-data"`) {

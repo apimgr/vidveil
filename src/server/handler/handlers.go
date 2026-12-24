@@ -1355,7 +1355,8 @@ func (h *SearchHandler) htmlSearchTemplateData(r *http.Request, state searchPage
 	filterDuration := effectiveFilterValue(r, "duration", "vidveil_pref_default_duration", "")
 	filterSort := effectiveFilterValue(r, "sort", "vidveil_pref_default_sort", "")
 	return map[string]interface{}{
-		"Title": state.query + " - " + h.appConfig.Server.Branding.Title, "Query": state.query, "SearchQuery": state.searchQuery,
+		"JavaScriptComponents": []string{"video-previews"},
+		"Title":                state.query + " - " + h.appConfig.Server.Branding.Title, "Query": state.query, "SearchQuery": state.searchQuery,
 		"ResultsJSON": template.JS(marshalSearchResults(view.pageResults)), "Results": view.pageResults, "TotalResults": view.results.Pagination.Total,
 		"FavoriteURLs": view.favoriteURLs, "FavoritesJSON": template.JS(view.favoritesJSON), "HasOwner": view.hasOwner,
 		"CurrentPath": r.URL.RequestURI(), "EnginesUsed": view.results.Data.EnginesUsed,
@@ -1506,7 +1507,8 @@ func (h *SearchHandler) renderTextSearchPage(w http.ResponseWriter, r *http.Requ
 	filterDuration := effectiveFilterValue(r, "duration", "vidveil_pref_default_duration", "")
 	filterSort := effectiveFilterValue(r, "sort", "vidveil_pref_default_sort", "")
 	h.renderResponse(w, r, "search", map[string]interface{}{
-		"Title": state.query + " - " + h.appConfig.Server.Branding.Title, "Query": state.query, "SearchQuery": state.searchQuery,
+		"JavaScriptComponents": []string{"video-previews"},
+		"Title":                state.query + " - " + h.appConfig.Server.Branding.Title, "Query": state.query, "SearchQuery": state.searchQuery,
 		"ResultsJSON": template.JS(resultsJSON), "TotalResults": results.Pagination.Total, "EnginesUsed": results.Data.EnginesUsed,
 		"SearchTime":         humanformat.Duration(time.Duration(results.Data.SearchTimeMS)*time.Millisecond, locale),
 		"ResultCountFormats": formatResultCountFormats(maxInt(1000, results.Pagination.Total), locale),
@@ -3881,12 +3883,13 @@ func (h *SearchHandler) databaseLocality() string {
 
 // HealthzHTMLData holds all data for healthz template per AI.md PART 13
 type HealthzHTMLData struct {
-	Title          string
-	Theme          string
-	OfflineVariant string
-	APIBase        string
-	Version        string
-	BuildDateTime  string
+	Title                string
+	Theme                string
+	JavaScriptComponents []string
+	OfflineVariant       string
+	APIBase              string
+	Version              string
+	BuildDateTime        string
 
 	// AI.md PART 30: locale + direction for <html lang dir>
 	Lang         string
@@ -6230,6 +6233,7 @@ func pageTemplatePaths(name string) (string, string, bool) {
 
 func parsePageTemplate(tmpl *template.Template, templateFile string) error {
 	partialFiles := []string{
+		"template/component/video-previews.tmpl",
 		"template/partial/public/seo-head.tmpl",
 		"template/partial/public/head.tmpl", "template/partial/public/header.tmpl",
 		"template/partial/public/nav.tmpl", "template/partial/public/site-banner.tmpl",

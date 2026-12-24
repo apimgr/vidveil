@@ -117,6 +117,9 @@ func TestInstallSystemd_NoPanic(t *testing.T) {
 func TestSystemdUnitAllowsPIDFileUnderStrictProtection(t *testing.T) {
 	sm := newCovSM(t)
 	unit := sm.systemdUnit()
+	if !strings.Contains(unit, "Documentation=https://vidveil.readthedocs.io/\n") {
+		t.Error("systemd unit does not link to the canonical documentation host")
+	}
 	if !strings.Contains(unit, "ExecStartPre=+/usr/bin/install -d -m 0755") {
 		t.Error("systemd unit does not create writable directories before sandboxing")
 	}

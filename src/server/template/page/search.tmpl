@@ -95,19 +95,14 @@
              With JS, app.js hydrates richer cards in place from the inline JSON
              payload below (single server search, no second request). SSE is used
              only for infinite scroll beyond this first page. */}}
-        <div class="video-grid{{if eq .GridDensity "comfortable"}} grid-comfortable{{else if eq .GridDensity "compact"}} grid-compact{{end}}{{if eq .ThumbnailSize "small"}} thumbs-small{{else if eq .ThumbnailSize "large"}} thumbs-large{{end}}" id="video-grid" role="list" aria-label="{{ t "a11y.video_results" }}">
+        <div class="video-grid{{if eq .GridDensity "comfortable"}} grid-comfortable{{else if eq .GridDensity "compact"}} grid-compact{{end}}{{if eq .ThumbnailSize "small"}} thumbs-small{{else if eq .ThumbnailSize "large"}} thumbs-large{{end}}" id="video-grid" data-js-video-previews data-autoplay-preview="{{.AutoplayPreview}}" data-preview-delay="{{.PreviewDelay}}" role="list" aria-label="{{ t "a11y.video_results" }}">
             {{$csrf := .CSRFToken}}
             {{$favs := .FavoriteURLs}}
             {{range .Results}}
             {{$isFav := index $favs .URL}}
             <div class="video-card" role="listitem" data-source="{{.Source}}">
                 <a class="card-link" href="{{.URL}}" {{if $.OpenNewTab}}target="_blank" {{end}}rel="noopener noreferrer nofollow" aria-label="{{.Title}} - {{.Duration}} - {{.Source}}">
-                    <div class="thumb-container{{if .PreviewURL}}" data-preview="{{ path $.APIBase }}/proxy/videos?url={{urlquery .PreviewURL}}"{{else}}"{{end}}>
-                        {{if .Thumbnail}}<img class="thumb-static" src="{{ path $.APIBase }}/proxy/thumbnails?url={{urlquery .Thumbnail}}" data-fallback="{{ path "/static/images/placeholder.svg" }}" alt="" loading="lazy">{{else}}<img class="thumb-static" src="{{ path "/static/images/placeholder.svg" }}" data-fallback="{{ path "/static/images/placeholder.svg" }}" alt="" loading="lazy">{{end}}
-                        {{if .PreviewURL}}<video class="thumb-preview" src="{{ path $.APIBase }}/proxy/videos?url={{urlquery .PreviewURL}}" muted loop playsinline preload="none"></video>{{end}}
-                        {{if .Duration}}<span class="duration">{{.Duration}}</span>{{end}}
-                        {{if .Quality}}<span class="quality-badge">{{.Quality}}</span>{{end}}
-                    </div>
+                    {{template "component/video-previews" (dict "APIBase" $.APIBase "Thumbnail" .Thumbnail "PreviewURL" .PreviewURL "Duration" .Duration "Quality" .Quality)}}
                     <div class="video-info">
                         <h2 class="video-title">{{.Title}}</h2>
                         <p class="video-meta">{{if .Views}}<span class="views">{{.Views}} {{ t "time.views" }}</span>{{end}}</p>

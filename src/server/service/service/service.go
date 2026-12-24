@@ -448,7 +448,7 @@ func (m *SystemServiceManager) installSystemd() error {
 func (m *SystemServiceManager) systemdUnitContent() string {
 	return fmt.Sprintf(`[Unit]
 Description=%s
-Documentation=https://apimgr.github.io/%s
+Documentation=https://vidveil.readthedocs.io/
 After=network-online.target
 Wants=network-online.target
 
@@ -475,7 +475,7 @@ ReadWritePaths=-/usr/local/bin
 
 [Install]
 WantedBy=multi-user.target
-`, m.description, m.name, m.execPath,
+`, m.description, m.execPath,
 		m.name, m.name, m.name, m.name, m.name, m.name,
 		m.name, m.name, m.name, m.name, m.name, m.name)
 }

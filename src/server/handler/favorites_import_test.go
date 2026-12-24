@@ -213,6 +213,7 @@ func TestFavoritesJSONImportSkipsUnavailableAndFillsMissingMedia(t *testing.T) {
 }
 
 func TestFavoritesPageRefreshesStaleSavedMediaMetadata(t *testing.T) {
+	setRealTemplatesFS(t)
 	const favoriteCount = maxFavoriteImportURLs + 1
 	lastURL := fmt.Sprintf("https://www.youporn.com/watch/%d", favoriteCount)
 	schema, err := database.NewSchemaManager(":memory:")
@@ -237,7 +238,13 @@ func TestFavoritesPageRefreshesStaleSavedMediaMetadata(t *testing.T) {
 	if err := schema.GetAppDatabase().Write(context.Background(), func(tx *sql.Tx) error {
 		for index := range favoriteCount {
 			url := fmt.Sprintf("https://www.youporn.com/watch/%d", index+1)
-			if _, err := tx.Exec(`INSERT INTO favorites (owner_id, visitor_id, url, title, thumbnail, preview_url) VALUES (?, ?, ?, ?, ?, ?)`, owner.OwnerID, owner.OwnerID, url, "Saved video", "https://cdn.youporn.com/expired.jpg", "https://cdn.youporn.com/expired-preview.mp4"); err != nil {
+			thumbnail := "https://cdn.youporn.com/expired.jpg"
+			preview := "https://cdn.youporn.com/expired-preview.mp4"
+			if index == 0 {
+				thumbnail = ""
+				preview = ""
+			}
+			if _, err := tx.Exec(`INSERT INTO favorites (owner_id, visitor_id, url, title, thumbnail, preview_url) VALUES (?, ?, ?, ?, ?, ?)`, owner.OwnerID, owner.OwnerID, url, "Saved video", thumbnail, preview); err != nil {
 				return err
 			}
 		}
@@ -271,6 +278,12 @@ func TestFavoritesPageRefreshesStaleSavedMediaMetadata(t *testing.T) {
 	h.FavoritesPage(response, request)
 	if response.Code != http.StatusOK {
 		t.Fatalf("favorites page status = %d, body = %s", response.Code, response.Body.String())
+	}
+	if !strings.Contains(response.Body.String(), "https%3A%2F%2Fcdn.youporn.com%2Fthumb.jpg") || strings.Contains(response.Body.String(), "expired.jpg") {
+		t.Fatal("favorites page did not render refreshed thumbnail metadata")
+	}
+	if !strings.Contains(response.Body.String(), "/static/js/components/video-previews.js") {
+		t.Fatal("favorites page did not load the video preview component")
 	}
 	if got := fetched.Load(); got != favoriteCount {
 		t.Fatalf("metadata fetches = %d, want %d", got, favoriteCount)

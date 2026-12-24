@@ -1,5 +1,5 @@
-// VidVeil - Frontend JavaScript
-// AI.md PART 16: Single app.js file for all frontend functionality
+// VidVeil shared frontend enhancements.
+// Project-specific features live in page or component files per AI.md PART 16.
 
 // ============================================================================
 // Theme Management - AI.md PART 16: Supports dark, light, auto modes
@@ -756,94 +756,6 @@ function getAppI18n() {
     };
 })();
 
-// IDEA.md JavaScript feature: video previews, 78 code lines.
-// Video preview playback is an IDEA-required enhancement: HTML and CSS cannot
-// start and stop media in response to hover or swipe gestures.
-function setupVideoPreview(card) {
-    var container = card.querySelector('.thumb-container[data-preview]');
-    if (!container || container.dataset.previewReady === 'true') return;
-    var video = container.querySelector('.thumb-preview');
-    var image = container.querySelector('.thumb-static');
-    if (!video || !image) return;
-
-    container.dataset.previewReady = 'true';
-    var prefs = getPreferences();
-    var delay = parseInt(prefs.previewDelay, 10);
-    if (Number.isNaN(delay)) delay = 0;
-    var timer;
-    var playing = false;
-    var failed = false;
-    var startX = 0;
-    var startY = 0;
-    var swiped = false;
-
-    function stop() {
-        clearTimeout(timer);
-        video.classList.remove('is-previewing');
-        image.classList.remove('is-previewing');
-        video.pause();
-        video.currentTime = 0;
-        playing = false;
-    }
-
-    function start() {
-        if (failed || playing) return;
-        video.hidden = false;
-        video.classList.add('is-previewing');
-        image.classList.add('is-previewing');
-        playing = true;
-        video.play().catch(function() {
-            failed = true;
-            stop();
-            video.hidden = true;
-            container.removeAttribute('data-preview');
-        });
-    }
-
-    video.addEventListener('error', function() {
-        failed = true;
-        video.hidden = true;
-        container.removeAttribute('data-preview');
-    });
-
-    if (prefs.autoplayPreview !== false) {
-        container.addEventListener('pointerenter', function(event) {
-            if (event.pointerType === 'mouse') timer = setTimeout(start, Math.max(0, delay));
-        });
-        container.addEventListener('pointerleave', function(event) {
-            if (event.pointerType === 'mouse') stop();
-        });
-    }
-
-    container.addEventListener('pointerdown', function(event) {
-        if (event.pointerType !== 'touch') return;
-        startX = event.clientX;
-        startY = event.clientY;
-        swiped = false;
-    }, {passive: true});
-    container.addEventListener('pointerup', function(event) {
-        if (event.pointerType !== 'touch') return;
-        var dx = event.clientX - startX;
-        var dy = Math.abs(event.clientY - startY);
-        if (dy >= 50 || Math.abs(dx) < 50) return;
-        event.preventDefault();
-        swiped = true;
-        if (dx > 0) {
-            start();
-            timer = setTimeout(stop, 8000);
-        } else {
-            stop();
-        }
-    });
-    container.addEventListener('click', function(event) {
-        if (!swiped && !playing) return;
-        event.preventDefault();
-        event.stopPropagation();
-        swiped = false;
-        if (playing) stop();
-    });
-}
-
 // ============================================================================
 // IDEA.md JavaScript feature: streamed search and infinite loading, 503 code lines.
 // Search Page Functions
@@ -965,8 +877,6 @@ function setupVideoPreview(card) {
         var minDuration = parseInt(userPrefs.minDuration) || 0;
 
         // Apply grid density and thumbnail size (skip default values as they use base CSS)
-        document.querySelectorAll('#video-grid .video-card').forEach(setupVideoPreview);
-
         searchPreviewFirst = searchMeta.dataset.previewFirst === 'true';
         var urlParams = new URLSearchParams(window.location.search);
         searchCurrentDurationFilter = urlParams.has('duration') ? (urlParams.get('duration') || '') : (searchMeta.dataset.filterDuration || '');
@@ -1471,7 +1381,6 @@ function setupVideoPreview(card) {
             form.elements.namedItem(name).value = fields[name];
         });
         grid.appendChild(card);
-        setupVideoPreview(card);
     }
 
     function hideSearchElement(id) {
@@ -1925,11 +1834,6 @@ function hideNoResultsMessage() {
     var el = document.getElementById('no-results-message');
     if (el) el.classList.add('hidden');
 }
-
-// Delegated submit actions.
-document.addEventListener('DOMContentLoaded', function() {
-    document.querySelectorAll('#favorites-grid .video-card').forEach(setupVideoPreview);
-});
 
 // Every native form submits once; buttons remain enabled so their name/value
 // stays in FormData and the browser can complete native navigation.

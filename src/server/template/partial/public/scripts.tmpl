@@ -1,5 +1,7 @@
 {{define "public/scripts"}}
 <script src="{{ asset "/static/js/app.js" }}"></script>
+{{range .JavaScriptComponents}}<script src="{{asset (printf "/static/js/components/%s.js" .)}}" defer></script>
+{{end}}
 {{end}}
 
 {{define "public/autocomplete-templates"}}

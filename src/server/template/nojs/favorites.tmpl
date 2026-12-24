@@ -52,7 +52,7 @@
         {{/* Server-rendered per AI.md PART 16 — view/remove work fully without
              JS via the per-card DELETE form below; app.js layers instant
              (no-reload) removal on top via data-action="remove-fav". */}}
-        <div id="favorites-grid" class="video-grid" role="list" aria-label="{{ t "favorites.title" }}">
+        <div id="favorites-grid" class="video-grid" data-js-video-previews data-autoplay-preview="{{.AutoplayPreview}}" data-preview-delay="{{.PreviewDelay}}" role="list" aria-label="{{ t "favorites.title" }}">
             {{$csrf := .CSRFToken}}
             {{range .Favorites}}
             <div class="video-card" role="listitem" data-source="{{.Source}}" data-fav-id="{{.ID}}">

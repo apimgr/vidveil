@@ -82,6 +82,7 @@ PLATFORMS ?= linux/amd64,linux/arm64,darwin/amd64,darwin/arm64,windows/amd64,win
 # Registry for Docker target
 REGISTRY ?= ghcr.io/$(PROJECT_ORG)/$(PROJECT_NAME)
 PLATFORM_REPO_URL := https://github.com/$(PROJECT_ORG)/$(PROJECT_NAME)
+DOCS_URL ?= https://vidveil.readthedocs.io/
 
 # Resource limits for build containers (AI.md PART 25)
 DOCKER_MEM  ?= 8g
@@ -201,7 +202,7 @@ docker:
 		--label "org.opencontainers.image.revision=$(COMMIT_ID)" \
 		--label "org.opencontainers.image.url=$(PLATFORM_REPO_URL)" \
 		--label "org.opencontainers.image.source=$(PLATFORM_REPO_URL)" \
-		--label "org.opencontainers.image.documentation=$(PLATFORM_REPO_URL)" \
+		--label "org.opencontainers.image.documentation=$(DOCS_URL)" \
 		--label "org.opencontainers.image.vcs-type=Git" \
 		--label "com.github.containers.toolbox=false" \
 		--annotation "maintainer=$(PROJECT_ORG)" \
@@ -219,7 +220,7 @@ docker:
 		--annotation "org.opencontainers.image.revision=$(COMMIT_ID)" \
 		--annotation "org.opencontainers.image.url=$(PLATFORM_REPO_URL)" \
 		--annotation "org.opencontainers.image.source=$(PLATFORM_REPO_URL)" \
-		--annotation "org.opencontainers.image.documentation=$(PLATFORM_REPO_URL)" \
+		--annotation "org.opencontainers.image.documentation=$(DOCS_URL)" \
 		-t $(REGISTRY):$(VERSION) \
 		-t $(REGISTRY):latest \
 		.

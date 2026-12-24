@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/apimgr/vidveil/src/common/version"
 	"github.com/apimgr/vidveil/src/mode"
 	"github.com/go-chi/chi/v5"
 )
@@ -82,8 +83,8 @@ func TestDebugComponentsRendersSelectedThemeAndDirection(t *testing.T) {
 	}
 	for _, want := range []string{
 		`<html lang="en" dir="rtl" class="theme-light" data-theme="light">`,
-		`/static/css/common.css`,
-		`/static/css/components.css`,
+		`/static/css/common.css?v=` + version.AssetStamp(),
+		`/static/css/components.css?v=` + version.AssetStamp(),
 		`aria-invalid="true"`,
 		`aria-busy="true"`,
 		`aria-sort="ascending"`,

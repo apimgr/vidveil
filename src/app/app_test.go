@@ -1990,6 +1990,17 @@ func TestPrintHelp_ContainsVersionFlag(t *testing.T) {
 	}
 }
 
+func TestPrintHelp_UsesCommandFlagHelpSyntax(t *testing.T) {
+	out := captureStdout(printHelp)
+	want := "Run '" + filepath.Base(os.Args[0]) + " <flag> --help'"
+	if !strings.Contains(out, want) {
+		t.Fatalf("server help does not document command-flag help syntax: %q", out)
+	}
+	if strings.Contains(out, "<command> help") {
+		t.Fatalf("server help advertises unsupported command help syntax: %q", out)
+	}
+}
+
 func TestPrintHelp_ContainsApplicableExitCodesAtEnd(t *testing.T) {
 	out := captureStdout(printHelp)
 	if !strings.Contains(out, "Exit Codes (0 success, 1 error, 2 usage; the codes above 2 this binary can return):") ||

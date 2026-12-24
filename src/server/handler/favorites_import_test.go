@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/apimgr/vidveil/src/common/dbstore"
+	"github.com/apimgr/vidveil/src/common/version"
 	"github.com/apimgr/vidveil/src/server/service/apitoken"
 	"github.com/apimgr/vidveil/src/server/service/database"
 )
@@ -283,7 +284,7 @@ func TestFavoritesPageRefreshesStaleSavedMediaMetadata(t *testing.T) {
 		t.Fatal("favorites page did not render refreshed thumbnail metadata")
 	}
 	if !strings.Contains(response.Body.String(), "/proxy/thumbnails?url=https%3A%2F%2Fcdn.youporn.com%2Fthumb.jpg") ||
-		!strings.Contains(response.Body.String(), `data-fallback="/static/images/placeholder.svg"`) ||
+		!strings.Contains(response.Body.String(), `data-fallback="/static/images/placeholder.svg?v=`+version.AssetStamp()+`"`) ||
 		!strings.Contains(response.Body.String(), "/proxy/videos?url=https%3A%2F%2Fcdn.youporn.com%2Fpreview.mp4") {
 		t.Fatal("favorites cards must use proxied refreshed media and the standard thumbnail fallback")
 	}

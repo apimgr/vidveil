@@ -1841,6 +1841,7 @@ func (w *apiCacheResponseWriter) WriteHeader(status int) {
 	} else if w.publicRead {
 		w.Header().Set("Cache-Control", "public, max-age=30")
 		w.Header().Add("Vary", "Accept")
+		w.Header().Add("Vary", "Accept-Language")
 		w.Header().Add("Vary", "User-Agent")
 	} else if graphqlPublic {
 		w.Header().Set("Cache-Control", "public, max-age=30")

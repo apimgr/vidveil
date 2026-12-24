@@ -1,6 +1,6 @@
 {{define "component/video-previews"}}
 <div class="thumb-container"{{if .PreviewURL}} data-preview="{{path .APIBase}}/proxy/videos?url={{urlquery .PreviewURL}}"{{end}}>
-    {{if .Thumbnail}}<img class="thumb-static" src="{{path .APIBase}}/proxy/thumbnails?url={{urlquery .Thumbnail}}" data-fallback="{{path "/static/images/placeholder.svg"}}" alt="" loading="lazy">{{else}}<img class="thumb-static" src="{{path "/static/images/placeholder.svg"}}" data-fallback="{{path "/static/images/placeholder.svg"}}" alt="" loading="lazy">{{end}}
+    {{if .Thumbnail}}<img class="thumb-static" src="{{path .APIBase}}/proxy/thumbnails?url={{urlquery .Thumbnail}}" data-fallback="{{asset "/static/images/placeholder.svg"}}" alt="" loading="lazy">{{else}}<img class="thumb-static" src="{{asset "/static/images/placeholder.svg"}}" data-fallback="{{asset "/static/images/placeholder.svg"}}" alt="" loading="lazy">{{end}}
     {{if .PreviewURL}}<video class="thumb-preview" src="{{path .APIBase}}/proxy/videos?url={{urlquery .PreviewURL}}" muted loop playsinline preload="none"></video>{{end}}
     {{if .Duration}}<span class="duration">{{.Duration}}</span>{{end}}
     {{if .Quality}}<span class="quality-badge">{{.Quality}}</span>{{end}}

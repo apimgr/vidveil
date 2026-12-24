@@ -175,8 +175,8 @@ func TestMiddleware_CacheControl_PublicAPIRoutes(t *testing.T) {
 					t.Fatalf("%s %s Cache-Control = %q, want public, max-age=30", method, path, got)
 				}
 				vary := strings.Join(rr.Header().Values("Vary"), ",")
-				if !strings.Contains(vary, "Accept") || !strings.Contains(vary, "User-Agent") {
-					t.Fatalf("%s %s Vary = %q, want Accept and User-Agent", method, path, vary)
+				if !strings.Contains(vary, "Accept") || !strings.Contains(vary, "Accept-Language") || !strings.Contains(vary, "User-Agent") {
+					t.Fatalf("%s %s Vary = %q, want Accept, Accept-Language, and User-Agent", method, path, vary)
 				}
 			})
 		}
@@ -279,8 +279,8 @@ func TestMiddleware_CacheControl_APIScope(t *testing.T) {
 			}
 			if tc.name == "eligible public read" {
 				vary := strings.Join(rr.Header().Values("Vary"), ",")
-				if !strings.Contains(vary, "Accept") || !strings.Contains(vary, "User-Agent") {
-					t.Fatalf("Vary = %q, want Accept and User-Agent", vary)
+				if !strings.Contains(vary, "Accept") || !strings.Contains(vary, "Accept-Language") || !strings.Contains(vary, "User-Agent") {
+					t.Fatalf("Vary = %q, want Accept, Accept-Language, and User-Agent", vary)
 				}
 			}
 		})

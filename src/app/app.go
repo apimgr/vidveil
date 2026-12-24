@@ -3652,7 +3652,7 @@ Usage:
 
 %s
 
-Run '%s <command> help' for detailed help on any command.
+Run '%s <flag> --help' for detailed help on any command flag.
 `, binaryName, version.GetVersion(), binaryName, serverCompletionHelpText(), binaryName)
 	fmt.Print("\nExit Codes (0 success, 1 error, 2 usage; the codes above 2 this binary can return):\n" +
 		"65  invalid input data              66  input not found\n" +

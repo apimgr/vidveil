@@ -22,14 +22,14 @@
 <link rel="icon" type="image/png" sizes="192x192" href="{{ path "/branding/favicon-192.png" }}">
 <link rel="icon" type="image/png" sizes="512x512" href="{{ path "/branding/favicon-512.png" }}">
 {{- else}}
-<link rel="icon" href="{{ path "/static/images/favicon.ico" }}">
+<link rel="icon" href="{{ asset "/static/images/favicon.ico" }}">
 {{- end}}
 <link rel="apple-touch-icon" href="{{ path "/apple-touch-icon.png" }}">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="VidVeil">
-<link rel="apple-touch-startup-image" href="{{ path "/static/splash/iphone-1179x2556.png" }}" media="(device-width: 393px) and (device-height: 852px) and (-webkit-device-pixel-ratio: 3)">
-<link rel="apple-touch-startup-image" href="{{ path "/static/splash/iphone-1284x2778.png" }}" media="(device-width: 428px) and (device-height: 926px) and (-webkit-device-pixel-ratio: 3)">
+<link rel="apple-touch-startup-image" href="{{ asset "/static/splash/iphone-1179x2556.png" }}" media="(device-width: 393px) and (device-height: 852px) and (-webkit-device-pixel-ratio: 3)">
+<link rel="apple-touch-startup-image" href="{{ asset "/static/splash/iphone-1284x2778.png" }}" media="(device-width: 428px) and (device-height: 926px) and (-webkit-device-pixel-ratio: 3)">
 {{/* Global i18n strings for app.js code shared across every page (e.g. showConfirm()).
      type="application/json" is a non-executable data island (CSP script-src does not
      block it). Page-specific strings live in their own #{page}-i18n islands instead. */}}

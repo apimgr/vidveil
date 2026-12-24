@@ -17,6 +17,7 @@ import (
 	"github.com/apimgr/vidveil/src/common/httputil"
 	"github.com/apimgr/vidveil/src/common/i18n"
 	"github.com/apimgr/vidveil/src/common/servertiming"
+	"github.com/apimgr/vidveil/src/common/version"
 	"github.com/apimgr/vidveil/src/config"
 	"github.com/apimgr/vidveil/src/mode"
 	"github.com/apimgr/vidveil/src/server/handler"
@@ -191,7 +192,10 @@ func (s *Server) handleDebugComponents(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 	}
-	tmpl, err := template.ParseFS(embeddedFS, "template/debug/components.tmpl")
+	asset := func(path string) string {
+		return strings.TrimRight(prefix, "/") + path + "?v=" + version.AssetStamp()
+	}
+	tmpl, err := template.New("components").Funcs(template.FuncMap{"asset": asset}).ParseFS(embeddedFS, "template/debug/components.tmpl")
 	if err != nil {
 		http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.server"), http.StatusInternalServerError)
 		return

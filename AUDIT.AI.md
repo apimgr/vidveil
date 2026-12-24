@@ -2,6 +2,12 @@
 
 Started: 2026-12-02
 
+## Verification Update: 2026-12-24 (PART 8/9 continuation)
+
+- [x] PART 8 server help now documents the supported `<flag> --help` form. PART 9 public API cache responses vary by `Accept-Language`, and every embedded static asset reference found in templates, including the debug component gallery, uses the shared version-stamped `asset()` helper. Updated template and cache regressions; the favorites-page fallback assertion now expects the asset stamp.
+- [x] Current-tree verification: full wrapped Go coverage suite passed at 68.5%; wrapped full `golangci-lint run --timeout=15m ./...` passed with 0 issues; `tests/run_tests.sh` passed Docker/API/page checks, 152/152 content-negotiation cases, and 80/80 completion checks; `tests/test_log_redaction.sh` passed; `make build` completed all eight OS/architecture server and CLI pairs. Focused help, cache, debug-gallery, and favorites-preview regressions passed. `git diff --check` passed. AI.md SHA-256 remains `150fb338b490333332ace3118fbe09bb072765b34aecb10fbd87cd1d9e258415`.
+- [ ] Commit and provider CI for this PART 8/9 batch remain pending. The full PART-by-PART source/docs/server-page audit and native GUI interaction on a supported display remain open in `TODO.AI.md`; this host has no desktop display, Xvfb, Weston, or QEMU.
+
 ## Verification Update: 2026-12-24 (favorites preview alignment)
 
 - [x] The previous verified tree passed the full `make test` gate with 68.4% coverage, zero reachable vulnerabilities, 152/152 content-negotiation checks, and 80/80 completion checks. Direct wrapped `golangci-lint run` passed with 0 issues. `make build DOCKER_TIMEOUT=7200 DOCKER_MEM=12g DOCKER_CPUS=8` built all 18 server/client targets for the eight supported OS/architecture pairs. The focused favorites browser test passed, then the full browser E2E suite passed in 608.181 seconds, including the versioned preview component asset assertion, all server pages, accessibility/theme/viewport coverage, and no-JavaScript flows. The health-page typed data now supports the shared scoped-script partial. `git diff --check` passed. `IDEA.md` describes favorite media as a visitor-visible feature and declares `video-previews.js`. A later health check for the new favorites screenshot reported live build `52c8717`, matching the deployed commit at that time.

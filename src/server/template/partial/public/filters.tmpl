@@ -1,14 +1,8 @@
 {{define "public/filters"}}
-{{/* Unified filter panel for home and search pages
-     Set .ShowEngines=true on home page to show engine selector
+{{/* Shared filter panel for the search results page
      Set .Compact=true for inline search bar header style
-     Set .SelfForm=true (search-results page) to wrap the panel in its own
-     GET /search form, so duration/quality/sort/sources work with JS
-     disabled (AI.md PART 16 "JavaScript enhances, it does not enable") -
-     the server applies these via parseResultFilterOptions/SearchWithOperators
-     regardless of whether JS intercepts the submit. On the home page
-     (ShowEngines=true) the caller's own search <form> wraps this panel
-     instead, so no self-form is emitted here.
+     The caller's GET /search form wraps this panel so the query and filters
+     submit together with JavaScript disabled.
      Uses HTML5 details/summary for native collapse/expand */}}
 <details class="filters-panel{{if .Compact}} filters-panel--compact{{end}}" id="filters-panel">
     <summary class="filters-toggle" id="filters-toggle">
@@ -18,11 +12,6 @@
         <span class="filters-toggle-text">{{ t "filter.filters" }}</span>
     </summary>
     <div class="filters-content" id="filters-content" role="group" aria-label="{{ t "a11y.search_filters" }}">
-        {{if .SelfForm}}
-        <form method="get" action="{{ path "/search" }}" class="filters-form" id="filters-form">
-        <input type="hidden" name="q" value="{{.Query}}">
-        <input type="hidden" name="engines" value="__none__">
-        {{end}}
         <div class="filters-grid">
             <div class="filter-group">
                 <label for="filter-duration" class="filter-label">{{ t "filter.duration" }}</label>
@@ -96,10 +85,7 @@
             </div>
             {{end}}
         </div>
-        {{if .SelfForm}}
         <button type="submit" class="filter-apply-btn" id="filters-apply-btn">{{ t "filter.apply" }}</button>
-        </form>
-        {{end}}
     </div>
 </details>
 {{end}}

@@ -15,6 +15,7 @@
             <div class="search-header" id="search-header">
                 <h1 class="page-title">{{ t "search.results" }}</h1>
                 <form action="{{ path "/search" }}" method="get" class="search-form search-form--inline" role="search" aria-label="{{ t "a11y.refine_search" }}" data-action="search-submit">
+                    <input type="hidden" name="engines" value="__none__">
                     <div class="search-wrapper search-wrapper--compact">
                         <input type="text"
                                id="results-search-input"
@@ -39,8 +40,8 @@
                             </svg>
                         </button>
                     </div>
+                    {{template "public/filters" (dict "ShowEngines" false "Compact" true "FilterDuration" .FilterDuration "FilterQuality" .FilterQuality "FilterSort" .FilterSort "PreviewFirst" .PreviewFirst "Sources" .Sources "AllSourcesSelected" .AllSourcesSelected)}}
                 </form>
-                {{template "public/filters" (dict "ShowEngines" false "Compact" true "SelfForm" true "Query" .Query "FilterDuration" .FilterDuration "FilterQuality" .FilterQuality "FilterSort" .FilterSort "PreviewFirst" .PreviewFirst "Sources" .Sources "AllSourcesSelected" .AllSourcesSelected)}}
             </div>
 
             {{/* Hidden by default: the server already rendered results below, so the

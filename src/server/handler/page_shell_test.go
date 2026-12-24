@@ -64,3 +64,39 @@ func TestSearchPageDataIslandsStayInsideMain(t *testing.T) {
 		}
 	}
 }
+
+func TestSearchQueryAndFiltersShareGetForm(t *testing.T) {
+	setRealTemplatesFS(t)
+	h := &SearchHandler{appConfig: config.DefaultAppConfig()}
+	req := httptest.NewRequest("GET", "/search?q=example", nil)
+	req.Header.Set("User-Agent", "Mozilla/5.0")
+	response := httptest.NewRecorder()
+	h.renderResponse(response, req, "search", map[string]interface{}{
+		"Title": "example", "Query": "example", "SearchQuery": "example",
+		"Results": []map[string]interface{}{}, "RelatedSearches": []string{}, "TotalResults": 0,
+		"FavoriteURLs": map[string]bool{}, "Theme": "dark", "Page": 1,
+	})
+	if response.Code != 200 {
+		t.Fatalf("search page status = %d, want 200", response.Code)
+	}
+	body := response.Body.String()
+	formStart := strings.Index(body, `class="search-form search-form--inline"`)
+	if formStart < 0 {
+		t.Fatal("search refinement form is missing")
+	}
+	formStart = strings.LastIndex(body[:formStart], "<form ")
+	formEnd := strings.Index(body[formStart:], "</form>")
+	if formEnd < 0 {
+		t.Fatal("search refinement form is not closed")
+	}
+	form := body[formStart : formStart+formEnd]
+	if strings.Count(form, "<form ") != 1 ||
+		!strings.Contains(form, `method="get"`) ||
+		!strings.Contains(form, `action="/search"`) ||
+		!strings.Contains(form, `name="q"`) ||
+		!strings.Contains(form, `id="filters-panel"`) ||
+		!strings.Contains(form, `id="filter-duration"`) ||
+		!strings.Contains(form, `id="filters-apply-btn"`) {
+		t.Errorf("search query and filters must share one GET form: %s", form)
+	}
+}

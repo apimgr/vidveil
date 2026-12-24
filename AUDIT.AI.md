@@ -2,6 +2,12 @@
 
 Started: 2026-12-02
 
+## Verification Update: 2026-12-24 (PART 10/11 continuation)
+
+- [x] Corrected `docs/security.md` so its CSRF summary matches AI.md PART 11: CSRF tokens protect cookie-authenticated state-changing frontend requests; `/api/**` and compatibility layers do not use them. Reviewed the PART 10 database routing/SQLite concurrency and PART 11 audit-chain behavior in this bounded pass; no concrete implementation mismatch was found in those checked areas.
+- [x] The MkDocs build passed inside `python:3.14-alpine`; `git diff --check` passed. AI.md SHA-256 remains `150fb338b490333332ace3118fbe09bb072765b34aecb10fbd87cd1d9e258415`.
+- [ ] Full PART-by-PART implementation/docs/server-page comparison and native GUI interaction remain open in `TODO.AI.md`; this bounded review does not close PART 10/11 or the overall audit.
+
 ## Verification Update: 2026-12-24 (PART 8/9 continuation)
 
 - [x] PART 8 server help now documents the supported `<flag> --help` form. PART 9 public API cache responses vary by `Accept-Language`, and every embedded static asset reference found in templates, including the debug component gallery, uses the shared version-stamped `asset()` helper. Updated template and cache regressions; the favorites-page fallback assertion now expects the asset stamp.

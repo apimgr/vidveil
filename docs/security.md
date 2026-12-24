@@ -102,7 +102,7 @@ status page for updates.
 |------------------|--------------------------------------------------------------------|
 | TLS              | TLS 1.2 minimum; auto-detected Let's Encrypt cert paths.           |
 | Validation       | All inbound paths run through `SafePath` / path-traversal middleware. |
-| CSRF             | Tokens on every state-changing form.                               |
+| CSRF             | Tokens protect cookie-authenticated state-changing frontend requests; `/api/**` and compatibility layers do not use CSRF tokens. |
 | Headers          | CSP, `X-Frame-Options: SAMEORIGIN`, `X-Content-Type-Options: nosniff`, and `Referrer-Policy: strict-origin-when-cross-origin`. Sensitive one-shot report-status pages use `no-referrer`. |
 | Rate limiting    | Per-IP and per-endpoint class, configurable in `server.yml`; trusted allowlisted IPs bypass it. |
 | GeoIP policy | Always-on ip-location-db lookups; country lists are empty and missing or failed databases fail open. |

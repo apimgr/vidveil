@@ -7,7 +7,7 @@ description: "Configuration Rules (PART 5, 6, 12)"
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 d29fd21d6691eec0c288f18c29ecf53567c7bbe14b94d01162167437697e3a22 on 2026-12-24. -->
+<!-- Refreshed against AI.md SHA-256 150fb338b490333332ace3118fbe09bb072765b34aecb10fbd87cd1d9e258415 on 2026-12-24. -->
 
 ## CRITICAL - NEVER DO
 - Put YAML comments after a setting; place them above the setting.
@@ -18,6 +18,9 @@ description: "Configuration Rules (PART 5, 6, 12)"
 
 ## CRITICAL - ALWAYS DO
 - Keep operator settings in the prescribed `server.yml`, `server.d/`, and `secrets.yml` configuration sources.
+- Use the NVD JSON 2.0 feed base `https://nvd.nist.gov/feeds/json/cve/2.0`; do not retain the retired API endpoint or `data.cve.api_key` setting.
+- Built-in GeoIP, blocklist, CVE, and update-check schedules use their documented randomized minute in the 03:00–05:59 window, persisted at first run; task timeout is the smaller of 1h and half the interval between runs.
+- Validate `DOMAIN` and `HOSTNAME` as bare host names: reject whitespace, schemes, ports, paths, queries, userinfo, and backslashes instead of trimming or normalizing them.
 - `config.dir` locates `server.yml`, so it comes only from `--config`, `CONFIG_DIR`, or the platform default; any file value is informational and never used to locate itself.
 - `DEBUG` is a per-run flag with no config key; directory settings are restart-required because startup owns their resolution and preparation.
 - Import legacy database-backed secrets only after the database schema is ready: insert missing rows transactionally, then remove old file values so a crash can safely retry.
@@ -32,6 +35,7 @@ description: "Configuration Rules (PART 5, 6, 12)"
 - Resolve `web.cors` exactly: unset or `*` allows every origin without credentials; empty disables CORS; any other value is an additive list of explicit origins and `fqdn`/`remote` keywords plus `DOMAIN` and learned origins. Credentials are allowed only for a matching explicit origin.
 - Treat `compliance.*` as the exact closed set of declared switches. A project-specific option belongs in IDEA.md Business Logic with its schema, default, validation, consumer, and reload behavior; an already implemented option remains supported.
 - Apply legacy DNS provider alias migration across the merged configuration: equal aliases rename in their source files, differing aliases without a canonical value remain untouched and degrade configuration health, and read-only files use the legacy value for that run.
+- Prepare `{config_dir}/ssl/letsencrypt/`, the security data subdirectories, `{cache_dir}/tmp/`, and required user-mode data directories in the exact startup order from PART 8.
 - Inbound webhooks are implemented only for IDEA.md-declared receivers. Keep the per-webhook and one-per-provider models separate, store each secret in its specified secret store, verify raw bodies in constant time, and apply the matching delivery dedupe and response contract.
 
 ## KEY RULES

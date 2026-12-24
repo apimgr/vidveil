@@ -2,7 +2,7 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 d29fd21d6691eec0c288f18c29ecf53567c7bbe14b94d01162167437697e3a22 on 2026-12-24. -->
+<!-- Refreshed against AI.md SHA-256 150fb338b490333332ace3118fbe09bb072765b34aecb10fbd87cd1d9e258415 on 2026-12-24. -->
 
 ## CRITICAL - NEVER DO
 - Return raw internal errors, secrets, tokens, paths, or unsafe diagnostics to callers or logs.
@@ -35,6 +35,7 @@
 - Public API response caching is limited to visitor-identical, stateless successful public reads and uses the exact 30-second TTL and `public, max-age=30`; every other API response is `private, no-store`.
 - Covered authentication outcomes share the 100 ms response floor; each success or failure performs one comparable write transaction, and latency parity is tested within each endpoint.
 - Database concurrency and transaction semantics are defined in PART 10; do not assume SQLite behavior.
+- Persist every `app_secrets` timestamp as RFC 3339 UTC with a `Z` suffix and read it with the shared rotation timestamp parser; never use SQL defaults or driver-specific time values.
 - Debug SQL logs every query with timing, reports write rows affected and QueryRow's result, and never count rows streamed by QueryContext.
 - Persistent non-secret owner-cookie migration deadlines belong in `server_state`; rate-limit identities are HMAC-SHA-256 values, never raw IPs or token prefixes.
 - Configuration reloads must rebuild changed remote log sinks while requests continue without waiting for remote delivery.

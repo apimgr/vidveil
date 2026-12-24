@@ -7,7 +7,7 @@ description: "Frontend Rules (PART 16)"
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 d29fd21d6691eec0c288f18c29ecf53567c7bbe14b94d01162167437697e3a22 on 2026-12-24. -->
+<!-- Refreshed against AI.md SHA-256 150fb338b490333332ace3118fbe09bb072765b34aecb10fbd87cd1d9e258415 on 2026-12-24. -->
 
 ## CRITICAL - NEVER DO
 - Use client-side rendering (React, Vue, Angular, etc.), client-side routing, or JavaScript for core functionality.
@@ -30,6 +30,7 @@ description: "Frontend Rules (PART 16)"
 ## KEY RULES
 - Server owns validation, rendering, formatting, and business logic. JavaScript is limited to browser-only enhancements.
 - Follow the page, theme, CSP, responsive breakpoint, form, and no-JS requirements in PART 16.
+- Search query and filters share one server-rendered GET `/search` form; result and favorite cards use the specified responsive grid breakpoints and remain usable without JavaScript.
 - Follow responsive action-row ordering and omit the header theme-toggle form only on `/server/preferences`, where the page form provides the theme control.
 - Every `/server/*` page uses the shared page shell and registry-driven hubs; each table scrolls only inside its `.table-wrapper`, and long content must wrap or use its specified scroll-box component.
 - Include the specified 640px small+ and 1280px large-desktop+ responsive breakpoints.

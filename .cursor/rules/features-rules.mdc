@@ -7,7 +7,7 @@ alwaysApply: true
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 d29fd21d6691eec0c288f18c29ecf53567c7bbe14b94d01162167437697e3a22 on 2026-12-24. -->
+<!-- Refreshed against AI.md SHA-256 150fb338b490333332ace3118fbe09bb072765b34aecb10fbd87cd1d9e258415 on 2026-12-24. -->
 
 ## CRITICAL - NEVER DO
 - Replace the built-in scheduler with external cron or silently drop scheduled maintenance.
@@ -32,13 +32,15 @@ alwaysApply: true
 - Test restore/update failure paths and preserve recoverable state on errors.
 - Scheduled task failures send one email when the task starts failing, then at most one every 24 hours per task; success resets the limit, retries do not send email, and every run remains recorded. The in-memory limit may send once again after restart or on another cluster node.
 - `healthcheck_self` performs one loopback GET to the actually bound listener with a fixed 10-second timeout, no proxy, and TLS certificate verification disabled for the local HTTPS probe. `200` and maintenance-mode `503` succeed; it reads cached probes only.
+- NVD updates consume the JSON 2.0 data feeds with bounded retry/backoff, validate each feed page, preserve prior data and freshness markers on failure, and report the latest run state.
+- Randomized built-in maintenance schedules are saved at first run; scheduler deadlines are the smaller of 1h and half the interval between occurrences, and completed history distinguishes `success`, `failed`, `skipped`, and `interrupted`.
 
 ## KEY RULES
 - Backup archive encryption and backup-password storage are separate contracts; read PART 21 before changing either.
 - PGP backup archives include the keypair in `app_secrets.json`; local SQLite backup and restore also preserve the `security_pgp_key_metadata` row with the database rows. Remote database rows are backed by their provider and are excluded from the archive; restore skips that metadata row and startup adopts it from the active PGP key.
 - Scheduled tasks, update status, and public metrics must respect their data-classification and privacy rules.
 - `log_rotation` is evaluated at 00:00 UTC regardless of the configured scheduler timezone.
-- Scheduler task config has only `enabled`, `schedule`, `retry_on_fail`, `retry_delay`, and `timeout`; the default timeout is 1h and the DB lock lease is twice that timeout, with a 10m minimum. CLI and server runs share the atomic lock.
+- Scheduler task config has only `enabled`, `schedule`, `retry_on_fail`, `retry_delay`, and `timeout`; the default timeout is the smaller of 1h and half the gap between runs, and the DB lock lease is derived from that timeout with a 10m minimum. CLI and server runs share the atomic lock.
 - `max_total_size` is a target after count retention: count every file, preserve both rolling incrementals and each incremental's full base, and warn if protected restore sets alone exceed the target.
 
 For complete details, see AI.md PART 17–22.

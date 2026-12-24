@@ -6386,7 +6386,10 @@ var devOnlyTLDs = map[string]bool{
 // dynamic ".{projectName}" TLD are additionally allowed. Overlay-network hosts
 // (.onion/.i2p/.exit) are always valid since they are app-managed, not DOMAIN-set.
 func IsValidHost(host string, devMode bool, projectName string) bool {
-	lower := strings.ToLower(strings.TrimSpace(host))
+	if strings.ContainsAny(host, " \t\r\n:/\\?#@") {
+		return false
+	}
+	lower := strings.ToLower(host)
 	if !isValidHostName(lower, devMode) {
 		return false
 	}

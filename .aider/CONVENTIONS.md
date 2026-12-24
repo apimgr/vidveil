@@ -6,7 +6,7 @@ AI.md is the read-only source of truth. Read the relevant PART before editing; I
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 d29fd21d6691eec0c288f18c29ecf53567c7bbe14b94d01162167437697e3a22 on 2026-12-24. -->
+<!-- Refreshed against AI.md SHA-256 150fb338b490333332ace3118fbe09bb072765b34aecb10fbd87cd1d9e258415 on 2026-12-24. -->
 
 ## CRITICAL - NEVER DO
 - Guess requirements, values, file locations, or product behavior; search AI.md and the repository, then ask only when the spec is silent or materially ambiguous.
@@ -27,8 +27,7 @@ AI.md is the read-only source of truth. Read the relevant PART before editing; I
 - Follow the task lifecycle and final compliance checklist in AI.md PART 0.
 
 ## KEY RULES
-- AI.md is the read-only implementation source of truth; IDEA.md defines product WHAT only and contains exactly the three required top-level sections.
-- IDEA.md route inventories list only project-defined routes beyond AI.md template routes; never duplicate template-owned pages or APIs there.
+- AI.md is the read-only implementation source of truth; IDEA.md defines product WHAT only.
 - SPEC.md may add a technical contract for an IDEA.md feature AI.md does not define; it must not loosen the baseline unless the project explicitly specifies an override.
 - Do one coherent task at a time; check requirements every 3–5 changes and do not report completion while required checks remain pending.
 - Treat spec contradictions as template issues; do not silently “improve” the spec.
@@ -44,7 +43,7 @@ For complete details, see AI.md PART 0, 1, 33.
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 d29fd21d6691eec0c288f18c29ecf53567c7bbe14b94d01162167437697e3a22 on 2026-12-24. -->
+<!-- Refreshed against AI.md SHA-256 150fb338b490333332ace3118fbe09bb072765b34aecb10fbd87cd1d9e258415 on 2026-12-24. -->
 
 ## CRITICAL - NEVER DO
 - Leave a defined API route unimplemented, undocumented, or inconsistent with its contract.
@@ -60,6 +59,7 @@ For complete details, see AI.md PART 0, 1, 33.
 - Keep split sitemap children in route inventory as one `/sitemap-{n}.xml` pattern; return `404` for an out-of-range file or while the sitemap is not split.
 - Treat route registries and settings schemas as the API contract; registration, schema, handler, and generated documentation must agree.
 - Validate TLS configuration, ACME behavior, certificate lifecycle, and challenge inputs per PART 15.
+- Normalize valid certificate domains before validation; host values used for FQDN validation remain bare names and are rejected if they include whitespace or URL components.
 - Keep compatibility shims limited to third-party service formats; never retain this project's removed routes or add backward-compatibility aliases for them.
 - Apply the request limits, trusted-proxy, Tor semantics, and base URL rules from PART 12.
 
@@ -78,7 +78,7 @@ For complete details, see AI.md PART 13, 14, 15.
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 d29fd21d6691eec0c288f18c29ecf53567c7bbe14b94d01162167437697e3a22 on 2026-12-24. -->
+<!-- Refreshed against AI.md SHA-256 150fb338b490333332ace3118fbe09bb072765b34aecb10fbd87cd1d9e258415 on 2026-12-24. -->
 
 ## CRITICAL - NEVER DO
 - Return raw internal errors, secrets, tokens, paths, or unsafe diagnostics to callers or logs.
@@ -111,6 +111,7 @@ For complete details, see AI.md PART 13, 14, 15.
 - Public API response caching is limited to visitor-identical, stateless successful public reads and uses the exact 30-second TTL and `public, max-age=30`; every other API response is `private, no-store`.
 - Covered authentication outcomes share the 100 ms response floor; each success or failure performs one comparable write transaction, and latency parity is tested within each endpoint.
 - Database concurrency and transaction semantics are defined in PART 10; do not assume SQLite behavior.
+- Persist every `app_secrets` timestamp as RFC 3339 UTC with a `Z` suffix and read it with the shared rotation timestamp parser; never use SQL defaults or driver-specific time values.
 - Debug SQL logs every query with timing, reports write rows affected and QueryRow's result, and never count rows streamed by QueryContext.
 - Persistent non-secret owner-cookie migration deadlines belong in `server_state`; rate-limit identities are HMAC-SHA-256 values, never raw IPs or token prefixes.
 - Configuration reloads must rebuild changed remote log sinks while requests continue without waiting for remote delivery.
@@ -125,7 +126,7 @@ For complete details, see AI.md PART 9, 10, 11, 31.
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 d29fd21d6691eec0c288f18c29ecf53567c7bbe14b94d01162167437697e3a22 on 2026-12-24. -->
+<!-- Refreshed against AI.md SHA-256 150fb338b490333332ace3118fbe09bb072765b34aecb10fbd87cd1d9e258415 on 2026-12-24. -->
 
 ## CRITICAL - NEVER DO
 - Enable CGO or ship a dynamically linked application binary.
@@ -138,6 +139,7 @@ For complete details, see AI.md PART 9, 10, 11, 31.
 - Embed application assets and follow PART 7’s display, theme, terminal, and banner package requirements.
 - Follow server startup order, graceful shutdown, PID handling, directory validation, output-stream, and exit-code contracts.
 - Support NO_COLOR and the specified CLI display/mode selection (`production`, `development`, or `debug`) and resize behavior.
+- Detect remote sessions from `SSH_CLIENT`, `SSH_TTY`, or `SSH_CONNECTION`; optional GUI binaries remain separate tagged artifacts for Linux, macOS, and Windows.
 - User-selected `--config` and `logging.file` paths may be external; never escalate, change their ownership/mode, or create external parent directories. External config paths must already exist and are read-only.
 - The companion CLI always accepts `--server` for the server URL; an embedded official site supplies only the default.
 - Send CLI errors to stderr, preserving stdout for normal output and machine-readable responses.
@@ -166,7 +168,7 @@ For complete details, see AI.md PART 7, 8, 32.
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 d29fd21d6691eec0c288f18c29ecf53567c7bbe14b94d01162167437697e3a22 on 2026-12-24. -->
+<!-- Refreshed against AI.md SHA-256 150fb338b490333332ace3118fbe09bb072765b34aecb10fbd87cd1d9e258415 on 2026-12-24. -->
 
 ## CRITICAL - NEVER DO
 - Use Makefile targets in workflows or weaken a provider’s tests, coverage, security, build, or release gates.
@@ -176,12 +178,16 @@ For complete details, see AI.md PART 7, 8, 32.
 
 ## CRITICAL - ALWAYS DO
 - Maintain equivalent GitHub, GitLab, Gitea, Forgejo, and Jenkins workflows using the prescribed provider syntax.
+- Set OCI documentation labels and manifest annotations from `DOCS_URL`, falling back to the provider-specific repository `docs/` URL when it is unset.
 - Use only `github.*` contexts and `GITHUB_*` variables in Gitea and Forgejo workflows; provider-specific contexts and variables are unavailable.
-- Use `secrets.PKG_REGISTRY_TOKEN` with `vars.PKG_REGISTRY_USER || github.actor` for Gitea/Forgejo registry login; keep API tokens separate and avoid secret or variable names starting with `GITEA_` or `GITHUB_`.
+- Use `secrets.PKG_REGISTRY_TOKEN` with `vars.PKG_REGISTRY_USER || github.actor` for Gitea/Forgejo registry login; use provider API tokens only for API calls explicitly requiring them.
 - Use the maintained `casjaysdev/go:latest` toolchain for Go jobs; never install tools inline in CI.
+- Never pin `GOTOOLCHAIN` to a version in workflows, Makefiles, Dockerfiles, or scripts; use the maintained image default and `go.mod` toolchain selection.
+- Run the independent `check-licenses` workflow/job through `scripts/verify-licenses.sh` on every supported CI provider.
 - Run CI toolchain commands in provider job containers; only Jenkins uses `docker run` for its toolchain.
 - On Jenkins, `DOCKER_USERNAME`, `DOCKER_REGISTRY`, and `DOCKER_ORG` are environment values; the `DOCKER_TOKEN` Secret text credential ID is bound with `withCredentials` to the `DOCKER_TOKEN` environment variable.
 - Pin actions to full SHAs; use least-privilege permissions, secret scanning, workflow-policy checks, vulnerability scans, and image scans.
+- Local actions/reusable workflows (`uses: ./...`) and pipeline-built `local/` images are not third-party dependencies and are excluded from external action/image pin checks.
 - Keep Renovate's version annotation inline after each SHA-pinned `uses:` reference; this is the sole exception to the no-inline-comment rule.
 - Release notes in GitHub, Gitea, and Forgejo workflows must include a Breaking changes section, listing matching commits or stating `None.`.
 - Build every server and CLI platform target for release, beta, and devel; build the optional GUI targets only on their supported Linux, macOS, and Windows platforms. Keep tags/metadata aligned with PART 27.
@@ -208,7 +214,7 @@ For complete details, see AI.md PART 27.
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 d29fd21d6691eec0c288f18c29ecf53567c7bbe14b94d01162167437697e3a22 on 2026-12-24. -->
+<!-- Refreshed against AI.md SHA-256 150fb338b490333332ace3118fbe09bb072765b34aecb10fbd87cd1d9e258415 on 2026-12-24. -->
 
 ## CRITICAL - NEVER DO
 - Put YAML comments after a setting; place them above the setting.
@@ -219,6 +225,9 @@ For complete details, see AI.md PART 27.
 
 ## CRITICAL - ALWAYS DO
 - Keep operator settings in the prescribed `server.yml`, `server.d/`, and `secrets.yml` configuration sources.
+- Use the NVD JSON 2.0 feed base `https://nvd.nist.gov/feeds/json/cve/2.0`; do not retain the retired API endpoint or `data.cve.api_key` setting.
+- Built-in GeoIP, blocklist, CVE, and update-check schedules use their documented randomized minute in the 03:00–05:59 window, persisted at first run; task timeout is the smaller of 1h and half the interval between runs.
+- Validate `DOMAIN` and `HOSTNAME` as bare host names: reject whitespace, schemes, ports, paths, queries, userinfo, and backslashes instead of trimming or normalizing them.
 - `config.dir` locates `server.yml`, so it comes only from `--config`, `CONFIG_DIR`, or the platform default; any file value is informational and never used to locate itself.
 - `DEBUG` is a per-run flag with no config key; directory settings are restart-required because startup owns their resolution and preparation.
 - Import legacy database-backed secrets only after the database schema is ready: insert missing rows transactionally, then remove old file values so a crash can safely retry.
@@ -233,6 +242,7 @@ For complete details, see AI.md PART 27.
 - Resolve `web.cors` exactly: unset or `*` allows every origin without credentials; empty disables CORS; any other value is an additive list of explicit origins and `fqdn`/`remote` keywords plus `DOMAIN` and learned origins. Credentials are allowed only for a matching explicit origin.
 - Treat `compliance.*` as the exact closed set of declared switches. A project-specific option belongs in IDEA.md Business Logic with its schema, default, validation, consumer, and reload behavior; an already implemented option remains supported.
 - Apply legacy DNS provider alias migration across the merged configuration: equal aliases rename in their source files, differing aliases without a canonical value remain untouched and degrade configuration health, and read-only files use the legacy value for that run.
+- Prepare `{config_dir}/ssl/letsencrypt/`, the security data subdirectories, `{cache_dir}/tmp/`, and required user-mode data directories in the exact startup order from PART 8.
 - Inbound webhooks are implemented only for IDEA.md-declared receivers. Keep the per-webhook and one-per-provider models separate, store each secret in its specified secret store, verify raw bodies in constant time, and apply the matching delivery dedupe and response contract.
 
 ## KEY RULES
@@ -252,7 +262,7 @@ For complete details, see AI.md PART 5, 6, 12.
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 d29fd21d6691eec0c288f18c29ecf53567c7bbe14b94d01162167437697e3a22 on 2026-12-24. -->
+<!-- Refreshed against AI.md SHA-256 150fb338b490333332ace3118fbe09bb072765b34aecb10fbd87cd1d9e258415 on 2026-12-24. -->
 
 ## CRITICAL - NEVER DO
 - Place Dockerfiles or compose files in the repository root.
@@ -263,6 +273,7 @@ For complete details, see AI.md PART 5, 6, 12.
 ## CRITICAL - ALWAYS DO
 - Use `docker/` for Dockerfiles/compose, `docker/rootfs/` for build-time overlay, and separate runtime volumes.
 - Use the required multi-stage build, maintained Go builder, runtime packages, OCI labels, and multi-architecture metadata.
+- Set the OCI documentation label and manifest annotation to the canonical docs URL; use `DOCS_URL` with the prescribed repository `docs/` fallback in provider workflows.
 - Run via `tini` and the prescribed entrypoint; preserve signal forwarding and health behavior.
 - Keep SQLite files under `/data/db/sqlite/` and apply the specified internal/external port, timezone, and environment defaults.
 - Maintain production, development, and AI test compose variants with the exact isolation and path rules.
@@ -273,6 +284,7 @@ For complete details, see AI.md PART 5, 6, 12.
 ## KEY RULES
 - Tor and I2P container detection/defaults are defined in PART 26 and PART 31; I2P defaults on only in an application container.
 - Build-time assets and runtime data have different lifecycles and must not be mixed.
+- Remove each image this task built when it is no longer needed unless the user asked to keep it; verify exact repository:tag names, and never remove pulled, base, or other-project images.
 - Documentation-only branch events do not rebuild branch images; the `:devel` container is produced by the Docker workflow's dedicated job.
 - Reviewed against the current AI.md revision; its applicable PART 26 and 31 requirements remain authoritative wherever this summary is brief.
 
@@ -282,7 +294,7 @@ For complete details, see AI.md PART 26.
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 d29fd21d6691eec0c288f18c29ecf53567c7bbe14b94d01162167437697e3a22 on 2026-12-24. -->
+<!-- Refreshed against AI.md SHA-256 150fb338b490333332ace3118fbe09bb072765b34aecb10fbd87cd1d9e258415 on 2026-12-24. -->
 
 ## CRITICAL - NEVER DO
 - Replace the built-in scheduler with external cron or silently drop scheduled maintenance.
@@ -307,13 +319,15 @@ For complete details, see AI.md PART 26.
 - Test restore/update failure paths and preserve recoverable state on errors.
 - Scheduled task failures send one email when the task starts failing, then at most one every 24 hours per task; success resets the limit, retries do not send email, and every run remains recorded. The in-memory limit may send once again after restart or on another cluster node.
 - `healthcheck_self` performs one loopback GET to the actually bound listener with a fixed 10-second timeout, no proxy, and TLS certificate verification disabled for the local HTTPS probe. `200` and maintenance-mode `503` succeed; it reads cached probes only.
+- NVD updates consume the JSON 2.0 data feeds with bounded retry/backoff, validate each feed page, preserve prior data and freshness markers on failure, and report the latest run state.
+- Randomized built-in maintenance schedules are saved at first run; scheduler deadlines are the smaller of 1h and half the interval between occurrences, and completed history distinguishes `success`, `failed`, `skipped`, and `interrupted`.
 
 ## KEY RULES
 - Backup archive encryption and backup-password storage are separate contracts; read PART 21 before changing either.
 - PGP backup archives include the keypair in `app_secrets.json`; local SQLite backup and restore also preserve the `security_pgp_key_metadata` row with the database rows. Remote database rows are backed by their provider and are excluded from the archive; restore skips that metadata row and startup adopts it from the active PGP key.
 - Scheduled tasks, update status, and public metrics must respect their data-classification and privacy rules.
 - `log_rotation` is evaluated at 00:00 UTC regardless of the configured scheduler timezone.
-- Scheduler task config has only `enabled`, `schedule`, `retry_on_fail`, `retry_delay`, and `timeout`; the default timeout is 1h and the DB lock lease is twice that timeout, with a 10m minimum. CLI and server runs share the atomic lock.
+- Scheduler task config has only `enabled`, `schedule`, `retry_on_fail`, `retry_delay`, and `timeout`; the default timeout is the smaller of 1h and half the gap between runs, and the DB lock lease is derived from that timeout with a 10m minimum. CLI and server runs share the atomic lock.
 - `max_total_size` is a target after count retention: count every file, preserve both rolling incrementals and each incremental's full base, and warn if protected restore sets alone exceed the target.
 
 For complete details, see AI.md PART 17–22.
@@ -322,7 +336,7 @@ For complete details, see AI.md PART 17–22.
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 d29fd21d6691eec0c288f18c29ecf53567c7bbe14b94d01162167437697e3a22 on 2026-12-24. -->
+<!-- Refreshed against AI.md SHA-256 150fb338b490333332ace3118fbe09bb072765b34aecb10fbd87cd1d9e258415 on 2026-12-24. -->
 
 ## CRITICAL - NEVER DO
 - Use client-side rendering (React, Vue, Angular, etc.), client-side routing, or JavaScript for core functionality.
@@ -334,6 +348,7 @@ For complete details, see AI.md PART 17–22.
 - Use server-side Go templates and progressive enhancement; every core flow must work without JavaScript.
 - Use mobile-first responsive CSS, WCAG 2.1 AA accessibility, and touch targets of at least 44×44px.
 - Footer links use `.site-footer a` as inline blocks with `min-height` and `line-height` of `var(--size-md)`; keep their base link colors.
+- Include the canonical documentation link in the public footer when its destination answers; do not expose external destinations through Tor or I2P pages.
 - Apply `word-break: break-all`, `overflow-wrap: break-word`, and monospace styling to specified long strings; use the separate scroll-box treatment for onion/I2P copy targets.
 - Source about/help content from IDEA.md; source privacy, terms, and contact content/settings exactly as PART 16 specifies.
 - Keep every server page useful, complete, secure, localized, and consistent with real routes and behavior.
@@ -344,6 +359,7 @@ For complete details, see AI.md PART 17–22.
 ## KEY RULES
 - Server owns validation, rendering, formatting, and business logic. JavaScript is limited to browser-only enhancements.
 - Follow the page, theme, CSP, responsive breakpoint, form, and no-JS requirements in PART 16.
+- Search query and filters share one server-rendered GET `/search` form; result and favorite cards use the specified responsive grid breakpoints and remain usable without JavaScript.
 - Follow responsive action-row ordering and omit the header theme-toggle form only on `/server/preferences`, where the page form provides the theme control.
 - Every `/server/*` page uses the shared page shell and registry-driven hubs; each table scrolls only inside its `.table-wrapper`, and long content must wrap or use its specified scroll-box component.
 - Include the specified 640px small+ and 1280px large-desktop+ responsive breakpoints.
@@ -360,7 +376,7 @@ For complete details, see AI.md PART 16.
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 d29fd21d6691eec0c288f18c29ecf53567c7bbe14b94d01162167437697e3a22 on 2026-12-24. -->
+<!-- Refreshed against AI.md SHA-256 150fb338b490333332ace3118fbe09bb072765b34aecb10fbd87cd1d9e258415 on 2026-12-24. -->
 
 ## CRITICAL - NEVER DO
 - Invoke Makefile targets from CI/CD; workflows must use explicit provider commands.
@@ -371,6 +387,7 @@ For complete details, see AI.md PART 16.
 ## CRITICAL - ALWAYS DO
 - Provide the required local build, release, Docker, test, and development targets with the exact semantics in PART 25.
 - Run local toolchain work in the maintained Go container with isolated/project-scoped build caches.
+- Leave `GOTOOLCHAIN=auto`; do not pin a Go version for builds or individual tools in the Makefile.
 - Use one stable `${TMPDIR:-$HOME/.local/tmp}/{project_org}/{internal_name}/` root; bind the same `$PROJECT_TMP_DIR/go/mod` and `go/build` caches into every container.
 - Default Go toolchain containers to 8g; the separate Alpine binary-test container defaults to 6g.
 - Build all eight required server and client platform targets with CGO disabled.
@@ -394,7 +411,7 @@ For complete details, see AI.md PART 25.
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 d29fd21d6691eec0c288f18c29ecf53567c7bbe14b94d01162167437697e3a22 on 2026-12-24. -->
+<!-- Refreshed against AI.md SHA-256 150fb338b490333332ace3118fbe09bb072765b34aecb10fbd87cd1d9e258415 on 2026-12-24. -->
 
 ## CRITICAL - NEVER DO
 - Add code dependencies blocked by the default license scanner without the documented IDEA.md exception and compatibility review; attribution alone is not permission.
@@ -412,10 +429,14 @@ For complete details, see AI.md PART 25.
 - Keep the service single-instance; one selected remote database may be libSQL, PostgreSQL, MySQL/MariaDB, or MSSQL.
 - Include the prescribed pure-Go remote SQL drivers and their license notices: pgx for PostgreSQL, go-sql-driver/mysql for MySQL/MariaDB, and go-mssqldb for MSSQL.
 - Keep LICENSE.md dependency and embedded-data provenance current.
+- Set `mkdocs.yml` `site_url`, the README docs badge, public footer link, and generated systemd `Documentation=` line to the same canonical docs URL that answers; omit optional links only when no canonical destination is available.
 - Keep generated local binaries and release outputs outside the checkout under `$PROJECT_TMP_DIR/go/{bin,release}/`.
 
 ## KEY RULES
 - `AI.md` describes implementation; `IDEA.md` describes product intent; preserve this boundary.
+- Keep `IDEA.md` to exactly `## Project description`, `## Project variables`, and `## Business logic`, in that order. Treat `AI.md` as read-only and correct conflicts in `IDEA.md`.
+- Keep `IDEA.md` to user-visible behavior, product constraints, roles, data meaning/sensitivity, trust boundaries, threats, and exceptions; implementation details and data schemas belong in `AI.md` or `SPEC.md`.
+- List only project-defined routes in IDEA.md `### API routes` and `### Page routes`; AI.md owns template routes. Keep each project route's method and contract summary accurate.
 - Root runtime `config/`, `data/`, `logs/`, temp/output directories, `.env` files, and a root Dockerfile/compose file are forbidden.
 - Persistent server runtime state is stored in the database area's `server_state` table; it is not a schema-version table.
 - Platform paths and privilege behavior must follow PART 4 for the target OS.
@@ -429,7 +450,7 @@ For complete details, see AI.md PART 2, 3, 4.
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 d29fd21d6691eec0c288f18c29ecf53567c7bbe14b94d01162167437697e3a22 on 2026-12-24. -->
+<!-- Refreshed against AI.md SHA-256 150fb338b490333332ace3118fbe09bb072765b34aecb10fbd87cd1d9e258415 on 2026-12-24. -->
 
 ## CRITICAL - NEVER DO
 - Run the long-lived server permanently with elevated privileges when the specified privilege drop is available.
@@ -442,6 +463,7 @@ For complete details, see AI.md PART 2, 3, 4.
 - Detect whether service actions target an installed system service: escalate for system-wide start/stop/restart/reload/disable/uninstall, fail if unavailable, and use user scope only for a user service.
 - Bind privileged resources before dropping privileges where required, then run as the dedicated service account.
 - Provide and maintain service templates for each required init/service manager in PART 24.
+- Add the answering canonical documentation URL as the systemd `Documentation=` entry immediately after `Description=`.
 - Set service paths, environment, working directory, permissions, restart behavior, and signal handling exactly as specified.
 - Keep service install/uninstall/help output accurate and safe to run repeatedly.
 - For runit, install under `/etc/sv/{internal_name}`, find the active `runsvdir` scan directory from its process arguments (fallback `/var/service`, `/etc/service`, `/service`), enable by symlink, and wait up to 10 seconds for `supervise/ok`. `sv` lifecycle commands target that scan-directory link; both scripts are mode `0755`.
@@ -460,7 +482,7 @@ For complete details, see AI.md PART 23, 24.
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 d29fd21d6691eec0c288f18c29ecf53567c7bbe14b94d01162167437697e3a22 on 2026-12-24. -->
+<!-- Refreshed against AI.md SHA-256 150fb338b490333332ace3118fbe09bb072765b34aecb10fbd87cd1d9e258415 on 2026-12-24. -->
 
 ## CRITICAL - NEVER DO
 - Keep test data, output, config, and runtime state out of the checkout and bare `/tmp`.
@@ -490,7 +512,6 @@ For complete details, see AI.md PART 23, 24.
 ## KEY RULES
 - `make test` runs Phase 1 and the basic Phase 2 tier; `tests/run_tests.sh` runs only the basic Docker tier, while `tests/compose.sh` is an optional explicit Compose stack check.
 - ReadTheDocs content and project metadata must use the paths and templates in PART 29.
-- The README docs badge, public footer link, `mkdocs.yml` `site_url`, and systemd `Documentation=` entry use the same canonical docs URL that answers; omit optional links only when none is available.
 - Documentation-only branch events are filtered from branch CI; scheduled full-history security scans remain active.
 - GitLab and Jenkins use `[skip ci]` for markdown-only commits; GitHub, Gitea, and Forgejo do not, because that marker would suppress GitHub's documentation build.
 - Reviewed against the current AI.md revision; its applicable PART 28, 29, and 30 requirements remain authoritative wherever this summary is brief.

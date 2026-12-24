@@ -1294,6 +1294,13 @@ func TestIsValidHost(t *testing.T) {
 		// Production mode - valid domains
 		{"example.com", false, true},
 		{"api.example.com", false, true},
+		{" example.com ", false, false},
+		{"api.example.com\n", false, false},
+		{"https://example.com", false, false},
+		{"example.com:443", false, false},
+		{"example.com/path", false, false},
+		{"user@example.com", false, false},
+		{"example.com?query", false, false},
 		// Production mode - not allowed
 		{"localhost", false, false},
 		{"test.local", false, false},

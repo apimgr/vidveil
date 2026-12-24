@@ -7,7 +7,7 @@ alwaysApply: true
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 d29fd21d6691eec0c288f18c29ecf53567c7bbe14b94d01162167437697e3a22 on 2026-12-24. -->
+<!-- Refreshed against AI.md SHA-256 150fb338b490333332ace3118fbe09bb072765b34aecb10fbd87cd1d9e258415 on 2026-12-24. -->
 
 ## CRITICAL - NEVER DO
 - Leave a defined API route unimplemented, undocumented, or inconsistent with its contract.
@@ -23,6 +23,7 @@ alwaysApply: true
 - Keep split sitemap children in route inventory as one `/sitemap-{n}.xml` pattern; return `404` for an out-of-range file or while the sitemap is not split.
 - Treat route registries and settings schemas as the API contract; registration, schema, handler, and generated documentation must agree.
 - Validate TLS configuration, ACME behavior, certificate lifecycle, and challenge inputs per PART 15.
+- Normalize valid certificate domains before validation; host values used for FQDN validation remain bare names and are rejected if they include whitespace or URL components.
 - Keep compatibility shims limited to third-party service formats; never retain this project's removed routes or add backward-compatibility aliases for them.
 - Apply the request limits, trusted-proxy, Tor semantics, and base URL rules from PART 12.
 

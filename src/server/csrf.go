@@ -7,7 +7,7 @@
 //   - On POST/PUT/PATCH/DELETE: the cookie value is compared against the value in the
 //     X-CSRF-Token header (or the csrf_token form field). Mismatch → 403 Forbidden.
 //   - Bypass conditions (any one bypasses validation):
-//   - Method is GET, HEAD, or OPTIONS
+//   - Method is not POST, PUT, PATCH, or DELETE
 //   - Request targets an API route, or Authorization: Bearer … is present
 //   - Request is a WebSocket upgrade
 //   - Path matches an exempt_paths glob in config
@@ -184,9 +184,10 @@ func issueCSRFCookie(w http.ResponseWriter, r *http.Request, state csrfCookieSta
 
 // csrfBypass returns true when CSRF validation should be skipped for this request.
 func csrfBypass(cfg config.CSRFConfig, r *http.Request) bool {
-	// Safe methods never mutate state.
+	// Only methods that can mutate frontend state require CSRF validation.
 	switch r.Method {
-	case http.MethodGet, http.MethodHead, http.MethodOptions:
+	case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+	default:
 		return true
 	}
 	if isMCPPath(r.URL.Path) {

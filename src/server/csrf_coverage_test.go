@@ -194,8 +194,8 @@ func TestCsrfSecureFlag(t *testing.T) {
 func TestCsrfBypass(t *testing.T) {
 	cfg := csrfTestConfig()
 
-	// Safe method bypasses.
-	for _, m := range []string{http.MethodGet, http.MethodHead, http.MethodOptions} {
+	// Only the four mutating methods enter CSRF validation.
+	for _, m := range []string{http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodTrace, http.MethodConnect} {
 		if !csrfBypass(cfg, httptest.NewRequest(m, "/x", nil)) {
 			t.Errorf("method %s should bypass", m)
 		}
@@ -233,12 +233,13 @@ func TestCsrfBypass(t *testing.T) {
 		t.Error("exempt path should bypass")
 	}
 
-	// Any other mutating request does NOT bypass — per AI.md PART 16 there is
-	// no session-cookie or Origin-based bypass; a public POST with no bearer
-	// header, safe method, WS upgrade, or exempt path must still be validated.
-	rN := httptest.NewRequest(http.MethodPost, "/settings", nil)
-	if csrfBypass(cfg, rN) {
-		t.Error("non-exempt POST without a bypass condition should not bypass")
+	// Each mutating frontend method enters CSRF validation unless another
+	// bypass condition applies.
+	for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
+		r := httptest.NewRequest(method, "/settings", nil)
+		if csrfBypass(cfg, r) {
+			t.Errorf("non-exempt %s without a bypass condition should not bypass", method)
+		}
 	}
 }
 

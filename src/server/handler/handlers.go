@@ -3613,6 +3613,12 @@ func writeAPIHealthSnapshotRuntime(w http.ResponseWriter, response HealthRespons
 	if _, err := fmt.Fprintf(w, "mode: %s\n", response.Mode); err != nil {
 		return
 	}
+	if _, err := fmt.Fprintf(w, "db_type: %s\n", response.DBType); err != nil {
+		return
+	}
+	if _, err := fmt.Fprintf(w, "db_locality: %s\n", response.DBLocality); err != nil {
+		return
+	}
 	if _, err := fmt.Fprintf(w, "timestamp: %s\n", response.Timestamp); err != nil {
 		return
 	}

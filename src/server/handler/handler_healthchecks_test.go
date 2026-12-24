@@ -133,6 +133,27 @@ func TestHealthTextReportsDatabaseFallback(t *testing.T) {
 	}
 }
 
+func TestAPIHealthRuntimeTextIncludesDatabaseIdentityInCanonicalOrder(t *testing.T) {
+	output := httptest.NewRecorder()
+	writeAPIHealthSnapshotRuntime(output, HealthResponse{
+		Version: "1.2.3", GoVersion: "go1.24.0", Build: BuildInfo{Commit: "abc1234", Date: "2026-12-24T12:00:00Z"},
+		Uptime: "2h 16m", Mode: "production", DBType: "sqlite", DBLocality: "local", Timestamp: "2026-12-24T12:00:00Z",
+	}, nil)
+	body := output.Body.String()
+	want := []string{
+		"version: 1.2.3", "go_version: go1.24.0", "build.commit: abc1234", "build.date: 2026-12-24T12:00:00Z",
+		"uptime: 2h 16m", "mode: production", "db_type: sqlite", "db_locality: local", "timestamp: 2026-12-24T12:00:00Z",
+	}
+	previous := -1
+	for _, field := range want {
+		position := strings.Index(body, field+"\n")
+		if position < 0 || position <= previous {
+			t.Fatalf("API health runtime text %q is missing or out of order in %q", field, body)
+		}
+		previous = position
+	}
+}
+
 func TestFormatHealthUptimeUsesCompactUnits(t *testing.T) {
 	tests := []struct {
 		name string

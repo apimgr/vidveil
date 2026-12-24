@@ -6,7 +6,6 @@ package handler
 import (
 	"context"
 	"encoding/json"
-	"html/template"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -1582,11 +1581,8 @@ func TestAPIHelp_TextPlainReturnsTypedHelpData(t *testing.T) {
 
 // ── Search page: no-JS / progressive-enhancement render ───────────────────────
 
-// The browser search page MUST render real results into the VISIBLE grid (not
-// hidden behind a spinner or confined to <noscript>) so it works without
-// JavaScript, and MUST embed the results as an inline JSON payload the JS client
-// hydrates from — never gating the first result set on the SSE endpoint. Per
-// AI.md PART 14: "JavaScript enhances, it does not enable."
+// The browser search page MUST render real results into the visible grid so it
+// works without JavaScript. Per AI.md PART 16, JavaScript enhances the page.
 func TestSearchPage_NoJS_RendersResultsInVisibleGrid(t *testing.T) {
 	setRealTemplatesFS(t)
 	h := &SearchHandler{appConfig: config.DefaultAppConfig()}
@@ -1601,7 +1597,6 @@ func TestSearchPage_NoJS_RendersResultsInVisibleGrid(t *testing.T) {
 		"Title":                "test - VidVeil",
 		"Query":                "test",
 		"SearchQuery":          "test",
-		"ResultsJSON":          template.JS(`[{"url":"https://example.com/v","title":"Sample Video","source":"testsrc"}]`),
 		"TotalResults":         1,
 		"Results": []map[string]interface{}{
 			{
@@ -1626,6 +1621,7 @@ func TestSearchPage_NoJS_RendersResultsInVisibleGrid(t *testing.T) {
 		"PrevPage":        0,
 		"NextPage":        2,
 		"PrevURL":         "/search?page=1&q=test",
+		"PageURL":         "/search?page=1&q=test",
 		"NextURL":         "/search?page=2&q=test",
 		"HasMore":         true,
 		"InfiniteScroll":  false,
@@ -1649,11 +1645,7 @@ func TestSearchPage_NoJS_RendersResultsInVisibleGrid(t *testing.T) {
 	if !strings.Contains(body, `data-js-video-previews`) || strings.Count(body, "/static/js/components/video-previews.js") != 1 {
 		t.Errorf("search render did not request the scoped video preview component exactly once")
 	}
-	// 2. The inline JSON payload is present so JS hydrates without a second search.
-	if !strings.Contains(body, `id="search-results-data"`) {
-		t.Errorf("search render: inline JSON hydration payload missing")
-	}
-	// 3. The "Connecting to engines" spinner is NOT the default first paint.
+	// 2. The "Connecting to engines" spinner is NOT the default first paint.
 	if !strings.Contains(body, `id="initial-loading"`) || !strings.Contains(body, "initial-loading hidden") {
 		t.Errorf("search render: initial-loading spinner must start hidden; body=%s", body)
 	}
@@ -1663,6 +1655,15 @@ func TestSearchPage_NoJS_RendersResultsInVisibleGrid(t *testing.T) {
 	}
 	if !strings.Contains(body, `href="/search?page=2&amp;q=test"`) {
 		t.Errorf("search render: server-rendered next-page link missing")
+	}
+	if !strings.Contains(body, `href="/search?page=1&amp;q=test" class="btn btn--secondary pagination-link pagination-current" aria-current="page">1</a>`) {
+		t.Errorf("search render: server-rendered current-page link missing")
+	}
+	if !strings.Contains(body, `class="btn btn--secondary pagination-link pagination-prev" aria-disabled="true"`) {
+		t.Errorf("search render: first page must expose a disabled previous control")
+	}
+	if !strings.Contains(body, `id="no-results-message"`) {
+		t.Errorf("search render: server-rendered empty state missing")
 	}
 	if !strings.Contains(body, `data-search-session="test-session"`) {
 		t.Errorf("search render: session token for infinite-scroll dedup missing")
@@ -1674,20 +1675,10 @@ func TestSearchPage_NoJS_RendersResultsInVisibleGrid(t *testing.T) {
 	//    (a page-wide <noscript> fallback for an unrelated control, such as
 	//    the header's no-JS theme toggle, is legitimate progressive
 	//    enhancement and must not trip this check).
-	if gridIdx, dataIdx := strings.Index(body, `id="video-grid"`), strings.Index(body, `id="search-results-data"`); gridIdx == -1 || dataIdx == -1 {
-		t.Errorf("search render: could not locate video-grid/search-results-data to check <noscript> gating; body=%s", body)
-	} else {
-		start := gridIdx
-		if dataIdx < start {
-			start = dataIdx
-		}
-		end := gridIdx
-		if dataIdx > end {
-			end = dataIdx
-		}
-		if strings.Contains(body[start:end], "<noscript>") {
-			t.Errorf("search render: results must not be confined to <noscript>")
-		}
+	gridIdx := strings.Index(body, `id="video-grid"`)
+	cardIdx := strings.Index(body, "Sample Video")
+	if gridIdx == -1 || cardIdx == -1 || cardIdx < gridIdx || strings.Contains(body[gridIdx:cardIdx], "<noscript>") {
+		t.Errorf("search render: server-rendered results must not be confined to <noscript>")
 	}
 
 	// Infinite scroll is an enhancement. A visitor with JavaScript disabled

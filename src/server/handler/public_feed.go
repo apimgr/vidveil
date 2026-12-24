@@ -36,6 +36,8 @@ type rssFeed struct {
 	} `xml:"channel"`
 }
 
+const publicFeedCacheMaxAge = 5 * time.Minute
+
 func (h *SearchHandler) PublicFeed(w http.ResponseWriter, r *http.Request, atom bool) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		w.Header().Set("Allow", "GET, HEAD")
@@ -45,17 +47,7 @@ func (h *SearchHandler) PublicFeed(w http.ResponseWriter, r *http.Request, atom 
 	config := h.publicFeedConfig()
 	title := publicFeedTitle(config)
 	items := h.publicFeedItems(config.Server.SEO.Feed.MaxItems)
-	generatedAt := time.Now().UTC().Truncate(time.Second)
-	updatedAt := h.recentSearchFeedCreatedAt
-	if updatedAt.IsZero() {
-		updatedAt = generatedAt
-	}
-	if len(items) > 0 {
-		updatedAt = items[0].At.UTC().Truncate(time.Second)
-	}
-	if atom {
-		updatedAt = generatedAt
-	}
+	updatedAt := time.Now().UTC().Truncate(publicFeedCacheMaxAge)
 	data, contentType := marshalPublicFeed(r, atom, title, items, updatedAt)
 	writePublicFeed(w, r, data, contentType, updatedAt)
 }
@@ -86,20 +78,21 @@ func (h *SearchHandler) publicFeedItems(maxItems int) []recentSearch {
 	return items
 }
 
-func marshalPublicFeed(r *http.Request, atom bool, title string, items []recentSearch, generatedAt time.Time) ([]byte, string) {
+func marshalPublicFeed(r *http.Request, atom bool, title string, items []recentSearch, updatedAt time.Time) ([]byte, string) {
 	if atom {
-		return marshalAtomFeed(r, title, items, generatedAt), "application/atom+xml; charset=utf-8"
+		return marshalAtomFeed(r, title, items, updatedAt), "application/atom+xml; charset=utf-8"
 	}
 	return marshalRSSFeed(r, title, items), "application/rss+xml; charset=utf-8"
 }
 
-func marshalAtomFeed(r *http.Request, title string, items []recentSearch, generatedAt time.Time) []byte {
-	updatedAt := generatedAt.UTC().Truncate(time.Second)
+func marshalAtomFeed(r *http.Request, title string, items []recentSearch, updatedAt time.Time) []byte {
 	permalink := urlvar.BuildURL(r, "/feed.xml")
 	feed := atomFeed{
 		XMLNS: "http://www.w3.org/2005/Atom", Title: title, ID: permalink,
-		Updated: updatedAt.Format(time.RFC3339),
-		Link:    atomLink{Href: permalink, Rel: "self", Type: "application/atom+xml"},
+		Link: atomLink{Href: permalink, Rel: "self", Type: "application/atom+xml"},
+	}
+	if !updatedAt.IsZero() {
+		feed.Updated = updatedAt.UTC().Truncate(time.Second).Format(time.RFC3339)
 	}
 	for _, item := range items {
 		itemPermalink := publicFeedItemURL(r, item.Query)
@@ -149,8 +142,10 @@ func writePublicFeed(w http.ResponseWriter, r *http.Request, data []byte, conten
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Cache-Control", "public, max-age=300")
 	w.Header().Set("ETag", etag)
-	w.Header().Set("Last-Modified", lastModified.Format(http.TimeFormat))
-	if etagListMatches(r.Header.Get("If-None-Match"), etag) || (r.Header.Get("If-None-Match") == "" && r.Header.Get("If-Modified-Since") != "" && !lastModified.After(parseHTTPDate(r.Header.Get("If-Modified-Since")))) {
+	if !lastModified.IsZero() {
+		w.Header().Set("Last-Modified", lastModified.Format(http.TimeFormat))
+	}
+	if etagListMatches(r.Header.Get("If-None-Match"), etag) || (r.Header.Get("If-None-Match") == "" && !lastModified.IsZero() && r.Header.Get("If-Modified-Since") != "" && !lastModified.After(parseHTTPDate(r.Header.Get("If-Modified-Since")))) {
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}

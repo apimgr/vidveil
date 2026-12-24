@@ -75,22 +75,8 @@
         </div>
         </div>
 
-        {{/* Inline JSON payload of the server-rendered favorites. app.js reads
-             this to build the JS-enhanced remove/count behavior under strict
-             CSP, never a second fetch for the initial render. */}}
-        <script type="application/json" id="favorites-data" data-has-owner="{{if .HasOwner}}1{{else}}0{{end}}">{{.Favorites | toJSON}}</script>
     </main>
     {{template "public/footer" .}}
-    {{/* i18n strings for the favorites logic in app.js. type="application/json" is
-         a non-executable data island (CSP script-src does not block it). */}}
-    <script type="application/json" id="favorites-i18n">{
-        "countSingular": "{{ t "favorites.count_singular" }}",
-        "countPlural": "{{ t "favorites.count" }}",
-        "remove": "{{ t "favorites.remove" }}",
-        "add": "{{ t "favorites.add" }}",
-        "cleared": "{{ t "favorites.cleared" }}",
-        "untitled": "{{ t "search.card_untitled" }}"
-    }</script>
     {{template "public/scripts" .}}
 </body>
 </html>

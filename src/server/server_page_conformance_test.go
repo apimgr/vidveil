@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -416,7 +417,7 @@ func checkServerPageDocument(t *testing.T, s *Server, pagePath, document string,
 
 	checkSkipLinks(t, pagePath, root)
 	checkServerHeader(t, pagePath, root)
-	checkServerBodyConformance(t, pagePath, root)
+	checkServerBodyConformance(t, pagePath, root, textBrowser)
 	if pagePath == "/server/healthz" {
 		checkHealthPageRendering(t, root)
 	}
@@ -427,7 +428,7 @@ func checkServerPageDocument(t *testing.T, s *Server, pagePath, document string,
 	checkInternalLinks(t, s, pagePath, root)
 }
 
-func checkServerBodyConformance(t *testing.T, pagePath string, root *html.Node) {
+func checkServerBodyConformance(t *testing.T, pagePath string, root *html.Node, textBrowser bool) {
 	t.Helper()
 	bodies := findNodes(root, func(node *html.Node) bool {
 		return node.Type == html.ElementNode && node.Data == "body"
@@ -489,10 +490,16 @@ func checkServerBodyConformance(t *testing.T, pagePath string, root *html.Node) 
 	}
 	script := expect("script", "")
 	if script != nil && !strings.Contains(attr(script, "src"), "/static/js/app.js") {
-		t.Errorf("%s final body script is %q, want app.js", pagePath, attr(script, "src"))
+		t.Errorf("%s shared body script is %q, want app.js", pagePath, attr(script, "src"))
 	}
-	if index != len(children) {
-		t.Errorf("%s body has %d unexpected element children after the app.js script", pagePath, len(children)-index)
+	for index < len(children) {
+		child := children[index]
+		index++
+		source := attr(child, "src")
+		if child.Data != "script" || textBrowser ||
+			(!strings.Contains(source, "/static/js/components/") && !strings.Contains(source, "/static/js/pages/")) || !hasAttr(child, "defer") {
+			t.Errorf("%s has an unexpected element after the shared app.js script: <%s src=%q defer=%q>", pagePath, child.Data, source, attr(child, "defer"))
+		}
 	}
 }
 
@@ -547,6 +554,8 @@ func checkHealthPageRendering(t *testing.T, root *html.Node) {
 func checkProjectJavaScript(t *testing.T, pagePath string, root *html.Node, textBrowser bool) {
 	t.Helper()
 	appScripts := 0
+	declaredScopedScripts := declaredJavaScriptFeatures(t)
+	seenScopedScripts := make(map[string]bool)
 	walkHTML(root, func(node *html.Node) {
 		if node.Type != html.ElementNode || node.Data != "script" {
 			return
@@ -555,12 +564,27 @@ func checkProjectJavaScript(t *testing.T, pagePath string, root *html.Node, text
 		if strings.Contains(source, "/static/js/app.js") {
 			appScripts++
 		}
-		if strings.Contains(source, "/static/js/") &&
-			!strings.Contains(source, "/static/js/app.js") &&
-			!strings.Contains(source, "/static/js/docs-swagger.js") &&
-			!strings.Contains(source, "/static/js/docs-graphql.js") {
-			t.Errorf("%s loads unapproved project JavaScript %q", pagePath, source)
+		if strings.Contains(source, "/static/js/docs-swagger.js") || strings.Contains(source, "/static/js/docs-graphql.js") {
+			return
 		}
+		if !strings.Contains(source, "/static/js/") || strings.Contains(source, "/static/js/app.js") {
+			return
+		}
+		if textBrowser {
+			t.Errorf("%s text-browser response loads scoped project JavaScript %q", pagePath, source)
+		}
+		if !hasAttr(node, "defer") {
+			t.Errorf("%s scoped project JavaScript %q is missing defer", pagePath, source)
+		}
+		path := strings.SplitN(source, "?", 2)[0]
+		projectPath := "src/server" + path
+		if _, ok := declaredScopedScripts[projectPath]; !ok {
+			t.Errorf("%s loads project JavaScript %q with no IDEA.md JavaScript feature row", pagePath, source)
+		}
+		if seenScopedScripts[path] {
+			t.Errorf("%s loads scoped project JavaScript %q more than once", pagePath, source)
+		}
+		seenScopedScripts[path] = true
 	})
 	if appScripts != 1 {
 		t.Errorf("%s loads app.js %d times, want exactly once", pagePath, appScripts)
@@ -571,6 +595,36 @@ func checkProjectJavaScript(t *testing.T, pagePath string, root *html.Node, text
 	if !textBrowser && strings.Contains(pagePath, "/docs/graphql") && !strings.Contains(renderedScriptSources(root), "/static/js/docs-graphql.js") {
 		t.Errorf("%s omits its documentation startup script", pagePath)
 	}
+}
+
+func declaredJavaScriptFeatures(t *testing.T) map[string]struct{} {
+	t.Helper()
+	content, err := os.ReadFile(filepath.Join("..", "..", "IDEA.md"))
+	if err != nil {
+		t.Fatalf("read IDEA.md JavaScript feature inventory: %v", err)
+	}
+	features := make(map[string]struct{})
+	insideFeatures := false
+	for _, line := range strings.Split(string(content), "\n") {
+		if strings.HasPrefix(line, "### ") {
+			if line == "### JavaScript features" {
+				insideFeatures = true
+				continue
+			}
+			if insideFeatures {
+				break
+			}
+		}
+		if !insideFeatures {
+			continue
+		}
+		for _, cell := range strings.Split(line, "`") {
+			if strings.HasPrefix(cell, "src/server/static/js/") && strings.HasSuffix(cell, ".js") {
+				features[cell] = struct{}{}
+			}
+		}
+	}
+	return features
 }
 
 func renderedScriptSources(root *html.Node) string {

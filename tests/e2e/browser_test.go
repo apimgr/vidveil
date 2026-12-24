@@ -36,12 +36,16 @@ func assertNoConsoleErrors(t *testing.T, tb *tab, page string) {
 func TestBrowserHomePageIsClean(t *testing.T) {
 	tb := newTab(t)
 	var title, heading, brand string
+	var searchAutocompleteScripts, recentSearchScripts, searchPageScripts string
 	err := chromedp.Run(tb.ctx,
 		chromedp.Navigate(s.browserBase+"/"),
 		chromedp.WaitVisible(`form input[name="q"]`, chromedp.ByQuery),
 		chromedp.Title(&title),
 		chromedp.Text(".page-title", &heading, chromedp.ByQuery),
 		chromedp.Text(".site-brand", &brand, chromedp.ByQuery),
+		chromedp.Evaluate(`document.querySelectorAll('script[src^="/static/js/components/search-autocomplete.js"]').length.toString()`, &searchAutocompleteScripts),
+		chromedp.Evaluate(`document.querySelectorAll('script[src^="/static/js/components/recent-searches.js"]').length.toString()`, &recentSearchScripts),
+		chromedp.Evaluate(`document.querySelectorAll('script[src^="/static/js/pages/search.js"]').length.toString()`, &searchPageScripts),
 		chromedp.Sleep(500*time.Millisecond),
 	)
 	if err != nil {
@@ -52,6 +56,9 @@ func TestBrowserHomePageIsClean(t *testing.T) {
 	}
 	if heading == "" || strings.EqualFold(strings.TrimSpace(heading), strings.TrimSpace(brand)) {
 		t.Errorf("home page heading %q must name the page and differ from brand %q", heading, brand)
+	}
+	if searchAutocompleteScripts != "1" || recentSearchScripts != "1" || searchPageScripts != "0" {
+		t.Errorf("homepage scoped scripts = autocomplete:%s recent:%s search-page:%s, want 1, 1, 0", searchAutocompleteScripts, recentSearchScripts, searchPageScripts)
 	}
 	assertNoConsoleErrors(t, tb, "/")
 }
@@ -614,6 +621,15 @@ func TestBrowserCardMenuSupportsContextAndLongPress(t *testing.T) {
 func TestBrowserSearchEnhancedFlow(t *testing.T) {
 	tb := newTab(t)
 	var location string
+	var scopedScripts struct {
+		Preferences    string `json:"preferences"`
+		Autocomplete   string `json:"autocomplete"`
+		RecentSearches string `json:"recentSearches"`
+		Results        string `json:"results"`
+		Fallback       string `json:"fallback"`
+		Stream         string `json:"stream"`
+		Page           string `json:"page"`
+	}
 	err := chromedp.Run(tb.ctx,
 		chromedp.Navigate(s.browserBase+"/"),
 		chromedp.WaitVisible(`form.search-form--lead input[name="q"]`, chromedp.ByQuery),
@@ -635,6 +651,26 @@ func TestBrowserSearchEnhancedFlow(t *testing.T) {
 	}
 	if !strings.Contains(location, "/search") {
 		t.Errorf("search did not land on /search, got %s", location)
+	}
+	if err := chromedp.Run(tb.ctx,
+		chromedp.WaitVisible("#search-meta", chromedp.ByQuery),
+		chromedp.Evaluate(`(() => {
+			const count = path => document.querySelectorAll('script[src^="/static/js/' + path + '"]').length.toString();
+			return {
+				preferences: count('components/search-preferences.js'),
+				autocomplete: count('components/search-autocomplete.js'),
+				recentSearches: count('components/recent-searches.js'),
+				results: count('components/search-results.js'),
+				fallback: count('components/search-fallback.js'),
+				stream: count('components/search-stream.js'),
+				page: count('pages/search.js')
+			};
+		})()`, &scopedScripts),
+	); err != nil {
+		t.Fatalf("read search page scoped scripts: %v", err)
+	}
+	if scopedScripts.Preferences != "1" || scopedScripts.Autocomplete != "1" || scopedScripts.RecentSearches != "1" || scopedScripts.Results != "1" || scopedScripts.Fallback != "1" || scopedScripts.Stream != "1" || scopedScripts.Page != "1" {
+		t.Errorf("search page scoped script counts = %+v, want one of each scoped script", scopedScripts)
 	}
 	assertNoConsoleErrors(t, tb, "/search")
 }

@@ -17,7 +17,6 @@ func TestPublicFeedFormatsAndConditionalRequests(t *testing.T) {
 	cfg := createTestConfig()
 	cfg.Server.SEO.Feed.MaxItems = 5
 	h := &SearchHandler{appConfig: cfg, recentSearches: []recentSearch{{Query: `privacy & safety`, At: time.Date(2026, 11, 14, 12, 0, 0, 0, time.UTC)}}}
-	generatedBefore := time.Now().UTC().Truncate(time.Second)
 	request := publicFeedRequest(http.MethodGet, "/feed.xml")
 	response := httptest.NewRecorder()
 	h.PublicFeed(response, request, true)
@@ -46,11 +45,16 @@ func TestPublicFeedFormatsAndConditionalRequests(t *testing.T) {
 		t.Fatalf("parse Atom feed updated time %q: %v", atom.Updated, err)
 	}
 	generatedAfter := time.Now().UTC().Truncate(time.Second)
-	if updatedAt.Before(generatedBefore) || updatedAt.After(generatedAfter) {
-		t.Fatalf("Atom feed updated = %q, want response generation time between %s and %s", atom.Updated, generatedBefore.Format(time.RFC3339), generatedAfter.Format(time.RFC3339))
+	if updatedAt.After(generatedAfter) || generatedAfter.Sub(updatedAt) >= publicFeedCacheMaxAge {
+		t.Fatalf("Atom feed updated = %q, want a response-generation time within the cache window", atom.Updated)
 	}
 	if len(atom.Entries) != 1 || atom.Entries[0].Published != "2026-11-14T12:00:00Z" {
 		t.Fatalf("Atom entry published = %#v, want recent-search creation time", atom.Entries)
+	}
+	repeatedAtom := httptest.NewRecorder()
+	h.PublicFeed(repeatedAtom, publicFeedRequest(http.MethodGet, "/feed.xml"), true)
+	if repeatedAtom.Header().Get("ETag") != response.Header().Get("ETag") {
+		t.Fatalf("unchanged Atom ETag = %q, want stable %q", repeatedAtom.Header().Get("ETag"), response.Header().Get("ETag"))
 	}
 	rssResponse := httptest.NewRecorder()
 	h.PublicFeed(rssResponse, publicFeedRequest(http.MethodGet, "/rss.xml"), false)
@@ -79,7 +83,7 @@ func TestPublicFeedFormatsAndConditionalRequests(t *testing.T) {
 }
 
 func TestPublicFeedEmptyIsValid(t *testing.T) {
-	h := &SearchHandler{appConfig: createTestConfig(), recentSearchFeedCreatedAt: time.Date(2026, 11, 14, 12, 0, 0, 0, time.UTC)}
+	h := &SearchHandler{appConfig: createTestConfig()}
 	for _, atom := range []bool{true, false} {
 		path := "/rss.xml"
 		if atom {
@@ -89,6 +93,20 @@ func TestPublicFeedEmptyIsValid(t *testing.T) {
 		h.PublicFeed(response, publicFeedRequest(http.MethodGet, path), atom)
 		if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "<?xml") {
 			t.Fatalf("empty feed atom=%t: status=%d body=%q", atom, response.Code, response.Body.String())
+		}
+		if response.Header().Get("Last-Modified") == "" {
+			t.Fatalf("empty feed atom=%t omitted the HTTP Last-Modified validator", atom)
+		}
+		if atom && !strings.Contains(response.Body.String(), "<updated>") {
+			t.Fatalf("empty Atom feed must include its required feed update timestamp: %s", response.Body.String())
+		}
+		if atom {
+			var emptyAtom struct {
+				Updated string `xml:"updated"`
+			}
+			if err := xml.Unmarshal(response.Body.Bytes(), &emptyAtom); err != nil || emptyAtom.Updated == "" {
+				t.Fatalf("empty Atom feed update timestamp = %q, parse error = %v", emptyAtom.Updated, err)
+			}
 		}
 		if !atom && strings.Contains(response.Body.String(), "<lastBuildDate>") {
 			t.Fatalf("empty RSS feed must omit lastBuildDate: %s", response.Body.String())

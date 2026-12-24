@@ -49,9 +49,8 @@
                 </div>
             </section>
 
-        {{/* Server-rendered per AI.md PART 16 — view/remove work fully without
-             JS via the per-card DELETE form below; app.js layers instant
-             (no-reload) removal on top via data-action="remove-fav". */}}
+        {{/* Server-rendered per AI.md PART 16 — view and remove work fully
+             without JavaScript through the per-card DELETE form below. */}}
         <div id="favorites-grid" class="video-grid" data-js-video-previews data-autoplay-preview="{{.AutoplayPreview}}" data-preview-delay="{{.PreviewDelay}}" role="list" aria-label="{{ t "favorites.title" }}">
             {{$csrf := .CSRFToken}}
             {{range .Favorites}}
@@ -77,14 +76,8 @@
         </div>
         </div>
 
-        {{/* Inline JSON payload of the server-rendered favorites. app.js reads
-             this to build the JS-enhanced remove/count behavior under strict
-             CSP, never a second fetch for the initial render. */}}
     </main>
     {{template "public/footer" .}}
-    {{/* i18n strings for the favorites logic in app.js. type="application/json" is
-         a non-executable data island (CSP script-src does not block it). */}}
-
 </body>
 </html>
 {{end}}

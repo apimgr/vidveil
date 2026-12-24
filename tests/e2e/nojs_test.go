@@ -130,6 +130,42 @@ func TestNoJSSearchFormSubmits(t *testing.T) {
 	dumpOnFail(t, tb, "nojs-search")
 }
 
+func TestNoJSSearchRendersResultsPaginationAndEmptyState(t *testing.T) {
+	tb := noJSTab(t)
+	var resultCount, currentPage, pageURL string
+	var emptyState bool
+	err := chromedp.Run(tb.ctx,
+		chromedp.Navigate(s.browserBase+"/search?q=nojs+spec+conformance&page=2"),
+		chromedp.WaitReady("body", chromedp.ByQuery),
+		chromedp.Location(&pageURL),
+		chromedp.Evaluate(`document.querySelectorAll('#video-grid .video-card').length.toString()`, &resultCount),
+		chromedp.Evaluate(`document.querySelector('[aria-current="page"]')?.textContent.trim() || ''`, &currentPage),
+		chromedp.Evaluate(`document.querySelector('#no-results-message') !== null`, &emptyState),
+	)
+	if err != nil {
+		t.Fatalf("load search page without JavaScript: %v", err)
+	}
+	if !strings.Contains(pageURL, "page=2") {
+		t.Errorf("no-JS search page URL = %q, want page=2", pageURL)
+	}
+	if currentPage != "2" {
+		t.Errorf("no-JS current pagination page = %q, want 2", currentPage)
+	}
+	if !emptyState {
+		t.Error("no-JS search page omitted its server-rendered empty state")
+	}
+	if resultCount == "0" {
+		var visibleEmptyState bool
+		if err := chromedp.Run(tb.ctx, chromedp.Evaluate(`!document.querySelector('#no-results-message').hidden && getComputedStyle(document.querySelector('#no-results-message')).display !== 'none'`, &visibleEmptyState)); err != nil {
+			t.Fatalf("inspect no-JS empty state: %v", err)
+		}
+		if !visibleEmptyState {
+			t.Error("no-JS search with no result items did not show its empty state")
+		}
+	}
+	dumpOnFail(t, tb, "nojs-search-results")
+}
+
 func TestNoJSNavigationLinksWork(t *testing.T) {
 	tb := noJSTab(t)
 	for _, path := range []string{"/favorites", "/server/preferences", "/server/preferences/tokens", "/server/about", "/server/help", "/server/help/mcp", "/server/privacy", "/server/dpo", "/server/healthz"} {

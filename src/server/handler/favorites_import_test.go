@@ -282,6 +282,11 @@ func TestFavoritesPageRefreshesStaleSavedMediaMetadata(t *testing.T) {
 	if !strings.Contains(response.Body.String(), "https%3A%2F%2Fcdn.youporn.com%2Fthumb.jpg") || strings.Contains(response.Body.String(), "expired.jpg") {
 		t.Fatal("favorites page did not render refreshed thumbnail metadata")
 	}
+	if !strings.Contains(response.Body.String(), "/proxy/thumbnails?url=https%3A%2F%2Fcdn.youporn.com%2Fthumb.jpg") ||
+		!strings.Contains(response.Body.String(), `data-fallback="/static/images/placeholder.svg"`) ||
+		!strings.Contains(response.Body.String(), "/proxy/videos?url=https%3A%2F%2Fcdn.youporn.com%2Fpreview.mp4") {
+		t.Fatal("favorites cards must use proxied refreshed media and the standard thumbnail fallback")
+	}
 	if !strings.Contains(response.Body.String(), "/static/js/components/video-previews.js") {
 		t.Fatal("favorites page did not load the video preview component")
 	}

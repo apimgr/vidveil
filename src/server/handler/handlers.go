@@ -247,35 +247,34 @@ func getClientIP(r *http.Request) string {
 
 // SearchHandler holds dependencies for HTTP handlers
 type SearchHandler struct {
-	appConfig                 *config.AppConfig
-	dataDir                   string
-	configDir                 string
-	engineMgr                 *engine.EngineManager
-	searchCache               cache.SearchResultCache
-	cacheDegraded             bool
-	rateLimitFallback         func() bool
-	metrics                   *ServerMetrics
-	torSvc                    TorStatusChecker
-	i2pSvc                    I2PStatusChecker
-	geoipSvc                  GeoIPChecker
-	secretsMgr                *secret.Manager
-	store                     *database.AppDatabase
-	healthRegistry            *health.Registry
-	healthSnapshotMu          sync.RWMutex
-	healthSnapshot            *healthResponseSnapshot
-	maintenanceStatus         atomic.Pointer[maintenance.MaintenanceStatus]
-	tokenManager              *apitoken.Manager
-	ownerAudit                OwnerTokenAuditLogger
-	ownerTokenDelivery        func(http.ResponseWriter, *http.Request, string)
-	ownerTokenImportDelivery  func(http.ResponseWriter, *http.Request, string)
-	favoriteMetadataFetcher   func(context.Context, string) (importFavoriteEntry, bool)
-	sched                     SchedulerHealth
-	recentSearchMu            sync.Mutex
-	recentSearches            []recentSearch
-	recentSearchFeedCreatedAt time.Time
-	cliVersionsMu             sync.Mutex
-	cliVersionsSig            string
-	cliVersionsCache          map[string]cliBinarySnapshot
+	appConfig                *config.AppConfig
+	dataDir                  string
+	configDir                string
+	engineMgr                *engine.EngineManager
+	searchCache              cache.SearchResultCache
+	cacheDegraded            bool
+	rateLimitFallback        func() bool
+	metrics                  *ServerMetrics
+	torSvc                   TorStatusChecker
+	i2pSvc                   I2PStatusChecker
+	geoipSvc                 GeoIPChecker
+	secretsMgr               *secret.Manager
+	store                    *database.AppDatabase
+	healthRegistry           *health.Registry
+	healthSnapshotMu         sync.RWMutex
+	healthSnapshot           *healthResponseSnapshot
+	maintenanceStatus        atomic.Pointer[maintenance.MaintenanceStatus]
+	tokenManager             *apitoken.Manager
+	ownerAudit               OwnerTokenAuditLogger
+	ownerTokenDelivery       func(http.ResponseWriter, *http.Request, string)
+	ownerTokenImportDelivery func(http.ResponseWriter, *http.Request, string)
+	favoriteMetadataFetcher  func(context.Context, string) (importFavoriteEntry, bool)
+	sched                    SchedulerHealth
+	recentSearchMu           sync.Mutex
+	recentSearches           []recentSearch
+	cliVersionsMu            sync.Mutex
+	cliVersionsSig           string
+	cliVersionsCache         map[string]cliBinarySnapshot
 }
 
 func (h *SearchHandler) SetMaintenanceStatus(status *maintenance.MaintenanceStatus) {
@@ -350,11 +349,10 @@ func NewSearchHandler(appConfig *config.AppConfig, engineMgr *engine.EngineManag
 	searchCache, cacheDegraded := newSearchResultCache(appConfig.Server.Cache, appConfig.Runtime.ConfigDir)
 
 	return &SearchHandler{
-		appConfig:                 appConfig,
-		engineMgr:                 engineMgr,
-		searchCache:               searchCache,
-		cacheDegraded:             cacheDegraded,
-		recentSearchFeedCreatedAt: time.Now().UTC().Truncate(time.Second),
+		appConfig:     appConfig,
+		engineMgr:     engineMgr,
+		searchCache:   searchCache,
+		cacheDegraded: cacheDegraded,
 	}
 }
 
@@ -1260,15 +1258,16 @@ func (h *SearchHandler) HomePage(w http.ResponseWriter, r *http.Request) {
 		// HTML/text response — renderResponse() applies full content negotiation
 		// per AI.md PART 14: text/plain → HTML2TextConverter, browser → HTML+JS
 		h.renderResponse(w, r, "home", map[string]interface{}{
-			"Title":         homepage.Title,
-			"Description":   homepage.Description,
-			"Badge":         homepage.Badge,
-			"LeadComponent": homepage.LeadComponent,
-			"Actions":       homepage.Actions,
-			"Stats":         homepage.Stats,
-			"Sections":      homepage.Sections,
-			"Theme":         h.getRequestTheme(r),
-			"BuildDateTime": BuildDateTime(),
+			"JavaScriptComponents": []string{"search-preferences", "search-autocomplete", "recent-searches"},
+			"Title":                homepage.Title,
+			"Description":          homepage.Description,
+			"Badge":                homepage.Badge,
+			"LeadComponent":        homepage.LeadComponent,
+			"Actions":              homepage.Actions,
+			"Stats":                homepage.Stats,
+			"Sections":             homepage.Sections,
+			"Theme":                h.getRequestTheme(r),
+			"BuildDateTime":        BuildDateTime(),
 		})
 	}
 }
@@ -1338,8 +1337,6 @@ type htmlSearchView struct {
 	pageResults        []model.VideoResult
 	resultCountFormats []string
 	favoriteURLs       map[string]bool
-	favoritesJSON      []byte
-	hasOwner           bool
 	relatedSearches    []string
 	spellSuggestion    string
 	enginesParam       string
@@ -1355,11 +1352,12 @@ func (h *SearchHandler) htmlSearchTemplateData(r *http.Request, state searchPage
 	filterDuration := effectiveFilterValue(r, "duration", "vidveil_pref_default_duration", "")
 	filterSort := effectiveFilterValue(r, "sort", "vidveil_pref_default_sort", "")
 	return map[string]interface{}{
-		"JavaScriptComponents": []string{"video-previews"},
+		"JavaScriptComponents": []string{"search-preferences", "search-autocomplete", "recent-searches", "search-results", "search-fallback", "search-stream", "video-previews"},
+		"JavaScriptPages":      []string{"search"},
 		"Title":                state.query + " - " + h.appConfig.Server.Branding.Title, "Query": state.query, "SearchQuery": state.searchQuery,
-		"ResultsJSON": template.JS(marshalSearchResults(view.pageResults)), "Results": view.pageResults, "TotalResults": view.results.Pagination.Total,
-		"FavoriteURLs": view.favoriteURLs, "FavoritesJSON": template.JS(view.favoritesJSON), "HasOwner": view.hasOwner,
-		"CurrentPath": r.URL.RequestURI(), "EnginesUsed": view.results.Data.EnginesUsed,
+		"Results": view.pageResults, "TotalResults": view.results.Pagination.Total,
+		"FavoriteURLs": view.favoriteURLs,
+		"CurrentPath":  r.URL.RequestURI(), "EnginesUsed": view.results.Data.EnginesUsed,
 		"SearchTime":         humanformat.Duration(time.Duration(view.results.Data.SearchTimeMS)*time.Millisecond, locale),
 		"ResultCountFormats": view.resultCountFormats, "Theme": h.getRequestTheme(r),
 		"HasBang": state.parsed.HasBang, "BangEngines": state.parsed.Engines,
@@ -1374,18 +1372,10 @@ func (h *SearchHandler) htmlSearchTemplateData(r *http.Request, state searchPage
 		"SelectedEngines": state.engineNames, "EngineSelectionSet": view.engineSelectionSet,
 		"PreviewFirst": state.previewFirst, "OpenNewTab": h.getRequestOpenNewTab(r),
 		"Page": state.page, "PrevPage": state.page - 1, "NextPage": view.nextPage,
-		"PrevURL": searchPaginationURL(r, state.page-1), "NextURL": searchPaginationURL(r, view.nextPage),
+		"PrevURL": searchPaginationURL(r, state.page-1), "PageURL": searchPaginationURL(r, state.page), "NextURL": searchPaginationURL(r, view.nextPage),
 		"HasMore": view.hasMore, "InfiniteScroll": state.infiniteScroll, "SearchSessionID": view.sessionID,
 		"Version": version.GetVersion(), "BuildDateTime": BuildDateTime(),
 	}
-}
-
-func marshalSearchResults(results []model.VideoResult) []byte {
-	encoded, err := json.Marshal(results)
-	if err != nil || len(results) == 0 {
-		return []byte("[]")
-	}
-	return encoded
 }
 
 func (h *SearchHandler) renderHTMLSearchPage(w http.ResponseWriter, r *http.Request, state searchPageRequest) {
@@ -1409,14 +1399,14 @@ func (h *SearchHandler) renderHTMLSearchPage(w http.ResponseWriter, r *http.Requ
 	resultCountFormats := formatResultCountFormats(maxInt(1000, results.Pagination.Total), resolveLocale(r))
 	hasMore := results.Pagination.Limit > 0 && len(pageResults) >= results.Pagination.Limit
 	nextPage := state.page + 1
-	favoriteURLs, favoritesJSON, hasOwner := h.searchFavorites(w, r)
+	favoriteURLs := h.searchFavorites(w, r)
 	_, engineSelectionSet := requestEngineSelection(r, h.engineMgr.ListEngines())
 	if _, explicit := r.URL.Query()["engines"]; explicit || len(state.parsed.Engines) > 0 {
 		engineSelectionSet = true
 	}
 	view := htmlSearchView{
 		results: results, pageResults: pageResults, resultCountFormats: resultCountFormats,
-		favoriteURLs: favoriteURLs, favoritesJSON: favoritesJSON, hasOwner: hasOwner,
+		favoriteURLs:    favoriteURLs,
 		relatedSearches: related, spellSuggestion: spellSuggestion, enginesParam: enginesParam,
 		sessionID: sessionID, filterOpts: filterOpts, engineSelectionSet: engineSelectionSet,
 		hasMore: hasMore, nextPage: nextPage,
@@ -1445,26 +1435,20 @@ func (h *SearchHandler) recordSearchMetrics(results *model.SearchResponse) {
 	h.metrics.RecordSearchResult(time.Duration(results.Data.SearchTimeMS)*time.Millisecond, len(results.Data.Results))
 }
 
-func (h *SearchHandler) searchFavorites(w http.ResponseWriter, r *http.Request) (map[string]bool, []byte, bool) {
+func (h *SearchHandler) searchFavorites(w http.ResponseWriter, r *http.Request) map[string]bool {
 	favoriteURLs := make(map[string]bool)
-	var favorites []Favorite
 	ownerID, _ := h.ownerID(w, r, false, false)
 	if ownerID == "" {
-		return favoriteURLs, []byte("[]"), false
+		return favoriteURLs
 	}
 	stored, err := h.listFavorites(ownerID)
 	if err != nil {
-		return favoriteURLs, []byte("[]"), true
+		return favoriteURLs
 	}
-	favorites = stored
 	for _, favorite := range stored {
 		favoriteURLs[favorite.URL] = true
 	}
-	encoded, err := json.Marshal(favorites)
-	if err != nil {
-		encoded = []byte("[]")
-	}
-	return favoriteURLs, encoded, true
+	return favoriteURLs
 }
 
 func (h *SearchHandler) renderNonBrowserSearchPage(w http.ResponseWriter, r *http.Request, state searchPageRequest) {
@@ -1494,7 +1478,6 @@ func (h *SearchHandler) renderNonBrowserSearchPage(w http.ResponseWriter, r *htt
 }
 
 func (h *SearchHandler) renderTextSearchPage(w http.ResponseWriter, r *http.Request, state searchPageRequest, results *model.SearchResponse) {
-	resultsJSON, _ := json.Marshal(results.Data.Results)
 	related := h.engineMgr.GetValidatedRelatedSearches(state.searchQuery, 8)
 	spellSuggestion := h.engineMgr.SpellCorrect(state.searchQuery)
 	sources, allSourcesSelected := searchSourceOptions(r, state.parsed.Engines, h.engineMgr.ListEngines())
@@ -1507,9 +1490,10 @@ func (h *SearchHandler) renderTextSearchPage(w http.ResponseWriter, r *http.Requ
 	filterDuration := effectiveFilterValue(r, "duration", "vidveil_pref_default_duration", "")
 	filterSort := effectiveFilterValue(r, "sort", "vidveil_pref_default_sort", "")
 	h.renderResponse(w, r, "search", map[string]interface{}{
-		"JavaScriptComponents": []string{"video-previews"},
+		"JavaScriptComponents": []string{"search-preferences", "search-autocomplete", "recent-searches", "search-results", "search-fallback", "search-stream", "video-previews"},
+		"JavaScriptPages":      []string{"search"},
 		"Title":                state.query + " - " + h.appConfig.Server.Branding.Title, "Query": state.query, "SearchQuery": state.searchQuery,
-		"ResultsJSON": template.JS(resultsJSON), "TotalResults": results.Pagination.Total, "EnginesUsed": results.Data.EnginesUsed,
+		"TotalResults": results.Pagination.Total, "EnginesUsed": results.Data.EnginesUsed,
 		"SearchTime":         humanformat.Duration(time.Duration(results.Data.SearchTimeMS)*time.Millisecond, locale),
 		"ResultCountFormats": formatResultCountFormats(maxInt(1000, results.Pagination.Total), locale),
 		"Theme":              h.getRequestTheme(r), "HasBang": state.parsed.HasBang, "BangEngines": state.parsed.Engines,
@@ -1923,7 +1907,7 @@ func (h *SearchHandler) getRequestResultsPerPage(r *http.Request) string {
 
 // getRequestOpenNewTab returns the user's open-links-in-new-tab preference
 // from their cookie (set by PreferencesSave for no-JS clients), falling back
-// to the JS-UI default of true (see static/js/app.js DEFAULT_PREFS.openNewTab).
+// to the JavaScript UI default of true (see components/search-preferences.js).
 func (h *SearchHandler) getRequestOpenNewTab(r *http.Request) bool {
 	if c, err := r.Cookie(openNewTabCookieName); err == nil {
 		return c.Value == "1"
@@ -3886,6 +3870,7 @@ type HealthzHTMLData struct {
 	Title                string
 	Theme                string
 	JavaScriptComponents []string
+	JavaScriptPages      []string
 	OfflineVariant       string
 	APIBase              string
 	Version              string
@@ -4165,6 +4150,8 @@ func writeHealthzTemplate(w http.ResponseWriter, r *http.Request, httpStatus int
 	healthTemplate := "healthz"
 	if isTextBrowser(r) {
 		healthTemplate = "healthz-nojs"
+		data.JavaScriptComponents = nil
+		data.JavaScriptPages = nil
 	}
 	started := time.Now()
 	err := tmpl.ExecuteTemplate(&buf, healthTemplate, data)
@@ -4303,6 +4290,7 @@ func (h *SearchHandler) buildHealthzHTMLData(r *http.Request, appMode, timestamp
 
 func (h *SearchHandler) fillHealthzPageMetadata(data *HealthzHTMLData, r *http.Request, lang string) {
 	data.Title = "Vidveil - Health Status"
+	data.JavaScriptComponents = []string{"healthz-auto-refresh"}
 	data.Theme = h.getRequestTheme(r)
 	data.OfflineVariant = offlineVariant(data.Theme, lang, r)
 	data.APIBase = h.appConfig.APIBasePath()
@@ -6139,7 +6127,6 @@ func (h *SearchHandler) renderSearchOverloadPage(w http.ResponseWriter, r *http.
 		"Title":              query + " - " + h.appConfig.Server.Branding.Title,
 		"Query":              query,
 		"SearchQuery":        searchQuery,
-		"ResultsJSON":        template.JS("[]"),
 		"Results":            []model.VideoResult{},
 		"TotalResults":       0,
 		"FavoriteURLs":       map[string]bool{},
@@ -6999,7 +6986,7 @@ type atomFeed struct {
 	XMLNS   string      `xml:"xmlns,attr"`
 	Title   string      `xml:"title"`
 	ID      string      `xml:"id"`
-	Updated string      `xml:"updated"`
+	Updated string      `xml:"updated,omitempty"`
 	Link    atomLink    `xml:"link"`
 	Entries []atomEntry `xml:"entry"`
 }

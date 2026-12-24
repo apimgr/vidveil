@@ -1,5 +1,14 @@
 // Video preview playback is an IDEA-required enhancement: HTML and CSS cannot
 // start and stop media in response to hover or swipe gestures.
+document.addEventListener('error', function(event) {
+    var image = event.target;
+    if (!image || !image.matches || !image.matches('img.thumb-static') || image.dataset.fallbackAttempted) return;
+    var fallback = image.dataset.fallback;
+    if (!fallback || image.getAttribute('src') === fallback) return;
+    image.dataset.fallbackAttempted = 'true';
+    image.src = fallback;
+}, true);
+
 (function() {
     'use strict';
 

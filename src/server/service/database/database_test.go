@@ -676,6 +676,72 @@ func TestWithSerializableRetryWorksWithSQLite(t *testing.T) {
 	}
 }
 
+func TestWriteRemoteWithRetryAllowsFiveRetries(t *testing.T) {
+	var beginCalls atomic.Int64
+	sqlDB := sql.OpenDB(databaseRetryConnector{busyFailures: 5, beginCalls: &beginCalls})
+	t.Cleanup(func() {
+		if err := sqlDB.Close(); err != nil {
+			t.Errorf("close retry test database: %v", err)
+		}
+	})
+	db := &AppDatabase{db: sqlDB, driver: DriverSQLite}
+	var callbackCalls atomic.Int64
+	err := db.writeRemoteWithRetry(context.Background(), func(*sql.Tx) error {
+		callbackCalls.Add(1)
+		return nil
+	}, false, func() {}, nil)
+	if err != nil {
+		t.Fatalf("writeRemoteWithRetry() after five SQLITE_BUSY errors: %v", err)
+	}
+	if got := beginCalls.Load(); got != 6 {
+		t.Fatalf("transaction attempts = %d, want one initial attempt plus five retries", got)
+	}
+	if got := callbackCalls.Load(); got != 1 {
+		t.Fatalf("write callback calls = %d, want 1", got)
+	}
+}
+
+type databaseRetryConnector struct {
+	busyFailures int64
+	beginCalls   *atomic.Int64
+}
+
+func (c databaseRetryConnector) Connect(context.Context) (driver.Conn, error) {
+	return databaseRetryConn(c), nil
+}
+
+func (databaseRetryConnector) Driver() driver.Driver { return databaseRetryDriver{} }
+
+type databaseRetryDriver struct{}
+
+func (databaseRetryDriver) Open(string) (driver.Conn, error) {
+	return nil, errors.New("direct open is unsupported")
+}
+
+type databaseRetryConn databaseRetryConnector
+
+func (databaseRetryConn) Prepare(string) (driver.Stmt, error) {
+	return nil, errors.New("prepare is unsupported")
+}
+
+func (databaseRetryConn) Close() error { return nil }
+
+func (databaseRetryConn) Begin() (driver.Tx, error) {
+	return nil, errors.New("BeginTx is required")
+}
+
+func (c databaseRetryConn) BeginTx(context.Context, driver.TxOptions) (driver.Tx, error) {
+	if c.beginCalls.Add(1) <= c.busyFailures {
+		return nil, errors.New("SQLITE_BUSY: database is locked")
+	}
+	return databaseRetryTx{}, nil
+}
+
+type databaseRetryTx struct{}
+
+func (databaseRetryTx) Commit() error   { return nil }
+func (databaseRetryTx) Rollback() error { return nil }
+
 type txOptionsConnector struct{ got *driver.TxOptions }
 
 func (c txOptionsConnector) Connect(context.Context) (driver.Conn, error) {

@@ -60,6 +60,8 @@ var ErrRestoreSeedInProgress = errors.New("remote database restore seed is in pr
 // ErrDatabaseSyncInProgress identifies writes paused during a reconnect full sync.
 var ErrDatabaseSyncInProgress = errors.New("database full synchronization is in progress")
 
+const maxDatabaseWriteRetries = 5
+
 // DatabaseConfig holds database connection configuration per AI.md PART 10.
 type DatabaseConfig struct {
 	Driver Driver `yaml:"driver"`
@@ -1462,7 +1464,7 @@ func (d *AppDatabase) acquireWriteSyncGate() (func(), error) {
 
 func (d *AppDatabase) writeRemoteWithRetry(ctx context.Context, fn func(*sql.Tx) error, restoreSeedBatch bool, releaseCacheGate func(), options *sql.TxOptions) error {
 	var lastErr error
-	for attempt := range 5 {
+	for attempt := range maxDatabaseWriteRetries + 1 {
 		err := d.writeRemoteTransaction(ctx, fn, restoreSeedBatch, options)
 		if err == nil {
 			releaseCacheGate()
@@ -1471,7 +1473,7 @@ func (d *AppDatabase) writeRemoteWithRetry(ctx context.Context, fn func(*sql.Tx)
 			}
 			return nil
 		}
-		if !isSerializationError(err) || attempt == 4 {
+		if !isSerializationError(err) || attempt == maxDatabaseWriteRetries {
 			if d.cache != nil && isDatabaseConnectionError(err) {
 				d.cache.markRemoteUnavailable(err)
 				if d.cache.offlineWritesEnabled.Load() {
@@ -1481,7 +1483,7 @@ func (d *AppDatabase) writeRemoteWithRetry(ctx context.Context, fn func(*sql.Tx)
 			}
 			return err
 		}
-		if d.driver == DriverSQLite && attempt < 4 {
+		if d.driver == DriverSQLite && attempt < maxDatabaseWriteRetries {
 			metric.DBBusyTotal.Inc()
 		}
 		lastErr = err

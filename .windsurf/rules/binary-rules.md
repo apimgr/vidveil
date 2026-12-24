@@ -7,7 +7,7 @@ description: "Binary Rules (PART 7, 8, 32)"
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 e3f77d661192cfd92c7170a0b5480fdcc459a7deea17a3b9ac760a5fbf5db4f0 on 2026-12-23. -->
+<!-- Refreshed against AI.md SHA-256 c40e07b794074f505373700118f7e3fe6f464dfbb276058d01f6b87e773b495d on 2026-12-23. -->
 
 ## CRITICAL - NEVER DO
 - Enable CGO or ship a dynamically linked application binary.

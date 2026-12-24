@@ -140,10 +140,10 @@ func collectFavoriteImportEntries(entries []importFavoriteEntry, accepted []bool
 	return collected
 }
 
-func (h *SearchHandler) enrichFavoriteMedia(ctx context.Context, entries []importFavoriteEntry) []importFavoriteEntry {
+func (h *SearchHandler) enrichFavoriteMedia(ctx context.Context, entries []importFavoriteEntry, refreshExistingMedia bool) []importFavoriteEntry {
 	urls := make([]string, 0, len(entries))
 	for _, entry := range entries {
-		if entry.Thumbnail == "" || entry.PreviewURL == "" {
+		if refreshExistingMedia || entry.Thumbnail == "" || entry.PreviewURL == "" {
 			urls = append(urls, entry.URL)
 		}
 	}
@@ -160,10 +160,10 @@ func (h *SearchHandler) enrichFavoriteMedia(ctx context.Context, entries []impor
 		if !ok {
 			continue
 		}
-		if entries[i].Thumbnail == "" {
+		if metadata.Thumbnail != "" && (entries[i].Thumbnail == "" || refreshExistingMedia) {
 			entries[i].Thumbnail = metadata.Thumbnail
 		}
-		if entries[i].PreviewURL == "" {
+		if metadata.PreviewURL != "" && (entries[i].PreviewURL == "" || refreshExistingMedia) {
 			entries[i].PreviewURL = metadata.PreviewURL
 		}
 	}

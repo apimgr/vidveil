@@ -7,7 +7,7 @@ alwaysApply: true
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 b6425b423096e52b45e8ac638b16cdb8c10c9a59511f21a052bf8c92a5b31b98 on 2026-12-23. -->
+<!-- Refreshed against AI.md SHA-256 c40e07b794074f505373700118f7e3fe6f464dfbb276058d01f6b87e773b495d on 2026-12-23. -->
 
 ## CRITICAL - NEVER DO
 - Put YAML comments after a setting; place them above the setting.

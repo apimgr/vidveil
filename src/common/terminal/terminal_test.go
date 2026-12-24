@@ -56,8 +56,8 @@ func TestColorModeFromBool(t *testing.T) {
 // ColorModeAlways forces color only when stdout is a terminal.
 func TestColorEnabledAlways(t *testing.T) {
 	resetColorConfig(t)
-	t.Setenv("NO_COLOR", "1")
-	t.Setenv("TERM", "dumb")
+	t.Setenv("NO_COLOR", "")
+	t.Setenv("TERM", "xterm-256color")
 	SetColorMode(ColorModeAlways)
 	want := term.IsTerminal(int(os.Stdout.Fd()))
 	if got := ColorEnabled(); got != want {
@@ -115,8 +115,8 @@ func TestNO_COLORCannotBeOverridden(t *testing.T) {
 	SetColorMode(ColorModeAlways)
 	SetColorFlag(ColorModeAlways)
 	SetEmojiMode(ColorModeAlways)
-	if colorEnabled(true) || styleEnabled(true) || emojiEnabled(true) {
-		t.Fatal("non-empty NO_COLOR was overridden by a color or emoji setting")
+	if colorEnabled(true) || !styleEnabled(true) || emojiEnabled(true) {
+		t.Fatal("NO_COLOR must disable color and emoji but preserve text styling")
 	}
 }
 
@@ -223,6 +223,16 @@ func TestStyleEnabledAutoDumbTerm(t *testing.T) {
 	t.Setenv("TERM", "dumb")
 	if StyleEnabled() {
 		t.Error("StyleEnabled() = true in auto mode with TERM=dumb, want false")
+	}
+}
+
+func TestStyleEnabledIgnoresNoColor(t *testing.T) {
+	resetColorConfig(t)
+	SetColorMode(ColorModeAlways)
+	t.Setenv("NO_COLOR", "1")
+	t.Setenv("TERM", "xterm-256color")
+	if !styleEnabled(true) {
+		t.Fatal("styleEnabled() = false with NO_COLOR on a capable TTY, want true")
 	}
 }
 

@@ -7,7 +7,7 @@ alwaysApply: true
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 b6425b423096e52b45e8ac638b16cdb8c10c9a59511f21a052bf8c92a5b31b98 on 2026-12-23. -->
+<!-- Refreshed against AI.md SHA-256 c40e07b794074f505373700118f7e3fe6f464dfbb276058d01f6b87e773b495d on 2026-12-23. -->
 
 ## CRITICAL - NEVER DO
 - Place Dockerfiles or compose files in the repository root.
@@ -28,6 +28,7 @@ alwaysApply: true
 ## KEY RULES
 - Tor and I2P container detection/defaults are defined in PART 26 and PART 31; I2P defaults on only in an application container.
 - Build-time assets and runtime data have different lifecycles and must not be mixed.
+- Remove each image this task built when it is no longer needed unless the user asked to keep it; verify exact repository:tag names, and never remove pulled, base, or other-project images.
 - Documentation-only branch events do not rebuild branch images; the `:devel` container is produced by the Docker workflow's dedicated job.
 - Reviewed against the current AI.md revision; its applicable PART 26 and 31 requirements remain authoritative wherever this summary is brief.
 

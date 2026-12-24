@@ -136,14 +136,14 @@ func CanUseANSI(env *display.DisplayEnv) bool {
 	return term.IsTerminal(int(os.Stdout.Fd()))
 }
 
-// StyleEnabled checks if text styling (bold/underline/italic) should be used
-// Styling follows the same NO_COLOR, terminal and TERM=dumb restrictions as color.
+// StyleEnabled checks if text styling (bold/underline/italic) should be used.
+// NO_COLOR affects ANSI colors and emojis, while TERM=dumb disables styling.
 func StyleEnabled() bool {
 	return styleEnabled(term.IsTerminal(int(os.Stdout.Fd())))
 }
 
 func styleEnabled(isTerminal bool) bool {
-	if !isTerminal || os.Getenv("TERM") == "dumb" || os.Getenv("NO_COLOR") != "" {
+	if !isTerminal || os.Getenv("TERM") == "dumb" {
 		return false
 	}
 
@@ -234,8 +234,8 @@ func Color(text, colorCode string) string {
 	return colorCode + text + ANSIReset
 }
 
-// Style applies styling code if styling is enabled
-// Per AI.md PART 8: NO_COLOR disables all ANSI styling.
+// Style applies styling code if styling is enabled.
+// A non-empty NO_COLOR disables color but does not disable text styling.
 func Style(text, styleCode string) string {
 	if !StyleEnabled() {
 		return text
@@ -244,7 +244,7 @@ func Style(text, styleCode string) string {
 }
 
 // Bold returns bold text
-// Per AI.md PART 8: NO_COLOR and TERM=dumb both disable bold output.
+// Per AI.md PART 7: TERM=dumb disables bold output.
 func Bold(text string) string {
 	return Style(text, ANSIBold)
 }

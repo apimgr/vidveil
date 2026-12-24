@@ -212,7 +212,9 @@ func TestFavoritesJSONImportSkipsUnavailableAndFillsMissingMedia(t *testing.T) {
 	}
 }
 
-func TestFavoritesPageRefreshesMissingSavedMediaMetadata(t *testing.T) {
+func TestFavoritesPageRefreshesStaleSavedMediaMetadata(t *testing.T) {
+	const favoriteCount = maxFavoriteImportURLs + 1
+	lastURL := fmt.Sprintf("https://www.youporn.com/watch/%d", favoriteCount)
 	schema, err := database.NewSchemaManager(":memory:")
 	if err != nil {
 		t.Fatal(err)
@@ -233,8 +235,13 @@ func TestFavoritesPageRefreshesMissingSavedMediaMetadata(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := schema.GetAppDatabase().Write(context.Background(), func(tx *sql.Tx) error {
-		_, err := tx.Exec(`INSERT INTO favorites (owner_id, visitor_id, url, title) VALUES (?, ?, ?, ?)`, owner.OwnerID, owner.OwnerID, "https://www.youporn.com/watch/42", "Saved video")
-		return err
+		for index := range favoriteCount {
+			url := fmt.Sprintf("https://www.youporn.com/watch/%d", index+1)
+			if _, err := tx.Exec(`INSERT INTO favorites (owner_id, visitor_id, url, title, thumbnail, preview_url) VALUES (?, ?, ?, ?, ?, ?)`, owner.OwnerID, owner.OwnerID, url, "Saved video", "https://cdn.youporn.com/expired.jpg", "https://cdn.youporn.com/expired-preview.mp4"); err != nil {
+				return err
+			}
+		}
+		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -243,6 +250,21 @@ func TestFavoritesPageRefreshesMissingSavedMediaMetadata(t *testing.T) {
 		fetched.Add(1)
 		return importFavoriteEntry{URL: raw, Thumbnail: "https://cdn.youporn.com/thumb.jpg", PreviewURL: "https://cdn.youporn.com/preview.mp4"}, true
 	}
+	headRequest := httptest.NewRequest(http.MethodHead, "/favorites", nil)
+	headRequest.AddCookie(&http.Cookie{Name: apitoken.OwnerCookieName, Value: owner.Token})
+	headResponse := httptest.NewRecorder()
+	h.FavoritesPage(headResponse, headRequest)
+	if got := fetched.Load(); got != 0 {
+		t.Fatalf("HEAD metadata fetches = %d, want 0", got)
+	}
+	var thumbnail, preview string
+	if err := schema.GetAppDatabase().QueryRow(`SELECT thumbnail, preview_url FROM favorites WHERE owner_id = ? AND url = ?`, owner.OwnerID, lastURL).Scan(&thumbnail, &preview); err != nil {
+		t.Fatal(err)
+	}
+	if thumbnail != "https://cdn.youporn.com/expired.jpg" || preview != "https://cdn.youporn.com/expired-preview.mp4" {
+		t.Fatalf("HEAD changed saved media metadata to (%q, %q)", thumbnail, preview)
+	}
+
 	request := httptest.NewRequest(http.MethodGet, "/favorites", nil)
 	request.AddCookie(&http.Cookie{Name: apitoken.OwnerCookieName, Value: owner.Token})
 	response := httptest.NewRecorder()
@@ -250,11 +272,10 @@ func TestFavoritesPageRefreshesMissingSavedMediaMetadata(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("favorites page status = %d, body = %s", response.Code, response.Body.String())
 	}
-	if got := fetched.Load(); got != 1 {
-		t.Fatalf("metadata fetches = %d, want 1", got)
+	if got := fetched.Load(); got != favoriteCount {
+		t.Fatalf("metadata fetches = %d, want %d", got, favoriteCount)
 	}
-	var thumbnail, preview string
-	if err := schema.GetAppDatabase().QueryRow(`SELECT thumbnail, preview_url FROM favorites WHERE owner_id = ?`, owner.OwnerID).Scan(&thumbnail, &preview); err != nil {
+	if err := schema.GetAppDatabase().QueryRow(`SELECT thumbnail, preview_url FROM favorites WHERE owner_id = ? AND url = ?`, owner.OwnerID, lastURL).Scan(&thumbnail, &preview); err != nil {
 		t.Fatal(err)
 	}
 	if thumbnail != "https://cdn.youporn.com/thumb.jpg" || preview != "https://cdn.youporn.com/preview.mp4" {

@@ -271,26 +271,20 @@ func (h *SearchHandler) refreshFavoriteMedia(ctx context.Context, ownerID string
 	if h.store == nil || ownerID == "" || ownerID == "*" || len(favorites) == 0 {
 		return favorites
 	}
-	entries := make([]importFavoriteEntry, 0, min(len(favorites), maxFavoriteImportURLs))
-	indices := make([]int, 0, cap(entries))
+	entries := make([]importFavoriteEntry, 0, len(favorites))
+	indices := make([]int, 0, len(favorites))
 	for index, favorite := range favorites {
-		if favorite.Thumbnail != "" && favorite.PreviewURL != "" {
-			continue
-		}
 		entries = append(entries, importFavoriteEntry{
 			URL: favorite.URL, Title: favorite.Title, Description: favorite.Description,
 			Thumbnail: favorite.Thumbnail, PreviewURL: favorite.PreviewURL, Source: favorite.Source,
 		})
 		indices = append(indices, index)
-		if len(entries) == maxFavoriteImportURLs {
-			break
-		}
 	}
 	if len(entries) == 0 {
 		return favorites
 	}
 	metadataByURL := make(map[string]importFavoriteEntry, len(entries))
-	for _, entry := range h.enrichFavoriteMedia(ctx, entries) {
+	for _, entry := range h.enrichFavoriteMedia(ctx, entries, true) {
 		metadataByURL[entry.URL] = entry
 	}
 	updates := make(map[int]importFavoriteEntry, len(indices))
@@ -305,7 +299,7 @@ func (h *SearchHandler) refreshFavoriteMedia(ctx context.Context, ownerID string
 	if err := h.store.Write(writeCtx, func(tx *sql.Tx) error {
 		for position, entry := range updates {
 			favoriteIndex := indices[position]
-			if _, err := tx.ExecContext(writeCtx, `UPDATE favorites SET thumbnail = COALESCE(NULLIF(thumbnail, ''), ?), preview_url = COALESCE(NULLIF(preview_url, ''), ?) WHERE id = ? AND owner_id = ?`, entry.Thumbnail, entry.PreviewURL, favorites[favoriteIndex].ID, ownerID); err != nil {
+			if _, err := tx.ExecContext(writeCtx, `UPDATE favorites SET thumbnail = COALESCE(NULLIF(?, ''), thumbnail), preview_url = COALESCE(NULLIF(?, ''), preview_url) WHERE id = ? AND owner_id = ?`, entry.Thumbnail, entry.PreviewURL, favorites[favoriteIndex].ID, ownerID); err != nil {
 				return err
 			}
 		}
@@ -413,9 +407,11 @@ func (h *SearchHandler) FavoritesPage(w http.ResponseWriter, r *http.Request) {
 		SendOK(w, map[string]interface{}{"favorites": favs})
 
 	default:
-		refreshCtx, cancelRefresh := context.WithTimeout(r.Context(), 60*time.Second)
-		favs = h.refreshFavoriteMedia(refreshCtx, ownerID, favs)
-		cancelRefresh()
+		if !httputil.IsHeadRequest(r) {
+			refreshCtx, cancelRefresh := context.WithTimeout(r.Context(), 60*time.Second)
+			favs = h.refreshFavoriteMedia(refreshCtx, ownerID, favs)
+			cancelRefresh()
+		}
 		tokenReveal := ""
 		if reveal, ok := OwnerTokenRevealFromContext(r.Context()); ok && reveal.Primary && ownerID != "" {
 			if cookie, err := r.Cookie(apitoken.OwnerCookieName); err == nil {
@@ -610,7 +606,7 @@ func (h *SearchHandler) FavoritesImport(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	enrichCtx, cancelEnrich := context.WithTimeout(r.Context(), 60*time.Second)
-	entries = h.enrichFavoriteMedia(enrichCtx, entries)
+	entries = h.enrichFavoriteMedia(enrichCtx, entries, false)
 	cancelEnrich()
 	ownerID, ownerToken, ok = h.ensureFavoriteImportOwner(w, r, apiOnly, ownerID, ownerToken, entries)
 	if !ok {

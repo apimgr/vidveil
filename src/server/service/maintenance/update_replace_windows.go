@@ -52,12 +52,12 @@ func validateStagedMetadataOwnedBy(path string, uid uint32) ([]byte, error) {
 	if err := requireWindowsHandleOwner(file, uid); err != nil {
 		return nil, fmt.Errorf("validate staged metadata owner: %w", err)
 	}
-	data, err := io.ReadAll(io.LimitReader(file, 1<<20+1))
+	data, err := io.ReadAll(io.LimitReader(file, 65))
 	if err != nil {
 		return nil, fmt.Errorf("read staged metadata: %w", err)
 	}
-	if len(data) == 0 || len(data) > 1<<20 {
-		return nil, fmt.Errorf("staged metadata is empty or exceeds 1 MiB")
+	if len(data) == 0 || len(data) > 64 {
+		return nil, fmt.Errorf("staged selector is empty or exceeds 64 bytes")
 	}
 	return data, nil
 }

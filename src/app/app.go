@@ -2123,7 +2123,7 @@ func applyStartupUpdate(ctx context.Context, updateManager *maintenance.Maintena
 	if !startedElevated {
 		return nil
 	}
-	if err := updateManager.ApplyStagedUpdateContext(ctx); err != nil {
+	if err := updateManager.ApplyStagedUpdateAtStartupContext(ctx); err != nil {
 		return reportStartupUpdateFailure(updateManager, appServer, logger, err)
 	}
 	return nil
@@ -3471,7 +3471,7 @@ func recoverOrApplyStartupUpdate(ctx context.Context, paths *config.AppPaths, ph
 }
 
 func applyStartupStagedUpdate(ctx context.Context, phase *startupUpdatePhase) error {
-	if err := phase.manager.ApplyStagedUpdateContext(ctx); err != nil {
+	if err := phase.manager.ApplyStagedUpdateAtStartupContext(ctx); err != nil {
 		pending, pendingErr := startupPendingUpdatePresent()
 		if pendingErr != nil || pending {
 			return errors.Join(fmt.Errorf("apply staged update at startup step 7b: %w", err), pendingErr)
@@ -3533,7 +3533,7 @@ func startupPendingUpdatePresent() (bool, error) {
 }
 
 func startupStagedUpdatePresent(dataDir string) (bool, error) {
-	path := filepath.Join(dataDir, "update", "version.json")
+	path := filepath.Join(dataDir, "update", pathpkg.ProjectName+".new.version")
 	_, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil

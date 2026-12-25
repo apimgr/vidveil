@@ -91,12 +91,12 @@ func validateStagedMetadataOwnedBy(path string, uid uint32) ([]byte, error) {
 	if ownerErr != nil || ownerUID != uid || !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("staged metadata must be a regular file owned by the expected account")
 	}
-	data, err := io.ReadAll(io.LimitReader(file, 1<<20+1))
+	data, err := io.ReadAll(io.LimitReader(file, 65))
 	if err != nil {
 		return nil, fmt.Errorf("read staged metadata: %w", err)
 	}
-	if len(data) == 0 || len(data) > 1<<20 {
-		return nil, fmt.Errorf("staged metadata is empty or exceeds 1 MiB")
+	if len(data) == 0 || len(data) > 64 {
+		return nil, fmt.Errorf("staged selector is empty or exceeds 64 bytes")
 	}
 	return data, nil
 }
@@ -144,10 +144,6 @@ func (m *MaintenanceManager) applyWindowsServiceUpdate(string, string, []byte, s
 
 func (m *MaintenanceManager) applyWindowsUserUpdate(string, string, []byte, string) error {
 	return fmt.Errorf("windows per-user update orchestration is unavailable on this platform")
-}
-
-func renameUpdateAttempt(source, target string) error {
-	return os.Rename(source, target)
 }
 
 func syncUpdateDirectory(path string) error {

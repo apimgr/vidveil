@@ -754,8 +754,8 @@ func TestStartupStagedUpdatePresenceLeavesValidationToUpdater(t *testing.T) {
 	if err := os.MkdirAll(updateDir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	metadataPath := filepath.Join(updateDir, "version.json")
-	if err := os.WriteFile(metadataPath, []byte(`{"version":"1.2.3"}`), 0600); err != nil {
+	metadataPath := filepath.Join(updateDir, "vidveil.new.version")
+	if err := os.WriteFile(metadataPath, []byte("1.2.3\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	present, err = startupStagedUpdatePresent(dataDir)

@@ -3142,10 +3142,6 @@ func (m *MaintenanceManager) ApplyUpdateContext(parent context.Context, download
 	return m.applyUpdate(ctx, downloadURL)
 }
 
-type stagedUpdateMetadata struct {
-	Version string `json:"version"`
-}
-
 type updateRollbackMetadata struct {
 	Version  string `json:"version"`
 	GOOS     string `json:"goos"`
@@ -3232,6 +3228,9 @@ func downloadStagedUpdate(ctx context.Context, downloadURL string) ([]byte, erro
 
 func persistStagedUpdate(dataDir, version string, data []byte) error {
 	updateDir := filepath.Join(dataDir, "update")
+	if err := removeStagedUpdateFiles(updateDir); err != nil {
+		return fmt.Errorf("remove prior staged update files: %w", err)
+	}
 	if err := os.MkdirAll(updateDir, 0700); err != nil {
 		return fmt.Errorf("create staged update directory: %w", err)
 	}
@@ -3245,11 +3244,7 @@ func persistStagedUpdate(dataDir, version string, data []byte) error {
 	if err := writeUpdateFileAtomic(filepath.Join(updateDir, "vidveil.new.sha256"), []byte(hex.EncodeToString(digest[:])+"\n"), 0600); err != nil {
 		return err
 	}
-	metadata, err := json.Marshal(stagedUpdateMetadata{Version: normalizeReleaseTag(version)})
-	if err != nil {
-		return fmt.Errorf("encode staged update metadata: %w", err)
-	}
-	if err := writeUpdateFileAtomic(filepath.Join(updateDir, "version.json"), metadata, 0600); err != nil {
+	if err := writeUpdateSelector(filepath.Join(updateDir, projectpath.ProjectName+".new.version"), []byte(normalizeReleaseTag(version)+"\n")); err != nil {
 		return err
 	}
 	return nil
@@ -3288,26 +3283,20 @@ func (m *MaintenanceManager) FailStagedUpdate(cause error) error {
 	updateDir := filepath.Join(m.paths.Data, "update")
 	ownerUID, ownerErr := stagedUpdateOwnerUID(updateProcessIsElevated())
 	var readErr error
-	var metadata []byte
+	var stagedVersion string
 	if ownerErr != nil {
 		readErr = ownerErr
 	} else {
-		metadata, readErr = readStagedUpdateMetadataBytes(filepath.Join(updateDir, "version.json"), ownerUID)
-	}
-	var staged stagedUpdateMetadata
-	if readErr == nil {
-		if err := json.Unmarshal(metadata, &staged); err != nil {
-			readErr = fmt.Errorf("decode failed staged update metadata: %w", err)
-		}
+		stagedVersion, readErr = readStagedUpdateVersion(filepath.Join(updateDir, projectpath.ProjectName+".new.version"), ownerUID)
 	}
 	var removeErr error
-	for _, name := range []string{"vidveil.new", "vidveil.new.sha256", "version.json"} {
+	for _, name := range []string{"vidveil.new", "vidveil.new.sha256", projectpath.ProjectName + ".new.version"} {
 		if err := os.Remove(filepath.Join(updateDir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			removeErr = errors.Join(removeErr, err)
 		}
 	}
 	if cause != nil {
-		m.audit("update.failed", "failure", map[string]interface{}{"version": staged.Version})
+		m.audit("update.failed", "failure", map[string]interface{}{"version": stagedVersion})
 	}
 	return errors.Join(readErrUnlessAbsent(readErr), removeErr)
 }
@@ -3326,13 +3315,22 @@ func readErrUnlessAbsent(err error) error {
 // verifies the staged binary against its official checksum, and applies it
 // under the privilege and readiness rules for the installed binary.
 func (m *MaintenanceManager) ApplyStagedUpdateContext(parent context.Context) error {
+	return m.applyStagedUpdateContext(parent, false)
+}
+
+// ApplyStagedUpdateAtStartupContext applies the selector during startup step 7b.
+func (m *MaintenanceManager) ApplyStagedUpdateAtStartupContext(parent context.Context) error {
+	return m.applyStagedUpdateContext(parent, true)
+}
+
+func (m *MaintenanceManager) applyStagedUpdateContext(parent context.Context, startup bool) error {
 	updateDir := filepath.Join(m.paths.Data, "update")
 	elevated := updateProcessIsElevated()
 	expectedUID, err := stagedUpdateOwnerUID(elevated)
 	if err != nil {
 		return err
 	}
-	metadata, err := readStagedUpdateMetadata(filepath.Join(updateDir, "version.json"), expectedUID)
+	version, err := readStagedUpdateVersion(filepath.Join(updateDir, projectpath.ProjectName+".new.version"), expectedUID)
 	if os.IsNotExist(err) {
 		return nil
 	}
@@ -3341,7 +3339,7 @@ func (m *MaintenanceManager) ApplyStagedUpdateContext(parent context.Context) er
 	}
 	ctx, cancel := updateContext(parent)
 	defer cancel()
-	downloadURL, err := m.resolveStagedRelease(ctx, metadata.Version)
+	downloadURL, err := m.resolveStagedRelease(ctx, version)
 	if err != nil {
 		return err
 	}
@@ -3353,7 +3351,7 @@ func (m *MaintenanceManager) ApplyStagedUpdateContext(parent context.Context) er
 	if err := verifyStagedUpdateCandidate(ctx, downloadURL, candidateData); err != nil {
 		return err
 	}
-	if err := m.applyStagedCandidate(executable, candidatePath, candidateData, metadata.Version, expectedUID, elevated); err != nil {
+	if err := m.applyStagedCandidate(executable, candidatePath, candidateData, version, expectedUID, elevated, startup); err != nil {
 		return err
 	}
 	return nil
@@ -3377,20 +3375,24 @@ func stagedUpdateOwnerUID(elevated bool) (uint32, error) {
 	return uint32(uid), nil
 }
 
-func readStagedUpdateMetadata(metadataPath string, expectedUID uint32) (stagedUpdateMetadata, error) {
+func readStagedUpdateVersion(metadataPath string, expectedUID uint32) (string, error) {
 	metadataData, err := readStagedUpdateMetadataBytes(metadataPath, expectedUID)
 	if err != nil {
-		return stagedUpdateMetadata{}, fmt.Errorf("read staged update metadata: %w", err)
+		return "", fmt.Errorf("read staged update selector: %w", err)
 	}
-	var metadata stagedUpdateMetadata
-	if err := json.Unmarshal(metadataData, &metadata); err != nil || !validStagedUpdateVersion(metadata.Version) {
-		return stagedUpdateMetadata{}, fmt.Errorf("staged update metadata is invalid")
+	version := strings.TrimSuffix(string(metadataData), "\n")
+	if len(metadataData) > 64 || !strings.HasSuffix(string(metadataData), "\n") || !validStagedUpdateVersion(version) || strings.ContainsAny(version, "\r\n") {
+		return "", fmt.Errorf("staged update selector is invalid")
 	}
-	return metadata, nil
+	return version, nil
 }
 
 func readStagedUpdateMetadataBytes(metadataPath string, expectedUID uint32) ([]byte, error) {
 	return validateStagedMetadataOwnedBy(metadataPath, expectedUID)
+}
+
+func writeUpdateSelector(path string, data []byte) error {
+	return writeUpdateFileAtomic(path, data, 0600)
 }
 
 func (m *MaintenanceManager) resolveStagedRelease(ctx context.Context, version string) (string, error) {
@@ -3473,7 +3475,7 @@ func verifyStagedUpdateCandidate(ctx context.Context, downloadURL string, data [
 	return nil
 }
 
-func (m *MaintenanceManager) applyStagedCandidate(executable, candidatePath string, candidateData []byte, version string, expectedUID uint32, elevated bool) error {
+func (m *MaintenanceManager) applyStagedCandidate(executable, candidatePath string, candidateData []byte, version string, expectedUID uint32, elevated, startup bool) error {
 	if runtime.GOOS == "windows" {
 		manager := system.NewServiceManager("vidveil", executable, m.paths.Config, m.paths.Data)
 		if manager.SystemServiceInstalled() {
@@ -3484,10 +3486,10 @@ func (m *MaintenanceManager) applyStagedCandidate(executable, candidatePath stri
 	if !elevated {
 		return m.applyPerUserStagedCandidate(executable, candidatePath, candidateData, version, expectedUID)
 	}
-	return m.applyElevatedUnixStagedCandidate(executable, candidatePath, candidateData, version, expectedUID)
+	return m.applyElevatedUnixStagedCandidate(executable, candidatePath, candidateData, version, expectedUID, startup)
 }
 
-func (m *MaintenanceManager) applyElevatedUnixStagedCandidate(executable, candidatePath string, candidateData []byte, version string, expectedUID uint32) error {
+func (m *MaintenanceManager) applyElevatedUnixStagedCandidate(executable, candidatePath string, candidateData []byte, version string, expectedUID uint32, startup bool) error {
 	binaryPath, metadataPath := updateRollbackPathsForInstall(executable)
 	priorRollback, err := readUpdateRollbackSlot(binaryPath, metadataPath, expectedUID, true)
 	if err != nil {
@@ -3502,21 +3504,43 @@ func (m *MaintenanceManager) applyElevatedUnixStagedCandidate(executable, candid
 	if err := saveUpdateRollbackSnapshot(executable, m.version); err != nil {
 		return fmt.Errorf("snapshot installed binary before update: %w", err)
 	}
-	if err := writePendingUpdate(pendingUpdatePath(executable), pendingUpdateMetadata{PreviousVersion: m.version, AttemptedVersion: version, InstallPath: executable}); err != nil {
+	manager := system.NewServiceManager(projectpath.ProjectName, executable, m.paths.Config, m.paths.Data)
+	supervised := !startup && manager.SystemServiceInstalled()
+	pending := pendingUpdateMetadata{PreviousVersion: m.version, AttemptedVersion: version, InstallPath: executable}
+	if supervised {
+		pending.Attempt = version
+	}
+	if err := writePendingUpdate(pendingUpdatePath(executable), pending); err != nil {
 		return errors.Join(err, restoreUpdateRollbackSlot(binaryPath, metadataPath, priorRollback))
+	}
+	if supervised {
+		if err := writeUpdateAttemptMarker(m.paths.Data, version, expectedUID); err != nil {
+			rollbackErr := restoreUpdateRollbackSlot(binaryPath, metadataPath, priorRollback)
+			rollbackErr = errors.Join(rollbackErr, removeUpdateFileIfExists(pendingUpdatePath(executable)))
+			return errors.Join(fmt.Errorf("write system-service update attempt marker: %w", err), rollbackErr)
+		}
 	}
 	if err := replaceRunningBinary(executable, candidatePath, candidateData); err != nil {
 		rollbackErr := restoreUpdateRollbackSlot(binaryPath, metadataPath, priorRollback)
 		rollbackErr = errors.Join(rollbackErr, removeUpdateFileIfExists(pendingUpdatePath(executable)))
+		if supervised {
+			rollbackErr = errors.Join(rollbackErr, removeUpdateFileIfExists(updateAttemptPath(m.paths.Data, version)))
+		}
 		return errors.Join(fmt.Errorf("replace executable with staged update: %w", err), rollbackErr)
 	}
 	if err := removeStagedUpdateFiles(filepath.Join(m.paths.Data, "update")); err != nil {
 		return fmt.Errorf("remove applied staged update files: %w", err)
 	}
-	if err := os.Setenv(updateAttemptEnvName(), version); err != nil {
-		return fmt.Errorf("set update attempt marker: %w", err)
+	if !supervised {
+		if err := os.Setenv(updateAttemptEnvName(), version); err != nil {
+			return fmt.Errorf("set update attempt marker: %w", err)
+		}
+		return restartUpdatedExecutable(executable)
 	}
-	return restartUpdatedExecutable(executable)
+	if err := manager.Restart(); err != nil {
+		return fmt.Errorf("restart system service for update readiness: %w", err)
+	}
+	return m.supervisePerUserUpdate(manager, executable, version, expectedUID)
 }
 
 func clearStagedUpdateMarkers(dataDir, version string) error {

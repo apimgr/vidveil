@@ -220,7 +220,7 @@ func updateRollbackPathsForInstall(executable string) (string, string) {
 }
 
 func removeStagedUpdateFiles(updateDir string) error {
-	for _, name := range []string{"vidveil.new", "vidveil.new.sha256", "version.json"} {
+	for _, name := range []string{"vidveil.new", "vidveil.new.sha256", projectpath.ProjectName + ".new.version"} {
 		if err := removeUpdateFileIfExists(filepath.Join(updateDir, name)); err != nil {
 			return fmt.Errorf("remove %s: %w", name, err)
 		}
@@ -332,9 +332,11 @@ func (m *MaintenanceManager) consumePendingCandidateAttempt(attempt string) (str
 	if pending.Attempt == "" {
 		return "", false, nil
 	}
-	consumed, err := consumeUpdateAttempt(m.paths.Data, m.version, func(path string) ([]byte, error) {
-		return readStagedUpdateOwnedBy(path, ownerUID)
-	}, renameUpdateAttempt)
+	markerOwnerUID, err := stagedUpdateOwnerUID(elevated)
+	if err != nil {
+		return "", false, err
+	}
+	consumed, err := consumeUpdateAttemptSecure(m.paths.Data, m.version, markerOwnerUID)
 	if err != nil {
 		return "", false, err
 	}
@@ -610,15 +612,14 @@ func effectiveUpdateAttempt(argument, environment string) string {
 	return environment
 }
 
-func (m *MaintenanceManager) supervisePerUserUpdate(manager *system.ServiceManager, executable, version string) error {
+func (m *MaintenanceManager) supervisePerUserUpdate(manager *system.ServiceManager, executable, version string, readyOwnerUID uint32) error {
 	if manager == nil || !manager.SupportsUpdateRestart() {
 		return nil
 	}
 	if err := manager.Restart(); err != nil {
 		return fmt.Errorf("restart user service for update readiness: %w", err)
 	}
-	ownerUID := uint32(os.Geteuid())
-	if err := waitUpdateReadyMarker(m.paths.Data, version, ownerUID, 90*time.Second); err != nil {
+	if err := waitUpdateReadyMarker(m.paths.Data, version, readyOwnerUID, 90*time.Second); err != nil {
 		recovery, recoveryErr := m.RecoverPendingUpdate("")
 		if recoveryErr != nil {
 			m.notifyUpdateFailure("unknown", version, "recovery", "pending update recovery failed; the backup was retained for manual recovery")
@@ -673,7 +674,7 @@ func (m *MaintenanceManager) applyPerUserStagedCandidate(executable, candidatePa
 	if err := writePendingUpdate(pendingUpdatePath(executable), pendingUpdateMetadata{PreviousVersion: m.version, AttemptedVersion: version, InstallPath: executable, Attempt: version}); err != nil {
 		return errors.Join(err, restoreUpdateRollbackSlot(rollbackBinary, rollbackMetadata, prior))
 	}
-	if err := writeUpdateFileAtomic(updateAttemptPath(m.paths.Data, version), []byte(version+"\n"), 0600); err != nil {
+	if err := writeUpdateAttemptMarker(m.paths.Data, version, ownerUID); err != nil {
 		return errors.Join(fmt.Errorf("write per-user update-attempt marker: %w", err), removeUpdateFileIfExists(pendingUpdatePath(executable)), restoreUpdateRollbackSlot(rollbackBinary, rollbackMetadata, prior))
 	}
 	if err := replaceRunningBinary(executable, candidatePath, candidateData); err != nil {
@@ -685,7 +686,7 @@ func (m *MaintenanceManager) applyPerUserStagedCandidate(executable, candidatePa
 	}
 	manager := system.NewServiceManager(projectpath.ProjectName, executable, m.paths.Config, m.paths.Data)
 	if manager.UserServiceInstalled() && manager.SupportsUpdateRestart() {
-		return m.supervisePerUserUpdate(manager, executable, version)
+		return m.supervisePerUserUpdate(manager, executable, version, ownerUID)
 	}
 	fmt.Println("Update applied. Restart the server to complete readiness checks.")
 	return nil

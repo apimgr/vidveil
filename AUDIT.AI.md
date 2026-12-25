@@ -2,6 +2,20 @@
 
 Started: 2026-12-02
 
+## Verification Update: 2026-12-25 (current PART 22 revision)
+
+- [x] Current AI.md SHA-256 is `88d9579e35aac1cd506d3a716e81a3d7d485a240afdff5c48f77317c6c947c90`. Its new PART 22 rules revealed and the code corrected two mismatches: the staged version selector now uses `{project_name}.new.version` with plain version text, and Unix system-service `--update yes` now records and consumes the one-shot attempt handoff. Unix attempt operations use an opened no-follow update directory.
+- [x] Added regressions for selector filename, text format, permissions, stale selector cleanup, size limit, selector symlink rejection, one-shot attempt consumption, and symlinked update-directory rejection. Full `make test` passed, direct `golangci-lint` passed with 0 issues, and `make build` produced server and CLI binaries for all eight platforms. The prior audit at AI.md SHA `99efdba...` is historical and does not establish current-spec completeness.
+- [ ] Native GUI resize and operation on a supported desktop display remain unverified because this environment has no native display; track remaining work in `TODO.AI.md`.
+- No contradiction within AI.md has been confirmed. Keep `/root/Projects/github/TODO.API.md` unchanged unless a spec-internal contradiction is found.
+
+## Verification Update: 2026-12-25 (full PART-by-PART static audit at the prior AI.md revision)
+
+- [x] Completed a static comparison of current AI.md PARTS 0–33 against IDEA.md, implementation, configuration, tests, server pages, operator documentation, build files, and provider workflows. The PART 30 screen-reader help mismatch is corrected in commit `7fef4f029e77`; the other bounded passes found no additional concrete mismatches.
+- [x] Commit `7fef4f029e77` is on `main` and pushed. Its CI (`51711545536`), Devel Build (`51711545469`), License Check (`51711545440`), and Docker Build (`51711545503`, standard and devel runtime contracts) all passed.
+- [x] AI.md remains unchanged at SHA-256 `99efdba908b6102bc2877dc613a581c2edb65d13a32d8812b04a492c1b2cbff2`. No AI.md contradictions were confirmed, so none were added to `/root/Projects/github/apimgr/TODO.API.md`.
+- [ ] Native GUI resize and operation on a supported desktop display remain unverified because this environment has no native display; track the remaining work in `TODO.AI.md`.
+
 ## Verification Update: 2026-12-24 (PART 30/32 accessibility path)
 
 - [x] Confirmed `docs/cli.md` states the current AI.md screen-reader rule and aligned client root help in all eight embedded locales: CLI commands are the screen-reader path; the full-screen TUI is not. Added an English help regression test. Updated IDEA.md Business Logic to record the user-facing client accessibility behavior without changing Project variables.

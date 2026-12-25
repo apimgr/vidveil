@@ -79,6 +79,39 @@ func TestConsumeUpdateAttemptRejectsMismatchAndSymlink(t *testing.T) {
 	}
 }
 
+func TestSecureUpdateAttemptIsOneShotAndRejectsSymlinkedDirectory(t *testing.T) {
+	dataDir := t.TempDir()
+	updateDir := filepath.Join(dataDir, "update")
+	if err := os.Mkdir(updateDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	ownerUID := uint32(os.Geteuid())
+	if err := writeUpdateAttemptMarker(dataDir, "1.2.3", ownerUID); err != nil {
+		t.Fatal(err)
+	}
+	consumed, err := consumeUpdateAttemptSecure(dataDir, "1.2.3", ownerUID)
+	if err != nil || !consumed {
+		t.Fatalf("first secure consume = %t, %v; want true, nil", consumed, err)
+	}
+	consumed, err = consumeUpdateAttemptSecure(dataDir, "1.2.3", ownerUID)
+	if err != nil || consumed {
+		t.Fatalf("second secure consume = %t, %v; want false, nil", consumed, err)
+	}
+	if err := os.Remove(updateAttemptConsumedPath(dataDir, "1.2.3")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(updateDir); err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	if err := os.Symlink(outside, updateDir); err != nil {
+		t.Skipf("symbolic links unavailable: %v", err)
+	}
+	if _, err := consumeUpdateAttemptSecure(dataDir, "1.2.3", ownerUID); err == nil {
+		t.Fatal("symlinked update directory was accepted")
+	}
+}
+
 func TestEffectiveUpdateAttempt(t *testing.T) {
 	if got := effectiveUpdateAttempt("1.2.4", "1.2.3"); got != "1.2.4" {
 		t.Fatalf("explicit attempt = %q, want 1.2.4", got)

@@ -584,7 +584,8 @@ and optional token checks. Its controls support Tab and
 Shift+Tab focus navigation and Enter or Space activation. API errors open a
 focus-managed dialog; the TUI shows API error messages inline.
 The current GUI does not expose its widget tree through operating-system
-screen-reader APIs; use the CLI or TUI for screen-reader access.
+screen-reader APIs. Use CLI commands for screen-reader access; the full-screen
+TUI is not a screen-reader interface.
 
 ## Exit Codes
 

@@ -2,6 +2,13 @@
 
 Started: 2026-12-02
 
+## Verification Update: 2026-12-24 (PART 30/32 accessibility path)
+
+- [x] Confirmed `docs/cli.md` states the current AI.md screen-reader rule and aligned client root help in all eight embedded locales: CLI commands are the screen-reader path; the full-screen TUI is not. Added an English help regression test. Updated IDEA.md Business Logic to record the user-facing client accessibility behavior without changing Project variables.
+- [x] Current-tree verification passed: wrapped full `make test DOCKER_TIMEOUT=14400 DOCKER_CPUS=4` (coverage gate, 0 reachable vulnerabilities, runtime integration, 152/152 content-negotiation cases, and 80/80 shell-completion cases); wrapped full `golangci-lint run --timeout=15m ./...` (0 issues); strict MkDocs build in `python:3.14-alpine`; and wrapped `make build DOCKER_TIMEOUT=1800 DOCKER_MEM=16g DOCKER_CPUS=8` (server and client for all eight required OS/architecture pairs). The first build attempt reached the Makefile's 600-second container timeout and exited 124; the same build passed with the corrected 1800-second limit.
+- [x] AI.md was not modified; current SHA-256: `99efdba908b6102bc2877dc613a581c2edb65d13a32d8812b04a492c1b2cbff2`.
+- [ ] The full current PART-by-PART implementation/docs/server-page audit and native GUI interaction on a supported desktop display remain open in `TODO.AI.md`.
+
 ## Verification Update: 2026-12-24 (AI tool rules)
 
 - [x] Regenerated all 52 Claude, Cursor, Windsurf, and generic AI rule summaries against AI.md SHA-256 `8de81aeb254b75cc1c1a11781d608fc351345251e9d02537c72aaa369b00f77c`, and refreshed the 13 Aider convention sections and generic AI memory. Added the current I2P build/runtime rule and CLI audit-log destination to the applicable summaries.

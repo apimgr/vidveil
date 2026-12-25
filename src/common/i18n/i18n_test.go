@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"regexp"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 )
@@ -48,6 +49,15 @@ func TestHelpFAQRecentSearchJavascriptCopy(t *testing.T) {
 	want := "Search and preferences work without JavaScript. Recent searches are stored in this browser and require JavaScript."
 	if got != want {
 		t.Fatalf("help FAQ JavaScript copy = %q, want %q", got, want)
+	}
+}
+
+func TestRootCLIHelpIdentifiesScreenReaderPath(t *testing.T) {
+	got := newTranslator().Translate("en", "cli.help.root")
+	for _, want := range []string{"For screen-reader access, run a CLI command", "the full-screen TUI is not a screen-reader interface"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("root CLI help is missing %q", want)
+		}
 	}
 }
 

@@ -7,7 +7,7 @@ alwaysApply: true
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 150fb338b490333332ace3118fbe09bb072765b34aecb10fbd87cd1d9e258415 on 2026-12-24. -->
+<!-- Refreshed against AI.md SHA-256 8de81aeb254b75cc1c1a11781d608fc351345251e9d02537c72aaa369b00f77c on 2026-12-24. -->
 
 ## CRITICAL - NEVER DO
 - Return raw internal errors, secrets, tokens, paths, or unsafe diagnostics to callers or logs.
@@ -25,7 +25,7 @@ alwaysApply: true
 - Enforce ownership on every private resource operation and apply the authentication/authorization rules from PART 11.
 - Protect secrets at rest, redact sensitive fields, audit security-sensitive operations, and apply required security/privacy headers.
 - Keep security-report `credit_name` plaintext because the disclosed thanks page publishes it; enforce the same 100 trimmed Unicode-character limit for real names and handles across forms, API validation, and storage.
-- Provide the required app-scoped Tor hidden service, with best-effort lifecycle and non-blocking integration; enable I2P by default only in an application container and keep its SAM address empty unless configured.
+- Keep Tor support required with its specified runtime activation; keep I2P support required in code, images, and tests, activate it only when `i2p.enabled` is true and a provider is found, default it off on bare metal and VMs and on in application containers, and leave its SAM address empty unless configured.
 - Keep remote Loki/syslog delivery optional, asynchronous, bounded, and secret-redacted; queue overflow drops the newest event and warns locally without forwarding the warning.
 - Forward access/server/error/audit/security events by default; debug forwarding is disabled unless each Loki or syslog sink independently enables `forward_debug`, and only while debug events are being produced. Mode/debug flags alone never enable forwarding.
 - Derive the audit anchor as `{stem}.anchor` beside the configured audit filename, with `{stem}` formed by removing its extension; filename changes start a separate chain.

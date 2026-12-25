@@ -2,6 +2,11 @@
 
 Started: 2026-12-02
 
+## Verification Update: 2026-12-24 (AI tool rules)
+
+- [x] Regenerated all 52 Claude, Cursor, Windsurf, and generic AI rule summaries against AI.md SHA-256 `8de81aeb254b75cc1c1a11781d608fc351345251e9d02537c72aaa369b00f77c`, and refreshed the 13 Aider convention sections and generic AI memory. Added the current I2P build/runtime rule and CLI audit-log destination to the applicable summaries.
+- [x] Verified the old AI.md fingerprint is absent from all generated rule sets and that every summary has the current fingerprint. The full PART-by-PART implementation/docs/server-page audit and native GUI interaction remain open in `TODO.AI.md`.
+
 ## Verification Update: 2026-12-24 (PART 1 readability and current spec)
 
 - [x] PART 1 readability: extracted helpers from the five production functions that exceeded the approximately 50-line limit. A Go AST scan of production code now reports zero functions over 50 lines.

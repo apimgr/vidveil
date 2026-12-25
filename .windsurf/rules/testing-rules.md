@@ -7,7 +7,7 @@ description: "Testing Rules (PART 28, 29, 30)"
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 150fb338b490333332ace3118fbe09bb072765b34aecb10fbd87cd1d9e258415 on 2026-12-24. -->
+<!-- Refreshed against AI.md SHA-256 8de81aeb254b75cc1c1a11781d608fc351345251e9d02537c72aaa369b00f77c on 2026-12-24. -->
 
 ## CRITICAL - NEVER DO
 - Keep test data, output, config, and runtime state out of the checkout and bare `/tmp`.

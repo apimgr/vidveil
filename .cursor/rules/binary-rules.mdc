@@ -7,7 +7,7 @@ alwaysApply: true
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 150fb338b490333332ace3118fbe09bb072765b34aecb10fbd87cd1d9e258415 on 2026-12-24. -->
+<!-- Refreshed against AI.md SHA-256 8de81aeb254b75cc1c1a11781d608fc351345251e9d02537c72aaa369b00f77c on 2026-12-24. -->
 
 ## CRITICAL - NEVER DO
 - Enable CGO or ship a dynamically linked application binary.
@@ -24,6 +24,7 @@ alwaysApply: true
 - User-selected `--config` and `logging.file` paths may be external; never escalate, change their ownership/mode, or create external parent directories. External config paths must already exist and are read-only.
 - The companion CLI always accepts `--server` for the server URL; an embedded official site supplies only the default.
 - Send CLI errors to stderr, preserving stdout for normal output and machine-readable responses.
+- Write CLI audit events to the configured `log.file` (default `{log_dir}/cli.log`) and stderr; never send them to the server audit log.
 - Keep runtime update sources, checksum verification, and replacement behavior aligned with AI.md.
 - Encode every user-controlled CLI URL component by path segment or query-value rules; do not interpolate raw input into request URLs.
 - Keep the canonical client `--output` formats to `json`, `table`, and `plain`.

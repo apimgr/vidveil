@@ -457,9 +457,27 @@ func ValidateTemplate(content string) error {
 // DryRunTemplates validates every built-in template and override, then renders previews.
 func (s *EmailService) DryRunTemplates() ([]TemplatePreview, []error) {
 	previews := make([]TemplatePreview, 0)
-	errors := make([]error, 0)
+	validationErrors := make([]error, 0)
 	sample := s.getGlobalVars()
-	for key, value := range map[string]string{
+	for key, value := range dryRunTemplateVars() {
+		sample[key] = value
+	}
+	for _, name := range s.GetTemplateList() {
+		for key, value := range s.localizedTemplateVars(name) {
+			sample[key] = value
+		}
+		preview, err := s.dryRunTemplate(name, sample)
+		if err != nil {
+			validationErrors = append(validationErrors, fmt.Errorf("%s: %w", name, err))
+			continue
+		}
+		previews = append(previews, preview)
+	}
+	return previews, validationErrors
+}
+
+func dryRunTemplateVars() map[string]string {
+	return map[string]string{
 		"ip": "192.168.1.100", "event": "Sample security event", "details": "Sample details", "filename": "backup.tar.gz", "size": "1.2 MB",
 		"certificate_domain": "example.com", "expires_in": "7", "expiry_date": "2030-01-01", "valid_until": "2031-01-01", "task_name": "sample_task",
 		"next_run": "2030-01-02T03:04:05Z", "next_retry": "2030-01-02T03:04:05Z", "hostname": "server.example.com", "version": "1.2.3", "mode": "production", "reason": "signal",
@@ -468,51 +486,50 @@ func (s *EmailService) DryRunTemplates() ([]TemplatePreview, []error) {
 		"current_version": "1.2.2", "new_version": "1.2.3", "channel": "stable", "previous_version": "1.2.2", "tracking_id": "sec_0123456789abcdef",
 		"severity": "medium", "component": "API", "endpoint": "/api/v1/search", "summary": "Sample report", "report_status_url": "https://example.com/status",
 		"status_subject": "Security Report Status - Vidveil", "status_message": "The report status changed.", "status_page_notice": "The status page displays only the triage state and never reveals report content.", "status": "triaged", "cve_line": "Assigned CVE: CVE-2026-1234", "ack_intro": "Your report was received.", "status_url": "https://example.com/status", "status_url_label": "Status URL:", "tracking_id_label": "Tracking ID:", "status_label": "Status:",
-	} {
-		sample[key] = value
 	}
-	for _, name := range s.GetTemplateList() {
-		for key, value := range s.localizedTemplateVars(name) {
-			sample[key] = value
-		}
-		content, err := os.ReadFile(filepath.Join(s.templateDir, name+".txt"))
-		if err != nil {
-			content, err = emailtemplates.Files.ReadFile(name + ".txt")
-		}
-		if err != nil {
-			errors = append(errors, fmt.Errorf("%s: %w", name, err))
-			continue
-		}
-		if err := ValidateTemplate(string(content)); err != nil {
-			errors = append(errors, fmt.Errorf("%s: %w", name, err))
-			continue
-		}
-		subject, body := s.parseTemplate(string(content))
-		previewSubject := s.applyVars(subject, sample)
-		previewBody := s.applyVars(body, sample)
-		globalVars := s.getGlobalVars()
-		previewSubject = s.applyVars(previewSubject, globalVars)
-		previewBody = s.applyVars(previewBody, globalVars)
-		if templateVariablePattern.MatchString(previewSubject) || templateVariablePattern.MatchString(previewBody) {
-			errors = append(errors, fmt.Errorf("%s: dry-run left an unresolved template variable", name))
-			continue
-		}
-		noEventVars := make(map[string]string, len(globalVars))
-		for key, value := range globalVars {
-			noEventVars[key] = value
-		}
-		for key, value := range s.localizedTemplateVars(name) {
-			noEventVars[key] = s.applyVars(value, noEventVars)
-		}
-		noEventSubject := s.applyVars(subject, noEventVars)
-		noEventBody := s.applyVars(body, noEventVars)
-		if templateVariablePattern.MatchString(noEventSubject) || templateVariablePattern.MatchString(noEventBody) {
-			errors = append(errors, fmt.Errorf("%s: no-event dry-run left an unresolved template variable", name))
-			continue
-		}
-		previews = append(previews, TemplatePreview{Name: name, Subject: previewSubject, Body: previewBody})
+
+}
+
+func (s *EmailService) dryRunTemplate(name string, sample map[string]string) (TemplatePreview, error) {
+	content, err := os.ReadFile(filepath.Join(s.templateDir, name+".txt"))
+	if err != nil {
+		content, err = emailtemplates.Files.ReadFile(name + ".txt")
 	}
-	return previews, errors
+	if err != nil {
+		return TemplatePreview{}, err
+	}
+	if err := ValidateTemplate(string(content)); err != nil {
+		return TemplatePreview{}, err
+	}
+	subject, body := s.parseTemplate(string(content))
+	previewSubject := s.applyVars(subject, sample)
+	previewBody := s.applyVars(body, sample)
+	globalVars := s.getGlobalVars()
+	previewSubject = s.applyVars(previewSubject, globalVars)
+	previewBody = s.applyVars(previewBody, globalVars)
+	if templateVariablePattern.MatchString(previewSubject) || templateVariablePattern.MatchString(previewBody) {
+		return TemplatePreview{}, fmt.Errorf("dry-run left an unresolved template variable")
+	}
+	if err := validateNoEventTemplate(subject, body, globalVars, s.localizedTemplateVars(name), s.applyVars); err != nil {
+		return TemplatePreview{}, err
+	}
+	return TemplatePreview{Name: name, Subject: previewSubject, Body: previewBody}, nil
+}
+
+func validateNoEventTemplate(subject, body string, globalVars map[string]string, localizedVars map[string]string, applyVars func(string, map[string]string) string) error {
+	noEventVars := make(map[string]string, len(globalVars))
+	for key, value := range globalVars {
+		noEventVars[key] = value
+	}
+	for key, value := range localizedVars {
+		noEventVars[key] = applyVars(value, noEventVars)
+	}
+	noEventSubject := applyVars(subject, noEventVars)
+	noEventBody := applyVars(body, noEventVars)
+	if templateVariablePattern.MatchString(noEventSubject) || templateVariablePattern.MatchString(noEventBody) {
+		return fmt.Errorf("no-event dry-run left an unresolved template variable")
+	}
+	return nil
 }
 
 // parseTemplate extracts subject and body from template

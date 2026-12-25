@@ -276,61 +276,76 @@ func (s *CVEService) updateNVD(ctx context.Context) error {
 		return err
 	}
 	appliedHash, _ := os.ReadFile(filepath.Join(s.dataDir, ".modified.sha256"))
-	currentYear := time.Now().UTC().Year()
-	if state.lastUpdate.IsZero() {
-		for year := 2002; year <= currentYear; year++ {
-			name := strconv.Itoa(year)
-			meta, err := s.readNVDFeedMeta(ctx, client, base, name)
-			if err != nil {
-				return err
-			}
-			if err := s.ensureNVDFeed(ctx, client, base, feedsDir, name, meta); err != nil {
-				return err
-			}
-		}
-		if err := s.ensureNVDFeed(ctx, client, base, feedsDir, "modified", modifiedMeta); err != nil {
-			return err
-		}
-		state.records = make(map[string]json.RawMessage)
-		for year := 2002; year <= currentYear; year++ {
-			if err := s.mergeNVDFeed(filepath.Join(feedsDir, strconv.Itoa(year)+".json.gz"), state.records, &skipped); err != nil {
-				return err
-			}
-		}
-		if err := s.mergeNVDFeed(filepath.Join(feedsDir, "modified.json.gz"), state.records, &skipped); err != nil {
-			return err
-		}
-	} else if strings.TrimSpace(string(appliedHash)) != modifiedMeta.SHA256 || time.Since(state.lastUpdate) > 7*24*time.Hour {
-		gapRecovery := time.Since(state.lastUpdate) > 7*24*time.Hour
-		if gapRecovery {
-			state.records = make(map[string]json.RawMessage)
-			for year := 2002; year <= currentYear; year++ {
-				name := strconv.Itoa(year)
-				meta, err := s.readNVDFeedMeta(ctx, client, base, name)
-				if err != nil {
-					return err
-				}
-				if err := s.ensureNVDFeed(ctx, client, base, feedsDir, name, meta); err != nil {
-					return err
-				}
-			}
-			for year := 2002; year <= currentYear; year++ {
-				if err := s.mergeNVDFeed(filepath.Join(feedsDir, strconv.Itoa(year)+".json.gz"), state.records, &skipped); err != nil {
-					return err
-				}
-			}
-		}
-		if err := s.ensureNVDFeed(ctx, client, base, feedsDir, "modified", modifiedMeta); err != nil {
-			return err
-		}
-		if err := s.mergeNVDFeed(filepath.Join(feedsDir, "modified.json.gz"), state.records, &skipped); err != nil {
-			return err
-		}
-	} else {
+	if nvdUpdateIsCurrent(state.lastUpdate, appliedHash, modifiedMeta.SHA256) {
 		return nil
 	}
-	if err := s.persistNVDUpdate(filename, time.Now().UTC(), state, modifiedMeta.SHA256, &skipped); err != nil {
+	if err := s.applyNVDUpdate(ctx, client, base, feedsDir, filename, modifiedMeta, &state, &skipped); err != nil {
 		return err
+	}
+	return nil
+}
+
+func nvdUpdateIsCurrent(lastUpdate time.Time, appliedHash []byte, modifiedHash string) bool {
+	return !lastUpdate.IsZero() && strings.TrimSpace(string(appliedHash)) == modifiedHash && time.Since(lastUpdate) <= 7*24*time.Hour
+}
+
+func (s *CVEService) applyNVDUpdate(ctx context.Context, client *http.Client, base *url.URL, feedsDir, filename string, modifiedMeta nvdFeedMeta, state *nvdUpdateState, skipped *nvdSkippedRecords) error {
+	currentYear := time.Now().UTC().Year()
+	initialImport := state.lastUpdate.IsZero()
+	if initialImport {
+		state.records = make(map[string]json.RawMessage)
+		if err := s.ensureNVDYearFeeds(ctx, client, base, feedsDir, currentYear); err != nil {
+			return err
+		}
+		if err := s.ensureNVDFeed(ctx, client, base, feedsDir, "modified", modifiedMeta); err != nil {
+			return err
+		}
+		if err := s.mergeNVDYearFeeds(feedsDir, currentYear, state.records, skipped); err != nil {
+			return err
+		}
+	} else if time.Since(state.lastUpdate) > 7*24*time.Hour {
+		state.records = make(map[string]json.RawMessage)
+		if err := s.ensureNVDYearFeeds(ctx, client, base, feedsDir, currentYear); err != nil {
+			return err
+		}
+		if err := s.mergeNVDYearFeeds(feedsDir, currentYear, state.records, skipped); err != nil {
+			return err
+		}
+	}
+	if !initialImport {
+		if err := s.ensureNVDFeed(ctx, client, base, feedsDir, "modified", modifiedMeta); err != nil {
+			return err
+		}
+	}
+	if err := s.mergeNVDFeed(filepath.Join(feedsDir, "modified.json.gz"), state.records, skipped); err != nil {
+		return err
+	}
+	if err := s.persistNVDUpdate(filename, time.Now().UTC(), *state, modifiedMeta.SHA256, skipped); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (s *CVEService) ensureNVDYearFeeds(ctx context.Context, client *http.Client, base *url.URL, feedsDir string, currentYear int) error {
+	for year := 2002; year <= currentYear; year++ {
+		name := strconv.Itoa(year)
+		meta, err := s.readNVDFeedMeta(ctx, client, base, name)
+		if err != nil {
+			return err
+		}
+		if err := s.ensureNVDFeed(ctx, client, base, feedsDir, name, meta); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *CVEService) mergeNVDYearFeeds(feedsDir string, currentYear int, records map[string]json.RawMessage, skipped *nvdSkippedRecords) error {
+	for year := 2002; year <= currentYear; year++ {
+		filename := filepath.Join(feedsDir, strconv.Itoa(year)+".json.gz")
+		if err := s.mergeNVDFeed(filename, records, skipped); err != nil {
+			return err
+		}
 	}
 	return nil
 }

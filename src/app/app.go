@@ -230,25 +230,52 @@ func maintenanceDiagnostic(databaseErr, fileWriteErr error) string {
 }
 
 func applySchedulerConfig(sched *scheduler.Scheduler, appConfig *config.AppConfig, logger *logging.AppLogger) error {
-	if zone := appConfig.Server.Schedule.Timezone; zone != "" {
-		if err := sched.SetTimezone(zone); err != nil {
-			logger.Warn("invalid scheduler.timezone; using America/New_York", map[string]interface{}{"key": "scheduler.timezone", "value": zone, "default": "America/New_York", "error": err.Error()})
-			if fallbackErr := sched.SetTimezone("America/New_York"); fallbackErr != nil {
-				logger.Warn("America/New_York scheduler timezone unavailable; using UTC", map[string]interface{}{"key": "scheduler.timezone", "default": "UTC", "error": fallbackErr.Error()})
-				_ = sched.SetTimezone("UTC")
-			}
-		}
-	}
-	if window := appConfig.Server.Schedule.CatchUpWindow; window != "" {
-		if duration, err := time.ParseDuration(window); err == nil {
-			sched.SetCatchUpWindow(duration)
-		} else {
-			logger.Warn("invalid scheduler.catch_up_window; retaining current value", map[string]interface{}{"key": "scheduler.catch_up_window", "value": window, "error": err.Error()})
-		}
-	}
+	applySchedulerTimezone(sched, appConfig.Server.Schedule.Timezone, logger)
+	applySchedulerCatchUpWindow(sched, appConfig.Server.Schedule.CatchUpWindow, logger)
 	if appConfig.Server.Schedule.Tasks == nil {
 		appConfig.Server.Schedule.Tasks = make(map[string]config.ScheduleTaskConfig)
 	}
+	updatedRandomSchedules, err := randomizeDefaultSchedulerTasks(appConfig)
+	if err != nil {
+		return err
+	}
+	if updatedRandomSchedules {
+		persistRandomizedSchedulerTasks(appConfig, logger)
+	}
+	for id, taskConfig := range appConfig.Server.Schedule.Tasks {
+		applySchedulerTaskConfig(sched, appConfig, logger, id, taskConfig)
+	}
+	return nil
+}
+
+func applySchedulerTimezone(sched *scheduler.Scheduler, zone string, logger *logging.AppLogger) {
+	if zone == "" {
+		return
+	}
+	if err := sched.SetTimezone(zone); err == nil {
+		return
+	} else {
+		logger.Warn("invalid scheduler.timezone; using America/New_York", map[string]interface{}{"key": "scheduler.timezone", "value": zone, "default": "America/New_York", "error": err.Error()})
+	}
+	if fallbackErr := sched.SetTimezone("America/New_York"); fallbackErr != nil {
+		logger.Warn("America/New_York scheduler timezone unavailable; using UTC", map[string]interface{}{"key": "scheduler.timezone", "default": "UTC", "error": fallbackErr.Error()})
+		_ = sched.SetTimezone("UTC")
+	}
+}
+
+func applySchedulerCatchUpWindow(sched *scheduler.Scheduler, window string, logger *logging.AppLogger) {
+	if window == "" {
+		return
+	}
+	duration, err := time.ParseDuration(window)
+	if err != nil {
+		logger.Warn("invalid scheduler.catch_up_window; retaining current value", map[string]interface{}{"key": "scheduler.catch_up_window", "value": window, "error": err.Error()})
+		return
+	}
+	sched.SetCatchUpWindow(duration)
+}
+
+func randomizeDefaultSchedulerTasks(appConfig *config.AppConfig) (bool, error) {
 	updatedRandomSchedules := false
 	randomDefaults := map[string]string{
 		"geoip_update":     "0 3 * * 0",
@@ -263,7 +290,7 @@ func applySchedulerConfig(sched *scheduler.Scheduler, appConfig *config.AppConfi
 		}
 		minute, err := rand.Int(rand.Reader, big.NewInt(180))
 		if err != nil {
-			return fmt.Errorf("generate randomized schedule for %s: %w", id, err)
+			return false, fmt.Errorf("generate randomized schedule for %s: %w", id, err)
 		}
 		totalMinutes := int(minute.Int64())
 		hour := 3 + totalMinutes/60
@@ -276,21 +303,19 @@ func applySchedulerConfig(sched *scheduler.Scheduler, appConfig *config.AppConfi
 		appConfig.Server.Schedule.Tasks[id] = taskConfig
 		updatedRandomSchedules = true
 	}
-	if updatedRandomSchedules {
-		if appConfig.Runtime.ConfigPath == "" {
-			if logger != nil {
-				logger.Warn("cannot persist randomized scheduler schedules without a configuration path; using them for this run", map[string]interface{}{})
-			}
-		} else if err := config.SaveAppConfig(appConfig, appConfig.Runtime.ConfigPath); err != nil {
-			if logger != nil {
-				logger.Warn("cannot persist randomized scheduler schedules; using them for this run", map[string]interface{}{"error": err.Error()})
-			}
+	return updatedRandomSchedules, nil
+}
+
+func persistRandomizedSchedulerTasks(appConfig *config.AppConfig, logger *logging.AppLogger) {
+	if appConfig.Runtime.ConfigPath == "" {
+		if logger != nil {
+			logger.Warn("cannot persist randomized scheduler schedules without a configuration path; using them for this run", map[string]interface{}{})
 		}
+		return
 	}
-	for id, taskConfig := range appConfig.Server.Schedule.Tasks {
-		applySchedulerTaskConfig(sched, appConfig, logger, id, taskConfig)
+	if err := config.SaveAppConfig(appConfig, appConfig.Runtime.ConfigPath); err != nil && logger != nil {
+		logger.Warn("cannot persist randomized scheduler schedules; using them for this run", map[string]interface{}{"error": err.Error()})
 	}
-	return nil
 }
 
 func applySchedulerTaskConfig(sched *scheduler.Scheduler, appConfig *config.AppConfig, logger *logging.AppLogger, id string, taskConfig config.ScheduleTaskConfig) {

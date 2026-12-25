@@ -103,87 +103,118 @@ func sanitizeReflect(value reflect.Value, key string, production bool) reflect.V
 	}
 	switch value.Kind() {
 	case reflect.Interface:
-		if value.IsNil() {
-			return reflect.Zero(value.Type())
-		}
-		child := sanitizeReflect(value.Elem(), key, production)
-		result := reflect.New(value.Type()).Elem()
-		result.Set(child)
-		return result
+		return sanitizeReflectInterface(value, key, production)
 	case reflect.Pointer:
-		if value.IsNil() {
-			return reflect.Zero(value.Type())
-		}
-		child := sanitizeReflect(value.Elem(), key, production)
-		result := reflect.New(value.Type().Elem())
-		result.Elem().Set(child)
-		return result
+		return sanitizeReflectPointer(value, key, production)
 	case reflect.String:
 		result := reflect.New(value.Type()).Elem()
 		result.SetString(sanitizeString(key, value.String()))
 		return result
 	case reflect.Map:
-		if value.IsNil() {
-			return reflect.Zero(value.Type())
-		}
-		result := reflect.MakeMapWithSize(value.Type(), value.Len())
-		iterator := value.MapRange()
-		for iterator.Next() {
-			mapKey := iterator.Key()
-			fieldName := ""
-			if mapKey.Kind() == reflect.String {
-				fieldName = mapKey.String()
-				if production && isDevOnlyField(fieldName) {
-					continue
-				}
-			}
-			child := sanitizeReflect(iterator.Value(), fieldName, production)
-			result.SetMapIndex(mapKey, child)
-		}
-		return result
+		return sanitizeReflectMap(value, production)
 	case reflect.Slice:
-		if value.IsNil() {
-			return reflect.Zero(value.Type())
-		}
-		result := reflect.MakeSlice(value.Type(), value.Len(), value.Len())
-		for index := 0; index < value.Len(); index++ {
-			result.Index(index).Set(sanitizeReflect(value.Index(index), key, production))
-		}
-		return result
+		return sanitizeReflectSlice(value, key, production)
 	case reflect.Array:
-		result := reflect.New(value.Type()).Elem()
-		for index := 0; index < value.Len(); index++ {
-			result.Index(index).Set(sanitizeReflect(value.Index(index), key, production))
-		}
-		return result
+		return sanitizeReflectArray(value, key, production)
 	case reflect.Struct:
-		result := reflect.New(value.Type()).Elem()
-		result.Set(value)
-		for index := 0; index < value.NumField(); index++ {
-			field := value.Type().Field(index)
-			if field.PkgPath != "" || !result.Field(index).CanSet() {
-				continue
-			}
-			name := field.Name
-			if tag := field.Tag.Get("json"); tag != "" {
-				tagName := strings.Split(tag, ",")[0]
-				if tagName == "-" {
-					continue
-				}
-				if tagName != "" {
-					name = tagName
-				}
-			}
-			if production && (field.Tag.Get("dev_only") == "true" || isDevOnlyField(name)) {
-				result.Field(index).Set(reflect.Zero(result.Field(index).Type()))
-				continue
-			}
-			result.Field(index).Set(sanitizeReflect(value.Field(index), name, production))
-		}
-		return result
+		return sanitizeReflectStruct(value, production)
 	default:
 		return value
 	}
+}
+
+func sanitizeReflectInterface(value reflect.Value, key string, production bool) reflect.Value {
+	if value.IsNil() {
+		return reflect.Zero(value.Type())
+	}
+	result := reflect.New(value.Type()).Elem()
+	result.Set(sanitizeReflect(value.Elem(), key, production))
+	return result
+}
+
+func sanitizeReflectPointer(value reflect.Value, key string, production bool) reflect.Value {
+	if value.IsNil() {
+		return reflect.Zero(value.Type())
+	}
+	result := reflect.New(value.Type().Elem())
+	result.Elem().Set(sanitizeReflect(value.Elem(), key, production))
+	return result
+}
+
+func sanitizeReflectMap(value reflect.Value, production bool) reflect.Value {
+	if value.IsNil() {
+		return reflect.Zero(value.Type())
+	}
+	result := reflect.MakeMapWithSize(value.Type(), value.Len())
+	iterator := value.MapRange()
+	for iterator.Next() {
+		mapKey := iterator.Key()
+		fieldName := ""
+		if mapKey.Kind() == reflect.String {
+			fieldName = mapKey.String()
+			if production && isDevOnlyField(fieldName) {
+				continue
+			}
+		}
+		result.SetMapIndex(mapKey, sanitizeReflect(iterator.Value(), fieldName, production))
+	}
+	return result
+}
+
+func sanitizeReflectSlice(value reflect.Value, key string, production bool) reflect.Value {
+	if value.IsNil() {
+		return reflect.Zero(value.Type())
+	}
+	result := reflect.MakeSlice(value.Type(), value.Len(), value.Len())
+	for index := 0; index < value.Len(); index++ {
+		result.Index(index).Set(sanitizeReflect(value.Index(index), key, production))
+	}
+	return result
+}
+
+func sanitizeReflectArray(value reflect.Value, key string, production bool) reflect.Value {
+	result := reflect.New(value.Type()).Elem()
+	for index := 0; index < value.Len(); index++ {
+		result.Index(index).Set(sanitizeReflect(value.Index(index), key, production))
+	}
+	return result
+}
+
+func sanitizeReflectStruct(value reflect.Value, production bool) reflect.Value {
+	result := reflect.New(value.Type()).Elem()
+	result.Set(value)
+	for index := 0; index < value.NumField(); index++ {
+		field := value.Type().Field(index)
+		if field.PkgPath != "" || !result.Field(index).CanSet() {
+			continue
+		}
+		name, skip := sanitizeReflectFieldName(field)
+		if skip {
+			continue
+		}
+		if production && (field.Tag.Get("dev_only") == "true" || isDevOnlyField(name)) {
+			result.Field(index).Set(reflect.Zero(result.Field(index).Type()))
+			continue
+		}
+		result.Field(index).Set(sanitizeReflect(value.Field(index), name, production))
+	}
+	return result
+}
+
+func sanitizeReflectFieldName(field reflect.StructField) (string, bool) {
+	name := field.Name
+	tag := field.Tag.Get("json")
+	if tag == "" {
+		return name, false
+	}
+	tagName := strings.Split(tag, ",")[0]
+	if tagName == "-" {
+		return "", true
+	}
+	if tagName != "" {
+		name = tagName
+	}
+	return name, false
 }
 
 func isDevOnlyField(name string) bool {

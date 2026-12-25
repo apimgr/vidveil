@@ -111,6 +111,10 @@ func parseCertbotRFC2136(contents string) (map[string]string, error) {
 	if err := scanner.Err(); err != nil {
 		return nil, fmt.Errorf("invalid")
 	}
+	return certbotRFC2136Credentials(values)
+}
+
+func certbotRFC2136Credentials(values map[string]string) (map[string]string, error) {
 	for _, required := range []string{"dns_rfc2136_server", "dns_rfc2136_name", "dns_rfc2136_secret"} {
 		if strings.TrimSpace(values[required]) == "" {
 			return nil, fmt.Errorf("missing_entry")
@@ -127,6 +131,19 @@ func parseCertbotRFC2136(contents string) (map[string]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	nameserver, err := certbotRFC2136Nameserver(values)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]string{
+		"DNSUPDATE_TSIG_KEY":       values["dns_rfc2136_name"],
+		"DNSUPDATE_TSIG_SECRET":    values["dns_rfc2136_secret"],
+		"DNSUPDATE_TSIG_ALGORITHM": algorithm,
+		"DNSUPDATE_NAMESERVER":     nameserver,
+	}, nil
+}
+
+func certbotRFC2136Nameserver(values map[string]string) (string, error) {
 	server := values["dns_rfc2136_server"]
 	port := values["dns_rfc2136_port"]
 	if port == "" {
@@ -135,15 +152,9 @@ func parseCertbotRFC2136(contents string) (map[string]string, error) {
 	portNumber, err := strconv.Atoi(port)
 	host := strings.Trim(server, "[]")
 	if err != nil || portNumber < 1 || portNumber > 65535 || host == "" {
-		return nil, fmt.Errorf("invalid")
+		return "", fmt.Errorf("invalid")
 	}
-	nameserver := net.JoinHostPort(host, port)
-	return map[string]string{
-		"DNSUPDATE_TSIG_KEY":       values["dns_rfc2136_name"],
-		"DNSUPDATE_TSIG_SECRET":    values["dns_rfc2136_secret"],
-		"DNSUPDATE_TSIG_ALGORITHM": algorithm,
-		"DNSUPDATE_NAMESERVER":     nameserver,
-	}, nil
+	return net.JoinHostPort(host, port), nil
 }
 
 func normalizeTSIGAlgorithm(value string) (string, error) {

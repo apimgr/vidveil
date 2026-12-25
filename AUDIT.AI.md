@@ -2,6 +2,13 @@
 
 Started: 2026-12-02
 
+## Verification Update: 2026-12-24 (PART 1 readability and current spec)
+
+- [x] PART 1 readability: extracted helpers from the five production functions that exceeded the approximately 50-line limit. A Go AST scan of production code now reports zero functions over 50 lines.
+- [x] Current-tree verification passed: wrapped full `make test DOCKER_TIMEOUT=14400 DOCKER_CPUS=4` (including coverage, staticcheck, govulncheck, runtime integration, 152/152 content-negotiation checks, and 80/80 shell-completion checks); wrapped full `golangci-lint run --timeout=15m ./...` (0 issues); and `make build DOCKER_TIMEOUT=540 DOCKER_MEM=16g DOCKER_CPUS=8` (server and client for all eight required OS/architecture pairs).
+- [x] AI.md remains read-only at SHA-256 `8de81aeb254b75cc1c1a11781d608fc351345251e9d02537c72aaa369b00f77c`. The current I2P required-build/code/image/test rule and CLI audit-log destination rule remain implemented. IDEA.md is unchanged because this batch only decomposes implementation functions and changes no product behavior or project variables.
+- [ ] Full current PART-by-PART implementation/docs/server-page audit and native GUI interaction remain open in `TODO.AI.md`.
+
 ## Verification Update: 2026-12-24 (PART 13 and current spec)
 
 - [x] PART 13 API plain-text health output now includes `db_type` and `db_locality` after `mode`; the regression test checks both values and canonical field order. The change is committed and pushed as `95b2e47832a48ef5cbf2864f9c54e5744835f5de`.

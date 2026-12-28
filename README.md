@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/apimgr/vidveil/actions/workflows/ci.yml/badge.svg)](https://github.com/apimgr/vidveil/actions/workflows/ci.yml)
 [![GitHub release](https://img.shields.io/github/v/release/apimgr/vidveil)](https://github.com/apimgr/vidveil/releases)
-[![License](https://img.shields.io/github/license/apimgr/vidveil)](LICENSE.md)
+[![License](https://img.shields.io/badge/license-MIT%20source%20%7C%20GPL--3.0%20binaries-blue.svg)](LICENSE.md)
 [![Docs](https://readthedocs.org/projects/vidveil/badge/?version=latest)](https://vidveil.readthedocs.io/)
 
 ## About
@@ -441,6 +441,7 @@ the matching `go/release/` directory under the same project temp root.
 ./tests/docker.sh       # Quick Docker binary checks
 ./tests/incus.sh [systemd|openrc|all] # Full suite; defaults to both init systems
 ./tests/e2e.sh          # On-demand browser suite
+./tests/database_compatibility.sh # Manual cross-driver and date-range checks
 ```
 
 `tests/docker.sh` builds and runs the server and CLI, checks content negotiation,
@@ -450,6 +451,8 @@ checks Tor and I2P health in the application container. It reports `SKIP: no
 outbound network` when overlay bootstrap cannot be verified; set
 `REQUIRE_OVERLAY=1` to require both overlays to become healthy. The shipped
 image is checked after `make docker` and in CI.
+The manual database compatibility suite requires protected DSNs for libSQL,
+PostgreSQL, MySQL, and MSSQL; scheduled CI runs it weekly.
 
 Set `E2E_TEST_FILTER=TestName` before `tests/e2e.sh` to run one matching
 browser test.
@@ -486,4 +489,4 @@ By using this software, you acknowledge that you have read and understood this d
 
 ## License
 
-MIT License - see [LICENSE.md](LICENSE.md)
+Source code: MIT. Built binaries and images: GPL-3.0-or-later. See [LICENSE.md](LICENSE.md).

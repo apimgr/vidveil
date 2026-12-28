@@ -6,8 +6,14 @@ also accepts POST and query-only GET requests. GET parameters are `query`,
 optional JSON `variables`, and optional `operationName`. A GET without `query`
 returns HTTP 422 with
 `Content-Type: application/graphql-response+json` and the JSON error
-`{"errors":[{"message":"Missing required query parameter: query"}]}`; the
-response has no `data` field.
+`{"errors":[{"message":"Missing required query parameter: query","extensions":{"code":"VALIDATION_FAILED","status":422}}]}`;
+the message is translated for the request language and the response has no
+`data` field. Other malformed GraphQL-over-HTTP requests use the same response
+map with an appropriate HTTP status and an `extensions` object containing the
+error code and status. GraphQL validation and execution errors use HTTP 200;
+their messages are translated, and `extensions` contains the validation or
+resolver code plus the HTTP status. Resolver errors preserve their REST error
+code and status.
 
 GraphQL is query-only. The read-only `POST /api/v1/search/batch` operation is
 available as a GraphQL query. Binary media streams, internal metrics,

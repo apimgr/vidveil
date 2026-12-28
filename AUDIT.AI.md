@@ -2,6 +2,18 @@
 
 Started: 2026-12-02
 
+## Verification Update: 2026-12-28 (AI rule summary fingerprint sync)
+
+- [ ] Current AI.md SHA-256 is `734f057011281af77d2da67cb0437cfd5e1cc0efd6d90cacfeff75ad079921ce`. Updated the stale fingerprint and refresh date in all 53 generated rule-summary files across Claude, Cursor, Windsurf, generic AI, and Aider. The changed AI.md requirement corrected `cache.path` to `db.cache.path`; the current config docs and implementation already use `db.cache.path`. Fixed; remove this entry after the primary commit.
+- [ ] PART 2 license compliance: added the missing built-binary GPL-3.0-or-later section and all three required headings to LICENSE.md; updated README's license badge and stated source/binary licenses. Preserved existing dependency attributions. Fixed; remove this entry after the primary commit and required validation.
+- [ ] PART 26 mode wording: corrected Dockerfile.dev comments that said the `:devel` image enables debug mode. It bakes `MODE=development`; the development and test Compose files explicitly set `DEBUG=true` as well. Production Dockerfile and Compose do not set MODE or DEBUG, matching the spec. Fixed; remove this entry after the primary commit.
+- [ ] PART 2/PART 26/CI image license metadata: corrected Makefile and all five provider image pipelines (GitHub, Gitea, Forgejo, GitLab, Jenkins) from MIT to the default `GPL-3.0-or-later` for built binaries and images. Source manifests and source code remain MIT. IDEA.md has no `distribution_license` override, so the AI.md default applies. Fixed; remove this entry after the primary commit.
+- [ ] FINAL CHECKPOINT terminology: changed Makefile/help and test-script output from `host-platform`/`host` to `local-platform`/`local` where they meant the local machine. Fixed; remove this entry after the primary commit.
+- [ ] PART 30/FINAL CHECKPOINT language markup: the authenticated debug component gallery hardcoded `lang="en"` in both gallery frame and wrapper templates. It now uses the resolved request language and page direction, with a focused Arabic-language regression case. Fixed; remove this entry after the primary commit and required validation.
+- [ ] PART 14/PART 30 GraphQL errors: malformed requests and execution errors did not consistently include the required GraphQL `extensions.code`/`status`, and exposed English parser/resolver text. Request errors now use the GraphQL response map with translated messages and code/status; execution errors now use translated messages and default HTTP 200 metadata while preserving resolver REST metadata. Added regression cases and synchronized `docs/api/graphql.md`. Fixed; remove this entry after the primary commit and required validation.
+- [ ] PART 10/FINAL CHECKPOINT date-time gates: the ordinary suite has no cases for the four required signed 64-bit epoch values or schema-declared RFC 3339 text timestamp round-trips, and `tests/database_compatibility.sh` is absent. No database-compatibility scheduled workflow exists. Implementation is still pending.
+- [ ] Full current-spec audit and supported-display GUI interaction remain open in `TODO.AI.md`; this fingerprint sync does not establish project-wide compliance.
+
 ## Verification Update: 2026-12-25 (current PART 22 revision)
 
 - [x] Current AI.md SHA-256 is `88d9579e35aac1cd506d3a716e81a3d7d485a240afdff5c48f77317c6c947c90`. Its new PART 22 rules revealed and the code corrected two mismatches: the staged version selector now uses `{project_name}.new.version` with plain version text, and Unix system-service `--update yes` now records and consumes the one-shot attempt handoff. Unix attempt operations use an opened no-follow update directory.

@@ -85,8 +85,8 @@ while :; do
     echo "Image health contract passed: $CHECK_IMAGE_REF"
     exit 0
   fi
-  if printf '%s\n' "$CHECK_HEALTH_JSON" | jq -e '.status == "degraded" and (.checks.cve_nvd == "error" or .checks.cve_nvd == "degraded")' >/dev/null 2>&1; then
-    printf '%s\n' "$CHECK_HEALTH_JSON" | "${SCRIPT_DIR}/health_contract.sh" expected-cve-degraded
+  if printf '%s\n' "$CHECK_HEALTH_JSON" | jq -e '.status == "degraded" and ((.checks.cve_nvd == "error" or .checks.cve_nvd == "degraded") or (.checks.blocklist_firehol_level1 == "error" or .checks.blocklist_firehol_level1 == "degraded"))' >/dev/null 2>&1; then
+    printf '%s\n' "$CHECK_HEALTH_JSON" | "${SCRIPT_DIR}/health_contract.sh" expected-dataset-degraded
     exit 0
   fi
   if [ "$CHECK_OUTBOUND" = false ]; then

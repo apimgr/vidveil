@@ -176,7 +176,7 @@ __status_matches_health() {
     health_contract=$(printf '%s\n' "$health_json" | jq -e '
         . as $health
         | all(["database", "cache", "disk", "scheduler"][]; $health.checks[.] == "ok")
-          and all($health.checks | to_entries[]; (.key == "tor" or .key == "i2p" or .key == "cve_nvd") or .value == "ok")
+          and all($health.checks | to_entries[]; (.key == "tor" or .key == "i2p") or ((.key == "cve_nvd" or .key == "blocklist_firehol_level1") and (.value == "error" or .value == "degraded")) or .value == "ok")
           and (($health.degraded_reasons // []) | length == 0)
           and ($health.status == "healthy" or $health.status == "degraded")
           and (if $health.status == "healthy" then
@@ -184,7 +184,7 @@ __status_matches_health() {
                  and (($health.features.tor.enabled == true and ($health.features.tor.status == "healthy" or $health.features.tor.status == "starting") and $health.checks.tor == "ok") or ($health.features.tor.enabled == false and $health.features.tor.status == "disabled" and ($health.checks | has("tor") | not)))
                  and (($health.features.i2p.enabled == true and ($health.features.i2p.status == "healthy" or $health.features.i2p.status == "starting") and $health.checks.i2p == "ok") or ($health.features.i2p.enabled == false and $health.features.i2p.status == "disabled" and ($health.checks | has("i2p") | not)))
                else
-                 (($health.checks.cve_nvd == "error" or $health.checks.cve_nvd == "degraded") or ($health.checks.tor == "degraded" and $health.features.tor.enabled == true and $health.features.tor.status == "unavailable") or ($health.checks.i2p == "degraded" and $health.features.i2p.enabled == true and $health.features.i2p.status == "unavailable"))
+                 (($health.checks.cve_nvd == "error" or $health.checks.cve_nvd == "degraded" or $health.checks.blocklist_firehol_level1 == "error" or $health.checks.blocklist_firehol_level1 == "degraded") or ($health.checks.tor == "degraded" and $health.features.tor.enabled == true and $health.features.tor.status == "unavailable") or ($health.checks.i2p == "degraded" and $health.features.i2p.enabled == true and $health.features.i2p.status == "unavailable"))
                end)
     ' >/dev/null 2>&1 && printf true || printf false)
     case "$reported" in

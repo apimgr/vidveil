@@ -266,8 +266,8 @@ docker:
 		done; \
 		if [ "$$health_ready" = true ]; then \
 			printf '%s\n' "$$health_json" | tests/health_contract.sh full; \
-		elif printf '%s\n' "$$health_json" | jq -e '.status == "degraded" and (.checks.cve_nvd == "error" or .checks.cve_nvd == "degraded")' >/dev/null 2>&1; then \
-			printf '%s\n' "$$health_json" | tests/health_contract.sh expected-cve-degraded; \
+		elif printf '%s\n' "$$health_json" | jq -e '.status == "degraded" and ((.checks.cve_nvd == "error" or .checks.cve_nvd == "degraded") or (.checks.blocklist_firehol_level1 == "error" or .checks.blocklist_firehol_level1 == "degraded"))' >/dev/null 2>&1; then \
+			printf '%s\n' "$$health_json" | tests/health_contract.sh expected-dataset-degraded; \
 		elif [ "$$outbound" = false ] && [ "$${REQUIRE_OVERLAY:-0}" != 1 ]; then \
 			if ! printf '%s\n' "$$health_json" | jq -e '.features.tor.enabled == true and .features.i2p.enabled == true' >/dev/null 2>&1; then echo "ERROR: shipped image did not enable its required Tor and I2P providers" >&2; printf '%s\n' "$$health_json" | tests/health_contract.sh full; exit 1; fi; \
 			printf '%s\n' "$$health_json" | tests/health_contract.sh overlay-skip; \

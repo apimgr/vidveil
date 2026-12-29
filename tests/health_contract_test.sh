@@ -18,6 +18,7 @@ CORE_DEGRADED_JSON='{"status":"degraded","degraded_reasons":[],"checks":{"databa
 INCOHERENT_JSON='{"status":"healthy","degraded_reasons":[],"checks":{"database":"ok","cache":"ok","disk":"ok","scheduler":"ok","tor":"degraded"},"features":{"tor":{"enabled":true,"running":false,"status":"unavailable"},"i2p":{"enabled":false,"running":false,"status":"disabled"}}}'
 CVE_DEGRADED_JSON='{"status":"degraded","degraded_reasons":[],"checks":{"database":"ok","cache":"ok","disk":"ok","scheduler":"ok","tor":"ok","i2p":"ok","cve_nvd":"error","engine_youporn":"ok"},"features":{"tor":{"enabled":true,"running":true,"status":"healthy"},"i2p":{"enabled":true,"running":true,"status":"healthy"}}}'
 CVE_AND_CORE_DEGRADED_JSON='{"status":"degraded","degraded_reasons":[],"checks":{"database":"ok","cache":"ok","disk":"ok","scheduler":"ok","tor":"ok","i2p":"ok","cve_nvd":"error","engine_youporn":"error"},"features":{"tor":{"enabled":true,"running":true,"status":"healthy"},"i2p":{"enabled":true,"running":true,"status":"healthy"}}}'
+BLOCKLIST_DEGRADED_JSON='{"status":"degraded","degraded_reasons":[],"checks":{"database":"ok","cache":"ok","disk":"ok","scheduler":"ok","tor":"degraded","i2p":"ok","blocklist_firehol_level1":"degraded","engine_youporn":"ok"},"features":{"tor":{"enabled":true,"running":false,"status":"unavailable"},"i2p":{"enabled":true,"running":true,"status":"healthy"}}}'
 
 assert_accept() {
   local mode="$1" json="$2" description="$3"
@@ -43,5 +44,6 @@ assert_accept overlay-skip "$OVERLAY_DEGRADED_JSON" "explicit unavailable-overla
 assert_reject overlay-skip "$CORE_DEGRADED_JSON" "overlay skip with a failed core check"
 assert_reject overlay-skip "$INCOHERENT_JSON" "healthy state with unavailable Tor"
 assert_reject full "$CVE_DEGRADED_JSON" "CVE dataset degradation as full health"
-assert_accept expected-cve-degraded "$CVE_DEGRADED_JSON" "explicit non-critical CVE dataset degradation"
-assert_reject expected-cve-degraded "$CVE_AND_CORE_DEGRADED_JSON" "CVE degradation with an unrelated failed check"
+assert_accept expected-dataset-degraded "$CVE_DEGRADED_JSON" "explicit non-critical CVE dataset degradation"
+assert_accept expected-dataset-degraded "$BLOCKLIST_DEGRADED_JSON" "explicit non-critical blocklist degradation"
+assert_reject expected-dataset-degraded "$CVE_AND_CORE_DEGRADED_JSON" "dataset degradation with an unrelated failed check"

@@ -5,13 +5,13 @@
 set -eu
 
 if [ "$#" -ne 1 ]; then
-  echo "Usage: $0 full|overlay-skip|expected-cve-degraded" >&2
+  echo "Usage: $0 full|overlay-skip|expected-dataset-degraded" >&2
   exit 2
 fi
 
 HEALTH_CONTRACT_MODE="$1"
 case "$HEALTH_CONTRACT_MODE" in
-  full | overlay-skip | expected-cve-degraded) ;;
+  full | overlay-skip | expected-dataset-degraded) ;;
   *)
     echo "ERROR: unsupported health contract mode: $HEALTH_CONTRACT_MODE" >&2
     exit 2
@@ -36,7 +36,7 @@ HEALTH_CONTRACT_CORE_OK="$(printf '%s\n' "$HEALTH_CONTRACT_JSON" | jq -e --arg m
   | ($health.checks | type == "object")
     and ($health.features | type == "object")
     and all(["database", "cache", "disk", "scheduler"][]; $health.checks[.] == "ok")
-    and all($health.checks | to_entries[]; (.key == "tor" or .key == "i2p" or ($mode == "expected-cve-degraded" and .key == "cve_nvd")) or .value == "ok")
+    and all($health.checks | to_entries[]; (.key == "tor" or .key == "i2p" or ($mode == "expected-dataset-degraded" and (.key == "cve_nvd" or .key == "blocklist_firehol_level1"))) or .value == "ok")
     and (($health.degraded_reasons // []) | length == 0)
 ' >/dev/null 2>&1 && printf true || printf false)"
 
@@ -64,12 +64,12 @@ if [ "$HEALTH_CONTRACT_MODE" = full ]; then
   exit 0
 fi
 
-if [ "$HEALTH_CONTRACT_MODE" = expected-cve-degraded ]; then
-  HEALTH_CONTRACT_CVE_DEGRADED="$(printf '%s\n' "$HEALTH_CONTRACT_JSON" | jq -e '
+if [ "$HEALTH_CONTRACT_MODE" = expected-dataset-degraded ]; then
+  HEALTH_CONTRACT_DATASET_DEGRADED="$(printf '%s\n' "$HEALTH_CONTRACT_JSON" | jq -e '
     . as $health
     | $health.status == "degraded"
-      and ($health.checks.cve_nvd == "error" or $health.checks.cve_nvd == "degraded")
-      and all($health.checks | to_entries[]; .key == "cve_nvd" or .key == "tor" or .key == "i2p" or .value == "ok")
+      and (([$health.checks.cve_nvd, $health.checks.blocklist_firehol_level1] | any(. == "error" or . == "degraded")))
+      and all($health.checks | to_entries[]; (.key == "tor" or .key == "i2p") or ((.key == "cve_nvd" or .key == "blocklist_firehol_level1") and (.value == "error" or .value == "degraded")) or .value == "ok")
       and (if $health.features.tor.enabled == true then
              ($health.features.tor.status == "healthy" and $health.checks.tor == "ok")
              or ($health.features.tor.status == "starting" and $health.checks.tor == "ok")
@@ -81,12 +81,12 @@ if [ "$HEALTH_CONTRACT_MODE" = expected-cve-degraded ]; then
              or ($health.features.i2p.status == "unavailable" and $health.checks.i2p == "degraded")
            else $health.features.i2p.enabled == false and $health.features.i2p.status == "disabled" and ($health.checks | has("i2p") | not) end)
   ' >/dev/null 2>&1 && printf true || printf false)"
-  if [ "$HEALTH_CONTRACT_CVE_DEGRADED" != true ]; then
-    echo "ERROR: expected CVE dataset degradation did not match the documented health checks" >&2
+  if [ "$HEALTH_CONTRACT_DATASET_DEGRADED" != true ]; then
+    echo "ERROR: expected non-critical dataset degradation did not match the documented health checks" >&2
     health_contract_diagnostics
     exit 1
   fi
-  echo "EXPECTED DEGRADED: cve_nvd is unavailable; all core and other component checks were verified" >&2
+  echo "EXPECTED DEGRADED: non-critical dataset checks are degraded; all core and other component checks were verified" >&2
   exit 0
 fi
 

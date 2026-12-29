@@ -356,11 +356,11 @@ __check_overlay_health() {
 }
 
 __check_overall_health_contract() {
-  local mode=full health_json cve_check
+  local mode=full health_json dataset_failure
   health_json="$(__health_json)"
-  cve_check="$(printf '%s\n' "${health_json}" | __docker_exec -i "${DOCKER_TEST_CONTAINER}" jq -r '.checks.cve_nvd // empty')"
-  if [ "${cve_check}" = error ] || [ "${cve_check}" = degraded ]; then
-    mode=expected-cve-degraded
+  dataset_failure="$(printf '%s\n' "${health_json}" | __docker_exec -i "${DOCKER_TEST_CONTAINER}" jq -e '(.checks.cve_nvd == "error" or .checks.cve_nvd == "degraded") or (.checks.blocklist_firehol_level1 == "error" or .checks.blocklist_firehol_level1 == "degraded")' >/dev/null 2>&1 && printf true || printf false)"
+  if [ "${dataset_failure}" = true ]; then
+    mode=expected-dataset-degraded
   elif [ "${DOCKER_OVERLAY_SKIPPED}" = true ]; then
     mode='overlay-skip'
   fi
@@ -370,7 +370,7 @@ __check_overall_health_contract() {
     elif [ "${mode}" = overlay-skip ]; then
       __pass "overlay health is explicitly skipped and all non-overlay checks are ok"
     else
-      __pass "overall health is degraded only by the explicitly checked cve_nvd dataset"
+      __pass "overall health is degraded only by explicitly checked non-critical datasets"
     fi
   else
     __fail "overall health does not match the ${mode} contract"

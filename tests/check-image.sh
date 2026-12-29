@@ -4,6 +4,13 @@
 
 set -e
 
+SCRIPT_PATH="$0"
+case "${SCRIPT_PATH}" in
+  */*) ;;
+  *) SCRIPT_PATH="$(command -v -- "${SCRIPT_PATH}")" ;;
+esac
+SCRIPT_DIR="$(cd -- "${SCRIPT_PATH%/*}" && pwd -P)"
+
 if [ "$#" -ne 1 ]; then
   echo "Usage: $0 IMAGE_REF" >&2
   exit 2
@@ -19,7 +26,8 @@ CHECK_IMAGE_SUFFIX="$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
 CHECK_PACKAGE_CONTAINER="vidveil-${CHECK_IMAGE_SUFFIX}"
 CHECK_HEALTH_CONTAINER="vidveil-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
 CHECK_RUN_ID="${VIDVEIL_RUN_ID:-${CHECK_IMAGE_SUFFIX}}"
-CHECK_DEADLINE="$(($(date +%s) + ${CHECK_TIMEOUT:-300} + 60))"
+CHECK_WAIT_SECONDS="${OVERLAY_WAIT:-600}"
+CHECK_DEADLINE="$(($(date +%s) + ${CHECK_TIMEOUT:-720} + 60))"
 
 # shellcheck disable=SC2329
 cleanup() {
@@ -59,24 +67,30 @@ else
 fi
 
 CHECK_LAST_STATUS=""
-CHECK_DEADLINE=$(($(date +%s) + 180))
+CHECK_LAST_I2P_STATUS=""
+CHECK_DEADLINE=$(($(date +%s) + CHECK_WAIT_SECONDS))
 while :; do
   CHECK_NOW=$(date +%s)
   CHECK_REMAINING=$((CHECK_DEADLINE - CHECK_NOW))
   if [ "$CHECK_REMAINING" -le 0 ]; then
     break
   fi
-  CHECK_HEALTH_JSON="$(docker exec "$CHECK_HEALTH_CONTAINER" curl -q -LSsf --connect-timeout "$CHECK_REMAINING" --max-time "$CHECK_REMAINING" \
+  CHECK_HEALTH_JSON="$(docker exec "$CHECK_HEALTH_CONTAINER" curl -q -LSs --connect-timeout "$CHECK_REMAINING" --max-time "$CHECK_REMAINING" \
     -H 'Accept: application/json' \
     http://localhost/api/v1/server/healthz 2>/dev/null || true)"
   CHECK_LAST_STATUS="$(printf '%s' "$CHECK_HEALTH_JSON" | jq -r '.features.tor.status // empty' 2>/dev/null || true)"
-  if [ "$CHECK_LAST_STATUS" = healthy ]; then
-    echo "Image Tor health check passed: $CHECK_IMAGE_REF"
+  CHECK_LAST_I2P_STATUS="$(printf '%s' "$CHECK_HEALTH_JSON" | jq -r '.features.i2p.status // empty' 2>/dev/null || true)"
+  if printf '%s\n' "$CHECK_HEALTH_JSON" | jq -e '.status == "healthy" and .features.tor.enabled == true and .features.tor.status == "healthy" and .checks.tor == "ok" and .features.i2p.enabled == true and .features.i2p.status == "healthy" and .checks.i2p == "ok" and all(.checks[]; . == "ok")' >/dev/null 2>&1; then
+    printf '%s\n' "$CHECK_HEALTH_JSON" | "${SCRIPT_DIR}/health_contract.sh" full
+    echo "Image health contract passed: $CHECK_IMAGE_REF"
     exit 0
   fi
-  if [ "${REQUIRE_OVERLAY:-0}" != 1 ] && [ "$CHECK_OUTBOUND" = false ] && { [ "$CHECK_LAST_STATUS" = starting ] || [ "$CHECK_LAST_STATUS" = unavailable ]; }; then
-    echo "SKIP: no outbound network; Tor status is $CHECK_LAST_STATUS" >&2
+  if printf '%s\n' "$CHECK_HEALTH_JSON" | jq -e '.status == "degraded" and (.checks.cve_nvd == "error" or .checks.cve_nvd == "degraded")' >/dev/null 2>&1; then
+    printf '%s\n' "$CHECK_HEALTH_JSON" | "${SCRIPT_DIR}/health_contract.sh" expected-cve-degraded
     exit 0
+  fi
+  if [ "$CHECK_OUTBOUND" = false ]; then
+    break
   fi
   CHECK_NOW=$(date +%s)
   CHECK_REMAINING=$((CHECK_DEADLINE - CHECK_NOW))
@@ -84,7 +98,18 @@ while :; do
     sleep 1
   fi
 done
-echo "ERROR: Tor did not become healthy within 180 seconds (status: ${CHECK_LAST_STATUS:-missing})" >&2
+if [ "${REQUIRE_OVERLAY:-0}" != 1 ] && [ "$CHECK_OUTBOUND" = false ]; then
+  if ! printf '%s\n' "$CHECK_HEALTH_JSON" | jq -e '.features.tor.enabled == true and .features.i2p.enabled == true' >/dev/null 2>&1; then
+    echo "ERROR: image fixture did not enable both required overlay providers" >&2
+    printf '%s\n' "$CHECK_HEALTH_JSON" | "${SCRIPT_DIR}/health_contract.sh" full || true
+    exit 1
+  fi
+  if printf '%s\n' "$CHECK_HEALTH_JSON" | "${SCRIPT_DIR}/health_contract.sh" overlay-skip; then
+    exit 0
+  fi
+fi
+echo "ERROR: required image health did not become fully healthy within ${CHECK_WAIT_SECONDS}s (Tor: ${CHECK_LAST_STATUS:-missing}; I2P: ${CHECK_LAST_I2P_STATUS:-missing})" >&2
+printf '%s\n' "$CHECK_HEALTH_JSON" | "${SCRIPT_DIR}/health_contract.sh" full || true
 docker exec "$CHECK_HEALTH_CONTAINER" sh -c \
   'if [ -r /data/log/vidveil/tor.log ]; then tail -n 100 /data/log/vidveil/tor.log; else echo "Tor log is unavailable"; fi' 2>/dev/null |
   sed -E \

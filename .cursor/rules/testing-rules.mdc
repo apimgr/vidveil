@@ -7,7 +7,7 @@ alwaysApply: true
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 e58c0b77ce922258129eb6f82f95eba09f2871e44d6c895750e83f4c63e584bd on 2026-12-29. -->
+<!-- Refreshed against AI.md SHA-256 23215274371a52467bc016e87a420fdd5d00d4eca2374925a8a4f2827c4f027b on 2026-12-29. -->
 
 ## CRITICAL - NEVER DO
 - Keep test data, output, config, and runtime state out of the checkout and bare `/tmp`.
@@ -21,6 +21,7 @@ alwaysApply: true
 - Put project-owned temporary data under `${TMPDIR:-$HOME/.local/tmp}/{project_org}/{internal_name}/runs/{run-id}/`, use owner-only permissions where it may contain private data, and clean only the exact saved run path.
 - Reuse the same project Go module and build caches for build, test, E2E, and CI; never make test-specific or build-specific cache copies.
 - Cover unit behavior, content negotiation, rendered pages with and without JavaScript, integration paths, and required edge/failure cases.
+- Separate transport success from health success: full-health tests parse the response and require `status: healthy` plus every required enabled component ready/`ok`; degradation tests assert the expected degraded check or reason. An outbound-network overlay skip is explicit and never counts as full health; diagnose unexpected degradation from reasons, checks, feature state, runtime dependencies, configuration, permissions, and logs.
 - Enforce the 60% coverage target and follow the exact Docker/Incus tier split in PART 28.
 - Run the project test/build/lint gate once after all related changes are complete, not after each file or edit.
 - Keep translations synchronized with new health-state reasons and cookie-consent descriptions; verify rendered server pages, language catalogs, and accessibility together.

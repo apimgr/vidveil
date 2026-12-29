@@ -161,26 +161,42 @@ __operator_token() {
         "/etc/${INTERNAL_ORG}/${INTERNAL_NAME}/secrets.yml" 2>/dev/null
 }
 # The health helper asks for JSON: without an Accept header a curl client gets plain text and every jq check below would fail
-__healthz() { curl -q -LSsff --max-time 10 -H 'Accept: application/json' "$(__api)"; }
+__healthz() { curl -q -LSs --max-time 10 -H 'Accept: application/json' "$(__api)"; }
 __healthz_up() { __healthz | jq -e '.status' >/dev/null; }
 __status_matches_health() {
-    local output result reported
+    local output result reported health_json health_state health_contract
     if output=$(${PROJECT_NAME} --status 2>&1); then
         result=0
     else
         result=$?
     fi
     reported=$(printf '%s\n' "$output" | sed -n 's/^  Health: //p' | head -n1)
+    health_json=$(__healthz 2>/dev/null || true)
+    health_state=$(printf '%s\n' "$health_json" | jq -r '.status // empty' 2>/dev/null || true)
+    health_contract=$(printf '%s\n' "$health_json" | jq -e '
+        . as $health
+        | all(["database", "cache", "disk", "scheduler"][]; $health.checks[.] == "ok")
+          and all($health.checks | to_entries[]; (.key == "tor" or .key == "i2p" or .key == "cve_nvd") or .value == "ok")
+          and (($health.degraded_reasons // []) | length == 0)
+          and ($health.status == "healthy" or $health.status == "degraded")
+          and (if $health.status == "healthy" then
+                 all($health.checks[]; . == "ok")
+                 and (($health.features.tor.enabled == true and ($health.features.tor.status == "healthy" or $health.features.tor.status == "starting") and $health.checks.tor == "ok") or ($health.features.tor.enabled == false and $health.features.tor.status == "disabled" and ($health.checks | has("tor") | not)))
+                 and (($health.features.i2p.enabled == true and ($health.features.i2p.status == "healthy" or $health.features.i2p.status == "starting") and $health.checks.i2p == "ok") or ($health.features.i2p.enabled == false and $health.features.i2p.status == "disabled" and ($health.checks | has("i2p") | not)))
+               else
+                 (($health.checks.cve_nvd == "error" or $health.checks.cve_nvd == "degraded") or ($health.checks.tor == "degraded" and $health.features.tor.enabled == true and $health.features.tor.status == "unavailable") or ($health.checks.i2p == "degraded" and $health.features.i2p.enabled == true and $health.features.i2p.status == "unavailable"))
+               end)
+    ' >/dev/null 2>&1 && printf true || printf false)
     case "$reported" in
         healthy)
-            if [[ "$result" -eq 0 && "$output" == *"Server Status: Running"* ]]; then return 0; fi
+            if [[ "$result" -eq 0 && "$output" == *"Server Status: Running"* && "$health_state" = healthy && "$health_contract" = true ]]; then return 0; fi
             ;;
-        "") ;;
-        *)
-            if [[ "$result" -eq 1 && "$output" == *"server health is ${reported}"* ]]; then return 0; fi
+        degraded)
+            if [[ "$result" -eq 1 && "$output" == *"server health is degraded"* && "$health_state" = degraded && "$health_contract" = true ]]; then return 0; fi
             ;;
     esac
-    printf 'Reported health=%s; --status exit=%s; report:\n' "${reported:-missing}" "$result" >&2
+    printf 'Reported health=%s; endpoint health=%s; --status exit=%s; report:\n' "${reported:-missing}" "${health_state:-missing}" "$result" >&2
+    printf '%s\n' "$health_json" | jq -c '{status, degraded_reasons, checks, features: {tor: .features.tor, i2p: .features.i2p}}' >&2 2>/dev/null || true
     printf '%s\n' "$output" | awk '/^Server Status:|^  Health:|server health is |server is stopped|health endpoint is unavailable/' >&2
     return 1
 }

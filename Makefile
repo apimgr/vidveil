@@ -246,6 +246,7 @@ docker:
 		trap 'exit 130' INT; \
 		trap 'exit 143' TERM; \
 		if docker container inspect "$$container" >/dev/null 2>&1; then echo "ERROR: refusing to replace existing container $$container" >&2; exit 73; fi; \
+		if ! command -v jq >/dev/null 2>&1; then echo "ERROR: jq is required to validate image health" >&2; exit 69; fi; \
 		timeout -k 30 $(DOCKER_TIMEOUT) docker run --rm --no-healthcheck --name "$(PROJECT_NAME)-$$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" --label "owner=$(PROJECT_NAME)" --label "deadline=$$deadline" --label "run=$(RUN_ID)" --memory=$(DOCKER_MEM) --cpus=$(DOCKER_CPUS) --cpu-shares=$(DOCKER_CPU_SHARES) --entrypoint sh "$$image" -c 'for c in bash curl tor i2pd tini; do command -v "$$c" || exit 1; done'; \
 		timeout -k 30 $(DOCKER_TIMEOUT) docker run -d --rm --no-healthcheck --name "$$container" --label "owner=$(PROJECT_NAME)" --label "deadline=$$deadline" --label "run=$(RUN_ID)" --label "vidveil.image-check=$$suffix" --memory=$(DOCKER_MEM) --cpus=$(DOCKER_CPUS) --cpu-shares=$(DOCKER_CPU_SHARES) "$$image" >/dev/null; \
 		created=true; \
@@ -253,22 +254,27 @@ docker:
 		for url in https://check.torproject.org/ https://example.com/; do \
 			if timeout -k 5 10 docker exec "$$container" curl -q -LSsf --connect-timeout 3 --max-time 5 "$$url" -o /dev/null >/dev/null 2>&1; then outbound=true; break; fi; \
 		done; \
-		wait_seconds=180; \
-		tor_status=""; \
+		wait_seconds=600; \
+		health_ready=false; \
+		health_json=""; \
 		while [ "$$wait_seconds" -gt 0 ]; do \
-			health_json=$$(timeout -k 5 15 docker exec "$$container" curl -q -LSsf --max-time 10 -H 'Accept: application/json' http://localhost/api/v1/server/healthz 2>/dev/null || true); \
-		tor_status=$$(printf '%s\n' "$$health_json" | awk '/"tor"[[:space:]]*:[[:space:]]*[{]/ { inside=1 } inside && /"status"[[:space:]]*:/ { sub(/^.*"status"[[:space:]]*:[[:space:]]*"/, ""); sub(/".*$$/, ""); print; exit } inside && /[}]/ { inside=0 }'); \
-			if [ "$$tor_status" = healthy ]; then break; fi; \
-			if [ "$$tor_status" = error ]; then echo "ERROR: shipped image reports Tor status error" >&2; exit 1; fi; \
+			health_json=$$(timeout -k 5 15 docker exec "$$container" curl -q -LSs --max-time 10 -H 'Accept: application/json' http://localhost/api/v1/server/healthz 2>/dev/null || true); \
+			health_ready=$$(printf '%s\n' "$$health_json" | jq -e '.status == "healthy" and .features.tor.enabled == true and .features.tor.status == "healthy" and .checks.tor == "ok" and .features.i2p.enabled == true and .features.i2p.status == "healthy" and .checks.i2p == "ok" and all(.checks[]; . == "ok")' >/dev/null 2>&1 && echo true || echo false); \
+			if [ "$$health_ready" = true ]; then break; fi; \
+			if [ "$$outbound" = false ]; then break; fi; \
 			sleep 5; wait_seconds=$$((wait_seconds - 5)); \
 		done; \
-		if [ "$$tor_status" != healthy ]; then \
-			if [ "$${REQUIRE_OVERLAY:-0}" = 1 ]; then echo "ERROR: Tor did not bootstrap before the required image check timeout (status: $${tor_status:-missing})" >&2; exit 1; fi; \
-			if [ "$$outbound" = false ] && { [ "$$tor_status" = starting ] || [ "$$tor_status" = unavailable ]; }; then \
-				echo "SKIP: no outbound network; shipped image Tor status is $$tor_status" >&2; \
-			else \
-				echo "ERROR: shipped image Tor status did not become healthy before bootstrap timeout (status: $${tor_status:-missing})" >&2; exit 1; \
-			fi; \
+		if [ "$$health_ready" = true ]; then \
+			printf '%s\n' "$$health_json" | tests/health_contract.sh full; \
+		elif printf '%s\n' "$$health_json" | jq -e '.status == "degraded" and (.checks.cve_nvd == "error" or .checks.cve_nvd == "degraded")' >/dev/null 2>&1; then \
+			printf '%s\n' "$$health_json" | tests/health_contract.sh expected-cve-degraded; \
+		elif [ "$$outbound" = false ] && [ "$${REQUIRE_OVERLAY:-0}" != 1 ]; then \
+			if ! printf '%s\n' "$$health_json" | jq -e '.features.tor.enabled == true and .features.i2p.enabled == true' >/dev/null 2>&1; then echo "ERROR: shipped image did not enable its required Tor and I2P providers" >&2; printf '%s\n' "$$health_json" | tests/health_contract.sh full; exit 1; fi; \
+			printf '%s\n' "$$health_json" | tests/health_contract.sh overlay-skip; \
+		elif [ "$${REQUIRE_OVERLAY:-0}" = 1 ]; then \
+			echo "ERROR: required overlay health did not become fully healthy before timeout" >&2; printf '%s\n' "$$health_json" | tests/health_contract.sh full; exit 1; \
+		else \
+			echo "ERROR: shipped image health did not become fully healthy before timeout" >&2; printf '%s\n' "$$health_json" | tests/health_contract.sh full; exit 1; \
 		fi
 	@echo "Docker build complete: $(REGISTRY):$(VERSION)"
 

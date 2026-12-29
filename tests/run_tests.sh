@@ -9,6 +9,8 @@ SCRIPT_PATH="${BASH_SOURCE[0]}"
 if [[ "${SCRIPT_PATH}" != */* ]]; then SCRIPT_PATH="$(command -v -- "${SCRIPT_PATH}")"; fi
 SCRIPT_DIR="$(cd -- "${SCRIPT_PATH%/*}" && pwd -P)"
 
+"${SCRIPT_DIR}/health_contract_test.sh"
+
 if command -v docker >/dev/null 2>&1; then
   RUN_ID="${VIDVEIL_RUN_ID:-$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8)}"
   echo "Docker detected - running the basic tests..."

@@ -2,7 +2,7 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 e58c0b77ce922258129eb6f82f95eba09f2871e44d6c895750e83f4c63e584bd on 2026-12-29. -->
+<!-- Refreshed against AI.md SHA-256 23215274371a52467bc016e87a420fdd5d00d4eca2374925a8a4f2827c4f027b on 2026-12-29. -->
 
 ## CRITICAL - NEVER DO
 - Invoke Makefile targets from CI/CD; workflows must use explicit provider commands.

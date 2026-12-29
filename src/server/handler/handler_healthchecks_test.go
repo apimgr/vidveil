@@ -33,6 +33,29 @@ func newHealthyHealthHandler(t *testing.T) *SearchHandler {
 	return h
 }
 
+func assertHealthCheckSet(t *testing.T, checks map[string]string, overlay, overlayStatus string) {
+	t.Helper()
+	for _, key := range []string{"database", "cache", "disk", "scheduler"} {
+		if checks[key] != "ok" {
+			t.Errorf("health check %s = %q, want ok", key, checks[key])
+		}
+	}
+	for key, status := range checks {
+		want := "ok"
+		if key == overlay {
+			want = overlayStatus
+		}
+		if status != want {
+			t.Errorf("health check %s = %q, want %q", key, status, want)
+		}
+	}
+	if overlayStatus == "" {
+		if _, ok := checks[overlay]; ok {
+			t.Errorf("disabled health check %s = %q, want omitted", overlay, checks[overlay])
+		}
+	}
+}
+
 func TestHealthCheckLabelsUseLocalizedDynamicKinds(t *testing.T) {
 	for _, locale := range i18n.GlobalTranslator().AvailableLocales() {
 		for _, item := range []struct {
@@ -744,9 +767,7 @@ func TestHealthRoutes_TorLifecycleContract(t *testing.T) {
 						Features struct {
 							Tor TorInfo `json:"tor"`
 						} `json:"features"`
-						Checks struct {
-							Tor string `json:"tor"`
-						} `json:"checks"`
+						Checks map[string]string `json:"checks"`
 					}
 					if err := json.Unmarshal(rr.Body.Bytes(), &response); err != nil {
 						t.Fatalf("invalid health JSON: %v", err)
@@ -756,9 +777,10 @@ func TestHealthRoutes_TorLifecycleContract(t *testing.T) {
 					if test.status == "unavailable" {
 						wantStatus = "degraded"
 					}
-					if rr.Code != wantCode || response.Status != wantStatus || response.Features.Tor.Enabled != test.enabled || response.Features.Tor.Running != test.running || response.Features.Tor.Status != test.status || response.Features.Tor.State != test.state || response.Checks.Tor != test.check {
-						t.Errorf("health contract = code:%d status:%s enabled:%t running:%t feature:%s state:%s check:%s", rr.Code, response.Status, response.Features.Tor.Enabled, response.Features.Tor.Running, response.Features.Tor.Status, response.Features.Tor.State, response.Checks.Tor)
+					if rr.Code != wantCode || response.Status != wantStatus || response.Features.Tor.Enabled != test.enabled || response.Features.Tor.Running != test.running || response.Features.Tor.Status != test.status || response.Features.Tor.State != test.state || response.Checks["tor"] != test.check {
+						t.Errorf("health contract = code:%d status:%s enabled:%t running:%t feature:%s state:%s check:%s", rr.Code, response.Status, response.Features.Tor.Enabled, response.Features.Tor.Running, response.Features.Tor.Status, response.Features.Tor.State, response.Checks["tor"])
 					}
+					assertHealthCheckSet(t, response.Checks, "tor", test.check)
 				})
 			}
 		})
@@ -798,9 +820,7 @@ func TestHealthRoutes_I2PLifecycleContract(t *testing.T) {
 						Features struct {
 							I2P I2PInfo `json:"i2p"`
 						} `json:"features"`
-						Checks struct {
-							I2P string `json:"i2p"`
-						} `json:"checks"`
+						Checks map[string]string `json:"checks"`
 					}
 					if err := json.Unmarshal(rr.Body.Bytes(), &response); err != nil {
 						t.Fatalf("invalid health JSON: %v", err)
@@ -814,9 +834,10 @@ func TestHealthRoutes_I2PLifecycleContract(t *testing.T) {
 					if wantRunning {
 						wantHostname = "private.b32.i2p"
 					}
-					if rr.Code != http.StatusOK || response.Status != wantStatus || response.Features.I2P.Enabled != test.enabled || response.Features.I2P.Running != wantRunning || response.Features.I2P.Status != test.status || response.Features.I2P.State != test.state || response.Features.I2P.Hostname != wantHostname || response.Checks.I2P != test.check {
-						t.Errorf("health contract = code:%d status:%s enabled:%t running:%t feature:%s state:%s check:%s", rr.Code, response.Status, response.Features.I2P.Enabled, response.Features.I2P.Running, response.Features.I2P.Status, response.Features.I2P.State, response.Checks.I2P)
+					if rr.Code != http.StatusOK || response.Status != wantStatus || response.Features.I2P.Enabled != test.enabled || response.Features.I2P.Running != wantRunning || response.Features.I2P.Status != test.status || response.Features.I2P.State != test.state || response.Features.I2P.Hostname != wantHostname || response.Checks["i2p"] != test.check {
+						t.Errorf("health contract = code:%d status:%s enabled:%t running:%t feature:%s state:%s check:%s", rr.Code, response.Status, response.Features.I2P.Enabled, response.Features.I2P.Running, response.Features.I2P.Status, response.Features.I2P.State, response.Checks["i2p"])
 					}
+					assertHealthCheckSet(t, response.Checks, "i2p", test.check)
 				})
 			}
 		})

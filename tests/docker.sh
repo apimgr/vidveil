@@ -55,6 +55,7 @@ DOCKER_NC='\033[0m'
 DOCKER_TESTS_RUN=0
 DOCKER_TESTS_PASSED=0
 DOCKER_TESTS_FAILED=0
+DOCKER_OVERLAY_SKIPPED=false
 
 DOCKER_TMP_ROOT="$(realpath -m "${TMPDIR:-${HOME}/.local/tmp}")"
 case "${DOCKER_TMP_ROOT}/" in
@@ -191,7 +192,7 @@ __docker_exec() {
 }
 
 __health_json() {
-  __docker_exec "${DOCKER_TEST_CONTAINER}" curl -q -LSsff --max-time 30 \
+  __docker_exec "${DOCKER_TEST_CONTAINER}" curl -q -LSs --max-time 30 \
     -H 'Accept: application/json' "http://localhost:8080/server/healthz" 2>/dev/null || true
 }
 
@@ -276,6 +277,7 @@ __check_overlay_health() {
         status="$(__overlay_value "${overlay}" status)"
       fi
       if [ "${status}" != healthy ]; then
+        DOCKER_OVERLAY_SKIPPED=true
         return 0
       fi
     fi
@@ -297,17 +299,8 @@ __check_overlay_health() {
     [ "${status}" = healthy ] && ready=true
   fi
   if [ "${ready}" != true ]; then
-    if [ "${REQUIRE_OVERLAY:-0}" = 1 ]; then
-      __fail "${overlay} did not become healthy within ${wait_seconds}s (status: ${status:-missing})"
-    else
-      printf 'SKIP: %s did not bootstrap within %ss; checking the health contract\n' "${overlay}" "${wait_seconds}" >&2
-      __check_overlay_pending_contract "${overlay}"
-      status="$(__overlay_value "${overlay}" status)"
-      [ "${status}" = healthy ] && ready=true
-    fi
-    if [ "${ready}" != true ]; then
-      return 0
-    fi
+    __fail "${overlay} did not become healthy within ${wait_seconds}s after outbound connectivity succeeded (status: ${status:-missing})"
+    return 0
   fi
 
   health_check="$(__health_json | __docker_exec -i "${DOCKER_TEST_CONTAINER}" jq -r ".checks.${overlay} // empty")"
@@ -359,6 +352,28 @@ __check_overlay_health() {
     else
       __fail "I2P destination key was not persisted"
     fi
+  fi
+}
+
+__check_overall_health_contract() {
+  local mode=full health_json cve_check
+  health_json="$(__health_json)"
+  cve_check="$(printf '%s\n' "${health_json}" | __docker_exec -i "${DOCKER_TEST_CONTAINER}" jq -r '.checks.cve_nvd // empty')"
+  if [ "${cve_check}" = error ] || [ "${cve_check}" = degraded ]; then
+    mode=expected-cve-degraded
+  elif [ "${DOCKER_OVERLAY_SKIPPED}" = true ]; then
+    mode='overlay-skip'
+  fi
+  if printf '%s\n' "${health_json}" | "${DOCKER_SCRIPT_DIR}/health_contract.sh" "${mode}"; then
+    if [ "${mode}" = full ]; then
+      __pass "overall health is healthy and all required enabled components are ok"
+    elif [ "${mode}" = overlay-skip ]; then
+      __pass "overlay health is explicitly skipped and all non-overlay checks are ok"
+    else
+      __pass "overall health is degraded only by the explicitly checked cve_nvd dataset"
+    fi
+  else
+    __fail "overall health does not match the ${mode} contract"
   fi
 }
 
@@ -551,6 +566,7 @@ fi
 __info "Testing Tor and I2P runtime health..."
 __check_overlay_health tor
 __check_overlay_health i2p
+__check_overall_health_contract
 
 # Step 7: Test Health Endpoint
 __info "Testing health endpoint..."

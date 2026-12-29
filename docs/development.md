@@ -28,11 +28,10 @@ unique `runs/` children and are removed when each run ends. Use
 The browser suite `./tests/e2e.sh` is on demand for frontend changes, beta
 testing, and release review; it is not part of `make test`.
 Run `./tests/database_compatibility.sh` manually after database driver, schema,
-or date/time mapping changes. It requires reachable databases through
-`VIDVEIL_COMPAT_LIBSQL_URL`, `VIDVEIL_COMPAT_POSTGRES_URL`,
-`VIDVEIL_COMPAT_MYSQL_URL`, and `VIDVEIL_COMPAT_MSSQL_URL`; use
-`VIDVEIL_COMPAT_LIBSQL_TOKEN` when the libSQL service requires a token. Weekly
-scheduled CI uses the same protected connection variables.
+or date/time mapping changes. It starts disposable local instances of libSQL,
+PostgreSQL, MySQL, MariaDB, and MSSQL through Docker. It does not require
+managed-service connections or user/project credentials. Scheduled CI runs
+the same isolated suite.
 
 ## Run locally for development
 

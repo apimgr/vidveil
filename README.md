@@ -451,8 +451,8 @@ checks Tor and I2P health in the application container. It reports `SKIP: no
 outbound network` when overlay bootstrap cannot be verified; set
 `REQUIRE_OVERLAY=1` to require both overlays to become healthy. The shipped
 image is checked after `make docker` and in CI.
-The manual database compatibility suite requires protected DSNs for libSQL,
-PostgreSQL, MySQL, and MSSQL; scheduled CI runs it weekly.
+The manual database compatibility suite starts disposable local instances of
+libSQL, PostgreSQL, MySQL, MariaDB, and MSSQL; scheduled CI runs it weekly.
 
 Set `E2E_TEST_FILTER=TestName` before `tests/e2e.sh` to run one matching
 browser test.

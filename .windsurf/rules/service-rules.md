@@ -7,7 +7,7 @@ description: "Service Rules (PART 23, 24)"
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 734f057011281af77d2da67cb0437cfd5e1cc0efd6d90cacfeff75ad079921ce on 2026-12-28. -->
+<!-- Refreshed against AI.md SHA-256 3f0be9f759966bc25b76293eb524419603b304eb8e5856888a59fc6cf6b8288e on 2026-12-28. -->
 
 ## CRITICAL - NEVER DO
 - Run the long-lived server permanently with elevated privileges when the specified privilege drop is available.

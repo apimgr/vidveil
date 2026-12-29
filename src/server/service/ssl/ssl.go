@@ -33,6 +33,7 @@ import (
 	"github.com/apimgr/vidveil/src/common/dbstore"
 	"github.com/apimgr/vidveil/src/config"
 	"github.com/apimgr/vidveil/src/server/service/database"
+	"github.com/apimgr/vidveil/src/server/service/urlvar"
 )
 
 // SSLManager handles SSL/TLS certificates including Let's Encrypt
@@ -525,8 +526,8 @@ func (m *SSLManager) requestHTTP01(domain string) error {
 	// Create autocert manager for HTTP-01 challenge
 	m.autocertMgr = &autocert.Manager{
 		Prompt:     autocert.AcceptTOS,
-		Cache:      newManagedACMECache(m.configDir, m.certificateDomains(domain)...),
-		HostPolicy: autocert.HostWhitelist(m.certificateDomains(domain)...),
+		Cache:      newManagedACMECacheWithCustomDomains(m.configDir, m.customDomainsEnabled(), m.certificateDomains(domain)...),
+		HostPolicy: m.autocertHostPolicy(domain),
 		Email:      m.acmeAccountEmail(),
 		Client:     m.autocertClient(),
 	}
@@ -546,8 +547,8 @@ func (m *SSLManager) requestTLSALPN01(domain string) error {
 	// It works by responding to the challenge on the TLS port directly
 	m.autocertMgr = &autocert.Manager{
 		Prompt:     autocert.AcceptTOS,
-		Cache:      newManagedACMECache(m.configDir, m.certificateDomains(domain)...),
-		HostPolicy: autocert.HostWhitelist(m.certificateDomains(domain)...),
+		Cache:      newManagedACMECacheWithCustomDomains(m.configDir, m.customDomainsEnabled(), m.certificateDomains(domain)...),
+		HostPolicy: m.autocertHostPolicy(domain),
 		Email:      m.acmeAccountEmail(),
 		Client:     m.autocertClient(),
 	}
@@ -556,6 +557,28 @@ func (m *SSLManager) requestTLSALPN01(domain string) error {
 	log.Printf("INFO: Let's Encrypt TLS-ALPN-01 manager configured for %s; certificate issuance begins on the first TLS handshake", domain)
 
 	return nil
+}
+
+func (m *SSLManager) customDomainsEnabled() bool {
+	return m.appConfig != nil && m.appConfig.Web.CustomDomains.Enabled
+}
+
+func (m *SSLManager) autocertHostPolicy(fallback string) autocert.HostPolicy {
+	configured := make(map[string]struct{})
+	for _, domain := range m.certificateDomains(fallback) {
+		configured[normalizeACMECacheKey(domain)] = struct{}{}
+	}
+	return func(_ context.Context, requested string) error {
+		domain, _ := config.NormalizeDomainEntry(requested)
+		if _, ok := configured[normalizeACMECacheKey(domain)]; ok && domain != "" {
+			return nil
+		}
+		if strings.EqualFold(m.appConfig.Server.SSL.LetsEncrypt.Challenge, "dns-01") || !m.customDomainsEnabled() ||
+			!urlvar.GlobalResolver().IsAcceptedCustomDomain(domain) {
+			return fmt.Errorf("certificate host is not a configured or DNS-validated custom domain")
+		}
+		return nil
+	}
 }
 
 // GetCertificate returns the current certificate for TLS config

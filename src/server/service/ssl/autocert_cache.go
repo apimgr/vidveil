@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/apimgr/vidveil/src/config"
 	"golang.org/x/crypto/acme/autocert"
 )
 
@@ -21,19 +22,25 @@ import (
 // public certificate and private-key paths while keeping autocert account and
 // challenge state in a private auxiliary cache.
 type managedACMECache struct {
-	configDir string
-	domains   map[string]struct{}
-	cert      string
-	key       string
-	state     autocert.DirCache
-	mu        sync.Mutex
+	configDir     string
+	domains       map[string]struct{}
+	customDomains bool
+	cert          string
+	key           string
+	state         autocert.DirCache
+	mu            sync.Mutex
 }
 
 func newManagedACMECache(configDir string, domains ...string) *managedACMECache {
+	return newManagedACMECacheWithCustomDomains(configDir, false, domains...)
+}
+
+func newManagedACMECacheWithCustomDomains(configDir string, customDomains bool, domains ...string) *managedACMECache {
 	returnCache := &managedACMECache{
-		configDir: configDir,
-		domains:   make(map[string]struct{}, len(domains)),
-		state:     autocert.DirCache(filepath.Join(configDir, "ssl", "acme-state")),
+		configDir:     configDir,
+		domains:       make(map[string]struct{}, len(domains)),
+		customDomains: customDomains,
+		state:         autocert.DirCache(filepath.Join(configDir, "ssl", "acme-state")),
 	}
 	for _, domain := range domains {
 		domain = normalizeACMECacheKey(domain)
@@ -64,7 +71,9 @@ func (c *managedACMECache) pathsForDomain(domain string) (string, string) {
 func (c *managedACMECache) managedPaths(key string) (string, string, bool) {
 	domain := normalizeACMECacheKey(key)
 	if _, ok := c.domains[domain]; !ok {
-		return "", "", false
+		if !c.customDomains || !config.IsValidSSLHost(domain) {
+			return "", "", false
+		}
 	}
 	cert, keyPath := c.pathsForDomain(domain)
 	return cert, keyPath, true

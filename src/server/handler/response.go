@@ -156,11 +156,15 @@ func RouteResponseMiddleware(route apiroute.Route, next http.Handler) http.Handl
 				w.Header().Add(name, value)
 			}
 		}
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		status := captured.Code
 		if status == 0 {
 			status = http.StatusOK
 		}
+		if status == http.StatusNoContent {
+			w.WriteHeader(status)
+			return
+		}
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.WriteHeader(status)
 		_, _ = io.WriteString(w, routeTextBody(route, captured.Body.Bytes(), status))
 	})
@@ -174,6 +178,9 @@ func originalPath(r *http.Request) string {
 }
 
 func routeTextBody(route apiroute.Route, body []byte, status int) string {
+	if status == http.StatusNoContent {
+		return ""
+	}
 	if len(body) == 0 && status < http.StatusBadRequest {
 		return fmt.Sprintf("OK: %s\n", routeMessage(route, nil))
 	}
@@ -538,6 +545,24 @@ func SendLocalizedError(w http.ResponseWriter, r *http.Request, code, key string
 // response format.
 func SendNegotiatedLocalizedError(w http.ResponseWriter, r *http.Request, code, key string) {
 	SendNegotiatedError(w, r, code, i18n.Translate(i18n.DetectLocale(r), key))
+}
+
+// SendNegotiatedLocalizedError writes a localized error in the route's
+// negotiated format, including a themed page for browser requests.
+func (h *SearchHandler) SendNegotiatedLocalizedError(w http.ResponseWriter, r *http.Request, code, key string) {
+	h.sendNegotiatedLocalizedError(w, r, code, key)
+}
+
+// sendNegotiatedLocalizedError uses themed HTML for browser routes and the
+// negotiated JSON or text format for API and command-line clients.
+func (h *SearchHandler) sendNegotiatedLocalizedError(w http.ResponseWriter, r *http.Request, code, key string) {
+	message := i18n.Translate(i18n.DetectLocale(r), key)
+	if !strings.HasPrefix(r.URL.Path, "/api/") && detectResponseFormat(r) == "text/html" {
+		status := ErrorCodeToHTTP(code)
+		h.RenderErrorPage(w, r, status, http.StatusText(status), message)
+		return
+	}
+	SendNegotiatedError(w, r, code, message)
 }
 
 // SendConfiguredError sends an operator-provided error message, which

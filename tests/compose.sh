@@ -56,7 +56,7 @@ if ! docker compose version >/dev/null 2>&1; then
 fi
 
 if ! command -v python3 >/dev/null 2>&1; then
-  echo "ERROR: python3 is required to select a free test host port" >&2
+  echo "ERROR: python3 is required to select a free test port" >&2
   exit 69
 fi
 

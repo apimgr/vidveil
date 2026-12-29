@@ -36,7 +36,8 @@ type graphQLRequestError struct {
 }
 
 type graphQLRequestErrorItem struct {
-	Message string `json:"message"`
+	Message    string         `json:"message"`
+	Extensions map[string]any `json:"extensions"`
 }
 
 // HandleGraphQLRequest accepts standard GraphQL GET and POST requests. All parsing, validation,
@@ -47,24 +48,23 @@ func (h *GraphQLHandler) HandleGraphQLRequest(w http.ResponseWriter, r *http.Req
 	case http.MethodGet, http.MethodPost:
 	default:
 		w.Header().Set("Allow", "GET, POST")
-		writeAPIError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "Method not allowed")
+		writeGraphQLRequestError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", i18n.Translate(i18n.DetectLocale(r), "error.method_not_allowed"))
 		return
 	}
 
 	req, err := readGraphQLRequest(r)
 	if err != nil {
-		writeGraphQLRequestError(w, http.StatusBadRequest, err.Error())
+		writeGraphQLRequestError(w, http.StatusBadRequest, "VALIDATION_FAILED", i18n.Translate(i18n.DetectLocale(r), "error.invalid_input"))
 		return
 	}
 	if strings.TrimSpace(req.Query) == "" && r.Method == http.MethodGet {
-		w.Header().Set("Content-Type", "application/graphql-response+json")
-		w.WriteHeader(http.StatusUnprocessableEntity)
-		_, _ = io.WriteString(w, `{"errors":[{"message":"Missing required query parameter: query"}]}`+"\n")
+		writeGraphQLRequestError(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", i18n.Translate(i18n.DetectLocale(r), "error.graphql.missing_query"))
 		return
 	}
 
+	language := i18n.DetectLocale(r)
 	ctx := context.WithValue(r.Context(), requestContextKey{}, r)
-	result := h.schemaForLocale(i18n.DetectLocale(r)).Exec(ctx, req.Query, req.OperationName, req.Variables)
+	result := h.schemaForLocale(language).Exec(ctx, req.Query, req.OperationName, req.Variables)
 	for _, graphErr := range result.Errors {
 		if graphErr.Extensions == nil {
 			graphErr.Extensions = make(map[string]any)
@@ -76,6 +76,14 @@ func (h *GraphQLHandler) HandleGraphQLRequest(w http.ResponseWriter, r *http.Req
 			}
 			graphErr.Extensions["code"] = code
 		}
+		if _, ok := graphErr.Extensions["status"]; !ok {
+			graphErr.Extensions["status"] = http.StatusOK
+		}
+		messageKey := "error.invalid_input"
+		if graphErr.ResolverError != nil {
+			messageKey = "error.server"
+		}
+		graphErr.Message = i18n.Translate(language, messageKey)
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	if publicCacheableGraphQLRequest(r, req, len(result.Errors) > 0) {
@@ -219,24 +227,12 @@ type requestError string
 
 func (e requestError) Error() string { return string(e) }
 
-func writeAPIError(w http.ResponseWriter, status int, code, message string) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(status)
-	response := map[string]any{"ok": false, "error": code, "message": message}
-	if mode.IsDebugEnabled() {
-		response["_debug"] = map[string]any{"error_code": code, "mode": mode.AppModeString()}
-	}
-	body, err := json.MarshalIndent(sanitizeGraphQLResponse(response), "", "  ")
-	if err != nil {
-		return
-	}
-	_, _ = w.Write(append(body, '\n'))
-}
-
-func writeGraphQLRequestError(w http.ResponseWriter, status int, message string) {
+func writeGraphQLRequestError(w http.ResponseWriter, status int, code, message string) {
 	w.Header().Set("Content-Type", "application/graphql-response+json")
 	w.WriteHeader(status)
-	body, err := json.Marshal(sanitizeGraphQLResponse(graphQLRequestError{Errors: []graphQLRequestErrorItem{{Message: message}}}))
+	body, err := json.Marshal(sanitizeGraphQLResponse(graphQLRequestError{Errors: []graphQLRequestErrorItem{{
+		Message: message, Extensions: map[string]any{"code": code, "status": status},
+	}}}))
 	if err == nil {
 		_, _ = w.Write(append(body, '\n'))
 	}

@@ -660,6 +660,7 @@
   "error.go_back": "Zurück",
   "error.go_home": "Zur Startseite",
   "error.invalid_input": "Ungueltige Eingabe",
+  "error.graphql.missing_query": "Der erforderliche Abfrageparameter „query“ fehlt.",
   "error.ip_blocked": "Ihre IP-Adresse wurde gesperrt.",
   "error.method_not_allowed": "Methode nicht zulässig",
   "error.missing_query": "Parameter q fehlt",

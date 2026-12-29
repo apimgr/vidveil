@@ -4,7 +4,13 @@ Started: 2026-12-02
 
 ## Verification Update: 2026-12-29 (current audit batch)
 
-- [x] Current AI.md SHA-256 is `3f0be9f759966bc25b76293eb524419603b304eb8e5856888a59fc6cf6b8288e`. Updated the stale fingerprint and refresh date in all 53 generated rule-summary files across Claude, Cursor, Windsurf, generic AI, and Aider. The changed AI.md requirement corrected `cache.path` to `db.cache.path`; the current config docs and implementation already use `db.cache.path`.
+- [x] Rechecked the latest AI.md revision (SHA-256 `e58c0b77ce922258129eb6f82f95eba09f2871e44d6c895750e83f4c63e584bd`). Implemented and regression-tested its additional rules for stable health snapshots, bodyless 204 responses in text negotiation, generated JSON fixture safety/media previews, and updated database compatibility scheduling. GitLab release notes already follow the required generated-file description path. Refreshed all 53 generated rule summaries to the current fingerprint.
+- [x] Current-tree gates passed: wrapped `make test DOCKER_TIMEOUT=14400 DOCKER_MEM=16g DOCKER_CPUS=8` (all Go tests, coverage threshold, zero reachable vulnerabilities, 152/152 content-negotiation checks, 80/80 shell-completion checks, integration tests); wrapped containerized `golangci-lint run --timeout=15m ./...` (0 issues); and `make build DOCKER_TIMEOUT=1800 DOCKER_MEM=16g DOCKER_CPUS=8` (server and client for all eight required platform pairs).
+- [ ] Native GUI resizing and operation on a supported desktop display remain unverified because this environment has no native display; see `TODO.AI.md`.
+
+### Earlier 2026-12-29 batch (AI.md SHA-256 `3f0be9f759966bc25b76293eb524419603b304eb8e5856888a59fc6cf6b8288e`)
+
+- [x] Updated the stale fingerprint and refresh date in all 53 generated rule-summary files across Claude, Cursor, Windsurf, generic AI, and Aider. The AI.md change corrected `cache.path` to `db.cache.path`; the config docs and implementation already used `db.cache.path`.
 - [x] PART 2 license compliance: added the missing built-binary GPL-3.0-or-later section and all three required headings to LICENSE.md; updated README's license badge and stated source/binary licenses. Preserved existing dependency attributions.
 - [x] PART 26 mode wording: corrected Dockerfile.dev comments that said the `:devel` image enables debug mode. It bakes `MODE=development`; the development and test Compose files explicitly set `DEBUG=true` as well. Production Dockerfile and Compose do not set MODE or DEBUG, matching the spec.
 - [x] PART 2/PART 26/CI image license metadata: corrected Makefile and all five provider image pipelines (GitHub, Gitea, Forgejo, GitLab, Jenkins) from MIT to the default `GPL-3.0-or-later` for built binaries and images. Source manifests and source code remain MIT. IDEA.md has no `distribution_license` override, so the AI.md default applies.
@@ -14,7 +20,6 @@ Started: 2026-12-02
 - [x] PART 10/FINAL CHECKPOINT date-time gates: ordinary timestamp coverage, a manual multi-driver compatibility test, and scheduled provider jobs use disposable local database containers without CI credentials. The manual compatibility run passed. YAML syntax parsing passed for all action workflows and GitLab CI.
 - [x] PART 8 custom-domain concurrency: simultaneous first DNS checks for one hostname could count the same accepted name twice and replace the successful cache entry with a limit failure. Rechecked the cache under the mutex after DNS resolution and added a concurrent regression test. The full test gate, lint gate, and eight-platform build passed.
 - [x] FINAL CHECKPOINT host safety: the compatibility script uses the canonical temp root, a `vidveil-XXXXXXXX` container name, `--no-healthcheck`, CPU/memory caps, and cleanup traps for `EXIT INT TERM`.
-- [ ] Full current-spec implementation/docs/server-page audit and supported-display GUI interaction remain open in `TODO.AI.md`.
 
 ## Verification Update: 2026-12-25 (current PART 22 revision)
 

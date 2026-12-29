@@ -348,6 +348,16 @@ func isOwnOrigin(cfg *config.AppConfig, r *http.Request, origin *url.URL) bool {
 	if host == "" || !originPortMatches(cfg, origin) {
 		return false
 	}
+	if resolver.IsTrustedProxy(r) {
+		requestHost := resolver.RequestHost(r)
+		if forwardedHost, _, err := net.SplitHostPort(requestHost); err == nil {
+			requestHost = forwardedHost
+		}
+		requestHost = strings.TrimSuffix(strings.ToLower(strings.Trim(requestHost, "[]")), ".")
+		if requestHost == host {
+			return true
+		}
+	}
 	wildcard := strings.TrimPrefix(strings.ToLower(urlvar.ConfiguredWildcardDomain()), "*.")
 	if wildcard != "" && strings.HasSuffix(host, "."+wildcard) {
 		return true
@@ -356,6 +366,9 @@ func isOwnOrigin(cfg *config.AppConfig, r *http.Request, origin *url.URL) bool {
 		if urlvar.IsNodeIdentityHost(host) {
 			return true
 		}
+	}
+	if resolver.IsAcceptedCustomDomain(host) && !resolver.IsPrivatePeer(r) {
+		return true
 	}
 	_, ok := trusted[host]
 	return ok

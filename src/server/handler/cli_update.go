@@ -225,35 +225,35 @@ func (h *SearchHandler) cliVersions() map[string]cliVersionMetadata {
 // CLIBinaryDownload streams an operator-provisioned, checksum-verified CLI release file.
 func (h *SearchHandler) CLIBinaryDownload(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
-		SendNegotiatedLocalizedError(w, r, "BAD_REQUEST", "error.invalid_input")
+		h.sendNegotiatedLocalizedError(w, r, "BAD_REQUEST", "error.invalid_input")
 		return
 	}
 	filename := httputil.PathTextValue(chi.URLParam(r, "filename"))
 	if _, ok := cliPlatformFromRouteName(filename); !ok {
-		SendNegotiatedLocalizedError(w, r, "NOT_FOUND", "error.not_found")
+		h.sendNegotiatedLocalizedError(w, r, "NOT_FOUND", "error.not_found")
 		return
 	}
 	platform, _ := cliPlatformFromRouteName(filename)
 	snapshot, ok := h.cliVersionSnapshot(platform)
 	if !ok {
-		SendNegotiatedLocalizedError(w, r, "NOT_FOUND", "error.not_found")
+		h.sendNegotiatedLocalizedError(w, r, "NOT_FOUND", "error.not_found")
 		return
 	}
 	path := filepath.Join(h.cliBinaryDir(), filename)
 	file, err := os.Open(path)
 	if err != nil {
-		SendNegotiatedLocalizedError(w, r, "NOT_FOUND", "error.not_found")
+		h.sendNegotiatedLocalizedError(w, r, "NOT_FOUND", "error.not_found")
 		return
 	}
 	defer func() { _ = file.Close() }()
 	info, err := file.Stat()
 	if err != nil || !info.Mode().IsRegular() {
-		SendNegotiatedLocalizedError(w, r, "NOT_FOUND", "error.not_found")
+		h.sendNegotiatedLocalizedError(w, r, "NOT_FOUND", "error.not_found")
 		return
 	}
 	if info.Size() != snapshot.Size || !info.ModTime().Equal(snapshot.ModTime) {
 		h.refreshCLIVersions(true)
-		SendNegotiatedLocalizedError(w, r, "NOT_FOUND", "error.not_found")
+		h.sendNegotiatedLocalizedError(w, r, "NOT_FOUND", "error.not_found")
 		return
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")

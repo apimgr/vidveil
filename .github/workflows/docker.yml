@@ -130,7 +130,7 @@ jobs:
             org.opencontainers.image.url=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.documentation=${{ vars.DOCS_URL || format('{0}/{1}/tree/main/docs', github.server_url, github.repository) }}
-            org.opencontainers.image.licenses=MIT
+            org.opencontainers.image.licenses=GPL-3.0-or-later
           annotations: |
             manifest:maintainer=apimgr
             manifest:org.opencontainers.image.schema-version=${{ env.VERSION }}
@@ -147,7 +147,7 @@ jobs:
             manifest:org.opencontainers.image.url=${{ github.server_url }}/${{ github.repository }}
             manifest:org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             manifest:org.opencontainers.image.documentation=${{ vars.DOCS_URL || format('{0}/{1}/tree/main/docs', github.server_url, github.repository) }}
-            manifest:org.opencontainers.image.licenses=MIT
+            manifest:org.opencontainers.image.licenses=GPL-3.0-or-later
 
       - name: Verify standard image runtime contract
         env:
@@ -194,7 +194,7 @@ jobs:
             org.opencontainers.image.url=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.documentation=${{ vars.DOCS_URL || format('{0}/{1}/tree/main/docs', github.server_url, github.repository) }}
-            org.opencontainers.image.licenses=MIT
+            org.opencontainers.image.licenses=GPL-3.0-or-later
             org.opencontainers.image.vcs-type=Git
             com.github.containers.toolbox=false
           annotations: |
@@ -211,7 +211,7 @@ jobs:
             manifest:org.opencontainers.image.url=${{ github.server_url }}/${{ github.repository }}
             manifest:org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             manifest:org.opencontainers.image.documentation=${{ vars.DOCS_URL || format('{0}/{1}/tree/main/docs', github.server_url, github.repository) }}
-            manifest:org.opencontainers.image.licenses=MIT
+            manifest:org.opencontainers.image.licenses=GPL-3.0-or-later
             manifest:org.opencontainers.image.vcs-type=Git
             manifest:com.github.containers.toolbox=false
 
@@ -295,7 +295,7 @@ jobs:
             org.opencontainers.image.url=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.documentation=${{ vars.DOCS_URL || format('{0}/{1}/tree/main/docs', github.server_url, github.repository) }}
-            org.opencontainers.image.licenses=MIT
+            org.opencontainers.image.licenses=GPL-3.0-or-later
           annotations: |
             manifest:maintainer=apimgr
             manifest:org.opencontainers.image.schema-version=${{ env.COMMIT_ID }}
@@ -312,7 +312,7 @@ jobs:
             manifest:org.opencontainers.image.url=${{ github.server_url }}/${{ github.repository }}
             manifest:org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             manifest:org.opencontainers.image.documentation=${{ vars.DOCS_URL || format('{0}/{1}/tree/main/docs', github.server_url, github.repository) }}
-            manifest:org.opencontainers.image.licenses=MIT
+            manifest:org.opencontainers.image.licenses=GPL-3.0-or-later
 
       - name: Verify devel image runtime contract
         env:

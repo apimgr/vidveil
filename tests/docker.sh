@@ -382,7 +382,7 @@ __test_endpoint() {
   fi
 }
 
-__info "Building host-platform server and CLI binaries in the toolchain container..."
+__info "Building local platform server and CLI binaries in the toolchain container..."
 DOCKER_BUILD_EPOCH="$(date -u +%s)"
 DOCKER_COMMIT_ID="$(git -C "${DOCKER_PROJECT_ROOT}" rev-parse --short=7 HEAD)"
 DOCKER_VERSION="${VERSION:-$(tr -d '[:space:]' <"${DOCKER_PROJECT_ROOT}/release.txt" 2>/dev/null || true)}"

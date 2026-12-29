@@ -276,11 +276,12 @@ func TestHealthReportsUnspecifiedMigrationDegradationWithoutReason(t *testing.T)
 	}
 }
 
-func TestHealthSnapshotOnlySamplesActiveConnectionsPerRequest(t *testing.T) {
+func TestHealthSnapshotKeepsActiveConnectionsStableUntilRefresh(t *testing.T) {
 	h := newHealthyHealthHandler(t)
 	h.SetMetrics(NewMetrics(nil, nil))
 	h.SetHealthRegistry(health.NewRegistry())
-	h.refreshHealthSnapshotAt(time.Date(2026, time.December, 3, 12, 0, 0, 0, time.UTC))
+	refreshedAt := time.Date(2026, time.December, 3, 12, 0, 0, 0, time.UTC)
+	h.refreshHealthSnapshotAt(refreshedAt)
 
 	request := httptest.NewRequest(http.MethodGet, "/server/healthz", nil)
 	request.Header.Set("Accept", "application/json")
@@ -292,12 +293,15 @@ func TestHealthSnapshotOnlySamplesActiveConnectionsPerRequest(t *testing.T) {
 	apiRequest.Header.Set("Accept", "application/json")
 	h.APIHealthCheck(second, apiRequest)
 
-	if !strings.Contains(first.Body.String(), `"active_connections": 0`) || !strings.Contains(second.Body.String(), `"active_connections": 1`) {
-		t.Fatalf("active connection samples = %q then %q, want 0 then 1", first.Body.String(), second.Body.String())
+	if !strings.Contains(first.Body.String(), `"active_connections": 0`) || first.Body.String() != second.Body.String() {
+		t.Fatalf("health endpoints must return one shared snapshot before refresh: first=%s second=%s", first.Body.String(), second.Body.String())
 	}
-	normalized := strings.Replace(second.Body.String(), `"active_connections": 1`, `"active_connections": 0`, 1)
-	if first.Body.String() != normalized {
-		t.Fatalf("non-volatile health snapshot fields changed between requests: first=%s second=%s", first.Body.String(), second.Body.String())
+
+	h.refreshHealthSnapshotAt(refreshedAt.Add(time.Minute))
+	refreshed := httptest.NewRecorder()
+	h.HealthCheck(refreshed, request)
+	if !strings.Contains(refreshed.Body.String(), `"active_connections": 1`) {
+		t.Fatalf("refreshed active connection sample = %s, want 1", refreshed.Body.String())
 	}
 }
 

@@ -660,6 +660,7 @@
   "error.go_back": "戻る",
   "error.go_home": "ホームへ",
   "error.invalid_input": "入力が無効です",
+  "error.graphql.missing_query": "必須のクエリパラメーター query がありません。",
   "error.ip_blocked": "お使いの IP アドレスはブロックされています。",
   "error.method_not_allowed": "許可されていないメソッドです",
   "error.missing_query": "q パラメータがありません",

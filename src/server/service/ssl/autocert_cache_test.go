@@ -61,6 +61,25 @@ func TestManagedACMECacheStoresCertificateAtConfiguredPaths(t *testing.T) {
 	}
 }
 
+func TestManagedACMECacheAllowsOnlyValidDynamicCustomDomainPaths(t *testing.T) {
+	configDir := t.TempDir()
+	cache := newManagedACMECacheWithCustomDomains(configDir, true)
+	certPath, keyPath, ok := cache.managedPaths("alias.example.com")
+	if !ok {
+		t.Fatal("valid dynamic custom domain has no managed certificate path")
+	}
+	if certPath != filepath.Join(configDir, "ssl", "letsencrypt", "alias.example.com", "fullchain.pem") ||
+		keyPath != filepath.Join(configDir, "ssl", "letsencrypt", "alias.example.com", "privkey.pem") {
+		t.Fatalf("dynamic certificate paths = %q, %q", certPath, keyPath)
+	}
+	if _, _, ok := cache.managedPaths("../../outside.example.com"); ok {
+		t.Fatal("path traversal domain received a managed certificate path")
+	}
+	if _, _, ok := newManagedACMECache(configDir).managedPaths("alias.example.com"); ok {
+		t.Fatal("static certificate cache accepted an undeclared domain")
+	}
+}
+
 func TestManagedACMECacheStoresEveryConfiguredDomainAtItsCanonicalPath(t *testing.T) {
 	configDir := t.TempDir()
 	manager := newEnabledSSLManager(t)

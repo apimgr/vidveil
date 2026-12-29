@@ -341,6 +341,18 @@ func TestRequestHTTP01HonorsStagingAndConfiguredDomains(t *testing.T) {
 	}
 }
 
+func TestRequestHTTP01DisallowsCustomDomainsWithDNSChallenge(t *testing.T) {
+	m := newEnabledSSLManager(t)
+	m.appConfig.Server.SSL.LetsEncrypt.Enabled = true
+	m.appConfig.Server.SSL.LetsEncrypt.Challenge = "dns-01"
+	if err := m.requestHTTP01("example.com"); err != nil {
+		t.Fatalf("requestHTTP01() error: %v", err)
+	}
+	if err := m.autocertMgr.HostPolicy(context.Background(), "unvalidated.example.net"); err == nil {
+		t.Fatal("DNS-01 autocert host policy accepted a dynamic custom domain")
+	}
+}
+
 func TestRequestHTTP01SetsIsAutocertEnabled(t *testing.T) {
 	m := newEnabledSSLManager(t)
 	if err := m.requestHTTP01("example.com"); err != nil {

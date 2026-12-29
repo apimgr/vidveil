@@ -45,6 +45,8 @@ type Favorite struct {
 	CreatedAt   time.Time `json:"created_at"`
 }
 
+const favoritePageMediaRefreshTimeout = 4 * time.Second
+
 // ownerID resolves the owner for a bearer token or owner cookie and issues
 // a primary token when the caller first creates a resource.
 func (h *SearchHandler) ownerID(w http.ResponseWriter, r *http.Request, create bool, apiOnly bool) (string, string) {
@@ -173,7 +175,7 @@ func (h *SearchHandler) ownerWriteScopeAllowed(w http.ResponseWriter, r *http.Re
 	}
 	svcmetrics.RecordAuthAttempt(r, "owner_token", "success")
 	SetBearerChallenge(w, "insufficient_scope")
-	SendLocalizedError(w, r, "FORBIDDEN", "error.forbidden")
+	h.sendNegotiatedLocalizedError(w, r, "FORBIDDEN", "error.forbidden")
 	return false
 }
 
@@ -412,7 +414,7 @@ func (h *SearchHandler) FavoritesPage(w http.ResponseWriter, r *http.Request) {
 			componentScripts = []string{"video-previews"}
 		}
 		if !httputil.IsHeadRequest(r) {
-			refreshCtx, cancelRefresh := context.WithTimeout(r.Context(), 60*time.Second)
+			refreshCtx, cancelRefresh := context.WithTimeout(r.Context(), favoritePageMediaRefreshTimeout)
 			favs = h.refreshFavoriteMedia(refreshCtx, ownerID, favs)
 			cancelRefresh()
 		}
@@ -470,21 +472,21 @@ func (h *SearchHandler) FavoritesSave(w http.ResponseWriter, r *http.Request) {
 	if !h.ownerWriteScopeAllowed(w, r) {
 		return
 	}
-	if !validFavoriteSaveMetadata(w, r) {
+	if !h.validFavoriteSaveMetadata(w, r) {
 		return
 	}
 	ownerID, newToken := h.ownerID(w, r, httputil.FormTextValue(r, "_method") != "DELETE", false)
 	if ownerID == "" {
-		SendNegotiatedLocalizedError(w, r, ownerIdentityFailureCode(r), "error.generic")
+		h.sendNegotiatedLocalizedError(w, r, ownerIdentityFailureCode(r), "error.generic")
 		return
 	}
 	opErr := h.applyFavoriteSave(ownerID, r)
 	h.respondFavoriteSave(w, r, newToken, opErr)
 }
 
-func validFavoriteSaveMetadata(w http.ResponseWriter, r *http.Request) bool {
+func (h *SearchHandler) validFavoriteSaveMetadata(w http.ResponseWriter, r *http.Request) bool {
 	if httputil.FormTextValue(r, "_method") != "DELETE" && !model.IsValidVideoMetadata(httputil.FormTextValue(r, "title"), httputil.FormTextValue(r, "description")) {
-		SendNegotiatedLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
+		h.sendNegotiatedLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
 		return false
 	}
 	return true
@@ -527,7 +529,7 @@ func (h *SearchHandler) respondFavoriteSave(w http.ResponseWriter, r *http.Reque
 		if sendDatabaseWriteError(w, r, opErr) {
 			return
 		}
-		SendNegotiatedLocalizedError(w, r, "SERVER_ERROR", "error.server")
+		h.sendNegotiatedLocalizedError(w, r, "SERVER_ERROR", "error.server")
 		return
 	}
 	if newToken != "" {
@@ -556,12 +558,12 @@ func (h *SearchHandler) respondFavoriteSave(w http.ResponseWriter, r *http.Reque
 func (h *SearchHandler) FavoritesExport(w http.ResponseWriter, r *http.Request) {
 	ownerID, _ := h.ownerID(w, r, false, false)
 	if ownerID == "" {
-		SendLocalizedError(w, r, "FORBIDDEN", "error.forbidden")
+		h.sendNegotiatedLocalizedError(w, r, "FORBIDDEN", "error.forbidden")
 		return
 	}
 	favs, err := h.listFavorites(ownerID)
 	if err != nil {
-		SendNegotiatedLocalizedError(w, r, "SERVER_ERROR", "error.server")
+		h.sendNegotiatedLocalizedError(w, r, "SERVER_ERROR", "error.server")
 		return
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -608,7 +610,7 @@ func (h *SearchHandler) FavoritesImport(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	entries, ok = normalizeFavoriteImportEntries(w, r, entries)
+	entries, ok = h.normalizeFavoriteImportEntries(w, r, entries)
 	if !ok {
 		return
 	}
@@ -641,7 +643,7 @@ func (h *SearchHandler) readFavoriteImportContent(w http.ResponseWriter, r *http
 			if IsRequestBodyTooLarge(err) {
 				h.RequestBodyTooLarge(w, r)
 			} else {
-				SendNegotiatedLocalizedError(w, r, "BAD_REQUEST", "error.invalid_input")
+				h.sendNegotiatedLocalizedError(w, r, "BAD_REQUEST", "error.invalid_input")
 			}
 			return nil, false
 		}
@@ -654,7 +656,7 @@ func (h *SearchHandler) readFavoriteImportContent(w http.ResponseWriter, r *http
 				err = closeErr
 			}
 			if err != nil {
-				SendNegotiatedLocalizedError(w, r, "BAD_REQUEST", "error.invalid_input")
+				h.sendNegotiatedLocalizedError(w, r, "BAD_REQUEST", "error.invalid_input")
 				return nil, false
 			}
 		} else {
@@ -668,7 +670,7 @@ func (h *SearchHandler) readFavoriteImportContent(w http.ResponseWriter, r *http
 			if IsRequestBodyTooLarge(err) {
 				h.RequestBodyTooLarge(w, r)
 			} else {
-				SendNegotiatedLocalizedError(w, r, "BAD_REQUEST", "error.invalid_input")
+				h.sendNegotiatedLocalizedError(w, r, "BAD_REQUEST", "error.invalid_input")
 			}
 			return nil, false
 		}
@@ -688,14 +690,14 @@ func (h *SearchHandler) parseFavoriteImportContent(w http.ResponseWriter, r *htt
 		var err error
 		entries, err = decodeFavoriteImport(strings.NewReader(trimmed))
 		if err != nil {
-			SendNegotiatedLocalizedError(w, r, "BAD_REQUEST", "error.invalid_input")
+			h.sendNegotiatedLocalizedError(w, r, "BAD_REQUEST", "error.invalid_input")
 			return nil, 0, false
 		}
 		urlCount = len(entries)
 	} else {
 		urls, err := parseFavoriteImportURLs(strings.NewReader(string(content)))
 		if err != nil {
-			SendNegotiatedLocalizedError(w, r, "BAD_REQUEST", "error.invalid_input")
+			h.sendNegotiatedLocalizedError(w, r, "BAD_REQUEST", "error.invalid_input")
 			return nil, 0, false
 		}
 		urlCount = len(urls)
@@ -706,12 +708,12 @@ func (h *SearchHandler) parseFavoriteImportContent(w http.ResponseWriter, r *htt
 	return entries, urlCount, true
 }
 
-func normalizeFavoriteImportEntries(w http.ResponseWriter, r *http.Request, entries []importFavoriteEntry) ([]importFavoriteEntry, bool) {
+func (h *SearchHandler) normalizeFavoriteImportEntries(w http.ResponseWriter, r *http.Request, entries []importFavoriteEntry) ([]importFavoriteEntry, bool) {
 	validEntries := entries[:0]
 	for i := range entries {
 		entry := entries[i]
 		if entry.URL == "" || entry.Title == "" {
-			SendNegotiatedLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
+			h.sendNegotiatedLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
 			return nil, false
 		}
 		if !model.IsValidVideoMetadata(entry.Title, entry.Description) {
@@ -729,7 +731,7 @@ func (h *SearchHandler) ensureFavoriteImportOwner(w http.ResponseWriter, r *http
 		ownerID, ownerToken = h.ownerID(w, r, true, false)
 	}
 	if ownerID == "" && (apiOnly || len(entries) > 0) {
-		SendNegotiatedLocalizedError(w, r, ownerIdentityFailureCode(r), "error.generic")
+		h.sendNegotiatedLocalizedError(w, r, ownerIdentityFailureCode(r), "error.generic")
 		return "", "", false
 	}
 	return ownerID, ownerToken, true
@@ -737,7 +739,7 @@ func (h *SearchHandler) ensureFavoriteImportOwner(w http.ResponseWriter, r *http
 
 func (h *SearchHandler) writeFavoriteImport(w http.ResponseWriter, r *http.Request, ownerID string, entries []importFavoriteEntry) bool {
 	if h.store == nil {
-		SendNegotiatedLocalizedError(w, r, "SERVER_ERROR", "error.server")
+		h.sendNegotiatedLocalizedError(w, r, "SERVER_ERROR", "error.server")
 		return false
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
@@ -754,7 +756,7 @@ func (h *SearchHandler) writeFavoriteImport(w http.ResponseWriter, r *http.Reque
 			if sendDatabaseWriteError(w, r, err) {
 				return false
 			}
-			SendNegotiatedLocalizedError(w, r, "SERVER_ERROR", "error.server")
+			h.sendNegotiatedLocalizedError(w, r, "SERVER_ERROR", "error.server")
 			return false
 		}
 	}

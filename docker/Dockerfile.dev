@@ -1,5 +1,5 @@
 # =============================================================================
-# Dockerfile.dev - Development/debug image (tagged :devel)
+# Dockerfile.dev - Development image (tagged :devel)
 # Per AI.md PART 26: Same as production release but baked with MODE=development
 # =============================================================================
 
@@ -36,7 +36,7 @@ RUN if [ -f site.txt ]; then OFFICIAL_SITE_VALUE="$(cat site.txt)"; else OFFICIA
     -o /app/binary/vidveil ./src
 
 # =============================================================================
-# Runtime Stage - Minimal Alpine image with debug mode enabled
+# Runtime Stage - Minimal Alpine image with development mode enabled
 # =============================================================================
 FROM alpine:latest
 

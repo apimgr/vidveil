@@ -174,7 +174,7 @@ release:
 	echo "Release build complete: $(RELDIR)/"
 
 # =============================================================================
-# DOCKER — Build the host-platform container image locally; CI/CD publishes images
+# DOCKER — Build the local platform's container image; CI/CD publishes images
 # =============================================================================
 docker:
 	@echo "Building Docker image $(VERSION)..."
@@ -195,7 +195,7 @@ docker:
 		--label "org.opencontainers.image.title=$(PROJECT_NAME)" \
 		--label "org.opencontainers.image.base.name=$(PROJECT_NAME)" \
 		--label "org.opencontainers.image.description=$(PROJECT_NAME) - privacy-respecting meta search engine for adult video content" \
-		--label "org.opencontainers.image.licenses=MIT" \
+		--label "org.opencontainers.image.licenses=GPL-3.0-or-later" \
 		--label "org.opencontainers.image.created=$(BUILD_DATE)" \
 		--label "org.opencontainers.image.version=$(VERSION)" \
 		--label "org.opencontainers.image.schema-version=$(VERSION)" \
@@ -214,7 +214,7 @@ docker:
 		--annotation "org.opencontainers.image.schema-version=$(VERSION)" \
 		--annotation "org.opencontainers.image.vcs-type=Git" \
 		--annotation "com.github.containers.toolbox=false" \
-		--annotation "org.opencontainers.image.licenses=MIT" \
+		--annotation "org.opencontainers.image.licenses=GPL-3.0-or-later" \
 		--annotation "org.opencontainers.image.created=$(BUILD_DATE)" \
 		--annotation "org.opencontainers.image.version=$(VERSION)" \
 		--annotation "org.opencontainers.image.revision=$(COMMIT_ID)" \
@@ -303,6 +303,6 @@ help:
 		'build   Build debug server and CLI binaries for all 8 platforms' \
 		'test    Run lint, vulnerability, unit and binary checks' \
 		'release Build production binaries, source archive and checksums locally' \
-		'docker  Build and check the local host-platform container image' \
+		'docker  Build and check the local platform container image' \
 		'clean   Remove build and release artifacts' \
 		'help    List these targets'

@@ -98,6 +98,21 @@ func TestDebugComponentsRendersSelectedThemeAndDirection(t *testing.T) {
 	}
 }
 
+func TestDebugComponentsUsesResolvedDocumentLanguage(t *testing.T) {
+	s := newTestServer(t)
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "/debug/components?gallery=1&theme=light&dir=rtl", nil)
+	request.Header.Set("Accept-Language", "ar")
+	s.handleDebugComponents(recorder, request)
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("gallery frame status = %d, want %d", recorder.Code, http.StatusOK)
+	}
+	if !strings.Contains(recorder.Body.String(), `<html lang="ar" dir="rtl" class="theme-light"`) {
+		t.Fatalf("gallery frame did not use the resolved language: %s", recorder.Body.String())
+	}
+}
+
 func TestDebugError500UsesNormalThemedErrorRenderer(t *testing.T) {
 	s := newTestServer(t)
 	recorder := httptest.NewRecorder()

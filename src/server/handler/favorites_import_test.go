@@ -9,6 +9,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -16,9 +17,173 @@ import (
 
 	"github.com/apimgr/vidveil/src/common/dbstore"
 	"github.com/apimgr/vidveil/src/common/version"
+	"github.com/apimgr/vidveil/src/server/model"
 	"github.com/apimgr/vidveil/src/server/service/apitoken"
 	"github.com/apimgr/vidveil/src/server/service/database"
 )
+
+func TestFavoritesExportFixtureImportsAndRendersMedia(t *testing.T) {
+	fixture, err := os.ReadFile("../../../tests/testdata/favorites-export.json")
+	if err != nil {
+		t.Fatal("read favorites export fixture")
+	}
+	var entries []importFavoriteEntry
+	if err := json.Unmarshal(fixture, &entries); err != nil {
+		t.Fatal("decode favorites export fixture")
+	}
+	if len(entries) != 103 {
+		t.Fatalf("fixture entry count = %d, want 103", len(entries))
+	}
+	missingMedia := make(map[string]importFavoriteEntry)
+	for index, entry := range entries {
+		for _, mediaURL := range []string{entry.Thumbnail, entry.PreviewURL} {
+			if mediaURL != "" && (!strings.HasPrefix(mediaURL, "https://cdn.youporn.com/EXAMPLE/") || strings.Contains(mediaURL, "?")) {
+				t.Fatalf("fixture entry %d has a non-synthetic or signed media URL", index+1)
+			}
+		}
+		if entry.Thumbnail == "" || entry.PreviewURL == "" {
+			fallback := importFavoriteEntry{URL: entry.URL}
+			if entry.Thumbnail == "" {
+				fallback.Thumbnail = "https://cdn.youporn.com/EXAMPLE/fallback.jpg"
+			}
+			if entry.PreviewURL == "" {
+				fallback.PreviewURL = "https://cdn.youporn.com/EXAMPLE/fallback.mp4"
+			}
+			missingMedia[entry.URL] = fallback
+		}
+	}
+
+	schema, err := database.NewSchemaManager(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = schema.Close() }()
+	if err := schema.EnsureSchema(); err != nil {
+		t.Fatal(err)
+	}
+	manager, err := apitoken.NewManager(schema.GetAppDatabase(), strings.Repeat("58", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, err := manager.IssuePrimary(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newAPITestHandler()
+	h.SetDatabase(schema.GetAppDatabase())
+	h.SetOwnerTokenManager(manager)
+	h.favoriteMetadataFetcher = func(_ context.Context, raw string) (importFavoriteEntry, bool) {
+		metadata, ok := missingMedia[raw]
+		return metadata, ok
+	}
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/favorites/import", strings.NewReader(string(fixture)))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Accept", "application/json")
+	request.Header.Set("Authorization", "Bearer "+owner.Token)
+	response := httptest.NewRecorder()
+	h.FavoritesImport(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("fixture import status = %d", response.Code)
+	}
+	var imported struct {
+		Data struct {
+			Imported int `json:"imported"`
+			Skipped  int `json:"skipped"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &imported); err != nil {
+		t.Fatal("decode fixture import response")
+	}
+	if imported.Data.Imported != len(entries) || imported.Data.Skipped != 0 {
+		t.Fatalf("fixture import counts = (%d, %d), want (%d, 0)", imported.Data.Imported, imported.Data.Skipped, len(entries))
+	}
+
+	setRealTemplatesFS(t)
+	pageRequest := httptest.NewRequest(http.MethodGet, "/favorites", nil)
+	pageRequest.Header.Set("Accept", "text/html")
+	pageRequest.AddCookie(&http.Cookie{Name: apitoken.OwnerCookieName, Value: owner.Token})
+	pageResponse := httptest.NewRecorder()
+	h.FavoritesPage(pageResponse, pageRequest)
+	if pageResponse.Code != http.StatusOK {
+		t.Fatalf("fixture favorites page status = %d", pageResponse.Code)
+	}
+	body := pageResponse.Body.String()
+	if got := strings.Count(body, "/proxy/thumbnails?url="); got != len(entries) {
+		t.Errorf("rendered thumbnail proxy references = %d, want %d", got, len(entries))
+	}
+	if got := strings.Count(body, `class="thumb-preview"`); got != len(entries) {
+		t.Errorf("rendered preview videos = %d, want %d", got, len(entries))
+	}
+	if got := strings.Count(body, "data-preview="); got != len(entries) {
+		t.Errorf("rendered preview activation targets = %d, want %d", got, len(entries))
+	}
+	if got := strings.Count(body, `class="favorites-preview-controls"`); got != len(entries) {
+		t.Errorf("rendered no-JavaScript preview controls = %d, want %d", got, len(entries))
+	}
+	if !strings.Contains(body, "cdn.youporn.com%2FEXAMPLE%2Fpreview-001.mp4") ||
+		!strings.Contains(body, "cdn.youporn.com%2FEXAMPLE%2Ffallback.mp4") {
+		t.Error("favorites page did not render stored and recovered preview URLs through the proxy")
+	}
+
+	noJSRequest := httptest.NewRequest(http.MethodGet, "/favorites", nil)
+	noJSRequest.Header.Set("User-Agent", "Lynx/2.9.0")
+	noJSRequest.AddCookie(&http.Cookie{Name: apitoken.OwnerCookieName, Value: owner.Token})
+	noJSResponse := httptest.NewRecorder()
+	h.FavoritesPage(noJSResponse, noJSRequest)
+	noJSBody := noJSResponse.Body.String()
+	if noJSResponse.Code != http.StatusOK || strings.Contains(noJSBody, "/static/js/components/video-previews.js") {
+		t.Fatalf("no-JavaScript favorites page status=%d or loaded JavaScript", noJSResponse.Code)
+	}
+	if got := strings.Count(noJSBody, "/proxy/thumbnails?url="); got != len(entries) {
+		t.Errorf("no-JavaScript thumbnail proxy references = %d, want %d", got, len(entries))
+	}
+	if got := strings.Count(noJSBody, "/proxy/videos?url="); got != len(entries) {
+		t.Errorf("no-JavaScript proxied preview sources = %d, want %d", got, len(entries))
+	}
+	if got := strings.Count(noJSBody, `class="favorites-preview-controls"`); got != len(entries) {
+		t.Errorf("no-JavaScript preview controls = %d, want %d", got, len(entries))
+	}
+
+	savedFavorites, err := h.listFavorites(owner.OwnerID)
+	if err != nil {
+		t.Fatal("list imported fixture favorites")
+	}
+	searchResults := make([]model.VideoResult, 0, len(savedFavorites))
+	for _, entry := range savedFavorites {
+		searchResults = append(searchResults, model.VideoResult{
+			Title: entry.Title, URL: entry.URL, Thumbnail: entry.Thumbnail,
+			PreviewURL: entry.PreviewURL, Source: entry.Source,
+			Description: entry.Description,
+		})
+	}
+	searchRequest := httptest.NewRequest(http.MethodGet, "/search?q=fixture", nil)
+	searchRequest.Header.Set("Accept", "text/html")
+	searchResponse := httptest.NewRecorder()
+	searchState := searchPageRequest{query: "fixture", searchQuery: "fixture", page: 1}
+	searchView := htmlSearchView{
+		results: &model.SearchResponse{
+			Data:       model.SearchData{Results: searchResults},
+			Pagination: model.PaginationData{Total: len(searchResults)},
+		},
+		pageResults: searchResults, favoriteURLs: map[string]bool{},
+		resultCountFormats: []string{},
+	}
+	h.renderResponse(searchResponse, searchRequest, "search", h.htmlSearchTemplateData(searchRequest, searchState, searchView))
+	if searchResponse.Code != http.StatusOK {
+		t.Fatalf("fixture search result page status = %d", searchResponse.Code)
+	}
+	searchBody := searchResponse.Body.String()
+	if got := strings.Count(searchBody, "/proxy/thumbnails?url="); got != len(entries) {
+		t.Errorf("search result thumbnail proxy references = %d, want %d", got, len(entries))
+	}
+	if got := strings.Count(searchBody, "data-preview="); got != len(entries) {
+		t.Errorf("search result preview activation targets = %d, want %d", got, len(entries))
+	}
+	if !strings.Contains(searchBody, "cdn.youporn.com%2FEXAMPLE%2Fpreview-001.mp4") ||
+		!strings.Contains(searchBody, "cdn.youporn.com%2FEXAMPLE%2Ffallback.mp4") {
+		t.Error("search results did not render stored and recovered preview URLs through the proxy")
+	}
+}
 
 func TestFavoritesImportRejectsInvalidJSON(t *testing.T) {
 	request := httptest.NewRequest(http.MethodPost, "/favorites/import", strings.NewReader("not-json"))
@@ -254,8 +419,12 @@ func TestFavoritesPageRefreshesStaleSavedMediaMetadata(t *testing.T) {
 		t.Fatal(err)
 	}
 	var fetched atomic.Int32
-	h.favoriteMetadataFetcher = func(_ context.Context, raw string) (importFavoriteEntry, bool) {
+	var refreshBudget atomic.Int64
+	h.favoriteMetadataFetcher = func(ctx context.Context, raw string) (importFavoriteEntry, bool) {
 		fetched.Add(1)
+		if deadline, ok := ctx.Deadline(); ok {
+			refreshBudget.Store(time.Until(deadline).Milliseconds())
+		}
 		return importFavoriteEntry{URL: raw, Thumbnail: "https://cdn.youporn.com/thumb.jpg", PreviewURL: "https://cdn.youporn.com/preview.mp4"}, true
 	}
 	headRequest := httptest.NewRequest(http.MethodHead, "/favorites", nil)
@@ -277,6 +446,9 @@ func TestFavoritesPageRefreshesStaleSavedMediaMetadata(t *testing.T) {
 	request.AddCookie(&http.Cookie{Name: apitoken.OwnerCookieName, Value: owner.Token})
 	response := httptest.NewRecorder()
 	h.FavoritesPage(response, request)
+	if budget := refreshBudget.Load(); budget <= 0 || budget > favoritePageMediaRefreshTimeout.Milliseconds() {
+		t.Errorf("favorite media refresh budget = %dms, want 1-%dms", budget, favoritePageMediaRefreshTimeout.Milliseconds())
+	}
 	if response.Code != http.StatusOK {
 		t.Fatalf("favorites page status = %d, body = %s", response.Code, response.Body.String())
 	}
@@ -625,12 +797,47 @@ func TestNormalizeFavoriteMediaURLResolvesOnlyApprovedHTTPSHosts(t *testing.T) {
 }
 
 func TestFavoritesExportRequiresOwnerToken(t *testing.T) {
+	setRealTemplatesFS(t)
 	request := httptest.NewRequest(http.MethodGet, "/favorites/export", nil)
+	request.Header.Set("Accept", "text/html")
+	request.Header.Set("User-Agent", "Mozilla/5.0")
+	response := httptest.NewRecorder()
+
+	newAPITestHandler().FavoritesExport(response, request)
+
+	if response.Code != http.StatusForbidden {
+		t.Fatalf("status = %d, want %d", response.Code, http.StatusForbidden)
+	}
+	if contentType := response.Header().Get("Content-Type"); !strings.Contains(contentType, "text/html") {
+		t.Fatalf("content type = %q, want themed HTML", contentType)
+	}
+	if !strings.Contains(response.Body.String(), `id="error-code"`) {
+		t.Fatalf("response did not render the themed forbidden page: %s", response.Body.String())
+	}
+}
+
+func TestFavoritesExportForbiddenJSONUsesCanonicalEnvelope(t *testing.T) {
+	request := httptest.NewRequest(http.MethodGet, "/favorites/export", nil)
+	request.Header.Set("Accept", "application/json")
 	response := httptest.NewRecorder()
 
 	(&SearchHandler{}).FavoritesExport(response, request)
 
 	if response.Code != http.StatusForbidden {
 		t.Fatalf("status = %d, want %d", response.Code, http.StatusForbidden)
+	}
+	if contentType := response.Header().Get("Content-Type"); !strings.Contains(contentType, "application/json") {
+		t.Fatalf("content type = %q, want JSON", contentType)
+	}
+	var body struct {
+		OK      bool   `json:"ok"`
+		Error   string `json:"error"`
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode JSON error: %v", err)
+	}
+	if body.OK || body.Error != "FORBIDDEN" || body.Message == "" {
+		t.Fatalf("error body = %+v, want canonical FORBIDDEN envelope", body)
 	}
 }

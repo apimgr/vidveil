@@ -18,9 +18,8 @@ pipeline {
     }
 
     triggers {
-        // Devel build at 3am UTC (matches GitHub Actions devel.yml) and
-        // daily devel image rebuild at 4am UTC (matches docker.yml build-devel job)
-        cron('TZ=UTC\n0 3 * * *\n0 4 * * *')
+        // Devel build at 3am, image rebuild at 4am, and database checks at 5am UTC.
+        cron('TZ=UTC\n0 3 * * *\n0 4 * * *\n0 5 * * *')
     }
 
     environment {
@@ -614,6 +613,16 @@ pipeline {
             }
         }
 
+        stage('Database compatibility') {
+            when {
+                expression { isScheduledBuildAtUtcHour(5) }
+            }
+            agent { label 'amd64' }
+            steps {
+                sh 'bash tests/database_compatibility.sh'
+            }
+        }
+
         // Security gates mirror the required CI provider jobs.
         stage('Security') {
             parallel {
@@ -976,7 +985,7 @@ pipeline {
                             --label "com.github.containers.toolbox=false" \
                             --label "org.opencontainers.image.base.name=${PROJECT_NAME}" \
                             --label "org.opencontainers.image.description=${PROJECT_NAME} - standard image (alpine)" \
-                            --label "org.opencontainers.image.licenses=MIT" \
+                            --label "org.opencontainers.image.licenses=GPL-3.0-or-later" \
                             --label "org.opencontainers.image.version=${VERSION}" \
                             --label "org.opencontainers.image.created=${BUILD_DATE}" \
                             --label "org.opencontainers.image.revision=${COMMIT_ID}" \
@@ -992,7 +1001,7 @@ pipeline {
                             --annotation "manifest:com.github.containers.toolbox=false" \
                             --annotation "manifest:org.opencontainers.image.base.name=${PROJECT_NAME}" \
                             --annotation "manifest:org.opencontainers.image.description=${PROJECT_NAME} - standard image (alpine)" \
-                            --annotation "manifest:org.opencontainers.image.licenses=MIT" \
+                            --annotation "manifest:org.opencontainers.image.licenses=GPL-3.0-or-later" \
                             --annotation "manifest:org.opencontainers.image.version=${VERSION}" \
                             --annotation "manifest:org.opencontainers.image.created=${BUILD_DATE}" \
                             --annotation "manifest:org.opencontainers.image.revision=${COMMIT_ID}" \
@@ -1059,7 +1068,7 @@ pipeline {
                             --label "com.github.containers.toolbox=false" \
                             --label "org.opencontainers.image.base.name=${PROJECT_NAME}" \
                             --label "org.opencontainers.image.description=${PROJECT_NAME} - development image (alpine, debug mode)" \
-                            --label "org.opencontainers.image.licenses=MIT" \
+                            --label "org.opencontainers.image.licenses=GPL-3.0-or-later" \
                             --label "org.opencontainers.image.version=${VERSION}" \
                             --label "org.opencontainers.image.created=${BUILD_DATE}" \
                             --label "org.opencontainers.image.revision=${COMMIT_ID}" \
@@ -1075,7 +1084,7 @@ pipeline {
                             --annotation "manifest:com.github.containers.toolbox=false" \
                             --annotation "manifest:org.opencontainers.image.base.name=${PROJECT_NAME}" \
                             --annotation "manifest:org.opencontainers.image.description=${PROJECT_NAME} - development image (alpine, debug mode)" \
-                            --annotation "manifest:org.opencontainers.image.licenses=MIT" \
+                            --annotation "manifest:org.opencontainers.image.licenses=GPL-3.0-or-later" \
                             --annotation "manifest:org.opencontainers.image.version=${VERSION}" \
                             --annotation "manifest:org.opencontainers.image.created=${BUILD_DATE}" \
                             --annotation "manifest:org.opencontainers.image.revision=${COMMIT_ID}" \

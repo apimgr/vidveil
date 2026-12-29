@@ -925,8 +925,16 @@ type LogsConfig struct {
 	// AI.md PART 11: auth.log (authentication events, syslog format)
 	Auth AuthLogConfig `yaml:"auth"`
 	// AI.md PART 11: app.log / vidveil.log (general info/warn, logfmt format)
-	App    AppLogConfig     `yaml:"app"`
-	Remote RemoteLogsConfig `yaml:"remote"`
+	App      AppLogConfig                            `yaml:"app"`
+	Remote   RemoteLogsConfig                        `yaml:"remote"`
+	Protocol map[string]map[string]ProtocolLogConfig `yaml:"protocol"`
+}
+
+// ProtocolLogConfig stores options for a declared non-HTTP service log stream.
+// It configures logging only and never enables or creates a service.
+type ProtocolLogConfig struct {
+	File string `yaml:"file"`
+	Type string `yaml:"type"`
 }
 
 type RemoteLogsConfig struct {
@@ -1767,7 +1775,14 @@ type WebConfig struct {
 	CSRF          CSRFConfig          `yaml:"csrf"`
 	Footer        FooterConfig        `yaml:"footer"`
 	// LLMS configures the AI-agent discovery document per AI.md PART 14.
-	LLMS LLMSConfig `yaml:"llms"`
+	LLMS          LLMSConfig          `yaml:"llms"`
+	CustomDomains CustomDomainsConfig `yaml:"custom_domains"`
+}
+
+// CustomDomainsConfig controls DNS-validated public request hosts per AI.md PART 8.
+type CustomDomainsConfig struct {
+	Enabled bool `yaml:"enabled"`
+	Max     int  `yaml:"max"`
 }
 
 // WebHeadersConfig controls optional browser request-header behavior.
@@ -2466,7 +2481,8 @@ func defaultServerPagesConfig() ServerPagesConfig {
 
 func defaultWebConfig(fqdn, defaultAPIBase string) WebConfig {
 	return WebConfig{
-		HSTS: WebHSTSConfig{Enabled: true, MaxAgeSeconds: 63072000, IncludeSubdomains: true, Preload: true},
+		CustomDomains: CustomDomainsConfig{Enabled: true, Max: 50},
+		HSTS:          WebHSTSConfig{Enabled: true, MaxAgeSeconds: 63072000, IncludeSubdomains: true, Preload: true},
 		Headers: WebHeadersConfig{
 			COOP: "unsafe-none", COEP: "unsafe-none", CORP: "cross-origin", OriginAgentCluster: true,
 			CrossDomainPolicies: "none", HonorSecGPC: true, SecFetchValidation: true,
@@ -4461,6 +4477,10 @@ func validateCoreConfig(cfg *AppConfig, defaults *AppConfig) {
 func validatePrivacyAndWebConfig(cfg *AppConfig, defaults *AppConfig) {
 	validatePrivacyConfig(&cfg.Server.Privacy, defaults.Server.Privacy, cfg)
 	validateLLMSConfig(&cfg.Web.LLMS, cfg)
+	if cfg.Web.CustomDomains.Max < 0 {
+		warnConfigValue(cfg, "web.custom_domains.max", "invalid value, using default %d", defaults.Web.CustomDomains.Max)
+		cfg.Web.CustomDomains.Max = defaults.Web.CustomDomains.Max
+	}
 	validateWebHeaderConfig(cfg, defaults.Web)
 	if cfg.Web.Reports.RateLimitPerMinute <= 0 {
 		warnConfigValue(cfg, "web.reports.rate_limit_per_minute", "invalid value, using default %d", defaults.Web.Reports.RateLimitPerMinute)

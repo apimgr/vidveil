@@ -448,3 +448,30 @@ func TestSecretKeyConstants(t *testing.T) {
 		t.Errorf("CSRFTokenSecret = %q", CSRFTokenSecret)
 	}
 }
+
+func TestSecretTimestampRoundTripsSigned64BitEpochs(t *testing.T) {
+	cases := []struct {
+		seconds int64
+		text    string
+	}{
+		{seconds: 2147483647, text: "2038-01-19T03:14:07Z"},
+		{seconds: 2147483648, text: "2038-01-19T03:14:08Z"},
+		{seconds: 2208988800, text: "2040-01-01T00:00:00Z"},
+		{seconds: 253402300799, text: "9999-12-31T23:59:59Z"},
+	}
+	for _, test := range cases {
+		formatted := time.Unix(test.seconds, 0).UTC().Format(time.RFC3339Nano)
+		if formatted != test.text {
+			t.Errorf("Unix epoch %d formatted as %q, want %q", test.seconds, formatted, test.text)
+			continue
+		}
+		parsed, err := parseSecretTimestamp(formatted)
+		if err != nil {
+			t.Errorf("parse schema text timestamp %q: %v", formatted, err)
+			continue
+		}
+		if parsed.UTC().Unix() != test.seconds || parsed.UTC().Format(time.RFC3339Nano) != test.text {
+			t.Errorf("schema text timestamp round-trip for epoch %d = %d (%q)", test.seconds, parsed.UTC().Unix(), parsed.UTC().Format(time.RFC3339Nano))
+		}
+	}
+}

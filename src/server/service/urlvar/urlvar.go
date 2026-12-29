@@ -60,20 +60,30 @@ type originObservation struct {
 	lastSeen time.Time
 }
 
+type customDomainCacheEntry struct {
+	accepted  bool
+	max       int
+	expiresAt time.Time
+}
+
 var cachedPublicIP atomic.Value
 var cachedPublicIPv4 atomic.Value
 var externalPublicIPv4Lookup = lookupExternalPublicIPv4
 var externalPublicIPv6Lookup = lookupExternalPublicIPv6
+var customDomainLookup = func(ctx context.Context, host string) ([]netip.Addr, error) {
+	return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+}
 
 // URLResolver handles URL variable resolution per AI.md PART 8/12
 type URLResolver struct {
-	mu           sync.RWMutex
-	config       URLVarsConfig
-	observations map[string]*domainObservation
-	origins      map[string]*originObservation
-	baseDomain   string
-	wildcard     string
-	logger       func(format string, args ...interface{})
+	mu            sync.RWMutex
+	config        URLVarsConfig
+	observations  map[string]*domainObservation
+	origins       map[string]*originObservation
+	customDomains map[string]customDomainCacheEntry
+	baseDomain    string
+	wildcard      string
+	logger        func(format string, args ...interface{})
 	// appCfg provides trusted_proxies.additional and tor.onion_address
 	appCfg *config.AppConfig
 }
@@ -81,9 +91,10 @@ type URLResolver struct {
 // NewURLResolver creates a new URL resolver
 func NewURLResolver(cfg URLVarsConfig) *URLResolver {
 	return &URLResolver{
-		config:       cfg,
-		observations: make(map[string]*domainObservation),
-		origins:      make(map[string]*originObservation),
+		config:        cfg,
+		observations:  make(map[string]*domainObservation),
+		origins:       make(map[string]*originObservation),
+		customDomains: make(map[string]customDomainCacheEntry),
 	}
 }
 
@@ -562,7 +573,105 @@ func (r *URLResolver) requestHostAllowed(host string) bool {
 	if r.isOwnOverlayHost(host) || r.isLearnedProxyHost(host) {
 		return true
 	}
+	if r.IsAcceptedCustomDomain(host) {
+		return true
+	}
 	return len(domains) == 0 && IsNodeIdentityHost(host)
+}
+
+// IsAcceptedCustomDomain checks a public request host against the server's
+// current addresses and caches successful and failed lookups per AI.md PART 8.
+func (r *URLResolver) IsAcceptedCustomDomain(rawHost string) bool {
+	host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(rawHost), "."))
+	if parsed, _, err := net.SplitHostPort(host); err == nil {
+		host = parsed
+	}
+	if host == "" || strings.HasSuffix(host, ".onion") || strings.HasSuffix(host, ".i2p") || strings.HasSuffix(host, ".exit") ||
+		!config.IsValidHost(host, false, paths.ProjectName) {
+		return false
+	}
+	now := time.Now()
+	r.mu.RLock()
+	appConfig := r.appCfg
+	entry, cached := r.customDomains[host]
+	r.mu.RUnlock()
+	if appConfig == nil || !appConfig.Web.CustomDomains.Enabled {
+		return false
+	}
+	maxDomains := appConfig.Web.CustomDomains.Max
+	if cached && entry.max == maxDomains && now.Before(entry.expiresAt) {
+		return entry.accepted
+	}
+
+	lookupCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	addresses, err := customDomainLookup(lookupCtx, host)
+	cancel()
+	accepted := err == nil && addressesResolveToServer(addresses)
+
+	now = time.Now()
+	r.mu.Lock()
+	if current, found := r.customDomains[host]; found && current.max == maxDomains && now.Before(current.expiresAt) {
+		r.mu.Unlock()
+		return current.accepted
+	}
+	if accepted {
+		active := 0
+		for name, candidate := range r.customDomains {
+			if now.After(candidate.expiresAt) || candidate.max != maxDomains {
+				delete(r.customDomains, name)
+				continue
+			}
+			if candidate.accepted {
+				active++
+			}
+		}
+		if maxDomains > 0 && active >= maxDomains {
+			accepted = false
+			if r.logger != nil {
+				r.logger("custom domain limit reached for %s (maximum %d)", host, maxDomains)
+			}
+		}
+	}
+	cacheTTL := 5 * time.Minute
+	if accepted {
+		cacheTTL = time.Hour
+	}
+	r.customDomains[host] = customDomainCacheEntry{accepted: accepted, max: maxDomains, expiresAt: now.Add(cacheTTL)}
+	r.mu.Unlock()
+	return accepted
+}
+
+func addressesResolveToServer(addresses []netip.Addr) bool {
+	serverAddresses := make(map[netip.Addr]struct{})
+	if interfaces, err := net.InterfaceAddrs(); err == nil {
+		for _, address := range interfaces {
+			prefix, err := netip.ParsePrefix(address.String())
+			if err == nil {
+				serverAddresses[prefix.Addr().Unmap()] = struct{}{}
+			}
+		}
+	}
+	for _, raw := range []string{GetPublicIP(), GetPublicIPv4()} {
+		if address, err := netip.ParseAddr(raw); err == nil {
+			serverAddresses[address.Unmap()] = struct{}{}
+		}
+	}
+	for _, address := range addresses {
+		if _, found := serverAddresses[address.Unmap()]; found {
+			return true
+		}
+	}
+	return false
+}
+
+// IsPrivatePeer reports whether a request arrived directly from a private or
+// loopback address. Trusted reverse proxies are not treated as direct peers.
+func (r *URLResolver) IsPrivatePeer(req *http.Request) bool {
+	if req == nil {
+		return false
+	}
+	ip, ok := normalizeClientIP(req.RemoteAddr)
+	return !ok || ip.IsPrivate() || ip.IsLoopback()
 }
 
 func (r *URLResolver) isOwnOverlayHost(host string) bool {

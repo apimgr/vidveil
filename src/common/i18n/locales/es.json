@@ -660,6 +660,7 @@
   "error.go_back": "Volver",
   "error.go_home": "Ir al inicio",
   "error.invalid_input": "Entrada invalida",
+  "error.graphql.missing_query": "Falta el parámetro obligatorio de consulta: query",
   "error.ip_blocked": "Su direccion IP ha sido bloqueada.",
   "error.method_not_allowed": "Método no permitido",
   "error.missing_query": "Falta el parámetro q",

@@ -143,6 +143,8 @@ func (s *Server) handleDebugVars(w http.ResponseWriter, r *http.Request) {
 
 type debugGalleryView struct {
 	Prefix      string
+	Lang        string
+	PageDir     string
 	Theme       string
 	Dir         string
 	Frame       bool
@@ -175,8 +177,11 @@ func (s *Server) handleDebugComponents(w http.ResponseWriter, r *http.Request) {
 	if direction != "rtl" {
 		direction = "ltr"
 	}
+	language := i18n.DetectLocale(r)
 	view := debugGalleryView{
 		Prefix:      prefix,
+		Lang:        language,
+		PageDir:     i18n.Direction(language),
 		Theme:       theme,
 		Dir:         direction,
 		Frame:       httputil.QueryTextValue(r, "gallery") == "1",

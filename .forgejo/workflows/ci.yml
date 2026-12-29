@@ -14,7 +14,7 @@ on:
       - 'docs/**'
       - '.claude/**'
   schedule:
-    # Weekly security run (Monday 06:00 UTC) — only security jobs run on schedule
+    # Weekly security and database compatibility run (Monday 06:00 UTC).
     - cron: '0 6 * * 1'
   workflow_dispatch:
 
@@ -184,6 +184,14 @@ jobs:
             rm -r -- "$PROJECT_TMP_DIR/go/release"
           fi
 
+  database-compatibility:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Run database compatibility checks
+        run: bash tests/database_compatibility.sh
   build:
     if: github.event_name != 'schedule'
     needs: [lint, test]

@@ -2662,8 +2662,7 @@ type healthResponseSnapshot struct {
 	maintenanceInfo *maintenance.MaintenanceStatus
 }
 
-// RefreshHealthSnapshot captures every stable public health field together
-// with the cached checks. active_connections remains a per-response sample.
+// RefreshHealthSnapshot captures every public health field together with the cached checks.
 func (h *SearchHandler) RefreshHealthSnapshot() {
 	if h == nil {
 		return
@@ -2876,7 +2875,6 @@ func (h *SearchHandler) currentHealthSnapshot() *healthResponseSnapshot {
 		copy.response.DegradedReasons = nil
 		copy.httpStatus = http.StatusServiceUnavailable
 	}
-	copy.response.Stats.ActiveConnections = h.getActiveConnections()
 	return &copy
 }
 
@@ -6611,7 +6609,7 @@ func isPrivateHost(hostname string) bool {
 // ProxyThumbnail proxies external thumbnails to prevent tracking
 // Per IDEA.md: Privacy proxy for thumbnails
 func (h *SearchHandler) ProxyThumbnail(w http.ResponseWriter, r *http.Request) {
-	thumbURL, parsedURL, ok := thumbnailRequestURL(w, r)
+	thumbURL, parsedURL, ok := h.thumbnailRequestURL(w, r)
 	if !ok {
 		return
 	}
@@ -6633,19 +6631,19 @@ func (h *SearchHandler) ProxyThumbnail(w http.ResponseWriter, r *http.Request) {
 	writeThumbnailResponse(w, etag, outputType, output)
 }
 
-func thumbnailRequestURL(w http.ResponseWriter, r *http.Request) (string, *url.URL, bool) {
+func (h *SearchHandler) thumbnailRequestURL(w http.ResponseWriter, r *http.Request) (string, *url.URL, bool) {
 	thumbURL := httputil.QueryTextValue(r, "url")
 	if thumbURL == "" {
-		SendNegotiatedLocalizedError(w, r, CodeBadRequest, "error.proxy_missing_url")
+		h.sendNegotiatedLocalizedError(w, r, CodeBadRequest, "error.proxy_missing_url")
 		return "", nil, false
 	}
 	parsedURL, err := url.Parse(thumbURL)
 	if err != nil || (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") {
-		SendNegotiatedLocalizedError(w, r, CodeBadRequest, "error.proxy_invalid_url")
+		h.sendNegotiatedLocalizedError(w, r, CodeBadRequest, "error.proxy_invalid_url")
 		return "", nil, false
 	}
 	if isPrivateHost(parsedURL.Hostname()) || !isAllowedProxyHost(parsedURL.Hostname()) {
-		SendNegotiatedLocalizedError(w, r, CodeBadRequest, "error.proxy_invalid_url")
+		h.sendNegotiatedLocalizedError(w, r, CodeBadRequest, "error.proxy_invalid_url")
 		return "", nil, false
 	}
 	return thumbURL, parsedURL, true
@@ -6688,7 +6686,7 @@ func serveCachedThumbnail(w http.ResponseWriter, cacheFile, etag string, ttl tim
 func (h *SearchHandler) fetchThumbnail(w http.ResponseWriter, r *http.Request, rawURL string, parsedURL *url.URL, etag string) ([]byte, string, bool) {
 	req, err := http.NewRequest("GET", rawURL, nil)
 	if err != nil {
-		SendNegotiatedLocalizedError(w, r, CodeServerError, "error.proxy_fetch_failed")
+		h.sendNegotiatedLocalizedError(w, r, CodeServerError, "error.proxy_fetch_failed")
 		return nil, "", false
 	}
 	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
@@ -6787,42 +6785,42 @@ func writeThumbnailFallback(w http.ResponseWriter, etag string) {
 // ProxyVideo proxies external video previews to prevent tracking and avoid CORS
 // Per IDEA.md: Privacy proxy for video previews
 func (h *SearchHandler) ProxyVideo(w http.ResponseWriter, r *http.Request) {
-	videoURL, parsedURL, ok := proxyVideoURL(w, r)
+	videoURL, parsedURL, ok := h.proxyVideoURL(w, r)
 	if !ok {
 		return
 	}
-	req, ok := proxyVideoRequest(w, r, videoURL, parsedURL)
+	req, ok := h.proxyVideoRequest(w, r, videoURL, parsedURL)
 	if !ok {
 		return
 	}
 	resp, err := h.getProxyClient(30 * time.Second).Do(req)
 	if err != nil {
-		SendNegotiatedLocalizedError(w, r, CodeServerError, "error.proxy_fetch_failed")
+		h.sendNegotiatedLocalizedError(w, r, CodeServerError, "error.proxy_fetch_failed")
 		return
 	}
 	defer func() { _ = resp.Body.Close() }()
-	writeProxyVideoResponse(w, r, resp)
+	h.writeProxyVideoResponse(w, r, resp)
 }
 
-func proxyVideoURL(w http.ResponseWriter, r *http.Request) (string, *url.URL, bool) {
+func (h *SearchHandler) proxyVideoURL(w http.ResponseWriter, r *http.Request) (string, *url.URL, bool) {
 	videoURL := httputil.QueryTextValue(r, "url")
 	if videoURL == "" {
-		SendNegotiatedLocalizedError(w, r, CodeBadRequest, "error.proxy_missing_url")
+		h.sendNegotiatedLocalizedError(w, r, CodeBadRequest, "error.proxy_missing_url")
 		return "", nil, false
 	}
 	parsedURL, err := url.Parse(videoURL)
 	if err != nil || (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") ||
 		isPrivateHost(parsedURL.Hostname()) || !isAllowedProxyHost(parsedURL.Hostname()) {
-		SendNegotiatedLocalizedError(w, r, CodeBadRequest, "error.proxy_invalid_url")
+		h.sendNegotiatedLocalizedError(w, r, CodeBadRequest, "error.proxy_invalid_url")
 		return "", nil, false
 	}
 	return videoURL, parsedURL, true
 }
 
-func proxyVideoRequest(w http.ResponseWriter, r *http.Request, videoURL string, parsedURL *url.URL) (*http.Request, bool) {
+func (h *SearchHandler) proxyVideoRequest(w http.ResponseWriter, r *http.Request, videoURL string, parsedURL *url.URL) (*http.Request, bool) {
 	req, err := http.NewRequest("GET", videoURL, nil)
 	if err != nil {
-		SendNegotiatedLocalizedError(w, r, CodeServerError, "error.proxy_fetch_failed")
+		h.sendNegotiatedLocalizedError(w, r, CodeServerError, "error.proxy_fetch_failed")
 		return nil, false
 	}
 	if rangeHeader := r.Header.Get("Range"); rangeHeader != "" {
@@ -6833,9 +6831,9 @@ func proxyVideoRequest(w http.ResponseWriter, r *http.Request, videoURL string, 
 	return req, true
 }
 
-func writeProxyVideoResponse(w http.ResponseWriter, r *http.Request, resp *http.Response) {
+func (h *SearchHandler) writeProxyVideoResponse(w http.ResponseWriter, r *http.Request, resp *http.Response) {
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
-		SendNegotiatedLocalizedError(w, r, CodeNotFound, "error.proxy_not_found")
+		h.sendNegotiatedLocalizedError(w, r, CodeNotFound, "error.proxy_not_found")
 		return
 	}
 	copyProxyVideoHeaders(w, resp)

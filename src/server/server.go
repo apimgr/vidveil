@@ -246,6 +246,11 @@ func NewServer(appConfig *config.AppConfig, configDir, dataDir string, engineMgr
 	s.RefreshOperatorTokenHash()
 	urlvar.GlobalResolver().SetConfig(urlvar.URLVarsConfigFromAppConfig(appConfig))
 	urlvar.GlobalResolver().SetAppConfig(appConfig)
+	if s.logger != nil {
+		urlvar.GlobalResolver().SetLogger(func(format string, args ...interface{}) {
+			s.logger.Warn(fmt.Sprintf(format, args...), nil)
+		})
+	}
 	s.setupMiddleware()
 	s.setupRoutes()
 	return s
@@ -1289,7 +1294,7 @@ func (s *Server) setupAccessPolicyMiddleware() {
 	// Sec-Fetch-* validation per AI.md PART 11 — defense-in-depth against CSRF
 	// and clickjacking. Present-and-bad reject only; absence is a legacy-browser pass.
 	if s.appConfig.Web.Headers.SecFetchValidation {
-		s.router.Use(secFetchValidationMiddleware)
+		s.router.Use(s.secFetchValidationMiddleware)
 	}
 
 	// Privacy signal headers per AI.md PART 11 — honor Sec-GPC (and DNT when the
@@ -1346,7 +1351,7 @@ func (s *Server) setupRequestRateMiddleware() {
 			}
 			if s.recordFloodRequest(r) {
 				if s.handleRequestFlood(r) {
-					handler.SendNegotiatedLocalizedError(w, r, handler.CodeForbidden, "error.ip_blocked")
+					s.sendNegotiatedLocalizedError(w, r, handler.CodeForbidden, "error.ip_blocked")
 					return
 				}
 			}
@@ -1403,7 +1408,7 @@ func (s *Server) activeRequestLimitMiddleware(next http.Handler) http.Handler {
 		if s.activeRequests.Add(1) > s.maxActiveRequests.Load() {
 			s.activeRequests.Add(-1)
 			w.Header().Set("Retry-After", "1")
-			handler.SendNegotiatedLocalizedError(w, r, handler.CodeMaintenance, "error.server")
+			s.sendNegotiatedLocalizedError(w, r, handler.CodeMaintenance, "error.server")
 			return
 		}
 		defer s.activeRequests.Add(-1)
@@ -2741,7 +2746,15 @@ func (s *Server) writeAPIMethodNotAllowed(w http.ResponseWriter, r *http.Request
 		handler.SendLocalizedError(w, r, handler.CodeMethodNotAllowed, "error.method_not_allowed")
 		return
 	}
-	handler.SendNegotiatedLocalizedError(w, r, handler.CodeMethodNotAllowed, "error.method_not_allowed")
+	s.sendNegotiatedLocalizedError(w, r, handler.CodeMethodNotAllowed, "error.method_not_allowed")
+}
+
+func (s *Server) sendNegotiatedLocalizedError(w http.ResponseWriter, r *http.Request, code, key string) {
+	if s.searchHandler != nil {
+		s.searchHandler.SendNegotiatedLocalizedError(w, r, code, key)
+		return
+	}
+	handler.SendNegotiatedLocalizedError(w, r, code, key)
 }
 
 func (s *Server) pathExists(path string) bool {
@@ -3091,7 +3104,7 @@ func (s *Server) requireOperatorToken(next http.Handler) http.Handler {
 		deny := func(code, key, challenge string) {
 			handler.SetBearerChallenge(w, challenge)
 			authpad.Wait(start)
-			handler.SendNegotiatedLocalizedError(w, r, code, key)
+			s.sendNegotiatedLocalizedError(w, r, code, key)
 		}
 		kind := s.bearerTokenKind(r)
 		if kind == "owner" {
@@ -3680,7 +3693,7 @@ func (s *Server) blocklistMiddleware(next http.Handler) http.Handler {
 		torRequest := urlvar.IsTorRequest(r)
 		ip := urlvar.ClientLogLabel(r)
 		if !isI2PBackendRequest(r) && !torRequest && s.ipBlocks != nil && s.ipBlocks.IsBlocked(ip) {
-			handler.SendNegotiatedLocalizedError(w, r, handler.CodeForbidden, "error.ip_blocked")
+			s.sendNegotiatedLocalizedError(w, r, handler.CodeForbidden, "error.ip_blocked")
 			return
 		}
 		if checker == nil || !s.appConfig.Server.Security.Blocklists.Enabled {
@@ -3931,7 +3944,7 @@ func (s *Server) geoIPMiddleware(next http.Handler) http.Handler {
 			}
 		}
 		if blocked {
-			handler.SendNegotiatedLocalizedError(w, r, handler.CodeForbidden, "error.country_blocked")
+			s.sendNegotiatedLocalizedError(w, r, handler.CodeForbidden, "error.country_blocked")
 			return
 		}
 		next.ServeHTTP(w, r)
@@ -3945,6 +3958,10 @@ func extractClientIP(r *http.Request) string {
 	return urlvar.ResolveClientIP(r)
 }
 
+func secFetchValidationMiddleware(next http.Handler) http.Handler {
+	return (&Server{}).secFetchValidationMiddleware(next)
+}
+
 // secFetchValidationMiddleware validates Sec-Fetch-* request headers on frontend
 // routes per AI.md PART 11. Validation is "present-and-bad reject only": absent
 // headers are treated as a legacy-browser pass-through.
@@ -3953,7 +3970,7 @@ func extractClientIP(r *http.Request) string {
 //   - Sec-Fetch-Site: reject cross-site on frontend POST/PUT/PATCH/DELETE without Bearer token.
 //   - Sec-Fetch-Mode: backend API requests bypass frontend Sec-Fetch validation.
 //   - Sec-Fetch-Dest: reject iframe on endpoints not in frame-ancestors allow-list.
-func secFetchValidationMiddleware(next http.Handler) http.Handler {
+func (s *Server) secFetchValidationMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/") || isMCPPath(r.URL.Path) {
 			next.ServeHTTP(w, r)
@@ -3966,7 +3983,7 @@ func secFetchValidationMiddleware(next http.Handler) http.Handler {
 			case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
 				// Allow Bearer requests — they are not authenticated by ambient cookies.
 				if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
-					handler.SendNegotiatedLocalizedError(w, r, handler.CodeForbidden, "error.cross_site_blocked")
+					s.sendNegotiatedLocalizedError(w, r, handler.CodeForbidden, "error.cross_site_blocked")
 					return
 				}
 			}
@@ -3975,7 +3992,7 @@ func secFetchValidationMiddleware(next http.Handler) http.Handler {
 		// Sec-Fetch-Mode: block navigate fetches to /api/* — indicates unintended top-level nav
 		mode := r.Header.Get("Sec-Fetch-Mode")
 		if mode == "navigate" && strings.HasPrefix(r.URL.Path, "/api/") {
-			handler.SendNegotiatedLocalizedError(w, r, handler.CodeForbidden, "error.api_navigation_blocked")
+			s.sendNegotiatedLocalizedError(w, r, handler.CodeForbidden, "error.api_navigation_blocked")
 			return
 		}
 

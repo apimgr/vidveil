@@ -55,7 +55,7 @@ func TestProxyThumbnailPreservesPercentEscapesFromQuery(t *testing.T) {
 	req := httptest.NewRequest("GET", "/proxy/thumbnail?url="+url.QueryEscape(thumbURL), nil)
 	rr := httptest.NewRecorder()
 
-	got, _, ok := thumbnailRequestURL(rr, req)
+	got, _, ok := (&SearchHandler{}).thumbnailRequestURL(rr, req)
 	if !ok {
 		t.Fatalf("thumbnailRequestURL rejected escaped URL: status=%d body=%s", rr.Code, rr.Body.String())
 	}
@@ -101,7 +101,7 @@ func TestProxyMediaResponsesAreNotSharedCacheable(t *testing.T) {
 		response := &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("video"))}
 		request := httptest.NewRequest(http.MethodGet, "/proxy/video?url=https%3A%2F%2Fexample.com%2Fvideo", nil)
 		rr := httptest.NewRecorder()
-		writeProxyVideoResponse(rr, request, response)
+		(&SearchHandler{}).writeProxyVideoResponse(rr, request, response)
 		if got := rr.Header().Get("Cache-Control"); got != "private, no-store" {
 			t.Errorf("video status %d Cache-Control = %q, want private, no-store", status, got)
 		}

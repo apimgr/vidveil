@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/apimgr/vidveil/src/common/i18n"
 	sharedtheme "github.com/apimgr/vidveil/src/common/theme"
 )
 
@@ -763,6 +764,9 @@ func TestHandleMalformedGraphQLRequestUsesGraphQLResponseMap(t *testing.T) {
 	if len(response.Errors) != 1 || response.Errors[0].Message == "" {
 		t.Fatalf("GraphQL request error = %#v", response)
 	}
+	if response.Errors[0].Extensions["code"] != "VALIDATION_FAILED" || response.Errors[0].Extensions["status"] != float64(http.StatusBadRequest) {
+		t.Fatalf("GraphQL request extensions = %#v, want validation code and HTTP status", response.Errors[0].Extensions)
+	}
 }
 
 func TestHandleGETWithoutQueryUsesGraphQLRequestError(t *testing.T) {
@@ -773,8 +777,62 @@ func TestHandleGETWithoutQueryUsesGraphQLRequestError(t *testing.T) {
 	if w.Code != http.StatusUnprocessableEntity || w.Header().Get("Content-Type") != "application/graphql-response+json" {
 		t.Fatalf("GET missing-query response = %d %q", w.Code, w.Header().Get("Content-Type"))
 	}
-	if got, want := strings.TrimSpace(w.Body.String()), `{"errors":[{"message":"Missing required query parameter: query"}]}`; got != want {
-		t.Fatalf("GET missing-query body = %s, want %s", got, want)
+	var response graphQLRequestError
+	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode GET missing-query response: %v", err)
+	}
+	if len(response.Errors) != 1 || response.Errors[0].Message != i18n.Translate("en", "error.graphql.missing_query") {
+		t.Fatalf("GET missing-query errors = %#v", response.Errors)
+	}
+	if response.Errors[0].Extensions["code"] != "VALIDATION_FAILED" || response.Errors[0].Extensions["status"] != float64(http.StatusUnprocessableEntity) {
+		t.Fatalf("GET missing-query extensions = %#v", response.Errors[0].Extensions)
+	}
+}
+
+func TestGraphQLRequestErrorsUseTranslatedMessagesAndExtensions(t *testing.T) {
+	h := NewGraphQLHandler(nil, nil)
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/server/graphql?query=%7BunknownField%7D", nil)
+	request.Header.Set("Accept-Language", "ar")
+	response := httptest.NewRecorder()
+	h.HandleGraphQLRequest(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("invalid query status = %d, want 200 GraphQL response", response.Code)
+	}
+	var result struct {
+		Errors []graphQLRequestErrorItem `json:"errors"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+		t.Fatalf("decode translated GraphQL validation response: %v", err)
+	}
+	if len(result.Errors) == 0 || result.Errors[0].Message != i18n.Translate("ar", "error.invalid_input") {
+		t.Fatalf("GraphQL validation message = %#v, want Arabic translation", result.Errors)
+	}
+	if result.Errors[0].Extensions["code"] != "VALIDATION_FAILED" {
+		t.Fatalf("GraphQL validation extensions = %#v, want validation code", result.Errors[0].Extensions)
+	}
+	if result.Errors[0].Extensions["status"] != float64(http.StatusOK) {
+		t.Fatalf("GraphQL validation status = %#v, want HTTP 200", result.Errors[0].Extensions["status"])
+	}
+}
+
+func TestGraphQLMethodErrorUsesGraphQLResponseAndTranslation(t *testing.T) {
+	h := NewGraphQLHandler(nil, nil)
+	request := httptest.NewRequest(http.MethodPut, "/api/v1/server/graphql", nil)
+	request.Header.Set("Accept-Language", "ar")
+	response := httptest.NewRecorder()
+	h.HandleGraphQLRequest(response, request)
+	if response.Code != http.StatusMethodNotAllowed || response.Header().Get("Content-Type") != "application/graphql-response+json" {
+		t.Fatalf("method error response = %d %q", response.Code, response.Header().Get("Content-Type"))
+	}
+	var result graphQLRequestError
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+		t.Fatalf("decode method error response: %v", err)
+	}
+	if len(result.Errors) != 1 || result.Errors[0].Message != i18n.Translate("ar", "error.method_not_allowed") {
+		t.Fatalf("method error = %#v, want translated GraphQL error", result.Errors)
+	}
+	if result.Errors[0].Extensions["code"] != "METHOD_NOT_ALLOWED" || result.Errors[0].Extensions["status"] != float64(http.StatusMethodNotAllowed) {
+		t.Fatalf("method error extensions = %#v", result.Errors[0].Extensions)
 	}
 }
 

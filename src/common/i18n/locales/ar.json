@@ -660,6 +660,7 @@
   "error.go_back": "رجوع",
   "error.go_home": "الصفحة الرئيسية",
   "error.invalid_input": "مدخلات غير صالحة",
+  "error.graphql.missing_query": "معلمة الاستعلام المطلوبة query غير موجودة.",
   "error.ip_blocked": "تم حظر عنوان IP الخاص بك.",
   "error.method_not_allowed": "الطريقة غير مسموح بها",
   "error.missing_query": "معامل q مفقود",

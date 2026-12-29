@@ -106,7 +106,7 @@ BUILD_EPOCH="$(date -u +%s)"
 OFFICIAL_SITE="${OFFICIAL_SITE:-}"
 if [ -z "$OFFICIAL_SITE" ] && [ -f site.txt ]; then OFFICIAL_SITE="$(<site.txt)"; fi
 mkdir -p "$BIN_DIR"
-echo "Building host debug binaries in casjaysdev/go:latest..."
+echo "Building local platform debug binaries in casjaysdev/go:latest..."
 # ShellCheck does not expand variables that are evaluated inside the toolchain container.
 # shellcheck disable=SC2016
 timeout -k 30 3600 docker run --rm --name "$INCUS_BUILD_NAME" --no-healthcheck \

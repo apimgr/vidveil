@@ -660,6 +660,7 @@
   "error.go_back": "返回",
   "error.go_home": "返回首页",
   "error.invalid_input": "输入无效",
+  "error.graphql.missing_query": "缺少必需的查询参数 query。",
   "error.ip_blocked": "您的 IP 地址已被封锁。",
   "error.method_not_allowed": "不允许使用此方法",
   "error.missing_query": "缺少 q 参数",

@@ -1,6 +1,6 @@
 # VidVeil Project Memory (Generic AI tools)
 
-<!-- Refreshed against AI.md SHA-256 8de81aeb254b75cc1c1a11781d608fc351345251e9d02537c72aaa369b00f77c on 2026-12-24. -->
+<!-- Refreshed against AI.md SHA-256 e58c0b77ce922258129eb6f82f95eba09f2871e44d6c895750e83f4c63e584bd on 2026-12-29. -->
 
 ## Source of truth
 

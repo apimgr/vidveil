@@ -677,6 +677,8 @@ converted into a global setting.
 | `log.security.type` | string | `fail2ban` | No | Security log format |
 | `log.debug.enabled` | boolean | `false` | No | Debug log has an enabled flag since it's for troubleshooting only |
 | `log.debug.type` | string | `text` | No | Debug log format |
+| `log.protocol.{service_id}.{log_id}.file` | string | service-conventional filename | No | Safe basename inside the log directory for a declared non-HTTP service stream |
+| `log.protocol.{service_id}.{log_id}.type` | string | service format default | No | Format selected from the formats declared for that service stream |
 | `log.syslog.enabled` | boolean | `false` | No | requires a valid address when enabled |
 | `log.syslog.forward_debug` | boolean | `false` | No | true also forwards the debug stream to this sink only |
 | `log.syslog.address` | string | `""` | No | Syslog target: hostname, `hostname:port`, bracketed IPv6 address, or absolute Unix socket path; an omitted network port uses the transport default; empty = no syslog |
@@ -805,13 +807,15 @@ the timeout values from when their connection was accepted.
 | `web.csp.reports_enabled` | boolean | `true` | No | Accept and store CSP violation reports |
 | `web.csp.reports_sample_rate` | number | `1.0` | No | Share of CSP violation reports that are stored, `0.0` to `1.0` |
 | `web.robots.allow` | string | `- / - /api` | No | `robots.txt` Allow lines |
-| `web.robots.deny` | string | `- /server/{admin_path}` | No | `robots.txt` Disallow lines |
+| `web.robots.deny` | array | `[]` | No | `robots.txt` Disallow lines |
 | `web.security.report_url` | string | `"https://github.com/{project_org}/{project_name}/security/advisories/new"` | No | Primary contact — GitHub private vulnerability reporting |
 | `web.security.keyservers` | string | `- keys.openpgp.org` | No | PGP keyservers the security key is published to |
 | `web.security.expires` | string | `"{1year}"` | No | Auto-calculated 1 year from generation |
 | `web.llms.include_endpoints` | boolean | `true` | No | Auto-generate endpoint list from routes |
 | `web.llms.include_schemas` | boolean | `false` | No | Include request/response schemas (verbose) |
 | `web.llms.custom_sections` | array | `[]` | No | Sections appended after the generated ones, in this order |
+| `web.custom_domains.enabled` | boolean | `true` | No | Accept public host names only when DNS resolves to this server |
+| `web.custom_domains.max` | integer | `50` | No | Maximum accepted custom host names; `0` is unlimited |
 | `web.ui.theme` | string | `dark` | No | Default theme for visitors without a theme cookie |
 | `web.ui.accent` | string | `""` | No | Brand color `#RRGGBB`; empty = built-in |
 | `web.announcements.enabled` | boolean | `true` | No | Show announcement banners |

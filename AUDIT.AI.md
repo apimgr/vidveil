@@ -2,6 +2,15 @@
 
 Started: 2026-12-02
 
+## Verification Update: 2027-01-01 (current-tree PART audit continuation)
+
+- [x] PART 0–4 static checks: loader files match and meet AI.md's 150-line limit; the current IDEA.md/SPEC.md roles and overrides, top-level layout, Go source naming, and inspected OS path defaults match the spec.
+- [x] PART 5–6 static checks: current environment-variable declarations were compared with runtime override and first-run seed code; accepted SQLite spellings were checked across PART 3 and PART 5; no additional mismatch confirmed.
+- [x] PART 7–9 static checks: CGO-disabled build settings, platform build loops, help/exit handling, debug route gating, and current error/cache checklist areas were inspected; no additional mismatch confirmed. No build or validation command was run in this continuation.
+- [x] PART 11 log ownership trace: CSRF failure, rate-limit and invalid security-ID events go to security.log; request-flood audit records name the acted-on address. Removed request IPs from owner-token audit events and `compliance.gpc_honored`; private-key export now omits `actor.ip` as its event rule requires.
+- [ ] Current PART 11 contradictions remain for `cli.update_started` (PART 32 requires request IP while PART 11 forbids it outside PCI-DSS), `compliance.consent_updated` (its dedicated row requires `actor.ip` against the same blanket rule), and local secret-rotation events (rows request IP while their CLI producer supplies only the `local` sentinel). Do not resolve these by guessing.
+- [ ] The full current AI.md PART-by-PART source/config/docs/server-page/workflow comparison and native GUI validation on a supported local desktop remain open in `TODO.AI.md`.
+
 ## Verification Update: 2027-01-01 (GitHub CI follow-up)
 
 - [x] GitHub CI for `c6c41a7c3cfb` exposed a flaky `TestApplySchedulerConfig` assertion: a valid random schedule can coincide with its former default. The test now validates the AI.md 03:00–05:59 window and daily/weekly fields directly.
@@ -17,7 +26,7 @@ Started: 2026-12-02
 - [x] Strict MkDocs passed. `act --validate -W .github/workflows` passed, and all 20 GitHub, Gitea, Forgejo, and GitLab workflow YAML files parsed successfully.
 - [x] Fixed Groovy parsing of the Jenkinsfile’s shell regexes and command substitutions; Jenkinsfile parsed successfully with Groovy 2.4, and the final wrapped lint gate passed.
 - [x] Database compatibility now runs quarterly in GitHub, Gitea, Forgejo, and Jenkins. GitLab's job is isolated to the documented `SCHEDULE_TARGET=database` pipeline schedule; the standalone script remains outside the fixed Makefile target set as PART 10 requires.
-- [ ] The PART 11 audit-address contradiction remains only for `cli.update_started`: its event row requires the request IP in `audit.log`, while the general rule excludes client-origin IPs outside PCI-DSS. `security.security_id_invalid` and `security.csrf_failure` are written to `security.log` and do not conflict with that audit-log rule.
+- [ ] PART 11 audit-address conflicts remain for `cli.update_started`, `compliance.consent_updated`, and local secret-rotation events. CSRF failure, rate-limit and invalid security-ID events were traced to `security.log`; request-flood address logging is for the address being blocked.
 - [ ] The exhaustive current AI.md implementation/documentation/workflow comparison, native GUI operation on a supported local desktop, and post-push provider CI remain open in `TODO.AI.md`.
 
 ## Verification Update: 2027-01-01 (final checklist continuation)
@@ -25,7 +34,7 @@ Started: 2026-12-02
 - [x] Refreshed all 13 `.claude/rules/*.md` summaries against the current read-only AI.md SHA-256 and aligned configuration/backend summaries with the current accepted database value spellings, native connection-string forms, empty migration runner, spec-version record, startup lifetime lock, and conditional client-address audit logging.
 - [x] Startup gate review found that releasing the gate when PID-file setup is skipped would admit a second startup before service initialization completed. Kept the gate for the process lifetime when PID creation is skipped and changed the regression to assert that a second start is rejected; the current wrapped full test gate now passes.
 - [x] The standalone `tests/database_compatibility.sh` script passed against its disposable configured SQL drivers; it remains intentionally outside the fixed Makefile test targets and the wrapper rejects its orchestration command as an unsupported gate command.
-- [ ] The PART 11 audit-address contradiction remains open only for `cli.update_started`; the two `security.*` events are recorded in `security.log`, not `audit.log`.
+- [ ] PART 11 audit-address conflicts also include `compliance.consent_updated` and secret-rotation rows; see the current-tree update above for producer and log-destination tracing.
 - [x] Bounded PART 5–16 follow-up: checked the current unknown-key cleanup, empty migration runner against PART 5 “No Migrations,” reset/schema handling, the PART 16 CSRF SPEC.md override, and the related config and server paths. These inspected contracts match the current spec/override; no additional mismatch was confirmed. The full PART 5–16 comparison and exhaustive current-tree audit remain open in `TODO.AI.md`.
 - [x] Fixed the container startup permission failure: the instance-lock path was creating a missing `/config` mount parent under the process umask before the root setup phase. `paths.EnsureParents` now creates only missing parents at `0755`, leaves existing parent ownership and modes untouched, and runs before lock creation and service-directory preparation. Regression tests cover created, existing and invalid parent paths.
 - [x] Fixed the Docker image check to use the PART 26 180-second deadline and accept a valid non-critical dataset-degraded health response as soon as the shared health contract passes.

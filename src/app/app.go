@@ -6762,7 +6762,7 @@ func pgpExportPrivate(configDir, dataDir, outPath string) {
 		requestExit(1)
 	}
 
-	if err := pgpExportPrivateCore(configDir, dataDir, outPath, operator, localOperatorIP(), reason, time.Now().UTC()); err != nil {
+	if err := pgpExportPrivateCore(configDir, dataDir, outPath, operator, reason, time.Now().UTC()); err != nil {
 		fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" %v\n", err)
 		requestExit(1)
 	}
@@ -6773,7 +6773,7 @@ func pgpExportPrivate(configDir, dataDir, outPath string) {
 // pgpExportPrivateCore enforces the per-operator rate limit, decrypts and writes
 // the private key at mode 0600, records the export timestamp, and audits the
 // event. now is passed in so the rate limit is deterministically testable.
-func pgpExportPrivateCore(configDir, dataDir, outPath, operator, operatorIP, reason string, now time.Time) error {
+func pgpExportPrivateCore(configDir, dataDir, outPath, operator, reason string, now time.Time) error {
 	paths := config.GetAppPaths(configDir, dataDir)
 	appConfig, _, err := config.LoadAppConfig(configDir, dataDir)
 	if err != nil {
@@ -6806,7 +6806,7 @@ func pgpExportPrivateCore(configDir, dataDir, outPath, operator, operatorIP, rea
 		return fmt.Errorf("private key written but failed to record export state: %w", err)
 	}
 
-	emitPrivateExportAudit(configDir, dataDir, operator, operatorIP, reason, outPath)
+	emitPrivateExportAudit(configDir, dataDir, operator, reason, outPath)
 	return nil
 }
 
@@ -6875,10 +6875,9 @@ func loadPrivateExportState(configDir string) (map[string]string, error) {
 	return state, nil
 }
 
-// emitPrivateExportAudit writes the security.private_key_exported audit event,
-// including the operator IP and typed reason (AI.md PART 12). Audit failures are
-// non-fatal: the key was already exported, so we warn rather than error.
-func emitPrivateExportAudit(configDir, dataDir, operator, operatorIP, reason, outPath string) {
+// emitPrivateExportAudit writes the security.private_key_exported audit event
+// and typed reason without inventing an IP for a local CLI run.
+func emitPrivateExportAudit(configDir, dataDir, operator, reason, outPath string) {
 	appConfig, _, err := config.LoadAppConfig(configDir, dataDir)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, terminal.WarningIcon()+" private key exported but audit log unavailable: %v\n", err)
@@ -6890,7 +6889,7 @@ func emitPrivateExportAudit(configDir, dataDir, operator, operatorIP, reason, ou
 		return
 	}
 	defer closeLogger()
-	logger.Audit("security.private_key_exported", operator, "operator", operatorIP, "success",
+	logger.Audit("security.private_key_exported", operator, "operator", "", "success",
 		map[string]interface{}{"reason": reason, "path": outPath})
 }
 

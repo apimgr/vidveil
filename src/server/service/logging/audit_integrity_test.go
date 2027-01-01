@@ -185,6 +185,9 @@ func TestAuditKeepsOwnerIDAndOmitsSystemIdentity(t *testing.T) {
 	if len(entries) != 2 || entries[0].Actor.Type != "owner" || entries[0].Actor.ID != "owner-12345678" {
 		t.Fatalf("owner identity = %#v", entries)
 	}
+	if entries[0].Actor.IP != "" {
+		t.Fatalf("owner token audit entry includes a client address: %#v", entries[0].Actor)
+	}
 	if entries[1].Actor.Type != "system" || entries[1].Actor.ID != "" || entries[1].Actor.IP != "" {
 		t.Fatalf("system identity = %#v", entries[1].Actor)
 	}

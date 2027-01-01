@@ -316,7 +316,7 @@ func (s *Server) ownerTokenWebRevealPrimary(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
-	s.auditOwnerToken("token.revealed", principal.OwnerID, principal.Prefix, r)
+	s.auditOwnerToken("token.revealed", principal.OwnerID, principal.Prefix)
 	s.redirectOwnerTokenReveal(w, r, "", true, "")
 }
 
@@ -343,7 +343,7 @@ func (s *Server) ownerTokenWebRotatePrimary(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	s.setOwnerTokenCookie(w, r, issued.Token)
-	s.auditOwnerToken("token.rotated", principal.OwnerID, issued.Prefix, r)
+	s.auditOwnerToken("token.rotated", principal.OwnerID, issued.Prefix)
 	s.redirectOwnerTokenReveal(w, r, "", true, "token-rotated")
 }
 
@@ -370,7 +370,7 @@ func (s *Server) ownerTokenWebRevokePrimary(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if s.logger != nil {
-		s.logger.Audit("token.revoked", principal.OwnerID, "owner", urlvar.ClientLogLabel(r), "success", map[string]interface{}{
+		s.logger.Audit("token.revoked", principal.OwnerID, "owner", "", "success", map[string]interface{}{
 			"owner_id": principal.OwnerID, "token_prefix": counts.Prefix, "scope": "owner",
 			"tokens": counts.Tokens, "resources": counts.Resources, "source": "web",
 		})
@@ -407,7 +407,7 @@ func (s *Server) ownerTokenWebCreateLinked(w http.ResponseWriter, r *http.Reques
 		s.ownerTokenOperationError(w, r, err)
 		return
 	}
-	s.auditOwnerToken("token.created", principal.OwnerID, issued.Prefix, r)
+	s.auditOwnerToken("token.created", principal.OwnerID, issued.Prefix)
 	s.redirectOwnerTokenReveal(w, r, issued.TokenID, false, "token-created")
 }
 
@@ -446,7 +446,7 @@ func (s *Server) ownerTokenWebRevealLinked(w http.ResponseWriter, r *http.Reques
 		s.ownerTokenOperationError(w, r, apitoken.ErrInvalidToken)
 		return
 	}
-	s.auditOwnerToken("token.revealed", principal.OwnerID, prefix, r)
+	s.auditOwnerToken("token.revealed", principal.OwnerID, prefix)
 	s.redirectOwnerTokenReveal(w, r, id, false, "")
 }
 
@@ -460,7 +460,7 @@ func (s *Server) ownerTokenWebRotateLinked(w http.ResponseWriter, r *http.Reques
 		s.ownerTokenOperationError(w, r, err)
 		return
 	}
-	s.auditOwnerToken("token.rotated", principal.OwnerID, issued.Prefix, r)
+	s.auditOwnerToken("token.rotated", principal.OwnerID, issued.Prefix)
 	s.redirectOwnerTokenReveal(w, r, id, false, "token-rotated")
 }
 
@@ -507,7 +507,7 @@ func (s *Server) ownerTokenWebRevokeLinked(w http.ResponseWriter, r *http.Reques
 		s.ownerTokenOperationError(w, r, err)
 		return
 	}
-	s.auditOwnerToken("token.revoked", principal.OwnerID, prefix, r)
+	s.auditOwnerToken("token.revoked", principal.OwnerID, prefix)
 	s.setTokenRevocationClearSiteData(w, false)
 	http.Redirect(w, r, urlvar.BuildPageURL(r, "/server/preferences/tokens")+"?notice=token-revoked#token-"+id, http.StatusSeeOther)
 }
@@ -591,11 +591,11 @@ func (s *Server) ownerTokenRestoreSucceeded(w http.ResponseWriter, r *http.Reque
 
 func (s *Server) finishOwnerTokenRestore(w http.ResponseWriter, r *http.Request, targetToken string, result apitoken.RestoreResult) {
 	s.setOwnerTokenCookie(w, r, targetToken)
-	s.auditOwnerToken("token.restored", result.Primary.OwnerID, result.Primary.Prefix, r)
+	s.auditOwnerToken("token.restored", result.Primary.OwnerID, result.Primary.Prefix)
 	location := urlvar.BuildPageURL(r, "/server/preferences/tokens") + "#primary"
 	if result.Merged {
 		if s.logger != nil {
-			s.logger.Audit("token.merged", result.Primary.OwnerID, "owner", urlvar.ClientLogLabel(r), "success", map[string]interface{}{
+			s.logger.Audit("token.merged", result.Primary.OwnerID, "owner", "", "success", map[string]interface{}{
 				"source_owner_id":     result.PreviousOwnerID,
 				"target_owner_id":     result.Primary.OwnerID,
 				"source_token_prefix": result.PreviousPrefix,
@@ -642,7 +642,7 @@ func (s *Server) ownerTokenWebIssuePrimary(w http.ResponseWriter, r *http.Reques
 	}
 	s.setOwnerTokenCookie(w, r, issued.Token)
 	if s.logger != nil {
-		s.logger.Audit("token.created", issued.OwnerID, "owner", urlvar.ClientLogLabel(r), "success", map[string]interface{}{
+		s.logger.Audit("token.created", issued.OwnerID, "owner", "", "success", map[string]interface{}{
 			"owner_id": issued.OwnerID, "token_prefix": issued.Prefix, "source": "issue",
 		})
 	}
@@ -759,7 +759,7 @@ func (s *Server) ownerTokensAPIIssuePrimary(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if s.logger != nil {
-		s.logger.Audit("token.created", issued.OwnerID, "owner", urlvar.ClientLogLabel(r), "success", map[string]interface{}{
+		s.logger.Audit("token.created", issued.OwnerID, "owner", "", "success", map[string]interface{}{
 			"owner_id": issued.OwnerID, "token_prefix": issued.Prefix, "source": "issue",
 		})
 	}
@@ -782,7 +782,7 @@ func (s *Server) ownerTokensAPICreate(w http.ResponseWriter, r *http.Request) {
 		s.ownerTokenOperationError(w, r, err)
 		return
 	}
-	s.auditOwnerToken("token.created", principal.OwnerID, issued.Prefix, r)
+	s.auditOwnerToken("token.created", principal.OwnerID, issued.Prefix)
 	w.WriteHeader(http.StatusCreated)
 	createdAt := time.Now().UTC().Unix()
 	var expiresAt sql.NullInt64
@@ -844,7 +844,7 @@ func (s *Server) ownerTokensAPIRevealPrimary(w http.ResponseWriter, r *http.Requ
 		s.ownerTokenOperationError(w, r, err)
 		return
 	}
-	s.auditOwnerToken("token.revealed", principal.OwnerID, token[:12], r)
+	s.auditOwnerToken("token.revealed", principal.OwnerID, token[:12])
 	handler.SendOK(w, map[string]string{"token": token})
 }
 
@@ -858,7 +858,7 @@ func (s *Server) ownerTokensAPIRotatePrimary(w http.ResponseWriter, r *http.Requ
 		s.ownerTokenOperationError(w, r, err)
 		return
 	}
-	s.auditOwnerToken("token.rotated", principal.OwnerID, issued.Prefix, r)
+	s.auditOwnerToken("token.rotated", principal.OwnerID, issued.Prefix)
 	handler.SendOK(w, map[string]string{"token": issued.Token, "prefix": issued.Prefix})
 }
 
@@ -890,7 +890,7 @@ func (s *Server) ownerTokensAPIRevokePrimary(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	if s.logger != nil {
-		s.logger.Audit("token.revoked", principal.OwnerID, "owner", urlvar.ClientLogLabel(r), "success", map[string]interface{}{
+		s.logger.Audit("token.revoked", principal.OwnerID, "owner", "", "success", map[string]interface{}{
 			"owner_id": principal.OwnerID, "token_prefix": counts.Prefix, "scope": "owner",
 			"tokens": counts.Tokens, "resources": counts.Resources, "source": "api",
 		})
@@ -909,7 +909,7 @@ func (s *Server) ownerTokensAPIRevealLinked(w http.ResponseWriter, r *http.Reque
 		s.ownerTokenOperationError(w, r, err)
 		return
 	}
-	s.auditOwnerToken("token.revealed", principal.OwnerID, token[:12], r)
+	s.auditOwnerToken("token.revealed", principal.OwnerID, token[:12])
 	result, err := s.linkedTokenJSON(r.Context(), principal, id)
 	if err != nil {
 		s.ownerTokenOperationError(w, r, err)
@@ -929,7 +929,7 @@ func (s *Server) ownerTokensAPIRotateLinked(w http.ResponseWriter, r *http.Reque
 		s.ownerTokenOperationError(w, r, err)
 		return
 	}
-	s.auditOwnerToken("token.rotated", principal.OwnerID, issued.Prefix, r)
+	s.auditOwnerToken("token.rotated", principal.OwnerID, issued.Prefix)
 	result, err := s.linkedTokenJSON(r.Context(), principal, id)
 	if err != nil {
 		s.ownerTokenOperationError(w, r, err)
@@ -1042,7 +1042,7 @@ func (s *Server) ownerTokensAPIRevokeLinked(w http.ResponseWriter, r *http.Reque
 		s.ownerTokenOperationError(w, r, err)
 		return
 	}
-	s.auditOwnerToken("token.revoked", principal.OwnerID, prefix, r)
+	s.auditOwnerToken("token.revoked", principal.OwnerID, prefix)
 	s.setTokenRevocationClearSiteData(w, false)
 	handler.SendOK(w, map[string]string{"id": id, "status": "revoked"})
 }
@@ -1079,11 +1079,11 @@ func (s *Server) ownerTokenOperationError(w http.ResponseWriter, r *http.Request
 	}
 }
 
-func (s *Server) auditOwnerToken(event, ownerID, prefix string, r *http.Request) {
+func (s *Server) auditOwnerToken(event, ownerID, prefix string) {
 	if s.logger == nil {
 		return
 	}
-	s.logger.Audit(event, ownerID, "owner", urlvar.ClientLogLabel(r), "success", map[string]interface{}{"owner_id": ownerID, "token_prefix": prefix})
+	s.logger.Audit(event, ownerID, "owner", "", "success", map[string]interface{}{"owner_id": ownerID, "token_prefix": prefix})
 }
 
 func parseOwnerTokenExpiry(value string) (*int64, error) {

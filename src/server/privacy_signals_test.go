@@ -70,7 +70,7 @@ func TestPrivacySignals_DNTHonoredWhenOptedIn(t *testing.T) {
 	}
 }
 
-func TestPrivacySignalsAuditKeepsTheFullClientAddress(t *testing.T) {
+func TestPrivacySignalsAuditOmitsClientAddress(t *testing.T) {
 	cfg := config.DefaultAppConfig()
 	cfg.Server.Logs.Dir = t.TempDir()
 	cfg.Server.Logs.Audit.Filename = filepath.Join(cfg.Server.Logs.Dir, "audit.log")
@@ -89,7 +89,7 @@ func TestPrivacySignalsAuditKeepsTheFullClientAddress(t *testing.T) {
 	if err != nil {
 		t.Fatal("read audit log:", err)
 	}
-	if !strings.Contains(string(contents), "192.0.2.123") {
-		t.Fatalf("audit entry does not retain the full client address: %s", contents)
+	if strings.Contains(string(contents), "192.0.2.123") {
+		t.Fatalf("audit entry must omit the request client address: %s", contents)
 	}
 }

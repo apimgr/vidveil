@@ -6,7 +6,6 @@ import (
 	"net/http"
 
 	"github.com/apimgr/vidveil/src/server/handler"
-	"github.com/apimgr/vidveil/src/server/service/urlvar"
 )
 
 // privacySignalsMiddleware honors browser-emitted privacy signals as opt-outs
@@ -42,10 +41,9 @@ func (s *Server) privacySignalsMiddleware(next http.Handler) http.Handler {
 			r = r.WithContext(ctx)
 			// Surface the honored signal so the compliance officer can prove it.
 			if s.logger != nil {
-				clientIP := urlvar.ClientLogLabel(r)
 				s.logger.Audit(
 					"compliance.gpc_honored",
-					"", "anonymous", clientIP, "success",
+					"", "anonymous", "", "success",
 					map[string]interface{}{
 						"signal": reason,
 						"path":   r.URL.Path,

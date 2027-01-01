@@ -9,6 +9,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
 	"sync/atomic"
@@ -25,32 +26,35 @@ import (
 func TestFavoritesExportFixtureImportsAndRendersMedia(t *testing.T) {
 	fixture, err := os.ReadFile("../../../tests/testdata/favorites-export.json")
 	if err != nil {
-		t.Fatal("read favorites export fixture")
+		t.Fatalf("read favorites export fixture: %v", err)
 	}
 	var entries []importFavoriteEntry
 	if err := json.Unmarshal(fixture, &entries); err != nil {
-		t.Fatal("decode favorites export fixture")
+		t.Fatalf("decode favorites export fixture: %v", err)
 	}
 	if len(entries) != 103 {
 		t.Fatalf("fixture entry count = %d, want 103", len(entries))
 	}
-	missingMedia := make(map[string]importFavoriteEntry)
+	missingThumbnails, missingPreviews := 0, 0
 	for index, entry := range entries {
+		if entry.Thumbnail == "" {
+			missingThumbnails++
+		}
+		if entry.PreviewURL == "" {
+			missingPreviews++
+		}
 		for _, mediaURL := range []string{entry.Thumbnail, entry.PreviewURL} {
-			if mediaURL != "" && (!strings.HasPrefix(mediaURL, "https://cdn.youporn.com/EXAMPLE/") || strings.Contains(mediaURL, "?")) {
-				t.Fatalf("fixture entry %d has a non-synthetic or signed media URL", index+1)
+			if mediaURL == "" {
+				continue
+			}
+			parsed, parseErr := url.Parse(mediaURL)
+			if parseErr != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil {
+				t.Fatalf("fixture entry %d has an invalid media URL", index+1)
 			}
 		}
-		if entry.Thumbnail == "" || entry.PreviewURL == "" {
-			fallback := importFavoriteEntry{URL: entry.URL}
-			if entry.Thumbnail == "" {
-				fallback.Thumbnail = "https://cdn.youporn.com/EXAMPLE/fallback.jpg"
-			}
-			if entry.PreviewURL == "" {
-				fallback.PreviewURL = "https://cdn.youporn.com/EXAMPLE/fallback.mp4"
-			}
-			missingMedia[entry.URL] = fallback
-		}
+	}
+	if missingThumbnails != 1 || missingPreviews != 43 {
+		t.Fatalf("fixture missing media counts = (%d thumbnails, %d previews), want (1, 43)", missingThumbnails, missingPreviews)
 	}
 
 	schema, err := database.NewSchemaManager(":memory:")
@@ -72,10 +76,7 @@ func TestFavoritesExportFixtureImportsAndRendersMedia(t *testing.T) {
 	h := newAPITestHandler()
 	h.SetDatabase(schema.GetAppDatabase())
 	h.SetOwnerTokenManager(manager)
-	h.favoriteMetadataFetcher = func(_ context.Context, raw string) (importFavoriteEntry, bool) {
-		metadata, ok := missingMedia[raw]
-		return metadata, ok
-	}
+	h.favoriteMetadataFetcher = func(context.Context, string) (importFavoriteEntry, bool) { return importFavoriteEntry{}, false }
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/favorites/import", strings.NewReader(string(fixture)))
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Accept", "application/json")
@@ -108,21 +109,20 @@ func TestFavoritesExportFixtureImportsAndRendersMedia(t *testing.T) {
 		t.Fatalf("fixture favorites page status = %d", pageResponse.Code)
 	}
 	body := pageResponse.Body.String()
-	if got := strings.Count(body, "/proxy/thumbnails?url="); got != len(entries) {
-		t.Errorf("rendered thumbnail proxy references = %d, want %d", got, len(entries))
+	if got := strings.Count(body, `class="thumb-static"`); got != len(entries) {
+		t.Errorf("rendered thumbnail elements = %d, want %d", got, len(entries))
 	}
-	if got := strings.Count(body, `class="thumb-preview"`); got != len(entries) {
-		t.Errorf("rendered preview videos = %d, want %d", got, len(entries))
+	if got := strings.Count(body, `class="thumb-preview"`); got != len(entries)-missingPreviews {
+		t.Errorf("rendered preview videos = %d, want %d", got, len(entries)-missingPreviews)
 	}
-	if got := strings.Count(body, "data-preview="); got != len(entries) {
-		t.Errorf("rendered preview activation targets = %d, want %d", got, len(entries))
+	if got := strings.Count(body, "data-preview="); got != len(entries)-missingPreviews {
+		t.Errorf("rendered preview activation targets = %d, want %d", got, len(entries)-missingPreviews)
 	}
-	if got := strings.Count(body, `class="favorites-preview-controls"`); got != len(entries) {
-		t.Errorf("rendered no-JavaScript preview controls = %d, want %d", got, len(entries))
+	if got := strings.Count(body, `class="favorites-preview-controls"`); got != len(entries)-missingPreviews {
+		t.Errorf("rendered no-JavaScript preview controls = %d, want %d", got, len(entries)-missingPreviews)
 	}
-	if !strings.Contains(body, "cdn.youporn.com%2FEXAMPLE%2Fpreview-001.mp4") ||
-		!strings.Contains(body, "cdn.youporn.com%2FEXAMPLE%2Ffallback.mp4") {
-		t.Error("favorites page did not render stored and recovered preview URLs through the proxy")
+	if !strings.Contains(body, "/static/images/placeholder.svg") {
+		t.Error("favorites page did not show the standard placeholder for the missing thumbnail")
 	}
 
 	noJSRequest := httptest.NewRequest(http.MethodGet, "/favorites", nil)
@@ -134,19 +134,40 @@ func TestFavoritesExportFixtureImportsAndRendersMedia(t *testing.T) {
 	if noJSResponse.Code != http.StatusOK || strings.Contains(noJSBody, "/static/js/components/video-previews.js") {
 		t.Fatalf("no-JavaScript favorites page status=%d or loaded JavaScript", noJSResponse.Code)
 	}
-	if got := strings.Count(noJSBody, "/proxy/thumbnails?url="); got != len(entries) {
-		t.Errorf("no-JavaScript thumbnail proxy references = %d, want %d", got, len(entries))
+	if got := strings.Count(noJSBody, `class="thumb-static"`); got != len(entries) {
+		t.Errorf("no-JavaScript thumbnail elements = %d, want %d", got, len(entries))
 	}
-	if got := strings.Count(noJSBody, "/proxy/videos?url="); got != len(entries) {
-		t.Errorf("no-JavaScript proxied preview sources = %d, want %d", got, len(entries))
+	if got := strings.Count(noJSBody, "/proxy/videos?url="); got != len(entries)-missingPreviews {
+		t.Errorf("no-JavaScript proxied preview sources = %d, want %d", got, len(entries)-missingPreviews)
 	}
-	if got := strings.Count(noJSBody, `class="favorites-preview-controls"`); got != len(entries) {
-		t.Errorf("no-JavaScript preview controls = %d, want %d", got, len(entries))
+	if got := strings.Count(noJSBody, `class="favorites-preview-controls"`); got != len(entries)-missingPreviews {
+		t.Errorf("no-JavaScript preview controls = %d, want %d", got, len(entries)-missingPreviews)
 	}
 
 	savedFavorites, err := h.listFavorites(owner.OwnerID)
 	if err != nil {
 		t.Fatal("list imported fixture favorites")
+	}
+	if len(savedFavorites) != len(entries) {
+		t.Fatalf("saved favorite count = %d, want %d", len(savedFavorites), len(entries))
+	}
+	savedByURL := make(map[string]Favorite, len(savedFavorites))
+	for _, favorite := range savedFavorites {
+		savedByURL[favorite.URL] = favorite
+	}
+	for _, entry := range entries {
+		favorite, ok := savedByURL[entry.URL]
+		if !ok || favorite.Thumbnail != entry.Thumbnail || favorite.PreviewURL != entry.PreviewURL {
+			t.Errorf("favorite media for %q was not preserved by import", entry.URL)
+		}
+	}
+	reportedVideoURL := "https://www.youporn.com/watch/14979543/girlfriendsfilms-busty-teen-seduced-shy-best-friend/"
+	reportedVideo, ok := savedByURL[reportedVideoURL]
+	if !ok || reportedVideo.Thumbnail == "" {
+		t.Fatal("reported YouPorn favorite or its saved thumbnail is missing from the fixture")
+	}
+	if thumbnailURL := url.QueryEscape(reportedVideo.Thumbnail); !strings.Contains(body, thumbnailURL) {
+		t.Error("favorites page did not render the reported YouPorn thumbnail through the proxy")
 	}
 	searchResults := make([]model.VideoResult, 0, len(savedFavorites))
 	for _, entry := range savedFavorites {
@@ -173,15 +194,17 @@ func TestFavoritesExportFixtureImportsAndRendersMedia(t *testing.T) {
 		t.Fatalf("fixture search result page status = %d", searchResponse.Code)
 	}
 	searchBody := searchResponse.Body.String()
-	if got := strings.Count(searchBody, "/proxy/thumbnails?url="); got != len(entries) {
-		t.Errorf("search result thumbnail proxy references = %d, want %d", got, len(entries))
+	if got := strings.Count(searchBody, `class="thumb-static"`); got < len(entries) {
+		t.Errorf("search result thumbnail elements = %d, want at least %d", got, len(entries))
 	}
-	if got := strings.Count(searchBody, "data-preview="); got != len(entries) {
-		t.Errorf("search result preview activation targets = %d, want %d", got, len(entries))
+	if got := strings.Count(searchBody, "data-preview="); got != len(entries)-missingPreviews {
+		t.Errorf("search result preview activation targets = %d, want %d", got, len(entries)-missingPreviews)
 	}
-	if !strings.Contains(searchBody, "cdn.youporn.com%2FEXAMPLE%2Fpreview-001.mp4") ||
-		!strings.Contains(searchBody, "cdn.youporn.com%2FEXAMPLE%2Ffallback.mp4") {
-		t.Error("search results did not render stored and recovered preview URLs through the proxy")
+	if !strings.Contains(searchBody, "/static/images/placeholder.svg") {
+		t.Error("search results did not show the standard placeholder for the missing thumbnail")
+	}
+	if thumbnailURL := url.QueryEscape(reportedVideo.Thumbnail); !strings.Contains(searchBody, thumbnailURL) {
+		t.Error("search results did not render the reported YouPorn thumbnail through the proxy")
 	}
 }
 

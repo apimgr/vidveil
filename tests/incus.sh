@@ -90,7 +90,11 @@ __cleanup() {
   done
   CONTAINERS=("${remaining[@]}")
   if [ -n "${INCUS_TEMP_DIR:-}" ]; then
-    rm -r -- "${INCUS_TEMP_DIR}"
+    if [ -f "${INCUS_TEMP_DIR}/KEEP_FOR_REVIEW" ]; then
+      echo "Keeping failed API snapshot candidates in ${INCUS_TEMP_DIR}"
+    else
+      rm -r -- "${INCUS_TEMP_DIR}"
+    fi
     INCUS_TEMP_DIR=""
   fi
   return "$failed"
@@ -112,6 +116,7 @@ echo "Building local platform debug binaries in casjaysdev/go:latest..."
 timeout -k 30 3600 docker run --rm --name "$INCUS_BUILD_NAME" --no-healthcheck \
   --label "owner=${PROJECT_NAME}" --label "deadline=${INCUS_DOCKER_DEADLINE}" --label "run=${INCUS_RUN_ID}" \
   --memory=4g --cpus=2 --cpu-shares=256 \
+  --user "$(id -u):$(id -g)" \
   -v "$PROJECT_ROOT:/app" \
   -v "$INCUS_PROJECT_TMP_DIR:$INCUS_PROJECT_TMP_DIR" \
   -e INCUS_PROJECT_TMP_DIR="$INCUS_PROJECT_TMP_DIR" \
@@ -157,7 +162,7 @@ __port() {
 __api() { echo "http://localhost:$(__port)/api/v1/server/healthz"; }
 __base_url() { echo "http://localhost:$(__port)"; }
 __operator_token() {
-    awk '/^server:[[:space:]]*$/ {s=1; next} s && /^[^[:space:]#]/ {s=0} s && /^  token:[[:space:]]*/ {sub(/^  token:[[:space:]]*/, ""); gsub(/["\047]/, ""); print; exit}' \
+    awk '/^server:[[:space:]]*$/ {s=1; next} s && /^[^[:space:]#]/ {s=0} s && /^  operator_token:[[:space:]]*/ {sub(/^  operator_token:[[:space:]]*/, ""); gsub(/["\047]/, ""); print; exit}' \
         "/etc/${INTERNAL_ORG}/${INTERNAL_NAME}/secrets.yml" 2>/dev/null
 }
 # The health helper asks for JSON: without an Accept header a curl client gets plain text and every jq check below would fail
@@ -362,9 +367,9 @@ fi
 echo "=== Owner and Operator Token Tests ==="
 OPERATOR_TOKEN=$(__operator_token)
 if [[ "${OPERATOR_TOKEN}" =~ ^adm_[A-Za-z0-9]{32}$ ]]; then
-    __pass "server.token is present in secrets.yml"
+    __pass "server.operator_token is present in secrets.yml"
 else
-    __fail "server.token is missing or malformed in secrets.yml"
+    __fail "server.operator_token is missing or malformed in secrets.yml"
 fi
 AUTH_MISSING_STATUS=$(curl -q -LSsf --max-time 15 -o /dev/null -w "%{http_code}" "$(__base_url)/api/v1/server/auth/check" || true)
 __check "auth check rejects a missing token" test "$AUTH_MISSING_STATUS" = 401
@@ -373,7 +378,7 @@ __check "auth check rejects an invalid token" test "$AUTH_INVALID_STATUS" = 401
 AUTH_OPERATOR_KIND=$(curl -q -LSsff --max-time 15 -H 'Accept: application/json' \
     -H "Authorization: Bearer ${OPERATOR_TOKEN}" \
     "$(__base_url)/api/v1/server/auth/check" | jq -r '.data.kind // empty' 2>/dev/null || true)
-__check "auth check accepts server.token" test "$AUTH_OPERATOR_KIND" = operator
+__check "auth check accepts server.operator_token" test "$AUTH_OPERATOR_KIND" = operator
 OWNER_TOKEN_RESPONSE=$(curl -q -LSsf --max-time 30 -H 'Accept: application/json' -w "\n%{http_code}" -X POST "$(__base_url)/api/v1/server/preferences/tokens/primary" || true)
 OWNER_TOKEN_STATUS=$(printf '%s\n' "$OWNER_TOKEN_RESPONSE" | tail -n1)
 API_TOKEN=$(printf '%s\n' "$OWNER_TOKEN_RESPONSE" | sed '$d' | jq -r '.data.owner_token // empty' 2>/dev/null || true)

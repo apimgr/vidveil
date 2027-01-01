@@ -9,29 +9,12 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
-	"regexp"
 	"strings"
 
-	"github.com/apimgr/vidveil/src/common/dbstore"
 	"github.com/apimgr/vidveil/src/server/service/secreport"
-	"github.com/apimgr/vidveil/src/server/service/secret"
 )
 
-const encryptedHashPrefix = "enc:v1:"
-
-var sha256HashPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
-
-// EncryptHash encrypts a SHA-256 token digest without ever storing the token.
-func EncryptHash(encryptionKey, hash string) (string, error) {
-	if !sha256HashPattern.MatchString(hash) {
-		return "", fmt.Errorf("invalid API-token SHA-256 digest")
-	}
-	ciphertext, err := secreport.EncryptAESGCM(encryptionKey, []byte(hash))
-	if err != nil {
-		return "", err
-	}
-	return encryptedHashPrefix + base64.RawURLEncoding.EncodeToString(ciphertext), nil
-}
+const encryptedTokenPrefix = "enc:v1:"
 
 // EncryptToken protects a raw owner token for the explicit reveal action.
 // Callers must never include the returned ciphertext in ordinary token views.
@@ -43,16 +26,16 @@ func EncryptToken(encryptionKey, token string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return encryptedHashPrefix + base64.RawURLEncoding.EncodeToString(ciphertext), nil
+	return encryptedTokenPrefix + base64.RawURLEncoding.EncodeToString(ciphertext), nil
 }
 
 // DecryptToken returns a raw token only to the caller performing an explicit
 // reveal operation.
 func DecryptToken(encryptionKey, stored string) (string, error) {
-	if !strings.HasPrefix(stored, encryptedHashPrefix) {
+	if !strings.HasPrefix(stored, encryptedTokenPrefix) {
 		return "", fmt.Errorf("invalid encrypted API token")
 	}
-	ciphertext, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(stored, encryptedHashPrefix))
+	ciphertext, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(stored, encryptedTokenPrefix))
 	if err != nil {
 		return "", fmt.Errorf("decode encrypted API token: %w", err)
 	}
@@ -84,136 +67,10 @@ func DecryptTokenWithPrevious(currentKey, previousKey, stored string) (string, b
 	return token, true, nil
 }
 
-// DecryptHash accepts legacy plaintext digests so existing databases can be
-// upgraded before the server starts using the encrypted representation.
-func DecryptHash(encryptionKey, stored string) (string, error) {
-	if !strings.HasPrefix(stored, encryptedHashPrefix) {
-		if !sha256HashPattern.MatchString(stored) {
-			return "", fmt.Errorf("invalid stored API-token SHA-256 digest")
-		}
-		return stored, nil
-	}
-	ciphertext, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(stored, encryptedHashPrefix))
-	if err != nil {
-		return "", fmt.Errorf("decode encrypted API-token digest: %w", err)
-	}
-	plaintext, err := secreport.DecryptAESGCM(encryptionKey, ciphertext)
-	if err != nil {
-		return "", fmt.Errorf("decrypt API-token digest: %w", err)
-	}
-	hash := string(plaintext)
-	if !sha256HashPattern.MatchString(hash) {
-		return "", fmt.Errorf("invalid decrypted API-token SHA-256 digest")
-	}
-	return hash, nil
-}
-
-// DecryptHashWithPrevious follows the same current-first recovery rule for
-// encrypted owner-token digests.
-func DecryptHashWithPrevious(currentKey, previousKey, stored string) (string, bool, error) {
-	hash, err := DecryptHash(currentKey, stored)
-	if err == nil {
-		return hash, false, nil
-	}
-	if previousKey == "" {
-		return "", false, err
-	}
-	hash, previousErr := DecryptHash(previousKey, stored)
-	if previousErr != nil {
-		return "", false, fmt.Errorf("current-key decryption failed: %v; previous-key decryption failed: %w", err, previousErr)
-	}
-	return hash, true, nil
-}
-
-// NormalizeLegacyHashes converts encrypted legacy digests to the SHA-256
-// representation required by the current schema. Plain digests remain intact.
-func NormalizeLegacyHashes(ctx context.Context, db secret.Store, encryptionKey string) error {
-	type storedHash struct {
-		id   any
-		hash string
-	}
-	var pending []storedHash
-	err := db.Read(ctx, func(readCtx context.Context, readDB dbstore.Reader) error {
-		rows, err := readDB.QueryContext(readCtx, `SELECT id, token_hash FROM api_tokens ORDER BY id`)
-		if err != nil {
-			return fmt.Errorf("read API-token digests: %w", err)
-		}
-		defer func() { _ = rows.Close() }()
-		for rows.Next() {
-			var item storedHash
-			if err := rows.Scan(&item.id, &item.hash); err != nil {
-				return fmt.Errorf("scan API-token digest: %w", err)
-			}
-			if !strings.HasPrefix(item.hash, encryptedHashPrefix) {
-				if !sha256HashPattern.MatchString(item.hash) {
-					return fmt.Errorf("validate API-token digest %v: invalid digest", item.id)
-				}
-				continue
-			}
-			plain, err := DecryptHash(encryptionKey, item.hash)
-			if err != nil {
-				return fmt.Errorf("decrypt legacy API-token digest %v: %w", item.id, err)
-			}
-			item.hash = plain
-			pending = append(pending, item)
-		}
-		return rows.Err()
-	})
-	if err != nil {
-		return err
-	}
-	return db.Write(ctx, func(tx *sql.Tx) error {
-		for _, item := range pending {
-			if _, err := tx.ExecContext(ctx, `UPDATE api_tokens SET token_hash = ? WHERE id = ?`, item.hash, item.id); err != nil {
-				return fmt.Errorf("store API-token digest %v: %w", item.id, err)
-			}
-		}
-		return nil
-	})
-}
-
-// ReencryptHashes normalizes legacy encrypted digests in the caller's transaction.
-func ReencryptHashes(ctx context.Context, tx *sql.Tx, oldKey, newKey string) error {
-	rows, err := tx.QueryContext(ctx, `SELECT id, token_hash FROM api_tokens ORDER BY id`)
-	if err != nil {
-		return fmt.Errorf("read API-token digests for rotation: %w", err)
-	}
-	type storedHash struct {
-		id   any
-		hash string
-	}
-	var hashes []storedHash
-	for rows.Next() {
-		var item storedHash
-		if err := rows.Scan(&item.id, &item.hash); err != nil {
-			_ = rows.Close()
-			return fmt.Errorf("scan API-token digest for rotation: %w", err)
-		}
-		hashes = append(hashes, item)
-	}
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
-		return fmt.Errorf("read API-token digests for rotation: %w", err)
-	}
-	if err := rows.Close(); err != nil {
-		return fmt.Errorf("close API-token digests for rotation: %w", err)
-	}
-	for _, item := range hashes {
-		hash, err := DecryptHash(oldKey, item.hash)
-		if err != nil {
-			return fmt.Errorf("decrypt API-token digest %v for rotation: %w", item.id, err)
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE api_tokens SET token_hash = ? WHERE id = ?`, hash, item.id); err != nil {
-			return fmt.Errorf("store API-token digest %v: %w", item.id, err)
-		}
-	}
-	return nil
-}
-
 // ReencryptTokens rotates the encrypted raw-token copies in the caller's
-// transaction. Empty values belong to legacy tokens and remain unrevealable.
+// transaction.
 func ReencryptTokens(ctx context.Context, tx *sql.Tx, oldKey, newKey string) error {
-	rows, err := tx.QueryContext(ctx, `SELECT id, token_enc FROM api_tokens WHERE token_enc <> '' ORDER BY id`)
+	rows, err := tx.QueryContext(ctx, `SELECT id, token_enc FROM api_tokens ORDER BY id`)
 	if err != nil {
 		return fmt.Errorf("read encrypted API tokens for rotation: %w", err)
 	}

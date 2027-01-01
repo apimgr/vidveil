@@ -18,10 +18,10 @@ import (
 
 // ── parseBodySize extras ──────────────────────────────────────────────────────
 
-func TestParseBodySize_PlainNumber(t *testing.T) {
-	got := parseBodySize("4096", 0)
-	if got != 4096 {
-		t.Errorf("parseBodySize('4096') = %d, want 4096", got)
+func TestParseBodySize_RejectsPlainNumber(t *testing.T) {
+	got := parseBodySize("4096", 99)
+	if got != 99 {
+		t.Errorf("parseBodySize('4096') = %d, want default 99", got)
 	}
 }
 

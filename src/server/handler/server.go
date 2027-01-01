@@ -262,6 +262,7 @@ func writeServerTemplateSetupError(w http.ResponseWriter, r *http.Request) {
 
 func serverTemplateFuncs(h *ServerHandler, r *http.Request, locale string) template.FuncMap {
 	return template.FuncMap{
+		"csrfField": csrfField,
 		"dict": func(values ...interface{}) map[string]interface{} {
 			data := make(map[string]interface{})
 			for index := 0; index+1 < len(values); index += 2 {

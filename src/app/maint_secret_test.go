@@ -48,11 +48,6 @@ func TestRotateEncryptionKeyReencryptsAllAtRestData(t *testing.T) {
 	}
 	rawToken := "own_" + strings.Repeat("a", 32)
 	hash := apitoken.HashToken(rawToken)
-	storedHash, err := apitoken.EncryptHash(oldKey, hash)
-	if err != nil {
-		_ = mgr.Close()
-		t.Fatal(err)
-	}
 	storedToken, err := apitoken.EncryptToken(oldKey, rawToken)
 	if err != nil {
 		_ = mgr.Close()
@@ -63,7 +58,7 @@ func TestRotateEncryptionKeyReencryptsAllAtRestData(t *testing.T) {
 		_ = mgr.Close()
 		t.Fatal(err)
 	}
-	if err := execDatabaseTest(db, `INSERT INTO api_tokens (id, owner_id, kind, token_hash, token_prefix, token_last4, token_enc) VALUES (?, ?, 'primary', ?, ?, ?, ?)`, tokenID.String(), ownerID, storedHash, rawToken[:12], rawToken[len(rawToken)-4:], storedToken); err != nil {
+	if err := execDatabaseTest(db, `INSERT INTO api_tokens (id, owner_id, kind, token_hash, token_prefix, token_last4, token_enc) VALUES (?, ?, 'primary', ?, ?, ?, ?)`, tokenID.String(), ownerID, hash, rawToken[:12], rawToken[len(rawToken)-4:], storedToken); err != nil {
 		_ = mgr.Close()
 		t.Fatal(err)
 	}
@@ -105,8 +100,8 @@ func TestRotateEncryptionKeyReencryptsAllAtRestData(t *testing.T) {
 	if err := queryDatabaseTest(mgr.GetAppDatabase(), `SELECT token_hash FROM api_tokens WHERE id = ?`, []any{tokenID.String()}, func(row dbstore.RowScanner) error { return row.Scan(&rotatedHash) }); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := apitoken.DecryptHash(newKey, rotatedHash); err != nil || got != hash {
-		t.Fatalf("rotated API-token digest = (%q, %v), want original digest", got, err)
+	if rotatedHash != hash {
+		t.Fatalf("rotated API-token digest = %q, want unchanged SHA-256 digest", rotatedHash)
 	}
 	var rotatedToken string
 	if err := queryDatabaseTest(mgr.GetAppDatabase(), `SELECT token_enc FROM api_tokens WHERE id = ?`, []any{tokenID.String()}, func(row dbstore.RowScanner) error { return row.Scan(&rotatedToken) }); err != nil {

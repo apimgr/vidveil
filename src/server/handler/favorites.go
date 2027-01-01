@@ -136,20 +136,12 @@ func (h *SearchHandler) ownerIDFromBrowser(w http.ResponseWriter, r *http.Reques
 		svcmetrics.RecordAuthAttempt(r, "owner_token", "failure")
 		http.SetCookie(w, &http.Cookie{Name: apitoken.OwnerCookieName, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: !urlvar.IsI2PRequest(r), SameSite: http.SameSiteStrictMode})
 	}
-	legacy, _ := r.Cookie("visitor_id")
-	if !create && legacy == nil {
+	if !create {
 		return "", ""
 	}
 	ownerID, raw := h.issuePrimaryOwner(w, r, false)
 	if ownerID == "" {
 		return "", ""
-	}
-	if legacy != nil && legacy.Value != "" && h.store != nil {
-		_ = h.store.Write(r.Context(), func(tx *sql.Tx) error {
-			_, err := tx.ExecContext(r.Context(), `UPDATE favorites SET owner_id = ? WHERE visitor_id = ? AND owner_id LIKE 'legacy-favorite-%'`, ownerID, legacy.Value)
-			return err
-		})
-		http.SetCookie(w, &http.Cookie{Name: "visitor_id", Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: !urlvar.IsI2PRequest(r), SameSite: http.SameSiteStrictMode})
 	}
 	return ownerID, raw
 }
@@ -317,8 +309,8 @@ func (h *SearchHandler) refreshFavoriteMedia(ctx context.Context, ownerID string
 	return favorites
 }
 
-// addFavorite inserts a favorite for an owner. Duplicate url (per the
-// UNIQUE(visitor_id, url) compatibility constraint) is treated as success — favoriting an
+// addFavorite inserts a favorite for an owner. Duplicate URLs are treated as
+// success — favoriting an
 // already-favorited video is idempotent, not an error.
 func (h *SearchHandler) addFavorite(ownerID, url, title, description, thumbnail, previewURL, source string) error {
 	if h.store == nil || ownerID == "" {

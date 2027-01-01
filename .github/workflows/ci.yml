@@ -68,13 +68,7 @@ jobs:
       - run: if ls tests/*.sh >/dev/null 2>&1; then shellcheck tests/*.sh && shfmt -d -i 2 -ci tests/*.sh; fi
       - name: Remove this job run directory
         if: always()
-        run: |
-          if [ -n "$RUN_DIR" ] && [ -d "$RUN_DIR" ]; then
-            rm -r -- "$RUN_DIR"
-          fi
-          if [ -n "$PROJECT_TMP_DIR" ] && [ -d "$PROJECT_TMP_DIR/go/release" ]; then
-            rm -r -- "$PROJECT_TMP_DIR/go/release"
-          fi
+        run: bash tests/cleanup-ci-run.sh
   secret-scan:
     runs-on: ubuntu-26.04
     steps:
@@ -172,13 +166,7 @@ jobs:
           fi
       - name: Remove this job run directory
         if: always()
-        run: |
-          if [ -n "$RUN_DIR" ] && [ -d "$RUN_DIR" ]; then
-            rm -r -- "$RUN_DIR"
-          fi
-          if [ -n "$PROJECT_TMP_DIR" ] && [ -d "$PROJECT_TMP_DIR/go/release" ]; then
-            rm -r -- "$PROJECT_TMP_DIR/go/release"
-          fi
+        run: bash tests/cleanup-ci-run.sh
   database-compatibility:
     if: github.event_name == 'schedule'
     runs-on: ubuntu-26.04
@@ -224,13 +212,7 @@ jobs:
       - run: go build -trimpath -buildvcs=false ./...
       - name: Remove this job run directory
         if: always()
-        run: |
-          if [ -n "$RUN_DIR" ] && [ -d "$RUN_DIR" ]; then
-            rm -r -- "$RUN_DIR"
-          fi
-          if [ -n "$PROJECT_TMP_DIR" ] && [ -d "$PROJECT_TMP_DIR/go/release" ]; then
-            rm -r -- "$PROJECT_TMP_DIR/go/release"
-          fi
+        run: bash tests/cleanup-ci-run.sh
   vuln-scan:
     runs-on: ubuntu-26.04
     container:
@@ -263,13 +245,7 @@ jobs:
       - run: govulncheck ./...
       - name: Remove this job run directory
         if: always()
-        run: |
-          if [ -n "$RUN_DIR" ] && [ -d "$RUN_DIR" ]; then
-            rm -r -- "$RUN_DIR"
-          fi
-          if [ -n "$PROJECT_TMP_DIR" ] && [ -d "$PROJECT_TMP_DIR/go/release" ]; then
-            rm -r -- "$PROJECT_TMP_DIR/go/release"
-          fi
+        run: bash tests/cleanup-ci-run.sh
   image-scan:
     runs-on: ubuntu-26.04
     steps:
@@ -277,7 +253,13 @@ jobs:
       - name: Build image for scanning
         # Only when the project ships a Docker image
         if: hashFiles('docker/Dockerfile') != ''
-        run: docker build -t local/scan-target:ci -f docker/Dockerfile .
+        run: docker build --pull --no-cache -t local/scan-target:ci -f docker/Dockerfile .
+      - name: Verify image runtime contract
+        if: hashFiles('docker/Dockerfile') != ''
+        env:
+          IMAGE_REF: local/scan-target:ci
+          REQUIRE_OVERLAY: "${{ vars.REQUIRE_OVERLAY || '0' }}"
+        run: ./tests/check-image.sh "$IMAGE_REF"
       - name: Scan image (Trivy)
         if: hashFiles('docker/Dockerfile') != ''
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # v0.36.0

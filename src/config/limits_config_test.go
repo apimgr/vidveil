@@ -51,3 +51,29 @@ func TestMaxActiveRequestsConfig(t *testing.T) {
 		})
 	}
 }
+
+func TestMaxBodySizeRequiresPositiveValueAndUnit(t *testing.T) {
+	for _, test := range []struct {
+		value string
+		valid bool
+	}{
+		{value: "1B", valid: true},
+		{value: "10MB", valid: true},
+		{value: "0MB", valid: false},
+		{value: "4096", valid: false},
+		{value: "999999999999999999999GB", valid: false},
+	} {
+		if got := validConfigBodySize(test.value); got != test.valid {
+			t.Errorf("validConfigBodySize(%q) = %t, want %t", test.value, got, test.valid)
+		}
+	}
+
+	cfg := DefaultAppConfig()
+	if err := yaml.Unmarshal([]byte("server:\n  limits:\n    max_body_size: 4096\n"), cfg); err != nil {
+		t.Fatalf("decode invalid size without discarding config: %v", err)
+	}
+	validateConfig(cfg)
+	if got := cfg.Server.Limits.MaxBodySize; got != "10MB" {
+		t.Fatalf("invalid max_body_size = %q, want default 10MB", got)
+	}
+}

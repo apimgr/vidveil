@@ -222,13 +222,13 @@ func headPublicFeedSnapshot(t *testing.T, server *Server) string {
 
 func headPersistentStateSnapshot(t *testing.T, server *Server) map[string][]string {
 	t.Helper()
-	if server.migrationMgr == nil || server.migrationMgr.GetAppDatabase() == nil {
+	if server.schemaMgr == nil || server.schemaMgr.GetAppDatabase() == nil {
 		t.Fatal("HEAD route matrix requires an application database")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	tables := make(map[string][]string)
-	err := server.migrationMgr.GetAppDatabase().Read(ctx, func(readCtx context.Context, reader dbstore.Reader) error {
+	err := server.schemaMgr.GetAppDatabase().Read(ctx, func(readCtx context.Context, reader dbstore.Reader) error {
 		rows, err := reader.QueryContext(readCtx, `SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name`)
 		if err != nil {
 			return err

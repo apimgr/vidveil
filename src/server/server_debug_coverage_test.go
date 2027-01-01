@@ -58,16 +58,11 @@ func TestDebugVarsRedactsCommandLineArguments(t *testing.T) {
 	}
 }
 
-// ── mock MigrationManager ─────────────────────────────────────────────────────
+// ── mock database provider ───────────────────────────────────────────────────
 
-type mockMigrationMgr struct{}
+type mockDatabaseProvider struct{}
 
-func (m *mockMigrationMgr) GetMigrationStatus() ([]map[string]interface{}, error) {
-	return nil, nil
-}
-func (m *mockMigrationMgr) RunMigrations() error                  { return nil }
-func (m *mockMigrationMgr) RollbackMigration() error              { return nil }
-func (m *mockMigrationMgr) GetAppDatabase() *database.AppDatabase { return nil }
+func (m *mockDatabaseProvider) GetAppDatabase() *database.AppDatabase { return nil }
 
 // ── mock types for server setters ─────────────────────────────────────────────
 
@@ -322,8 +317,8 @@ func TestDebugLogCache_DebugDisabled_NoPanic(t *testing.T) {
 
 func TestHandleDebugDB_NilDB_ReturnsJSON(t *testing.T) {
 	s := &Server{
-		appConfig:    config.DefaultAppConfig(),
-		migrationMgr: &mockMigrationMgr{},
+		appConfig: config.DefaultAppConfig(),
+		schemaMgr: &mockDatabaseProvider{},
 	}
 	req := httptest.NewRequest(http.MethodGet, "/debug/db", nil)
 	rec := httptest.NewRecorder()

@@ -216,7 +216,7 @@ func TestIsServerConfigured_FalseWhenNeitherFlagNorEnv(t *testing.T) {
 	t.Cleanup(func() { cliConfigHasSavedServerAddress = orig })
 	cliConfigHasSavedServerAddress = false
 	t.Setenv("VIDVEIL_SERVER", "")
-	t.Setenv("VIDVEIL_SERVER_PRIMARY", "")
+	t.Setenv("VIDVEIL_SERVER_URL", "")
 	if IsServerConfigured() {
 		t.Error("IsServerConfigured() = true with no config and no env, want false")
 	}
@@ -226,9 +226,9 @@ func TestIsServerConfigured_TrueWhenEnvSet(t *testing.T) {
 	orig := cliConfigHasSavedServerAddress
 	t.Cleanup(func() { cliConfigHasSavedServerAddress = orig })
 	cliConfigHasSavedServerAddress = false
-	t.Setenv("VIDVEIL_SERVER_PRIMARY", "http://example.com")
+	t.Setenv("VIDVEIL_SERVER_URL", "http://example.com")
 	if !IsServerConfigured() {
-		t.Error("IsServerConfigured() = false when VIDVEIL_SERVER_PRIMARY set, want true")
+		t.Error("IsServerConfigured() = false when VIDVEIL_SERVER_URL set, want true")
 	}
 }
 

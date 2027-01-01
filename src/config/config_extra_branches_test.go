@@ -73,29 +73,39 @@ func TestLoadAppConfig_DatabaseDirEnv_OverridesDefault(t *testing.T) {
 	}
 }
 
-// ── LoadAppConfig: server.yaml → server.yml migration ────────────────────────
+// Legacy configuration filenames are ignored; only server.yml is loaded.
 
-func TestLoadAppConfig_YamlToYmlMigration(t *testing.T) {
+func TestLoadAppConfigIgnoresLegacyYAMLFilename(t *testing.T) {
 	dir := t.TempDir()
 	dataDir := t.TempDir()
 
-	// Create server.yaml but NOT server.yml — triggers the rename migration.
 	cfg := DefaultAppConfig()
+	cfg.Server.Port = "18888"
 	yamlPath := filepath.Join(dir, "server.yaml")
 	if err := SaveAppConfig(cfg, yamlPath); err != nil {
 		t.Fatalf("SaveAppConfig to server.yaml: %v", err)
 	}
+	cfg.Server.Port = "18889"
+	configPath := filepath.Join(dir, "server.yml")
+	if err := SaveAppConfig(cfg, configPath); err != nil {
+		t.Fatalf("SaveAppConfig to server.yml: %v", err)
+	}
 
 	loaded, cfgPath, err := LoadAppConfig(dir, dataDir)
 	if err != nil {
-		t.Fatalf("LoadAppConfig after yaml→yml migration: %v", err)
+		t.Fatalf("LoadAppConfig: %v", err)
 	}
 	if loaded == nil {
 		t.Fatal("LoadAppConfig returned nil config")
 	}
-	// After migration the returned path should end in server.yml.
 	if filepath.Base(cfgPath) != "server.yml" {
-		t.Errorf("migrated config path: got %q, want ...server.yml", cfgPath)
+		t.Errorf("config path: got %q, want ...server.yml", cfgPath)
+	}
+	if loaded.Server.Port != cfg.Server.Port {
+		t.Fatalf("server.yml port = %q, want %q", loaded.Server.Port, cfg.Server.Port)
+	}
+	if _, err := os.Stat(yamlPath); err != nil {
+		t.Fatalf("legacy server.yaml was changed or removed: %v", err)
 	}
 }
 

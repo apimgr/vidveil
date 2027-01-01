@@ -1,9 +1,70 @@
 package handler
 
 import (
+	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+
+	"github.com/apimgr/vidveil/src/config"
 )
+
+func TestCSRFFieldRendersEscapedFirstControl(t *testing.T) {
+	field := string(csrfField(`token"&<`))
+	want := `<input type="hidden" name="csrf_token" value="token&#34;&amp;&lt;">`
+	if field != want {
+		t.Fatalf("csrfField() = %q, want %q", field, want)
+	}
+	if got := string(csrfField("")); got != "" {
+		t.Fatalf("csrfField(empty) = %q, want empty", got)
+	}
+	if strings.Contains(field, "\n") {
+		t.Fatalf("csrfField() contains a newline: %q", field)
+	}
+}
+
+func TestCSRFErrorBackURLAcceptsOnlySameOriginReferer(t *testing.T) {
+	request := httptest.NewRequest(http.MethodPost, "https://example.test/server/preferences", nil)
+	request.Header.Set("Referer", "https://example.test/server/preferences?section=privacy")
+	if got := csrfErrorBackURL(request); got != "/server/preferences?section=privacy" {
+		t.Fatalf("same-origin CSRF error back URL = %q", got)
+	}
+	request.Header.Set("Referer", "https://attacker.invalid/form")
+	if got := csrfErrorBackURL(request); got != "/server/preferences" {
+		t.Fatalf("foreign CSRF error back URL = %q, want request path", got)
+	}
+}
+
+func TestRenderCSRFErrorProvidesRetryAndSafeReturnLink(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		userAgent string
+		accept    string
+	}{
+		{name: "browser", userAgent: "Mozilla/5.0", accept: "text/html"},
+		{name: "no JavaScript browser", userAgent: "Lynx/2.9"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			setRealTemplatesFS(t)
+			h := &SearchHandler{appConfig: config.DefaultAppConfig()}
+			request := httptest.NewRequest(http.MethodPost, "http://example.test/server/preferences", nil)
+			request.Header.Set("User-Agent", test.userAgent)
+			request.Header.Set("Referer", "http://example.test/server/preferences?section=privacy")
+			if test.accept != "" {
+				request.Header.Set("Accept", test.accept)
+			}
+			response := httptest.NewRecorder()
+			h.RenderErrorPage(response, request, http.StatusForbidden, "Forbidden", "CSRF token validation failed")
+			body := response.Body.String()
+			if response.Code != http.StatusForbidden || !strings.Contains(body, "Reload the page and submit the form again.") || !strings.Contains(body, `href="/server/preferences?section=privacy"`) {
+				t.Fatalf("CSRF error response = %d %q", response.Code, body)
+			}
+			if strings.Contains(body, "<form") {
+				t.Fatal("CSRF error page rendered a POST form without a validated token")
+			}
+		})
+	}
+}
 
 func TestPageTemplatePaths(t *testing.T) {
 	tests := []struct {

@@ -313,7 +313,7 @@ func (r *URLResolver) GetURLVars(req *http.Request) (proto, fqdn, port string) {
 // Priority 1: X-Forwarded-Prefix (from trusted proxy)
 // Priority 2: X-Forwarded-Path (alternative, from trusted proxy)
 // Priority 3: X-Script-Name (WSGI-style, from trusted proxy)
-// Priority 4: server.baseurl config or the --baseurl CLI flag
+// Priority 4: server.base_path config or the --baseurl CLI flag
 // Priority 5: "/"
 func (r *URLResolver) resolvePathPrefix(req *http.Request) string {
 	// Reverse proxy headers only trusted from known-good peers
@@ -329,7 +329,7 @@ func (r *URLResolver) resolvePathPrefix(req *http.Request) string {
 		}
 	}
 
-	// Config value, populated from server.baseurl YAML or the --baseurl CLI flag.
+	// Config value, populated from server.base_path YAML or the --baseurl CLI flag.
 	r.mu.RLock()
 	cfg := r.appCfg
 	r.mu.RUnlock()

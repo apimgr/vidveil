@@ -601,7 +601,7 @@ func TestConfiguredCLIUpdateClientUsesDomainCandidate(t *testing.T) {
 	})
 	configuredServerAddressOnDisk = ""
 	serverAddressFlag = ""
-	t.Setenv("VIDVEIL_SERVER_PRIMARY", "")
+	t.Setenv("VIDVEIL_SERVER_URL", "")
 	t.Setenv("DOMAIN", "vidveil.example")
 	t.Setenv("PORT", "")
 

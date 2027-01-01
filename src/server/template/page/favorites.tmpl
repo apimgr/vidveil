@@ -16,7 +16,7 @@
                 <p class="page-lead" id="favorites-count-label">{{tf "favorites.count" "count" (len .Favorites)}}</p>
                 <div class="cluster">
                     <a class="btn btn-primary" href="{{ path "/favorites/import" }}">{{ t "favorites.import" }}</a>
-                    <a class="btn btn-secondary" href="{{ path "/favorites/export" }}">{{ t "favorites.export" }}</a>
+                    {{if .HasOwner}}<a class="btn btn-secondary" href="{{ path "/favorites/export" }}">{{ t "favorites.export" }}</a>{{end}}
                     {{if .Favorites}}<button type="button" class="btn btn-danger" popovertarget="favorites-clear-popover" aria-haspopup="dialog" aria-controls="favorites-clear-popover">{{ t "favorites.clear" }}</button>{{end}}
                 </div>
             </header>
@@ -34,7 +34,7 @@
             <section id="favorites-clear-popover" popover="auto" class="section-card stack favorites-clear-popover" role="dialog" aria-labelledby="favorites-clear-confirm-heading" aria-describedby="favorites-clear-confirm-description">
                 <h2 class="section-card-title" id="favorites-clear-confirm-heading">{{ t "favorites.clear" }}</h2>
                 <p id="favorites-clear-confirm-description">{{ t "favorites.confirm_clear" }}</p>
-                <form action="{{ path "/favorites" }}" method="post" class="cluster">{{if .CSRFToken}}<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">{{end}}
+                <form action="{{ path "/favorites" }}" method="post" class="cluster">{{csrfField .CSRFToken}}
                     <input type="hidden" name="_method" value="DELETE">
                     <button type="button" class="btn btn-secondary" popovertarget="favorites-clear-popover" popovertargetaction="hide">{{ t "action.cancel" }}</button>
                     <button type="submit" class="btn btn-danger">{{ t "favorites.clear" }}</button>
@@ -65,7 +65,7 @@
                     </div>
                 </a>
                 {{if .PreviewURL}}<noscript><video class="favorites-preview-controls" src="{{path $.APIBase}}/proxy/videos?url={{urlquery .PreviewURL}}" controls preload="none" playsinline aria-label="{{.Title}}"></video></noscript>{{end}}
-                <form action="{{ path "/favorites" }}" method="post" class="favorite-remove-form" data-action="remove-fav-form">{{if $csrf}}<input type="hidden" name="csrf_token" value="{{$csrf}}">{{end}}
+                <form action="{{ path "/favorites" }}" method="post" class="favorite-remove-form" data-action="remove-fav-form">{{csrfField $csrf}}
                     <input type="hidden" name="_method" value="DELETE">
                     <input type="hidden" name="id" value="{{.ID}}">
                     <button type="submit" class="video-card-fav-btn video-card-fav-btn--active" data-fav-id="{{.ID}}" aria-label="{{ t "favorites.remove" }}" title="{{ t "favorites.remove" }}">&#9733;</button>

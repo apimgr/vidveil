@@ -63,10 +63,10 @@ func parseMSSQLConnectionConfig(dsn string, cfg DatabaseConfig) (msdsn.Config, e
 		return connectionConfig, nil
 	}
 	if cfg.SSLCert == "" || cfg.SSLKey == "" {
-		return msdsn.Config{}, fmt.Errorf("db.ssl_cert and db.ssl_key must be configured together")
+		return msdsn.Config{}, fmt.Errorf("db.tls.cert and db.tls.key must be configured together")
 	}
 	if connectionConfig.TLSConfig == nil {
-		return msdsn.Config{}, fmt.Errorf("db.ssl_cert and db.ssl_key require TLS to be enabled")
+		return msdsn.Config{}, fmt.Errorf("db.tls.cert and db.tls.key require TLS to be enabled")
 	}
 	certificate, err := tls.LoadX509KeyPair(cfg.SSLCert, cfg.SSLKey)
 	if err != nil {
@@ -108,10 +108,10 @@ func validateSQLTLSOptions(selected Driver, cfg DatabaseConfig) error {
 	}
 	if strings.EqualFold(mode, "disable") {
 		if caConfigured {
-			return fmt.Errorf("db.sslmode disable cannot be combined with db.ssl_ca")
+			return fmt.Errorf("db.tls.mode disable cannot be combined with db.tls.ca")
 		}
 		if cfg.SSLCert != "" || cfg.SSLKey != "" {
-			return fmt.Errorf("db.sslmode disable cannot be combined with db.ssl_cert or db.ssl_key")
+			return fmt.Errorf("db.tls.mode disable cannot be combined with db.tls.cert or db.tls.key")
 		}
 	}
 	return nil
@@ -411,7 +411,7 @@ func mysqlTLSModeSetting(cfg DatabaseConfig, mode string) (string, bool, error) 
 	switch mode {
 	case "disable":
 		if cfg.SSLCA != "" {
-			return "", true, fmt.Errorf("db.ssl_ca cannot be used when db.sslmode is disable")
+			return "", true, fmt.Errorf("db.tls.ca cannot be used when db.tls.mode is disable")
 		}
 		return "false", true, nil
 	case "prefer":
@@ -444,7 +444,7 @@ func setMySQLTLSClientCertificate(cfg DatabaseConfig, tlsConfig *tls.Config) err
 		return nil
 	}
 	if cfg.SSLCert == "" || cfg.SSLKey == "" {
-		return fmt.Errorf("db.ssl_cert and db.ssl_key must be configured together")
+		return fmt.Errorf("db.tls.cert and db.tls.key must be configured together")
 	}
 	certificate, err := tls.LoadX509KeyPair(cfg.SSLCert, cfg.SSLKey)
 	if err != nil {
@@ -456,7 +456,7 @@ func setMySQLTLSClientCertificate(cfg DatabaseConfig, tlsConfig *tls.Config) err
 
 func setMySQLTLSVerifyCA(tlsConfig *tls.Config) error {
 	if tlsConfig.RootCAs == nil {
-		return fmt.Errorf("db.sslmode verify-ca requires db.ssl_ca")
+		return fmt.Errorf("db.tls.mode verify-ca requires db.tls.ca")
 	}
 	// InsecureSkipVerify disables hostname checking only; VerifyConnection
 	// still validates the full certificate chain against the configured CA.

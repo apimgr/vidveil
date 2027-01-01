@@ -346,7 +346,7 @@ func TestValidateLogCustomTypeIsAccessOnly(t *testing.T) {
 		if got := logFormatForKind(cfg.Server.Logs, test.kind); got != test.format {
 			t.Errorf("%s format = %q, want default %q", test.kind, got, test.format)
 		}
-		if got := strings.Count(warnings, "log."+test.kind+".type:"); got != 1 {
+		if got := strings.Count(warnings, "logging."+test.kind+"_log.format:"); got != 1 {
 			t.Errorf("%s custom warning count = %d, want 1; warnings: %s", test.kind, got, warnings)
 		}
 	}
@@ -509,7 +509,8 @@ func TestComplianceConfig_IsEnabled_OneTrue_ReturnsTrue(t *testing.T) {
 		{LGPD: true},
 		{PIPEDA: true},
 		{APPI: true},
-		{PDPA: true},
+		{PDPATh: true},
+		{PDPASg: true},
 	}
 	for i, c := range cases {
 		if !c.IsEnabled() {

@@ -445,7 +445,7 @@ func TestIsServerConfigured_NothingSet_ReturnsFalse(t *testing.T) {
 	orig := cliConfigHasSavedServerAddress
 	cliConfigHasSavedServerAddress = false
 	t.Cleanup(func() { cliConfigHasSavedServerAddress = orig })
-	t.Setenv("VIDVEIL_SERVER_PRIMARY", "")
+	t.Setenv("VIDVEIL_SERVER_URL", "")
 	t.Setenv("DOMAIN", "")
 
 	result := IsServerConfigured()

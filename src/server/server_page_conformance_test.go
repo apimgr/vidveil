@@ -745,8 +745,13 @@ func checkImagesAndForms(t *testing.T, pagePath string, root *html.Node) {
 				}
 			}
 		}
-		if method == "post" && len(findDescendants(node, func(item *html.Node) bool { return item.Data == "input" && attr(item, "name") == "csrf_token" })) == 0 {
-			t.Errorf("%s has a POST form without csrf_token", pagePath)
+		if method == "post" {
+			fields := findDescendants(node, func(item *html.Node) bool {
+				return item.Data == "input" || item.Data == "select" || item.Data == "textarea"
+			})
+			if len(fields) == 0 || fields[0].Data != "input" || attr(fields[0], "type") != "hidden" || attr(fields[0], "name") != "csrf_token" {
+				t.Errorf("%s has a POST form without csrf_token as its first field", pagePath)
+			}
 		}
 		for _, control := range findDescendants(node, func(item *html.Node) bool {
 			return item.Data == "input" && attr(item, "type") != "hidden" && attr(item, "type") != "submit" && attr(item, "type") != "button" && attr(item, "type") != "reset" || item.Data == "select" || item.Data == "textarea"

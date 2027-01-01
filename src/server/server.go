@@ -116,11 +116,12 @@ type Server struct {
 	configDir                    string
 	dataDir                      string
 	engineMgr                    *engine.EngineManager
-	migrationMgr                 MigrationManager
+	schemaMgr                    DatabaseProvider
 	scheduler                    *scheduler.Scheduler
 	logger                       *logging.AppLogger
 	router                       *chi.Mux
 	apiRoutes                    *apiroute.Registry
+	requestClassRoutes           []apiroute.Route
 	srv                          *http.Server
 	windowLimiter                *ratelimit.WindowLimiter
 	tokenActionLimiter           *ratelimit.RateLimiter
@@ -131,6 +132,8 @@ type Server struct {
 	emailService                 *email.EmailService
 	activeRequests               atomic.Int64
 	maxActiveRequests            atomic.Int64
+	transferMu                   sync.Mutex
+	transferCounts               map[string]int
 	databaseDegradedNotified     atomic.Bool
 	databaseDegradedEmailSent    atomic.Bool
 	databaseDegradedLastNotified atomic.Int64
@@ -193,11 +196,8 @@ type floodRequestRecord struct {
 	class string
 }
 
-// MigrationManager interface for database migrations
-type MigrationManager interface {
-	GetMigrationStatus() ([]map[string]interface{}, error)
-	RunMigrations() error
-	RollbackMigration() error
+// DatabaseProvider exposes the transaction-aware database to the server.
+type DatabaseProvider interface {
 	GetAppDatabase() *database.AppDatabase
 }
 
@@ -234,8 +234,8 @@ func permissionsPolicyHeader() string {
 }
 
 // NewServer creates a new server instance
-func NewServer(appConfig *config.AppConfig, configDir, dataDir string, engineMgr *engine.EngineManager, migrationMgr MigrationManager, sched *scheduler.Scheduler, logger *logging.AppLogger) *Server {
-	s := newServerState(appConfig, configDir, dataDir, engineMgr, migrationMgr, sched, logger)
+func NewServer(appConfig *config.AppConfig, configDir, dataDir string, engineMgr *engine.EngineManager, schemaMgr DatabaseProvider, sched *scheduler.Scheduler, logger *logging.AppLogger) *Server {
+	s := newServerState(appConfig, configDir, dataDir, engineMgr, schemaMgr, sched, logger)
 	s.ApplyDebugSettings()
 	s.maxActiveRequests.Store(int64(config.EffectiveMaxActiveRequests(appConfig.Server.Limits.MaxActiveRequests)))
 	s.initializeServerDatabaseSecrets()
@@ -256,7 +256,7 @@ func NewServer(appConfig *config.AppConfig, configDir, dataDir string, engineMgr
 	return s
 }
 
-func newServerState(appConfig *config.AppConfig, configDir, dataDir string, engineMgr *engine.EngineManager, migrationMgr MigrationManager, sched *scheduler.Scheduler, logger *logging.AppLogger) *Server {
+func newServerState(appConfig *config.AppConfig, configDir, dataDir string, engineMgr *engine.EngineManager, schemaMgr DatabaseProvider, sched *scheduler.Scheduler, logger *logging.AppLogger) *Server {
 	if len(appConfig.Server.I18N.AvailableLanguages) > 0 {
 		i18n.GlobalTranslator().SetLocaleConfig(appConfig.Server.I18N.AvailableLanguages, appConfig.Server.I18N.DefaultLanguage)
 	}
@@ -268,7 +268,7 @@ func newServerState(appConfig *config.AppConfig, configDir, dataDir string, engi
 		configDir:          configDir,
 		dataDir:            dataDir,
 		engineMgr:          engineMgr,
-		migrationMgr:       migrationMgr,
+		schemaMgr:          schemaMgr,
 		scheduler:          sched,
 		logger:             logger,
 		router:             chi.NewRouter(),
@@ -282,18 +282,18 @@ func newServerState(appConfig *config.AppConfig, configDir, dataDir string, engi
 }
 
 func (s *Server) initializeServerDatabaseSecrets() {
-	if s.migrationMgr == nil {
+	if s.schemaMgr == nil {
 		return
 	}
-	if db := s.migrationMgr.GetAppDatabase(); db != nil {
+	if db := s.schemaMgr.GetAppDatabase(); db != nil {
 		s.secretsMgr = secret.NewManager(db)
 	}
 }
 
 func (s *Server) configureServerRateLimiters() {
 	var counterDB *database.AppDatabase
-	if s.migrationMgr != nil {
-		counterDB = s.migrationMgr.GetAppDatabase()
+	if s.schemaMgr != nil {
+		counterDB = s.schemaMgr.GetAppDatabase()
 	}
 	s.windowLimiter = ratelimit.NewWindowLimiter(counterDB, s.appConfig.Server.RateLimit, s.appConfig.Server.Cache, func(r *http.Request) (string, string) {
 		clientIP := urlvar.ClientLogLabel(r)
@@ -426,23 +426,23 @@ func (s *Server) registerSecurityCleanupTask() {
 		if _, err := pgp.CleanupRetiredPrivateKey(configDir, time.Now().UTC()); err != nil {
 			return err
 		}
-		if s.migrationMgr == nil || s.migrationMgr.GetAppDatabase() == nil {
+		if s.schemaMgr == nil || s.schemaMgr.GetAppDatabase() == nil {
 			return nil
 		}
-		if _, err := secret.RetirePreviousEncryptionKey(ctx, s.migrationMgr.GetAppDatabase(), time.Now().UTC()); err != nil {
+		if _, err := secret.RetirePreviousEncryptionKey(ctx, s.schemaMgr.GetAppDatabase(), time.Now().UTC()); err != nil {
 			return err
 		}
-		if _, err := secret.RetireExpiredPreviousSecrets(ctx, s.migrationMgr.GetAppDatabase(), time.Now().UTC()); err != nil {
+		if _, err := secret.RetireExpiredPreviousSecrets(ctx, s.schemaMgr.GetAppDatabase(), time.Now().UTC()); err != nil {
 			return err
 		}
-		deleted, err := secreport.CleanupClosedReports(ctx, s.migrationMgr.GetAppDatabase(), s.appConfig.Server.Security.Reports.RetentionDays, time.Now().UTC())
+		deleted, err := secreport.CleanupClosedReports(ctx, s.schemaMgr.GetAppDatabase(), s.appConfig.Server.Security.Reports.RetentionDays, time.Now().UTC())
 		if err == nil && deleted > 0 {
 			log.Printf("deleted %d expired security reports", deleted)
 		}
 		if err != nil {
 			return err
 		}
-		db := s.migrationMgr.GetAppDatabase()
+		db := s.schemaMgr.GetAppDatabase()
 		removed, err := cleanupAuditMirrorRows(ctx, db, time.Now())
 		if err != nil {
 			return err
@@ -489,14 +489,14 @@ func (s *Server) runDatabaseCheck(ctx context.Context) error {
 	if !s.appConfig.Server.Notifications.DatabaseError.Enabled {
 		return nil
 	}
-	if s.migrationMgr != nil && s.migrationMgr.GetAppDatabase() != nil && s.migrationMgr.GetAppDatabase().RemoteFallbackActive(ctx) {
+	if s.schemaMgr != nil && s.schemaMgr.GetAppDatabase() != nil && s.schemaMgr.GetAppDatabase().RemoteFallbackActive(ctx) {
 		return nil
 	}
 	var probeErr error
-	if s.migrationMgr == nil || s.migrationMgr.GetAppDatabase() == nil {
+	if s.schemaMgr == nil || s.schemaMgr.GetAppDatabase() == nil {
 		probeErr = fmt.Errorf("database handle is unavailable")
 	} else {
-		probeErr = s.migrationMgr.GetAppDatabase().Read(ctx, func(readCtx context.Context, readDB dbstore.Reader) error {
+		probeErr = s.schemaMgr.GetAppDatabase().Read(ctx, func(readCtx context.Context, readDB dbstore.Reader) error {
 			return alertcheck.ProbeDatabase(readCtx, readDB)
 		})
 	}
@@ -791,8 +791,8 @@ func (s *Server) SetRuntimeSMTP(host string, port int) {
 func (s *Server) SetEmailTransportAvailable(available bool) {
 	if s.emailService != nil {
 		s.emailService.SetTransportAvailable(available)
-		if available && s.migrationMgr != nil && s.migrationMgr.GetAppDatabase() != nil {
-			s.migrationMgr.GetAppDatabase().SetMirrorLifecycleHandler(s.handleDatabaseMirrorLifecycle)
+		if available && s.schemaMgr != nil && s.schemaMgr.GetAppDatabase() != nil {
+			s.schemaMgr.GetAppDatabase().SetMirrorLifecycleHandler(s.handleDatabaseMirrorLifecycle)
 		}
 	}
 }
@@ -1184,10 +1184,10 @@ func (s *Server) SetIPBlockService(service *ipblock.Service) { s.ipBlocks = serv
 // RefreshDatabaseDependencies reinstalls handlers that require remote secrets
 // after the database recovery sequence has completed.
 func (s *Server) RefreshDatabaseDependencies() error {
-	if s.migrationMgr == nil || s.migrationMgr.GetAppDatabase() == nil {
+	if s.schemaMgr == nil || s.schemaMgr.GetAppDatabase() == nil {
 		return fmt.Errorf("database manager is unavailable")
 	}
-	db := s.migrationMgr.GetAppDatabase()
+	db := s.schemaMgr.GetAppDatabase()
 	secrets := secret.NewManager(db)
 	if err := secrets.EnsureSecrets(context.Background()); err != nil {
 		return err
@@ -1319,7 +1319,7 @@ func (s *Server) setupMutationProtectionMiddleware() {
 				next.ServeHTTP(w, r)
 				return
 			}
-			if s.migrationMgr != nil && s.migrationMgr.GetAppDatabase() != nil && s.migrationMgr.GetAppDatabase().SyncInProgress() {
+			if s.schemaMgr != nil && s.schemaMgr.GetAppDatabase() != nil && s.schemaMgr.GetAppDatabase().SyncInProgress() {
 				handler.SendDatabaseWriteError(w, r, database.ErrDatabaseSyncInProgress)
 				return
 			}
@@ -2486,9 +2486,7 @@ func (s *Server) setupRoutes() {
 	server := s.configureServerHandler(secretsMgr)
 	server.SetGraphQLAPIHandler(gql.HandleGraphQLRequest)
 	frontend := chi.NewRouter()
-	if s.appConfig.Web.CSRF.Enabled {
-		frontend.Use(newCSRFMiddleware(s.appConfig.Web.CSRF, s.logger, s.secretsMgr, h.RenderErrorPage))
-	}
+	frontend.Use(newCSRFMiddlewareWithConfig(s.appConfig, s.logger, s.secretsMgr, h.RenderErrorPage))
 	frontend.NotFound(h.NotFoundHandler)
 	frontend.MethodNotAllowed(s.methodNotAllowedHandler(h))
 	s.registerFrontendRoutes(frontend, h, server)
@@ -2502,7 +2500,7 @@ func (s *Server) registerFrontendRoutes(r chi.Router, h *handler.SearchHandler, 
 	r.Post("/age-verify", h.AgeVerifySubmit)
 	r.Get("/server/healthz", h.HealthCheck)
 	r.Get("/server/healthz.txt", h.HealthCheck)
-	if s.appConfig.Server.Healthz.Root.Enabled {
+	if s.appConfig.Server.Healthz.RootAlias {
 		r.Get("/healthz", h.HealthCheck)
 	}
 	r.Post("/server/announcements/dismiss", h.AnnouncementDismiss)
@@ -2524,10 +2522,10 @@ func (s *Server) configureSearchHandler() (*handler.SearchHandler, *secret.Manag
 }
 
 func (s *Server) initializeOwnerTokenManager() {
-	if s.migrationMgr == nil {
+	if s.schemaMgr == nil {
 		return
 	}
-	manager, err := apitoken.NewManager(s.migrationMgr.GetAppDatabase(), s.appConfig.Server.Security.EncryptionKey)
+	manager, err := apitoken.NewManager(s.schemaMgr.GetAppDatabase(), s.appConfig.Server.Security.EncryptionKey)
 	if err != nil {
 		log.Printf("owner-token manager could not be initialized: %v", err)
 		return
@@ -2541,10 +2539,10 @@ func (s *Server) initializeOwnerTokenManager() {
 }
 
 func (s *Server) refreshOwnerTokenMetrics() {
-	if s.migrationMgr == nil {
+	if s.schemaMgr == nil {
 		return
 	}
-	if err := svcmetrics.RefreshOwnerTokenMetrics(s.migrationMgr.GetAppDatabase()); err != nil && s.logger != nil {
+	if err := svcmetrics.RefreshOwnerTokenMetrics(s.schemaMgr.GetAppDatabase()); err != nil && s.logger != nil {
 		s.logger.Warn("could not initialize active owner-token metrics", map[string]interface{}{"error": err.Error()})
 	}
 }
@@ -2552,7 +2550,7 @@ func (s *Server) refreshOwnerTokenMetrics() {
 func (s *Server) configureSearchHandlerDependencies(h *handler.SearchHandler) *secret.Manager {
 	secretsMgr := s.secretsMgr
 	if secretsMgr == nil {
-		db := s.migrationMgr.GetAppDatabase()
+		db := s.schemaMgr.GetAppDatabase()
 		secretsMgr = secret.NewManager(db)
 		if db != nil {
 			s.secretsMgr = secretsMgr
@@ -2562,12 +2560,12 @@ func (s *Server) configureSearchHandlerDependencies(h *handler.SearchHandler) *s
 	h.SetOwnerTokenAuditLogger(s.logger)
 	h.SetConfigDir(s.configDir)
 	h.SetMetrics(s.metrics)
-	if s.migrationMgr != nil {
-		if err := s.metrics.SetPersistence(s.migrationMgr.GetAppDatabase()); err != nil {
+	if s.schemaMgr != nil {
+		if err := s.metrics.SetPersistence(s.schemaMgr.GetAppDatabase()); err != nil {
 			log.Printf("health: failed to restore request statistics: %v", err)
 		}
 	}
-	h.SetDatabase(s.migrationMgr.GetAppDatabase())
+	h.SetDatabase(s.schemaMgr.GetAppDatabase())
 	h.SetOwnerTokenManager(s.tokenManager)
 	h.SetOwnerTokenDelivery(func(w http.ResponseWriter, r *http.Request, _ string) {
 		s.redirectOwnerTokenReveal(w, r, "", true, "")
@@ -2582,6 +2580,7 @@ func (s *Server) configureSearchHandlerDependencies(h *handler.SearchHandler) *s
 }
 
 func (s *Server) setupRouteMiddlewareAndAssets(h *handler.SearchHandler) {
+	s.router.Use(s.requestClassTimeoutMiddleware)
 	s.router.Use(svcmetrics.AuthAttemptMiddleware)
 	s.router.Use(svcmetrics.InstrumentMiddleware)
 	s.router.Use(s.activeRequestLimitMiddleware)
@@ -2642,7 +2641,7 @@ func (s *Server) registerAgeVerifiedProjectRoutes(router chi.Router, h *handler.
 
 func (s *Server) configureServerHandler(secretsMgr *secret.Manager) *handler.ServerHandler {
 	server := handler.NewServerHandler(s.appConfig)
-	server.SetDatabase(s.migrationMgr.GetAppDatabase())
+	server.SetDatabase(s.schemaMgr.GetAppDatabase())
 	server.SetSecretsManager(secretsMgr)
 	server.SetConfigDir(s.configDir)
 	server.SetLogger(s.logger)
@@ -2655,8 +2654,8 @@ func (s *Server) configureServerHandler(secretsMgr *secret.Manager) *handler.Ser
 			s.logger.Warn(event, fields)
 		})
 	}
-	if s.migrationMgr != nil && s.migrationMgr.GetAppDatabase() != nil {
-		s.migrationMgr.GetAppDatabase().SetMirrorLifecycleHandler(s.handleDatabaseMirrorLifecycle)
+	if s.schemaMgr != nil && s.schemaMgr.GetAppDatabase() != nil {
+		s.schemaMgr.GetAppDatabase().SetMirrorLifecycleHandler(s.handleDatabaseMirrorLifecycle)
 	}
 	server.SetNotifyDispatcher(s.notifyDispatcher)
 	if s.scheduler != nil {
@@ -2848,6 +2847,11 @@ func (s *Server) registerAPIContractRoutes(h *handler.SearchHandler, server *han
 		panic(fmt.Errorf("mount API route registry: %w", err))
 	}
 	s.apiRoutes = apiRoutes
+	for _, route := range apiRoutes.Routes() {
+		if route.Class != "" && route.Class != "standard" {
+			s.requestClassRoutes = append(s.requestClassRoutes, route)
+		}
+	}
 }
 
 func (s *Server) apiHandlerMap(h *handler.SearchHandler, server *handler.ServerHandler, gql *graphql.GraphQLHandler, metrics http.HandlerFunc) map[string]http.HandlerFunc {
@@ -3331,12 +3335,11 @@ func (s *Server) ServeHTTPRedirectOn(listener net.Listener, httpsPort string) er
 
 func (s *Server) newHTTPServer(handler http.Handler, tlsConfig *tls.Config, connContext func(context.Context, net.Conn) context.Context) *http.Server {
 	return &http.Server{
-		Handler:      handler,
-		TLSConfig:    tlsConfig,
-		ReadTimeout:  parseDuration(s.appConfig.Server.Limits.ReadTimeout, 30*time.Second),
-		WriteTimeout: parseDuration(s.appConfig.Server.Limits.WriteTimeout, 30*time.Second),
-		IdleTimeout:  parseDuration(s.appConfig.Server.Limits.IdleTimeout, 120*time.Second),
-		ConnContext:  connContext,
+		Handler:           handler,
+		TLSConfig:         tlsConfig,
+		ReadHeaderTimeout: requestHeaderTimeout,
+		IdleTimeout:       parseDuration(s.appConfig.Server.Limits.IdleTimeout, 120*time.Second),
+		ConnContext:       connContext,
 	}
 }
 
@@ -3347,7 +3350,8 @@ func (s *Server) serveWithReload(listener net.Listener, build func() *http.Serve
 }
 
 func (s *Server) httpRedirectServerHandler(httpsPort string) http.Handler {
-	redirectHandler := svcmetrics.InstrumentMiddleware(s.activeRequestLimitMiddleware(s.httpRedirectHandler(httpsPort)))
+	redirectHandler := s.requestTimeoutMiddleware("standard")(s.httpRedirectHandler(httpsPort))
+	redirectHandler = svcmetrics.InstrumentMiddleware(s.activeRequestLimitMiddleware(redirectHandler))
 	redirectHandler = requestStatsMiddleware(s.metrics)(redirectHandler)
 	redirectHandler = s.securityHeadersMiddleware(redirectHandler)
 	redirectHandler = URLNormalizeMiddleware(redirectHandler)
@@ -3422,7 +3426,7 @@ func parseBodySize(s string, defaultVal int64) int64 {
 		return defaultVal
 	}
 	s = strings.TrimSpace(strings.ToUpper(s))
-	var multiplier int64 = 1
+	var multiplier int64
 	switch {
 	case strings.HasSuffix(s, "GB"):
 		multiplier = 1024 * 1024 * 1024
@@ -3434,16 +3438,13 @@ func parseBodySize(s string, defaultVal int64) int64 {
 		multiplier = 1024
 		s = strings.TrimSuffix(s, "KB")
 	case strings.HasSuffix(s, "B"):
+		multiplier = 1
 		s = strings.TrimSuffix(s, "B")
+	default:
+		return defaultVal
 	}
-	val := int64(0)
-	for _, c := range s {
-		if c < '0' || c > '9' {
-			return defaultVal
-		}
-		val = val*10 + int64(c-'0')
-	}
-	if val == 0 {
+	val, err := strconv.ParseInt(s, 10, 64)
+	if err != nil || val < 1 || val > int64(^uint64(0)>>1)/multiplier {
 		return defaultVal
 	}
 	return val * multiplier
@@ -3976,14 +3977,13 @@ func (s *Server) secFetchValidationMiddleware(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		// Sec-Fetch-Site: block cross-site state-changing requests without Bearer auth
+		// Sec-Fetch-Site rejects cross-site frontend mutations before token parsing.
 		site := r.Header.Get("Sec-Fetch-Site")
 		if site == "cross-site" {
 			switch r.Method {
 			case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
-				// Allow Bearer requests — they are not authenticated by ambient cookies.
-				if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
-					s.sendNegotiatedLocalizedError(w, r, handler.CodeForbidden, "error.cross_site_blocked")
+				if r.Header.Get("Authorization") == "" {
+					csrfDeny(w, r, "cross_site", r.URL.Path, s.logger)
 					return
 				}
 			}

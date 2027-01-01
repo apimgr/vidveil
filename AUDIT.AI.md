@@ -2,6 +2,39 @@
 
 Started: 2026-12-02
 
+## Verification Update: 2026-12-31 (favorites fixture and responsive E2E)
+
+- [x] Replaced the favorites import test data with the owner-supplied export and added coverage for records with missing thumbnails/previews, persisted media fields, favorites rendering, search results, and the cited YouPorn thumbnail proxy route.
+- [x] The final wrapped `make test DOCKER_TIMEOUT=14400 DOCKER_MEM=16g DOCKER_CPUS=8` passed after the migration runner and reset-reference regressions. It included static checks, 68.7% coverage, zero reachable vulnerabilities, ShellCheck/shfmt, Docker runtime integration, 152/152 content-negotiation checks, and 81/81 completion checks.
+- [x] Reset config preserves `${NAME}` references in database settings from the primary config, drop-ins, or secrets. An ordered fixture migration runner test passes while the production migration list remains empty and the startup runner writes nothing.
+- [x] `make build DOCKER_TIMEOUT=1800 DOCKER_MEM=16g DOCKER_CPUS=8` built server and client binaries for all eight required OS/architecture pairs.
+- [x] `make release DOCKER_TIMEOUT=14400 DOCKER_MEM=16g DOCKER_CPUS=8` built all 16 production server/client artifacts and the source archive; SHA-256 and SHA-512 manifests verified every artifact.
+- [x] Added the required seventh Makefile target, `lint`, and updated `help`; the wrapped lint gate passed.
+- [x] `make help`, `git diff --check`, and the retained 69,913-byte favorites export fixture check passed.
+- [x] Wrapped focused responsive E2E passed across all 21 registered/error pages, both themes, and all 17 PART 16 viewport sizes. The full wrapped browser E2E suite passed in 821.784 seconds, including accessibility, SSR, no-JavaScript, favorites, search, preferences, and CSRF cases.
+- [x] Strict MkDocs build passed in a disposable Python 3.12 container; the task-scoped build output was removed. The direct wrapped ShellCheck gate passed for `tests/*.sh`.
+- [ ] The exhaustive current AI.md PART-by-PART implementation/documentation comparison and native GUI operation remain open; see `TODO.AI.md`.
+
+## Verification Update: 2026-12-30 (follow-up)
+
+- [x] GitHub Docker Build scheduled run `52515718335` for commit `a62f20a1c1b937b4efc0dfceed3c9833e38b2edc` completed successfully. Its devel image job passed; the standard image job was skipped by schedule policy. The push-triggered Docker run `52513571449` was canceled by the scheduled run. The push-triggered CI, Devel Build, and License Check all passed.
+- [x] The primary session's Docker-wrapped `go test -tags gui ./src/client/gui` passed. This covers the optional GUI package but does not verify native window operation or resizing.
+- [x] PART 29 required-file inventory: `mkdocs.yml`, `.readthedocs.yaml`, and the required documentation pages, `docs/requirements.txt`, and both optional theme stylesheets are present. The integrations and security pages include enabled protocol and discovery surfaces. This inventory does not close the remaining content-level and PART-by-PART comparison.
+- [ ] The current exhaustive AI.md PART-by-PART implementation/documentation comparison is not complete. Earlier audit entries explicitly leave it open; see `TODO.AI.md`.
+- [x] The user resolved the CSRF implementation choice: bind the MAC to the owner-token cookie, following PART 11. The implementation and tests follow that direction; AI.md PART 16 still contains contradictory text because AI.md is read-only. The contradiction is recorded with the open full-spec comparison in `TODO.AI.md`.
+- [ ] Native GUI resizing and operation on a supported desktop display remain unverified; see `TODO.AI.md`.
+
+## Verification Update: 2026-12-30 (current working tree)
+
+- [x] Wrapped `make test DOCKER_TIMEOUT=14400 DOCKER_MEM=16g DOCKER_CPUS=8` passed: static checks, zero reachable vulnerabilities (two dependency findings are not reachable from project code), 68.6% coverage, ShellCheck/shfmt, Docker runtime integration, 152/152 content-negotiation checks, and 81/81 shell-completion checks.
+- [x] Focused container tests for contact defaults, API error translation callsites, and request-class timeout behavior passed.
+- [x] PART 2 fixture terms are resolved by current AI.md: owner-supplied exports and test fixtures need no provenance or permission check. `tests/testdata/favorites-export.json` remains covered by import, favorites rendering, and search-result thumbnail/preview tests.
+- [x] Containerized `golangci-lint run --timeout=15m ./...` passed with 0 issues. Wrapped `make build DOCKER_TIMEOUT=1800 DOCKER_MEM=16g DOCKER_CPUS=8` built the server and client for all eight required OS/architecture pairs.
+- [x] Browser E2E passed (`bash tests/e2e.sh`): SSR, no-JavaScript, full-browser, accessibility across dark/light themes and 320/768/1280px, favorites flows, CSRF issue/rejection behavior, and static/link checks. Strict MkDocs build passed in Python 3.12. `make docker DOCKER_TIMEOUT=1800 DOCKER_MEM=16g DOCKER_CPUS=8` built the image and passed the runtime health contract; only the explicitly non-critical dataset checks were degraded.
+- [x] YAML parsing passed for all GitHub, Gitea, Forgejo, and GitLab workflow files and `docker/docker-compose.test.yml`; `act --validate -W .github/workflows` passed. The reviewed current PART 27 container-ownership and image-scan findings are fixed across scripts and providers.
+- [ ] The refreshed PART 5 config contract is not complete. `TestConfigSchemaRecognizesEveryAIServerKey` still reports rejected canonical keys across rate limits, web/security, token/notification, backup/update, Tor/I2P, GeoIP, privacy, and SEO. The runtime-field/default contract also fails. Focused container runs confirm this remains an implementation blocker; the commit gate has not been run.
+- [ ] Current AI.md PART-by-PART comparison, native GUI operation, and post-commit CI checks remain open.
+
 ## Verification Update: 2026-12-29 (current audit batch)
 
 - [x] Rechecked the read-only AI.md at SHA-256 `23215274371a52467bc016e87a420fdd5d00d4eca2374925a8a4f2827c4f027b`. Added JSON health-contract assertions to runtime image, Docker, and Incus checks; they distinguish healthy, expected overlay skips, and an explicitly degraded non-critical `cve_nvd` or `blocklist_firehol_level1` dataset. Added regression fixtures that reject degraded-as-healthy and unrelated failed checks. Refreshed all 53 generated rule summaries to the current fingerprint.

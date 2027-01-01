@@ -13,9 +13,11 @@
             <header class="page-header">
                 <h1 class="page-title">{{.Title}}</h1>
                 <p class="page-lead">{{.Message}}</p>
+                {{if .CSRFRetry}}<p>{{ t "error.csrf_retry" }}</p>{{end}}
             </header>
             <section class="section-card" aria-labelledby="error-code">
                 <h2 class="section-card-title" id="error-code">{{.Code}}</h2>
+                {{if .CSRFRetry}}<a href="{{.BackURL}}" class="btn btn-secondary">{{ t "error.go_back" }}</a>{{end}}
                 <a href="{{ path "/" }}" class="btn btn-primary">{{ t "error.go_home" }}</a>
             </section>
         </div>

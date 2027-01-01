@@ -7,7 +7,7 @@ Most search and engine endpoints are public and don't require authentication.
 ## Operator-Protected API
 
 Operator endpoints require the server-wide operator token configured in
-`secrets.yml` as `server.token`. Public search endpoints do not require a token.
+`secrets.yml` as `server.operator_token`. Public search endpoints do not require a token.
 Anonymous owner tokens are separate from the operator token. A primary token
 manages its owner's linked tokens; linked tokens are intended for automation
 and cannot manage tokens. API token-management routes accept Bearer credentials
@@ -21,7 +21,7 @@ token as a Bearer credential. API routes ignore the browser owner cookie. Web
 forms use the HttpOnly, Secure, SameSite=Strict cookie named
 `vidveil_owner_token_ab5213f6`; raw owner tokens are never copied into
 JavaScript-readable storage. Browser favorite actions use the same-origin web
-route authorized by that cookie. The configured `server.token` has operator
+route authorized by that cookie. The configured `server.operator_token` has operator
 access to every owner's favorites and must not be used by MCP clients.
 
 ### Token Authentication

@@ -98,6 +98,7 @@ GO_DOCKER_RUN = timeout -k 30 $(DOCKER_TIMEOUT) docker run --rm --no-healthcheck
 	--name $(PROJECT_NAME)-$$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8) \
 	--label owner=$(PROJECT_NAME) --label deadline=$$(( $$(date +%s) + $(DOCKER_TIMEOUT) + 60 )) --label run=$(RUN_ID) \
 	--memory=$(DOCKER_MEM) --cpus=$(DOCKER_CPUS) --cpu-shares=$(DOCKER_CPU_SHARES) \
+	--user $$(id -u):$$(id -g) \
 	-v "$(PWD):/app" \
 	-v "$(PROJECT_TMP_DIR):$(PROJECT_TMP_DIR)" \
 	-v "$(GO_CACHE):/usr/local/share/go/pkg/mod" \
@@ -117,7 +118,7 @@ GO_DOCKER = $(GO_DOCKER_RUN) casjaysdev/go:latest
 
 .DEFAULT_GOAL := help
 RUN_ID ?= $(shell head -c6 /dev/urandom | od -An -tx1 | tr -d ' \\n' | cut -c1-8)
-.PHONY: build test release docker clean help
+.PHONY: build test lint release docker clean help
 
 # =============================================================================
 # CLEAN — Remove build artifacts (AI.md PART 25)
@@ -134,7 +135,7 @@ build: clean
 	@mkdir -p "$(BINDIR)" "$(GO_CACHE)" "$(GO_BUILD)" "$(PROJECT_TMP_DIR)/runs" || exit; \
 	set -eu; \
 	RUN_DIR=$$(mktemp -d "$(PROJECT_TMP_DIR)/runs/$(INTERNAL_NAME)-XXXXXX"); \
-	trap 'rm -r -- "$$RUN_DIR"' EXIT; \
+	trap 'if [ -f "$$RUN_DIR/KEEP_FOR_REVIEW" ]; then echo "Keeping failed API snapshot candidates in $$RUN_DIR"; else rm -r -- "$$RUN_DIR"; fi' EXIT; \
 	echo "Building debug binaries, version $(VERSION)..."; \
 	$(GO_DOCKER_RUN) -e BUILD_LDFLAGS="$(DEBUG_LDFLAGS)" -e CLI_LDFLAGS="$(DEBUG_CLI_LDFLAGS)" -e BUILD_GCFLAGS="$(DEBUG_GCFLAGS)" casjaysdev/go:latest sh -c 'set -eu; go mod tidy; go mod download; go run ./src/specgen --check --output-dir "$$RUN_DIR/generated-api"; \
 		GOOS=$$(go env GOOS) GOARCH=$$(go env GOARCH) go build -buildvcs=false -gcflags "$$BUILD_GCFLAGS" -ldflags "$$BUILD_LDFLAGS" -o $(BINDIR_IN_CONTAINER)/$(PROJECT_NAME) ./src; \
@@ -155,7 +156,7 @@ release:
 	if [ -d "$(RELDIR)" ]; then rm -r -- "$(RELDIR)"; fi; \
 	mkdir -p "$(RELDIR)"; \
 	RUN_DIR=$$(mktemp -d "$(PROJECT_TMP_DIR)/runs/$(INTERNAL_NAME)-XXXXXX"); \
-	trap 'rm -r -- "$$RUN_DIR"' EXIT; \
+	trap 'if [ -f "$$RUN_DIR/KEEP_FOR_REVIEW" ]; then echo "Keeping failed API snapshot candidates in $$RUN_DIR"; else rm -r -- "$$RUN_DIR"; fi' EXIT; \
 	echo "Building production binaries, version $(VERSION)..."; \
 	$(GO_DOCKER_RUN) -e BUILD_LDFLAGS="$(LDFLAGS)" -e CLI_LDFLAGS="$(CLI_LDFLAGS)" casjaysdev/go:latest sh -c 'set -eu; go mod tidy; go mod download; go run ./src/specgen --check --output-dir "$$RUN_DIR/generated-api"; \
 		for platform in $$(echo "$(PLATFORMS)" | tr "," " "); do OS=$${platform%/*}; ARCH=$${platform#*/}; EXT=""; \
@@ -279,6 +280,16 @@ docker:
 	@echo "Docker build complete: $(REGISTRY):$(VERSION)"
 
 # =============================================================================
+# LINT — Static analysis and shell checks without running tests (AI.md PART 25)
+# =============================================================================
+lint:
+	@mkdir -p "$(GO_CACHE)" "$(GO_BUILD)" "$(PROJECT_TMP_DIR)/runs" || exit; \
+	set -eu; \
+	RUN_DIR=$$(mktemp -d "$(PROJECT_TMP_DIR)/runs/$(INTERNAL_NAME)-XXXXXX"); \
+	trap 'rm -r -- "$$RUN_DIR"' EXIT; \
+	$(GO_DOCKER_RUN) casjaysdev/go:latest sh -c 'set -eu; go mod download; go vet ./...; staticcheck ./...; if ls tests/*.sh >/dev/null 2>&1; then shellcheck tests/*.sh; shfmt -d -i 2 -ci tests/*.sh; fi'
+
+# =============================================================================
 # TEST — Run unit tests with coverage enforcement (AI.md PART 25, 29)
 # Coverage minimum: 60% (AI.md PART 25 default floor, IDEA.md coverage_minimum).
 # Coverage output goes to a disposable project-scoped run directory.
@@ -288,7 +299,7 @@ test:
 	@mkdir -p "$(GO_CACHE)" "$(GO_BUILD)" "$(PROJECT_TMP_DIR)/runs" || exit; \
 	set -eu; \
 	RUN_DIR=$$(mktemp -d "$(PROJECT_TMP_DIR)/runs/$(INTERNAL_NAME)-XXXXXX"); \
-	trap 'rm -r -- "$$RUN_DIR"' EXIT; \
+	trap 'if [ -f "$$RUN_DIR/KEEP_FOR_REVIEW" ]; then echo "Keeping failed API snapshot candidates in $$RUN_DIR"; else rm -r -- "$$RUN_DIR"; fi' EXIT; \
 	echo "Running tests with coverage..."; \
 	$(GO_DOCKER_RUN) casjaysdev/go:latest sh -c 'set -eu; go mod download; go run ./src/specgen --check --output-dir "$$RUN_DIR/generated-api"; go vet ./...; staticcheck ./...; GOMEMLIMIT=4GiB govulncheck ./...; shellcheck tests/*.sh; shfmt -d -i 2 -ci tests/*.sh; \
 		COVDIR="$$RUN_DIR/coverage"; \
@@ -302,12 +313,13 @@ test:
 	./tests/run_tests.sh
 
 # =============================================================================
-# HELP — List the six supported Makefile targets
+# HELP — List the seven supported Makefile targets
 # =============================================================================
 help:
 	@printf '%s\n' \
 		'build   Build debug server and CLI binaries for all 8 platforms' \
 		'test    Run lint, vulnerability, unit and binary checks' \
+		'lint    Run static analysis and shell checks without tests' \
 		'release Build production binaries, source archive and checksums locally' \
 		'docker  Build and check the local platform container image' \
 		'clean   Remove build and release artifacts' \

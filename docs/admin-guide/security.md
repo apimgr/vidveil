@@ -1,7 +1,7 @@
 # Operator Security
 
 There is no admin web UI or operator account login. Operator-only endpoints
-and sensitive maintenance operations use the server-wide `server.token` from
+and sensitive maintenance operations use the server-wide `server.operator_token` from
 `secrets.yml` or root authorization where specified; the token is not generated
 or managed through a web page.
 

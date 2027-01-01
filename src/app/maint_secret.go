@@ -66,7 +66,7 @@ func openSecretDB(configDir, dataDir string) (*database.SchemaManager, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := mgr.RunMigrations(); err != nil {
+	if err := mgr.EnsureSchema(); err != nil {
 		_ = mgr.Close()
 		return nil, err
 	}
@@ -143,9 +143,6 @@ func rotateEncryptionKey(configDir, dataDir string) error {
 }
 
 func prepareEncryptionKeyRotation(ctx context.Context, db *database.AppDatabase, old string) error {
-	if err := secret.ImportLegacyPreviousEncryptionKey(ctx, db, old); err != nil {
-		return err
-	}
 	exists, err := secret.PreviousEncryptionKeyExists(ctx, db)
 	if err != nil || !exists {
 		return err
@@ -262,7 +259,7 @@ func completeEncryptionKeyRotation(ctx context.Context, db *database.AppDatabase
 }
 
 type encryptedAPIToken struct {
-	id, hash, token string
+	id, token string
 }
 
 func completeAPITokenEncryptionRotation(ctx context.Context, db *database.AppDatabase, currentKey, previousKey string, batch int) error {
@@ -287,14 +284,14 @@ func completeAPITokenEncryptionRotation(ctx context.Context, db *database.AppDat
 func rotateAPITokenBatch(ctx context.Context, db *database.AppDatabase, currentKey, previousKey string, batch, offset int) (int, error) {
 	count := 0
 	err := db.Write(ctx, func(tx *sql.Tx) error {
-		rows, err := tx.QueryContext(ctx, `SELECT id, token_hash, token_enc FROM api_tokens ORDER BY id LIMIT ? OFFSET ?`, batch, offset)
+		rows, err := tx.QueryContext(ctx, `SELECT id, token_enc FROM api_tokens ORDER BY id LIMIT ? OFFSET ?`, batch, offset)
 		if err != nil {
 			return fmt.Errorf("read owner-token encryption state: %w", err)
 		}
 		items := make([]encryptedAPIToken, 0, batch)
 		for rows.Next() {
 			var value encryptedAPIToken
-			if err := rows.Scan(&value.id, &value.hash, &value.token); err != nil {
+			if err := rows.Scan(&value.id, &value.token); err != nil {
 				_ = rows.Close()
 				return err
 			}
@@ -319,15 +316,6 @@ func rotateAPITokenBatch(ctx context.Context, db *database.AppDatabase, currentK
 }
 
 func rotateAPIToken(ctx context.Context, tx *sql.Tx, item encryptedAPIToken, currentKey, previousKey string) error {
-	hash, usedPrevious, err := apitoken.DecryptHashWithPrevious(currentKey, previousKey, item.hash)
-	if err != nil {
-		return fmt.Errorf("decrypt API token digest %s during recovery: %w", item.id, err)
-	}
-	if usedPrevious {
-		if _, err := tx.ExecContext(ctx, `UPDATE api_tokens SET token_hash = ? WHERE id = ?`, hash, item.id); err != nil {
-			return err
-		}
-	}
 	if item.token == "" {
 		return nil
 	}

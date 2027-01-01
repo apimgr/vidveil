@@ -121,7 +121,7 @@ func TestCLIServerConfigYAMLRoundTrip(t *testing.T) {
 		}
 	})
 
-	t.Run("marshal uses primary key not address", func(t *testing.T) {
+	t.Run("marshal uses canonical url key", func(t *testing.T) {
 		cfg := CLIServerConfig{
 			Address: "https://example.com",
 			Timeout: 30,
@@ -133,24 +133,24 @@ func TestCLIServerConfigYAMLRoundTrip(t *testing.T) {
 		}
 
 		yamlText := string(data)
-		if !contains(yamlText, "primary:") {
-			t.Fatalf("marshaled yaml missing 'primary' key:\n%s", yamlText)
+		if !contains(yamlText, "url:") {
+			t.Fatalf("marshaled yaml missing 'url' key:\n%s", yamlText)
 		}
 		if contains(yamlText, "address:") {
 			t.Fatalf("marshaled yaml must not contain legacy 'address' key:\n%s", yamlText)
 		}
 	})
 
-	t.Run("unmarshal legacy address key fills Address field", func(t *testing.T) {
-		legacyYAML := "address: https://legacy.example.com\ntimeout: 10s\n"
+	t.Run("unmarshal ignores old address key", func(t *testing.T) {
+		oldYAML := "address: https://old.example.com\ntimeout: 10s\n"
 
 		var cfg CLIServerConfig
-		if err := yaml.Unmarshal([]byte(legacyYAML), &cfg); err != nil {
-			t.Fatalf("unmarshaling legacy config: %v", err)
+		if err := yaml.Unmarshal([]byte(oldYAML), &cfg); err != nil {
+			t.Fatalf("unmarshaling config: %v", err)
 		}
 
-		if cfg.Address != "https://legacy.example.com" {
-			t.Fatalf("address = %q, want %q", cfg.Address, "https://legacy.example.com")
+		if cfg.Address != "" {
+			t.Fatalf("old address key was read as %q", cfg.Address)
 		}
 	})
 }
@@ -228,7 +228,7 @@ func TestGetCLIAuthTokenFromEnvCoverage(t *testing.T) {
 
 func TestGetCLIServerAddressFromEnvCoverage(t *testing.T) {
 	t.Run("primary env var takes precedence", func(t *testing.T) {
-		t.Setenv("VIDVEIL_SERVER_PRIMARY", "https://primary.example.com")
+		t.Setenv("VIDVEIL_SERVER_URL", "https://primary.example.com")
 		t.Setenv("VIDVEIL_SERVER", "https://fallback.example.com")
 
 		got := getCLIServerAddressFromEnv()
@@ -238,7 +238,7 @@ func TestGetCLIServerAddressFromEnvCoverage(t *testing.T) {
 	})
 
 	t.Run("compatibility alias is ignored", func(t *testing.T) {
-		t.Setenv("VIDVEIL_SERVER_PRIMARY", "")
+		t.Setenv("VIDVEIL_SERVER_URL", "")
 		t.Setenv("VIDVEIL_SERVER", "https://fallback.example.com")
 
 		got := getCLIServerAddressFromEnv()
@@ -248,7 +248,7 @@ func TestGetCLIServerAddressFromEnvCoverage(t *testing.T) {
 	})
 
 	t.Run("empty when both unset", func(t *testing.T) {
-		t.Setenv("VIDVEIL_SERVER_PRIMARY", "")
+		t.Setenv("VIDVEIL_SERVER_URL", "")
 		t.Setenv("VIDVEIL_SERVER", "")
 
 		got := getCLIServerAddressFromEnv()
@@ -503,7 +503,7 @@ func TestEnsureCLIConfigFilePermissions_InsecurePermissions(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(configFilePath), 0700); err != nil {
 		t.Fatalf("creating temporary config directory: %v", err)
 	}
-	if err := os.WriteFile(configFilePath, []byte("server:\n  primary: https://example.com\n"), 0600); err != nil {
+	if err := os.WriteFile(configFilePath, []byte("server:\n  url: https://example.com\n"), 0600); err != nil {
 		t.Fatalf("creating temporary config file: %v", err)
 	}
 	if err := os.Chmod(configFilePath, 0o644); err != nil {

@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"github.com/apimgr/vidveil/src/common/dbstore"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -37,65 +36,6 @@ func TestCookieMaxAgeParsesConfiguredUnits(t *testing.T) {
 	}
 	if got := CookieMaxAge("0d"); got != int((365 * 24 * time.Hour).Seconds()) {
 		t.Errorf("CookieMaxAge(0d) = %d, want default lifetime", got)
-	}
-}
-
-func TestManagerUsesPublicIDsForLegacyIntegerTokenKeys(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "server.db")
-	legacy, err := database.NewSchemaManager(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx := context.Background()
-	if err := storeExec(ctx, legacy.GetAppDatabase(), `CREATE TABLE api_tokens (
-		id INTEGER PRIMARY KEY AUTOINCREMENT,
-		token_hash TEXT NOT NULL UNIQUE,
-		token_prefix TEXT NOT NULL,
-		resource_type TEXT NOT NULL,
-		resource_id TEXT NOT NULL,
-		created_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
-		expires_at INTEGER,
-		last_used_at INTEGER,
-		revoked_at INTEGER,
-		revoked_reason TEXT
-	)`); err != nil {
-		_ = legacy.Close()
-		t.Fatal(err)
-	}
-	if err := legacy.EnsureSchema(); err != nil {
-		_ = legacy.Close()
-		t.Fatal(err)
-	}
-	manager, err := NewManager(legacy.GetAppDatabase(), strings.Repeat("ab", 32))
-	if err != nil {
-		_ = legacy.Close()
-		t.Fatal(err)
-	}
-	issued, err := manager.IssuePrimary(context.Background())
-	if err != nil {
-		_ = legacy.Close()
-		t.Fatal(err)
-	}
-	principal, err := manager.Authenticate(context.Background(), issued.Token)
-	if err != nil {
-		_ = legacy.Close()
-		t.Fatal(err)
-	}
-	if principal.TokenID != issued.TokenID || principal.TokenID == "1" {
-		_ = legacy.Close()
-		t.Fatalf("legacy token identity = %q, want public ID %q", principal.TokenID, issued.TokenID)
-	}
-	var idType string
-	if err := storeQueryRow(ctx, legacy.GetAppDatabase(), `SELECT type FROM pragma_table_info('api_tokens') WHERE name = 'id'`, nil, &idType); err != nil {
-		_ = legacy.Close()
-		t.Fatal(err)
-	}
-	if idType != "INTEGER" {
-		_ = legacy.Close()
-		t.Fatalf("legacy api_tokens.id type = %q, want INTEGER preserved", idType)
-	}
-	if err := legacy.Close(); err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -157,40 +97,6 @@ func TestAuthenticateRejectsTokensAssignedToSystemOwner(t *testing.T) {
 	}
 	if _, err := manager.Authenticate(context.Background(), issued.Token); err != ErrInvalidToken {
 		t.Fatalf("system-owned token authentication error = %v, want invalid token", err)
-	}
-}
-
-func TestAuthenticateAcceptsLegacyOwnerTokenPrefix(t *testing.T) {
-	schema, err := database.NewSchemaManager(":memory:")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = schema.Close() }()
-	if err := schema.EnsureSchema(); err != nil {
-		t.Fatal(err)
-	}
-	manager, err := NewManager(schema.GetAppDatabase(), strings.Repeat("ef", 32))
-	if err != nil {
-		t.Fatal(err)
-	}
-	issued, err := manager.IssuePrimary(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	legacyToken := "tok_0123456789abcdefghijkmnpqrstuvWX"
-	hash, encrypted, err := manager.encrypt(legacyToken)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := storeExec(context.Background(), schema.GetAppDatabase(), `UPDATE api_tokens SET token_hash = ?, token_prefix = ?, token_last4 = ?, token_enc = ? WHERE id = ?`, hash, legacyToken[:12], legacyToken[len(legacyToken)-4:], encrypted, issued.TokenID); err != nil {
-		t.Fatal(err)
-	}
-	principal, err := manager.Authenticate(context.Background(), legacyToken)
-	if err != nil {
-		t.Fatalf("Authenticate rejected legacy token: %v", err)
-	}
-	if principal.OwnerID != issued.OwnerID || principal.TokenID != issued.TokenID {
-		t.Fatalf("legacy token principal = %+v, want issued owner and token", principal)
 	}
 }
 

@@ -34,7 +34,7 @@ func setupTestDB(t *testing.T) *sql.DB {
 	})
 
 	// Schema matches security_reports DDL in
-	// src/server/service/database/migrations.go.
+	// src/server/service/database/schema.go.
 	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS security_reports (
 		tracking_id VARCHAR(32) PRIMARY KEY,
 		id_window BIGINT NOT NULL,

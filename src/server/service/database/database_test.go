@@ -1187,6 +1187,53 @@ func TestSchemaManager_EnsureSchema_NoPanic(t *testing.T) {
 	_ = sm.EnsureSchema()
 }
 
+func TestSchemaManagerSpecVersionAndReset(t *testing.T) {
+	sm, err := NewSchemaManager(filepath.Join(t.TempDir(), "server.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = sm.Close() }()
+	ctx := context.Background()
+	version, hasSchema, err := sm.SpecVersionState(ctx)
+	if err != nil || hasSchema || version != "" {
+		t.Fatalf("initial spec state = (%q, %t, %v), want empty/uninitialized", version, hasSchema, err)
+	}
+	if err := sm.EnsureSchema(); err != nil {
+		t.Fatal(err)
+	}
+	version, hasSchema, err = sm.SpecVersionState(ctx)
+	if err != nil || !hasSchema || version != "" {
+		t.Fatalf("unrecorded schema state = (%q, %t, %v), want empty/initialized", version, hasSchema, err)
+	}
+	if err := sm.RecordSpecVersion(ctx, config.CurrentSpecVersion); err != nil {
+		t.Fatal(err)
+	}
+	version, hasSchema, err = sm.SpecVersionState(ctx)
+	if err != nil || !hasSchema || version != config.CurrentSpecVersion {
+		t.Fatalf("recorded spec state = (%q, %t, %v), want current/initialized", version, hasSchema, err)
+	}
+	if err := sm.ResetSchema(ctx); err != nil {
+		t.Fatalf("ResetSchema: %v", err)
+	}
+	version, hasSchema, err = sm.SpecVersionState(ctx)
+	if err != nil || hasSchema || version != "" {
+		t.Fatalf("reset spec state = (%q, %t, %v), want empty/uninitialized", version, hasSchema, err)
+	}
+}
+
+func TestSchemaDropOrderKeepsServerStateLast(t *testing.T) {
+	got := schemaDropOrder([]string{"owners", "server_state", "favorites", "api_tokens"}, "server_state")
+	want := []string{"api_tokens", "favorites", "owners", "server_state"}
+	if len(got) != len(want) {
+		t.Fatalf("schemaDropOrder() = %v, want %v", got, want)
+	}
+	for index := range want {
+		if got[index] != want[index] {
+			t.Fatalf("schemaDropOrder() = %v, want %v", got, want)
+		}
+	}
+}
+
 func TestWriteExecErrorIncludesStatementAndTable(t *testing.T) {
 	sm, err := NewSchemaManager(":memory:")
 	if err != nil {
@@ -1194,12 +1241,12 @@ func TestWriteExecErrorIncludesStatementAndTable(t *testing.T) {
 	}
 	defer func() { _ = sm.Close() }()
 
-	const statement = "INSERT INTO migration_diagnostic_probe (id) VALUES (1)"
+	const statement = "INSERT INTO schema_diagnostic_probe (id) VALUES (1)"
 	err = sm.writeExec(context.Background(), statement)
 	if err == nil {
 		t.Fatal("writeExec() succeeded for a missing table")
 	}
-	if !strings.Contains(err.Error(), statement) || !strings.Contains(err.Error(), "migration_diagnostic_probe") {
+	if !strings.Contains(err.Error(), statement) || !strings.Contains(err.Error(), "schema_diagnostic_probe") {
 		t.Fatalf("writeExec() error = %q, want table and statement context", err)
 	}
 }
@@ -1247,27 +1294,10 @@ func TestSchemaManager_EnsureSchemaCreatesReservedSystemOwner(t *testing.T) {
 	}
 }
 
-// --- isColumnExistsError / isSerializationError (unexported helpers) ---
-
-// TestIsColumnExistsError_False verifies unknown error returns false.
-func TestIsColumnExistsError_False(t *testing.T) {
-	if isColumnExistsError(context.DeadlineExceeded) {
-		t.Error("isColumnExistsError(DeadlineExceeded) = true, want false")
-	}
-}
-
 // TestIsSerializationError_False verifies unknown error returns false.
 func TestIsSerializationError_False(t *testing.T) {
 	if isSerializationError(context.DeadlineExceeded) {
 		t.Error("isSerializationError(DeadlineExceeded) = true, want false")
-	}
-}
-
-// TestIsColumnExistsError_DuplicateColumn verifies duplicate column text is detected.
-func TestIsColumnExistsError_DuplicateColumn(t *testing.T) {
-	err := &testError{"duplicate column name: foo"}
-	if !isColumnExistsError(err) {
-		t.Error("isColumnExistsError(duplicate column) = false, want true")
 	}
 }
 
@@ -1338,73 +1368,4 @@ func TestNewSchemaManagerWithConfig_InMemory(t *testing.T) {
 		t.Fatalf("NewSchemaManagerWithConfig = %v", err)
 	}
 	defer func() { _ = sm.Close() }()
-}
-
-// TestSchemaManager_GetMigrationStatus verifies GetMigrationStatus returns slice after EnsureSchema.
-func TestSchemaManager_GetMigrationStatus_AfterEnsure(t *testing.T) {
-	sm, err := NewSchemaManager(":memory:")
-	if err != nil {
-		t.Fatalf("NewSchemaManager = %v", err)
-	}
-	defer func() { _ = sm.Close() }()
-	_ = sm.EnsureSchema()
-	_, err = sm.GetMigrationStatus()
-	if err != nil {
-		t.Errorf("GetMigrationStatus() error: %v", err)
-	}
-}
-
-// TestNewMigrationManager_InMemory verifies NewMigrationManager creates a manager.
-func TestNewMigrationManager_InMemory(t *testing.T) {
-	sm, err := NewMigrationManager(":memory:")
-	if err != nil {
-		t.Fatalf("NewMigrationManager = %v", err)
-	}
-	defer func() { _ = sm.Close() }()
-}
-
-// TestSchemaManager_RegisterDefaultMigrations_NoPanic verifies no panic on register.
-func TestSchemaManager_RegisterDefaultMigrations_NoPanic(t *testing.T) {
-	sm, err := NewMigrationManager(":memory:")
-	if err != nil {
-		t.Fatalf("NewMigrationManager = %v", err)
-	}
-	defer func() { _ = sm.Close() }()
-	defer func() {
-		if r := recover(); r != nil {
-			t.Errorf("RegisterDefaultMigrations panicked: %v", r)
-		}
-	}()
-	sm.RegisterDefaultMigrations()
-}
-
-// TestSchemaManager_RunMigrations_NoPanic verifies RunMigrations does not panic.
-func TestSchemaManager_RunMigrations_NoPanic(t *testing.T) {
-	sm, err := NewMigrationManager(":memory:")
-	if err != nil {
-		t.Fatalf("NewMigrationManager = %v", err)
-	}
-	defer func() { _ = sm.Close() }()
-	_ = sm.EnsureSchema()
-	defer func() {
-		if r := recover(); r != nil {
-			t.Errorf("RunMigrations panicked: %v", r)
-		}
-	}()
-	_ = sm.RunMigrations()
-}
-
-// TestSchemaManager_RollbackMigration_NoPanic verifies RollbackMigration does not panic.
-func TestSchemaManager_RollbackMigration_NoPanic(t *testing.T) {
-	sm, err := NewMigrationManager(":memory:")
-	if err != nil {
-		t.Fatalf("NewMigrationManager = %v", err)
-	}
-	defer func() { _ = sm.Close() }()
-	defer func() {
-		if r := recover(); r != nil {
-			t.Errorf("RollbackMigration panicked: %v", r)
-		}
-	}()
-	_ = sm.RollbackMigration()
 }

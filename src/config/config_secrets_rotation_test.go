@@ -11,7 +11,7 @@ import (
 func TestStagedEncryptionKeyPreservesSecretsAndInstallsAtomically(t *testing.T) {
 	configDir := t.TempDir()
 	secretsPath := filepath.Join(configDir, "secrets.yml")
-	if err := os.WriteFile(secretsPath, []byte("server:\n  token: adm_existing\n  security:\n    encryption_key: "+strings.Repeat("a", 64)+"\n    encryption_key_version: 2\n"), 0600); err != nil {
+	if err := os.WriteFile(secretsPath, []byte("server:\n  operator_token: adm_existing\n  security:\n    encryption_key: "+strings.Repeat("a", 64)+"\n    encryption_key_version: 2\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	newKey := strings.Repeat("b", 64)

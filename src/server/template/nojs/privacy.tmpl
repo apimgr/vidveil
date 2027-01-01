@@ -62,7 +62,7 @@
                     {{if .Privacy.Cookies.AnalyticsEnabled}}<li><strong>{{ t "privacy.cookie_analytics" }}</strong> — {{ .Privacy.GetAnalyticsDescription .Lang }}</li>{{else}}<li><strong>{{ t "privacy.cookie_analytics" }}</strong> — {{ t "privacy.analytics_none" }}</li>{{end}}
                 </ul>
                 <p><a href="{{ path "/server/preferences" }}#cookies">{{ t "privacy.manage_cookies" }}</a></p>
-                <form id="cookie-preferences" method="post" action="{{ path "/server/consent" }}"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+                <form id="cookie-preferences" method="post" action="{{ path "/server/consent" }}">{{csrfField .CSRFToken}}
                     <input type="hidden" name="choice" value="save">
                     <label><input type="checkbox" disabled checked> {{ t "privacy.cookie_essential" }}</label>
                     <label><input type="checkbox" name="consent_preferences" value="on"{{if .ConsentPreferences}} checked{{end}}> {{ t "privacy.cookie_preferences" }}</label>
@@ -90,7 +90,7 @@
             {{if .Privacy.Data.Sold}}
             <section class="section-card" id="ccpa-opt-out" aria-labelledby="privacy-ccpa">
                 <h2 class="section-card-title" id="privacy-ccpa">{{ t "privacy.ccpa_title" }}</h2><p>{{ t "privacy.ccpa_body" }}</p>
-                {{if .CCPAOptedOut}}<p role="status">{{ t "privacy.ccpa_status_opted_out" }}</p><form method="post" action="{{ path "/server/ccpa" }}"><input type="hidden" name="csrf_token" value="{{ .CSRFToken }}"><input type="hidden" name="choice" value="opt-in"><button type="submit" class="btn btn-secondary">{{ t "privacy.ccpa_opt_in" }}</button></form>{{else}}<form method="post" action="{{ path "/server/ccpa" }}"><input type="hidden" name="csrf_token" value="{{ .CSRFToken }}"><input type="hidden" name="choice" value="opt-out"><button type="submit" class="btn btn-primary">{{ t "privacy.ccpa_opt_out" }}</button></form>{{end}}
+                {{if .CCPAOptedOut}}<p role="status">{{ t "privacy.ccpa_status_opted_out" }}</p><form method="post" action="{{ path "/server/ccpa" }}">{{csrfField .CSRFToken}}<input type="hidden" name="choice" value="opt-in"><button type="submit" class="btn btn-secondary">{{ t "privacy.ccpa_opt_in" }}</button></form>{{else}}<form method="post" action="{{ path "/server/ccpa" }}">{{csrfField .CSRFToken}}<input type="hidden" name="choice" value="opt-out"><button type="submit" class="btn btn-primary">{{ t "privacy.ccpa_opt_out" }}</button></form>{{end}}
             </section>
             {{end}}
             <section class="section-card" aria-labelledby="privacy-contact">

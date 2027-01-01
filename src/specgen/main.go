@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 
 	"github.com/apimgr/vidveil/src/graphql"
 	"github.com/apimgr/vidveil/src/swagger"
@@ -43,10 +44,14 @@ func main() {
 	if !*graphqlOnly {
 		specs = append(specs, generatedSpec{relativePath: filepath.Join("swagger", "openapi.json"), content: swagger.GenerateSourceSpec()})
 	}
-	writeGeneratedSpecs(*outputDir, snapshotDir, specs, *check)
+	if err := writeGeneratedSpecs(*outputDir, snapshotDir, specs, *check); err != nil {
+		fmt.Fprintln(os.Stderr, "specgen:", err)
+		os.Exit(1)
+	}
 }
 
-func writeGeneratedSpecs(outputDir, snapshotDir string, specs []generatedSpec, check bool) {
+func writeGeneratedSpecs(outputDir, snapshotDir string, specs []generatedSpec, check bool) error {
+	var staleCandidates []string
 	for _, spec := range specs {
 		candidatePath := filepath.Join(outputDir, spec.relativePath)
 		if err := os.MkdirAll(filepath.Dir(candidatePath), 0o755); err != nil {
@@ -59,12 +64,19 @@ func writeGeneratedSpecs(outputDir, snapshotDir string, specs []generatedSpec, c
 		if check {
 			snapshot, err := os.ReadFile(filepath.Join(snapshotDir, spec.relativePath))
 			if err != nil {
-				panic(err)
+				return fmt.Errorf("read snapshot %s: %w", spec.relativePath, err)
 			}
 			if !bytes.Equal(candidate, snapshot) {
-				fmt.Fprintf(os.Stderr, "generated API snapshot is stale: %s\n", spec.relativePath)
-				os.Exit(1)
+				staleCandidates = append(staleCandidates, candidatePath)
 			}
 		}
 	}
+	if len(staleCandidates) == 0 {
+		return nil
+	}
+	markerPath := filepath.Join(filepath.Dir(outputDir), "KEEP_FOR_REVIEW")
+	if err := os.WriteFile(markerPath, []byte("generated API snapshots differ\n"), 0o600); err != nil {
+		return fmt.Errorf("preserve stale snapshot candidates: %w", err)
+	}
+	return fmt.Errorf("generated API snapshots are stale; candidate files kept for review:\n%s", strings.Join(staleCandidates, "\n"))
 }

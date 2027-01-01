@@ -72,21 +72,21 @@ mkdir -p "${DOCKER_TEMP_DIR}/config" "${DOCKER_TEMP_DIR}/data"
 mkdir -p "${DOCKER_TEMP_DIR}/tmp"
 chmod 0755 "${DOCKER_TEMP_DIR}"
 chmod 0700 "${DOCKER_TEMP_DIR}/config" "${DOCKER_TEMP_DIR}/data"
-mkdir -p "${DOCKER_TEMP_DIR}/config/yaml.d"
+mkdir -p "${DOCKER_TEMP_DIR}/config/server.d"
 cat >"${DOCKER_TEMP_DIR}/config/server.yml" <<'EOF'
 server: {}
 EOF
-cat >"${DOCKER_TEMP_DIR}/config/yaml.d/tor.yml" <<'EOF'
+cat >"${DOCKER_TEMP_DIR}/config/server.d/tor.yml" <<'EOF'
 server:
   tor:
     expose: true
 EOF
-cat >"${DOCKER_TEMP_DIR}/config/yaml.d/i2p.yml" <<'EOF'
+cat >"${DOCKER_TEMP_DIR}/config/server.d/i2p.yml" <<'EOF'
 server:
   i2p:
     expose: true
 EOF
-cat >"${DOCKER_TEMP_DIR}/config/yaml.d/security.yml" <<'EOF'
+cat >"${DOCKER_TEMP_DIR}/config/server.d/security.yml" <<'EOF'
 server:
   security:
     allowlist:
@@ -116,7 +116,7 @@ mkdir -p "${DOCKER_GO_CACHE}" "${DOCKER_GO_BUILD}"
 # ShellCheck does not count the indirect EXIT trap invocation.
 # shellcheck disable=SC2329
 __cleanup_docker_test_artifacts() {
-  local exit_status=$? container_name
+  local exit_status=$? container_name cleanup_failed=0
   if [ -f "${DOCKER_CONTAINER_REGISTRY}" ]; then
     while IFS= read -r container_name; do
       [ -n "${container_name}" ] || continue
@@ -135,7 +135,24 @@ __cleanup_docker_test_artifacts() {
       fi
     done <"${DOCKER_CONTAINER_REGISTRY}"
   fi
-  rm -r -- "${DOCKER_TEMP_DIR}"
+  if [ -d "${DOCKER_TEMP_DIR}" ]; then
+    if ! timeout -k 30 "${DOCKER_TIMEOUT}" docker run --rm --no-healthcheck \
+      --user 0:0 \
+      -v "${DOCKER_TEMP_DIR}:/cleanup" \
+      alpine:latest chown -R "$(id -u):$(id -g)" /cleanup; then
+      echo "ERROR: failed to restore ownership of Docker test artifacts" >&2
+      cleanup_failed=1
+    fi
+    if [ -f "${DOCKER_TEMP_DIR}/KEEP_FOR_REVIEW" ]; then
+      echo "Keeping failed API snapshot candidates in ${DOCKER_TEMP_DIR}"
+    elif ! rm -r -- "${DOCKER_TEMP_DIR}"; then
+      echo "ERROR: failed to remove Docker test artifacts ${DOCKER_TEMP_DIR}" >&2
+      cleanup_failed=1
+    fi
+  fi
+  if [ "${cleanup_failed}" -ne 0 ] && [ "${exit_status}" -eq 0 ]; then
+    exit_status=1
+  fi
   return "${exit_status}"
 }
 # ShellCheck does not follow calls from the cleanup function used by EXIT.
@@ -421,6 +438,7 @@ timeout -k 30 "${DOCKER_TIMEOUT}" docker run --rm --no-healthcheck \
   --name "${DOCKER_BUILD_CONTAINER}" \
   --label "owner=${DOCKER_PROJECT_NAME}" --label "deadline=${DOCKER_DEADLINE}" --label "run=${VIDVEIL_RUN_ID}" \
   --memory="${DOCKER_MEM}" --cpus="${DOCKER_CPUS}" --cpu-shares="${DOCKER_CPU_SHARES}" \
+  --user "$(id -u):$(id -g)" \
   -v "${DOCKER_PROJECT_ROOT}:/app:ro" \
   -v "${DOCKER_PROJECT_TMP_DIR}:${DOCKER_PROJECT_TMP_DIR}" \
   -v "${DOCKER_BIN_DIR}:/build" \
@@ -576,8 +594,8 @@ __test_endpoint GET "/server/healthz" "200" "Health check"
 # printing it, then verify both rejection and acceptance on the auth-check API.
 __info "Testing operator-token authentication..."
 OPERATOR_TOKEN=$(__docker_exec "${DOCKER_TEST_CONTAINER}" awk '
-    /^  token:[[:space:]]*/ {
-        sub(/^  token:[[:space:]]*/, "")
+    /^  operator_token:[[:space:]]*/ {
+        sub(/^  operator_token:[[:space:]]*/, "")
         gsub(/["\047]/, "")
         print
         exit
@@ -611,9 +629,9 @@ AUTH_OPERATOR_KIND=$(
     __docker_exec -i "${DOCKER_TEST_CONTAINER}" jq -r '.data.kind // empty' 2>/dev/null || true
 )
 if [ "${AUTH_OPERATOR_KIND}" = operator ]; then
-  __pass "Auth check accepts server.token"
+  __pass "Auth check accepts server.operator_token"
 else
-  __fail "Auth check did not accept server.token"
+  __fail "Auth check did not accept server.operator_token"
 fi
 
 # Issue one isolated owner token through the documented public endpoint for
@@ -803,10 +821,10 @@ __test_endpoint GET "/api/v1/search" "400" "Search without query 400"
 __info "Testing POST endpoints..."
 CSRF_TOKEN=$(__docker_exec "${DOCKER_TEST_CONTAINER}" curl -q -LSsff -D - -o /dev/null \
   "http://localhost:8080/server/healthz" 2>/dev/null |
-  sed -n 's/^Set-Cookie: csrf_token=\([^;]*\).*/\1/ip' | tr -d '\r')
+  sed -n 's/^Set-Cookie: vidveil_csrf=\([^;]*\).*/\1/ip' | tr -d '\r')
 BATCH_STATUS=$(__docker_exec "${DOCKER_TEST_CONTAINER}" curl -q -LSsf -o /dev/null -w "%{http_code}" -X POST \
   -H "Content-Type: application/json" \
-  -H "Cookie: csrf_token=${CSRF_TOKEN}" \
+  -H "Cookie: vidveil_csrf=${CSRF_TOKEN}" \
   -H "X-CSRF-Token: ${CSRF_TOKEN}" \
   -d '{"queries":[{"q":"test"}]}' \
   "http://localhost:8080/api/v1/search/batch" 2>/dev/null || true)

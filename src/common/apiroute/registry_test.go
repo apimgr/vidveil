@@ -26,6 +26,27 @@ func TestRegistryRejectsDuplicateCanonicalMethodAndPath(t *testing.T) {
 	}
 }
 
+func TestRegistryAcceptsSupportedRequestClasses(t *testing.T) {
+	for _, class := range []string{"", "standard", "upload", "download", "stream", "job"} {
+		registry := NewRegistry()
+		route := Route{Definition: Definition{
+			Method: http.MethodGet, Path: "/api/{api_version}/items", OperationID: "listItems", Class: class,
+		}, Handler: http.NotFound}
+		if err := registry.Add(route); err != nil {
+			t.Errorf("request class %q was rejected: %v", class, err)
+		}
+	}
+}
+
+func TestRegistryRejectsUnsupportedRequestClass(t *testing.T) {
+	registry := NewRegistry()
+	if err := registry.Add(Route{Definition: Definition{
+		Method: http.MethodGet, Path: "/api/{api_version}/items", OperationID: "listItems", Class: "transfer",
+	}, Handler: http.NotFound}); err == nil {
+		t.Fatal("unsupported request class was accepted")
+	}
+}
+
 func TestRegistryRejectsDuplicateOperationID(t *testing.T) {
 	registry := NewRegistry()
 	if err := registry.Add(Route{Definition: Definition{Method: http.MethodGet, Path: "/api/{api_version}/one", OperationID: "read"}, Handler: http.NotFound}); err != nil {

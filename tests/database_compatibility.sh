@@ -71,6 +71,7 @@ compat_mssql_url="sqlserver://sa:${mssql_password}@$(container_ipv4 "$mssql_cont
 
 timeout -k 30 1800 docker run --rm --no-healthcheck --name "$runner_container" \
   --network "$network_name" --memory=6g --cpus=2 --cpu-shares=256 \
+  --user "$(id -u):$(id -g)" \
   -v "$project_dir:/app" -v "$project_tmp_dir:$project_tmp_dir" -w /app \
   -e CGO_ENABLED=0 -e GOFLAGS=-buildvcs=false -e VIDVEIL_DATABASE_COMPATIBILITY=1 \
   -e "VIDVEIL_COMPAT_LIBSQL_URL=$compat_libsql_url" \

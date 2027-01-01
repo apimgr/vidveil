@@ -245,7 +245,7 @@ func (st *suite) start() error {
 	if err := os.WriteFile(filepath.Join(configDir, "server.yml"), []byte(cfg), 0o600); err != nil {
 		return err
 	}
-	areaDir := filepath.Join(configDir, "yaml.d")
+	areaDir := filepath.Join(configDir, "server.d")
 	if err := os.MkdirAll(areaDir, 0o700); err != nil {
 		return err
 	}

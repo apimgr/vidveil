@@ -316,7 +316,7 @@ func TestGetCLIAuthTokenFromEnv(t *testing.T) {
 }
 
 func TestGetCLIServerAddressFromEnv(t *testing.T) {
-	t.Setenv("VIDVEIL_SERVER_PRIMARY", "")
+	t.Setenv("VIDVEIL_SERVER_URL", "")
 	t.Setenv("VIDVEIL_SERVER", "ignored-compatibility-alias")
 
 	if gotServerAddress := getCLIServerAddressFromEnv(); gotServerAddress != "" {
@@ -327,7 +327,7 @@ func TestGetCLIServerAddressFromEnv(t *testing.T) {
 		t.Fatalf("compatibility alias address = %q, want empty", gotServerAddress)
 	}
 
-	t.Setenv("VIDVEIL_SERVER_PRIMARY", "https://canonical.example.com")
+	t.Setenv("VIDVEIL_SERVER_URL", "https://canonical.example.com")
 	if gotServerAddress := getCLIServerAddressFromEnv(); gotServerAddress != "https://canonical.example.com" {
 		t.Fatalf("canonical server address = %q, want %q", gotServerAddress, "https://canonical.example.com")
 	}
@@ -395,12 +395,12 @@ func TestVerifyCLIServerAddressRequiresProjectDiscovery(t *testing.T) {
 	}
 }
 
-func TestLoadCLIConfigFromFileWritesServerPrimaryWhenConfigEmpty(t *testing.T) {
+func TestLoadCLIConfigFromFileWritesServerURLWhenConfigEmpty(t *testing.T) {
 	homeDir := t.TempDir()
 	t.Setenv("HOME", homeDir)
 	t.Setenv("APPDATA", filepath.Join(homeDir, "AppData", "Roaming"))
 	t.Setenv("LOCALAPPDATA", filepath.Join(homeDir, "AppData", "Local"))
-	t.Setenv("VIDVEIL_SERVER_PRIMARY", "")
+	t.Setenv("VIDVEIL_SERVER_URL", "")
 	t.Setenv("VIDVEIL_SERVER", "")
 	t.Setenv("VIDVEIL_TOKEN", "")
 	t.Setenv("VIDVEIL_CLI_TOKEN", "")
@@ -431,20 +431,20 @@ func TestLoadCLIConfigFromFileWritesServerPrimaryWhenConfigEmpty(t *testing.T) {
 		t.Fatalf("reading config file: %v", err)
 	}
 	configText := string(configData)
-	if !strings.Contains(configText, "primary: "+server.URL) {
-		t.Fatalf("config file missing server.primary entry:\n%s", configText)
+	if !strings.Contains(configText, "url: "+server.URL) {
+		t.Fatalf("config file missing server.url entry:\n%s", configText)
 	}
 	if strings.Contains(configText, "address:") {
 		t.Fatalf("config file should not write legacy server.address entry:\n%s", configText)
 	}
 }
 
-func TestLoadCLIConfigFromFilePreservesExistingServerPrimary(t *testing.T) {
+func TestLoadCLIConfigFromFilePreservesExistingServerURL(t *testing.T) {
 	homeDir := t.TempDir()
 	t.Setenv("HOME", homeDir)
 	t.Setenv("APPDATA", filepath.Join(homeDir, "AppData", "Roaming"))
 	t.Setenv("LOCALAPPDATA", filepath.Join(homeDir, "AppData", "Local"))
-	t.Setenv("VIDVEIL_SERVER_PRIMARY", "")
+	t.Setenv("VIDVEIL_SERVER_URL", "")
 	t.Setenv("VIDVEIL_SERVER", "")
 	t.Setenv("VIDVEIL_TOKEN", "")
 	t.Setenv("VIDVEIL_CLI_TOKEN", "")
@@ -461,7 +461,7 @@ func TestLoadCLIConfigFromFilePreservesExistingServerPrimary(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(cliConfigFilePath), 0700); err != nil {
 		t.Fatalf("creating config dir: %v", err)
 	}
-	if err := os.WriteFile(cliConfigFilePath, []byte("server:\n  primary: https://configured.example.com\n  timeout: 30\n"), 0600); err != nil {
+	if err := os.WriteFile(cliConfigFilePath, []byte("server:\n  url: https://configured.example.com\n  timeout: 30\n"), 0600); err != nil {
 		t.Fatalf("writing config file: %v", err)
 	}
 
@@ -487,7 +487,7 @@ func TestLoadCLIConfigFromFileSkipsInvalidServerWithoutSavingOfficialSite(t *tes
 	t.Setenv("HOME", homeDir)
 	t.Setenv("APPDATA", filepath.Join(homeDir, "AppData", "Roaming"))
 	t.Setenv("LOCALAPPDATA", filepath.Join(homeDir, "AppData", "Local"))
-	t.Setenv("VIDVEIL_SERVER_PRIMARY", "")
+	t.Setenv("VIDVEIL_SERVER_URL", "")
 	t.Setenv("VIDVEIL_SERVER", "")
 	t.Setenv("VIDVEIL_TOKEN", "")
 	t.Setenv("VIDVEIL_CLI_TOKEN", "")
@@ -507,7 +507,7 @@ func TestLoadCLIConfigFromFileSkipsInvalidServerWithoutSavingOfficialSite(t *tes
 	if err := os.MkdirAll(filepath.Dir(cliConfigFilePath), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(cliConfigFilePath, []byte("server:\n  primary: invalid-url\n"), 0600); err != nil {
+	if err := os.WriteFile(cliConfigFilePath, []byte("server:\n  url: invalid-url\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := LoadCLIConfigFromFile(); err != nil {
@@ -523,7 +523,7 @@ func TestLoadCLIConfigFromFileSkipsInvalidServerWithoutSavingOfficialSite(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(contents), "primary: invalid-url") {
+	if !strings.Contains(string(contents), "url: invalid-url") {
 		t.Fatalf("OfficialSite fallback overwrote saved config:\n%s", contents)
 	}
 }
@@ -584,7 +584,7 @@ func TestLoadCLIConfigFromFileRejectsInsecureConfigPermissions(t *testing.T) {
 	t.Setenv("HOME", homeDir)
 	t.Setenv("APPDATA", filepath.Join(homeDir, "AppData", "Roaming"))
 	t.Setenv("LOCALAPPDATA", filepath.Join(homeDir, "AppData", "Local"))
-	t.Setenv("VIDVEIL_SERVER_PRIMARY", "")
+	t.Setenv("VIDVEIL_SERVER_URL", "")
 	t.Setenv("VIDVEIL_SERVER", "")
 	t.Setenv("VIDVEIL_TOKEN", "")
 	t.Setenv("VIDVEIL_CLI_TOKEN", "")
@@ -606,7 +606,7 @@ func TestLoadCLIConfigFromFileRejectsInsecureConfigPermissions(t *testing.T) {
 		t.Fatalf("creating config dir: %v", err)
 	}
 	// Write with insecure (world-readable) permissions
-	if err := os.WriteFile(cliConfigFilePath, []byte("server:\n  primary: https://configured.example.com\n"), 0644); err != nil {
+	if err := os.WriteFile(cliConfigFilePath, []byte("server:\n  url: https://configured.example.com\n"), 0644); err != nil {
 		t.Fatalf("writing config file: %v", err)
 	}
 
@@ -630,7 +630,7 @@ func TestLoadCLIConfigFromFileReadsTopLevelToken(t *testing.T) {
 	t.Setenv("HOME", homeDir)
 	t.Setenv("APPDATA", filepath.Join(homeDir, "AppData", "Roaming"))
 	t.Setenv("LOCALAPPDATA", filepath.Join(homeDir, "AppData", "Local"))
-	t.Setenv("VIDVEIL_SERVER_PRIMARY", "")
+	t.Setenv("VIDVEIL_SERVER_URL", "")
 	t.Setenv("VIDVEIL_SERVER", "")
 	t.Setenv("VIDVEIL_TOKEN", "")
 	t.Setenv("VIDVEIL_CLI_TOKEN", "")
@@ -647,7 +647,7 @@ func TestLoadCLIConfigFromFileReadsTopLevelToken(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(cliConfigFilePath), 0700); err != nil {
 		t.Fatalf("creating config dir: %v", err)
 	}
-	if err := os.WriteFile(cliConfigFilePath, []byte("server:\n  primary: https://configured.example.com\n  timeout: 30\ntoken: cfg-token\n"), 0600); err != nil {
+	if err := os.WriteFile(cliConfigFilePath, []byte("server:\n  url: https://configured.example.com\n  timeout: 30s\nauth:\n  token: cfg-token\n"), 0600); err != nil {
 		t.Fatalf("writing config file: %v", err)
 	}
 
@@ -665,7 +665,7 @@ func TestLoadCLIConfigFromFileAutoCreatesMissingConfig(t *testing.T) {
 	t.Setenv("HOME", homeDir)
 	t.Setenv("APPDATA", filepath.Join(homeDir, "AppData", "Roaming"))
 	t.Setenv("LOCALAPPDATA", filepath.Join(homeDir, "AppData", "Local"))
-	t.Setenv("VIDVEIL_SERVER_PRIMARY", "")
+	t.Setenv("VIDVEIL_SERVER_URL", "")
 	t.Setenv("VIDVEIL_SERVER", "")
 	t.Setenv("VIDVEIL_TOKEN", "")
 	t.Setenv("VIDVEIL_CLI_TOKEN", "")
@@ -723,7 +723,7 @@ func TestLoadCLIConfigFromFileAutoCreatesMissingConfig(t *testing.T) {
 		t.Fatalf("config file missing default color mode:\n%s", configText)
 	}
 	if strings.Contains(configText, "emoji:") {
-		t.Fatalf("config file should leave output.emoji unset for automatic behavior:\n%s", configText)
+		t.Fatalf("config file should leave terminal.emoji unset for automatic behavior:\n%s", configText)
 	}
 	if !strings.Contains(configText, "pager: auto") {
 		t.Fatalf("config file missing default output pager:\n%s", configText)
@@ -734,8 +734,8 @@ func TestLoadCLIConfigFromFileAutoCreatesMissingConfig(t *testing.T) {
 	if !strings.Contains(configText, "verbose: false") {
 		t.Fatalf("config file missing default output verbose setting:\n%s", configText)
 	}
-	if !strings.Contains(configText, "log:") || strings.Contains(configText, "logging:") {
-		t.Fatalf("config file does not use the canonical log section:\n%s", configText)
+	if !strings.Contains(configText, "logging:") || strings.Contains(configText, "log:") {
+		t.Fatalf("config file does not use the canonical logging section:\n%s", configText)
 	}
 	if !strings.Contains(configText, "level: warn") {
 		t.Fatalf("config file missing default logging level:\n%s", configText)
@@ -743,10 +743,10 @@ func TestLoadCLIConfigFromFileAutoCreatesMissingConfig(t *testing.T) {
 	if !strings.Contains(configText, "rotate: weekly,50MB") {
 		t.Fatalf("config file missing default logging rotation:\n%s", configText)
 	}
-	if !strings.Contains(configText, "keep: none") {
+	if !strings.Contains(configText, "retention: none") {
 		t.Fatalf("config file missing default logging retention:\n%s", configText)
 	}
-	if !strings.Contains(configText, "lang: auto") || !strings.Contains(configText, "auto: false") {
+	if !strings.Contains(configText, "lang: auto") || !strings.Contains(configText, "auto_install: false") {
 		t.Fatalf("config file is missing canonical language/update defaults:\n%s", configText)
 	}
 	if strings.Contains(configText, "check_interval:") || strings.Contains(configText, "\nlang:") {
@@ -755,11 +755,8 @@ func TestLoadCLIConfigFromFileAutoCreatesMissingConfig(t *testing.T) {
 	if !strings.Contains(configText, "cache:") {
 		t.Fatalf("config file missing cache section:\n%s", configText)
 	}
-	if !strings.Contains(configText, "enabled: true") {
-		t.Fatalf("config file missing default cache enabled setting:\n%s", configText)
-	}
-	if !strings.Contains(configText, "ttl: 5m") {
-		t.Fatalf("config file missing default cache ttl:\n%s", configText)
+	if !strings.Contains(configText, "response_expiry: 5m") {
+		t.Fatalf("config file missing default cache response expiry:\n%s", configText)
 	}
 	if !strings.Contains(configText, "max_size: 100MB") {
 		t.Fatalf("config file missing default cache max size:\n%s", configText)
@@ -781,23 +778,23 @@ func TestLoadCLIConfigFromFileAutoCreatesMissingConfig(t *testing.T) {
 	}
 }
 
-func TestCLIOutputConfigParsesFlexibleBooleanYAML(t *testing.T) {
-	var output CLIOutputConfig
-	if err := yaml.Unmarshal([]byte("color: enabled\nemoji: true\n"), &output); err != nil {
-		t.Fatalf("unmarshal CLI output config: %v", err)
+func TestCLITerminalConfigParsesFlexibleBooleanYAML(t *testing.T) {
+	var terminalConfig CLITerminalConfig
+	if err := yaml.Unmarshal([]byte("color: enabled\nemoji: true\n"), &terminalConfig); err != nil {
+		t.Fatalf("unmarshal CLI terminal config: %v", err)
 	}
-	if output.Color != "on" || output.Emoji != "yes" {
-		t.Fatalf("truthy output settings = color %q, emoji %q; want on/yes", output.Color, output.Emoji)
+	if terminalConfig.Color != "on" || terminalConfig.Emoji != "yes" {
+		t.Fatalf("truthy terminal settings = color %q, emoji %q; want on/yes", terminalConfig.Color, terminalConfig.Emoji)
 	}
-	if err := yaml.Unmarshal([]byte("color: disabled\nemoji: false\n"), &output); err != nil {
-		t.Fatalf("unmarshal falsey CLI output config: %v", err)
+	if err := yaml.Unmarshal([]byte("color: disabled\nemoji: false\n"), &terminalConfig); err != nil {
+		t.Fatalf("unmarshal falsey CLI terminal config: %v", err)
 	}
-	if output.Color != "off" || output.Emoji != "no" {
-		t.Fatalf("falsey output settings = color %q, emoji %q; want off/no", output.Color, output.Emoji)
+	if terminalConfig.Color != "off" || terminalConfig.Emoji != "no" {
+		t.Fatalf("falsey terminal settings = color %q, emoji %q; want off/no", terminalConfig.Color, terminalConfig.Emoji)
 	}
 }
 
-func TestWriteCLIConfigFilePromotesLegacyServerTokenToAuthSection(t *testing.T) {
+func TestWriteCLIConfigFilePersistsCanonicalAuthToken(t *testing.T) {
 	homeDir := t.TempDir()
 	t.Setenv("HOME", homeDir)
 	t.Setenv("APPDATA", filepath.Join(homeDir, "AppData", "Roaming"))
@@ -806,10 +803,10 @@ func TestWriteCLIConfigFilePromotesLegacyServerTokenToAuthSection(t *testing.T) 
 	configFilePath := filepath.Join(paths.ConfigDir(), "cli.yml")
 	fileCLIConfig := CLIConfig{}
 	fileCLIConfig.Server.Address = "https://configured.example.com"
-	fileCLIConfig.Server.Token = "cfg-token"
+	fileCLIConfig.Auth.Token = "cfg-token"
 	fileCLIConfig.Server.Timeout = 30
 	fileCLIConfig.Output.Format = "table"
-	fileCLIConfig.Output.Color = "auto"
+	fileCLIConfig.Terminal.Color = "auto"
 
 	if err := writeCLIConfigFile(fileCLIConfig, configFilePath); err != nil {
 		t.Fatalf("writing config file: %v", err)
@@ -833,7 +830,7 @@ func TestLoadCLIConfigFromFileEnvironmentOverridesConfig(t *testing.T) {
 	t.Setenv("HOME", homeDir)
 	t.Setenv("APPDATA", filepath.Join(homeDir, "AppData", "Roaming"))
 	t.Setenv("LOCALAPPDATA", filepath.Join(homeDir, "AppData", "Local"))
-	t.Setenv("VIDVEIL_SERVER_PRIMARY", "https://env.example.com")
+	t.Setenv("VIDVEIL_SERVER_URL", "https://env.example.com")
 	t.Setenv("VIDVEIL_SERVER", "")
 	t.Setenv("VIDVEIL_TOKEN", "env-token")
 	t.Setenv("VIDVEIL_CLI_TOKEN", "")
@@ -852,7 +849,7 @@ func TestLoadCLIConfigFromFileEnvironmentOverridesConfig(t *testing.T) {
 	debugModeEnabled = false
 	debugFlagProvided = false
 
-	configYAML := "server:\n  primary: https://configured.example.com\n  timeout: 30s\ntoken: cfg-token\noutput:\n  format: table\n  color: auto\n"
+	configYAML := "server:\n  url: https://configured.example.com\n  timeout: 30s\ntoken: cfg-token\noutput:\n  format: table\n  color: auto\n"
 	if err := os.MkdirAll(filepath.Dir(cliConfigFilePath), 0700); err != nil {
 		t.Fatalf("creating config dir: %v", err)
 	}
@@ -873,11 +870,11 @@ func TestLoadCLIConfigFromFileEnvironmentOverridesConfig(t *testing.T) {
 	if cliConfig.Output.Format != "json" {
 		t.Fatalf("output format = %q, want %q", cliConfig.Output.Format, "json")
 	}
-	if cliConfig.Output.Color != "off" {
-		t.Fatalf("output color = %q, want %q", cliConfig.Output.Color, "off")
+	if cliConfig.Terminal.Color != "off" {
+		t.Fatalf("output color = %q, want %q", cliConfig.Terminal.Color, "off")
 	}
-	if cliConfig.Output.Emoji != "yes" {
-		t.Fatalf("output emoji = %q, want %q", cliConfig.Output.Emoji, "yes")
+	if cliConfig.Terminal.Emoji != "yes" {
+		t.Fatalf("output emoji = %q, want %q", cliConfig.Terminal.Emoji, "yes")
 	}
 	if cliConfig.Server.Timeout != 45 {
 		t.Fatalf("timeout = %d, want %d", cliConfig.Server.Timeout, 45)
@@ -889,7 +886,7 @@ func TestLoadCLIConfigFromFileEnvironmentOverridesConfig(t *testing.T) {
 
 func TestApplyCLIEnvironmentOverridesInvalidDebugUsesConfigValue(t *testing.T) {
 	for _, key := range []string{
-		"VIDVEIL_SERVER_PRIMARY", "VIDVEIL_SERVER", "VIDVEIL_TOKEN", "VIDVEIL_CLI_TOKEN",
+		"VIDVEIL_SERVER_URL", "VIDVEIL_SERVER", "VIDVEIL_TOKEN", "VIDVEIL_CLI_TOKEN",
 		"VIDVEIL_OUTPUT_FORMAT", "VIDVEIL_OUTPUT_COLOR", "VIDVEIL_OUTPUT_EMOJI", "VIDVEIL_SERVER_TIMEOUT",
 	} {
 		t.Setenv(key, "")
@@ -910,7 +907,7 @@ func TestLoadCLIConfigFromFileTokenFileFlagOverridesEnvironment(t *testing.T) {
 	t.Setenv("HOME", homeDir)
 	t.Setenv("APPDATA", filepath.Join(homeDir, "AppData", "Roaming"))
 	t.Setenv("LOCALAPPDATA", filepath.Join(homeDir, "AppData", "Local"))
-	t.Setenv("VIDVEIL_SERVER_PRIMARY", "")
+	t.Setenv("VIDVEIL_SERVER_URL", "")
 	t.Setenv("VIDVEIL_SERVER", "")
 	t.Setenv("VIDVEIL_TOKEN", "env-token")
 	t.Setenv("VIDVEIL_CLI_TOKEN", "")
@@ -951,7 +948,7 @@ func TestLoadCLIConfigFromFileRejectsInsecureTokenFilePermissions(t *testing.T) 
 	t.Setenv("HOME", homeDir)
 	t.Setenv("APPDATA", filepath.Join(homeDir, "AppData", "Roaming"))
 	t.Setenv("LOCALAPPDATA", filepath.Join(homeDir, "AppData", "Local"))
-	t.Setenv("VIDVEIL_SERVER_PRIMARY", "")
+	t.Setenv("VIDVEIL_SERVER_URL", "")
 	t.Setenv("VIDVEIL_SERVER", "")
 	t.Setenv("VIDVEIL_TOKEN", "")
 	t.Setenv("VIDVEIL_CLI_TOKEN", "")
@@ -1072,7 +1069,7 @@ func TestLoadCLIConfigFromFileReadsAuthTokenFromConfig(t *testing.T) {
 	t.Setenv("HOME", homeDir)
 	t.Setenv("APPDATA", filepath.Join(homeDir, "AppData", "Roaming"))
 	t.Setenv("LOCALAPPDATA", filepath.Join(homeDir, "AppData", "Local"))
-	t.Setenv("VIDVEIL_SERVER_PRIMARY", "")
+	t.Setenv("VIDVEIL_SERVER_URL", "")
 	t.Setenv("VIDVEIL_SERVER", "")
 	t.Setenv("VIDVEIL_TOKEN", "")
 	t.Setenv("VIDVEIL_CLI_TOKEN", "")
@@ -1090,7 +1087,7 @@ func TestLoadCLIConfigFromFileReadsAuthTokenFromConfig(t *testing.T) {
 	debugModeEnabled = false
 	debugFlagProvided = false
 
-	configYAML := "server:\n  primary: https://configured.example.com\nauth:\n  token: auth-token\n  token_file: \"\"\n"
+	configYAML := "server:\n  url: https://configured.example.com\nauth:\n  token: auth-token\n  token_file: \"\"\n"
 	if err := os.MkdirAll(filepath.Dir(cliConfigFilePath), 0700); err != nil {
 		t.Fatalf("creating config dir: %v", err)
 	}
@@ -1112,7 +1109,7 @@ func TestLoadCLIConfigFromFileReadsAuthTokenFileFromConfig(t *testing.T) {
 	t.Setenv("HOME", homeDir)
 	t.Setenv("APPDATA", filepath.Join(homeDir, "AppData", "Roaming"))
 	t.Setenv("LOCALAPPDATA", filepath.Join(homeDir, "AppData", "Local"))
-	t.Setenv("VIDVEIL_SERVER_PRIMARY", "")
+	t.Setenv("VIDVEIL_SERVER_URL", "")
 	t.Setenv("VIDVEIL_SERVER", "")
 	t.Setenv("VIDVEIL_TOKEN", "")
 	t.Setenv("VIDVEIL_CLI_TOKEN", "")
@@ -1135,7 +1132,7 @@ func TestLoadCLIConfigFromFileReadsAuthTokenFileFromConfig(t *testing.T) {
 	debugModeEnabled = false
 	debugFlagProvided = false
 
-	configYAML := "server:\n  primary: https://configured.example.com\nauth:\n  token: auth-token\n  token_file: " + configTokenFilePath + "\n"
+	configYAML := "server:\n  url: https://configured.example.com\nauth:\n  token: auth-token\n  token_file: " + configTokenFilePath + "\n"
 	if err := os.MkdirAll(filepath.Dir(cliConfigFilePath), 0700); err != nil {
 		t.Fatalf("creating config dir: %v", err)
 	}
@@ -1157,7 +1154,7 @@ func TestLoadCLIConfigFromFileReadsOutputVerboseFromConfig(t *testing.T) {
 	t.Setenv("HOME", homeDir)
 	t.Setenv("APPDATA", filepath.Join(homeDir, "AppData", "Roaming"))
 	t.Setenv("LOCALAPPDATA", filepath.Join(homeDir, "AppData", "Local"))
-	t.Setenv("VIDVEIL_SERVER_PRIMARY", "")
+	t.Setenv("VIDVEIL_SERVER_URL", "")
 	t.Setenv("VIDVEIL_SERVER", "")
 	t.Setenv("VIDVEIL_TOKEN", "")
 	t.Setenv("VIDVEIL_CLI_TOKEN", "")
@@ -1175,7 +1172,7 @@ func TestLoadCLIConfigFromFileReadsOutputVerboseFromConfig(t *testing.T) {
 	debugModeEnabled = false
 	debugFlagProvided = false
 
-	configYAML := "server:\n  primary: https://configured.example.com\noutput:\n  format: table\n  color: auto\n  pager: auto\n  quiet: false\n  verbose: true\n"
+	configYAML := "server:\n  url: https://configured.example.com\noutput:\n  format: table\n  quiet: false\n  verbose: true\nterminal:\n  color: auto\n  pager: auto\n"
 	if err := os.MkdirAll(filepath.Dir(cliConfigFilePath), 0700); err != nil {
 		t.Fatalf("creating config dir: %v", err)
 	}
@@ -1198,13 +1195,13 @@ func TestLoadCLIConfigFromFileDefersInvalidOutputColorToOutputPolicy(t *testing.
 	t.Setenv("APPDATA", filepath.Join(homeDir, "AppData", "Roaming"))
 	t.Setenv("LOCALAPPDATA", filepath.Join(homeDir, "AppData", "Local"))
 	for _, key := range []string{
-		"VIDVEIL_SERVER_PRIMARY", "VIDVEIL_SERVER", "VIDVEIL_TOKEN", "VIDVEIL_CLI_TOKEN",
+		"VIDVEIL_SERVER_URL", "VIDVEIL_SERVER", "VIDVEIL_TOKEN", "VIDVEIL_CLI_TOKEN",
 		"VIDVEIL_OUTPUT_FORMAT", "VIDVEIL_OUTPUT_COLOR", "VIDVEIL_OUTPUT_EMOJI", "VIDVEIL_SERVER_TIMEOUT", "VIDVEIL_DEBUG",
 	} {
 		t.Setenv(key, "")
 	}
 	cliConfigFilePath = filepath.Join(paths.ConfigDir(), "cli.yml")
-	configYAML := "output:\n  color: invalid\n"
+	configYAML := "terminal:\n  color: invalid\n"
 	if err := os.MkdirAll(filepath.Dir(cliConfigFilePath), 0700); err != nil {
 		t.Fatalf("creating config dir: %v", err)
 	}
@@ -1212,31 +1209,31 @@ func TestLoadCLIConfigFromFileDefersInvalidOutputColorToOutputPolicy(t *testing.
 		t.Fatalf("writing config file: %v", err)
 	}
 	if err := LoadCLIConfigFromFile(); err != nil {
-		t.Fatalf("loading config with invalid output.color: %v", err)
+		t.Fatalf("loading config with invalid terminal.color: %v", err)
 	}
-	if cliConfig.Output.Color != "invalid" {
-		t.Fatalf("output.color = %q, want invalid value retained for fallback", cliConfig.Output.Color)
+	if cliConfig.Terminal.Color != "invalid" {
+		t.Fatalf("terminal.color = %q, want invalid value retained for fallback", cliConfig.Terminal.Color)
 	}
-	if _, err := cliOutputColorMode(cliConfig.Output.Color); err == nil {
-		t.Fatal("invalid output.color unexpectedly validated")
+	if _, err := cliOutputColorMode(cliConfig.Terminal.Color); err == nil {
+		t.Fatal("invalid terminal.color unexpectedly validated")
 	}
 }
 
 func TestApplyCLIEnvironmentOverridesInvalidColorFallsThroughToConfig(t *testing.T) {
 	for _, key := range []string{
-		"VIDVEIL_SERVER_PRIMARY", "VIDVEIL_SERVER", "VIDVEIL_TOKEN", "VIDVEIL_CLI_TOKEN",
+		"VIDVEIL_SERVER_URL", "VIDVEIL_SERVER", "VIDVEIL_TOKEN", "VIDVEIL_CLI_TOKEN",
 		"VIDVEIL_OUTPUT_FORMAT", "VIDVEIL_OUTPUT_EMOJI", "VIDVEIL_SERVER_TIMEOUT", "VIDVEIL_DEBUG",
 	} {
 		t.Setenv(key, "")
 	}
 	t.Setenv("VIDVEIL_OUTPUT_COLOR", "invalid")
 	cliConfig = &CLIConfig{}
-	cliConfig.Output.Color = "off"
+	cliConfig.Terminal.Color = "off"
 	if err := applyCLIEnvironmentOverrides(); err != nil {
 		t.Fatalf("applying invalid color environment override: %v", err)
 	}
-	if cliConfig.Output.Color != "off" {
-		t.Fatalf("output.color = %q, want lower config value off", cliConfig.Output.Color)
+	if cliConfig.Terminal.Color != "off" {
+		t.Fatalf("terminal.color = %q, want lower config value off", cliConfig.Terminal.Color)
 	}
 }
 
@@ -1247,7 +1244,7 @@ func TestLoadCLIConfigFromFileReadsLogAndCacheFromConfig(t *testing.T) {
 	t.Setenv("LANG", "")
 	t.Setenv("APPDATA", filepath.Join(homeDir, "AppData", "Roaming"))
 	t.Setenv("LOCALAPPDATA", filepath.Join(homeDir, "AppData", "Local"))
-	t.Setenv("VIDVEIL_SERVER_PRIMARY", "")
+	t.Setenv("VIDVEIL_SERVER_URL", "")
 	t.Setenv("VIDVEIL_SERVER", "")
 	t.Setenv("VIDVEIL_TOKEN", "")
 	t.Setenv("VIDVEIL_CLI_TOKEN", "")
@@ -1265,7 +1262,7 @@ func TestLoadCLIConfigFromFileReadsLogAndCacheFromConfig(t *testing.T) {
 	debugModeEnabled = false
 	debugFlagProvided = false
 
-	configYAML := "server:\n  primary: https://configured.example.com\nlog:\n  level: debug\n  file: /tmp/vidveil-cli.log\n  rotate: daily,20MB\n  keep: 7\ncache:\n  enabled: disabled\n  ttl: 10m\n  max_size: 200MB\ntui:\n  mouse: yes\ndefaults:\n  lang: es\nupdate:\n  auto: false\n"
+	configYAML := "server:\n  url: https://configured.example.com\nlogging:\n  level: debug\n  file: /tmp/vidveil-cli.log\n  rotate: daily,20MB\n  retention: 7\ncache:\n  response_expiry: 10m\n  max_size: 200MB\ntui:\n  mouse: yes\ndefaults:\n  lang: es\nupdate:\n  auto_install: false\n"
 	if err := os.MkdirAll(filepath.Dir(cliConfigFilePath), 0700); err != nil {
 		t.Fatalf("creating config dir: %v", err)
 	}
@@ -1277,17 +1274,17 @@ func TestLoadCLIConfigFromFileReadsLogAndCacheFromConfig(t *testing.T) {
 		t.Fatalf("loading config: %v", err)
 	}
 
-	if cliConfig.Log.Level != "debug" {
-		t.Fatalf("logging level = %q, want %q", cliConfig.Log.Level, "debug")
+	if cliConfig.Logging.Level != "debug" {
+		t.Fatalf("logging level = %q, want %q", cliConfig.Logging.Level, "debug")
 	}
-	if cliConfig.Log.File != "/tmp/vidveil-cli.log" {
-		t.Fatalf("logging file = %q, want %q", cliConfig.Log.File, "/tmp/vidveil-cli.log")
+	if cliConfig.Logging.File != "/tmp/vidveil-cli.log" {
+		t.Fatalf("logging file = %q, want %q", cliConfig.Logging.File, "/tmp/vidveil-cli.log")
 	}
-	if cliConfig.Log.Rotate != "daily,20MB" {
-		t.Fatalf("logging rotation = %q, want %q", cliConfig.Log.Rotate, "daily,20MB")
+	if cliConfig.Logging.Rotate != "daily,20MB" {
+		t.Fatalf("logging rotation = %q, want %q", cliConfig.Logging.Rotate, "daily,20MB")
 	}
-	if cliConfig.Log.Keep != "7" {
-		t.Fatalf("logging retention = %q, want %q", cliConfig.Log.Keep, "7")
+	if cliConfig.Logging.Retention != "7" {
+		t.Fatalf("logging retention = %q, want %q", cliConfig.Logging.Retention, "7")
 	}
 	if cliConfig.Defaults.Lang != "es" || resolveCLILanguage() != "es" {
 		t.Fatalf("configured defaults.lang = %q, resolved language = %q, want es", cliConfig.Defaults.Lang, resolveCLILanguage())
@@ -1299,14 +1296,11 @@ func TestLoadCLIConfigFromFileReadsLogAndCacheFromConfig(t *testing.T) {
 		t.Fatalf("unsupported --lang resolved to %q, want English en", got)
 	}
 	cliLanguageFlag = previousLanguageFlag
-	if cliConfig.Cache.Enabled {
-		t.Fatal("expected cache.enabled config to disable cache")
-	}
 	if !cliConfig.TUI.Mouse {
 		t.Fatal("expected tui.mouse to accept the shared truthy boolean syntax")
 	}
-	if cliConfig.Cache.TTL != "10m" {
-		t.Fatalf("cache ttl = %q, want %q", cliConfig.Cache.TTL, "10m")
+	if cliConfig.Cache.ResponseExpiry != "10m" {
+		t.Fatalf("cache response expiry = %q, want %q", cliConfig.Cache.ResponseExpiry, "10m")
 	}
 	if cliConfig.Cache.MaxSize != "200MB" {
 		t.Fatalf("cache max size = %q, want %q", cliConfig.Cache.MaxSize, "200MB")
@@ -1350,7 +1344,7 @@ func TestWriteCLIConfigFileRejectsConfigSymlinkEscapingConfigDirectory(t *testin
 		t.Fatalf("creating config directory: %v", err)
 	}
 	externalConfigPath := filepath.Join(homeDir, "external.yml")
-	if err := os.WriteFile(externalConfigPath, []byte("server:\n  primary: https://example.test\n"), 0600); err != nil {
+	if err := os.WriteFile(externalConfigPath, []byte("server:\n  url: https://example.test\n"), 0600); err != nil {
 		t.Fatalf("creating external config: %v", err)
 	}
 	symlinkConfigPath := filepath.Join(configDirectoryPath, "selected.yml")
@@ -1364,7 +1358,7 @@ func TestWriteCLIConfigFileRejectsConfigSymlinkEscapingConfigDirectory(t *testin
 	if err != nil {
 		t.Fatalf("reading external config: %v", err)
 	}
-	if string(data) != "server:\n  primary: https://example.test\n" {
+	if string(data) != "server:\n  url: https://example.test\n" {
 		t.Fatalf("external config content changed through symlink: %q", data)
 	}
 }
@@ -1385,7 +1379,7 @@ func TestInitializeCLILoggingUsesConfiguredLogFile(t *testing.T) {
 		t.Fatalf("creating custom log directory: %v", err)
 	}
 	cliConfig = &CLIConfig{}
-	cliConfig.Log.File = customLogFilePath
+	cliConfig.Logging.File = customLogFilePath
 
 	if err := initializeCLILogging(); err != nil {
 		t.Fatalf("initializing cli logging: %v", err)
@@ -1443,7 +1437,7 @@ func TestExecuteCLIHelpDoesNotInitializeClientDirs(t *testing.T) {
 	t.Setenv("HOME", homeDir)
 	t.Setenv("APPDATA", filepath.Join(homeDir, "AppData", "Roaming"))
 	t.Setenv("LOCALAPPDATA", filepath.Join(homeDir, "AppData", "Local"))
-	t.Setenv("VIDVEIL_SERVER_PRIMARY", "")
+	t.Setenv("VIDVEIL_SERVER_URL", "")
 	t.Setenv("VIDVEIL_SERVER", "")
 	t.Setenv("VIDVEIL_TOKEN", "")
 	t.Setenv("VIDVEIL_CLI_TOKEN", "")
@@ -1528,7 +1522,7 @@ func TestLoadCLIConfigFromFileUsesOfficialSiteAsServerDefault(t *testing.T) {
 	t.Setenv("HOME", homeDir)
 	t.Setenv("APPDATA", filepath.Join(homeDir, "AppData", "Roaming"))
 	t.Setenv("LOCALAPPDATA", filepath.Join(homeDir, "AppData", "Local"))
-	t.Setenv("VIDVEIL_SERVER_PRIMARY", "")
+	t.Setenv("VIDVEIL_SERVER_URL", "")
 	t.Setenv("VIDVEIL_SERVER", "")
 	t.Setenv("VIDVEIL_TOKEN", "")
 	t.Setenv("VIDVEIL_CLI_TOKEN", "")
@@ -1583,7 +1577,7 @@ func TestIsServerConfiguredUsesOfficialSiteDefault(t *testing.T) {
 	cliConfig = &CLIConfig{}
 	cliConfigHasSavedServerAddress = false
 	cliServerAddressResolved = false
-	t.Setenv("VIDVEIL_SERVER_PRIMARY", "")
+	t.Setenv("VIDVEIL_SERVER_URL", "")
 	t.Setenv("DOMAIN", "")
 	OfficialSite = "https://x.scour.li"
 
@@ -1609,7 +1603,7 @@ func TestIsServerConfiguredUsesSavedConfigServer(t *testing.T) {
 		cliServerAddressResolved = originalResolved
 	})
 
-	t.Setenv("VIDVEIL_SERVER_PRIMARY", "")
+	t.Setenv("VIDVEIL_SERVER_URL", "")
 	t.Setenv("DOMAIN", "")
 	cliConfig = &CLIConfig{}
 	cliConfigHasSavedServerAddress = true
@@ -1702,7 +1696,7 @@ func TestLoadCLIConfigFromFileReadsTUIEnabledFalse(t *testing.T) {
 	t.Setenv("HOME", homeDir)
 	t.Setenv("APPDATA", filepath.Join(homeDir, "AppData", "Roaming"))
 	t.Setenv("LOCALAPPDATA", filepath.Join(homeDir, "AppData", "Local"))
-	t.Setenv("VIDVEIL_SERVER_PRIMARY", "")
+	t.Setenv("VIDVEIL_SERVER_URL", "")
 	t.Setenv("VIDVEIL_SERVER", "")
 	t.Setenv("VIDVEIL_TOKEN", "")
 	t.Setenv("VIDVEIL_CLI_TOKEN", "")
@@ -1720,7 +1714,7 @@ func TestLoadCLIConfigFromFileReadsTUIEnabledFalse(t *testing.T) {
 	debugModeEnabled = false
 	debugFlagProvided = false
 
-	configYAML := "server:\n  primary: https://configured.example.com\n  timeout: 30s\ntui:\n  enabled: false\n  theme: dark\n  mouse: true\n  unicode: true\n"
+	configYAML := "server:\n  url: https://configured.example.com\n  timeout: 30s\ntui:\n  enabled: false\n  theme: dark\n  mouse: true\n  unicode: true\n"
 	if err := os.MkdirAll(filepath.Dir(cliConfigFilePath), 0700); err != nil {
 		t.Fatalf("creating config dir: %v", err)
 	}
@@ -1742,7 +1736,7 @@ func TestLoadCLIConfigFromFileIgnoresLegacyTUIShowHintsKey(t *testing.T) {
 	t.Setenv("HOME", homeDir)
 	t.Setenv("APPDATA", filepath.Join(homeDir, "AppData", "Roaming"))
 	t.Setenv("LOCALAPPDATA", filepath.Join(homeDir, "AppData", "Local"))
-	t.Setenv("VIDVEIL_SERVER_PRIMARY", "")
+	t.Setenv("VIDVEIL_SERVER_URL", "")
 	t.Setenv("VIDVEIL_SERVER", "")
 	t.Setenv("VIDVEIL_TOKEN", "")
 	t.Setenv("VIDVEIL_CLI_TOKEN", "")
@@ -1760,7 +1754,7 @@ func TestLoadCLIConfigFromFileIgnoresLegacyTUIShowHintsKey(t *testing.T) {
 	debugModeEnabled = false
 	debugFlagProvided = false
 
-	configYAML := "server:\n  primary: https://configured.example.com\n  timeout: 30s\ntui:\n  enabled: true\n  theme: dark\n  show_hints: true\n"
+	configYAML := "server:\n  url: https://configured.example.com\n  timeout: 30s\ntui:\n  enabled: true\n  theme: dark\n  show_hints: true\n"
 	if err := os.MkdirAll(filepath.Dir(cliConfigFilePath), 0700); err != nil {
 		t.Fatalf("creating config dir: %v", err)
 	}
@@ -1785,7 +1779,7 @@ func TestLoadCLIConfigFromFileReadsDurationTimeoutString(t *testing.T) {
 	t.Setenv("HOME", homeDir)
 	t.Setenv("APPDATA", filepath.Join(homeDir, "AppData", "Roaming"))
 	t.Setenv("LOCALAPPDATA", filepath.Join(homeDir, "AppData", "Local"))
-	t.Setenv("VIDVEIL_SERVER_PRIMARY", "")
+	t.Setenv("VIDVEIL_SERVER_URL", "")
 	t.Setenv("VIDVEIL_SERVER", "")
 	t.Setenv("VIDVEIL_TOKEN", "")
 	t.Setenv("VIDVEIL_CLI_TOKEN", "")
@@ -1803,7 +1797,7 @@ func TestLoadCLIConfigFromFileReadsDurationTimeoutString(t *testing.T) {
 	debugModeEnabled = false
 	debugFlagProvided = false
 
-	configYAML := "server:\n  primary: https://configured.example.com\n  timeout: 45s\n"
+	configYAML := "server:\n  url: https://configured.example.com\n  timeout: 45s\n"
 	if err := os.MkdirAll(filepath.Dir(cliConfigFilePath), 0700); err != nil {
 		t.Fatalf("creating config dir: %v", err)
 	}
@@ -1825,7 +1819,7 @@ func TestLoadCLIConfigFromFileReadsDebugFromConfig(t *testing.T) {
 	t.Setenv("HOME", homeDir)
 	t.Setenv("APPDATA", filepath.Join(homeDir, "AppData", "Roaming"))
 	t.Setenv("LOCALAPPDATA", filepath.Join(homeDir, "AppData", "Local"))
-	t.Setenv("VIDVEIL_SERVER_PRIMARY", "")
+	t.Setenv("VIDVEIL_SERVER_URL", "")
 	t.Setenv("VIDVEIL_SERVER", "")
 	t.Setenv("VIDVEIL_TOKEN", "")
 	t.Setenv("VIDVEIL_CLI_TOKEN", "")
@@ -1843,7 +1837,7 @@ func TestLoadCLIConfigFromFileReadsDebugFromConfig(t *testing.T) {
 	debugModeEnabled = false
 	debugFlagProvided = false
 
-	configYAML := "server:\n  primary: https://configured.example.com\n  timeout: 30s\ndebug: true\n"
+	configYAML := "server:\n  url: https://configured.example.com\n  timeout: 30s\ndebug: true\n"
 	if err := os.MkdirAll(filepath.Dir(cliConfigFilePath), 0700); err != nil {
 		t.Fatalf("creating config dir: %v", err)
 	}

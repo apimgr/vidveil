@@ -65,7 +65,7 @@ TEST_RUN_NAME="${COMPOSE_PROJECT_NAME}-${TEST_RUN_ID}"
 TEST_DEADLINE="$(($(date +%s) + COMPOSE_TIMEOUT + 60))"
 export TEST_RUN_ID TEST_RUN_NAME TEST_DEADLINE TEST_OWNER="${COMPOSE_PROJECT_NAME}"
 
-for COMPOSE_RESOURCE in "${COMPOSE_PROJECT_NAME}-app-${TEST_RUN_ID}" "${COMPOSE_PROJECT_NAME}-cache-${TEST_RUN_ID}"; do
+for COMPOSE_RESOURCE in "${TEST_RUN_NAME}-app" "${TEST_RUN_NAME}-cache"; do
   if docker container inspect "${COMPOSE_RESOURCE}" >/dev/null 2>&1; then
     echo "ERROR: container ${COMPOSE_RESOURCE} already exists; refusing to alter another stack" >&2
     exit 1
@@ -120,6 +120,17 @@ __cleanup_compose_test() {
   trap - EXIT INT TERM
 
   if [ "${COMPOSE_TEST_STARTED}" -eq 1 ]; then
+    if docker container inspect "${TEST_RUN_NAME}-app" >/dev/null 2>&1; then
+      if ! timeout -k 30 "${COMPOSE_TIMEOUT}" docker run --rm --no-healthcheck \
+        --user 0:0 \
+        -v "${COMPOSE_TEMP_DIR}/volumes/config:/config" \
+        -v "${COMPOSE_TEMP_DIR}/volumes/data:/data" \
+        --entrypoint chown ghcr.io/apimgr/vidveil:devel \
+        -R "$(id -u):$(id -g)" /config /data; then
+        echo "ERROR: failed to restore ownership of Compose test data" >&2
+        cleanup_failed=1
+      fi
+    fi
     if ! timeout -k 30 "${COMPOSE_TIMEOUT}" docker compose \
       -p "${TEST_RUN_NAME}" \
       --project-directory "${COMPOSE_TEMP_DIR}" \

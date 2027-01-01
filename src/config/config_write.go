@@ -32,6 +32,107 @@ func saveConfigChanges(plain, stored *AppConfig, configPath string) error {
 	return updateExistingConfigSources(configPath, dropins, changes, storedRoot, storedSecrets)
 }
 
+func WriteResetConnectionConfig(configPath string, current *AppConfig) error {
+	if current == nil || strings.TrimSpace(configPath) == "" {
+		return fmt.Errorf("configuration and path are required for reset")
+	}
+	reset := DefaultAppConfig()
+	reset.Server.Database = current.Server.Database
+	reset.Server.SpecVersion = "0"
+	root, secrets, err := configSaveSnapshot(reset, "reset")
+	if err != nil {
+		return err
+	}
+	if err := preserveResetEnvironmentReferences(configPath, current.Runtime, root, secrets); err != nil {
+		return err
+	}
+	primary := map[string]interface{}{
+		"server": map[string]interface{}{"spec_version": "0"},
+	}
+	if db := root["db"]; db != nil {
+		primary["db"] = db
+	}
+	private := map[string]interface{}{}
+	if dbSecrets, ok := secrets["db"]; ok {
+		private["db"] = dbSecrets
+	}
+	secretData, err := marshalYAML(private)
+	if err != nil {
+		return fmt.Errorf("encode reset secrets: %w", err)
+	}
+	serverData, err := marshalYAML(primary)
+	if err != nil {
+		return fmt.Errorf("encode reset configuration: %w", err)
+	}
+	secretsPath := filepath.Join(filepath.Dir(configPath), "secrets.yml")
+	secretsWritePath, err := configWritePath(secretsPath, configPath)
+	if err != nil {
+		return err
+	}
+	if err := atomicConfigWrite(secretsWritePath, secretData); err != nil {
+		return fmt.Errorf("write reset secrets: %w", err)
+	}
+	serverWritePath, err := configWritePath(configPath, configPath)
+	if err != nil {
+		return err
+	}
+	if err := atomicConfigWrite(serverWritePath, append([]byte(serverConfigHeader+"\n"), serverData...)); err != nil {
+		return fmt.Errorf("write reset configuration: %w", err)
+	}
+	return nil
+}
+
+func preserveResetEnvironmentReferences(configPath string, runtime RuntimeConfig, primary, secrets map[string]interface{}) error {
+	merged, err := loadBaseConfigLayer(configPath, runtime)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("read reset configuration references: %w", err)
+	}
+	if _, _, _, err := loadConfigDropinLayers(configPath, merged, runtime); err != nil {
+		return fmt.Errorf("read reset configuration drop-ins: %w", err)
+	}
+	if err := mergeSecretsFile(merged, filepath.Join(filepath.Dir(configPath), "secrets.yml"), runtime); err != nil {
+		return fmt.Errorf("read reset secrets references: %w", err)
+	}
+	data, err := marshalYAML(merged)
+	if err != nil {
+		return fmt.Errorf("encode raw reset configuration: %w", err)
+	}
+	raw, err := decodeConfigMap(data)
+	if err != nil {
+		return fmt.Errorf("decode raw reset configuration: %w", err)
+	}
+	databaseSettings, ok := raw["db"].(map[string]interface{})
+	if !ok {
+		return nil
+	}
+	var preserve func(map[string]interface{}, []string)
+	preserve = func(values map[string]interface{}, prefix []string) {
+		for key, value := range values {
+			path := append(append([]string(nil), prefix...), key)
+			switch nested := value.(type) {
+			case map[string]interface{}:
+				preserve(nested, path)
+			case string:
+				if !strings.Contains(nested, "${") || !strings.Contains(nested, "}") {
+					continue
+				}
+				joined := strings.Join(append([]string{"db"}, path...), ".")
+				if _, exists := mapPathValue(secrets, joined); exists || isSecretSetting(joined) {
+					setPathValue(secrets, nested, append([]string{"db"}, path...)...)
+					deletePathValue(primary, append([]string{"db"}, path...)...)
+					continue
+				}
+				setPathValue(primary, nested, append([]string{"db"}, path...)...)
+			}
+		}
+	}
+	preserve(databaseSettings, nil)
+	return nil
+}
+
 func configSaveSnapshot(appConfig *AppConfig, description string) (map[string]interface{}, map[string]interface{}, error) {
 	data, err := marshalYAML(appConfig)
 	if err != nil {
@@ -82,7 +183,7 @@ func createFirstRunConfiguration(configPath string, changes map[string]interface
 	}
 	orderConfigPaths(keys)
 	for _, key := range keys {
-		if isSecretSetting(key) {
+		if isSecretSettingValue(key, storedSecrets) {
 			continue
 		}
 		if err := setYAMLPath(root, strings.Split(key, "."), mapValueNode(storedRoot, storedSecrets, key)); err != nil {
@@ -118,7 +219,7 @@ func prepareChangedConfigNodes(configPath string, changes map[string]interface{}
 		if file == "" {
 			file = configPath
 		}
-		if isSecretSetting(key) {
+		if isSecretSettingValue(key, storedSecrets) {
 			file = filepath.Join(filepath.Dir(configPath), "secrets.yml")
 		}
 		node, exists := files[file]
@@ -719,10 +820,18 @@ func isSecretSetting(path string) bool {
 	return len(extractSecretSettings(value)) > 0
 }
 
+func isSecretSettingValue(path string, secrets map[string]interface{}) bool {
+	if isSecretSetting(path) {
+		return true
+	}
+	_, exists := mapPathValue(secrets, path)
+	return exists
+}
+
 func writeSecretChanges(configDir string, changes map[string]interface{}, primary, secrets map[string]interface{}, openFiles map[string]*yaml.Node) error {
 	secretChanges := false
 	for key := range changes {
-		if isSecretSetting(key) {
+		if isSecretSettingValue(key, secrets) {
 			secretChanges = true
 			break
 		}
@@ -743,7 +852,7 @@ func writeSecretChanges(configDir string, changes map[string]interface{}, primar
 		}
 	}
 	for key := range changes {
-		if !isSecretSetting(key) {
+		if !isSecretSettingValue(key, secrets) {
 			continue
 		}
 		value := mapValueNode(primary, secrets, key)

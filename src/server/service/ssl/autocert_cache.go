@@ -89,14 +89,14 @@ func (c *managedACMECache) Get(ctx context.Context, key string) ([]byte, error) 
 	privateKey, err := os.ReadFile(keyPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return c.state.Get(ctx, key)
+			return nil, autocert.ErrCacheMiss
 		}
 		return nil, fmt.Errorf("read managed certificate key: %w", err)
 	}
 	certificate, err := os.ReadFile(certPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return c.state.Get(ctx, key)
+			return nil, autocert.ErrCacheMiss
 		}
 		return nil, fmt.Errorf("read managed certificate chain: %w", err)
 	}
@@ -187,7 +187,7 @@ func (c *managedACMECache) Delete(ctx context.Context, key string) error {
 			removeErr = errors.Join(removeErr, fmt.Errorf("remove managed certificate file: %w", err))
 		}
 	}
-	return errors.Join(removeErr, c.state.Delete(ctx, key))
+	return removeErr
 }
 
 func writePrivateFile(path string, data []byte) (retErr error) {

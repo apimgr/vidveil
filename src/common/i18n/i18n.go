@@ -324,6 +324,7 @@ func defaultEnglishErrorsTranslations() map[string]string {
 		"error.unauthorized":  "Unauthorized",
 		"error.forbidden":     "Access denied",
 		"error.rate_limited":  "Too many requests, please try again later",
+		"error.request_timeout": "Request timeout",
 		"error.invalid_input": "Invalid input",
 		"error.go_home":       "Go Home",
 		"error.go_back":       "Go Back",

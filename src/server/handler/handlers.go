@@ -2751,7 +2751,7 @@ func (h *SearchHandler) fillCoreHealthChecks(checks map[string]string) {
 func (h *SearchHandler) healthSnapshotStatus(data healthCheckSnapshotData) (string, int, []string, *maintenance.MaintenanceStatus) {
 	status, httpStatus := healthStatusFromChecksWithDatasets(data.checks, data.datasetKeys, data.criticalDataset)
 	degraded := h.healthDegradedReasons()
-	if status == "healthy" && (len(degraded) > 0 || h.configMigrationDegraded()) {
+	if status == "healthy" && len(degraded) > 0 {
 		status = "degraded"
 	}
 	maintenanceInfo, inMaintenance := h.currentMaintenanceStatus()
@@ -2835,14 +2835,7 @@ func (h *SearchHandler) healthDegradedReasons() []string {
 	if h.appConfig.SecretsUnreadable {
 		reasons = append(reasons, "secrets_unreadable")
 	}
-	if h.appConfig.ConfigConflict {
-		reasons = append(reasons, "config_conflict")
-	}
 	return reasons
-}
-
-func (h *SearchHandler) configMigrationDegraded() bool {
-	return h != nil && h.appConfig != nil && h.appConfig.ConfigMigrationDegraded
 }
 
 func (h *SearchHandler) currentHealthSnapshot() *healthResponseSnapshot {
@@ -3799,7 +3792,7 @@ func (h *SearchHandler) buildUncachedHealthData(r *http.Request) uncachedHealthD
 	}
 	data.status, data.httpStatus = healthStatusFromChecksWithDatasets(data.checks, datasetKeys, criticalDatasets)
 	data.degraded = h.healthDegradedReasons()
-	if data.status == "healthy" && (len(data.degraded) > 0 || h.configMigrationDegraded()) {
+	if data.status == "healthy" && len(data.degraded) > 0 {
 		data.status = "degraded"
 	}
 	var inMaintenance bool
@@ -3889,6 +3882,7 @@ type HealthzHTMLData struct {
 	ActiveNav       string
 	Query           string
 	HideThemeToggle bool
+	HideConsentBanner bool
 
 	// Shared partial compatibility (head.tmpl / footer.tmpl per AI.md PART 16) —
 	// these are flat top-level fields the shared head/footer partials read
@@ -5777,7 +5771,7 @@ func (h *SearchHandler) buildAPIHealthCheckState(r *http.Request) apiHealthCheck
 	state := h.collectAPIHealthChecks(r)
 	state.status, state.httpStatus = healthStatusFromChecksWithDatasets(state.checks, state.datasetKeys, state.criticalDatasets)
 	state.degraded = h.healthDegradedReasons()
-	if state.status == "healthy" && (len(state.degraded) > 0 || h.configMigrationDegraded()) {
+	if state.status == "healthy" && len(state.degraded) > 0 {
 		state.status = "degraded"
 	}
 	var inMaintenance bool
@@ -6171,13 +6165,56 @@ func (h *SearchHandler) RenderErrorPage(w http.ResponseWriter, r *http.Request, 
 		siteTitle = h.appConfig.Server.Branding.Title
 	}
 	data := map[string]interface{}{
-		"Code":      code,
-		"Title":     title,
-		"Message":   message,
-		"SiteTitle": siteTitle,
-		"Theme":     h.getRequestTheme(r),
+		"Code":              code,
+		"Title":             title,
+		"Message":           message,
+		"SiteTitle":         siteTitle,
+		"Theme":             h.getRequestTheme(r),
+		"HideConsentBanner": true,
+		"Announcements":     []BannerAnnouncement{},
+	}
+	if message == "CSRF token validation failed" {
+		data["CSRFRetry"] = true
+		data["BackURL"] = csrfErrorBackURL(r)
 	}
 	h.renderResponseStatus(w, r, "error", data, code)
+}
+
+func csrfErrorBackURL(r *http.Request) string {
+	if r == nil {
+		return "/"
+	}
+	fallback := safeLocalRedirect(r.URL.RequestURI())
+	referer, err := url.Parse(r.Referer())
+	if err != nil || referer.User != nil || referer.Host == "" {
+		return fallback
+	}
+	proto, _, _ := urlvar.GetURLVars(r)
+	requestOrigin, err := url.Parse(proto + "://" + urlvar.RequestHost(r))
+	if err != nil || !sameHTTPOrigin(referer, requestOrigin) {
+		return fallback
+	}
+	return safeLocalRedirect(referer.RequestURI())
+}
+
+func sameHTTPOrigin(left, right *url.URL) bool {
+	if left == nil || right == nil || !strings.EqualFold(left.Scheme, right.Scheme) ||
+		!strings.EqualFold(strings.TrimSuffix(left.Hostname(), "."), strings.TrimSuffix(right.Hostname(), ".")) {
+		return false
+	}
+	effectivePort := func(value *url.URL) string {
+		if value.Port() != "" {
+			return value.Port()
+		}
+		if strings.EqualFold(value.Scheme, "https") {
+			return "443"
+		}
+		if strings.EqualFold(value.Scheme, "http") {
+			return "80"
+		}
+		return ""
+	}
+	return effectivePort(left) != "" && effectivePort(left) == effectivePort(right)
 }
 
 // NotFoundHandler handles 404 errors per AI.md PART 30
@@ -6262,6 +6299,7 @@ func mergeTemplateFuncMaps(groups ...template.FuncMap) template.FuncMap {
 
 func pageTemplateCoreFuncs(locale string) template.FuncMap {
 	return template.FuncMap{
+		"csrfField": csrfField,
 		"dict": func(values ...interface{}) map[string]interface{} {
 			result := make(map[string]interface{})
 			for i := 0; i+1 < len(values); i += 2 {
@@ -6276,6 +6314,14 @@ func pageTemplateCoreFuncs(locale string) template.FuncMap {
 		"count": func(value int) string { return humanformat.Count(int64(value), locale) },
 		"tf":    func(key string, args ...interface{}) string { return i18n.TranslateFormat(locale, key, args...) },
 	}
+}
+
+func csrfField(value interface{}) template.HTML {
+	token, ok := value.(string)
+	if !ok || token == "" {
+		return ""
+	}
+	return template.HTML(`<input type="hidden" name="csrf_token" value="` + template.HTMLEscapeString(token) + `">`)
 }
 
 func (h *SearchHandler) pageTemplateRequestFuncs(r *http.Request) template.FuncMap {
@@ -6439,6 +6485,9 @@ func (h *SearchHandler) preparePageBrandingData(r *http.Request, data map[string
 }
 
 func (h *SearchHandler) renderTemplate(w http.ResponseWriter, r *http.Request, name string, data map[string]interface{}) {
+	if !strings.Contains(strings.ToLower(w.Header().Get("Cache-Control")), "no-store") {
+		w.Header().Set("Cache-Control", "no-store")
+	}
 	r = withOperatorConfig(r, h.appConfig)
 	if data == nil {
 		data = make(map[string]interface{})
@@ -6472,7 +6521,8 @@ func (h *SearchHandler) renderTemplate(w http.ResponseWriter, r *http.Request, n
 }
 
 func (h *SearchHandler) preparePageRenderData(w http.ResponseWriter, r *http.Request, name string, data map[string]interface{}) (*http.Request, string, string, string, bool) {
-	data["HideThemeToggle"] = name == "preferences"
+	data["HideThemeToggle"] = name == "preferences" ||
+		((name == "error" || name == "nojs/error") && data["CSRFRetry"] == true)
 	// Ensure required fields for nav.tmpl
 	if data["ActiveNav"] == nil {
 		data["ActiveNav"] = name

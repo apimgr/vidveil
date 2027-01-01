@@ -1265,8 +1265,8 @@ const (
 	TimeoutWrite = 10 * time.Second
 	// TimeoutBulk for bulk operations
 	TimeoutBulk = 60 * time.Second
-	// TimeoutMigration for schema changes
-	TimeoutMigration = 5 * time.Minute
+	// TimeoutSchema for schema creation
+	TimeoutSchema = 5 * time.Minute
 	// TimeoutReport for aggregation reports
 	TimeoutReport = 2 * time.Minute
 	// TimeoutTransaction is default transaction timeout

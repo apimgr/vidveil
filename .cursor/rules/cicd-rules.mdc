@@ -7,7 +7,7 @@ alwaysApply: true
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 23215274371a52467bc016e87a420fdd5d00d4eca2374925a8a4f2827c4f027b on 2026-12-29. -->
+<!-- Refreshed against AI.md SHA-256 9ea151a9efc5e657db68885e5860faeadd3412b82b51b0c4fa3eac1e66b4b777 on 2026-12-31. -->
 
 ## CRITICAL - NEVER DO
 - Use Makefile targets in workflows or weaken a provider’s tests, coverage, security, build, or release gates.
@@ -41,7 +41,7 @@ alwaysApply: true
 - Filter markdown-only/documentation-only branch events while retaining weekly full-history security scans and scheduled/tag-triggered work.
 - For GitLab and Jenkins, mark markdown-only commits `[skip ci]`; never add that marker on GitHub, Gitea, or Forgejo because GitHub's `docs.yml` must still build documentation changes.
 - Build the `:devel` container only in the Docker pipeline; standalone devel workflows publish rolling platform-binary artifacts.
-- Remove the exact disposable run directory at job completion; do not leave caches or generated outputs in the checkout.
+- Restore ownership of host-mounted files written by containers before cleanup. Keep failed API snapshot candidates in their run directory; remove other exact disposable run directories. Scripts already inside a toolchain container run tools directly, while jobs that need Docker use host runners.
 - Beta tags use the current UTC timestamp form `YYYYMMDDHHMMSS-beta` or semantic-version form `MAJOR.MINOR.PATCH-beta`; apply the current AI.md version and release rules to every provider.
 - Gitea/Forgejo beta jobs expose both version and validated tag outputs; release notes and publishing use `needs.version.outputs.tag`.
 - GitLab beta and devel releases stage and link all eight server binaries, all eight standard CLI binaries, and all six GUI binaries.

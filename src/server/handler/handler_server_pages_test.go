@@ -478,6 +478,7 @@ func TestFavoritesPageUsesSharedShellAndLinksToDedicatedImport(t *testing.T) {
 				"Title":                "Favorites",
 				"Theme":                "dark",
 				"Favorites":            []Favorite{{ID: 1, URL: "https://example.test/video", Title: "Saved video", Thumbnail: "https://cdn.youporn.com/thumb.jpg", PreviewURL: "https://cdn.youporn.com/preview.mp4"}},
+				"HasOwner":             true,
 				"CSRFToken":            "csrf-test-token",
 				"JavaScriptComponents": []string{"video-previews"},
 			})
@@ -523,6 +524,25 @@ func TestFavoritesPageUsesSharedShellAndLinksToDedicatedImport(t *testing.T) {
 	}
 }
 
+func TestFavoritesPageHidesExportWithoutOwner(t *testing.T) {
+	setRealTemplatesFS(t)
+	h := &SearchHandler{appConfig: config.DefaultAppConfig()}
+	request := httptest.NewRequest(http.MethodGet, "/favorites", nil)
+	request.Header.Set("User-Agent", "Mozilla/5.0")
+	response := httptest.NewRecorder()
+	h.renderResponse(response, request, "favorites", map[string]interface{}{
+		"Title":     "Favorites",
+		"Favorites": []Favorite{},
+		"HasOwner":  false,
+	})
+	if response.Code != http.StatusOK {
+		t.Fatalf("render favorites without owner: status=%d body=%s", response.Code, response.Body.String())
+	}
+	if strings.Contains(response.Body.String(), `href="/favorites/export"`) {
+		t.Fatal("favorites page exposes an export action without an owner token")
+	}
+}
+
 func TestFavoritesImportPageRendersPasteAndFileFormsInLTRAndRTL(t *testing.T) {
 	setRealTemplatesFS(t)
 	h := &SearchHandler{appConfig: config.DefaultAppConfig()}
@@ -537,11 +557,15 @@ func TestFavoritesImportPageRendersPasteAndFileFormsInLTRAndRTL(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			request := httptest.NewRequest(http.MethodGet, "/favorites/import?lang="+test.lang, nil)
+			request = request.WithContext(context.WithValue(request.Context(), CSRFTokenKey, "csrf-test-token"))
 			request.Header.Set("User-Agent", test.userAgent)
 			response := httptest.NewRecorder()
 			h.FavoritesImportPage(response, request)
 			if response.Code != http.StatusOK {
 				t.Fatalf("render import page: status=%d body=%s", response.Code, response.Body.String())
+			}
+			if !strings.Contains(response.Header().Get("Cache-Control"), "no-store") {
+				t.Fatalf("render import page Cache-Control = %q, want no-store", response.Header().Get("Cache-Control"))
 			}
 			body := response.Body.String()
 			for _, want := range []string{

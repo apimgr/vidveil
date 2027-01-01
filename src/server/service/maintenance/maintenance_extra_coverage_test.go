@@ -276,7 +276,7 @@ func TestBackupRestoresConfiguredSyslogTLSFilesWithoutIncludeSSL(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := os.MkdirAll(filepath.Join(m.paths.Config, "yaml.d"), 0700); err != nil {
+	if err := os.MkdirAll(filepath.Join(m.paths.Config, "server.d"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	serverConfig := "server:\n  port: 8080\n  cache:\n    tls_ca: collector/cache-ca.pem\n    tls_cert: collector/cache-cert.pem\n    tls_key: collector/cache-key.pem\n"
@@ -284,7 +284,7 @@ func TestBackupRestoresConfiguredSyslogTLSFilesWithoutIncludeSSL(t *testing.T) {
 		t.Fatal(err)
 	}
 	logs := "server:\n  logs:\n    remote:\n      syslog:\n        tls:\n          ca_file: collector/ca.pem\n          client_cert_file: collector/client.pem\n          client_key_file: collector/client.key\n"
-	if err := os.WriteFile(filepath.Join(m.paths.Config, "yaml.d", "logs.yml"), []byte(logs), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(m.paths.Config, "server.d", "logs.yml"), []byte(logs), 0600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -447,7 +447,7 @@ func TestConfiguredSyslogTLSRejectsPathsOutsideConfigRoot(t *testing.T) {
 	if err := os.MkdirAll(m.paths.SSL, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(filepath.Join(m.paths.Config, "yaml.d"), 0700); err != nil {
+	if err := os.MkdirAll(filepath.Join(m.paths.Config, "server.d"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(m.paths.Config, "server.yml"), []byte("server:\n  port: 8080\n"), 0600); err != nil {
@@ -458,7 +458,7 @@ func TestConfiguredSyslogTLSRejectsPathsOutsideConfigRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	logs := fmt.Sprintf("server:\n  logs:\n    remote:\n      syslog:\n        tls:\n          ca_file: %q\n", outside)
-	if err := os.WriteFile(filepath.Join(m.paths.Config, "yaml.d", "logs.yml"), []byte(logs), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(m.paths.Config, "server.d", "logs.yml"), []byte(logs), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := m.configuredSyslogTLSFiles(); err == nil {

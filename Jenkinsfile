@@ -95,7 +95,9 @@ pipeline {
             steps {
                 sh '''
                     docker run --rm --no-healthcheck \
+                        --user "$(id -u):$(id -g)" \
                         --name "${PROJECT_NAME}-specgen-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
+                        --user "$(id -u):$(id -g)" \
                         -v ${WORKSPACE}:/app \
                         -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
                         -v ${GO_BUILD}:/usr/local/share/go/cache \
@@ -121,6 +123,7 @@ pipeline {
                     steps {
                         sh '''
                             docker run --rm --no-healthcheck \
+                                --user "$(id -u):$(id -g)" \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v ${WORKSPACE}:/app \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -146,6 +149,7 @@ pipeline {
                     steps {
                         sh '''
                             docker run --rm --no-healthcheck \
+                                --user "$(id -u):$(id -g)" \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v ${WORKSPACE}:/app \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -171,6 +175,7 @@ pipeline {
                     steps {
                         sh '''
                             docker run --rm --no-healthcheck \
+                                --user "$(id -u):$(id -g)" \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v ${WORKSPACE}:/app \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -196,6 +201,7 @@ pipeline {
                     steps {
                         sh '''
                             docker run --rm --no-healthcheck \
+                                --user "$(id -u):$(id -g)" \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v ${WORKSPACE}:/app \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -221,6 +227,7 @@ pipeline {
                     steps {
                         sh '''
                             docker run --rm --no-healthcheck \
+                                --user "$(id -u):$(id -g)" \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v ${WORKSPACE}:/app \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -246,6 +253,7 @@ pipeline {
                     steps {
                         sh '''
                             docker run --rm --no-healthcheck \
+                                --user "$(id -u):$(id -g)" \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v ${WORKSPACE}:/app \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -271,6 +279,7 @@ pipeline {
                     steps {
                         sh '''
                             docker run --rm --no-healthcheck \
+                                --user "$(id -u):$(id -g)" \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v ${WORKSPACE}:/app \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -296,6 +305,7 @@ pipeline {
                     steps {
                         sh '''
                             docker run --rm --no-healthcheck \
+                                --user "$(id -u):$(id -g)" \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v ${WORKSPACE}:/app \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -332,6 +342,7 @@ pipeline {
                     steps {
                         sh '''
                             docker run --rm --no-healthcheck \
+                                --user "$(id -u):$(id -g)" \
                                 --name "${PROJECT_NAME}-cli-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v ${WORKSPACE}:/app \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -357,6 +368,7 @@ pipeline {
                     steps {
                         sh '''
                             docker run --rm --no-healthcheck \
+                                --user "$(id -u):$(id -g)" \
                                 --name "${PROJECT_NAME}-cli-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v ${WORKSPACE}:/app \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -382,6 +394,7 @@ pipeline {
                     steps {
                         sh '''
                             docker run --rm --no-healthcheck \
+                                --user "$(id -u):$(id -g)" \
                                 --name "${PROJECT_NAME}-cli-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v ${WORKSPACE}:/app \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -407,6 +420,7 @@ pipeline {
                     steps {
                         sh '''
                             docker run --rm --no-healthcheck \
+                                --user "$(id -u):$(id -g)" \
                                 --name "${PROJECT_NAME}-cli-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v ${WORKSPACE}:/app \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -432,6 +446,7 @@ pipeline {
                     steps {
                         sh '''
                             docker run --rm --no-healthcheck \
+                                --user "$(id -u):$(id -g)" \
                                 --name "${PROJECT_NAME}-cli-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v ${WORKSPACE}:/app \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -457,6 +472,7 @@ pipeline {
                     steps {
                         sh '''
                             docker run --rm --no-healthcheck \
+                                --user "$(id -u):$(id -g)" \
                                 --name "${PROJECT_NAME}-cli-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v ${WORKSPACE}:/app \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -482,6 +498,7 @@ pipeline {
                     steps {
                         sh '''
                             docker run --rm --no-healthcheck \
+                                --user "$(id -u):$(id -g)" \
                                 --name "${PROJECT_NAME}-cli-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v ${WORKSPACE}:/app \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -507,6 +524,7 @@ pipeline {
                     steps {
                         sh '''
                             docker run --rm --no-healthcheck \
+                                --user "$(id -u):$(id -g)" \
                                 --name "${PROJECT_NAME}-cli-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v ${WORKSPACE}:/app \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -553,6 +571,7 @@ pipeline {
                         def binary = "${PROJECT_NAME}-cli-gui-${target.os}-${target.arch}${target.ext}"
                         sh """
                             docker run --rm --no-healthcheck \
+                                --user "$(id -u):$(id -g)" \
                                 --name "${PROJECT_NAME}-gui-${target.os}-${target.arch}-\$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v ${WORKSPACE}:/app \
                                 -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
@@ -579,6 +598,7 @@ pipeline {
             steps {
                 sh '''
                     docker run --rm --no-healthcheck \
+                        --user "$(id -u):$(id -g)" \
                         --name "${PROJECT_NAME}-lint-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                         -v ${WORKSPACE}:/app \
                         -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -596,6 +616,7 @@ pipeline {
             steps {
                 sh '''
                     docker run --rm --no-healthcheck \
+                        --user "$(id -u):$(id -g)" \
                         --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                         -v ${WORKSPACE}:/app \
                         -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -685,6 +706,7 @@ pipeline {
                     steps {
                         sh '''
                             docker run --rm --no-healthcheck \
+                                --user "$(id -u):$(id -g)" \
                                 --name "${PROJECT_NAME}-licenses-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v ${WORKSPACE}:/app \
                                 -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
@@ -700,6 +722,7 @@ pipeline {
                     steps {
                         sh '''
                             docker run --rm --no-healthcheck \
+                                --user "$(id -u):$(id -g)" \
                                 --name "${PROJECT_NAME}-vuln-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v ${WORKSPACE}:/app \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -718,7 +741,7 @@ pipeline {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker build -t local/scan-target:ci -f docker/Dockerfile .
+                            docker build --pull --no-cache -t local/scan-target:ci -f docker/Dockerfile .
                             docker run --rm --no-healthcheck \
                                 --name "${PROJECT_NAME}-trivy-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v /var/run/docker.sock:/var/run/docker.sock \
@@ -777,6 +800,7 @@ pipeline {
                 sh 'tar -czf ${RELDIR}/${PROJECT_NAME}-${VERSION}-source.tar.gz --exclude=.git --exclude=.github --exclude=.gitea --exclude=.forgejo --exclude=binaries --exclude=releases --exclude=*.tar.gz .'
                 sh '''
                     docker run --rm --no-healthcheck \
+                        --user "$(id -u):$(id -g)" \
                         --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                         -v ${WORKSPACE}:/app \
                         -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
@@ -843,6 +867,7 @@ pipeline {
                 sh 'tar -czf ${RELDIR}/${PROJECT_NAME}-${VERSION}-source.tar.gz --exclude=.git --exclude=.github --exclude=.gitea --exclude=.forgejo --exclude=binaries --exclude=releases --exclude=*.tar.gz .'
                 sh '''
                     docker run --rm --no-healthcheck \
+                        --user "$(id -u):$(id -g)" \
                         --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                         -v ${WORKSPACE}:/app \
                         -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
@@ -913,6 +938,7 @@ pipeline {
                 sh 'tar -czf ${RELDIR}/${PROJECT_NAME}-${VERSION}-source.tar.gz --exclude=.git --exclude=.github --exclude=.gitea --exclude=.forgejo --exclude=binaries --exclude=releases --exclude=*.tar.gz .'
                 sh '''
                     docker run --rm --no-healthcheck \
+                        --user "$(id -u):$(id -g)" \
                         --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                         -v ${WORKSPACE}:/app \
                         -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
@@ -1119,8 +1145,7 @@ pipeline {
 
     post {
         always {
-            sh 'if [ -n "${RUN_DIR}" ] && [ -d "${RUN_DIR}" ]; then rm -r -- "${RUN_DIR}"; fi'
-            sh 'if [ -n "${PROJECT_TMP_DIR}" ] && [ -d "${PROJECT_TMP_DIR}/go/release" ]; then rm -r -- "${PROJECT_TMP_DIR}/go/release"; fi'
+            sh 'bash tests/cleanup-ci-run.sh'
             cleanWs()
         }
     }

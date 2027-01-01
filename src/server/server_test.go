@@ -52,10 +52,10 @@ func TestParseBodySize_Empty(t *testing.T) {
 	}
 }
 
-// TestParseBodySize_Bytes verifies bare number returns the value directly.
-func TestParseBodySize_Bytes(t *testing.T) {
-	if got := parseBodySize("512", 0); got != 512 {
-		t.Errorf("parseBodySize('512', 0) = %d, want 512", got)
+// TestParseBodySize_RequiresUnit verifies bare numbers use the fallback.
+func TestParseBodySize_RequiresUnit(t *testing.T) {
+	if got := parseBodySize("512", 99); got != 99 {
+		t.Errorf("parseBodySize('512', 99) = %d, want 99", got)
 	}
 }
 
@@ -304,6 +304,9 @@ func TestSecFetchValidation_CrossSitePostBlocked(t *testing.T) {
 
 	if rr.Code != http.StatusForbidden {
 		t.Errorf("secFetchValidationMiddleware cross-site POST: status = %d, want 403", rr.Code)
+	}
+	if !strings.Contains(rr.Body.String(), `"error": "CSRF_FAILED"`) {
+		t.Errorf("secFetchValidationMiddleware cross-site POST response = %q, want CSRF_FAILED", rr.Body.String())
 	}
 }
 

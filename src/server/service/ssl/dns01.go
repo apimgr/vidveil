@@ -47,8 +47,8 @@ func (u *legoUser) GetRegistration() *registration.Resource { return u.registrat
 func (u *legoUser) GetPrivateKey() crypto.PrivateKey        { return u.key }
 
 // requestDNS01 requests a Let's Encrypt certificate using DNS-01 challenge via lego.
-// Provider and credentials come from server.ssl.letsencrypt.dns_provider and
-// server.ssl.letsencrypt.dns_credentials.
+// Provider and credentials come from ssl.letsencrypt.dns.provider and
+// ssl.letsencrypt.dns.credentials.
 func (m *SSLManager) requestDNS01(domain string) error {
 	providerType := m.appConfig.Server.SSL.LetsEncrypt.DNSProvider
 	if providerType == "" {

@@ -289,7 +289,7 @@ func TestNoJSFavoritesFlow(t *testing.T) {
 	}
 	var csrf string
 	for _, cookie := range client.Jar.Cookies(baseURL) {
-		if cookie.Name == "csrf_token" {
+		if cookie.Name == "vidveil_csrf" {
 			csrf = cookie.Value
 		}
 	}

@@ -171,13 +171,7 @@ jobs:
           path: ${{ env.PROJECT_TMP_DIR }}/go/release/${{ env.PROJECT_NAME }}-cli-gui-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
       - name: Remove build run directory
         if: always()
-        run: |
-          if [ -n "$RUN_DIR" ] && [ -d "$RUN_DIR" ]; then
-            rm -r -- "$RUN_DIR"
-          fi
-          if [ -n "$PROJECT_TMP_DIR" ] && [ -d "$PROJECT_TMP_DIR/go/release" ]; then
-            rm -r -- "$PROJECT_TMP_DIR/go/release"
-          fi
+        run: bash tests/cleanup-ci-run.sh
 
 
   release:

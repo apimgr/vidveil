@@ -195,13 +195,7 @@ jobs:
           path: binaries/${{ env.PROJECT_NAME }}-cli-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
       - name: Remove this job run directory
         if: always()
-        run: |
-          if [ -n "$RUN_DIR" ] && [ -d "$RUN_DIR" ]; then
-            rm -r -- "$RUN_DIR"
-          fi
-          if [ -n "$PROJECT_TMP_DIR" ] && [ -d "$PROJECT_TMP_DIR/go/release" ]; then
-            rm -r -- "$PROJECT_TMP_DIR/go/release"
-          fi
+        run: bash tests/cleanup-ci-run.sh
   release:
     needs: [version, build]
     runs-on: ubuntu-26.04
@@ -296,10 +290,4 @@ jobs:
           body: "Devel build: ${{ env.VERSION }}"
       - name: Remove this job run directory
         if: always()
-        run: |
-          if [ -n "$RUN_DIR" ] && [ -d "$RUN_DIR" ]; then
-            rm -r -- "$RUN_DIR"
-          fi
-          if [ -n "$PROJECT_TMP_DIR" ] && [ -d "$PROJECT_TMP_DIR/go/release" ]; then
-            rm -r -- "$PROJECT_TMP_DIR/go/release"
-          fi
+        run: bash tests/cleanup-ci-run.sh

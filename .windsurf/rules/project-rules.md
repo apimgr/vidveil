@@ -7,7 +7,7 @@ description: "Project Rules (PART 2, 3, 4)"
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 23215274371a52467bc016e87a420fdd5d00d4eca2374925a8a4f2827c4f027b on 2026-12-29. -->
+<!-- Refreshed against AI.md SHA-256 9ea151a9efc5e657db68885e5860faeadd3412b82b51b0c4fa3eac1e66b4b777 on 2026-12-31. -->
 
 ## CRITICAL - NEVER DO
 - Add code dependencies blocked by the default license scanner without the documented IDEA.md exception and compatibility review; attribution alone is not permission.
@@ -24,7 +24,8 @@ description: "Project Rules (PART 2, 3, 4)"
 - Support Linux, macOS, Windows, and FreeBSD on amd64 and arm64.
 - Keep the service single-instance; one selected remote database may be libSQL, PostgreSQL, MySQL/MariaDB, or MSSQL.
 - Include the prescribed pure-Go remote SQL drivers and their license notices: pgx for PostgreSQL, go-sql-driver/mysql for MySQL/MariaDB, and go-mssqldb for MSSQL.
-- Keep LICENSE.md dependency and embedded-data provenance current.
+- Record origin, terms, attribution, and per-record provenance for bundled licensed third-party works. Owner-supplied copied or exported web content, test fixtures, and sample data need no provenance, permission check, ownership question, or `source` key.
+- Embed the whole `src/data/` tree, including JSON, text, Markdown, man pages, CSV, YAML, and other non-executable data files.
 - Set `mkdocs.yml` `site_url`, the README docs badge, public footer link, and generated systemd `Documentation=` line to the same canonical docs URL that answers; omit optional links only when no canonical destination is available.
 - Keep generated local binaries and release outputs outside the checkout under `$PROJECT_TMP_DIR/go/{bin,release}/`.
 

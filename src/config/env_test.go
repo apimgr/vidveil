@@ -21,7 +21,6 @@ func TestFirstRunEnvironmentIsSeededAndThenIgnored(t *testing.T) {
 	t.Setenv("SMTP_FROM_NAME", "First Run Mailer")
 	t.Setenv("SMTP_FROM_EMAIL", "first-mailer@example.test")
 	t.Setenv("DATABASE_URL", "libsql://db.invalid?authToken=database-credential")
-	t.Setenv("DATABASE_DRIVER", "libsql")
 	t.Setenv("DB_TYPE", "")
 	t.Setenv("DB_HOST", "")
 	t.Setenv("DB_TOKEN", "")
@@ -78,13 +77,16 @@ func TestFirstRunEnvironmentIsSeededAndThenIgnored(t *testing.T) {
 	if !strings.Contains(string(serverData), "First Run Name") || !strings.Contains(string(serverData), "First Run Tagline") {
 		t.Fatal("first-run branding values were not persisted in server.yml")
 	}
-	for _, key := range []string{"smtp_host: relay.first.example.test", "smtp_port: 2525", "smtp_username: smtp-first-user", "smtp_tls: starttls", "from_name: First Run Mailer", "from_email: first-mailer@example.test"} {
+	for _, key := range []string{"host: relay.first.example.test", "port: 2525", "user: smtp-first-user", "mode: starttls", "name: First Run Mailer", "address: first-mailer@example.test"} {
 		if !strings.Contains(string(serverData), key) {
 			t.Errorf("server.yml is missing canonical first-run key %q", key)
 		}
 	}
-	if strings.Contains(string(serverData), "\n        smtp:\n") {
-		t.Fatal("first-run SMTP settings used the retired nested smtp mapping")
+	if !strings.Contains(string(serverData), "smtp:") {
+		t.Fatalf("first-run SMTP settings are missing canonical nested mappings:\n%s", serverData)
+	}
+	if !email.Events.BackupFailed || !email.Events.SecurityAlert || !email.Events.UpdateStaged {
+		t.Fatalf("default notification events were not retained: %+v", email.Events)
 	}
 	if _, err := os.Stat(filepath.Join(configDir, "server.d")); !os.IsNotExist(err) {
 		t.Fatalf("first run created a drop-in directory: %v", err)
@@ -100,7 +102,6 @@ func TestFirstRunEnvironmentIsSeededAndThenIgnored(t *testing.T) {
 	t.Setenv("SMTP_FROM_NAME", "Changed Mailer")
 	t.Setenv("SMTP_FROM_EMAIL", "changed-mailer@example.test")
 	t.Setenv("DATABASE_URL", "libsql://other.invalid?authToken=changed")
-	t.Setenv("DATABASE_DRIVER", "sqlite")
 	t.Setenv("CACHE_URL", "redis://other.invalid:6379/1")
 	t.Setenv("I2P_ENABLED", "no")
 	portOverride := "64000"
@@ -119,7 +120,7 @@ func TestFirstRunEnvironmentIsSeededAndThenIgnored(t *testing.T) {
 	if loadErr != nil {
 		t.Fatalf("reload persisted config: %v", loadErr)
 	}
-	for _, variable := range []string{"DATABASE_URL", "DATABASE_DRIVER", "CACHE_URL"} {
+	for _, variable := range []string{"DATABASE_URL", "CACHE_URL"} {
 		if !strings.Contains(warnings, variable) {
 			t.Errorf("changed init-only environment warning %q missing %s", warnings, variable)
 		}
@@ -151,7 +152,7 @@ func TestFirstRunEnvironmentIsSeededAndThenIgnored(t *testing.T) {
 }
 
 func TestDBHostWithoutDriverIsRejectedInsteadOfSelectingLibSQL(t *testing.T) {
-	for _, name := range []string{"DATABASE_URL", "DATABASE_DRIVER", "DB_TYPE", "DB_PORT", "DB_NAME", "DB_USER", "DB_PASSWORD", "DB_TOKEN"} {
+	for _, name := range []string{"DATABASE_URL", "DB_TYPE", "DB_PORT", "DB_NAME", "DB_USER", "DB_PASSWORD", "DB_TOKEN"} {
 		t.Setenv(name, "")
 	}
 	t.Setenv("DB_HOST", "database.internal")
@@ -172,7 +173,7 @@ func TestDBHostWithoutDriverIsRejectedInsteadOfSelectingLibSQL(t *testing.T) {
 }
 
 func TestSQLiteDBHostMustBeAbsoluteOrFileURL(t *testing.T) {
-	for _, name := range []string{"DATABASE_URL", "DATABASE_DRIVER", "DB_TYPE", "DB_HOST", "DB_PORT", "DB_NAME", "DB_USER", "DB_PASSWORD", "DB_TOKEN"} {
+	for _, name := range []string{"DATABASE_URL", "DB_TYPE", "DB_HOST", "DB_PORT", "DB_NAME", "DB_USER", "DB_PASSWORD", "DB_TOKEN"} {
 		t.Setenv(name, "")
 	}
 	t.Setenv("DB_TYPE", "sqlite")
@@ -190,27 +191,6 @@ func TestSQLiteDBHostMustBeAbsoluteOrFileURL(t *testing.T) {
 	}
 	if strings.Contains(diagnostics, "server.db") {
 		t.Fatalf("DB_HOST diagnostic exposed or substituted the value: %q", diagnostics)
-	}
-}
-
-func TestDatabaseURLConflictWarningNamesDeprecatedDriverAlias(t *testing.T) {
-	t.Setenv("DATABASE_URL", "post"+"gres://db.example.test/media")
-	t.Setenv("DB_TYPE", "")
-	t.Setenv("DATABASE_DRIVER", "mssql")
-	for _, name := range []string{"DB_HOST", "DB_PORT", "DB_NAME", "DB_USER", "DB_PASSWORD", "DB_TOKEN"} {
-		t.Setenv(name, "")
-	}
-
-	cfg := DefaultAppConfig()
-	warnings, err := captureConfigWarnings(t, func() { seedFirstRunEnvironment(cfg) })
-	if err != nil {
-		t.Fatalf("capture database driver warning: %v", err)
-	}
-	if cfg.Server.Database.Driver != "postgres" {
-		t.Fatalf("DATABASE_URL driver = %q, want postgres", cfg.Server.Database.Driver)
-	}
-	if !strings.Contains(warnings, "DATABASE_DRIVER") || strings.Contains(warnings, "DB_TYPE is ignored") {
-		t.Fatalf("driver conflict warning does not identify the ignored alias: %q", warnings)
 	}
 }
 
@@ -334,7 +314,7 @@ func TestFirstRunNativeDatabasePasswordIsStoredInSecrets(t *testing.T) {
 	dataDir := t.TempDir()
 	connection := "Server=db.example.test;Database=media;User Id=vidveil;Pass" + "word={secret;with;semicolons};Encrypt=True"
 	t.Setenv("DATABASE_URL", connection)
-	for _, name := range []string{"DATABASE_DRIVER", "DB_TYPE", "DB_HOST", "DB_TOKEN", "DB_PORT", "DB_NAME", "DB_USER", "DB_PASSWORD"} {
+	for _, name := range []string{"DB_TYPE", "DB_HOST", "DB_TOKEN", "DB_PORT", "DB_NAME", "DB_USER", "DB_PASSWORD"} {
 		t.Setenv(name, "")
 	}
 	t.Setenv("CACHE_URL", "")
@@ -358,7 +338,7 @@ func TestFirstRunNativeDatabasePasswordIsStoredInSecrets(t *testing.T) {
 		t.Fatalf("read secrets config: %v", err)
 	}
 	if strings.Contains(string(serverData), "secret;with;semicolons") || !strings.Contains(string(secretsData), "secret;with;semicolons") {
-		t.Fatal("native connection password was not stored exclusively in secrets.yml")
+		t.Fatalf("native connection password storage mismatch: server_contains=%t secrets_contains=%t", strings.Contains(string(serverData), "secret;with;semicolons"), strings.Contains(string(secretsData), "secret;with;semicolons"))
 	}
 }
 
@@ -366,7 +346,7 @@ func TestFirstRunRemoteDatabaseFieldsAreSeededIntoPrivateSecrets(t *testing.T) {
 	configDir := t.TempDir()
 	dataDir := t.TempDir()
 	for name, value := range map[string]string{
-		"DATABASE_URL": "", "DATABASE_DRIVER": "", "DB_TYPE": "postgres",
+		"DATABASE_URL": "", "DB_TYPE": "postgres",
 		"DB_HOST": "db.example.test", "DB_PORT": "5544", "DB_NAME": "media",
 		"DB_USER": "app-user", "DB_PASSWORD": "db-password-secret", "DB_TOKEN": "",
 	} {
@@ -397,7 +377,6 @@ func TestFirstRunDatabaseSeparateSettingsAndUnixCacheURL(t *testing.T) {
 	configDir := t.TempDir()
 	dataDir := t.TempDir()
 	t.Setenv("DATABASE_URL", "")
-	t.Setenv("DATABASE_DRIVER", "")
 	t.Setenv("DB_TYPE", "libsql")
 	t.Setenv("DB_HOST", "db.invalid")
 	t.Setenv("DB_TOKEN", "private-token")
@@ -436,7 +415,7 @@ func TestFirstRunRejectedDatabaseURLDoesNotSelectSQLite(t *testing.T) {
 	configDir := t.TempDir()
 	dataDir := t.TempDir()
 	t.Setenv("DATABASE_URL", "jdbc:sqlserver:"+"//db.invalid;databaseName=vidveil")
-	for _, name := range []string{"DATABASE_DRIVER", "DB_TYPE", "DB_HOST", "DB_TOKEN", "DB_PORT", "DB_NAME", "DB_USER", "DB_PASSWORD"} {
+	for _, name := range []string{"DB_TYPE", "DB_HOST", "DB_TOKEN", "DB_PORT", "DB_NAME", "DB_USER", "DB_PASSWORD"} {
 		t.Setenv(name, "")
 	}
 	t.Setenv("CACHE_URL", "")
@@ -472,7 +451,7 @@ func TestFirstRunRejectedDatabaseURLDoesNotSelectSQLite(t *testing.T) {
 func TestFirstRunCacheSeparateSettings(t *testing.T) {
 	configDir := t.TempDir()
 	dataDir := t.TempDir()
-	for _, name := range []string{"DATABASE_URL", "DATABASE_DRIVER", "DB_TYPE", "DB_HOST", "DB_TOKEN", "DB_PORT", "DB_NAME", "DB_USER", "DB_PASSWORD", "CACHE_URL"} {
+	for _, name := range []string{"DATABASE_URL", "DB_TYPE", "DB_HOST", "DB_TOKEN", "DB_PORT", "DB_NAME", "DB_USER", "DB_PASSWORD", "CACHE_URL"} {
 		t.Setenv(name, "")
 	}
 	t.Setenv("CACHE_TYPE", "redis")
@@ -502,7 +481,7 @@ func TestFirstRunCacheSeparateSettings(t *testing.T) {
 func TestFirstRunCacheUnixSocketHostRetainsCredentialsAndDatabase(t *testing.T) {
 	configDir := t.TempDir()
 	dataDir := t.TempDir()
-	for _, name := range []string{"DATABASE_URL", "DATABASE_DRIVER", "DB_TYPE", "DB_HOST", "DB_TOKEN", "DB_PORT", "DB_NAME", "DB_USER", "DB_PASSWORD", "CACHE_URL", "CACHE_TYPE"} {
+	for _, name := range []string{"DATABASE_URL", "DB_TYPE", "DB_HOST", "DB_TOKEN", "DB_PORT", "DB_NAME", "DB_USER", "DB_PASSWORD", "CACHE_URL", "CACHE_TYPE"} {
 		t.Setenv(name, "")
 	}
 	t.Setenv("CACHE_HOST", "unix:///run/valkey/valkey.sock")

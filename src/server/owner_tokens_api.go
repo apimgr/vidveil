@@ -192,7 +192,7 @@ func (s *Server) redirectOwnerTokenReveal(w http.ResponseWriter, r *http.Request
 }
 
 func (s *Server) redirectOwnerTokenRevealTo(w http.ResponseWriter, r *http.Request, id string, primary bool, notice, targetPath string) {
-	if s.secretsMgr == nil || s.migrationMgr == nil || s.migrationMgr.GetAppDatabase() == nil {
+	if s.secretsMgr == nil || s.schemaMgr == nil || s.schemaMgr.GetAppDatabase() == nil {
 		http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.server"), http.StatusServiceUnavailable)
 		return
 	}
@@ -259,7 +259,7 @@ func (s *Server) ownerTokenRevealMiddlewareFor(targetPath string) func(http.Hand
 }
 
 func (s *Server) validateOwnerTokenRevealCookie(ctx context.Context, value, targetPath string) (handler.OwnerTokenReveal, bool) {
-	if s.secretsMgr == nil || s.migrationMgr == nil || s.migrationMgr.GetAppDatabase() == nil {
+	if s.secretsMgr == nil || s.schemaMgr == nil || s.schemaMgr.GetAppDatabase() == nil {
 		return handler.OwnerTokenReveal{}, false
 	}
 	parts := strings.Split(value, ".")
@@ -295,7 +295,7 @@ func (s *Server) validateOwnerTokenRevealCookie(ctx context.Context, value, targ
 		return handler.OwnerTokenReveal{}, false
 	}
 	inserted := false
-	if err := s.migrationMgr.GetAppDatabase().Write(ctx, func(tx *sql.Tx) error {
+	if err := s.schemaMgr.GetAppDatabase().Write(ctx, func(tx *sql.Tx) error {
 		result, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO token_view_nonces (nonce, expires_at) VALUES (?, ?)`, parts[1], expires)
 		if err != nil {
 			return err

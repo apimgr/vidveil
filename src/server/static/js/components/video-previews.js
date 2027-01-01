@@ -54,6 +54,7 @@ document.addEventListener('error', function(event) {
 
         video.addEventListener('error', function() {
             failed = true;
+            stop();
             video.hidden = true;
             container.removeAttribute('data-preview');
         });

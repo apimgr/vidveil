@@ -7,7 +7,7 @@ description: "AI Rules (PART 0, 1, 33)"
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 23215274371a52467bc016e87a420fdd5d00d4eca2374925a8a4f2827c4f027b on 2026-12-29. -->
+<!-- Refreshed against AI.md SHA-256 9ea151a9efc5e657db68885e5860faeadd3412b82b51b0c4fa3eac1e66b4b777 on 2026-12-31. -->
 
 ## CRITICAL - NEVER DO
 - Guess requirements, values, file locations, or product behavior; search AI.md and the repository, then ask only when the spec is silent or materially ambiguous.
@@ -36,6 +36,6 @@ description: "AI Rules (PART 0, 1, 33)"
 - Re-read the live AI.md after it changes during a task; rule summaries never override it.
 - In project documentation and user-facing text, use “local platform” and “remote machine”; do not use “host” to mean a machine, except for the term “Docker host” or a managed/virtualization machine named by AI.md or IDEA.md. Technical HTTP-header, config-field, URL-component, and documentation-hosting uses are allowed.
 - If AI.md changes or is newer than `.claude/rules/`, refresh all rule summaries against the current PARTs before relying on them.
-- Clean only the saved run directory; prune stale runs only after checking for active processes or containers.
+- Restore ownership of host-mounted files written by containers before cleanup. Preserve run directories marked `KEEP_FOR_REVIEW`; prune other stale runs only after checking for active processes or containers.
 
 For complete details, see AI.md PART 0, 1, 33.

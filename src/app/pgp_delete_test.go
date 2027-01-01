@@ -68,7 +68,7 @@ func TestPgpDeleteCore_MarksRevoked(t *testing.T) {
 	}
 
 	paths := config.GetAppPaths(cfgDir, dataDir)
-	dbMgr, err := database.NewMigrationManager(filepath.Join(paths.Data, "db", "server.db"))
+	dbMgr, err := database.NewSchemaManager(filepath.Join(paths.Data, "db", "server.db"))
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}

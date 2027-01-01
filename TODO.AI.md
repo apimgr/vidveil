@@ -1,3 +1,7 @@
 # Unfinished Work
 
-- [ ] Validate native GUI resizing and operation on a supported local desktop display, then fix and verify any failures. The available `DISPLAY=localhost:10.0` is SSH-forwarded, and PART 32 requires remote sessions to use TUI; prior Xvfb attempts crashed in `goffi` EGL initialization, and the Incus service lacks `qemu-system-x86_64`.
+- [ ] Complete the current AI.md PART-by-PART source, configuration, documentation, server-page, and workflow comparison and resolve every mismatch. The CSRF implementation follows the user's direction to bind the MAC to the owner-token cookie; AI.md PART 11 and PART 16 remain textually inconsistent.
+- [ ] Move the server reset check ahead of config creation, config normalization, directory creation, and update recovery. Step 0 must read config without writes and open local SQLite read-only before comparing records; the current startup loader and reset path still mutate/open writable state first.
+- [ ] Finish reset path ownership and symlink handling. External configured data/cache/log/database/backup paths must stay untouched, and linked app paths must keep the link, preserve unrelated target contents, and warn once.
+- [ ] Verify interrupted reset ordering, including process stops between database reset, directory wipe, and final spec-version record removal.
+- [ ] Validate native GUI resizing and operation on a supported local desktop display, then fix and verify any failures. The Docker-wrapped `go test -tags gui ./src/client/gui` passed, but it does not exercise a native window. The available `DISPLAY=localhost:10.0` is SSH-forwarded, and PART 32 requires remote sessions to use TUI; prior Xvfb attempts crashed in `goffi` EGL initialization, and the Incus service lacks `qemu-system-x86_64`.

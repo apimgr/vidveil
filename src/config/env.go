@@ -37,13 +37,6 @@ func seedFirstRunApplicationEnvironment(cfg *AppConfig) {
 func seedFirstRunDatabaseEnvironment(cfg *AppConfig) {
 	databaseURL := os.Getenv("DATABASE_URL")
 	requestedDriver := strings.TrimSpace(os.Getenv("DB_TYPE"))
-	legacyDriver := strings.TrimSpace(os.Getenv("DATABASE_DRIVER"))
-	if requestedDriver != "" && legacyDriver != "" && normalizeDatabaseDriver(requestedDriver) != normalizeDatabaseDriver(legacyDriver) {
-		fmt.Fprintln(os.Stderr, "Warning: DB_TYPE takes precedence over DATABASE_DRIVER")
-	}
-	if requestedDriver == "" {
-		requestedDriver = legacyDriver
-	}
 	if databaseURL != "" {
 		seedFirstRunDatabaseURL(cfg, databaseURL)
 		return
@@ -66,7 +59,7 @@ func seedFirstRunDatabaseURL(cfg *AppConfig, databaseURL string) {
 }
 
 func clearDatabaseURLForSeparateEnvironment(cfg *AppConfig) {
-	for _, name := range []string{"DB_TYPE", "DATABASE_DRIVER", "DB_HOST", "DB_PORT", "DB_NAME", "DB_USER", "DB_PASSWORD", "DB_TOKEN"} {
+	for _, name := range []string{"DB_TYPE", "DB_HOST", "DB_PORT", "DB_NAME", "DB_USER", "DB_PASSWORD", "DB_TOKEN"} {
 		if os.Getenv(name) != "" {
 			cfg.Server.Database.URL = ""
 			return
@@ -184,7 +177,7 @@ func seedFirstRunSMTPEnvironment(cfg *AppConfig) {
 		if value, err := strconv.Atoi(raw); err == nil && value >= 1 && value <= 65535 {
 			cfg.Server.Notifications.Email.SMTP.Port = value
 		} else {
-			fmt.Fprintln(os.Stderr, "Warning: SMTP_PORT: notify.email.smtp_port: invalid value; using default")
+			fmt.Fprintln(os.Stderr, "Warning: SMTP_PORT: notify.email.smtp.port: invalid value; using default")
 		}
 	}
 	if value := os.Getenv("SMTP_USERNAME"); value != "" {
@@ -198,7 +191,7 @@ func seedFirstRunSMTPEnvironment(cfg *AppConfig) {
 		case "auto", "starttls", "tls", "none":
 			cfg.Server.Notifications.Email.SMTP.TLS = strings.ToLower(strings.TrimSpace(value))
 		default:
-			fmt.Fprintln(os.Stderr, "Warning: SMTP_TLS: notify.email.smtp_tls: invalid value; using default")
+			fmt.Fprintln(os.Stderr, "Warning: SMTP_TLS: notify.email.smtp.tls.mode: invalid value; using default")
 		}
 	}
 	if value := os.Getenv("SMTP_FROM_NAME"); value != "" {
@@ -344,7 +337,7 @@ func cacheTypeForURL(raw string) string {
 
 func warnIgnoredDatabaseSettings() {
 	var names []string
-	for _, name := range []string{"DB_TYPE", "DB_HOST", "DB_TOKEN", "DB_PORT", "DB_NAME", "DB_USER", "DB_PASSWORD", "DATABASE_DRIVER"} {
+	for _, name := range []string{"DB_TYPE", "DB_HOST", "DB_TOKEN", "DB_PORT", "DB_NAME", "DB_USER", "DB_PASSWORD"} {
 		if os.Getenv(name) != "" {
 			names = append(names, name)
 		}
@@ -371,7 +364,7 @@ func warnChangedConnectionEnvironment(cfg *AppConfig) {
 		return
 	}
 	var databaseNames []string
-	for _, name := range []string{"DATABASE_URL", "DB_TYPE", "DATABASE_DRIVER", "DB_HOST", "DB_PORT", "DB_NAME", "DB_USER", "DB_PASSWORD", "DB_TOKEN"} {
+	for _, name := range []string{"DATABASE_URL", "DB_TYPE", "DB_HOST", "DB_PORT", "DB_NAME", "DB_USER", "DB_PASSWORD", "DB_TOKEN"} {
 		value, set := os.LookupEnv(name)
 		if set && value != "" && !databaseEnvironmentMatches(cfg.Server.Database, name, value) {
 			databaseNames = append(databaseNames, name)
@@ -404,7 +397,7 @@ func databaseEnvironmentMatches(saved DatabaseConfig, name, value string) bool {
 			candidate.URL = stripLibSQLURLOptions(candidate.URL)
 		}
 		return candidate.URL == saved.URL && candidate.Token == saved.Token
-	case "DB_TYPE", "DATABASE_DRIVER":
+	case "DB_TYPE":
 		return normalizeDatabaseDriver(value) == normalizeDatabaseDriver(saved.Driver)
 	case "DB_HOST":
 		return value == saved.Host

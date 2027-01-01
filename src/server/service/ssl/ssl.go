@@ -99,11 +99,7 @@ func writeDNSSecretRow(ctx context.Context, tx *sql.Tx, name, value string) erro
 		_, err := tx.ExecContext(ctx, `UPDATE app_secrets SET value = ?, updated_at = ? WHERE name = ?`, value, now, name)
 		return err
 	}
-	legacyKey, err := dbstore.ApplicationSecretsUseLegacyKey(ctx, tx)
-	if err != nil {
-		return fmt.Errorf("inspect application-secret columns: %w", err)
-	}
-	return dbstore.InsertApplicationSecretRow(ctx, tx, legacyKey, name, value, now, false)
+	return dbstore.InsertApplicationSecretRow(tx, name, value, now, false)
 }
 
 func (m *SSLManager) syncDNSConfigState() error {

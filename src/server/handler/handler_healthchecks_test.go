@@ -73,10 +73,6 @@ func TestHealthCheckLabelsUseLocalizedDynamicKinds(t *testing.T) {
 			}
 		}
 
-		key := "health.degraded_reasons.config_migration_failed"
-		if got := i18n.Translate(locale, key); got == key {
-			t.Errorf("locale %q lacks %s", locale, key)
-		}
 	}
 }
 
@@ -232,7 +228,6 @@ func TestHealthReportsCredentialDegradationInEveryFormat(t *testing.T) {
 	h := newHealthyHealthHandler(t)
 	h.appConfig.Server.Token = "malformed-token"
 	h.appConfig.SecretsUnreadable = true
-	h.appConfig.ConfigConflict = true
 	h.refreshHealthSnapshotAt(time.Date(2026, time.December, 3, 12, 0, 0, 0, time.UTC))
 
 	jsonResponse := httptest.NewRecorder()
@@ -243,7 +238,7 @@ func TestHealthReportsCredentialDegradationInEveryFormat(t *testing.T) {
 	if err := json.Unmarshal(jsonResponse.Body.Bytes(), &body); err != nil {
 		t.Fatalf("decode health response: %v", err)
 	}
-	want := []string{"server_token_invalid", "secrets_unreadable", "config_conflict"}
+	want := []string{"server_token_invalid", "secrets_unreadable"}
 	if body.Status != "degraded" || !reflect.DeepEqual(body.DegradedReasons, want) {
 		t.Fatalf("JSON status/reasons = %q/%v, want degraded/%v", body.Status, body.DegradedReasons, want)
 	}
@@ -275,27 +270,10 @@ func TestHealthReportsCredentialDegradationInEveryFormat(t *testing.T) {
 	h.refreshHealthSnapshotAt(time.Now().UTC())
 	htmlResponse := httptest.NewRecorder()
 	h.HealthCheck(htmlResponse, httptest.NewRequest(http.MethodGet, "/server/healthz", nil))
-	for _, label := range []string{"Degraded reasons", "Invalid operator token", "Secrets file unreadable", "Conflicting legacy configuration aliases"} {
+	for _, label := range []string{"Degraded reasons", "Invalid operator token", "Secrets file unreadable"} {
 		if !strings.Contains(htmlResponse.Body.String(), label) {
 			t.Errorf("HTML response missing reason label %q", label)
 		}
-	}
-}
-
-func TestHealthReportsUnspecifiedMigrationDegradationWithoutReason(t *testing.T) {
-	h := newHealthyHealthHandler(t)
-	h.appConfig.ConfigMigrationDegraded = true
-	h.refreshHealthSnapshotAt(time.Date(2026, time.December, 3, 12, 0, 0, 0, time.UTC))
-	response := httptest.NewRecorder()
-	request := httptest.NewRequest(http.MethodGet, "/server/healthz", nil)
-	request.Header.Set("Accept", "application/json")
-	h.HealthCheck(response, request)
-	var body HealthResponse
-	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
-		t.Fatal(err)
-	}
-	if body.Status != "degraded" || len(body.DegradedReasons) != 0 {
-		t.Fatalf("health status/reasons = %q/%v, want degraded with no invented reason", body.Status, body.DegradedReasons)
 	}
 }
 

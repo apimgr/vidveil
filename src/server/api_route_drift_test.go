@@ -627,7 +627,7 @@ type routeInventory struct {
 
 var (
 	contractRoutePathPattern = regexp.MustCompile("`(/[^`]+)`")
-	contractConditionPattern = regexp.MustCompile(`(?:server\.[a-zA-Z0-9_.]+|healthz\.root\.enabled)`)
+	contractConditionPattern = regexp.MustCompile(`(?:server\.[a-zA-Z0-9_.]+|healthz\.root_alias)`)
 )
 
 func parseAIMethodRoutes(document string) routeInventory {
@@ -778,9 +778,6 @@ func routeCondition(value string) string {
 }
 
 func normalizeContractCondition(condition string) string {
-	if condition == "healthz.root.enabled" {
-		return "server." + condition
-	}
 	return condition
 }
 
@@ -822,8 +819,8 @@ func contractRouteEnabled(route contractRoute, appConfig *config.AppConfig) bool
 	switch route.Condition {
 	case "debug":
 		return mode.IsDebugEnabled()
-	case "server.healthz.root.enabled":
-		return appConfig.Server.Healthz.Root.Enabled
+	case "healthz.root_alias":
+		return appConfig.Server.Healthz.RootAlias
 	case "server.metrics.enabled":
 		return appConfig.Server.Metrics.Enabled
 	case "server.metrics.root.enabled":
@@ -949,7 +946,7 @@ func TestParseAIMethodRoutesUsesNamedColumnsAndPreservesClasses(t *testing.T) {
 		"### Optional health alias",
 		"| Description | Path | Method |",
 		"|-------------|------|--------|",
-		"| Root health alias when `server.healthz.root.enabled` is true | `/healthz` | GET |",
+		"| Root health alias when `healthz.root_alias` is true | `/healthz` | GET |",
 		"",
 		"### Admin prefix",
 		"| Method | Route | Description |",
@@ -988,7 +985,7 @@ func TestParseAIMethodRoutesUsesNamedColumnsAndPreservesClasses(t *testing.T) {
 	assertRoute("get /api/{api_version}/server/metrics", contractRouteInternal, "", false)
 	assertRoute("get /api/{api_version}/metrics", contractRouteInternal, "", false)
 	assertRoute("get /debug/config", contractRouteInternal, "debug", true)
-	assertRoute("get /healthz", contractRoutePage, "server.healthz.root.enabled", true)
+	assertRoute("get /healthz", contractRoutePage, "healthz.root_alias", true)
 	if _, ok := inventory.Routes["get /api/{api_version}/not-a-route"]; ok {
 		t.Fatal("fenced example was parsed as a route")
 	}

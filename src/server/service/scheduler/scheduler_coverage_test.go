@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Additional coverage tests for Start/Stop lifecycle, checkAndRunTasks,
-// RegisterBuiltinTasks, RegisterDefaultTasks, migrateLegacyTaskIDs,
+// RegisterBuiltinTasks,
 // and DB helper paths.
 package scheduler
 
@@ -94,13 +94,13 @@ func schedulerTestQueryRow(db *database.AppDatabase, query string, args ...any) 
 func TestRecoverInterruptedTasksPreservesLiveNodeAndRecoversStaleLease(t *testing.T) {
 	db := openTestDB(t)
 	s := NewSchedulerWithDB(db)
-	if err := s.RegisterTask("live", "Live", "", "1h", func(context.Context) error { return nil }); err != nil {
+	if err := s.RegisterTask("live", "Live", "", "@every 1h", func(context.Context) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.SetTaskTimeout("live", "5s"); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.RegisterTask("stale", "Stale", "", "1h", func(context.Context) error { return nil }); err != nil {
+	if err := s.RegisterTask("stale", "Stale", "", "@every 1h", func(context.Context) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.SetTaskTimeout("stale", "5s"); err != nil {
@@ -194,7 +194,7 @@ func TestRecoverInterruptedTasksNormalizesUnknownStatuses(t *testing.T) {
 func TestSchedulerTaskLockAcquireAndLeaseTakeover(t *testing.T) {
 	db := openTestDB(t)
 	s := NewSchedulerWithDB(db)
-	if err := s.RegisterTask("lock", "Lock", "", "1h", func(context.Context) error { return nil }); err != nil {
+	if err := s.RegisterTask("lock", "Lock", "", "@every 1h", func(context.Context) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.SetTaskTimeout("lock", "5s"); err != nil {
@@ -229,10 +229,10 @@ func TestSchedulerTaskLockAcquireAndLeaseTakeover(t *testing.T) {
 func TestRecoverInterruptedTasksUsesCLILiveness(t *testing.T) {
 	db := openTestDB(t)
 	s := NewSchedulerWithDB(db)
-	if err := s.RegisterTask("live_cli", "Live CLI", "", "1h", func(context.Context) error { return nil }); err != nil {
+	if err := s.RegisterTask("live_cli", "Live CLI", "", "@every 1h", func(context.Context) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.RegisterTask("dead_cli", "Dead CLI", "", "1h", func(context.Context) error { return nil }); err != nil {
+	if err := s.RegisterTask("dead_cli", "Dead CLI", "", "@every 1h", func(context.Context) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC().Unix()
@@ -269,7 +269,7 @@ func TestRecoverInterruptedTasksUsesCLILiveness(t *testing.T) {
 func TestSaveTaskStateAndReleaseIsAtomic(t *testing.T) {
 	db := openTestDB(t)
 	s := NewSchedulerWithDB(db)
-	if err := s.RegisterTask("atomic", "Atomic", "", "1h", func(context.Context) error { return nil }); err != nil {
+	if err := s.RegisterTask("atomic", "Atomic", "", "@every 1h", func(context.Context) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	task := s.tasks["atomic"]
@@ -377,7 +377,7 @@ func TestStart_WithCatchUpWindow_NoTasksMissed(t *testing.T) {
 	s.SetCatchUpWindow(1 * time.Hour)
 
 	// Register a task whose NextRun is in the future (not missed).
-	_ = s.RegisterTask("future", "F", "d", "daily", func(_ context.Context) error { return nil })
+	_ = s.RegisterTask("future", "F", "d", "@daily", func(_ context.Context) error { return nil })
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -398,7 +398,7 @@ func TestCheckAndRunTasks_RunsDueTask(t *testing.T) {
 	defer s.cancel()
 
 	called := make(chan struct{}, 1)
-	_ = s.RegisterTask("due", "Due", "d", "hourly", func(_ context.Context) error {
+	_ = s.RegisterTask("due", "Due", "d", "@hourly", func(_ context.Context) error {
 		called <- struct{}{}
 		return nil
 	})
@@ -423,7 +423,7 @@ func TestCheckAndRunTasks_SkipsDisabledTask(t *testing.T) {
 	defer s.cancel()
 
 	called := false
-	_ = s.RegisterTask("disabled", "D", "d", "hourly", func(_ context.Context) error {
+	_ = s.RegisterTask("disabled", "D", "d", "@hourly", func(_ context.Context) error {
 		called = true
 		return nil
 	})
@@ -448,7 +448,7 @@ func TestCheckAndRunTasks_SkipsFutureTask(t *testing.T) {
 	defer s.cancel()
 
 	called := false
-	_ = s.RegisterTask("future", "F", "d", "hourly", func(_ context.Context) error {
+	_ = s.RegisterTask("future", "F", "d", "@hourly", func(_ context.Context) error {
 		called = true
 		return nil
 	})
@@ -605,7 +605,7 @@ func TestRegisterTaskReturnsPersistenceFailure(t *testing.T) {
 		t.Fatalf("create rejecting trigger: %v", err)
 	}
 	s := NewSchedulerWithDB(db)
-	if err := s.RegisterTask("persist-failure", "Task", "desc", "hourly", func(context.Context) error { return nil }); err == nil {
+	if err := s.RegisterTask("persist-failure", "Task", "desc", "@hourly", func(context.Context) error { return nil }); err == nil {
 		t.Fatal("RegisterTask returned nil after database rejected persistence")
 	}
 	if _, err := s.GetTask("persist-failed"); err == nil {
@@ -613,112 +613,15 @@ func TestRegisterTaskReturnsPersistenceFailure(t *testing.T) {
 	}
 }
 
-func TestRegisterBuiltinTasksReturnsMigrationFailure(t *testing.T) {
+func TestRegisterBuiltinTasksReturnsPersistenceFailure(t *testing.T) {
 	db, err := database.NewAppDatabase(database.DatabaseConfig{Driver: database.DriverSQLite, Path: filepath.Join(t.TempDir(), "missing.db")})
 	if err != nil {
 		t.Fatalf("open sqlite database: %v", err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
 	s := NewSchedulerWithDB(db)
-	if err := s.RegisterBuiltinTasks(BuiltinTaskFuncs{}); err == nil {
+	if err := s.RegisterBuiltinTasks(BuiltinTaskFuncs{SSLRenewal: func(context.Context) error { return nil }}); err == nil {
 		t.Fatal("RegisterBuiltinTasks returned nil when scheduler tables were missing")
-	}
-}
-
-// --- RegisterDefaultTasks (backward compat wrapper) ---
-
-func TestRegisterDefaultTasks_DelegatesToBuiltins(t *testing.T) {
-	s := NewScheduler()
-	certFn := func(_ context.Context) error { return nil }
-	cleanupFn := func(_ context.Context) error { return nil }
-	healthFn := func(_ context.Context) error { return nil }
-
-	// RegisterDefaultTasks maps certRenewal→SSLRenewal, cleanup→TokenCleanup,
-	// healthCheck→HealthcheckSelf per current wrapper implementation.
-	s.RegisterDefaultTasks(certFn, nil, cleanupFn, healthFn)
-
-	for _, id := range []string{"ssl_renewal", "token_cleanup", "healthcheck_self"} {
-		if _, err := s.GetTask(id); err != nil {
-			t.Errorf("task %q not registered via RegisterDefaultTasks: %v", id, err)
-		}
-	}
-}
-
-func TestRegisterDefaultTasks_AllNilNoTasks(t *testing.T) {
-	s := NewScheduler()
-	s.RegisterDefaultTasks(nil, nil, nil, nil)
-	if len(s.tasks) != 0 {
-		t.Errorf("RegisterDefaultTasks(all nil) registered %d tasks, want 0", len(s.tasks))
-	}
-}
-
-// --- migrateLegacyTaskIDs ---
-
-func TestMigrateLegacyTaskIDs_NilDBIsNoop(t *testing.T) {
-	s := NewScheduler()
-	// Must not panic with nil db.
-	defer func() {
-		if r := recover(); r != nil {
-			t.Errorf("migrateLegacyTaskIDs panicked with nil db: %v", r)
-		}
-	}()
-	if err := s.migrateLegacyTaskIDs(); err != nil {
-		t.Fatalf("migrate legacy task IDs: %v", err)
-	}
-}
-
-func TestMigrateLegacyTaskIDs_WithDB_RenamesLegacyIDs(t *testing.T) {
-	db := openTestDB(t)
-	s := NewSchedulerWithDB(db)
-
-	// Insert a legacy row into scheduler_tasks.
-	_, err := schedulerTestExec(db, `INSERT INTO scheduler_tasks (id, name, schedule, enabled) VALUES (?, ?, ?, ?)`,
-		"ssl.renewal", "SSL", "daily", 1)
-	if err != nil {
-		t.Fatalf("insert legacy row: %v", err)
-	}
-
-	if err := s.migrateLegacyTaskIDs(); err != nil {
-		t.Fatalf("migrate legacy task IDs: %v", err)
-	}
-
-	// The old ID must be gone and the new ID must exist.
-	var count int
-	if err := schedulerTestQueryRow(db, `SELECT COUNT(*) FROM scheduler_tasks WHERE id = ?`, "ssl.renewal").Scan(&count); err != nil {
-		t.Fatal(err)
-	}
-	if count != 0 {
-		t.Error("legacy ID ssl.renewal still present after migration")
-	}
-	if err := schedulerTestQueryRow(db, `SELECT COUNT(*) FROM scheduler_tasks WHERE id = ?`, "ssl_renewal").Scan(&count); err != nil {
-		t.Fatal(err)
-	}
-	if count != 1 {
-		t.Error("new ID ssl_renewal not found after migration")
-	}
-}
-
-func TestMigrateLegacyTaskIDs_WithDB_Idempotent(t *testing.T) {
-	db := openTestDB(t)
-	s := NewSchedulerWithDB(db)
-
-	_, _ = schedulerTestExec(db, `INSERT INTO scheduler_tasks (id, name, schedule, enabled) VALUES (?, ?, ?, ?)`,
-		"geoip.update", "GeoIP", "daily", 1)
-
-	if err := s.migrateLegacyTaskIDs(); err != nil {
-		t.Fatalf("migrate legacy task IDs: %v", err)
-	}
-	// Run again — must not panic or create duplicate rows.
-	if err := s.migrateLegacyTaskIDs(); err != nil {
-		t.Fatalf("migrate legacy task IDs: %v", err)
-	}
-
-	var count int
-	if err := schedulerTestQueryRow(db, `SELECT COUNT(*) FROM scheduler_tasks WHERE id = ?`, "geoip_update").Scan(&count); err != nil {
-		t.Fatal(err)
-	}
-	if count != 1 {
-		t.Errorf("geoip_update count after double migration = %d, want 1", count)
 	}
 }
 
@@ -729,7 +632,7 @@ func TestExecCtx_ExecutesStatement(t *testing.T) {
 	s := NewSchedulerWithDB(db)
 
 	_, err := s.execCtx(`INSERT INTO scheduler_tasks (id, name, schedule, enabled) VALUES (?, ?, ?, ?)`,
-		"dbtest", "DB", "hourly", 1)
+		"dbtest", "DB", "@hourly", 1)
 	if err != nil {
 		t.Fatalf("execCtx INSERT: %v", err)
 	}
@@ -764,7 +667,7 @@ func TestLoadTaskStateFromDB_KnownIDReturnsTask(t *testing.T) {
 	s := NewSchedulerWithDB(db)
 
 	_, _ = schedulerTestExec(db, `INSERT INTO scheduler_tasks (id, name, schedule, enabled, run_count, fail_count) VALUES (?, ?, ?, ?, ?, ?)`,
-		"known", "Known", "hourly", 1, 5, 2)
+		"known", "Known", "@hourly", 1, 5, 2)
 
 	task, err := s.loadTaskStateFromDB("known")
 	if err != nil {
@@ -783,7 +686,7 @@ func TestLoadTaskStateFromDB_KnownIDReturnsTask(t *testing.T) {
 
 func TestSaveTaskStateToDB_NilDBNoOp(t *testing.T) {
 	s := NewScheduler()
-	task := &ScheduledTask{ID: "x", Name: "X", Schedule: "hourly"}
+	task := &ScheduledTask{ID: "x", Name: "X", Schedule: "@hourly"}
 	// Must not panic.
 	if err := s.saveTaskStateToDB(task); err != nil {
 		t.Fatalf("save task state: %v", err)
@@ -797,7 +700,7 @@ func TestSaveTaskStateToDB_PersistsTask(t *testing.T) {
 	task := &ScheduledTask{
 		ID:         "persist",
 		Name:       "Persist",
-		Schedule:   "hourly",
+		Schedule:   "@hourly",
 		Enabled:    true,
 		LastResult: "success",
 		RunCount:   3,
@@ -836,7 +739,7 @@ func TestSaveHistoryToDB_PersistsEntry(t *testing.T) {
 
 	// Need the task row to satisfy the foreign key.
 	_, _ = schedulerTestExec(db, `INSERT INTO scheduler_tasks (id, name, schedule, enabled) VALUES (?, ?, ?, ?)`,
-		"htask", "HTask", "hourly", 1)
+		"htask", "HTask", "@hourly", 1)
 
 	h := TaskHistory{
 		TaskID:    "htask",
@@ -869,7 +772,7 @@ func TestLoadHistoryFromDB_LoadsEntries(t *testing.T) {
 	s := NewSchedulerWithDB(db)
 
 	_, _ = schedulerTestExec(db, `INSERT INTO scheduler_tasks (id, name, schedule, enabled) VALUES (?, ?, ?, ?)`,
-		"lhtask", "LH", "hourly", 1)
+		"lhtask", "LH", "@hourly", 1)
 	now := time.Now()
 	_, _ = schedulerTestExec(db, `INSERT INTO scheduler_history (task_id, started_at, finished_at, duration_ms, status) VALUES (?, ?, ?, ?, ?)`,
 		"lhtask", now.Add(-10*time.Second).Unix(), now.Unix(), 10000, "success")
@@ -892,7 +795,7 @@ func TestRegisterTask_PersistsToDBAndLoadsState(t *testing.T) {
 	db := openTestDB(t)
 	s := NewSchedulerWithDB(db)
 
-	_ = s.RegisterTask("dbr1", "DB Task", "desc", "hourly", noop)
+	_ = s.RegisterTask("dbr1", "DB Task", "desc", "@hourly", noop)
 
 	var count int
 	if err := schedulerTestQueryRow(db, `SELECT COUNT(*) FROM scheduler_tasks WHERE id = ?`, "dbr1").Scan(&count); err != nil {
@@ -909,9 +812,9 @@ func TestRegisterTask_MergesPersistedState(t *testing.T) {
 
 	// Pre-populate DB with existing run state.
 	_, _ = schedulerTestExec(db, `INSERT INTO scheduler_tasks (id, name, schedule, enabled, run_count, fail_count) VALUES (?, ?, ?, ?, ?, ?)`,
-		"existing", "Existing", "hourly", 1, 10, 3)
+		"existing", "Existing", "@hourly", 1, 10, 3)
 
-	_ = s.RegisterTask("existing", "Existing", "desc", "hourly", noop)
+	_ = s.RegisterTask("existing", "Existing", "desc", "@hourly", noop)
 
 	task, _ := s.GetTask("existing")
 	if task.RunCount != 10 {

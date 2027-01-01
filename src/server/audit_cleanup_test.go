@@ -9,7 +9,7 @@ import (
 
 func TestCleanupAuditMirrorRowsRetainsRecentEntries(t *testing.T) {
 	s := newTestServer(t)
-	db := s.migrationMgr.GetAppDatabase()
+	db := s.schemaMgr.GetAppDatabase()
 	now := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
 	oldTimestamp := now.Add(-91 * 24 * time.Hour).Unix()
 	recentTimestamp := now.Add(-89 * 24 * time.Hour).Unix()

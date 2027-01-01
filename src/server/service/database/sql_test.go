@@ -367,8 +367,8 @@ func TestSQLConnectionRejectsClientCertificatesWhenTLSIsDisabled(t *testing.T) {
 	} {
 		t.Run(string(test.driver), func(t *testing.T) {
 			_, _, err := sqlConnection(test.driver, DatabaseConfig{URL: test.url, SSLCert: "client.pem", SSLKey: "client.key"})
-			if err == nil || !strings.Contains(err.Error(), "db.ssl_cert") || !strings.Contains(err.Error(), "db.ssl_key") {
-				t.Fatalf("sqlConnection() error = %v, want a db.ssl_cert/db.ssl_key TLS conflict", err)
+			if err == nil || !strings.Contains(err.Error(), "db.tls.cert") || !strings.Contains(err.Error(), "db.tls.key") {
+				t.Fatalf("sqlConnection() error = %v, want a db.tls.cert/db.tls.key TLS conflict", err)
 			}
 		})
 	}
@@ -472,19 +472,7 @@ func TestRemoteDDLTypesAndMySQLReservedColumns(t *testing.T) {
 	}
 }
 
-func TestMSSQLUnicodeColumnCapacity(t *testing.T) {
-	for _, test := range []struct {
-		dataType string
-		capacity int64
-		want     bool
-	}{{"nvarchar", 200, true}, {"NVARCHAR", 240, true}, {"nvarchar", -1, true}, {"varchar", 400, false}, {"nvarchar", 199, false}, {"nchar", 200, false}} {
-		if got := mssqlUnicodeColumnHasCapacity(test.dataType, test.capacity, 200); got != test.want {
-			t.Errorf("mssqlUnicodeColumnHasCapacity(%q, %d, 200) = %t, want %t", test.dataType, test.capacity, got, test.want)
-		}
-	}
-}
-
-func TestRemoteMigrationTranslation(t *testing.T) {
+func TestRemoteSchemaTranslation(t *testing.T) {
 	tests := []struct {
 		driver Driver
 		query  string

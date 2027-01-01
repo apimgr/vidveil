@@ -28,38 +28,26 @@ var runtimeRootSections = map[string]struct{}{
 }
 
 var canonicalRuntimeSections = map[string]string{
-	"database":        "db",
-	"logs":            "log",
-	"logging":         "log",
-	"notifications":   "notify",
-	"pages":           "page",
-	"rate_limit":      "limit",
-	"limits":          "limit",
-	"schedule":        "scheduler",
-	"tokens":          "token",
-	"users":           "user",
-	"orgs":            "org",
-	"trusted_proxies": "proxy",
-}
-
-type canonicalLokiTokenConfig struct {
-	Push string `yaml:"push"`
-	Pull string `yaml:"pull"`
+	"analytics": "tracking",
+	"logging":   "log",
+	"metric":    "metrics",
+	"terminal":  "output",
 }
 
 type canonicalLokiMetricsConfig struct {
-	URL           string                   `yaml:"url"`
-	Token         canonicalLokiTokenConfig `yaml:"token"`
-	Enabled       bool                     `yaml:"enabled"`
-	Debug         bool                     `yaml:"debug"`
-	Tenant        string                   `yaml:"tenant"`
-	Username      string                   `yaml:"username"`
-	Password      string                   `yaml:"password"`
-	Environment   string                   `yaml:"environment"`
-	Labels        map[string]string        `yaml:"labels"`
-	BatchSize     int                      `yaml:"batch_size"`
-	FlushInterval string                   `yaml:"flush_interval"`
-	QueueCapacity int                      `yaml:"queue_capacity"`
+	URL           string            `yaml:"url"`
+	PushToken     string            `yaml:"push_token"`
+	StatusToken   string            `yaml:"status_token"`
+	Enabled       bool              `yaml:"enabled"`
+	Debug         bool              `yaml:"debug"`
+	Tenant        string            `yaml:"tenant"`
+	Username      string            `yaml:"user"`
+	Password      string            `yaml:"password"`
+	Environment   string            `yaml:"environment"`
+	Labels        map[string]string `yaml:"labels"`
+	BatchSize     int               `yaml:"batch_size"`
+	FlushInterval string            `yaml:"flush_interval"`
+	QueueCapacity int               `yaml:"queue_capacity"`
 }
 
 type canonicalMetricsServiceConfig struct {
@@ -80,6 +68,45 @@ type canonicalSyslogConfig struct {
 	TLSClientKey  string          `yaml:"tls_client_key_file"`
 }
 
+type canonicalDNSConfig struct {
+	Provider    string            `yaml:"provider"`
+	Credentials map[string]string `yaml:"credentials"`
+}
+
+type canonicalIPBlockConfig struct {
+	Addresses []BlockedIPEntry `yaml:"addresses"`
+}
+
+type canonicalLimitTimeoutConfig struct {
+	Read  string `yaml:"read"`
+	Write string `yaml:"write"`
+}
+
+type canonicalRateLimitConfig struct {
+	Read         canonicalRateLimitClassConfig `yaml:"read"`
+	Write        canonicalRateLimitClassConfig `yaml:"write"`
+	Health       canonicalRateLimitClassConfig `yaml:"health"`
+	TokenOps     canonicalRateLimitClassConfig `yaml:"token_ops"`
+	AuthFailures struct {
+		PerIP int `yaml:"per_ip"`
+	} `yaml:"auth_failures"`
+	PerClientMax int `yaml:"per_client_max"`
+}
+
+type canonicalRateLimitClassConfig struct {
+	Requests int `yaml:"requests"`
+}
+
+type canonicalUpdateMinVersionConfig struct {
+	CLI string `yaml:"cli"`
+}
+
+type canonicalContactCaptchaConfig struct {
+	Provider  string `yaml:"provider"`
+	SiteKey   string `yaml:"site_key"`
+	SecretKey string `yaml:"secret_key"`
+}
+
 func (config ServerConfig) MarshalYAML() (interface{}, error) {
 	type runtimeConfig ServerConfig
 	data, err := yaml.Marshal(runtimeConfig(config))
@@ -93,7 +120,13 @@ func (config ServerConfig) MarshalYAML() (interface{}, error) {
 		}
 		return nil, err
 	}
+	canonicalizeRuntimeServerSections(document.Content[0])
 	canonicalizeConfigNode(document.Content[0])
+	canonicalizeCacheYAMLNode(document.Content[0])
+	canonicalizeLetsEncryptDNSForMarshal(document.Content[0])
+	canonicalizeThirdPartyMapsYAMLNode(document.Content[0])
+	canonicalizeMarshalNotifyNode(document.Content[0])
+	canonicalizeMarshalSections(document.Content[0])
 	// config.dir is accepted when present, but cannot be written by the server:
 	// the config file location must come from startup flags or environment.
 	removeYAMLKey(yamlMapValue(document.Content[0], "config"), "dir")
@@ -103,56 +136,241 @@ func (config ServerConfig) MarshalYAML() (interface{}, error) {
 	return document.Content[0], nil
 }
 
+func canonicalizeRuntimeServerSections(root *yaml.Node) {
+	server := yamlMapValue(root, "server")
+	if server == nil {
+		return
+	}
+	if cors := removeYAMLKey(server, "cors"); cors != nil {
+		mergeYAMLSection(root, "web", &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: []*yaml.Node{
+			{Kind: yaml.ScalarNode, Tag: "!!str", Value: "cors"}, canonicalCORSNode(cors),
+		}})
+	}
+	canonicalizeRuntimeLimits(root, server)
+	for _, section := range canonicalSectionOrder {
+		internal, ok := runtimeServerSection(section)
+		if !ok {
+			continue
+		}
+		if value := removeYAMLKey(server, internal); value != nil {
+			mergeYAMLSection(root, section, value)
+		}
+	}
+	canonicalizeRuntimeNamedKeys(root)
+}
+
+func canonicalizeRuntimeNamedKeys(root *yaml.Node) {
+	if tor := yamlMapValue(root, "tor"); tor != nil {
+		renameYAMLKey(tor, "expose", "publish_address")
+		renameYAMLKey(tor, "use_network", "outbound")
+	}
+	if i2p := yamlMapValue(root, "i2p"); i2p != nil {
+		renameYAMLKey(i2p, "expose", "publish_address")
+	}
+	if geoip := yamlMapValue(root, "geoip"); geoip != nil {
+		renameYAMLKey(geoip, "unknown_behavior", "unknown")
+		renameYAMLKey(geoip, "tor_behavior", "tor")
+	}
+	if update := yamlMapValue(root, "update"); update != nil {
+		renameYAMLKey(update, "defer_days", "defer")
+		if value := removeYAMLKey(update, "cli_min_version"); value != nil {
+			setYAMLNodePath(root, []string{"update", "min_version", "cli"}, value)
+		}
+	}
+	if page := yamlMapValue(root, "page"); page != nil {
+		if contact := yamlMapValue(page, "contact"); contact != nil {
+			captcha := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+			for _, item := range []struct{ source, target string }{
+				{"captcha", "provider"}, {"captcha_site_key", "site_key"}, {"captcha_secret_key", "secret_key"},
+			} {
+				if value := removeYAMLKey(contact, item.source); value != nil {
+					captcha.Content = append(captcha.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: item.target}, value)
+				}
+			}
+			if len(captcha.Content) > 0 {
+				setYAMLNodePath(root, []string{"page", "contact", "captcha"}, captcha)
+			}
+		}
+	}
+	if compliance := yamlMapValue(root, "compliance"); compliance != nil {
+		standards := &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
+		for _, item := range []struct{ key string; field string }{
+			{"gdpr", "gdpr"}, {"ccpa", "ccpa"}, {"hipaa", "hipaa"}, {"soc2", "soc2"},
+			{"pci_dss", "pci_dss"}, {"iso27001", "iso27001"}, {"fedramp", "fedramp"},
+			{"lgpd", "lgpd"}, {"pipeda", "pipeda"}, {"appi", "appi"},
+			{"pdpa_th", "pdpa_th"}, {"pdpa_sg", "pdpa_sg"},
+		} {
+			value := yamlMapValue(compliance, item.field)
+			if value == nil {
+				continue
+			}
+			var enabled bool
+			if value.Decode(&enabled) == nil && enabled {
+				standards.Content = append(standards.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: item.key})
+			}
+			removeYAMLKey(compliance, item.field)
+		}
+		if len(standards.Content) > 0 || len(compliance.Content) == 0 {
+			setYAMLNodePath(root, []string{"compliance", "standards"}, standards)
+		}
+	}
+	if blocklists := yamlMapValue(yamlMapValue(root, "security"), "blocklists"); blocklists != nil {
+		renameYAMLKey(blocklists, "reject_message", "message")
+	}
+}
+
+func canonicalizeRuntimeLimits(root, server *yaml.Node) {
+	rate := yamlMapValue(server, "rate_limit")
+	limits := yamlMapValue(server, "limits")
+	if rate == nil && limits == nil {
+		return
+	}
+	canonical := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+	rateKeys := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+	if rate != nil {
+		for index := 0; index+1 < len(rate.Content); index += 2 {
+			key, value := rate.Content[index], rate.Content[index+1]
+			removeYAMLKey(value, "window")
+			switch key.Value {
+			case "strict":
+				key.Value = "token_ops"
+			case "global_burst":
+				key.Value = "per_client_max"
+			case "auth_failures":
+				renameYAMLKey(value, "requests", "per_ip")
+				removeYAMLKey(value, "prefix_requests")
+				removeYAMLKey(value, "global_requests")
+			default:
+			}
+			rateKeys.Content = append(rateKeys.Content, key, value)
+		}
+	}
+	if len(rateKeys.Content) > 0 {
+		setYAMLNodePath(canonical, []string{"rate"}, rateKeys)
+	}
+	if limits != nil {
+		for index := 0; index+1 < len(limits.Content); index += 2 {
+			key, value := limits.Content[index], limits.Content[index+1]
+			switch key.Value {
+			case "read_timeout":
+				setYAMLNodePath(canonical, []string{"timeout", "read"}, value)
+			case "write_timeout":
+				setYAMLNodePath(canonical, []string{"timeout", "write"}, value)
+			case "max_body_size", "max_active_requests":
+				setYAMLNodePath(canonical, []string{key.Value}, value)
+			}
+		}
+	}
+	removeYAMLKey(server, "rate_limit")
+	removeYAMLKey(server, "limits")
+	mergeYAMLSection(root, "limit", canonical)
+}
+
 var canonicalSectionOrder = []string{
-	"server", "config", "data", "cache", "db", "log", "metrics", "ssl", "limit", "compression",
+	"server", "config", "data", "cache", "db", "logging", "metric", "log", "metrics", "ssl", "limit", "compression",
 	"web", "security", "import", "restore", "proxy", "url_detection", "token", "notify", "contact",
 	"scheduler", "maintenance", "backup", "cli", "update", "tor", "i2p", "geoip", "privacy",
 	"compliance", "tracking", "third_party", "branding", "seo", "page", "i18n", "debug",
-	"output", "search", "engines",
+	"terminal", "output", "search", "engines",
+}
+
+func canonicalizeMarshalSections(root *yaml.Node) {
+	if server := yamlMapValue(root, "server"); server != nil {
+		if cors := removeYAMLKey(server, "cors"); cors != nil {
+			mergeYAMLSection(root, "web", &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: []*yaml.Node{
+				{Kind: yaml.ScalarNode, Tag: "!!str", Value: "cors"}, canonicalCORSNode(cors),
+			}})
+		}
+	}
+	for _, pair := range [][2]string{{"log", "logging"}, {"metrics", "metric"}, {"output", "terminal"}} {
+		if value := removeYAMLKey(root, pair[0]); value != nil {
+			mergeYAMLSection(root, pair[1], value)
+		}
+	}
+	web := yamlMapValue(root, "web")
+	if web != nil {
+		if cors := yamlMapValue(web, "cors"); cors != nil && cors.Kind == yaml.MappingNode {
+			removeYAMLKey(web, "cors")
+			mergeYAMLSection(web, "cors", canonicalCORSNode(cors))
+		}
+	}
+	reorderYAMLMapping(root)
+}
+
+func canonicalizeMarshalNotifyNode(root *yaml.Node) {
+	email := yamlMapValue(yamlMapValue(root, "notify"), "email")
+	if email == nil {
+		return
+	}
+	smtp := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+	for _, item := range []struct{ source, target string }{
+		{"smtp_host", "host"}, {"smtp_port", "port"}, {"smtp_username", "user"},
+		{"smtp_password", "password"}, {"smtp_tls", "tls"},
+	} {
+		if value := removeYAMLKey(email, item.source); value != nil {
+			if item.target == "tls" {
+				value = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: []*yaml.Node{
+					{Kind: yaml.ScalarNode, Tag: "!!str", Value: "mode"}, value,
+				}}
+			}
+			smtp.Content = append(smtp.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: item.target}, value)
+		}
+	}
+	if len(smtp.Content) > 0 {
+		mergeYAMLSection(email, "smtp", smtp)
+	}
+	from := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+	for _, item := range []struct{ source, target string }{{"from_name", "name"}, {"from_email", "address"}} {
+		if value := removeYAMLKey(email, item.source); value != nil {
+			from.Content = append(from.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: item.target}, value)
+		}
+	}
+	if len(from.Content) > 0 {
+		mergeYAMLSection(email, "from", from)
+	}
+	events := &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
+	for index := 0; index+1 < len(email.Content); {
+		key, value := email.Content[index], email.Content[index+1]
+		if !strings.HasPrefix(key.Value, "events_") {
+			index += 2
+			continue
+		}
+		removeYAMLKey(email, key.Value)
+		var enabled bool
+		if value.Decode(&enabled) == nil && enabled {
+			events.Content = append(events.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: strings.TrimPrefix(key.Value, "events_")})
+		}
+	}
+	if len(events.Content) > 0 {
+		sort.Slice(events.Content, func(i, j int) bool { return events.Content[i].Value < events.Content[j].Value })
+		mergeYAMLSection(email, "events", events)
+	}
 }
 
 func canonicalizeConfigNode(root *yaml.Node) {
 	if root == nil || root.Kind != yaml.MappingNode {
 		return
 	}
-	server := yamlMapValue(root, "server")
-	if server != nil && server.Kind == yaml.MappingNode {
-		identity := make([]*yaml.Node, 0, len(server.Content))
-		for index := 0; index+1 < len(server.Content); index += 2 {
-			keyNode, valueNode := server.Content[index], server.Content[index+1]
-			key := keyNode.Value
-			if key == "pidfile" {
-				keyNode.Value = "pid"
-				key = "pid"
-			}
-			if _, keep := map[string]struct{}{
-				"fqdn": {}, "port": {}, "address": {}, "host": {}, "mode": {}, "baseurl": {},
-				"api_version": {}, "daemonize": {}, "pid": {}, "token": {},
-			}[key]; keep {
-				identity = append(identity, keyNode, valueNode)
-				continue
-			}
-			section := key
-			if canonical, ok := canonicalRuntimeSections[key]; ok {
-				section = canonical
-			}
-			switch key {
-			case "cors":
-				mergeYAMLSection(root, "web", &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: []*yaml.Node{keyNode, canonicalCORSNode(valueNode)}})
-			case "csrf":
-				mergeYAMLSection(root, "web", &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: []*yaml.Node{keyNode, valueNode}})
-			default:
-				mergeYAMLSection(root, section, valueNode)
-			}
+	for index := 0; index+1 < len(root.Content); {
+		keyNode, valueNode := root.Content[index], root.Content[index+1]
+		if keyNode.Value == "announcements" || keyNode.Value == "domains" {
+			index += 2
+			continue
 		}
-		server.Content = identity
-		if len(identity) == 0 {
-			for index := 0; index+1 < len(root.Content); index += 2 {
-				if root.Content[index].Value == "server" {
-					root.Content = append(root.Content[:index], root.Content[index+2:]...)
-					break
-				}
-			}
+		canonical, ok := canonicalRuntimeSections[keyNode.Value]
+		if ok && canonical != keyNode.Value {
+			mergeYAMLSection(root, canonical, valueNode)
+			removeYAMLKey(root, keyNode.Value)
+			index = 0
+			continue
+		}
+		index += 2
+	}
+	for _, alias := range []struct{ source, target string }{{"announcements", "announcements"}, {"domains", "custom_domains"}} {
+		if value := removeYAMLKey(root, alias.source); value != nil {
+			mergeYAMLSection(root, "web", &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: []*yaml.Node{
+				{Kind: yaml.ScalarNode, Tag: "!!str", Value: alias.target}, value,
+			}})
 		}
 	}
 	canonicalizeCanonicalYAMLKeys(root)
@@ -200,13 +418,6 @@ func discardUnknownServerSectionKeys(root *yaml.Node, file string) {
 	for index := 0; index+1 < len(server.Content); {
 		keyNode := server.Content[index]
 		_, known := canonicalRuntimeFieldType(serverType, keyNode.Value, "server")
-		if !known {
-			section := keyNode.Value
-			if canonical, ok := canonicalRuntimeSections[section]; ok {
-				section = canonical
-			}
-			_, known = canonicalConfigSectionType(section)
-		}
 		if known {
 			index += 2
 			continue
@@ -217,7 +428,24 @@ func discardUnknownServerSectionKeys(root *yaml.Node, file string) {
 }
 
 func canonicalConfigSectionType(section string) (reflect.Type, bool) {
+	if section == "announcements" {
+		return reflect.TypeOf(AnnouncementsConfig{}), true
+	}
+	if section == "domains" {
+		return reflect.TypeOf(CustomDomainsConfig{}), true
+	}
+	if section == "maps" {
+		return reflect.TypeOf(ThirdPartyMapsConfig{}), true
+	}
+	if canonical, ok := canonicalRuntimeSections[section]; ok {
+		section = canonical
+	}
 	if section == "config" {
+		return reflect.TypeOf(struct {
+			Dir string `yaml:"dir"`
+		}{}), true
+	}
+	if section == "cache" {
 		return reflect.TypeOf(struct {
 			Dir string `yaml:"dir"`
 		}{}), true
@@ -295,8 +523,94 @@ func removeUnknownConfigMappingKeys(node *yaml.Node, typ reflect.Type, file, pat
 }
 
 func canonicalRuntimeFieldName(typ reflect.Type, key, path string) string {
-	if typ == reflect.TypeOf(ServerSettings{}) && path == "server" && key == "pid" {
-		return "pidfile"
+	if typ == reflect.TypeOf(BlocklistsConfig{}) && path == "security.blocklists" && key == "message" {
+		return "reject_message"
+	}
+	if typ == reflect.TypeOf(UpdateConfig{}) && key == "defer" {
+		return "defer_days"
+	}
+	if typ == reflect.TypeOf(TorConfig{}) {
+		if key == "publish_address" {
+			return "expose"
+		}
+		if key == "outbound" {
+			return "use_network"
+		}
+	}
+	if typ == reflect.TypeOf(I2PConfig{}) && key == "publish_address" {
+		return "expose"
+	}
+	if typ == reflect.TypeOf(GeoIPConfig{}) {
+		if key == "unknown" {
+			return "unknown_behavior"
+		}
+		if key == "tor" {
+			return "tor_behavior"
+		}
+	}
+	if typ == reflect.TypeOf(ServerContactPagesConfig{}) {
+		if target, ok := map[string]string{"provider": "captcha", "site_key": "captcha_site_key", "secret_key": "captcha_secret_key"}[key]; ok {
+			return target
+		}
+	}
+	if typ == reflect.TypeOf(TrackingConfig{}) && key == "provider" {
+		return "type"
+	}
+	if typ == reflect.TypeOf(AccessLogConfig{}) && key == "pattern" {
+		return "custom"
+	}
+	if typ == reflect.TypeOf(AuditLogConfig{}) && key == "retention" {
+		return "keep"
+	}
+	if typ == reflect.TypeOf(canonicalSyslogConfig{}) && key == "debug" {
+		return "forward_debug"
+	}
+	if typ == reflect.TypeOf(RemoteSyslogTLS{}) && key == "verify" {
+		return "verify_peer"
+	}
+	if typ == reflect.TypeOf(RemoteSyslogTLS{}) {
+		if target, ok := map[string]string{"ca": "ca_file", "cert": "client_cert_file", "key": "client_key_file"}[key]; ok {
+			return target
+		}
+	}
+	if typ == reflect.TypeOf(SMTPConfig{}) && key == "user" {
+		return "username"
+	}
+	if typ == reflect.TypeOf(EmailFromConfig{}) && key == "address" {
+		return "email"
+	}
+	if typ == reflect.TypeOf(DiskLowConfig{}) && key == "threshold" {
+		return "threshold_percent"
+	}
+	if typ == reflect.TypeOf(WebHSTSConfig{}) && key == "max_age" {
+		return "max_age_seconds"
+	}
+	if typ == reflect.TypeOf(WebHeadersConfig{}) && key == "honor_gpc" {
+		return "honor_sec_gpc"
+	}
+	if typ == reflect.TypeOf(SecurityReportsConfig{}) && key == "retention" {
+		return "retention_days"
+	}
+	if typ == reflect.TypeOf(BlocklistsConfig{}) && key == "sources" {
+		return "extra_sources"
+	}
+	if typ == reflect.TypeOf(TokensConfig{}) && key == "cookie_expiry" {
+		return "cookie_max_age"
+	}
+	if typ == reflect.TypeOf(TokensConfig{}) && key == "idle_retention" {
+		return "idle_purge_days"
+	}
+	if typ == reflect.TypeOf(ConsentConfig{}) && key == "message_sold" {
+		return "message_if_sold"
+	}
+	if typ == reflect.TypeOf(SEOConfig{}) && key == "canonical_url" {
+		return "canonical"
+	}
+	if typ == reflect.TypeOf(OpenGraphConfig{}) && key == "image" {
+		return "og_image"
+	}
+	if typ == reflect.TypeOf(TwitterCardConfig{}) && key == "site" {
+		return "twitter_handle"
 	}
 	if key == "file" {
 		if _, ok := yamlFieldType(typ, "filename"); ok {
@@ -320,6 +634,76 @@ func canonicalRuntimeFieldName(typ reflect.Type, key, path string) string {
 }
 
 func canonicalRuntimeFieldType(typ reflect.Type, key, path string) (reflect.Type, bool) {
+	if typ == reflect.TypeOf(LimitsConfig{}) {
+		switch key {
+		case "rate":
+			return reflect.TypeOf(canonicalRateLimitConfig{}), true
+		case "timeout":
+			return reflect.TypeOf(canonicalLimitTimeoutConfig{}), true
+		}
+	}
+	if typ == reflect.TypeOf(ServerContactPagesConfig{}) && key == "captcha" {
+		return reflect.TypeOf(canonicalContactCaptchaConfig{}), true
+	}
+	if typ == reflect.TypeOf(UpdateConfig{}) && key == "min_version" {
+		return reflect.TypeOf(canonicalUpdateMinVersionConfig{}), true
+	}
+	if typ == reflect.TypeOf(ComplianceConfig{}) && key == "standards" {
+		return reflect.TypeOf([]string{}), true
+	}
+	if typ == reflect.TypeOf(RateLimitClassConfig{}) && path == "limit.rate.auth_failures" && key == "per_ip" {
+		return reflect.TypeOf(0), true
+	}
+	if typ == reflect.TypeOf(MetricsConfig{}) && key == "allow_unauthenticated" {
+		return reflect.TypeOf(true), true
+	}
+	if typ == reflect.TypeOf(LetsEncryptConfig{}) && key == "dns" {
+		return reflect.TypeOf(canonicalDNSConfig{}), true
+	}
+	if typ == reflect.TypeOf(WebConfig{}) && key == "security_txt" {
+		return reflect.TypeOf(WebSecurityConfig{}), true
+	}
+	if typ == reflect.TypeOf(SecurityConfig{}) && key == "ip_block" {
+		return reflect.TypeOf(canonicalIPBlockConfig{}), true
+	}
+	if typ == reflect.TypeOf(ServerBrandingConfig{}) && (key == "theme" || key == "accent") {
+		return reflect.TypeOf(""), true
+	}
+	if typ == reflect.TypeOf(OpenGraphConfig{}) && key == "image" {
+		return reflect.TypeOf(""), true
+	}
+	if typ == reflect.TypeOf(TwitterCardConfig{}) && key == "site" {
+		return reflect.TypeOf(""), true
+	}
+	if typ == reflect.TypeOf(MetricsConfig{}) && key == "root_alias" {
+		return reflect.TypeOf(true), true
+	}
+	if typ == reflect.TypeOf(MetricsConfig{}) && key == "allow_unauthenticated" {
+		return reflect.TypeOf(true), true
+	}
+	if typ == reflect.TypeOf(canonicalLokiMetricsConfig{}) && (key == "push_token" || key == "status_token") {
+		return reflect.TypeOf(""), true
+	}
+	if typ == reflect.TypeOf(LogsConfig{}) {
+		if key == "rotate" {
+			return reflect.TypeOf(""), true
+		}
+		if key == "retention" {
+			return reflect.TypeOf(""), true
+		}
+		for section, target := range map[string]reflect.Type{
+			"access_log":   reflect.TypeOf(AccessLogConfig{}),
+			"server_log":   reflect.TypeOf(ServerLogConfig{}),
+			"error_log":    reflect.TypeOf(ErrorLogConfig{}),
+			"debug_log":    reflect.TypeOf(DebugLogConfig{}),
+			"security_log": reflect.TypeOf(SecurityLogConfig{}),
+			"audit_log":    reflect.TypeOf(AuditLogConfig{}),
+		} {
+			if key == section {
+				return target, true
+			}
+		}
+	}
 	if typ == reflect.TypeOf(ScheduleConfig{}) && path == "scheduler" && key != "timezone" && key != "catch_up_window" && key != "tasks" {
 		return reflect.TypeOf(ScheduleTaskConfig{}), true
 	}
@@ -330,6 +714,9 @@ func canonicalRuntimeFieldType(typ reflect.Type, key, path string) (reflect.Type
 		return reflect.TypeOf(canonicalSyslogConfig{}), true
 	}
 	if typ == reflect.TypeOf(canonicalSyslogConfig{}) {
+		if key == "tls" {
+			return reflect.TypeOf(RemoteSyslogTLS{}), true
+		}
 		if strings.HasPrefix(key, "tls_") {
 			return yamlFieldType(reflect.TypeOf(RemoteSyslogTLS{}), strings.TrimPrefix(key, "tls_"))
 		}
@@ -366,6 +753,11 @@ func warnUnknownConfigKey(file, key string, line int) {
 func canonicalizeCanonicalYAMLKeys(root *yaml.Node) {
 	flattenContactWebhooks(root)
 	flattenPrivacyConsent(root)
+	canonicalizeWebYAMLKeys(root)
+	canonicalizeTokenYAMLKeys(root)
+	canonicalizeSEOYAMLKeys(root)
+	canonicalizeBrandingYAMLKeys(root)
+	canonicalizeSecurityYAMLKeys(root)
 	logNode := yamlMapValue(root, "log")
 	canonicalizeLogYAMLKeys(root, logNode)
 	canonicalizeMetricsYAMLKeys(root)
@@ -374,11 +766,126 @@ func canonicalizeCanonicalYAMLKeys(root *yaml.Node) {
 	canonicalizeNotifyNode(root)
 }
 
+func canonicalizeSecurityYAMLKeys(root *yaml.Node) {
+	security := yamlMapValue(root, "security")
+	if security == nil {
+		return
+	}
+	if blocklists := yamlMapValue(security, "blocklists"); blocklists != nil {
+		renameYAMLKey(blocklists, "sources", "extra_sources")
+		renameYAMLKey(blocklists, "message", "reject_message")
+	}
+	if reports := yamlMapValue(security, "reports"); reports != nil {
+		if retention := removeYAMLKey(reports, "retention"); retention != nil {
+			if retention.Kind == yaml.ScalarNode && strings.HasSuffix(retention.Value, "d") {
+				retention.Value = strings.TrimSuffix(retention.Value, "d")
+				retention.Tag = "!!int"
+			}
+			setYAMLNodePath(root, []string{"security", "reports", "retention_days"}, retention)
+		}
+	}
+	if ipBlock := yamlMapValue(security, "ip_block"); ipBlock != nil {
+		if addresses := removeYAMLKey(ipBlock, "addresses"); addresses != nil {
+			setYAMLNodePath(root, []string{"security", "blocked_ips"}, addresses)
+		}
+		removeYAMLKey(security, "ip_block")
+	}
+}
+
+func canonicalizeBrandingYAMLKeys(root *yaml.Node) {
+	branding := yamlMapValue(root, "branding")
+	if branding == nil {
+		return
+	}
+	ui := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+	for _, key := range []string{"theme", "accent"} {
+		if value := removeYAMLKey(branding, key); value != nil {
+			ui.Content = append(ui.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key}, value)
+		}
+	}
+	if len(ui.Content) > 0 {
+		mergeYAMLSection(root, "web", &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: []*yaml.Node{
+			{Kind: yaml.ScalarNode, Tag: "!!str", Value: "ui"}, ui,
+		}})
+	}
+}
+
+func canonicalizeWebYAMLKeys(root *yaml.Node) {
+	web := yamlMapValue(root, "web")
+	if web == nil {
+		return
+	}
+	if value := removeYAMLKey(web, "security_txt"); value != nil {
+		mergeYAMLSection(web, "security", value)
+	}
+	if hsts := yamlMapValue(web, "hsts"); hsts != nil {
+		renameYAMLKey(hsts, "max_age", "max_age_seconds")
+	}
+	if headers := yamlMapValue(web, "headers"); headers != nil {
+		renameYAMLKey(headers, "honor_gpc", "honor_sec_gpc")
+	}
+}
+
+func canonicalizeTokenYAMLKeys(root *yaml.Node) {
+	token := yamlMapValue(root, "token")
+	if token == nil {
+		return
+	}
+	renameYAMLKey(token, "cookie_expiry", "cookie_max_age")
+	renameYAMLKey(token, "idle_retention", "idle_purge_days")
+}
+
+func canonicalizeSEOYAMLKeys(root *yaml.Node) {
+	seo := yamlMapValue(root, "seo")
+	if seo == nil {
+		return
+	}
+	renameYAMLKey(seo, "canonical_url", "canonical")
+	if openGraph := yamlMapValue(seo, "opengraph"); openGraph != nil {
+		if image := removeYAMLKey(openGraph, "image"); image != nil {
+			setYAMLNodePath(root, []string{"seo", "og_image"}, image)
+		}
+	}
+	if twitter := yamlMapValue(seo, "twitter"); twitter != nil {
+		if site := removeYAMLKey(twitter, "site"); site != nil {
+			setYAMLNodePath(root, []string{"seo", "twitter_handle"}, site)
+		}
+	}
+}
+
+func canonicalizeLetsEncryptDNSForMarshal(root *yaml.Node) {
+	letsencrypt := yamlMapValue(yamlMapValue(root, "ssl"), "letsencrypt")
+	if letsencrypt == nil {
+		return
+	}
+	dns := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+	for _, item := range []struct{ source, target string }{{"dns_provider", "provider"}, {"dns_credentials", "credentials"}} {
+		if value := removeYAMLKey(letsencrypt, item.source); value != nil {
+			dns.Content = append(dns.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: item.target}, value)
+		}
+	}
+	if len(dns.Content) > 0 {
+		setYAMLNodePath(root, []string{"ssl", "letsencrypt", "dns"}, dns)
+	}
+}
+
 func canonicalizeLogYAMLKeys(root, logNode *yaml.Node) {
 	if logNode != nil {
+		for _, section := range []string{"access", "server", "error", "debug", "security", "audit"} {
+			renameYAMLKey(logNode, section+"_log", section)
+		}
 		for _, key := range []string{"custom", "rotate", "keep"} {
 			if value := removeYAMLKey(logNode, key); value != nil {
 				setYAMLNodePath(root, []string{"log", "defaults", key}, value)
+			}
+		}
+		if value := removeYAMLKey(logNode, "retention"); value != nil {
+			setYAMLNodePath(root, []string{"log", "defaults", "keep"}, value)
+		}
+		if syslog := yamlMapValue(logNode, "syslog"); syslog != nil {
+			renameYAMLKey(syslog, "debug", "forward_debug")
+			if tls := yamlMapValue(syslog, "tls"); tls != nil {
+				renameYAMLKey(tls, "verify", "verify_peer")
 			}
 		}
 	}
@@ -386,6 +893,7 @@ func canonicalizeLogYAMLKeys(root, logNode *yaml.Node) {
 		settings := yamlMapValue(logNode, kind)
 		renameYAMLKey(settings, "filename", "file")
 		renameYAMLKey(settings, "format", "type")
+		renameYAMLKey(settings, "retention", "keep")
 	}
 	if remote := yamlMapValue(logNode, "remote"); remote != nil {
 		if loki := yamlMapValue(remote, "loki"); loki != nil {
@@ -396,7 +904,7 @@ func canonicalizeLogYAMLKeys(root, logNode *yaml.Node) {
 					if value := removeYAMLKey(auth, key); value != nil {
 						target := key
 						if key == "bearer_token" {
-							target = "token.push"
+							target = "push_token"
 						}
 						parts := strings.Split(target, ".")
 						setYAMLNodePath(root, append([]string{"metrics", "loki"}, parts...), value)
@@ -406,7 +914,7 @@ func canonicalizeLogYAMLKeys(root, logNode *yaml.Node) {
 					removeYAMLKey(loki, "auth")
 				}
 			}
-			mergeYAMLSection(root, "metrics", &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: []*yaml.Node{
+		mergeYAMLSection(root, "metrics", &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: []*yaml.Node{
 				{Kind: yaml.ScalarNode, Tag: "!!str", Value: "loki"}, loki,
 			}})
 			removeYAMLKey(remote, "loki")
@@ -423,14 +931,17 @@ func canonicalizeLogYAMLKeys(root, logNode *yaml.Node) {
 
 func canonicalizeMetricsYAMLKeys(root *yaml.Node) {
 	if metrics := yamlMapValue(root, "metrics"); metrics != nil {
-		if value := removeYAMLKey(metrics, "allow_unauthenticated"); value != nil {
-			setYAMLNodePath(root, []string{"metrics", "auth", "allow_unauthenticated"}, value)
+		if value := removeYAMLKey(yamlMapValue(metrics, "root"), "enabled"); value != nil {
+			setYAMLNodePath(root, []string{"metrics", "root_alias"}, value)
+		}
+		if value := removeYAMLKey(yamlMapValue(metrics, "auth"), "allow_unauthenticated"); value != nil {
+			setYAMLNodePath(root, []string{"metrics", "allow_unauthenticated"}, value)
 		}
 	}
 	metrics := yamlMapValue(root, "metrics")
 	if auth := yamlMapValue(metrics, "auth"); auth != nil {
 		if tokens := yamlMapValue(auth, "tokens"); tokens != nil {
-			for _, item := range []struct{ service, target string }{{"prometheus", "metrics.prometheus.token"}, {"grafana", "metrics.grafana.token"}, {"loki", "metrics.loki.token.pull"}} {
+			for _, item := range []struct{ service, target string }{{"prometheus", "metrics.prometheus.token"}, {"grafana", "metrics.grafana.token"}, {"loki", "metrics.loki.status_token"}} {
 				if value := removeYAMLKey(tokens, item.service); value != nil {
 					setYAMLNodePath(root, strings.Split(item.target, "."), value)
 				}
@@ -514,11 +1025,22 @@ func flattenContactWebhooks(root *yaml.Node) {
 }
 
 func canonicalizeNotifyNode(root *yaml.Node) {
-	email := yamlMapValue(yamlMapValue(root, "notify"), "email")
+	notify := yamlMapValue(root, "notify")
+	if diskLow := yamlMapValue(notify, "disk_low"); diskLow != nil {
+		renameYAMLKey(diskLow, "threshold", "threshold_percent")
+	}
+	email := yamlMapValue(notify, "email")
 	if email == nil {
 		return
 	}
 	if smtp := yamlMapValue(email, "smtp"); smtp != nil {
+		renameYAMLKey(smtp, "user", "username")
+		if tls := yamlMapValue(smtp, "tls"); tls != nil {
+			if mode := removeYAMLKey(tls, "mode"); mode != nil {
+				removeYAMLKey(smtp, "tls")
+				smtp.Content = append(smtp.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "tls"}, mode)
+			}
+		}
 		for _, key := range []string{"host", "port", "username", "password", "tls"} {
 			if value := removeYAMLKey(smtp, key); value != nil {
 				setYAMLNodePath(root, []string{"notify", "email", "smtp_" + key}, value)
@@ -529,6 +1051,7 @@ func canonicalizeNotifyNode(root *yaml.Node) {
 		}
 	}
 	if from := yamlMapValue(email, "from"); from != nil {
+		renameYAMLKey(from, "address", "email")
 		for _, key := range []string{"name", "email"} {
 			if value := removeYAMLKey(from, key); value != nil {
 				name := "from_" + key
@@ -540,6 +1063,20 @@ func canonicalizeNotifyNode(root *yaml.Node) {
 		}
 	}
 	if events := yamlMapValue(email, "events"); events != nil {
+		if events.Kind == yaml.SequenceNode {
+			mapping := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+			for _, event := range events.Content {
+				if event.Kind == yaml.ScalarNode {
+					mapping.Content = append(mapping.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: event.Value}, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!bool", Value: "true"})
+				}
+			}
+			removeYAMLKey(email, "events")
+			setYAMLNodePath(root, []string{"notify", "email", "events"}, mapping)
+			events = mapping
+		}
+		if events.Kind != yaml.MappingNode {
+			return
+		}
 		for index := 0; index+1 < len(events.Content); {
 			key, value := events.Content[index], events.Content[index+1]
 			removeYAMLKey(events, key.Value)
@@ -674,14 +1211,16 @@ func (config *ServerConfig) UnmarshalYAML(node *yaml.Node) error {
 }
 
 func canonicalToRuntimeConfig(root map[string]interface{}) (map[string]interface{}, error) {
-	migrateLegacyKeys(root, make(map[string]string))
-	canonicalizeServerSections(root)
+	canonicalizeRootSections(root)
+	canonicalizeLetsEncryptDNSMap(root)
+	canonicalizeCurrentRuntimeKeys(root)
 	canonicalKeysToRuntime(root)
 	server, _ := root["server"].(map[string]interface{})
 	if server == nil {
 		server = make(map[string]interface{})
 		root["server"] = server
 	}
+	delete(server, "database")
 	if web, ok := root["web"].(map[string]interface{}); ok {
 		if value, exists := web["cors"]; exists {
 			mergeSection(server, "cors", runtimeCORSValue(value))
@@ -719,10 +1258,186 @@ func canonicalToRuntimeConfig(root map[string]interface{}) (map[string]interface
 	return root, nil
 }
 
+func canonicalizeCurrentRuntimeKeys(root map[string]interface{}) {
+	if limit, ok := root["limit"].(map[string]interface{}); ok {
+		if timeout, ok := limit["timeout"].(map[string]interface{}); ok {
+			for _, name := range []string{"read", "write"} {
+				if value, exists := timeout[name]; exists {
+					limit[name+"_timeout"] = value
+				}
+			}
+			delete(limit, "timeout")
+		}
+		if rate, ok := limit["rate"].(map[string]interface{}); ok {
+			mapped := make(map[string]interface{})
+			for _, name := range []string{"read", "write", "health"} {
+				if value, exists := rate[name]; exists {
+					setMapPathDefault(value, 60, "window")
+					mapped[name] = value
+				}
+			}
+			if value, exists := rate["token_ops"]; exists {
+				setMapPathDefault(value, 900, "window")
+				mapped["strict"] = value
+			}
+			if failures, ok := rate["auth_failures"].(map[string]interface{}); ok {
+				mappedFailures := map[string]interface{}{"window": 900}
+				if value, exists := failures["per_ip"]; exists {
+					mappedFailures["requests"] = value
+				}
+				mapped["auth_failures"] = mappedFailures
+			}
+			if value, exists := rate["per_client_max"]; exists {
+				mapped["global_burst"] = value
+			}
+			for key, value := range mapped {
+				limit[key] = value
+			}
+			delete(limit, "rate")
+		}
+	}
+	if update, ok := root["update"].(map[string]interface{}); ok {
+		if value, exists := update["defer"]; exists {
+			update["defer_days"] = value
+			delete(update, "defer")
+		}
+		if minVersion, ok := update["min_version"].(map[string]interface{}); ok {
+			if value, exists := minVersion["cli"]; exists {
+				update["cli_min_version"] = value
+			}
+			delete(update, "min_version")
+		}
+	}
+	for section, fields := range map[string]map[string]string{
+		"tor": {"publish_address": "expose", "outbound": "use_network"},
+		"i2p": {"publish_address": "expose"},
+		"geoip": {"unknown": "unknown_behavior", "tor": "tor_behavior"},
+	} {
+		values, _ := root[section].(map[string]interface{})
+		for source, target := range fields {
+			if value, exists := values[source]; exists {
+				values[target] = value
+				delete(values, source)
+			}
+		}
+	}
+	if page, ok := root["page"].(map[string]interface{}); ok {
+		if contact, ok := page["contact"].(map[string]interface{}); ok {
+			if captcha, ok := contact["captcha"].(map[string]interface{}); ok {
+				provider, hasProvider := captcha["provider"]
+				if value, exists := captcha["site_key"]; exists {
+					contact["captcha_site_key"] = value
+				}
+				if value, exists := captcha["secret_key"]; exists {
+					contact["captcha_secret_key"] = value
+				}
+				delete(contact, "captcha")
+				if hasProvider {
+					contact["captcha"] = provider
+				}
+			}
+		}
+	}
+	if compliance, ok := root["compliance"].(map[string]interface{}); ok {
+		if single, ok := compliance["standards"].(string); ok {
+			compliance["standards"] = []interface{}{single}
+		}
+		if standards, ok := compliance["standards"].([]interface{}); ok {
+			for _, standard := range standards {
+				name, ok := standard.(string)
+				if ok {
+					compliance[name] = true
+				}
+			}
+			delete(compliance, "standards")
+		}
+	}
+}
+
+func setMapPathDefault(root interface{}, value interface{}, path ...string) {
+	current, ok := root.(map[string]interface{})
+	if !ok || len(path) == 0 {
+		return
+	}
+	for _, name := range path[:len(path)-1] {
+		next, ok := current[name].(map[string]interface{})
+		if !ok {
+			next = make(map[string]interface{})
+			current[name] = next
+		}
+		current = next
+	}
+	if _, exists := current[path[len(path)-1]]; !exists {
+		current[path[len(path)-1]] = value
+	}
+}
+
+func canonicalizeLetsEncryptDNSMap(root map[string]interface{}) {
+	ssl, _ := root["ssl"].(map[string]interface{})
+	letsencrypt, _ := ssl["letsencrypt"].(map[string]interface{})
+	dns, _ := letsencrypt["dns"].(map[string]interface{})
+	if len(dns) == 0 {
+		return
+	}
+	if value, ok := dns["provider"]; ok {
+		if _, exists := letsencrypt["dns_provider"]; !exists {
+			letsencrypt["dns_provider"] = value
+		}
+	}
+	if value, ok := dns["credentials"]; ok {
+		if _, exists := letsencrypt["dns_credentials"]; !exists {
+			letsencrypt["dns_credentials"] = value
+		}
+	}
+	delete(letsencrypt, "dns")
+}
+
+func canonicalizeRootSections(root map[string]interface{}) {
+	for key, value := range root {
+		if key == "announcements" {
+			mergeSection(root, "web", map[string]interface{}{"announcements": value})
+			delete(root, key)
+			continue
+		}
+		if key == "domains" {
+			mergeSection(root, "web", map[string]interface{}{"custom_domains": value})
+			delete(root, key)
+			continue
+		}
+		if key == "maps" {
+			mergeSection(root, "third_party", map[string]interface{}{"maps": value})
+			delete(root, key)
+			continue
+		}
+		canonical, ok := canonicalRuntimeSections[key]
+		if !ok || canonical == key {
+			continue
+		}
+		mergeSection(root, canonical, value)
+		delete(root, key)
+	}
+}
+
+func canonicalizeThirdPartyMapsYAMLNode(root *yaml.Node) {
+	thirdParty := yamlMapValue(root, "third_party")
+	if thirdParty == nil || thirdParty.Kind != yaml.MappingNode {
+		return
+	}
+	maps := yamlMapValue(thirdParty, "maps")
+	if maps == nil {
+		return
+	}
+	removeYAMLKey(thirdParty, "maps")
+	if len(thirdParty.Content) == 0 {
+		removeYAMLKey(root, "third_party")
+	}
+	mergeYAMLSection(root, "maps", maps)
+}
+
 func canonicalKeysToRuntime(root map[string]interface{}) {
+	canonicalDatabaseCacheToRuntime(root)
 	canonicalContactWebhooksToRuntime(root)
 	canonicalSchedulerTasksToRuntime(root)
-	canonicalServerKeysToRuntime(root)
 	canonicalProxyKeysToRuntime(root)
 	canonicalMetricsKeysToRuntime(root)
 	canonicalLoggingKeysToRuntime(root)
@@ -730,11 +1445,93 @@ func canonicalKeysToRuntime(root map[string]interface{}) {
 	canonicalEmailKeysToRuntime(root)
 }
 
-func canonicalServerKeysToRuntime(root map[string]interface{}) {
-	server, _ := root["server"].(map[string]interface{})
-	if server != nil {
-		renameMapKey(server, "pid", "pidfile")
+func canonicalDatabaseCacheToRuntime(root map[string]interface{}) {
+	database, _ := root["db"].(map[string]interface{})
+	databaseCache, _ := database["cache"].(map[string]interface{})
+	if len(databaseCache) == 0 {
+		return
 	}
+	cache, _ := root["cache"].(map[string]interface{})
+	if cache == nil {
+		cache = make(map[string]interface{})
+	}
+	for key, value := range databaseCache {
+		switch key {
+		case "type", "url", "host", "port", "password", "db", "pool_size", "timeout":
+			cache[key] = value
+		case "user":
+			cache["username"] = value
+		case "key_prefix":
+			cache["prefix"] = value
+		case "tls":
+			tls, _ := value.(map[string]interface{})
+			for tlsKey, tlsValue := range tls {
+				switch tlsKey {
+				case "mode":
+					mode := strings.ToLower(strings.TrimSpace(fmt.Sprint(tlsValue)))
+					cache["tls_mode"] = mode
+					cache["tls"] = mode != "off" && mode != ""
+					cache["tls_skip_verify"] = mode == "require"
+				case "ca":
+					cache["tls_ca"] = tlsValue
+				case "cert":
+					cache["tls_cert"] = tlsValue
+				case "key":
+					cache["tls_key"] = tlsValue
+				}
+			}
+		}
+	}
+	root["cache"] = cache
+}
+
+func canonicalizeCacheYAMLNode(root *yaml.Node) {
+	cache := yamlMapValue(root, "cache")
+	if cache == nil || cache.Kind != yaml.MappingNode {
+		return
+	}
+	database := yamlMapValue(root, "db")
+	removeYAMLKey(database, "cache")
+	settings := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+	tls := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+	remaining := make([]*yaml.Node, 0, 2)
+	for index := 0; index+1 < len(cache.Content); index += 2 {
+		key, value := cache.Content[index], cache.Content[index+1]
+		switch key.Value {
+		case "dir":
+			remaining = append(remaining, key, value)
+		case "type", "url", "host", "port", "password", "db", "pool_size", "timeout":
+			settings.Content = append(settings.Content, key, value)
+		case "username":
+			key.Value = "user"
+			settings.Content = append(settings.Content, key, value)
+		case "prefix":
+			key.Value = "key_prefix"
+			settings.Content = append(settings.Content, key, value)
+		case "tls_mode":
+			key.Value = "mode"
+			tls.Content = append(tls.Content, key, value)
+		case "tls_ca":
+			key.Value = "ca"
+			tls.Content = append(tls.Content, key, value)
+		case "tls_cert":
+			key.Value = "cert"
+			tls.Content = append(tls.Content, key, value)
+		case "tls_key":
+			key.Value = "key"
+			tls.Content = append(tls.Content, key, value)
+		}
+	}
+	if len(tls.Content) > 0 {
+		settings.Content = append(settings.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "tls"}, tls)
+	}
+	cache.Content = remaining
+	if len(settings.Content) == 0 {
+		return
+	}
+	mergeYAMLSection(root, "db", &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: []*yaml.Node{
+		{Kind: yaml.ScalarNode, Tag: "!!str", Value: "cache"}, settings,
+	}})
 }
 
 func canonicalProxyKeysToRuntime(root map[string]interface{}) {
@@ -795,6 +1592,15 @@ func canonicalMetricsKeysToRuntime(root map[string]interface{}) {
 		metrics = make(map[string]interface{})
 		root["metrics"] = metrics
 	}
+	if value, exists := metrics["root_alias"]; exists {
+		rootConfig, _ := metrics["root"].(map[string]interface{})
+		if rootConfig == nil {
+			rootConfig = make(map[string]interface{})
+			metrics["root"] = rootConfig
+		}
+		rootConfig["enabled"] = value
+		delete(metrics, "root_alias")
+	}
 	if value, exists := metrics["allow_unauthenticated"]; exists {
 		auth, _ := metrics["auth"].(map[string]interface{})
 		if auth == nil {
@@ -806,15 +1612,16 @@ func canonicalMetricsKeysToRuntime(root map[string]interface{}) {
 		}
 		delete(metrics, "allow_unauthenticated")
 	}
-	for _, service := range []string{"prometheus", "grafana", "loki"} {
+	for _, service := range []string{"prometheus", "grafana"} {
 		path := []string{"metrics", service, "token"}
-		if service == "loki" {
-			path = []string{"metrics", "loki", "token", "pull"}
-		}
 		if value, ok := nestedMapValue(root, path...); ok {
 			setMapPath(metrics, value, "auth", "tokens", service)
 			deleteMapPath(root, path...)
 		}
+	}
+	if value, ok := nestedMapValue(root, "metrics", "loki", "status_token"); ok {
+		setMapPath(metrics, value, "auth", "tokens", "loki")
+		deleteMapPath(root, "metrics", "loki", "status_token")
 	}
 }
 
@@ -845,12 +1652,16 @@ func canonicalLokiMetricsToRuntime(root map[string]interface{}, logSettings map[
 			remote["labels"] = labels
 		}
 		auth := make(map[string]interface{})
-		if value, ok := nestedMapValue(loki, "token", "push"); ok {
+		if value, ok := nestedMapValue(loki, "push_token"); ok {
 			auth["bearer_token"] = value
 		}
-		for _, key := range []string{"username", "password"} {
+		for _, key := range []string{"user", "password"} {
 			if value, ok := loki[key]; ok {
-				auth[key] = value
+				if key == "user" {
+					auth["username"] = value
+				} else {
+					auth[key] = value
+				}
 			}
 		}
 		if len(auth) > 0 {
@@ -892,6 +1703,36 @@ func canonicalEmailKeysToRuntime(root map[string]interface{}) {
 	emailValue, _ := nestedMapValue(root, "notify", "email")
 	email, _ := emailValue.(map[string]interface{})
 	if email != nil {
+		if smtp, ok := email["smtp"].(map[string]interface{}); ok {
+			if value, exists := smtp["user"]; exists {
+				if _, hasUsername := smtp["username"]; !hasUsername {
+					smtp["username"] = value
+				}
+				delete(smtp, "user")
+			}
+			if tls, ok := smtp["tls"].(map[string]interface{}); ok {
+				if mode, exists := tls["mode"]; exists {
+					smtp["tls"] = mode
+				}
+			}
+		}
+		if from, ok := email["from"].(map[string]interface{}); ok {
+			if value, exists := from["address"]; exists {
+				if _, hasEmail := from["email"]; !hasEmail {
+					from["email"] = value
+				}
+				delete(from, "address")
+			}
+		}
+		if events, ok := email["events"].([]interface{}); ok {
+			selected := make(map[string]interface{}, len(events))
+			for _, event := range events {
+				if name, ok := event.(string); ok {
+					selected[name] = true
+				}
+			}
+			email["events"] = selected
+		}
 		for _, key := range []string{"host", "port", "username", "password", "tls"} {
 			if value, ok := email["smtp_"+key]; ok {
 				setMapPath(email, value, "smtp", key)
@@ -1022,86 +1863,6 @@ func deleteMapPath(root map[string]interface{}, path ...string) {
 	delete(current, path[len(path)-1])
 }
 
-func canonicalizeServerSections(root map[string]interface{}) {
-	canonicalizeServerSectionsChanged(root)
-}
-
-func canonicalizeServerSectionsChanged(root map[string]interface{}) bool {
-	server, ok := root["server"].(map[string]interface{})
-	if !ok {
-		return false
-	}
-	changed := false
-	identity := map[string]struct{}{
-		"fqdn": {}, "port": {}, "address": {}, "host": {}, "mode": {},
-		"baseurl": {}, "api_version": {}, "daemonize": {}, "pidfile": {}, "pid": {}, "token": {}, "debug": {},
-	}
-	for key, value := range server {
-		if _, isIdentity := identity[key]; isIdentity {
-			if key == "pidfile" {
-				if _, canonicalExists := server["pid"]; !canonicalExists {
-					server["pid"] = value
-				}
-				delete(server, key)
-				changed = true
-			}
-			continue
-		}
-		section := key
-		if canonical, ok := canonicalRuntimeSections[key]; ok {
-			section = canonical
-		}
-		switch key {
-		case "cors":
-			mergeSection(root, "web", map[string]interface{}{key: canonicalCORSValue(value)})
-		case "csrf":
-			mergeSection(root, "web", flattenLegacyConfigTail("web", map[string]interface{}{key: value}))
-		case "rate_limit", "limits":
-			mergeSection(root, "limit", flattenLegacyConfigTail("limit", value))
-		default:
-			mergeSection(root, section, flattenLegacyConfigTail(section, value))
-		}
-		delete(server, key)
-		changed = true
-	}
-	if len(server) == 0 {
-		delete(root, "server")
-		changed = true
-	}
-	return changed
-}
-
-func flattenLegacyConfigTail(section string, value interface{}) interface{} {
-	mapping, ok := value.(map[string]interface{})
-	if !ok {
-		return value
-	}
-	flattened := make(map[string]interface{})
-	var walk func(map[string]interface{}, []string)
-	walk = func(current map[string]interface{}, path []string) {
-		for key, child := range current {
-			next := append(append([]string(nil), path...), key)
-			if childMap, isMap := child.(map[string]interface{}); isMap {
-				walk(childMap, next)
-				continue
-			}
-			if len(next) > 4 && !isBrandingLanguageMapPath(next) {
-				next = append(append([]string(nil), next[:3]...), strings.Join(next[3:], "_"))
-			}
-			setPathValue(flattened, child, next[1:]...)
-		}
-	}
-	walk(mapping, []string{section})
-	return flattened
-}
-
-func isBrandingLanguageMapPath(path []string) bool {
-	if len(path) == 3 && path[0] == "branding" && (path[1] == "tagline" || path[1] == "description") {
-		return true
-	}
-	return len(path) == 5 && path[0] == "branding" && path[1] == "content" && path[3] == "body"
-}
-
 func runtimeCORSValue(value interface{}) map[string]interface{} {
 	if settings, ok := value.(map[string]interface{}); ok {
 		return settings
@@ -1154,6 +1915,15 @@ func canonicalCORSNode(value *yaml.Node) *yaml.Node {
 }
 
 func runtimeServerSection(section string) (string, bool) {
+	if section == "logging" {
+		return "logs", true
+	}
+	if section == "metric" {
+		return "metrics", true
+	}
+	if section == "terminal" {
+		return "output", true
+	}
 	if internal, ok := map[string]string{
 		"db": "database", "log": "logs", "notify": "notifications", "page": "pages",
 		"token": "tokens", "proxy": "trusted_proxies",

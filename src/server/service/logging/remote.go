@@ -239,7 +239,7 @@ func (l *AppLogger) ReloadRemoteSinks(appConfig *config.AppConfig) error {
 	if remote.Loki.Enabled {
 		cfg := remote.Loki
 		if err := validateRemoteLokiConfig(cfg); err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: invalid metrics.loki setting; remote sink disabled: %v\n", err)
+			fmt.Fprintf(os.Stderr, "Warning: invalid metric.loki setting; remote sink disabled: %v\n", err)
 		} else {
 			interval, _ := time.ParseDuration(cfg.FlushInterval)
 			lokiSink = newRemotePipeline("loki", cfg.QueueCapacity, cfg.BatchSize, interval, func(batch []remoteLogEvent) error {
@@ -251,7 +251,7 @@ func (l *AppLogger) ReloadRemoteSinks(appConfig *config.AppConfig) error {
 		cfg := remote.Syslog
 		transport, err := newRemoteSyslogTransport(cfg, appConfig.Runtime.ConfigDir)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: invalid log.syslog setting; remote sink disabled: %v\n", err)
+			fmt.Fprintf(os.Stderr, "Warning: invalid logging.syslog setting; remote sink disabled: %v\n", err)
 		} else {
 			syslogSink = newRemotePipeline("syslog", 10000, 100, time.Second, func(batch []remoteLogEvent) error {
 				return transport.send(batch)

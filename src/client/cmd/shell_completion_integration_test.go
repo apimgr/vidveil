@@ -37,7 +37,7 @@ func TestConfigProfileCompletionsReadCurrentProfiles(t *testing.T) {
 	if err := os.MkdirAll(profilesDir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(profilesDir, "staging.yml"), []byte("server:\n  primary: https://example.invalid\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(profilesDir, "staging.yml"), []byte("server:\n  url: https://example.invalid\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	got := captureStdoutForTest(t, func() error {

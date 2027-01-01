@@ -1,20 +1,5 @@
 // SPDX-License-Identifier: MIT
-// CSRF middleware — double-submit cookie pattern per AI.md PART 16 → CSRF Protection.
-//
-// Token lifecycle:
-//   - On each request, if no csrf_token cookie exists (or it is invalid), a new token
-//     is generated and set as a SameSite=Strict, HttpOnly=false cookie.
-//   - On POST/PUT/PATCH/DELETE: the cookie value is compared against the value in the
-//     X-CSRF-Token header (or the csrf_token form field). Mismatch → 403 Forbidden.
-//   - Bypass conditions (any one bypasses validation):
-//   - Method is not POST, PUT, PATCH, or DELETE
-//   - Request targets an API route, or Authorization: Bearer … is present
-//   - Request is a WebSocket upgrade
-//   - Path matches an exempt_paths glob in config
-//
-// Cookie posture:
-//   - csrf_token: SameSite=Strict, HttpOnly=false (form JS must read it), Secure per config
-//   - session cookie: SameSite=Strict per AI.md PART 16 → Cookie Posture
+// CSRF protects frontend state-changing requests with a signed double-submit token.
 package server
 
 import (
@@ -27,7 +12,7 @@ import (
 	"encoding/binary"
 	"io"
 	"net/http"
-	"path/filepath"
+	"net/url"
 	"strings"
 	"time"
 
@@ -45,7 +30,11 @@ import (
 
 // newCSRFMiddleware returns a middleware that implements the double-submit cookie
 // pattern for CSRF protection per AI.md PART 16 → CSRF Protection.
-func newCSRFMiddleware(cfg config.CSRFConfig, logger *logging.AppLogger, secretManager *secret.Manager, renderers ...func(http.ResponseWriter, *http.Request, int, string, string)) func(http.Handler) http.Handler {
+func newCSRFMiddleware(logger *logging.AppLogger, secretManager *secret.Manager, renderers ...func(http.ResponseWriter, *http.Request, int, string, string)) func(http.Handler) http.Handler {
+	return newCSRFMiddlewareWithConfig(nil, logger, secretManager, renderers...)
+}
+
+func newCSRFMiddlewareWithConfig(cfg *config.AppConfig, logger *logging.AppLogger, secretManager *secret.Manager, renderers ...func(http.ResponseWriter, *http.Request, int, string, string)) func(http.Handler) http.Handler {
 	var renderErrorPage func(http.ResponseWriter, *http.Request, int, string, string)
 	if len(renderers) > 0 {
 		renderErrorPage = renderers[0]
@@ -60,13 +49,18 @@ func newCSRFMiddleware(cfg config.CSRFConfig, logger *logging.AppLogger, secretM
 type csrfCookieState struct {
 	existingToken string
 	secret        []byte
+	cookiePresent bool
 	valid         bool
 	secureCookie  bool
 }
 
-func serveCSRFRequest(w http.ResponseWriter, r *http.Request, next http.Handler, cfg config.CSRFConfig, logger *logging.AppLogger, secretManager *secret.Manager, renderErrorPage func(http.ResponseWriter, *http.Request, int, string, string)) {
+func serveCSRFRequest(w http.ResponseWriter, r *http.Request, next http.Handler, cfg *config.AppConfig, logger *logging.AppLogger, secretManager *secret.Manager, renderErrorPage func(http.ResponseWriter, *http.Request, int, string, string)) {
 	if csrfRequestOutsideScope(r) {
 		next.ServeHTTP(w, r)
+		return
+	}
+	if !csrfBypass(r) && csrfRequestIsCrossSite(cfg, r) {
+		csrfDeny(w, r, "cross_site", r.URL.Path, logger, renderErrorPage)
 		return
 	}
 	if httputil.IsHeadRequest(r) {
@@ -77,12 +71,12 @@ func serveCSRFRequest(w http.ResponseWriter, r *http.Request, next http.Handler,
 		writeCSRFInternalError(w, r)
 		return
 	}
-	state, err := loadCSRFCookieState(r, cfg, secretManager)
+	state, err := loadCSRFCookieState(r, secretManager)
 	if err != nil {
 		writeCSRFInternalError(w, r)
 		return
 	}
-	if !csrfBypass(cfg, r) && !validateCSRFRequest(w, r, logger, state, renderErrorPage) {
+	if !csrfBypass(r) && !validateCSRFRequest(w, r, logger, state, renderErrorPage) {
 		return
 	}
 	token, ok := issueCSRFCookie(w, r, state)
@@ -92,6 +86,24 @@ func serveCSRFRequest(w http.ResponseWriter, r *http.Request, next http.Handler,
 	}
 	ctx := context.WithValue(r.Context(), handler.CSRFTokenKey, token)
 	next.ServeHTTP(w, r.WithContext(ctx))
+}
+
+func csrfRequestIsCrossSite(cfg *config.AppConfig, r *http.Request) bool {
+	if site := r.Header.Get("Sec-Fetch-Site"); site != "" {
+		return site == "cross-site"
+	}
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		origin = r.Header.Get("Referer")
+	}
+	if origin == "" || origin == "null" {
+		return false
+	}
+	parsed, err := url.Parse(origin)
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" || parsed.User != nil {
+		return true
+	}
+	return !mcpserver.IsOwnOrigin(cfg, r, parsed)
 }
 
 func csrfRequestOutsideScope(r *http.Request) bool {
@@ -108,10 +120,11 @@ func writeCSRFInternalError(w http.ResponseWriter, r *http.Request) {
 	http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.server"), http.StatusInternalServerError)
 }
 
-func loadCSRFCookieState(r *http.Request, cfg config.CSRFConfig, secretManager *secret.Manager) (csrfCookieState, error) {
-	state := csrfCookieState{secureCookie: csrfSecureFlag(cfg.Secure, r)}
+func loadCSRFCookieState(r *http.Request, secretManager *secret.Manager) (csrfCookieState, error) {
+	state := csrfCookieState{secureCookie: csrfSecureFlag(r)}
 	if cookie, err := r.Cookie(csrfTokenCookieName); err == nil {
 		state.existingToken = cookie.Value
+		state.cookiePresent = true
 	}
 	state.valid = state.existingToken != ""
 	var err error
@@ -130,7 +143,11 @@ func validateCSRFRequest(w http.ResponseWriter, r *http.Request, logger *logging
 	authStart := time.Now()
 	if !state.valid {
 		authpad.Wait(authStart)
-		csrfDeny(w, r, "token_absent", r.URL.Path, logger, renderErrorPage)
+		reason := "bad_signature"
+		if !state.cookiePresent {
+			reason = "no_cookie"
+		}
+		csrfDeny(w, r, reason, r.URL.Path, logger, renderErrorPage)
 		return false
 	}
 	submittedHeaders := []string{r.Header.Get(csrfTokenHeaderName), r.Header.Get(csrfXSRFTokenHeaderName)}
@@ -146,12 +163,17 @@ func validateCSRFRequest(w http.ResponseWriter, r *http.Request, logger *logging
 	if !hasSubmittedHeader {
 		// FormTextValue parses multipart bodies itself; ParseForm first blocks its
 		// multipart fallback when the request query is empty.
-		submitted := httputil.FormTextValue(r, csrfTokenCookieName)
+		submitted := httputil.FormTextValue(r, csrfFormFieldName)
+		if submitted == "" {
+			authpad.Wait(authStart)
+			csrfDeny(w, r, "no_field", r.URL.Path, logger, renderErrorPage)
+			return false
+		}
 		validSubmittedToken = csrfTokensMatch(submitted, state.existingToken)
 	}
 	if !validSubmittedToken {
 		authpad.Wait(authStart)
-		csrfDeny(w, r, "token_mismatch", r.URL.Path, logger, renderErrorPage)
+		csrfDeny(w, r, "mismatch", r.URL.Path, logger, renderErrorPage)
 		return false
 	}
 	authpad.Wait(authStart)
@@ -163,27 +185,37 @@ func csrfTokensMatch(submitted, cookie string) bool {
 }
 
 func issueCSRFCookie(w http.ResponseWriter, r *http.Request, state csrfCookieState) (string, bool) {
-	if state.valid || httputil.IsHeadRequest(r) {
+	if httputil.IsHeadRequest(r) {
+		return state.existingToken, true
+	}
+	if state.valid {
+		if r.Method == http.MethodGet {
+			setCSRFCookie(w, state, state.existingToken)
+		}
 		return state.existingToken, true
 	}
 	token := csrfSignedTokenFrom(rand.Reader, state.secret, csrfOwnerToken(r))
 	if token == "" {
 		return "", false
 	}
+	setCSRFCookie(w, state, token)
+	return token, true
+}
+
+func setCSRFCookie(w http.ResponseWriter, state csrfCookieState, token string) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     csrfTokenCookieName,
 		Value:    token,
 		Path:     "/",
-		MaxAge:   0,
+		MaxAge:   int((30 * 24 * time.Hour).Seconds()),
 		Secure:   state.secureCookie,
 		HttpOnly: false,
-		SameSite: http.SameSiteStrictMode,
+		SameSite: http.SameSiteLaxMode,
 	})
-	return token, true
 }
 
 // csrfBypass returns true when CSRF validation should be skipped for this request.
-func csrfBypass(cfg config.CSRFConfig, r *http.Request) bool {
+func csrfBypass(r *http.Request) bool {
 	// Only methods that can mutate frontend state require CSRF validation.
 	switch r.Method {
 	case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
@@ -200,21 +232,14 @@ func csrfBypass(cfg config.CSRFConfig, r *http.Request) bool {
 		return true
 	}
 
-	// Bearer callers authenticate via a credential, not ambient cookies.
-	if strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
+	// Valid Bearer credentials do not use ambient cookie authentication.
+	if _, ok := bearerToken(strings.TrimSpace(r.Header.Get("Authorization"))); ok {
 		return true
 	}
 
 	// WebSocket upgrade: auth happens at the connection level.
 	if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
 		return true
-	}
-
-	// Operator-declared exempt paths (OAuth callbacks, webhook receivers).
-	for _, pattern := range cfg.ExemptPaths {
-		if csrfPathMatches(pattern, r.URL.Path) {
-			return true
-		}
 	}
 
 	return false
@@ -234,16 +259,6 @@ func isMCPPath(path string) bool {
 		}
 	}
 	return true
-}
-
-// csrfPathMatches checks whether path matches the given glob pattern.
-// Uses filepath.Match semantics; leading /api/{api_version}/ wildcards are honoured.
-func csrfPathMatches(pattern, urlPath string) bool {
-	matched, err := filepath.Match(pattern, urlPath)
-	if err != nil {
-		return false
-	}
-	return matched
 }
 
 // csrfDeny writes a 403 Forbidden with the canonical CSRF error body per PART 14
@@ -285,7 +300,8 @@ func csrfDeny(w http.ResponseWriter, r *http.Request, reason, endpoint string, l
 }
 
 const (
-	csrfTokenCookieName     = "csrf_token"
+	csrfTokenCookieName     = "vidveil_csrf"
+	csrfFormFieldName       = "csrf_token"
 	csrfTokenHeaderName     = "X-CSRF-Token"
 	csrfXSRFTokenHeaderName = "X-XSRF-Token"
 	csrfTokenBytes          = 64
@@ -345,17 +361,7 @@ func csrfTokenMAC(key []byte, ownerToken string, nonce []byte) []byte {
 	return mac.Sum(nil)
 }
 
-// csrfSecureFlag resolves the CSRF cookie Secure flag from the "auto"|"true"|"false" config value.
-func csrfSecureFlag(setting string, r *http.Request) bool {
-	if urlvar.IsI2PRequest(r) {
-		return false
-	}
-	switch strings.ToLower(setting) {
-	case "true":
-		return true
-	case "false":
-		return false
-	default:
-		return urlvar.SecureCookieRequest(r)
-	}
+// csrfSecureFlag follows the request scheme resolved from the trusted connection context.
+func csrfSecureFlag(r *http.Request) bool {
+	return urlvar.SecureCookieRequest(r)
 }

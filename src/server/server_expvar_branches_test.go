@@ -61,7 +61,7 @@ func newTestServerWithCfg(t *testing.T, modify func(cfg *config.AppConfig)) *Ser
 	if err != nil {
 		logger = nil
 	}
-	return NewServer(cfg, tmp, tmp, engineMgr, newTestMigrationManager(t, tmp), sched, logger)
+	return NewServer(cfg, tmp, tmp, engineMgr, newTestSchemaManager(t, tmp), sched, logger)
 }
 
 // ── expvar callback coverage ──────────────────────────────────────────────────
@@ -397,14 +397,14 @@ func TestServerTimingResponseWriterAddsSubsystemsAndTotalBeforeCommit(t *testing
 
 func TestServer_HealthzRoot_Returns200_WhenEnabled(t *testing.T) {
 	s := newTestServerWithCfg(t, func(cfg *config.AppConfig) {
-		cfg.Server.Healthz.Root.Enabled = true
+		cfg.Server.Healthz.RootAlias = true
 	})
 	for _, path := range []string{"/healthz"} {
 		req := httptest.NewRequest(http.MethodGet, path, nil)
 		rr := httptest.NewRecorder()
 		s.router.ServeHTTP(rr, req)
 		if rr.Code != http.StatusOK {
-			t.Errorf("%s with Healthz.Root.Enabled=true: status=%d want 200", path, rr.Code)
+			t.Errorf("%s with Healthz.RootAlias=true: status=%d want 200", path, rr.Code)
 		}
 	}
 	for _, path := range []string{"/healthz.json", "/healthz.txt"} {

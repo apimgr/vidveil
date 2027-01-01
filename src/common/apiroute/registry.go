@@ -28,6 +28,7 @@ type Definition struct {
 	Primary       string
 	Message       string
 	Binary        string
+	Class         string
 	SkipText      bool
 	Condition     string
 	Aliases       []Alias
@@ -98,6 +99,11 @@ func validateRouteContract(route Route) error {
 	}
 	if route.Listed && route.Auth == "operator" {
 		return fmt.Errorf("operator-only API route %q cannot be listed", route.OperationID)
+	}
+	switch route.Class {
+	case "", "standard", "upload", "download", "stream", "job":
+	default:
+		return fmt.Errorf("API route %q has unsupported request class %q", route.OperationID, route.Class)
 	}
 	return nil
 }

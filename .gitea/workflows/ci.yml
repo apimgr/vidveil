@@ -69,13 +69,7 @@ jobs:
       - run: if ls tests/*.sh >/dev/null 2>&1; then shellcheck tests/*.sh && shfmt -d -i 2 -ci tests/*.sh; fi
       - name: Remove lint run directory
         if: always()
-        run: |
-          if [ -n "$RUN_DIR" ] && [ -d "$RUN_DIR" ]; then
-            rm -r -- "$RUN_DIR"
-          fi
-          if [ -n "$PROJECT_TMP_DIR" ] && [ -d "$PROJECT_TMP_DIR/go/release" ]; then
-            rm -r -- "$PROJECT_TMP_DIR/go/release"
-          fi
+        run: bash tests/cleanup-ci-run.sh
 
   secret-scan:
     runs-on: ubuntu-26.04
@@ -176,13 +170,7 @@ jobs:
 
       - name: Remove test run directory
         if: always()
-        run: |
-          if [ -n "$RUN_DIR" ] && [ -d "$RUN_DIR" ]; then
-            rm -r -- "$RUN_DIR"
-          fi
-          if [ -n "$PROJECT_TMP_DIR" ] && [ -d "$PROJECT_TMP_DIR/go/release" ]; then
-            rm -r -- "$PROJECT_TMP_DIR/go/release"
-          fi
+        run: bash tests/cleanup-ci-run.sh
 
   database-compatibility:
     if: github.event_name == 'schedule'
@@ -230,13 +218,7 @@ jobs:
       - run: go build -buildvcs=false ./...
       - name: Remove build run directory
         if: always()
-        run: |
-          if [ -n "$RUN_DIR" ] && [ -d "$RUN_DIR" ]; then
-            rm -r -- "$RUN_DIR"
-          fi
-          if [ -n "$PROJECT_TMP_DIR" ] && [ -d "$PROJECT_TMP_DIR/go/release" ]; then
-            rm -r -- "$PROJECT_TMP_DIR/go/release"
-          fi
+        run: bash tests/cleanup-ci-run.sh
 
   vuln-scan:
     runs-on: ubuntu-26.04
@@ -275,7 +257,7 @@ jobs:
       - name: Build image for scanning
         # Only when the project ships a Docker image
         if: hashFiles('docker/Dockerfile') != ''
-        run: docker build -t local/scan-target:ci -f docker/Dockerfile .
+        run: docker build --pull --no-cache -t local/scan-target:ci -f docker/Dockerfile .
       - name: Scan image (Trivy)
         if: hashFiles('docker/Dockerfile') != ''
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # v0.36.0

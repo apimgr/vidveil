@@ -24,9 +24,9 @@ func TestApplyStartupDNSCredentialImportUpdatesExpectedKeys(t *testing.T) {
 	}
 	changed := applyStartupDNSCredentialImport(appConfig, imported)
 	wantChanged := []string{
-		"ssl.letsencrypt.dns_credentials.DNSUPDATE_TSIG_KEY",
-		"ssl.letsencrypt.dns_credentials.DNSUPDATE_TSIG_SECRET",
-		"ssl.letsencrypt.dns_credentials.DNSUPDATE_TSIG_ALGORITHM",
+		"ssl.letsencrypt.dns.credentials.DNSUPDATE_TSIG_KEY",
+		"ssl.letsencrypt.dns.credentials.DNSUPDATE_TSIG_SECRET",
+		"ssl.letsencrypt.dns.credentials.DNSUPDATE_TSIG_ALGORITHM",
 	}
 	if !reflect.DeepEqual(changed, wantChanged) {
 		t.Fatalf("changed keys = %#v, want %#v", changed, wantChanged)

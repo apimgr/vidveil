@@ -59,10 +59,6 @@ func (m *Manager) EnsureSecrets(ctx context.Context) error {
 		return fmt.Errorf("secret database is not initialized")
 	}
 	return m.db.Write(ctx, func(tx *sql.Tx) error {
-		legacyKey, err := dbstore.ApplicationSecretsUseLegacyKey(ctx, tx)
-		if err != nil {
-			return fmt.Errorf("inspect application-secret columns: %w", err)
-		}
 		for _, key := range []SecretKey{InstallationSecret, CookieSigningKey, CSRFTokenSecret} {
 			var count int
 			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM app_secrets WHERE name = ?`, string(key)).Scan(&count); err != nil {
@@ -76,7 +72,7 @@ func (m *Manager) EnsureSecrets(ctx context.Context) error {
 				return fmt.Errorf("generate secret %s: %w", key, err)
 			}
 			name := string(key)
-			if err := dbstore.InsertApplicationSecretRow(ctx, tx, legacyKey, name, base64.StdEncoding.EncodeToString(secretBytes), time.Now().UTC().Format(time.RFC3339Nano), true); err != nil {
+			if err := dbstore.InsertApplicationSecretRow(tx, name, base64.StdEncoding.EncodeToString(secretBytes), time.Now().UTC().Format(time.RFC3339Nano), true); err != nil {
 				return fmt.Errorf("store secret %s: %w", key, err)
 			}
 		}
@@ -137,10 +133,6 @@ func (m *Manager) rotate(ctx context.Context, key SecretKey, grace time.Duration
 	expiresAt := now.Add(grace)
 
 	err = m.db.Write(ctx, func(tx *sql.Tx) error {
-		legacyKey, err := dbstore.ApplicationSecretsUseLegacyKey(ctx, tx)
-		if err != nil {
-			return fmt.Errorf("inspect application-secret columns: %w", err)
-		}
 		if err := tx.QueryRowContext(ctx, "SELECT value FROM app_secrets WHERE name = ?", string(key)).Scan(&currentValue); err != nil {
 			return fmt.Errorf("get current secret: %w", err)
 		}
@@ -152,10 +144,10 @@ func (m *Manager) rotate(ctx context.Context, key SecretKey, grace time.Duration
 			_, err := tx.ExecContext(ctx, `DELETE FROM app_secrets WHERE name IN (?, ?)`, previousName, untilName)
 			return err
 		}
-		if err := upsertSecretRow(ctx, tx, legacyKey, previousName, currentValue, now); err != nil {
+		if err := upsertSecretRow(ctx, tx, previousName, currentValue, now); err != nil {
 			return err
 		}
-		return upsertSecretRow(ctx, tx, legacyKey, untilName, expiresAt.Format(time.RFC3339Nano), now)
+		return upsertSecretRow(ctx, tx, untilName, expiresAt.Format(time.RFC3339Nano), now)
 	})
 	if err != nil {
 		return fmt.Errorf("rotate secret: %w", err)
@@ -227,24 +219,19 @@ func (m *Manager) rotateAgedSecretInTransaction(ctx context.Context, tx *sql.Tx,
 	if err != nil {
 		return false, fmt.Errorf("generate new secret %s: %w", key, err)
 	}
-	if err := persistAgedSecretRotation(ctx, tx, key, state.legacyKey, state.currentValue, newValue, grace, now); err != nil {
+	if err := persistAgedSecretRotation(ctx, tx, key, state.currentValue, newValue, grace, now); err != nil {
 		return false, err
 	}
 	return true, nil
 }
 
 type agedSecretRotationState struct {
-	legacyKey    bool
 	currentValue string
 }
 
 func (m *Manager) agedSecretRotationState(ctx context.Context, tx *sql.Tx, key SecretKey, maxAge time.Duration, now time.Time) (agedSecretRotationState, bool, error) {
 	if store, ok := m.db.(interface{ RemoteDegraded() bool }); ok && store.RemoteDegraded() {
 		return agedSecretRotationState{}, false, errSecretRotationDeferred
-	}
-	legacyKey, err := dbstore.ApplicationSecretsUseLegacyKey(ctx, tx)
-	if err != nil {
-		return agedSecretRotationState{}, false, fmt.Errorf("inspect application-secret columns: %w", err)
 	}
 	var currentValue, updatedAt string
 	if err := tx.QueryRowContext(ctx, `SELECT value, updated_at FROM app_secrets WHERE name = ?`, string(key)).Scan(&currentValue, &updatedAt); err != nil {
@@ -264,17 +251,17 @@ func (m *Manager) agedSecretRotationState(ctx context.Context, tx *sql.Tx, key S
 	if previousCount > 0 {
 		return agedSecretRotationState{}, false, nil
 	}
-	return agedSecretRotationState{legacyKey: legacyKey, currentValue: currentValue}, true, nil
+	return agedSecretRotationState{currentValue: currentValue}, true, nil
 }
 
-func persistAgedSecretRotation(ctx context.Context, tx *sql.Tx, key SecretKey, legacyKey bool, currentValue string, newValue []byte, grace time.Duration, now time.Time) error {
-	if err := upsertSecretRow(ctx, tx, legacyKey, string(key)+"_previous", currentValue, now); err != nil {
+func persistAgedSecretRotation(ctx context.Context, tx *sql.Tx, key SecretKey, currentValue string, newValue []byte, grace time.Duration, now time.Time) error {
+	if err := upsertSecretRow(ctx, tx, string(key)+"_previous", currentValue, now); err != nil {
 		return fmt.Errorf("store previous secret %s: %w", key, err)
 	}
-	if err := upsertSecretRow(ctx, tx, legacyKey, string(key)+"_previous_until", now.Add(grace).Format(time.RFC3339Nano), now); err != nil {
+	if err := upsertSecretRow(ctx, tx, string(key)+"_previous_until", now.Add(grace).Format(time.RFC3339Nano), now); err != nil {
 		return fmt.Errorf("store previous secret %s expiry: %w", key, err)
 	}
-	if err := upsertSecretRow(ctx, tx, legacyKey, string(key)+"_rotation_audit_pending", "pending", now); err != nil {
+	if err := upsertSecretRow(ctx, tx, string(key)+"_rotation_audit_pending", "pending", now); err != nil {
 		return fmt.Errorf("store pending rotation audit for secret %s: %w", key, err)
 	}
 	result, err := tx.ExecContext(ctx, `UPDATE app_secrets SET value = ?, updated_at = ? WHERE name = ?`, base64.StdEncoding.EncodeToString(newValue), now.Format(time.RFC3339Nano), string(key))
@@ -426,7 +413,7 @@ func (m *Manager) currentAndPrevious(ctx context.Context, key SecretKey) (string
 	return current, previous, valid, nil
 }
 
-func upsertSecretRow(ctx context.Context, tx *sql.Tx, legacyKey bool, name, value string, updatedAt time.Time) error {
+func upsertSecretRow(ctx context.Context, tx *sql.Tx, name, value string, updatedAt time.Time) error {
 	var count int
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM app_secrets WHERE name = ?`, name).Scan(&count); err != nil {
 		return err
@@ -435,7 +422,7 @@ func upsertSecretRow(ctx context.Context, tx *sql.Tx, legacyKey bool, name, valu
 		_, err := tx.ExecContext(ctx, `UPDATE app_secrets SET value = ?, updated_at = ? WHERE name = ?`, value, updatedAt.Format(time.RFC3339Nano), name)
 		return err
 	}
-	return dbstore.InsertApplicationSecretRow(ctx, tx, legacyKey, name, value, updatedAt.Format(time.RFC3339Nano), false)
+	return dbstore.InsertApplicationSecretRow(tx, name, value, updatedAt.Format(time.RFC3339Nano), false)
 }
 
 func parseSecretTimestamp(value string) (time.Time, error) {

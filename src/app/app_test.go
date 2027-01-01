@@ -189,6 +189,132 @@ func TestRejectedDatabaseURLStartsInMaintenance(t *testing.T) {
 	}
 }
 
+func TestStartupHasPriorApplicationDataFindsNestedFiles(t *testing.T) {
+	configDir := t.TempDir()
+	dataDir := t.TempDir()
+	appConfig := config.DefaultAppConfig()
+	appConfig.Server.Database.Driver = "sqlite"
+	hasData, err := startupHasPriorApplicationData(appConfig, configDir, dataDir)
+	if err != nil || hasData {
+		t.Fatalf("empty installation state = (%t, %v), want (false, nil)", hasData, err)
+	}
+	file := filepath.Join(dataDir, "assets", "saved.json")
+	if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	hasData, err = startupHasPriorApplicationData(appConfig, configDir, dataDir)
+	if err != nil || !hasData {
+		t.Fatalf("existing data state = (%t, %v), want (true, nil)", hasData, err)
+	}
+}
+
+func TestRestrictResetPathsToOwnedDirectories(t *testing.T) {
+	external := t.TempDir()
+	paths := &config.AppPaths{
+		Config: filepath.Join(external, "config"),
+		Data:   filepath.Join(external, "data"),
+		Cache:  pathpkg.GetDefaultCacheDir(pathpkg.IsPrivilegedMode()),
+		Log:    filepath.Join(external, "logs"),
+		Backup: filepath.Join(external, "backups"),
+	}
+	filtered := restrictResetPathsToOwnedDirectories(paths)
+	if filtered.Config != paths.Config {
+		t.Fatalf("config path = %q, want configured path %q", filtered.Config, paths.Config)
+	}
+	if filtered.Data != "" || filtered.Log != "" || filtered.Backup != "" {
+		t.Fatalf("external reset paths were retained: %+v", filtered)
+	}
+	if filtered.Cache != paths.Cache {
+		t.Fatalf("default app cache path = %q, want %q", filtered.Cache, paths.Cache)
+	}
+}
+
+func TestPrepareRecoveredDatabaseDoesNotRewriteExistingSpecVersion(t *testing.T) {
+	ctx := context.Background()
+	configDir := t.TempDir()
+	dataDir := t.TempDir()
+	configPath := filepath.Join(configDir, "server.yml")
+	appConfig := config.DefaultAppConfig()
+	appConfig.Server.Database.Driver = "sqlite"
+	appConfig.Server.SpecVersion = "209901010000"
+	if err := config.SaveAppConfig(appConfig, configPath); err != nil {
+		t.Fatalf("save existing configuration: %v", err)
+	}
+	manager, err := database.NewSchemaManager(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = manager.Close() }()
+	if err := manager.EnsureSchema(); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.RecordSpecVersion(ctx, appConfig.Server.SpecVersion); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := prepareRecoveredDatabase(ctx, manager, appConfig, configPath, configDir, dataDir, false); err != nil {
+		t.Fatalf("prepare existing database: %v", err)
+	}
+	version, _, err := manager.SpecVersionState(ctx)
+	if err != nil || version != "209901010000" {
+		t.Fatalf("database spec version = %q, err=%v; want unchanged future version", version, err)
+	}
+	stored, err := os.ReadFile(configPath)
+	if err != nil || !strings.Contains(string(stored), "209901010000") {
+		t.Fatalf("configuration spec version was rewritten: data=%q err=%v", stored, err)
+	}
+}
+
+func TestPrepareRecoveredDatabaseRecordsAuthorizedFirstRun(t *testing.T) {
+	ctx := context.Background()
+	configDir := t.TempDir()
+	dataDir := t.TempDir()
+	configPath := filepath.Join(configDir, "server.yml")
+	appConfig := config.DefaultAppConfig()
+	manager, err := database.NewSchemaManager(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = manager.Close() }()
+	if _, _, err := prepareRecoveredDatabase(ctx, manager, appConfig, configPath, configDir, dataDir, true); err != nil {
+		t.Fatalf("prepare first-run database: %v", err)
+	}
+	version, hasSchema, err := manager.SpecVersionState(ctx)
+	if err != nil || !hasSchema || version != config.SpecVersionToRecord(time.Now()) {
+		t.Fatalf("first-run database record = (%q, %t, %v)", version, hasSchema, err)
+	}
+	stored, err := os.ReadFile(configPath)
+	if err != nil || !strings.Contains(string(stored), version) {
+		t.Fatalf("first-run config record = %q, err=%v", stored, err)
+	}
+}
+
+func TestResetRecoveredDatabaseIfStaleDropsOnlyOlderDatabase(t *testing.T) {
+	manager, err := database.NewSchemaManager(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = manager.Close() }()
+	if err := manager.EnsureSchema(); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.RecordSpecVersion(context.Background(), "202612310711"); err != nil {
+		t.Fatal(err)
+	}
+	appConfig := config.DefaultAppConfig()
+	appConfig.Server.Cache.Type = "none"
+	reset, err := resetRecoveredDatabaseIfStale(context.Background(), manager, appConfig)
+	if err != nil || !reset {
+		t.Fatalf("stale connected database reset = (%t, %v), want (true, nil)", reset, err)
+	}
+	version, hasSchema, err := manager.SpecVersionState(context.Background())
+	if err != nil || hasSchema || version != "" {
+		t.Fatalf("post-reset database state = (%q, %t, %v), want empty", version, hasSchema, err)
+	}
+}
+
 func TestDatabaseSchemaInitializationFailureIsLoggedAtErrorLevel(t *testing.T) {
 	appConfig := config.DefaultAppConfig()
 	serverLog := filepath.Join(t.TempDir(), "server.log")
@@ -1571,8 +1697,8 @@ func TestOpenConfiguredSchemaManagerUsesDatabaseURL(t *testing.T) {
 		t.Fatalf("openConfiguredSchemaManager(): %v", err)
 	}
 	defer func() { _ = manager.Close() }()
-	if err := manager.RunMigrations(); err != nil {
-		t.Fatalf("RunMigrations(): %v", err)
+	if err := manager.EnsureSchema(); err != nil {
+		t.Fatalf("EnsureSchema(): %v", err)
 	}
 	if _, err := os.Stat(cfg.Server.Database.URL); err != nil {
 		t.Fatalf("configured database file was not created: %v", err)
@@ -2821,7 +2947,7 @@ func TestPeekServerStartupConfigReadsDaemonize(t *testing.T) {
 
 func TestPeekServerStartupSettingsReadsPIDAndAuditFields(t *testing.T) {
 	configPath := filepath.Join(t.TempDir(), "server.yml")
-	data := []byte("server:\n  pid: false\nlog:\n  audit:\n    group: audit-readers\n    file: compliance.log\n")
+	data := []byte("server:\n  pid_file: false\nlogging:\n  audit_log:\n    group: audit-readers\n    file: compliance.log\n")
 	if err := os.WriteFile(configPath, data, 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -2854,7 +2980,7 @@ func TestResolveStartupAppPathsUsesEarlyDirectoryPeekAndExplicitPrecedence(t *te
 
 func TestPeekServerStartupSettingsDoesNotReadAuditFieldsInUserMode(t *testing.T) {
 	configPath := filepath.Join(t.TempDir(), "server.yml")
-	data := []byte("server:\n  port: 8080\nlog:\n  audit:\n    group: audit-readers\n    file: compliance.log\n")
+	data := []byte("server:\n  port: 8080\nlogging:\n  audit_log:\n    group: audit-readers\n    file: compliance.log\n")
 	if err := os.WriteFile(configPath, data, 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -2896,7 +3022,7 @@ func TestPeekServerListenConfigMergesYAMLDOverrides(t *testing.T) {
 	if err := os.WriteFile(configPath, []byte("server:\n  address: '[::]'\n  port: 8080\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	dropDir := filepath.Join(root, "yaml.d")
+	dropDir := filepath.Join(root, "server.d")
 	if err := os.Mkdir(dropDir, 0700); err != nil {
 		t.Fatal(err)
 	}

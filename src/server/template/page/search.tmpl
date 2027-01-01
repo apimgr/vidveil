@@ -112,7 +112,7 @@
                     </a>
                     {{/* Server-rendered per AI.md PART 16 — add/remove favorite works
                          fully without JavaScript through this form. */}}
-                    <form action="{{ path "/favorites" }}" method="post" class="favorite-toggle-form" data-action="favorite-toggle-form">{{if $csrf}}<input type="hidden" name="csrf_token" value="{{$csrf}}">{{end}}
+                    <form action="{{ path "/favorites" }}" method="post" class="favorite-toggle-form" data-action="favorite-toggle-form">{{csrfField $csrf}}
                         {{if $isFav}}<input type="hidden" name="_method" value="DELETE">{{end}}
                         <input type="hidden" name="url" value="{{.URL}}">
                         <input type="hidden" name="title" value="{{.Title}}">
@@ -143,7 +143,7 @@
                         </div>
                     </a>
                     <form action="{{ path "/favorites" }}" method="post" class="favorite-toggle-form">
-                        {{if .CSRFToken}}<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">{{end}}
+                        {{csrfField .CSRFToken}}
                         <input type="hidden" name="url">
                         <input type="hidden" name="title">
                         <input type="hidden" name="description">

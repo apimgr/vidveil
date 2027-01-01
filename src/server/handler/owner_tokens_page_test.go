@@ -61,6 +61,7 @@ func TestOwnerTokensPageMasksPrimaryAndRendersManagementForms(t *testing.T) {
 		request.Header.Set("Accept", "text/html")
 		request.Header.Set("User-Agent", userAgent)
 		request.AddCookie(&http.Cookie{Name: apitoken.OwnerCookieName, Value: issued.Token})
+		request = request.WithContext(context.WithValue(request.Context(), CSRFTokenKey, "csrf-test-token"))
 		response := httptest.NewRecorder()
 		h.OwnerTokensPage(response, request)
 		body := response.Body.String()

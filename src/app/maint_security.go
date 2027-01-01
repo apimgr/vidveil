@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/apimgr/vidveil/src/common/i18n"
-	"github.com/apimgr/vidveil/src/common/terminal"
 	"github.com/apimgr/vidveil/src/config"
 	"github.com/apimgr/vidveil/src/server/service/database"
 	"github.com/apimgr/vidveil/src/server/service/email"
@@ -26,13 +25,7 @@ func handleMaintenanceSecurity(arg, configDir, dataDir string) error {
 	}
 	fields := strings.Fields(arg)
 	if len(fields) == 0 {
-		return errors.New("usage: --maintenance security <list|show|export|update|adopt-legacy>")
-	}
-	if fields[0] == "adopt-legacy" {
-		if len(fields) != 1 {
-			return errors.New("usage: --maintenance security adopt-legacy")
-		}
-		return adoptLegacySecurityReports(configDir, dataDir)
+		return errors.New("usage: --maintenance security <list|show|export|update>")
 	}
 	mgr, err := openSecretDB(configDir, dataDir)
 	if err != nil {
@@ -42,37 +35,6 @@ func handleMaintenanceSecurity(arg, configDir, dataDir string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	return runMaintenanceSecurityAction(ctx, mgr.GetAppDatabase(), fields, configDir, dataDir)
-}
-
-func adoptLegacySecurityReports(configDir, dataDir string) error {
-	appConfig, _, err := config.LoadAppConfig(configDir, dataDir)
-	if err != nil {
-		return fmt.Errorf("load security report adoption configuration: %w", err)
-	}
-	mgr, err := openConfiguredSchemaManager(appConfig, configDir, dataDir)
-	if err != nil {
-		return fmt.Errorf("open security report database: %w", err)
-	}
-	defer func() { _ = mgr.Close() }()
-	db := mgr.GetAppDatabase()
-	if db.Driver() != database.DriverSQLite {
-		return fmt.Errorf("legacy security report adoption is supported only for SQLite databases")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
-	installationSecret, err := secret.NewManager(db).GetInstallationSecret(ctx)
-	if err != nil {
-		legacySecret := appConfig.LegacyAppSecrets["installation_secret"]
-		if legacySecret == "" {
-			return fmt.Errorf("load installation secret for security report adoption: %w", err)
-		}
-		installationSecret = []byte(legacySecret)
-	}
-	if err := secreport.AdoptLegacySchema(ctx, db, config.GetAppPaths(configDir, dataDir).Config, appConfig.Server.Security.EncryptionKey, installationSecret); err != nil {
-		return fmt.Errorf("adopt legacy security report schema: %w", err)
-	}
-	fmt.Println(terminal.StatusIcon(true) + " Legacy security report adoption completed")
-	return nil
 }
 
 func runMaintenanceSecurityAction(ctx context.Context, db *database.AppDatabase, fields []string, configDir, dataDir string) error {

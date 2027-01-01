@@ -32,17 +32,13 @@ func StorePreviousEncryptionKey(ctx context.Context, tx *sql.Tx, previousKey, cu
 	if err != nil {
 		return fmt.Errorf("protect pending encryption key: %w", err)
 	}
-	legacyKey, err := dbstore.ApplicationSecretsUseLegacyKey(ctx, tx)
-	if err != nil {
-		return fmt.Errorf("inspect application-secret columns: %w", err)
-	}
 	for name, item := range map[string]string{
 		EncryptionKeyPrevious:           value,
 		EncryptionKeyPreviousUntil:      until.UTC().Format(time.RFC3339Nano),
 		EncryptionKeyRotationPending:    base64.StdEncoding.EncodeToString(pendingCiphertext),
 		EncryptionKeyCurrentFingerprint: secreport.EncryptionKeyFingerprint(currentKey),
 	} {
-		if err := upsertSecretRow(ctx, tx, legacyKey, name, item, time.Now().UTC()); err != nil {
+		if err := upsertSecretRow(ctx, tx, name, item, time.Now().UTC()); err != nil {
 			return fmt.Errorf("store %s: %w", name, err)
 		}
 	}
@@ -52,11 +48,7 @@ func StorePreviousEncryptionKey(ctx context.Context, tx *sql.Tx, previousKey, cu
 // SetCurrentEncryptionKeyMarker records the committed active key fingerprint
 // in the same transaction as key rotation metadata.
 func SetCurrentEncryptionKeyMarker(ctx context.Context, tx *sql.Tx, key string) error {
-	legacyKey, err := dbstore.ApplicationSecretsUseLegacyKey(ctx, tx)
-	if err != nil {
-		return fmt.Errorf("inspect application-secret columns: %w", err)
-	}
-	err = upsertSecretRow(ctx, tx, legacyKey, EncryptionKeyCurrentFingerprint, secreport.EncryptionKeyFingerprint(key), time.Now().UTC())
+	err := upsertSecretRow(ctx, tx, EncryptionKeyCurrentFingerprint, secreport.EncryptionKeyFingerprint(key), time.Now().UTC())
 	if err != nil {
 		return fmt.Errorf("store current encryption-key marker: %w", err)
 	}
@@ -86,49 +78,6 @@ func EnsureCurrentEncryptionKeyMarker(ctx context.Context, db Store, key string)
 		return fmt.Errorf("configured encryption key does not match the committed database key")
 	}
 	return nil
-}
-
-// ImportLegacyPreviousEncryptionKey wraps and removes the plaintext key row
-// written by the earlier VidVeil rotation implementation.
-func ImportLegacyPreviousEncryptionKey(ctx context.Context, db Store, currentKey string) error {
-	return db.Write(ctx, func(tx *sql.Tx) error {
-		var exists int
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM app_secrets WHERE name IN (?,?)`, EncryptionKeyPrevious, EncryptionKeyPreviousUntil).Scan(&exists); err != nil {
-			return fmt.Errorf("inspect previous encryption-key state: %w", err)
-		}
-		if exists > 0 {
-			if _, err := tx.ExecContext(ctx, `DELETE FROM settings WHERE key = ?`, "security.previous_encryption_key"); err != nil {
-				return fmt.Errorf("remove plaintext previous encryption key: %w", err)
-			}
-			return nil
-		}
-		var previous string
-		var updatedAt time.Time
-		err := tx.QueryRowContext(ctx, `SELECT value, updated_at FROM settings WHERE key = ?`, "security.previous_encryption_key").Scan(&previous, &updatedAt)
-		if err == sql.ErrNoRows {
-			return nil
-		}
-		if err != nil {
-			return fmt.Errorf("read legacy previous encryption key: %w", err)
-		}
-		wrapped, err := secreport.EncryptAESGCM(currentKey, []byte(previous))
-		if err != nil {
-			return fmt.Errorf("wrap legacy previous encryption key: %w", err)
-		}
-		legacyKey, err := dbstore.ApplicationSecretsUseLegacyKey(ctx, tx)
-		if err != nil {
-			return fmt.Errorf("inspect application-secret columns: %w", err)
-		}
-		for name, value := range map[string]string{EncryptionKeyPrevious: base64.StdEncoding.EncodeToString(wrapped), EncryptionKeyPreviousUntil: updatedAt.UTC().Add(30 * 24 * time.Hour).Format(time.RFC3339Nano)} {
-			if err := upsertSecretRow(ctx, tx, legacyKey, name, value, time.Now().UTC()); err != nil {
-				return fmt.Errorf("store imported %s: %w", name, err)
-			}
-		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM settings WHERE key = ?`, "security.previous_encryption_key"); err != nil {
-			return fmt.Errorf("remove plaintext previous encryption key: %w", err)
-		}
-		return nil
-	})
 }
 
 // LoadPendingEncryptionKey recovers the new key if the process stopped after

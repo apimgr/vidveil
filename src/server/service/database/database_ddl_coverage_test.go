@@ -75,18 +75,6 @@ func TestGetTablesDDL_LibSQLPrefixesDatabaseObjects(t *testing.T) {
 	}
 }
 
-// ── RegisterDefaultMigrations ─────────────────────────────────────────────────
-
-func TestRegisterDefaultMigrations_NoPanic(t *testing.T) {
-	sm := newSchemaManagerForDriver(DriverSQLite)
-	defer func() {
-		if r := recover(); r != nil {
-			t.Errorf("RegisterDefaultMigrations panicked: %v", r)
-		}
-	}()
-	sm.RegisterDefaultMigrations()
-}
-
 // ── TranslateQuery ────────────────────────────────────────────────────────────
 
 func TestTranslateQuery_Passthrough(t *testing.T) {

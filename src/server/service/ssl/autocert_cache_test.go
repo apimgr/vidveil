@@ -113,46 +113,6 @@ func TestManagedACMECacheStoresEveryConfiguredDomainAtItsCanonicalPath(t *testin
 	}
 }
 
-func TestManagedACMECacheReadsLegacySecondaryCertificateState(t *testing.T) {
-	configDir := t.TempDir()
-	manager := newEnabledSSLManager(t)
-	if err := manager.generateSelfSigned(); err != nil {
-		t.Fatalf("generate certificate fixture: %v", err)
-	}
-	privateKey, err := os.ReadFile(filepath.Join(manager.certPath, "key.pem"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	certificate, err := os.ReadFile(filepath.Join(manager.certPath, "cert.pem"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := append(append([]byte(nil), privateKey...), certificate...)
-	legacy := newManagedACMECache(configDir, "primary.example")
-	if err := legacy.Put(context.Background(), "secondary.example", want); err != nil {
-		t.Fatalf("store legacy secondary certificate: %v", err)
-	}
-
-	current := newManagedACMECache(configDir, "primary.example", "secondary.example")
-	_, partialKey := current.pathsForDomain("secondary.example")
-	if err := os.MkdirAll(filepath.Dir(partialKey), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(partialKey, []byte("interrupted managed key"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	got, err := current.Get(context.Background(), "secondary.example")
-	if err != nil || !bytes.Equal(got, want) {
-		t.Fatalf("read legacy secondary certificate: error=%v, data matches=%t", err, bytes.Equal(got, want))
-	}
-	if err := current.Delete(context.Background(), "secondary.example"); err != nil {
-		t.Fatalf("delete migrated secondary certificate: %v", err)
-	}
-	if _, err := current.Get(context.Background(), "secondary.example"); !errors.Is(err, autocert.ErrCacheMiss) {
-		t.Fatalf("read deleted secondary certificate error = %v, want cache miss", err)
-	}
-}
-
 func TestManagedACMECacheKeepsAutocertStateSeparate(t *testing.T) {
 	cache := newManagedACMECache(t.TempDir(), "test.example")
 	key := "acme_account+key"

@@ -52,6 +52,7 @@ fi
 
 SCRIPTNAME_CONTAINER="${SCRIPTNAME_INTERNAL_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
 docker run --rm --name "${SCRIPTNAME_CONTAINER}" \
+  --user "$(id -u):$(id -g)" \
   -v "${SCRIPTNAME_PROJECT_ROOT}:/app" \
   -v "${SCRIPTNAME_PROJECT_TMP_DIR}:${SCRIPTNAME_PROJECT_TMP_DIR}" \
   -w /app \

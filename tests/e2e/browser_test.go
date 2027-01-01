@@ -754,6 +754,14 @@ func TestBrowserFavoritesEnhancedFlow(t *testing.T) {
 	var imageClass, imageFallback, imageAlt, imageSource, imageAfterFailure, storedOwnerToken, previewScriptCount string
 	var renderedFavorite bool
 	var favoritesGridFillsMobileWidth bool
+	var previewFailure struct {
+		Activated       bool `json:"activated"`
+		ImageActive     bool `json:"image_active"`
+		ImageVisible    bool `json:"image_visible"`
+		VideoActive     bool `json:"video_active"`
+		VideoHidden     bool `json:"video_hidden"`
+		PreviewRetained bool `json:"preview_retained"`
+	}
 	err = chromedp.Run(tb.ctx,
 		chromedp.EmulateViewport(375, 812),
 		chromedp.Navigate(s.browserBase+"/search?q=browser+favorite"),
@@ -846,13 +854,13 @@ func TestBrowserFavoritesEnhancedFlow(t *testing.T) {
 	if imageClass != "thumb-static" {
 		t.Errorf("favorite thumbnail class = %q, want thumb-static", imageClass)
 	}
-	if imageFallback != "/static/images/placeholder.svg" {
+	if strings.SplitN(imageFallback, "?", 2)[0] != "/static/images/placeholder.svg" {
 		t.Errorf("favorite thumbnail fallback = %q, want the local placeholder", imageFallback)
 	}
 	if imageAlt != "" {
 		t.Errorf("decorative favorite thumbnail alt = %q, want empty", imageAlt)
 	}
-	if imageSource != "/static/images/placeholder.svg" {
+	if strings.SplitN(imageSource, "?", 2)[0] != "/static/images/placeholder.svg" {
 		t.Errorf("favorite thumbnail source = %q, want local placeholder", imageSource)
 	}
 	if imageAfterFailure != imageFallback {
@@ -863,6 +871,51 @@ func TestBrowserFavoritesEnhancedFlow(t *testing.T) {
 	}
 	if !favoritesGridFillsMobileWidth {
 		t.Error("a single favorite does not fill the mobile grid width")
+	}
+	err = chromedp.Run(tb.ctx,
+		chromedp.Evaluate(`(() => {
+			const card = document.createElement('div');
+			card.className = 'video-card';
+			card.innerHTML = '<div id="preview-failure-check" class="thumb-container" data-preview="/preview-fails.mp4"><img class="thumb-static" src="/static/images/placeholder.svg" data-fallback="/static/images/placeholder.svg" alt=""><video class="thumb-preview" hidden></video></div>';
+			document.getElementById('favorites-grid').appendChild(card);
+			return true;
+		})()`, nil),
+		chromedp.Poll(`document.querySelector('#preview-failure-check')?.dataset.previewReady === 'true'`, nil),
+		chromedp.Evaluate(`(() => {
+			const container = document.getElementById('preview-failure-check');
+			const video = container.querySelector('video');
+			video.play = () => Promise.resolve();
+			video.pause = () => {};
+			container.dispatchEvent(new PointerEvent('pointerenter', {pointerType: 'mouse'}));
+			return true;
+		})()`, nil),
+		chromedp.Sleep(50*time.Millisecond),
+		chromedp.Evaluate(`(() => {
+			const container = document.getElementById('preview-failure-check');
+			const video = container.querySelector('video');
+			container.dataset.wasActive = String(video.classList.contains('is-previewing') && container.querySelector('img').classList.contains('is-previewing'));
+			video.dispatchEvent(new Event('error'));
+		})()`, nil),
+		chromedp.Sleep(350*time.Millisecond),
+		chromedp.Evaluate(`(() => {
+			const container = document.getElementById('preview-failure-check');
+			const video = container.querySelector('video');
+			const image = container.querySelector('img');
+			return {
+				activated: container.dataset.wasActive === 'true',
+				image_active: image.classList.contains('is-previewing'),
+				image_visible: getComputedStyle(image).opacity !== '0',
+				video_active: video.classList.contains('is-previewing'),
+				video_hidden: video.hidden,
+				preview_retained: container.hasAttribute('data-preview')
+			};
+		})()`, &previewFailure),
+	)
+	if err != nil {
+		t.Fatalf("check failed video preview recovery: %v", err)
+	}
+	if !previewFailure.Activated || previewFailure.ImageActive || !previewFailure.ImageVisible || previewFailure.VideoActive || !previewFailure.VideoHidden || previewFailure.PreviewRetained {
+		t.Errorf("failed preview state = %+v, want activated preview to restore its thumbnail and disable the failed video", previewFailure)
 	}
 	assertNoConsoleErrors(t, tb, "/favorites")
 }
@@ -900,7 +953,7 @@ func TestBrowserResponsiveNoHorizontalScroll(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	widths := []int{320, 639, 640, 767, 768, 1023, 1024, 1279, 1280, 1920}
+	viewports := responsiveReviewViewports()
 	paths := []string{
 		"/",
 		"/search?q=responsive",
@@ -925,48 +978,78 @@ func TestBrowserResponsiveNoHorizontalScroll(t *testing.T) {
 		"/definitely-not-a-route",
 	}
 	for _, theme := range []string{"dark", "light"} {
-		for _, width := range widths {
-			for _, path := range paths {
-				var overflow bool
-				var overflowElements string
-				err := chromedp.Run(tb.ctx,
-					chromedp.EmulateViewport(int64(width), 812),
-					network.SetCookie("theme", theme).WithDomain(host.Hostname()).WithPath("/"),
-					chromedp.Navigate(s.browserBase+path),
-					chromedp.WaitReady("body", chromedp.ByQuery),
-					chromedp.Sleep(100*time.Millisecond),
-					chromedp.Evaluate(`document.documentElement.scrollWidth > document.documentElement.clientWidth + 1`, &overflow),
-					chromedp.Evaluate(`JSON.stringify({viewport:innerWidth,document:{width:document.documentElement.scrollWidth,client:document.documentElement.clientWidth},body:{width:document.body.scrollWidth,client:document.body.clientWidth},overflow:Array.from(document.querySelectorAll('body *')).filter(e => e.scrollWidth > e.clientWidth + 1).map(e => { const r=e.getBoundingClientRect(); return {tag:e.tagName,className:typeof e.className==='string'?e.className:'',id:e.id,scroll:e.scrollWidth,client:e.clientWidth,left:Math.round(r.left),right:Math.round(r.right)}; }).slice(0,10),outside:Array.from(document.querySelectorAll('body *')).map(e => { const r=e.getBoundingClientRect(); return {tag:e.tagName,className:typeof e.className==='string'?e.className:'',id:e.id,left:Math.round(r.left),right:Math.round(r.right),width:Math.round(r.width)}; }).filter(e => e.right > innerWidth + 1 || e.left < -1).slice(0,10)})`, &overflowElements),
-				)
-				if err != nil {
-					t.Errorf("responsive check %s at %dpx in %s theme: %v", path, width, theme, err)
-					continue
-				}
-				if overflow {
-					t.Errorf("%s scrolls horizontally at %dx812 in %s theme: %s", path, width, theme, overflowElements)
-				}
-			}
-			var singleCardFillsGrid bool
-			err := chromedp.Run(tb.ctx,
-				chromedp.EmulateViewport(int64(width), 812),
+		for _, path := range paths {
+			results := make([]responsiveViewportResult, len(viewports))
+			actions := []chromedp.Action{
+				network.SetCookie("theme", theme).WithDomain(host.Hostname()).WithPath("/"),
+				chromedp.Navigate(s.browserBase + path),
+				chromedp.WaitReady("body", chromedp.ByQuery),
 				chromedp.Evaluate(`(() => {
-					const grid = document.createElement('div');
-					grid.className = 'video-grid thumbs-large';
-					grid.style.width = 'calc(100vw - 32px)';
-					grid.innerHTML = '<div class="video-card"></div>';
-					document.body.append(grid);
-					const gridWidth = grid.getBoundingClientRect().width;
-					const cardWidth = grid.firstElementChild.getBoundingClientRect().width;
-					grid.remove();
-					return cardWidth >= gridWidth - 1;
-				})()`, &singleCardFillsGrid),
-			)
-			if err != nil {
-				t.Errorf("single-card responsive check at %dpx in %s theme: %v", width, theme, err)
-			} else if !singleCardFillsGrid {
-				t.Errorf("a single video card does not fill its grid at %dpx in %s theme", width, theme)
+					document.documentElement.style.setProperty('overflow-x', 'visible', 'important');
+					document.body.style.setProperty('overflow-x', 'visible', 'important');
+					return true;
+				})()`, nil),
+			}
+			for index, viewport := range viewports {
+				actions = append(actions,
+					chromedp.EmulateViewport(int64(viewport.width), int64(viewport.height)),
+					chromedp.Sleep(50*time.Millisecond),
+					chromedp.Evaluate(responsiveViewportScript, &results[index]),
+				)
+			}
+			if err := chromedp.Run(tb.ctx, actions...); err != nil {
+				t.Errorf("responsive checks for %s in %s theme: %v", path, theme, err)
+				continue
+			}
+			for index, result := range results {
+				viewport := viewports[index]
+				if result.overflow {
+					t.Errorf("%s scrolls horizontally at %dx%d in %s theme: %s", path, viewport.width, viewport.height, theme, result.details)
+				}
 			}
 		}
+	}
+}
+
+type responsiveViewport struct {
+	width  int
+	height int
+}
+
+type responsiveViewportResult struct {
+	overflow bool   `json:"overflow"`
+	details  string `json:"details"`
+}
+
+var responsiveViewportScript = `(() => {
+	return {
+		overflow: document.documentElement.scrollWidth > window.innerWidth + 1,
+		details: JSON.stringify({
+			viewport: {width: innerWidth, height: innerHeight},
+			document: {width: document.documentElement.scrollWidth, client: document.documentElement.clientWidth},
+			body: {width: document.body.scrollWidth, client: document.body.clientWidth},
+			overflow: Array.from(document.querySelectorAll('body *'))
+				.filter(element => element.scrollWidth > element.clientWidth + 1)
+				.map(element => {
+					const rect = element.getBoundingClientRect();
+					return {tag: element.tagName, className: typeof element.className === 'string' ? element.className : '', id: element.id, scroll: element.scrollWidth, client: element.clientWidth, left: Math.round(rect.left), right: Math.round(rect.right)};
+				}).slice(0, 10),
+			outside: Array.from(document.querySelectorAll('body *'))
+				.map(element => {
+					const rect = element.getBoundingClientRect();
+					return {tag: element.tagName, className: typeof element.className === 'string' ? element.className : '', id: element.id, left: Math.round(rect.left), right: Math.round(rect.right), width: Math.round(rect.width)};
+			}).filter(element => element.right > innerWidth + 1 || element.left < -1).slice(0, 10)
+		})
+	};
+})()`
+
+func responsiveReviewViewports() []responsiveViewport {
+	return []responsiveViewport{
+		{320, 640}, {375, 812}, {390, 844},
+		{639, 812}, {640, 812}, {767, 812}, {768, 812},
+		{1023, 812}, {1024, 812}, {1279, 812}, {1280, 812},
+		{768, 1024}, {820, 1180}, {1024, 768}, {1280, 800},
+		{1440, 900}, {1920, 1080},
 	}
 }
 

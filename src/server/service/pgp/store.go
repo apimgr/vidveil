@@ -1,18 +1,14 @@
 package pgp
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
-	"github.com/ProtonMail/go-crypto/openpgp"
 	"github.com/apimgr/vidveil/src/common/dbstore"
 	"github.com/apimgr/vidveil/src/server/service/database"
 )
@@ -55,39 +51,6 @@ func RecoverStagedRotation(configDir string, db *database.AppDatabase) error {
 
 // AdoptKeypairMetadata recovers metadata when key files were written before a
 // prior process stopped or when an installation predates the metadata table.
-func AdoptKeypairMetadata(configDir string, db *database.AppDatabase) error {
-	meta, err := GetKeypairMeta(db)
-	if err != nil || meta != nil {
-		return err
-	}
-	armored, err := LoadPublicKey(configDir)
-	if os.IsNotExist(err) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("read PGP public key for metadata adoption: %w", err)
-	}
-	ring, err := openpgp.ReadArmoredKeyRing(bytes.NewReader(armored))
-	if err != nil || len(ring) == 0 {
-		return fmt.Errorf("read PGP public key for metadata adoption: invalid key")
-	}
-	entity := ring[0]
-	created := entity.PrimaryKey.CreationTime.UTC()
-	var expires time.Time
-	if identity := entity.PrimaryIdentity(); identity != nil && identity.SelfSignature != nil && identity.SelfSignature.KeyLifetimeSecs != nil {
-		expires = created.Add(time.Duration(*identity.SelfSignature.KeyLifetimeSecs) * time.Second)
-	}
-	if expires.IsZero() {
-		return fmt.Errorf("read PGP public key for metadata adoption: key expiry is unavailable")
-	}
-	kp := &Keypair{
-		Fingerprint: strings.ToUpper(hex.EncodeToString(entity.PrimaryKey.Fingerprint)),
-		CreatedAt:   created,
-		ExpiresAt:   expires,
-	}
-	return SaveKeypairMeta(db, kp)
-}
-
 // storeQueryTimeout bounds every keypair-metadata query so a stalled DB cannot
 // hang a caller (backend-rules: never run a DB query without a context timeout).
 const storeQueryTimeout = 5 * time.Second

@@ -193,18 +193,7 @@ func (m *MaintenanceManager) prepareSQLiteRestoreSecrets(files []restoreFileEntr
 }
 
 func manifestUsesSQLiteSource(manifest BackupManifest) bool {
-	switch strings.ToLower(strings.TrimSpace(manifest.SourceDriver)) {
-	case string(database.DriverSQLite):
-		return true
-	case "":
-		for _, content := range manifest.Contents {
-			content = strings.Trim(strings.ReplaceAll(content, "\\", "/"), "/")
-			if content == "server.db" || strings.HasSuffix(content, "/server.db") {
-				return true
-			}
-		}
-	}
-	return false
+	return strings.EqualFold(strings.TrimSpace(manifest.SourceDriver), string(database.DriverSQLite))
 }
 
 const restoreDatabaseBatchSize = 500
@@ -459,10 +448,6 @@ func writeApplicationSecrets(db *database.AppDatabase, secrets map[string]string
 	sort.Strings(keys)
 	inserted := false
 	err := db.Write(context.Background(), func(tx *sql.Tx) error {
-		legacyKey, err := dbstore.ApplicationSecretsUseLegacyKey(context.Background(), tx)
-		if err != nil {
-			return fmt.Errorf("inspect application-secret columns: %w", err)
-		}
 		if onlyIfEmpty {
 			var count int
 			if err := tx.QueryRowContext(context.Background(), "SELECT COUNT(*) FROM app_secrets").Scan(&count); err != nil {
@@ -483,7 +468,7 @@ func writeApplicationSecrets(db *database.AppDatabase, secrets map[string]string
 				}
 				continue
 			}
-			if err := dbstore.InsertApplicationSecretRow(context.Background(), tx, legacyKey, key, secrets[key], time.Now().UTC().Format(time.RFC3339Nano), false); err != nil {
+			if err := dbstore.InsertApplicationSecretRow(tx, key, secrets[key], time.Now().UTC().Format(time.RFC3339Nano), false); err != nil {
 				return err
 			}
 		}

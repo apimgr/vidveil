@@ -83,7 +83,7 @@ and is rejected by the CLI.
 
 With a configured server, the CLI checks for updates before normal commands.
 Interactive runs ask before installing; non-interactive runs install silently
-only when `update.auto` is enabled. If a server advertises a minimum CLI
+only when `update.auto_install` is enabled. If a server advertises a minimum CLI
 version through autodiscover, clients below that minimum stop before making
 normal API requests and must be updated explicitly.
 
@@ -114,8 +114,8 @@ build CLI binaries itself.
 
 | Variable | Description |
 |----------|-------------|
-| `VIDVEIL_SERVER_PRIMARY` | Preferred server URL; checked with `/api/autodiscover` before use |
-| `DOMAIN` | Server hostname or full URL when `VIDVEIL_SERVER_PRIMARY` is unset |
+| `VIDVEIL_SERVER_URL` | Preferred server URL; checked with `/api/autodiscover` before use |
+| `DOMAIN` | Server hostname or full URL when `VIDVEIL_SERVER_URL` is unset |
 | `PORT` | Port for `DOMAIN`; ignored when `DOMAIN` is empty or a full URL |
 | `VIDVEIL_SERVER_TIMEOUT` | Request timeout in seconds |
 | `VIDVEIL_TOKEN` | API token; never saved to `cli.yml` |
@@ -379,7 +379,7 @@ When `--config` is provided, the client resolves it like this:
 
 ```yaml
 server:
-  primary: ""
+  url: ""
   api_version: v1
   timeout: 30s
   retry: 3
@@ -392,24 +392,25 @@ auth:
 output:
   # table, json, or plain
   format: table
+  quiet: false
+  verbose: false
+
+terminal:
   # auto, or any truthy/falsey value
   color: auto
   # Optional truthy/falsey value; leave unset for automatic behavior
   # emoji: true
   # auto, always, or never
   pager: auto
-  quiet: false
-  verbose: false
 
-log:
+logging:
   level: warn
   file: ""
   rotate: weekly,50MB
-  keep: none
+  retention: none
 
 cache:
-  enabled: true
-  ttl: 5m
+  response_expiry: 5m
   max_size: 100MB
 
 tui:
@@ -431,20 +432,21 @@ defaults:
   lang: auto
 
 update:
-  auto: false
+  auto_install: false
 
 debug: false
 ```
 
-When enabled, the client caches successful JSON `GET` responses in its private
-user cache directory. Entries are isolated by server, request headers, and a
-hash of the active token; token values are never written as cache keys. Expired
-entries are discarded and the oldest entries are removed to stay under
-`max_size`. Errors, non-JSON responses, non-GET requests, and responses marked
-`no-cache` or `no-store` are not cached. Set `enabled: false` to disable caching.
+The client caches successful JSON `GET` responses in its private user cache
+directory when `cache.response_expiry` is greater than zero. Entries are
+isolated by server, request headers, and a hash of the active token; token
+values are never written as cache keys. Expired entries are revalidated and
+the oldest entries are removed to stay under `max_size`. Responses marked
+`no-store` are not cached. Set `response_expiry: 0` to disable caching.
 
-Language defaults live at `defaults.lang`; logging settings live under `log.*`.
-The request timeout is configured with `server.timeout` in `cli.yml`; the client has no timeout flag.
+Language defaults live at `defaults.lang`; logging settings live under
+`logging.*`.
+`server.timeout` in `cli.yml` bounds ordinary calls. File transfers use the server's fixed stall timeout; the client has no timeout flag.
 Update checks run once per invocation, so `update.check_interval` is not a
 supported setting.
 
@@ -455,12 +457,12 @@ Settings are resolved with command-line flags taking precedence over saved value
 In practice:
 
 1. `--server`, `--token`, `--token-file`, `--format`, `--color`, `--debug`, and `--lang`
-2. Environment variables listed above, with `VIDVEIL_SERVER_PRIMARY` and `VIDVEIL_TOKEN` taking precedence over `DOMAIN` and `TOKEN`
+2. Environment variables listed above, with `VIDVEIL_SERVER_URL` and `VIDVEIL_TOKEN` taking precedence over `DOMAIN` and `TOKEN`
 3. Default `cli.yml` config file
 4. Default token file
 5. Built-in defaults such as the 30 second timeout; the embedded `OfficialSite` is tried as a conditional server candidate only when its `/api/autodiscover` identifies this project
 
-Server candidates are tried in this order: `--server`, `VIDVEIL_SERVER_PRIMARY`, `DOMAIN` with optional `PORT`, `server.primary` in `cli.yml`, then embedded `OfficialSite`. An invalid explicit flag or environment URL is an error. An invalid saved or embedded URL is skipped. When none passes discovery, interactive use opens setup and noninteractive use exits with setup instructions. `--help` shows the embedded `OfficialSite` as the `--server` default when set.
+Server candidates are tried in this order: `--server`, `VIDVEIL_SERVER_URL`, `DOMAIN` with optional `PORT`, `server.url` in `cli.yml`, then embedded `OfficialSite`. An invalid explicit flag or environment URL is an error. An invalid saved or embedded URL is skipped. When none passes discovery, interactive use opens setup and noninteractive use exits with setup instructions. `--help` shows the embedded `OfficialSite` as the `--server` default when set.
 
 ## Token Storage
 

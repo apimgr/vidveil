@@ -23,7 +23,7 @@
 
             <section class="section-card stack favorites-import-card" aria-labelledby="favorites-import-paste-heading">
                 <h2 class="section-card-title" id="favorites-import-paste-heading">{{ t "favorites.import_urls" }}</h2>
-                <form action="{{ path "/favorites/import" }}" method="post" enctype="multipart/form-data" class="stack favorites-import-form">{{if .CSRFToken}}<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">{{end}}
+                <form action="{{ path "/favorites/import" }}" method="post" enctype="multipart/form-data" class="stack favorites-import-form">{{csrfField .CSRFToken}}
                     <div class="form-group">
                         <label class="form-label" for="favorites-import-urls">{{ t "favorites.import_urls" }}</label>
                         <textarea id="favorites-import-urls" name="urls" rows="6" class="input textarea" autocomplete="off"></textarea>
@@ -36,7 +36,7 @@
 
             <section class="section-card stack favorites-import-card" aria-labelledby="favorites-import-file-heading">
                 <h2 class="section-card-title" id="favorites-import-file-heading">{{ t "favorites.import" }}</h2>
-                <form action="{{ path "/favorites/import" }}" method="post" enctype="multipart/form-data" class="stack favorites-import-form">{{if .CSRFToken}}<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">{{end}}
+                <form action="{{ path "/favorites/import" }}" method="post" enctype="multipart/form-data" class="stack favorites-import-form">{{csrfField .CSRFToken}}
                     <div class="form-group">
                         <label class="form-label" for="favorites-import-file">{{ t "favorites.import" }}</label>
                         <input class="input favorites-import-file" id="favorites-import-file" type="file" name="file" accept=".json,.html,.htm,.txt" required>

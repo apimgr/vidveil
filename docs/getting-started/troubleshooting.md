@@ -63,14 +63,10 @@ port in the `64000`–`64999` range unless you choose one explicitly.
    vidveil  # Will create new database
    ```
 
-3. **Run migrations:**
-   Run this on your machine yourself; an AI assistant must not execute machine
-   service lifecycle commands.
-
-   ```bash
-   # Migrations run automatically on startup
-   systemctl restart vidveil
-   ```
+3. **Start with the current configuration schema:**
+   The server checks the recorded spec version at startup. An install below
+   the current reset cutoff starts with default configuration and databases;
+   configure it again before relying on the service.
 
 ---
 
@@ -80,7 +76,7 @@ VidVeil has no admin login, setup token, or admin web panel. Operators manage
 settings in `server.yml` and use the CLI. For configuration and service
 troubleshooting, see the [configuration guide](../configuration.md) and
 [CLI reference](../cli.md). Operator-protected API endpoints require the
-`server.token` value from the protected `secrets.yml` file.
+`server.operator_token` value from the protected `secrets.yml` file.
 
 ---
 
@@ -411,7 +407,7 @@ Available only when the server is started with `--debug` (or `DEBUG=true` in con
 
 Debug mode enables these routes but does not replace authentication. Every
 debug request requires the operator token. Set `SERVER_TOKEN` from the
-protected `server.token` in `secrets.yml` without printing it or putting it in
+protected `server.operator_token` in `secrets.yml` without printing it or putting it in
 shell history.
 
 ```bash

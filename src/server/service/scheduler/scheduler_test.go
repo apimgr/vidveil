@@ -142,10 +142,10 @@ func TestParseInterval_NamedSchedules(t *testing.T) {
 		input string
 		want  time.Duration
 	}{
-		{"hourly", time.Hour},
-		{"daily", 24 * time.Hour},
-		{"weekly", 7 * 24 * time.Hour},
-		{"monthly", 30 * 24 * time.Hour},
+		{"@hourly", time.Hour},
+		{"@daily", 24 * time.Hour},
+		{"@weekly", 7 * 24 * time.Hour},
+		{"@monthly", 30 * 24 * time.Hour},
 		{"@every 10s", 10 * time.Second},
 		{"@every 1m", time.Minute},
 	}
@@ -162,27 +162,11 @@ func TestParseInterval_NamedSchedules(t *testing.T) {
 	}
 }
 
-// TestParseInterval_DurationStrings verifies time.ParseDuration fall-through.
-func TestParseInterval_DurationStrings(t *testing.T) {
-	cases := []struct {
-		input string
-		want  time.Duration
-	}{
-		{"30m", 30 * time.Minute},
-		{"2h", 2 * time.Hour},
-		{"15s", 15 * time.Second},
-		{"1h30m", 90 * time.Minute},
-	}
-	for _, tc := range cases {
-		t.Run(tc.input, func(t *testing.T) {
-			got, err := parseInterval(tc.input)
-			if err != nil {
-				t.Fatalf("parseInterval(%q) unexpected error: %v", tc.input, err)
-			}
-			if got != tc.want {
-				t.Errorf("parseInterval(%q) = %v, want %v", tc.input, got, tc.want)
-			}
-		})
+func TestParseIntervalRejectsBareDurationAliases(t *testing.T) {
+	for _, input := range []string{"30m", "2h", "15s", "1h30m", "hourly", "daily"} {
+		if _, err := parseInterval(input); err == nil {
+			t.Errorf("parseInterval(%q) accepted a noncanonical schedule", input)
+		}
 	}
 }
 
@@ -229,7 +213,7 @@ func TestParseCronSchedule_Errors(t *testing.T) {
 	cases := []string{
 		"invalid cron",
 		"@daily",
-		"hourly",
+		"@hourly",
 		"0 2 * *",
 		"",
 		"* * * * * *",
@@ -252,7 +236,7 @@ func noop(_ context.Context) error { return nil }
 // TestRegisterTask_IntervalSchedule verifies registration with a named interval.
 func TestRegisterTask_IntervalSchedule(t *testing.T) {
 	s := NewScheduler()
-	err := s.RegisterTask("t1", "Task One", "desc", "hourly", noop)
+	err := s.RegisterTask("t1", "Task One", "desc", "@hourly", noop)
 	if err != nil {
 		t.Fatalf("RegisterTask with 'hourly' returned error: %v", err)
 	}
@@ -283,13 +267,13 @@ func TestRegisterTask_CronSchedule(t *testing.T) {
 // future regression if the behaviour changes.)
 func TestRegisterTask_DuplicateID(t *testing.T) {
 	s := NewScheduler()
-	if err := s.RegisterTask("dup", "First", "d", "hourly", noop); err != nil {
+	if err := s.RegisterTask("dup", "First", "d", "@hourly", noop); err != nil {
 		t.Fatalf("first RegisterTask unexpected error: %v", err)
 	}
 	// Current implementation: overwrites silently (no error).
 	// This test will fail if the behaviour changes to either (a) return an
 	// error or (b) reject the second registration — both are observable bugs.
-	err := s.RegisterTask("dup", "Second", "d", "hourly", noop)
+	err := s.RegisterTask("dup", "Second", "d", "@hourly", noop)
 	task := s.tasks["dup"]
 	if err == nil {
 		// Accepted the overwrite — verify the map holds the second registration.
@@ -310,7 +294,7 @@ func TestRunTask_OverlapGuardSkips(t *testing.T) {
 
 	entered := make(chan struct{}, 2)
 	release := make(chan struct{})
-	if err := s.RegisterTask("block", "Blocking Task", "d", "hourly", func(_ context.Context) error {
+	if err := s.RegisterTask("block", "Blocking Task", "d", "@hourly", func(_ context.Context) error {
 		entered <- struct{}{}
 		<-release
 		return nil
@@ -379,7 +363,7 @@ func TestRegisterTask_InvalidSchedule(t *testing.T) {
 // is enabled and carries "pending" as its initial LastResult.
 func TestRegisterTask_TaskEnabledByDefault(t *testing.T) {
 	s := NewScheduler()
-	if err := s.RegisterTask("e1", "E", "d", "hourly", noop); err != nil {
+	if err := s.RegisterTask("e1", "E", "d", "@hourly", noop); err != nil {
 		t.Fatalf("RegisterTask error: %v", err)
 	}
 	task := s.tasks["e1"]
@@ -402,7 +386,7 @@ func TestRegisterTask_NilFn(t *testing.T) {
 			t.Errorf("RegisterTask with nil fn panicked: %v", r)
 		}
 	}()
-	if err := s.RegisterTask("nilf", "Nil", "d", "hourly", nil); err != nil {
+	if err := s.RegisterTask("nilf", "Nil", "d", "@hourly", nil); err != nil {
 		t.Errorf("RegisterTask with nil fn: %v", err)
 	}
 }
@@ -412,7 +396,7 @@ func TestRegisterTask_NilFn(t *testing.T) {
 // TestGetTask_Known verifies retrieval of a registered task.
 func TestGetTask_Known(t *testing.T) {
 	s := NewScheduler()
-	if err := s.RegisterTask("g1", "Get One", "desc", "daily", noop); err != nil {
+	if err := s.RegisterTask("g1", "Get One", "desc", "@daily", noop); err != nil {
 		t.Fatalf("RegisterTask error: %v", err)
 	}
 	task, err := s.GetTask("g1")
@@ -440,7 +424,7 @@ func TestGetTask_Unknown(t *testing.T) {
 // affect the scheduler's internal state.
 func TestGetTask_ReturnsCopy(t *testing.T) {
 	s := NewScheduler()
-	if err := s.RegisterTask("cp", "Copy", "d", "hourly", noop); err != nil {
+	if err := s.RegisterTask("cp", "Copy", "d", "@hourly", noop); err != nil {
 		t.Fatalf("RegisterTask error: %v", err)
 	}
 	task, _ := s.GetTask("cp")
@@ -469,7 +453,7 @@ func TestListTasks_ReturnsAll(t *testing.T) {
 	s := NewScheduler()
 	ids := []string{"z-task", "a-task", "m-task"}
 	for _, id := range ids {
-		if err := s.RegisterTask(id, id, "d", "hourly", noop); err != nil {
+		if err := s.RegisterTask(id, id, "d", "@hourly", noop); err != nil {
 			t.Fatalf("RegisterTask(%q) error: %v", id, err)
 		}
 	}
@@ -488,9 +472,9 @@ func TestListTasks_SortedByNextRun(t *testing.T) {
 		id  string
 		dur string
 	}{
-		{"long", "weekly"},
-		{"short", "5m"},
-		{"mid", "daily"},
+		{"long", "@weekly"},
+		{"short", "@every 5m"},
+		{"mid", "@daily"},
 	}
 	for _, sc := range schedules {
 		if err := s.RegisterTask(sc.id, sc.id, "d", sc.dur, noop); err != nil {
@@ -573,7 +557,7 @@ func TestStats_EmptyScheduler(t *testing.T) {
 func TestStats_WithTasks(t *testing.T) {
 	s := NewScheduler()
 	for _, id := range []string{"t1", "t2", "t3"} {
-		if err := s.RegisterTask(id, id, "d", "hourly", noop); err != nil {
+		if err := s.RegisterTask(id, id, "d", "@hourly", noop); err != nil {
 			t.Fatalf("RegisterTask error: %v", err)
 		}
 	}
@@ -591,7 +575,7 @@ func TestStats_WithTasks(t *testing.T) {
 // TestGetHistory_Empty verifies that history is empty before any tasks run.
 func TestGetHistory_Empty(t *testing.T) {
 	s := NewScheduler()
-	if err := s.RegisterTask("h1", "H", "d", "hourly", noop); err != nil {
+	if err := s.RegisterTask("h1", "H", "d", "@hourly", noop); err != nil {
 		t.Fatalf("RegisterTask error: %v", err)
 	}
 	hist := s.GetHistory("h1", 10)
@@ -665,7 +649,7 @@ func TestRunTaskNow_ExecutesFunc(t *testing.T) {
 	s := NewScheduler()
 
 	called := make(chan struct{}, 1)
-	err := s.RegisterTask("run1", "Run One", "desc", "hourly", func(_ context.Context) error {
+	err := s.RegisterTask("run1", "Run One", "desc", "@hourly", func(_ context.Context) error {
 		called <- struct{}{}
 		return nil
 	})
@@ -702,7 +686,7 @@ func TestRunTaskNow_UnknownID(t *testing.T) {
 func TestRunTaskNowAndWait_CompletesBeforeReturning(t *testing.T) {
 	s := NewScheduler()
 	called := false
-	if err := s.RegisterTask("sync-run", "Sync", "d", "hourly", func(context.Context) error {
+	if err := s.RegisterTask("sync-run", "Sync", "d", "@hourly", func(context.Context) error {
 		called = true
 		return nil
 	}); err != nil {
@@ -725,7 +709,7 @@ func TestRunTaskNow_UpdatesHistory(t *testing.T) {
 	s := NewScheduler()
 
 	done := make(chan struct{}, 1)
-	if err := s.RegisterTask("hist1", "Hist", "d", "hourly", func(_ context.Context) error {
+	if err := s.RegisterTask("hist1", "Hist", "d", "@hourly", func(_ context.Context) error {
 		done <- struct{}{}
 		return nil
 	}); err != nil {
@@ -763,7 +747,7 @@ func TestRunTaskNow_FailingTask(t *testing.T) {
 	errorBefore := testutil.ToFloat64(errorMetric)
 
 	done := make(chan struct{}, 1)
-	if err := s.RegisterTask("fail1", "Fail", "d", "hourly", func(_ context.Context) error {
+	if err := s.RegisterTask("fail1", "Fail", "d", "@hourly", func(_ context.Context) error {
 		done <- struct{}{}
 		return context.DeadlineExceeded
 	}); err != nil {
@@ -799,7 +783,7 @@ func TestRunTaskNow_FailingTask(t *testing.T) {
 
 func TestRunTask_PanicIsRecordedAsFailure(t *testing.T) {
 	s := NewScheduler()
-	if err := s.RegisterTask("panic1", "Panic", "d", "hourly", func(context.Context) error {
+	if err := s.RegisterTask("panic1", "Panic", "d", "@hourly", func(context.Context) error {
 		panic("task failure")
 	}); err != nil {
 		t.Fatalf("RegisterTask error: %v", err)
@@ -831,7 +815,7 @@ func TestRunTask_PanicIsRecordedAsFailure(t *testing.T) {
 // correctly.
 func TestEnableDisableTask_TogglesField(t *testing.T) {
 	s := NewScheduler()
-	if err := s.RegisterTask("ed1", "ED", "d", "hourly", noop); err != nil {
+	if err := s.RegisterTask("ed1", "ED", "d", "@hourly", noop); err != nil {
 		t.Fatalf("RegisterTask error: %v", err)
 	}
 
@@ -872,7 +856,7 @@ func TestDisableTask_UnknownID(t *testing.T) {
 // does not return an error or panic.
 func TestDisableTask_Idempotent(t *testing.T) {
 	s := NewScheduler()
-	if err := s.RegisterTask("idem", "I", "d", "hourly", noop); err != nil {
+	if err := s.RegisterTask("idem", "I", "d", "@hourly", noop); err != nil {
 		t.Fatalf("RegisterTask error: %v", err)
 	}
 	if err := s.DisableTask("idem"); err != nil {
@@ -1113,14 +1097,14 @@ func TestRunTaskAfterRetriesExhaustedUsesNormalSchedule(t *testing.T) {
 // schedule changes the Interval field and clears cronSched.
 func TestSetSchedule_UpdatesInterval(t *testing.T) {
 	s := NewScheduler()
-	if err := s.RegisterTask("ss1", "SS", "d", "hourly", noop); err != nil {
+	if err := s.RegisterTask("ss1", "SS", "d", "@hourly", noop); err != nil {
 		t.Fatalf("RegisterTask error: %v", err)
 	}
-	if err := s.SetSchedule("ss1", "daily"); err != nil {
+	if err := s.SetSchedule("ss1", "@daily"); err != nil {
 		t.Fatalf("SetSchedule error: %v", err)
 	}
 	task := s.tasks["ss1"]
-	if task.Schedule != "daily" {
+	if task.Schedule != "@daily" {
 		t.Errorf("Schedule = %q, want 'daily'", task.Schedule)
 	}
 	if task.Interval != 24*time.Hour {
@@ -1135,7 +1119,7 @@ func TestSetSchedule_UpdatesInterval(t *testing.T) {
 // cronSched and zeroes Interval.
 func TestSetSchedule_UpdatesCron(t *testing.T) {
 	s := NewScheduler()
-	if err := s.RegisterTask("ss2", "SS", "d", "hourly", noop); err != nil {
+	if err := s.RegisterTask("ss2", "SS", "d", "@hourly", noop); err != nil {
 		t.Fatalf("RegisterTask error: %v", err)
 	}
 	if err := s.SetSchedule("ss2", "0 4 * * *"); err != nil {
@@ -1154,7 +1138,7 @@ func TestSetSchedule_UpdatesCron(t *testing.T) {
 // error and does not change the task.
 func TestSetSchedule_InvalidSchedule(t *testing.T) {
 	s := NewScheduler()
-	if err := s.RegisterTask("ss3", "SS", "d", "hourly", noop); err != nil {
+	if err := s.RegisterTask("ss3", "SS", "d", "@hourly", noop); err != nil {
 		t.Fatalf("RegisterTask error: %v", err)
 	}
 	originalInterval := s.tasks["ss3"].Interval
@@ -1172,7 +1156,7 @@ func TestSetSchedule_InvalidSchedule(t *testing.T) {
 // an error.
 func TestSetSchedule_UnknownID(t *testing.T) {
 	s := NewScheduler()
-	if err := s.SetSchedule("no-such-task", "hourly"); err == nil {
+	if err := s.SetSchedule("no-such-task", "@hourly"); err == nil {
 		t.Error("SetSchedule on unknown ID should return an error")
 	}
 }

@@ -60,6 +60,8 @@ __cleanup() {
   docker network rm "${E2E_NETWORK}" >/dev/null 2>&1 || true
   if [ "${E2E_KEEP_ARTIFACTS:-0}" = "1" ]; then
     printf 'Artifacts kept in %s\n' "${E2E_TEMP_DIR}"
+  elif [ -f "${E2E_TEMP_DIR}/KEEP_FOR_REVIEW" ]; then
+    printf 'Generated API candidates kept in %s\n' "${E2E_TEMP_DIR}"
   elif [ -d "${E2E_TEMP_DIR}" ]; then
     rm -r -- "${E2E_TEMP_DIR}"
   fi
@@ -106,6 +108,7 @@ timeout -k 30 "${E2E_TIMEOUT}" docker run --rm --no-healthcheck \
   --network "${E2E_NETWORK}" \
   --memory="${E2E_GO_MEM}" \
   --cpus="${E2E_GO_CPUS}" --cpu-shares=256 \
+  --user "$(id -u):$(id -g)" \
   -v "${E2E_PROJECT_ROOT}:/app" \
   -v "${E2E_PROJECT_TMP_DIR}:${E2E_PROJECT_TMP_DIR}" \
   -v "${E2E_TEMP_DIR}:/e2e" \

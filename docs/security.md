@@ -106,10 +106,10 @@ status page for updates.
 | Headers          | CSP, `X-Frame-Options: SAMEORIGIN`, `X-Content-Type-Options: nosniff`, and `Referrer-Policy: strict-origin-when-cross-origin`. Sensitive one-shot report-status pages use `no-referrer`. |
 | Rate limiting    | Per-IP and per-endpoint class, configurable in `server.yml`; trusted allowlisted IPs bypass it. |
 | GeoIP policy | Always-on ip-location-db lookups; country lists are empty and missing or failed databases fail open. |
-| Country blocking | `deny_countries`, `allow_countries`, `unknown_behavior`, and `tor_behavior` via GeoIP (PART 19). |
+| Country blocking | `deny_countries`, `allow_countries`, `unknown`, and `tor` via GeoIP (PART 19). |
 | Content filtering | VidVeil has no durable, public, user-addressable content records, so `geoip.content_restrictions` must remain empty; transient search results are ineligible. |
 | Blocklists       | Domain and IP blocklists, refreshed by the internal scheduler.     |
-| IP blocks        | Permanent CIDR blocks from config and persistent one-hour automatic blocks; allowlisted CIDRs take precedence. Config reloads log and audit added or removed permanent blocks, and added blocks can send the `security_alert` email when `notify.email.events_ip_blocked` is enabled. |
+| IP blocks        | Permanent CIDR blocks from config and persistent one-hour automatic blocks; allowlisted CIDRs take precedence. Config reloads log and audit added or removed permanent blocks, and added blocks can send the `security_alert` email when `ip_blocked` is in `notify.email.events`. |
 | Flood detection  | A 10× per-class or global burst in a 60-second window automatically blocks the source for one hour, records an audit event, and always sends an `Abuse Detection` e-mail when SMTP is available. |
 | Argon2id         | Password hashing and backup archive key derivation. Backup passwords stored in `secrets.yml` use AES-256-GCM encryption at rest. |
 | Tor              | Hidden service starts when `tor` is present unless `tor.enabled` is false. |

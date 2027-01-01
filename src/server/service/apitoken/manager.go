@@ -8,7 +8,6 @@ import (
 	"crypto/subtle"
 	"database/sql"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"math/big"
 	"strconv"
@@ -57,7 +56,6 @@ func CookieMaxAge(value string) int {
 type Manager struct {
 	db                      secret.Store
 	idColumn                string
-	legacyResourceColumns   bool
 	encryptionKey           string
 	encryptionKeyMu         sync.RWMutex
 	decryptionFailureLogger func(table, rowID string)
@@ -67,11 +65,6 @@ type storedOwnerToken struct {
 	id                               string
 	owner, kind, scope, hash, prefix string
 	revoked, expires, used           sql.NullInt64
-}
-
-type tokenHashRewrite struct {
-	id    string
-	value string
 }
 
 func (m *Manager) currentEncryptionKey() string {
@@ -171,77 +164,7 @@ func NewManager(db secret.Store, encryptionKey string) (*Manager, error) {
 	if encryptionKey == "" {
 		return nil, fmt.Errorf("API-token encryption key is required")
 	}
-	idColumn := ""
-	legacyResourceColumns := false
-	err := db.Read(context.Background(), func(ctx context.Context, readDB dbstore.Reader) (callbackErr error) {
-		var err error
-		idColumn, err = apiTokenPublicIDColumn(ctx, readDB)
-		if err != nil {
-			return err
-		}
-		rows, err := readDB.QueryContext(ctx, `PRAGMA table_info(api_tokens)`)
-		if err != nil {
-			return err
-		}
-		defer func() { callbackErr = errors.Join(callbackErr, rows.Close()) }()
-		columns := make(map[string]bool)
-		for rows.Next() {
-			var cid, notNull, primaryKey int
-			var name, columnType string
-			var defaultValue sql.NullString
-			if err := rows.Scan(&cid, &name, &columnType, &notNull, &defaultValue, &primaryKey); err != nil {
-				return err
-			}
-			columns[name] = true
-		}
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		legacyResourceColumns = columns["resource_type"] && columns["resource_id"]
-		return nil
-	})
-	if err != nil {
-		return nil, fmt.Errorf("resolve API-token public identifier: %w", err)
-	}
-	return &Manager{db: db, idColumn: idColumn, legacyResourceColumns: legacyResourceColumns, encryptionKey: encryptionKey}, nil
-}
-
-type tokenSchemaQueryer interface {
-	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
-}
-
-func apiTokenPublicIDColumn(ctx context.Context, queryer tokenSchemaQueryer) (string, error) {
-	rows, err := queryer.QueryContext(ctx, `PRAGMA table_info(api_tokens)`)
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = rows.Close() }()
-	idType := ""
-	publicID := false
-	for rows.Next() {
-		var cid, notNull, primaryKey int
-		var name, columnType string
-		var defaultValue sql.NullString
-		if err := rows.Scan(&cid, &name, &columnType, &notNull, &defaultValue, &primaryKey); err != nil {
-			return "", err
-		}
-		if name == "id" {
-			idType = columnType
-		}
-		if name == "public_id" {
-			publicID = true
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return "", err
-	}
-	if idType == "" {
-		return "", fmt.Errorf("api_tokens.id is missing")
-	}
-	if publicID && !strings.EqualFold(idType, "TEXT") {
-		return "public_id", nil
-	}
-	return "id", nil
+	return &Manager{db: db, idColumn: "id", encryptionKey: encryptionKey}, nil
 }
 
 // IssuePrimary creates an anonymous owner and its non-expiring primary token.
@@ -266,10 +189,6 @@ func (m *Manager) IssuePrimary(ctx context.Context) (IssuedToken, error) {
 	}
 	columns := fmt.Sprintf(`%s, owner_id, kind, name, scope, token_hash, token_prefix, token_last4, token_enc`, m.idColumn)
 	values := `?, ?, 'primary', NULL, 'global', ?, ?, ?, ?`
-	if m.legacyResourceColumns {
-		columns += `, resource_type, resource_id`
-		values += `, 'owner', ?`
-	}
 	query := fmt.Sprintf(`INSERT INTO api_tokens (%s) VALUES (%s)`, columns, values)
 	err = m.db.Write(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `UPDATE api_tokens SET token_prefix = token_prefix WHERE 0`); err != nil {
@@ -282,9 +201,6 @@ func (m *Manager) IssuePrimary(ctx context.Context) (IssuedToken, error) {
 			return fmt.Errorf("create token owner: %w", err)
 		}
 		args := []any{tokenID.String(), ownerID, storedHash, prefix, token[len(token)-4:], storedToken}
-		if m.legacyResourceColumns {
-			args = append(args, ownerID)
-		}
 		if _, err := tx.ExecContext(ctx, query, args...); err != nil {
 			return fmt.Errorf("store primary token: %w", err)
 		}
@@ -298,17 +214,17 @@ func (m *Manager) IssuePrimary(ctx context.Context) (IssuedToken, error) {
 
 // Authenticate resolves an active owner token and updates bounded last-use data.
 func (m *Manager) Authenticate(ctx context.Context, raw string) (Principal, error) {
-	return m.authenticate(ctx, raw, true, true)
+	return m.authenticate(ctx, raw, true)
 }
 
 // ValidateOnly checks an owner token without changing last-use metadata.
 func (m *Manager) ValidateOnly(ctx context.Context, raw string) (Principal, error) {
-	return m.authenticate(ctx, raw, false, true)
+	return m.authenticate(ctx, raw, false)
 }
 
-// ValidateReadOnly checks an owner token without updating use data or rewrapping its digest.
+// ValidateReadOnly checks an owner token without updating use data.
 func (m *Manager) ValidateReadOnly(ctx context.Context, raw string) (Principal, error) {
-	return m.authenticate(ctx, raw, false, false)
+	return m.authenticate(ctx, raw, false)
 }
 
 // Restore validates the pasted primary token without changing token metadata.
@@ -331,15 +247,8 @@ func (m *Manager) Restore(ctx context.Context, raw, currentRaw string, maxLinked
 	result.PreviousPrefix = current.Prefix
 	result.Merged = true
 	key := m.currentEncryptionKey()
-	previousKey, hasPreviousKey, err := secret.LoadPreviousEncryptionKey(ctx, m.db, key, time.Now().UTC())
-	if err != nil {
-		return RestoreResult{}, err
-	}
-	if !hasPreviousKey {
-		previousKey = ""
-	}
 	err = m.db.Write(ctx, func(tx *sql.Tx) error {
-		return m.mergeRestoreOwners(ctx, tx, primary, current, strings.TrimSpace(raw), strings.TrimSpace(currentRaw), key, previousKey, maxLinked, &result)
+		return m.mergeRestoreOwners(ctx, tx, primary, current, strings.TrimSpace(raw), strings.TrimSpace(currentRaw), key, maxLinked, &result)
 	})
 	if err != nil {
 		return RestoreResult{}, err
@@ -352,11 +261,11 @@ type restoreLinkedToken struct {
 	name string
 }
 
-func (m *Manager) mergeRestoreOwners(ctx context.Context, tx *sql.Tx, primary, current Principal, raw, currentRaw, key, previousKey string, maxLinked int, result *RestoreResult) error {
-	if err := m.verifyPrimaryToken(ctx, tx, primary, raw, key, previousKey); err != nil {
+func (m *Manager) mergeRestoreOwners(ctx context.Context, tx *sql.Tx, primary, current Principal, raw, currentRaw, key string, maxLinked int, result *RestoreResult) error {
+	if err := m.verifyPrimaryToken(ctx, tx, primary, raw); err != nil {
 		return err
 	}
-	if err := m.verifyPrimaryToken(ctx, tx, current, currentRaw, key, previousKey); err != nil {
+	if err := m.verifyPrimaryToken(ctx, tx, current, currentRaw); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE api_tokens SET token_prefix = token_prefix WHERE 0`); err != nil {
@@ -479,7 +388,7 @@ func moveRestoreFavorites(ctx context.Context, tx *sql.Tx, targetOwner, sourceOw
 	return moved, nil
 }
 
-func (m *Manager) verifyPrimaryToken(ctx context.Context, tx *sql.Tx, principal Principal, raw, currentKey, previousKey string) error {
+func (m *Manager) verifyPrimaryToken(ctx context.Context, tx *sql.Tx, principal Principal, raw string) error {
 	var stored string
 	query := `SELECT token_hash FROM api_tokens WHERE ` + m.idColumn + ` = ? AND owner_id = ? AND kind = 'primary' AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)`
 	err := tx.QueryRowContext(ctx, query, principal.TokenID, principal.OwnerID, time.Now().Unix()).Scan(&stored)
@@ -489,12 +398,7 @@ func (m *Manager) verifyPrimaryToken(ctx context.Context, tx *sql.Tx, principal 
 	if err != nil {
 		return fmt.Errorf("verify primary token for restore: %w", err)
 	}
-	storedHash, _, err := DecryptHashWithPrevious(currentKey, previousKey, stored)
-	if err != nil {
-		m.logDecryptionFailure("api_tokens", principal.TokenID)
-		return fmt.Errorf("decrypt primary token hash for restore: %w", err)
-	}
-	if subtle.ConstantTimeCompare([]byte(storedHash), []byte(HashToken(raw))) != 1 {
+	if subtle.ConstantTimeCompare([]byte(stored), []byte(HashToken(raw))) != 1 {
 		return ErrInvalidToken
 	}
 	return nil
@@ -545,7 +449,7 @@ func mergedTokenName(name string, used map[string]struct{}) string {
 	}
 }
 
-func (m *Manager) authenticate(ctx context.Context, raw string, updateLastUsed, allowRewrap bool) (Principal, error) {
+func (m *Manager) authenticate(ctx context.Context, raw string, updateLastUsed bool) (Principal, error) {
 	if !isOwnerToken(raw) {
 		return Principal{}, ErrInvalidToken
 	}
@@ -556,16 +460,12 @@ func (m *Manager) authenticate(ctx context.Context, raw string, updateLastUsed, 
 	if err != nil {
 		return Principal{}, err
 	}
-	currentKey := m.currentEncryptionKey()
-	found, rewrites, err := m.matchStoredOwnerToken(ctx, items, currentKey, want)
-	if err != nil {
-		return Principal{}, err
-	}
+	found := m.matchStoredOwnerToken(items, want)
 	now := time.Now().Unix()
 	if found == nil || found.owner == "system" || found.revoked.Valid || (found.expires.Valid && found.expires.Int64 <= now) {
 		return Principal{}, ErrInvalidToken
 	}
-	if err := m.updateAuthenticatedOwnerToken(ctx, *found, rewrites, currentKey, now, updateLastUsed, allowRewrap); err != nil {
+	if err := m.updateAuthenticatedOwnerToken(ctx, *found, now, updateLastUsed); err != nil {
 		return Principal{}, err
 	}
 	return Principal{OwnerID: found.owner, TokenID: found.id, Kind: found.kind, Scope: found.scope, Prefix: found.prefix}, nil
@@ -591,52 +491,25 @@ func (m *Manager) readStoredOwnerTokens(ctx context.Context, query string) ([]st
 	return items, err
 }
 
-func (m *Manager) matchStoredOwnerToken(ctx context.Context, items []storedOwnerToken, currentKey, expectedHash string) (*storedOwnerToken, []tokenHashRewrite, error) {
+func (m *Manager) matchStoredOwnerToken(items []storedOwnerToken, expectedHash string) *storedOwnerToken {
 	var found *storedOwnerToken
-	var rewrites []tokenHashRewrite
 	for _, item := range items {
-		storedHash, usedPrevious, err := DecryptHashWithPrevious(currentKey, "", item.hash)
-		if err != nil {
-			previous, valid, previousErr := secret.LoadPreviousEncryptionKey(ctx, m.db, currentKey, time.Now().UTC())
-			if previousErr != nil {
-				return nil, nil, previousErr
-			}
-			if valid {
-				storedHash, usedPrevious, err = DecryptHashWithPrevious(currentKey, previous, item.hash)
-			}
-		}
-		if err != nil {
-			m.logDecryptionFailure("api_tokens", item.id)
-			return nil, nil, fmt.Errorf("validate stored owner token %s: %w", item.id, err)
-		}
-		if usedPrevious {
-			rewrites = append(rewrites, tokenHashRewrite{id: item.id, value: storedHash})
-		}
-		if subtle.ConstantTimeCompare([]byte(storedHash), []byte(expectedHash)) == 1 {
+		if subtle.ConstantTimeCompare([]byte(item.hash), []byte(expectedHash)) == 1 {
 			matched := item
 			found = &matched
 		}
 	}
-	return found, rewrites, nil
+	return found
 }
 
-func (m *Manager) updateAuthenticatedOwnerToken(ctx context.Context, found storedOwnerToken, rewrites []tokenHashRewrite, currentKey string, now int64, updateLastUsed, allowRewrap bool) error {
-	shouldRewrap := allowRewrap && len(rewrites) > 0
+func (m *Manager) updateAuthenticatedOwnerToken(ctx context.Context, found storedOwnerToken, now int64, updateLastUsed bool) error {
 	shouldUpdateUse := updateLastUsed && (!found.used.Valid || found.used.Int64 <= now-60)
-	if !shouldRewrap && !shouldUpdateUse {
+	if !shouldUpdateUse {
 		return nil
 	}
 	return m.db.Write(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `UPDATE api_tokens SET token_prefix = token_prefix WHERE 0`); err != nil {
 			return err
-		}
-		if err := secreport.ValidateCurrentEncryptionKey(ctx, tx, currentKey); err != nil {
-			return err
-		}
-		if shouldRewrap {
-			if err := rewrapOwnerTokenHashes(ctx, tx, m.idColumn, rewrites); err != nil {
-				return err
-			}
 		}
 		if shouldUpdateUse {
 			if err := updateOwnerTokenUse(ctx, tx, m.idColumn, found, now); err != nil {
@@ -645,15 +518,6 @@ func (m *Manager) updateAuthenticatedOwnerToken(ctx context.Context, found store
 		}
 		return nil
 	})
-}
-
-func rewrapOwnerTokenHashes(ctx context.Context, tx *sql.Tx, idColumn string, rewrites []tokenHashRewrite) error {
-	for _, rewrite := range rewrites {
-		if _, err := tx.ExecContext(ctx, `UPDATE api_tokens SET token_hash = ? WHERE `+idColumn+` = ?`, rewrite.value, rewrite.id); err != nil {
-			return fmt.Errorf("rewrite owner-token digest %s with current key: %w", rewrite.id, err)
-		}
-	}
-	return nil
 }
 
 func updateOwnerTokenUse(ctx context.Context, tx *sql.Tx, idColumn string, found storedOwnerToken, now int64) error {
@@ -730,10 +594,6 @@ func validateLinkedTokenRequest(primary Principal, name, scope string, maxLinked
 func (m *Manager) storeLinkedToken(ctx context.Context, primary Principal, record linkedTokenRecord, maxLinked int) error {
 	columns := fmt.Sprintf(`%s, owner_id, kind, name, scope, token_hash, token_prefix, token_last4, token_enc, expires_at`, m.idColumn)
 	values := `?, ?, 'linked', ?, ?, ?, ?, ?, ?, ?`
-	if m.legacyResourceColumns {
-		columns += `, resource_type, resource_id`
-		values += `, 'owner', ?`
-	}
 	query := fmt.Sprintf(`INSERT INTO api_tokens (%s) VALUES (%s)`, columns, values)
 	err := m.db.Write(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `UPDATE api_tokens SET token_prefix = token_prefix WHERE 0`); err != nil {
@@ -760,9 +620,6 @@ func (m *Manager) storeLinkedToken(ctx context.Context, primary Principal, recor
 			return ErrDuplicateTokenName
 		}
 		args := []any{record.ID, primary.OwnerID, record.Name, record.Scope, record.Hash, record.Prefix, record.LastFour, record.Encrypted, record.ExpiresAt}
-		if m.legacyResourceColumns {
-			args = append(args, primary.OwnerID)
-		}
 		if _, err := tx.ExecContext(ctx, query, args...); err != nil {
 			return fmt.Errorf("store linked token: %w", err)
 		}
@@ -1220,10 +1077,6 @@ var ErrDuplicateTokenName = fmt.Errorf("linked-token name already exists")
 // ErrInvalidToken intentionally represents missing, revoked, and expired tokens identically.
 var ErrInvalidToken = fmt.Errorf("invalid token")
 
-func (m *Manager) encrypt(token string) (string, string, error) {
-	return m.encryptWithKey(token, m.currentEncryptionKey())
-}
-
 func (m *Manager) encryptWithKey(token, key string) (string, string, error) {
 	hash := HashToken(token)
 	copy, err := EncryptToken(key, token)
@@ -1249,7 +1102,7 @@ func generateOwnerToken() (string, error) {
 }
 
 func isOwnerToken(token string) bool {
-	if len(token) != 36 || (!strings.HasPrefix(token, "own_") && !strings.HasPrefix(token, "tok_")) {
+	if len(token) != 36 || !strings.HasPrefix(token, "own_") {
 		return false
 	}
 	for _, char := range token[4:] {

@@ -42,9 +42,7 @@ var (
 	versionFlagRequested bool
 )
 
-// CLIServerConfig holds the persisted server configuration.
-// It reads both the spec-aligned primary key and the legacy address key,
-// but writes only the spec-aligned form.
+// CLIServerConfig holds the persisted server connection settings.
 type CLIServerConfig struct {
 	Address    string
 	APIVersion string
@@ -63,21 +61,15 @@ type CLIAuthConfig struct {
 // CLIOutputConfig holds persisted output preferences.
 type CLIOutputConfig struct {
 	Format  string `yaml:"format"`
-	Color   string `yaml:"color"`
-	Emoji   string `yaml:"emoji,omitempty"`
-	Pager   string `yaml:"pager"`
 	Quiet   bool   `yaml:"quiet"`
 	Verbose bool   `yaml:"verbose"`
 }
 
 func (output *CLIOutputConfig) UnmarshalYAML(node *yaml.Node) error {
 	var input struct {
-		Format  *string     `yaml:"format"`
-		Color   interface{} `yaml:"color"`
-		Emoji   interface{} `yaml:"emoji"`
-		Pager   *string     `yaml:"pager"`
-		Quiet   *bool       `yaml:"quiet"`
-		Verbose *bool       `yaml:"verbose"`
+		Format  *string `yaml:"format"`
+		Quiet   *bool   `yaml:"quiet"`
+		Verbose *bool   `yaml:"verbose"`
 	}
 	if err := node.Decode(&input); err != nil {
 		return err
@@ -85,31 +77,49 @@ func (output *CLIOutputConfig) UnmarshalYAML(node *yaml.Node) error {
 	if input.Format != nil {
 		output.Format = *input.Format
 	}
-	if input.Pager != nil {
-		output.Pager = *input.Pager
-	}
 	if input.Quiet != nil {
 		output.Quiet = *input.Quiet
 	}
 	if input.Verbose != nil {
 		output.Verbose = *input.Verbose
 	}
+	return nil
+}
+
+type CLITerminalConfig struct {
+	Color string `yaml:"color"`
+	Emoji string `yaml:"emoji,omitempty"`
+	Pager string `yaml:"pager"`
+}
+
+func (terminal *CLITerminalConfig) UnmarshalYAML(node *yaml.Node) error {
+	var input struct {
+		Color interface{} `yaml:"color"`
+		Emoji interface{} `yaml:"emoji"`
+		Pager *string     `yaml:"pager"`
+	}
+	if err := node.Decode(&input); err != nil {
+		return err
+	}
+	if input.Pager != nil {
+		terminal.Pager = *input.Pager
+	}
 	if input.Color != nil {
-		value, err := cliOutputScalar(input.Color, "output.color")
+		value, err := cliOutputScalar(input.Color, "terminal.color")
 		if err != nil {
 			return err
 		}
-		output.Color, err = normalizeCLIOutputColor(value)
+		terminal.Color, err = normalizeCLIOutputColor(value)
 		if err != nil {
 			return err
 		}
 	}
 	if input.Emoji != nil {
-		value, err := cliOutputScalar(input.Emoji, "output.emoji")
+		value, err := cliOutputScalar(input.Emoji, "terminal.emoji")
 		if err != nil {
 			return err
 		}
-		output.Emoji, err = normalizeCLIOutputEmoji(value)
+		terminal.Emoji, err = normalizeCLIOutputEmoji(value)
 		if err != nil {
 			return err
 		}
@@ -159,17 +169,70 @@ func normalizeCLIOutputEmoji(value string) (string, error) {
 
 // CLILogConfig holds persisted logging preferences.
 type CLILogConfig struct {
-	Level  string `yaml:"level"`
-	File   string `yaml:"file"`
-	Rotate string `yaml:"rotate"`
-	Keep   string `yaml:"keep"`
+	Level     string `yaml:"level"`
+	File      string `yaml:"file"`
+	Rotate    string `yaml:"rotate"`
+	Retention string `yaml:"retention"`
 }
 
 // CLICacheConfig holds persisted cache preferences.
 type CLICacheConfig struct {
-	Enabled bool   `yaml:"enabled"`
-	TTL     string `yaml:"ttl"`
-	MaxSize string `yaml:"max_size"`
+	ResponseExpiry string `yaml:"response_expiry"`
+	MaxSize        string `yaml:"max_size"`
+}
+
+func (cache *CLICacheConfig) UnmarshalYAML(node *yaml.Node) error {
+	var input struct {
+		ResponseExpiry interface{} `yaml:"response_expiry"`
+		MaxSize        interface{} `yaml:"max_size"`
+	}
+	if err := node.Decode(&input); err != nil {
+		return err
+	}
+	if input.ResponseExpiry != nil {
+		value, err := cliOutputScalar(input.ResponseExpiry, "cache.response_expiry")
+		if err != nil {
+			return err
+		}
+		cache.ResponseExpiry = value
+	}
+	if input.MaxSize != nil {
+		value, err := cliOutputScalar(input.MaxSize, "cache.max_size")
+		if err != nil {
+			return err
+		}
+		cache.MaxSize = value
+	}
+	return nil
+}
+
+func cliResponseCacheDuration(value string) (time.Duration, error) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return 0, fmt.Errorf("cache.response_expiry is required")
+	}
+	if seconds, err := strconv.ParseFloat(value, 64); err == nil {
+		if seconds < 0 {
+			return 0, fmt.Errorf("cache.response_expiry cannot be negative")
+		}
+		return time.Duration(seconds * float64(time.Minute)), nil
+	}
+	duration, err := time.ParseDuration(value)
+	if err != nil {
+		return 0, err
+	}
+	if duration < 0 {
+		return 0, fmt.Errorf("cache.response_expiry cannot be negative")
+	}
+	return duration, nil
+}
+
+func cliResponseCacheEnabled() bool {
+	if cliConfig == nil {
+		return false
+	}
+	duration, err := cliResponseCacheDuration(cliConfig.Cache.ResponseExpiry)
+	return err == nil && duration > 0
 }
 
 // CLITUIConfig holds persisted TUI preferences.
@@ -236,10 +299,8 @@ func formatCLITimeoutDuration(timeoutSeconds int) string {
 
 func (cliServerConfig *CLIServerConfig) UnmarshalYAML(node *yaml.Node) error {
 	var rawServerConfig struct {
-		Primary    string      `yaml:"primary"`
-		Address    string      `yaml:"address"`
+		URL        string      `yaml:"url"`
 		APIVersion string      `yaml:"api_version"`
-		Token      string      `yaml:"token"`
 		Timeout    interface{} `yaml:"timeout"`
 		Retry      int         `yaml:"retry"`
 		RetryDelay interface{} `yaml:"retry_delay"`
@@ -249,12 +310,8 @@ func (cliServerConfig *CLIServerConfig) UnmarshalYAML(node *yaml.Node) error {
 		return err
 	}
 
-	cliServerConfig.Address = rawServerConfig.Primary
-	if cliServerConfig.Address == "" {
-		cliServerConfig.Address = rawServerConfig.Address
-	}
+	cliServerConfig.Address = rawServerConfig.URL
 	cliServerConfig.APIVersion = rawServerConfig.APIVersion
-	cliServerConfig.Token = rawServerConfig.Token
 	timeoutSeconds, err := parseCLITimeoutSeconds(rawServerConfig.Timeout)
 	if err != nil {
 		return err
@@ -272,16 +329,14 @@ func (cliServerConfig *CLIServerConfig) UnmarshalYAML(node *yaml.Node) error {
 
 func (cliServerConfig CLIServerConfig) MarshalYAML() (interface{}, error) {
 	return struct {
-		Primary    string `yaml:"primary,omitempty"`
+		URL        string `yaml:"url,omitempty"`
 		APIVersion string `yaml:"api_version,omitempty"`
-		Token      string `yaml:"token,omitempty"`
 		Timeout    string `yaml:"timeout,omitempty"`
 		Retry      int    `yaml:"retry,omitempty"`
 		RetryDelay string `yaml:"retry_delay,omitempty"`
 	}{
-		Primary:    cliServerConfig.Address,
+		URL:        cliServerConfig.Address,
 		APIVersion: cliServerConfig.APIVersion,
-		Token:      cliServerConfig.Token,
 		Timeout:    formatCLITimeoutDuration(cliServerConfig.Timeout),
 		Retry:      cliServerConfig.Retry,
 		RetryDelay: formatCLITimeoutDuration(cliServerConfig.RetryDelay),
@@ -291,22 +346,28 @@ func (cliServerConfig CLIServerConfig) MarshalYAML() (interface{}, error) {
 // CLIConfig holds CLI configuration
 // Per AI.md PART 1: Type names MUST be specific - "Config" is ambiguous
 type CLIConfig struct {
+	App      CLIAppConfig      `yaml:"app"`
 	Defaults CLIDefaultsConfig `yaml:"defaults"`
 	Server   CLIServerConfig   `yaml:"server"`
 	Display  CLIDisplayConfig  `yaml:"display"`
 	Auth     CLIAuthConfig     `yaml:"auth"`
-	Token    string            `yaml:"token,omitempty"`
+	Terminal CLITerminalConfig `yaml:"terminal"`
 	Update   CLIUpdateConfig   `yaml:"update"`
 	Output   CLIOutputConfig   `yaml:"output"`
-	Log      CLILogConfig      `yaml:"log"`
+	Logging  CLILogConfig      `yaml:"logging"`
 	Cache    CLICacheConfig    `yaml:"cache"`
 	TUI      CLITUIConfig      `yaml:"tui"`
 	Debug    bool              `yaml:"debug"`
 }
 
+// CLIAppConfig holds the client's own persistent state record.
+type CLIAppConfig struct {
+	SpecVersion string `yaml:"spec_version"`
+}
+
 // CLIUpdateConfig controls per-invocation update discovery and channel.
 type CLIUpdateConfig struct {
-	Auto bool `yaml:"auto"`
+	Auto bool `yaml:"auto_install"`
 }
 
 // CLIDefaultsConfig holds client defaults that are separate from runtime flags.
@@ -382,6 +443,11 @@ func prepareCLIInvocation(args *[]string) (display.DisplayEnv, error) {
 	}
 	if cliEarlyActionComplete {
 		return display.DisplayEnv{}, nil
+	}
+	if err := prepareClientReset(getCLIConfigFilePath(), clientResetPaths{
+		config: paths.ConfigDir(), data: paths.DataDir(), cache: paths.CacheDir(), logs: paths.LogDir(),
+	}); err != nil {
+		return display.DisplayEnv{}, err
 	}
 	if err := paths.EnsureClientDirs(); err != nil {
 		return display.DisplayEnv{}, fmt.Errorf("%s: %w", translateCLIMessage("error.client.directories"), err)
@@ -527,8 +593,8 @@ func cliGUIConfig() *gui.GUIConfig {
 		guiCfg.SetAutostart = setCLIAutostartEnabled
 	}
 	if cliConfig != nil {
-		if cliConfig.Cache.Enabled {
-			cacheTTL, _ := time.ParseDuration(cliConfig.Cache.TTL)
+		if cliResponseCacheEnabled() {
+			cacheTTL, _ := cliResponseCacheDuration(cliConfig.Cache.ResponseExpiry)
 			cacheSize, _ := config.ParseSizeBytes(cliConfig.Cache.MaxSize)
 			guiCfg.CacheDirectory = paths.CacheDir()
 			guiCfg.CacheEnabled = true
@@ -662,7 +728,7 @@ func runCLICommandSearchRelated(run func([]string) error, args []string) error {
 // resolveCLILogFilePath returns the configured CLI log file path or the default paths.
 func resolveCLILogFilePath() string {
 	if cliConfig != nil {
-		configuredLogFilePath := strings.TrimSpace(cliConfig.Log.File)
+		configuredLogFilePath := strings.TrimSpace(cliConfig.Logging.File)
 		if configuredLogFilePath != "" {
 			return configuredLogFilePath
 		}
@@ -679,7 +745,7 @@ func initializeCLILogging() error {
 	}
 
 	defaultLogFilePath := paths.LogFile()
-	if cliConfig != nil && strings.TrimSpace(cliConfig.Log.File) != "" {
+	if cliConfig != nil && strings.TrimSpace(cliConfig.Logging.File) != "" {
 		if !filepath.IsAbs(logFilePath) {
 			log.Print(translateCLIMessage("warning.log.path_fallback", "path", defaultLogFilePath))
 			logFilePath = defaultLogFilePath
@@ -711,10 +777,10 @@ func openCLIRotatingLogFile(logFilePath string) (*serverlogging.RotatingFile, er
 	rotation := "weekly,50MB"
 	retention := "none"
 	if cliConfig != nil {
-		if configuredRotation := strings.TrimSpace(cliConfig.Log.Rotate); configuredRotation != "" {
+		if configuredRotation := strings.TrimSpace(cliConfig.Logging.Rotate); configuredRotation != "" {
 			rotation = configuredRotation
 		}
-		if configuredRetention := strings.TrimSpace(cliConfig.Log.Keep); configuredRetention != "" {
+		if configuredRetention := strings.TrimSpace(cliConfig.Logging.Retention); configuredRetention != "" {
 			retention = configuredRetention
 		}
 	}
@@ -1030,6 +1096,9 @@ func LoadCLIConfigFromFile() error {
 	if err := loadOrCreateCLIConfig(cliConfigFilePath); err != nil {
 		return err
 	}
+	if err := ensureClientSpecVersionFile(cliConfigFilePath); err != nil {
+		return err
+	}
 	if err := EnsureCLIConfigFilePermissions(cliConfigFilePath); err != nil {
 		return NewExitError(ExitConfig, err)
 	}
@@ -1054,7 +1123,7 @@ func LoadCLIConfigFromFile() error {
 }
 
 func defaultCLIConfig() *CLIConfig {
-	defaults := &CLIConfig{}
+	defaults := &CLIConfig{App: CLIAppConfig{SpecVersion: config.SpecVersionToRecord(time.Now())}}
 	defaults.Defaults.Lang = "auto"
 	defaults.Display.Mode = "auto"
 	defaults.Server.APIVersion = "v1"
@@ -1062,14 +1131,13 @@ func defaultCLIConfig() *CLIConfig {
 	defaults.Server.Retry = 3
 	defaults.Server.RetryDelay = 1
 	defaults.Output.Format = "table"
-	defaults.Output.Color = "auto"
-	defaults.Output.Emoji = ""
-	defaults.Output.Pager = "auto"
-	defaults.Log.Level = "warn"
-	defaults.Log.Rotate = "weekly,50MB"
-	defaults.Log.Keep = "none"
-	defaults.Cache.Enabled = true
-	defaults.Cache.TTL = "5m"
+	defaults.Terminal.Color = "auto"
+	defaults.Terminal.Emoji = ""
+	defaults.Terminal.Pager = "auto"
+	defaults.Logging.Level = "warn"
+	defaults.Logging.Rotate = "weekly,50MB"
+	defaults.Logging.Retention = "none"
+	defaults.Cache.ResponseExpiry = "5m"
 	defaults.Cache.MaxSize = "100MB"
 	defaults.TUI.Enabled = true
 	defaults.TUI.Theme = "dark"
@@ -1105,11 +1173,11 @@ func validateCLIConfigDisplayMode() error {
 }
 
 func validateCLIConfigResponseCache() error {
-	if !cliConfig.Cache.Enabled {
-		return nil
-	}
-	if ttl, err := time.ParseDuration(cliConfig.Cache.TTL); err != nil || ttl <= 0 {
+	if _, err := cliResponseCacheDuration(cliConfig.Cache.ResponseExpiry); err != nil {
 		return NewExitError(ExitConfig, fmt.Errorf("%s", translateCLIMessage("error.cache.ttl")))
+	}
+	if !cliResponseCacheEnabled() {
+		return nil
 	}
 	if _, err := config.ParseSizeBytes(cliConfig.Cache.MaxSize); err != nil {
 		return NewExitError(ExitConfig, fmt.Errorf("%s: %w", translateCLIMessage("error.cache.max_size"), err))
@@ -1119,15 +1187,7 @@ func validateCLIConfigResponseCache() error {
 
 func loadConfiguredCLIToken() {
 	configAuthToken := strings.TrimSpace(cliConfig.Auth.Token)
-	legacyTopLevelToken := strings.TrimSpace(cliConfig.Token)
-	legacyServerToken := strings.TrimSpace(cliConfig.Server.Token)
 	configuredTokenOnDisk = configAuthToken
-	if configuredTokenOnDisk == "" {
-		configuredTokenOnDisk = legacyTopLevelToken
-	}
-	if configuredTokenOnDisk == "" {
-		configuredTokenOnDisk = legacyServerToken
-	}
 	cliConfig.Server.Token = ""
 	if cliConfig.Auth.TokenFile != "" {
 		if tokenFromFile, err := readCLIAuthTokenFile(cliConfig.Auth.TokenFile); err == nil {
@@ -1138,10 +1198,6 @@ func loadConfiguredCLIToken() {
 		switch {
 		case configAuthToken != "":
 			cliConfig.Server.Token = configAuthToken
-		case legacyTopLevelToken != "":
-			cliConfig.Server.Token = legacyTopLevelToken
-		case legacyServerToken != "":
-			cliConfig.Server.Token = legacyServerToken
 		}
 	}
 	cliConfigHasSavedServerAddress = cliConfig.Server.Address != ""
@@ -1190,7 +1246,7 @@ func applyCLIFlagsToConfig() error {
 		return NewExitError(ExitConfig, fmt.Errorf("%s", translateCLIMessage("error.output.format", "format", cliConfig.Output.Format)))
 	}
 	if colorFlag != "" {
-		cliConfig.Output.Color = colorFlag
+		cliConfig.Terminal.Color = colorFlag
 	}
 	if debugFlagProvided {
 		debugModeEnabled = true
@@ -1199,14 +1255,14 @@ func applyCLIFlagsToConfig() error {
 }
 
 func applyCLIOutputModes() error {
-	colorMode, err := cliOutputColorMode(cliConfig.Output.Color)
+	colorMode, err := cliOutputColorMode(cliConfig.Terminal.Color)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: %s: output.color: invalid value; using auto\n", getCLIConfigFilePath())
 		colorMode = terminal.ColorModeAuto
 	}
 	terminal.SetColorMode(colorMode)
 	emojiMode := terminal.ColorModeAuto
-	if emojiValue := strings.TrimSpace(cliConfig.Output.Emoji); emojiValue != "" {
+	if emojiValue := strings.TrimSpace(cliConfig.Terminal.Emoji); emojiValue != "" {
 		emojisEnabled, err := config.ParseBool(emojiValue, false)
 		if err != nil {
 			return NewExitError(ExitConfig, fmt.Errorf("%s", translateCLIMessage("error.output.emoji")))
@@ -1368,9 +1424,9 @@ func getCLIAuthTokenFromEnv() string {
 	return os.Getenv("TOKEN")
 }
 
-// getCLIServerAddressFromEnv returns the documented primary server environment variable.
+// getCLIServerAddressFromEnv returns the documented server URL environment variable.
 func getCLIServerAddressFromEnv() string {
-	return os.Getenv("VIDVEIL_SERVER_PRIMARY")
+	return os.Getenv("VIDVEIL_SERVER_URL")
 }
 
 // getCLIOutputFormatFromEnv returns the documented output format environment variable.
@@ -1420,7 +1476,7 @@ func applyCLIEnvironmentOverrides() error {
 			fmt.Fprintln(os.Stderr, "Warning: VIDVEIL_OUTPUT_COLOR: output.color: invalid value; ignoring this override")
 		} else {
 			color, _ := normalizeCLIOutputColor(envOutputColor)
-			cliConfig.Output.Color = color
+			cliConfig.Terminal.Color = color
 		}
 	}
 	if envOutputEmoji := strings.TrimSpace(os.Getenv("VIDVEIL_OUTPUT_EMOJI")); envOutputEmoji != "" {
@@ -1428,7 +1484,7 @@ func applyCLIEnvironmentOverrides() error {
 		if err != nil {
 			return NewExitError(ExitConfig, fmt.Errorf("%s: %w", translateCLIMessage("error.output.emoji"), err))
 		}
-		cliConfig.Output.Emoji = emoji
+		cliConfig.Terminal.Emoji = emoji
 	}
 
 	timeoutSeconds, err := getCLITimeoutSecondsFromEnv()
@@ -1528,15 +1584,15 @@ func cliServerAddressCandidates() ([]cliServerCandidate, error) {
 	if serverAddressFlag != "" {
 		candidates = append(candidates, cliServerCandidate{source: "--server", address: serverAddressFlag, explicit: true, saveFlag: true})
 	}
-	if address := strings.TrimSpace(os.Getenv("VIDVEIL_SERVER_PRIMARY")); address != "" {
-		candidates = append(candidates, cliServerCandidate{source: "VIDVEIL_SERVER_PRIMARY", address: address, explicit: true})
+	if address := strings.TrimSpace(os.Getenv("VIDVEIL_SERVER_URL")); address != "" {
+		candidates = append(candidates, cliServerCandidate{source: "VIDVEIL_SERVER_URL", address: address, explicit: true})
 	} else if address, set, err := domainEnvironmentServerAddress(); err != nil {
 		return nil, err
 	} else if set {
 		candidates = append(candidates, cliServerCandidate{source: "DOMAIN", address: address, explicit: true})
 	}
 	if configuredServerAddressOnDisk != "" {
-		candidates = append(candidates, cliServerCandidate{source: "server.primary", address: configuredServerAddressOnDisk})
+		candidates = append(candidates, cliServerCandidate{source: "server.url", address: configuredServerAddressOnDisk})
 	}
 	if address := officialSiteServerDefault(); address != "" {
 		candidates = append(candidates, cliServerCandidate{source: "OfficialSite", address: address})
@@ -1691,33 +1747,25 @@ func applyCLIConfigWriteDefaults(fileCLIConfig *CLIConfig) {
 	if fileCLIConfig.Server.RetryDelay == 0 {
 		fileCLIConfig.Server.RetryDelay = 1
 	}
-	if fileCLIConfig.Output.Pager == "" {
-		fileCLIConfig.Output.Pager = "auto"
+	if fileCLIConfig.Terminal.Pager == "" {
+		fileCLIConfig.Terminal.Pager = "auto"
 	}
-	if fileCLIConfig.Log.Level == "" {
-		fileCLIConfig.Log.Level = "warn"
+	if fileCLIConfig.Logging.Level == "" {
+		fileCLIConfig.Logging.Level = "warn"
 	}
-	if fileCLIConfig.Log.Rotate == "" {
-		fileCLIConfig.Log.Rotate = "weekly,50MB"
+	if fileCLIConfig.Logging.Rotate == "" {
+		fileCLIConfig.Logging.Rotate = "weekly,50MB"
 	}
-	if fileCLIConfig.Log.Keep == "" {
-		fileCLIConfig.Log.Keep = "none"
+	if fileCLIConfig.Logging.Retention == "" {
+		fileCLIConfig.Logging.Retention = "none"
 	}
-	if fileCLIConfig.Cache.TTL == "" {
-		fileCLIConfig.Cache.TTL = "5m"
+	if fileCLIConfig.Cache.ResponseExpiry == "" {
+		fileCLIConfig.Cache.ResponseExpiry = "5m"
 	}
 	if fileCLIConfig.Cache.MaxSize == "" {
 		fileCLIConfig.Cache.MaxSize = "100MB"
 	}
-	if fileCLIConfig.Auth.Token == "" {
-		if fileCLIConfig.Token != "" {
-			fileCLIConfig.Auth.Token = fileCLIConfig.Token
-		} else if fileCLIConfig.Server.Token != "" {
-			fileCLIConfig.Auth.Token = fileCLIConfig.Server.Token
-		}
-	}
 	fileCLIConfig.Server.Token = ""
-	fileCLIConfig.Token = ""
 }
 
 func isCLIConfigPathWritable(configFilePath string) bool {
@@ -1779,8 +1827,8 @@ func configFileContainsCredential(configFilePath string) bool {
 func initAPIClient() {
 	apiClient = api.NewAPIClient(cliConfig.Server.Address, cliConfig.Server.Token, cliConfig.Server.Timeout, cliConfig.Server.APIVersion)
 	apiClient.SetRetryPolicy(cliConfig.Server.Retry, time.Duration(cliConfig.Server.RetryDelay)*time.Second)
-	if cliConfig.Cache.Enabled {
-		cacheTTL, _ := time.ParseDuration(cliConfig.Cache.TTL)
+	if cliResponseCacheEnabled() {
+		cacheTTL, _ := cliResponseCacheDuration(cliConfig.Cache.ResponseExpiry)
 		cacheSize, _ := config.ParseSizeBytes(cliConfig.Cache.MaxSize)
 		apiClient.SetResponseCache(paths.CacheDir(), cacheTTL, int64(cacheSize))
 	}

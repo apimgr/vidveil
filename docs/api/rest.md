@@ -42,7 +42,7 @@ other request-specific responses are also `private, no-store`.
 ## Authentication
 
 Public search and information endpoints do not require authentication.
-Operator-protected endpoints accept the server-wide `server.token` as a Bearer
+Operator-protected endpoints accept the server-wide `server.operator_token` as a Bearer
 token. Owner-token management is available at
 `/api/{api_version}/server/preferences/tokens` and accepts only a primary owner
 token as Bearer authorization. The preferences API stores browser preferences
@@ -205,7 +205,7 @@ GET /server/healthz
 `/server/healthz` is the canonical frontend health route. The versioned API
 returns JSON by default and supports text through `.txt` or
 `Accept: text/plain`. `/healthz` is an optional root alias controlled by
-`healthz.root.enabled`; it has no suffix form and negotiates like
+`healthz.root_alias`; it has no suffix form and negotiates like
 `/server/healthz`.
 Browser requests receive the server-rendered status page; frontend text
 negotiation uses human-readable values, while JSON and API text responses keep
@@ -287,7 +287,7 @@ MCP is enabled by default and uses the same API handlers and Bearer
 authentication as REST. Every MCP request requires a valid token, including
 calls to public API tools. For owner-scoped tools, use a linked owner token
 created for that MCP client; never use the primary owner token or the operator
-token (`server.token`). The canonical route and both direct aliases accept Streamable HTTP
+token (`server.operator_token`). The canonical route and both direct aliases accept Streamable HTTP
 JSON-RPC POST requests; GET and DELETE return 405.
 
 ```http

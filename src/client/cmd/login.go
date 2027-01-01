@@ -98,8 +98,8 @@ func saveCLILogin(serverURL, apiTokenInput string) error {
 	if fileCLIConfig.Output.Format == "" {
 		fileCLIConfig.Output.Format = "table"
 	}
-	if fileCLIConfig.Output.Color == "" {
-		fileCLIConfig.Output.Color = "auto"
+	if fileCLIConfig.Terminal.Color == "" {
+		fileCLIConfig.Terminal.Color = "auto"
 	}
 
 	if err := writeCLIConfigFile(fileCLIConfig, configFileLocation); err != nil {

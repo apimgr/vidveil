@@ -52,7 +52,7 @@ type ScheduledTask struct {
 	ID          string `json:"id"`
 	Name        string `json:"name"`
 	Description string `json:"description"`
-	// Schedule format: hourly, daily, weekly, monthly, or cron expression (e.g., "0 2 * * *")
+	// Schedule format: @every, @hourly, @daily, @weekly, @monthly, or a cron expression.
 	Schedule string    `json:"schedule"`
 	Enabled  bool      `json:"enabled"`
 	LastRun  time.Time `json:"last_run"`
@@ -1128,9 +1128,7 @@ func parseCronRange(part string, min, max int) (int, int, error) {
 	return value, value, nil
 }
 
-// parseInterval converts schedule string to duration per AI.md PART 18.
-// Supports: @every Xm / @every Xh / @hourly / @daily / @weekly / @monthly
-// and bare Go duration strings (e.g. "15m") for backward compatibility.
+// parseInterval converts a current @every or named schedule to a duration.
 func parseInterval(schedule string) (time.Duration, error) {
 	// @every <duration> per AI.md PART 18 ("@every 15m", "@every 5m", "@every 1h", …)
 	if strings.HasPrefix(schedule, "@every ") {
@@ -1144,23 +1142,16 @@ func parseInterval(schedule string) (time.Duration, error) {
 		return d, nil
 	}
 	switch schedule {
-	case "hourly", "@hourly":
+	case "@hourly":
 		return time.Hour, nil
-	case "daily", "@daily":
+	case "@daily":
 		return 24 * time.Hour, nil
-	case "weekly", "@weekly":
+	case "@weekly":
 		return 7 * 24 * time.Hour, nil
-	case "monthly", "@monthly":
+	case "@monthly":
 		return 30 * 24 * time.Hour, nil
-	case "minutely":
-		return time.Minute, nil
 	default:
-		// Try parsing as duration
-		d, err := time.ParseDuration(schedule)
-		if err != nil {
-			return 0, fmt.Errorf("unknown schedule: %s", schedule)
-		}
-		return d, nil
+		return 0, fmt.Errorf("unknown schedule: %s", schedule)
 	}
 }
 
@@ -1947,15 +1938,8 @@ type BuiltinTaskFuncs struct {
 }
 
 // RegisterBuiltinTasks registers all built-in scheduled tasks per AI.md
-// PART 18. Task IDs use the spec-canonical underscore form (e.g.
-// "ssl_renewal"). Existing rows in scheduler_tasks / scheduler_history that
-// were persisted under the legacy dot form ("ssl.renewal") are
-// renamed in-place by migrateLegacyTaskIDs() before registration so
-// run history and per-task config survive the rename.
+// PART 18. Task IDs use the spec-canonical underscore form.
 func (s *Scheduler) RegisterBuiltinTasks(funcs BuiltinTaskFuncs) error {
-	if err := s.migrateLegacyTaskIDs(); err != nil {
-		return err
-	}
 	if err := s.registerBuiltinTaskGroup(builtinTaskGroup{
 		{"ssl_renewal", "SSL Certificate Renewal", "Check and renew SSL certificates when 30 days or fewer remain", "0 3 * * *", funcs.SSLRenewal},
 		{"geoip_update", "GeoIP Database Update", "Download and update GeoIP databases from sapics/ip-location-db", "0 3 * * 0", funcs.GeoIPUpdate},
@@ -2010,71 +1994,4 @@ func (s *Scheduler) registerHourlyBackup(fn TaskFunc) error {
 		return err
 	}
 	return s.DisableTask("backup_hourly")
-}
-
-// migrateLegacyTaskIDs renames built-in task IDs from the old "xxx.yyy"
-// form to the spec-canonical "xxx_yyy" form (PART 18) in the persisted
-// scheduler_tasks and scheduler_history tables, so historical state and
-// admin-tweaked schedules survive the upgrade. Idempotent — re-running
-// it after migration is a no-op.
-func (s *Scheduler) migrateLegacyTaskIDs() error {
-	if s.db == nil {
-		return nil
-	}
-	var migrationErr error
-	rename := map[string]string{
-		"ssl.renewal":      "ssl_renewal",
-		"geoip.update":     "geoip_update",
-		"blocklist.update": "blocklist_update",
-		"cve.update":       "cve_update",
-		"token.cleanup":    "token_cleanup",
-		"log.rotation":     "log_rotation",
-		"backup.auto":      "backup_daily",
-		"backup_auto":      "backup_daily",
-		"healthcheck.self": "healthcheck_self",
-		"tor.health":       "tor_health",
-	}
-	for old, newID := range rename {
-		// Update scheduler_tasks (state). UPDATE OR IGNORE conflict if
-		// the new ID already has a row from a prior migration / a fresh
-		// install — keep the new row in that case.
-		if _, err := s.execCtx(
-			`UPDATE scheduler_tasks SET id = ? WHERE id = ? `+
-				`AND NOT EXISTS (SELECT 1 FROM scheduler_tasks WHERE id = ?)`,
-			newID, old, newID,
-		); err != nil {
-			s.logSchedulerError("failed to migrate legacy scheduler task ID", map[string]interface{}{"old_id": old, "new_id": newID, "error": err.Error()})
-			migrationErr = errors.Join(migrationErr, fmt.Errorf("migrate task ID %q to %q: %w", old, newID, err))
-			continue
-		}
-		if _, err := s.execCtx(`DELETE FROM scheduler_tasks WHERE id = ?`, old); err != nil {
-			s.logSchedulerError("failed to delete legacy scheduler task ID", map[string]interface{}{"task_id": old, "error": err.Error()})
-			migrationErr = errors.Join(migrationErr, fmt.Errorf("delete legacy task ID %q: %w", old, err))
-		}
-
-		// Update scheduler_history (run records).
-		if _, err := s.execCtx(`UPDATE scheduler_history SET task_id = ? WHERE task_id = ?`, newID, old); err != nil {
-			s.logSchedulerError("failed to migrate legacy scheduler task history", map[string]interface{}{"old_id": old, "new_id": newID, "error": err.Error()})
-			migrationErr = errors.Join(migrationErr, fmt.Errorf("migrate task history ID %q to %q: %w", old, newID, err))
-		}
-	}
-	return migrationErr
-}
-
-// RegisterDefaultTasks is deprecated, use RegisterBuiltinTasks instead
-// Kept for backwards compatibility
-func (s *Scheduler) RegisterDefaultTasks(
-	certRenewal TaskFunc,
-	notificationCheck TaskFunc,
-	cleanup TaskFunc,
-	healthCheck TaskFunc,
-) {
-	funcs := BuiltinTaskFuncs{
-		SSLRenewal:      certRenewal,
-		TokenCleanup:    cleanup,
-		HealthcheckSelf: healthCheck,
-	}
-	if err := s.RegisterBuiltinTasks(funcs); err != nil {
-		s.logSchedulerError("failed to register default scheduled tasks", map[string]interface{}{"error": err.Error()})
-	}
 }

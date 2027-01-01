@@ -24,3 +24,6 @@ jobs:
 
       - name: Verify dependency licenses
         run: bash scripts/verify-licenses.sh
+      - name: Restore host ownership of mounted files
+        if: always()
+        run: bash tests/cleanup-ci-run.sh

@@ -70,7 +70,7 @@ func TestOwnerTokenRevealRedirectsAndIsConsumedOnce(t *testing.T) {
 	}
 	request := httptest.NewRequest(http.MethodPost, "/server/preferences/token/reveal?lang=es", nil)
 	response := httptest.NewRecorder()
-	s := &Server{migrationMgr: schema, secretsMgr: secrets}
+	s := &Server{schemaMgr: schema, secretsMgr: secrets}
 	s.redirectOwnerTokenReveal(response, request, "", true, "")
 	location := response.Header().Get("Location")
 	parsedLocation, parseErr := url.Parse(location)
@@ -105,7 +105,7 @@ func TestOwnerTokenRevealRedirectsAndIsConsumedOnce(t *testing.T) {
 	got = handler.OwnerTokenReveal{}
 	request = httptest.NewRequest(http.MethodGet, "/server/preferences/tokens", nil)
 	request.AddCookie(cookies[0])
-	otherInstance := &Server{migrationMgr: schema, secretsMgr: secrets}
+	otherInstance := &Server{schemaMgr: schema, secretsMgr: secrets}
 	otherInstance.ownerTokenRevealMiddleware(next).ServeHTTP(httptest.NewRecorder(), request)
 	if got.ID != "" || got.Primary || called != 3 {
 		t.Fatal("one-time reveal was not enforced across server instances")
@@ -134,7 +134,7 @@ func TestOwnerTokenImportRevealTargetsFavoritesOnce(t *testing.T) {
 	if err := secrets.EnsureSecrets(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	s := &Server{migrationMgr: schema, secretsMgr: secrets}
+	s := &Server{schemaMgr: schema, secretsMgr: secrets}
 	request := httptest.NewRequest(http.MethodPost, "/favorites/import", nil)
 	response := httptest.NewRecorder()
 	s.redirectOwnerTokenRevealTo(response, request, "", true, "", "/favorites")
@@ -361,7 +361,7 @@ func TestOwnerTokenWebIssuePrimarySetsCookieAndRejectsExistingIdentity(t *testin
 	if err := secrets.EnsureSecrets(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	s := &Server{appConfig: config.DefaultAppConfig(), migrationMgr: schema, tokenManager: manager, secretsMgr: secrets}
+	s := &Server{appConfig: config.DefaultAppConfig(), schemaMgr: schema, tokenManager: manager, secretsMgr: secrets}
 	s.tokenActionLimiter = ratelimit.NewRateLimiter(true, 10, 900)
 	defer s.tokenActionLimiter.Stop()
 

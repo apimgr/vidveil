@@ -374,6 +374,10 @@ func isOwnOrigin(cfg *config.AppConfig, r *http.Request, origin *url.URL) bool {
 	return ok
 }
 
+func IsOwnOrigin(cfg *config.AppConfig, r *http.Request, origin *url.URL) bool {
+	return isOwnOrigin(cfg, r, origin)
+}
+
 func sameOrigin(left, right *url.URL) bool {
 	if left == nil || right == nil || !strings.EqualFold(left.Scheme, right.Scheme) ||
 		!strings.EqualFold(strings.TrimSuffix(left.Hostname(), "."), strings.TrimSuffix(right.Hostname(), ".")) {

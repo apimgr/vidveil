@@ -17,7 +17,7 @@
         </header>
         {{if .ConsentRequiredNotice}}<div class="alert alert-info" role="status" aria-live="polite">{{ t "prefs.consent_required" }} <a href="#consent-heading">{{ t "privacy.cookie_preferences" }}</a></div>{{end}}
         {{/* The native form is the source of preference writes and works without JavaScript. */}}
-        <form id="preferences-form" method="post" action="{{ path "/server/preferences" }}" data-managed="true" data-return-to="{{.ReturnTo}}"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+        <form id="preferences-form" method="post" action="{{ path "/server/preferences" }}" data-managed="true" data-return-to="{{.ReturnTo}}">{{csrfField .CSRFToken}}
             {{if .ReturnTo}}<input type="hidden" name="redirect" value="{{.ReturnTo}}">{{end}}
             <input type="hidden" name="engines_selection_set" value="1">
             <section class="section-card" id="language" aria-labelledby="language-heading">

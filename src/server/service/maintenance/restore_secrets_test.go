@@ -20,8 +20,7 @@ func TestManifestUsesSQLiteSourceForRemoteRestoreSeed(t *testing.T) {
 	}{
 		{name: "sqlite source", manifest: BackupManifest{SourceDriver: "sqlite"}, want: true},
 		{name: "remote source with database path", manifest: BackupManifest{SourceDriver: "postgres", Contents: []string{"data/db/server.db"}}},
-		{name: "legacy archive database path", manifest: BackupManifest{Contents: []string{"data/db/server.db"}}, want: true},
-		{name: "legacy archive without database path", manifest: BackupManifest{Contents: []string{"data/"}}},
+		{name: "missing source driver", manifest: BackupManifest{Contents: []string{"data/db/server.db"}}},
 		{name: "unknown source", manifest: BackupManifest{SourceDriver: "unknown", Contents: []string{"server.db"}}},
 	}
 	for _, test := range tests {

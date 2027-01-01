@@ -114,7 +114,7 @@ func (l *reloadableHTTPListener) SwapServer() {
 	}
 	old := l.current
 	server := l.build()
-	if old != nil && old.server.ReadTimeout == server.ReadTimeout && old.server.WriteTimeout == server.WriteTimeout && old.server.IdleTimeout == server.IdleTimeout {
+	if old != nil && old.server.ReadTimeout == server.ReadTimeout && old.server.WriteTimeout == server.WriteTimeout && old.server.ReadHeaderTimeout == server.ReadHeaderTimeout && old.server.IdleTimeout == server.IdleTimeout {
 		l.mu.Unlock()
 		return
 	}

@@ -31,7 +31,7 @@ import (
 	"github.com/apimgr/vidveil/src/server/service/secret"
 )
 
-func newTestMigrationManager(t *testing.T, dataDir string) *database.SchemaManager {
+func newTestSchemaManager(t *testing.T, dataDir string) *database.SchemaManager {
 	t.Helper()
 	manager, err := database.NewSchemaManager(filepath.Join(dataDir, "server.db"))
 	if err != nil {
@@ -80,7 +80,7 @@ func newTestServerWithOptions(t *testing.T, configure func(*config.AppConfig)) *
 		logger = nil
 	}
 
-	server := NewServer(cfg, tmp, tmp, engineMgr, newTestMigrationManager(t, tmp), sched, logger)
+	server := NewServer(cfg, tmp, tmp, engineMgr, newTestSchemaManager(t, tmp), sched, logger)
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -253,8 +253,8 @@ func TestRefreshRequestTimeoutsSwapsServerBehindListener(t *testing.T) {
 	if first == second {
 		t.Fatal("timeout reload reused the active http.Server")
 	}
-	if second.ReadTimeout != 45*time.Second || second.WriteTimeout != 50*time.Second || second.IdleTimeout != 3*time.Minute {
-		t.Fatalf("new server timeouts = (%s, %s, %s), want (45s, 50s, 3m)", second.ReadTimeout, second.WriteTimeout, second.IdleTimeout)
+	if second.ReadTimeout != 0 || second.WriteTimeout != 0 || second.ReadHeaderTimeout != requestHeaderTimeout || second.IdleTimeout != 3*time.Minute {
+		t.Fatalf("new server timeouts = (read %s, write %s, header %s, idle %s), want (0, 0, %s, 3m)", second.ReadTimeout, second.WriteTimeout, second.ReadHeaderTimeout, second.IdleTimeout, requestHeaderTimeout)
 	}
 
 	releaseHandler()
@@ -294,7 +294,7 @@ func TestNewServerHealthCheckUsesResolvedDataDirectory(t *testing.T) {
 	sched := scheduler.NewScheduler()
 	sched.Start(context.Background())
 	tmp := t.TempDir()
-	s := NewServer(cfg, tmp, tmp, engine.NewEngineManager(cfg), newTestMigrationManager(t, tmp), sched, nil)
+	s := NewServer(cfg, tmp, tmp, engine.NewEngineManager(cfg), newTestSchemaManager(t, tmp), sched, nil)
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()

@@ -179,7 +179,7 @@ func TestPreferencesResetDeletesAppCookiesAndPreservesCredentials(t *testing.T) 
 	form := url.Values{"action": {"reset"}, "redirect": {"/search?q=hello"}}
 	req := httptest.NewRequest(http.MethodPost, "/server/preferences", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	for _, name := range []string{"theme", "lang", "vidveil_pref_results_per_page", engineSelectionCookieName, engineSelectionValueCookieName, "cookie_consent", "ccpa_opt_out", "vidveil_build", "content_ack", "age_verified", "dismissed_announcements", "csrf_token", "vidveil_owner_token_ab5213f6"} {
+	for _, name := range []string{"theme", "lang", "vidveil_pref_results_per_page", engineSelectionCookieName, engineSelectionValueCookieName, "cookie_consent", "ccpa_opt_out", "vidveil_build", "content_ack", "age_verified", "dismissed_announcements", "vidveil_csrf", "vidveil_owner_token_ab5213f6"} {
 		req.AddCookie(&http.Cookie{Name: name, Value: "present"})
 	}
 	response := httptest.NewRecorder()
@@ -205,7 +205,7 @@ func TestPreferencesResetDeletesAppCookiesAndPreservesCredentials(t *testing.T) 
 			t.Errorf("reset did not preserve HttpOnly on %q deletion", name)
 		}
 	}
-	if deleted["csrf_token"] || deleted["vidveil_owner_token_ab5213f6"] {
+	if deleted["vidveil_csrf"] || deleted["vidveil_owner_token_ab5213f6"] {
 		t.Error("reset deleted a CSRF or credential cookie")
 	}
 }

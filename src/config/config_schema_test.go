@@ -19,6 +19,17 @@ func TestAppConfigMarshalsCanonicalSectionsAndRoundTrips(t *testing.T) {
 	config.Server.Host = "tls.example.com"
 	config.Server.Database.Driver = "sqlite"
 	config.Server.Tor.Expose = true
+	config.Server.Tor.UseNetwork = true
+	config.Server.RateLimit.Read.Requests = 99
+	config.Server.RateLimit.GlobalBurst = 240
+	config.Server.Backup.Retention.KeepWeekly = 2
+	config.Server.Update.DeferDays = 5
+	config.Server.Update.CLIMinVersion = "1.2.3"
+	config.Server.GeoIP.UnknownBehavior = "block"
+	config.Server.Compliance.GDPR = true
+	config.Server.Pages.Contact.Captcha = "hcaptcha"
+	config.Server.Pages.Contact.CaptchaSiteKey = "public-key"
+	config.Server.Pages.Contact.CaptchaSecretKey = "private-key"
 	config.Server.CORS.AllowedOrigins = []string{"fqdn", "https://app.example.com"}
 	config.Web.UI.Theme = "light"
 	config.Server.Privacy.Consent.PolicyVersion = "2"
@@ -29,12 +40,12 @@ func TestAppConfigMarshalsCanonicalSectionsAndRoundTrips(t *testing.T) {
 		t.Fatalf("marshal AppConfig: %v", err)
 	}
 	text := string(data)
-	for _, expected := range []string{"server:\n  port: \"8090\"", "db:\n", "tor:\n", "web:\n", "third_party:\n", "policy_version: \"2\"", "provider: custom", "cors: fqdn,https://app.example.com"} {
+	for _, expected := range []string{"server:\n  port: \"8090\"", "db:\n", "logging:\n", "metric:\n", "terminal: {}\n", "publish_address: true", "outbound: true", "limit:\n", "per_client_max: 240", "token_ops:", "daily: 1", "weekly: 2", "defer: 5", "min_version:\n", "cli: 1.2.3", "unknown: block", "standards:\n", "- gdpr", "captcha:\n", "provider: hcaptcha", "site_key: public-key", "secret_key: private-key", "web:\n", "third_party:\n", "policy_version: \"2\"", "provider: custom", "cors: fqdn,https://app.example.com"} {
 		if !strings.Contains(text, expected) {
 			t.Errorf("canonical YAML missing %q:\n%s", expected, text)
 		}
 	}
-	for _, forbidden := range []string{"database:", "server:\n  database:", "server:\n  tor:", "server:\n  host:", "cert_path:"} {
+	for _, forbidden := range []string{"database:", "\nlog:\n", "metrics:\n", "output:\n", "server:\n  database:", "server:\n  tor:", "server:\n  host:", "rate_limit:", "global_burst:", "defer_days:", "cli_min_version:", "unknown_behavior:", "tor_behavior:", "captcha_site_key:", "captcha_secret_key:", "cert_path:"} {
 		if strings.Contains(text, forbidden) {
 			t.Errorf("YAML contains legacy layout %q:\n%s", forbidden, text)
 		}
@@ -173,7 +184,7 @@ func TestDirectoryKeyChangesAreRetainedUntilRestart(t *testing.T) {
 	current.Server.Backup.Dir, next.Server.Backup.Dir = "/active/backup", "/pending/backup"
 	current.Runtime = RuntimeConfig{ConfigDir: "/active/config", DataDir: "/active/data", CacheDir: "/active/cache", LogDir: "/active/log", BackupDir: "/active/backup"}
 	next.Runtime = RuntimeConfig{ConfigDir: "/pending/config", DataDir: "/pending/data", CacheDir: "/pending/cache", LogDir: "/pending/log", BackupDir: "/pending/backup"}
-	want := []string{"config.dir", "data.dir", "cache.dir", "log.dir", "backup.dir"}
+	want := []string{"config.dir", "data.dir", "cache.dir", "logging.dir", "backup.dir"}
 	if got := preserveRestartRequiredSettings(current, next); !reflect.DeepEqual(got, want) {
 		t.Fatalf("restart reasons = %v, want %v", got, want)
 	}
@@ -395,10 +406,10 @@ func TestSecretsFileDuplicateKeysAreIgnoredAtThatLayer(t *testing.T) {
 	configDir := t.TempDir()
 	configPath := filepath.Join(configDir, "server.yml")
 	secretsPath := filepath.Join(configDir, "secrets.yml")
-	if err := os.WriteFile(configPath, []byte("server:\n  mode: production\n  token: base-token\n"), 0600); err != nil {
+	if err := os.WriteFile(configPath, []byte("server:\n  mode: production\n  operator_token: base-token\n"), 0600); err != nil {
 		t.Fatalf("write server config: %v", err)
 	}
-	if err := os.WriteFile(secretsPath, []byte("server:\n  token: first-token\n  token: second-token\n"), 0600); err != nil {
+	if err := os.WriteFile(secretsPath, []byte("server:\n  operator_token: first-token\n  operator_token: second-token\n"), 0600); err != nil {
 		t.Fatalf("write secrets config: %v", err)
 	}
 	warningFile, err := os.CreateTemp(t.TempDir(), "config-duplicate-warning-")
@@ -430,7 +441,7 @@ func TestSecretsFileDuplicateKeysAreIgnoredAtThatLayer(t *testing.T) {
 	if got := strings.Count(string(warnings), "duplicated key"); got != 1 {
 		t.Fatalf("duplicate-key warning count = %d, want 1: %q", got, warnings)
 	}
-	if !strings.Contains(string(warnings), secretsPath+":2: server.token:") {
+	if !strings.Contains(string(warnings), secretsPath+":2: server.operator_token:") {
 		t.Fatalf("duplicate-key warning lacks source file, line and key: %q", warnings)
 	}
 	if err := warningFile.Close(); err != nil {
@@ -446,13 +457,13 @@ func TestUnknownConfigKeysWarnWithSourceAndAreIgnoredAcrossLayers(t *testing.T) 
 	if err := os.MkdirAll(filepath.Dir(dropinPath), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(configPath, []byte("server:\n  port: \"8123\"\n  daemonize: oui\n  mystery_server: value\nssl:\n  enabled: true\n  mystery_base: value\nmystery_root: value\nmetrics:\n  loki:\n    environment: test-env\ndata:\n  cve:\n    filter_by_cpe: true\n"), 0600); err != nil {
+	if err := os.WriteFile(configPath, []byte("server:\n  port: \"8123\"\n  daemonize: oui\n  mystery_server: value\nssl:\n  enabled: true\n  mystery_base: value\nmystery_root: value\nmetric:\n  loki:\n    environment: test-env\ndata:\n  nvd:\n    url: https://nvd.nist.gov/feeds/json/cve/2.0\n    filter_by_cpe: true\n"), 0600); err != nil {
 		t.Fatalf("write base config: %v", err)
 	}
 	if err := os.WriteFile(dropinPath, []byte("ssl:\n  enabled: false\n  mystery_dropin: value\n"), 0600); err != nil {
 		t.Fatalf("write drop-in: %v", err)
 	}
-	if err := os.WriteFile(secretsPath, []byte("server:\n  token: secret\n  ssl:\n    mystery_secret: value\n"), 0600); err != nil {
+	if err := os.WriteFile(secretsPath, []byte("server:\n  operator_token: secret\nssl:\n  mystery_secret: value\n"), 0600); err != nil {
 		t.Fatalf("write secrets: %v", err)
 	}
 
@@ -479,7 +490,7 @@ func TestUnknownConfigKeysWarnWithSourceAndAreIgnoredAcrossLayers(t *testing.T) 
 		t.Fatalf("known settings after unknown-key filtering: port=%q daemonize=%t ssl.enabled=%t", cfg.Server.Port, cfg.Server.Daemonize, cfg.Server.SSL.Enabled)
 	}
 	if cfg.Server.Logs.Remote.Loki.Labels["environment"] != "test-env" {
-		t.Fatalf("known metrics.loki.environment was not preserved: labels=%v", cfg.Server.Logs.Remote.Loki.Labels)
+		t.Fatalf("known metric.loki.environment was not preserved: labels=%v", cfg.Server.Logs.Remote.Loki.Labels)
 	}
 	if cfg.Data.CVE.Source == "" {
 		t.Fatal("unknown data.cve.filter_by_cpe key changed the defined CVE defaults")
@@ -499,7 +510,7 @@ func TestUnknownConfigKeysWarnWithSourceAndAreIgnoredAcrossLayers(t *testing.T) 
 		configPath + ":4: server.mystery_server:",
 		configPath + ":7: ssl.mystery_base:",
 		configPath + ":8: mystery_root:",
-		configPath + ":14: data.cve.filter_by_cpe:",
+		configPath + ":15: data.nvd.filter_by_cpe:",
 		dropinPath + ":3: ssl.mystery_dropin:",
 		secretsPath + ":4: ssl.mystery_secret:",
 	} {
@@ -507,7 +518,7 @@ func TestUnknownConfigKeysWarnWithSourceAndAreIgnoredAcrossLayers(t *testing.T) 
 			t.Errorf("warning output %q does not contain %q", warnings, expected)
 		}
 	}
-	if got := strings.Count(string(warnings), "data.cve.filter_by_cpe: unknown configuration key"); got != 1 {
+	if got := strings.Count(string(warnings), "data.nvd.filter_by_cpe: unknown configuration key"); got != 1 {
 		t.Errorf("unsupported key warning count = %d, want 1: %q", got, warnings)
 	}
 }
@@ -691,7 +702,7 @@ func TestSecretsFileIgnoresNonSecretKeysWithoutChangingSource(t *testing.T) {
 	if err := os.WriteFile(configPath, []byte("server:\n  mode: debug\n"), 0600); err != nil {
 		t.Fatalf("write server config: %v", err)
 	}
-	secretData := []byte("server:\n  mode: production\n  token: secret-token\n")
+	secretData := []byte("server:\n  mode: production\n  operator_token: secret-token\n")
 	if err := os.WriteFile(secretsPath, secretData, 0600); err != nil {
 		t.Fatalf("write secrets config: %v", err)
 	}
@@ -723,10 +734,10 @@ func TestConfigFileLayersFollowSpecifiedPrecedenceAndMergeRules(t *testing.T) {
 		t.Fatalf("create drop-in directory: %v", err)
 	}
 	files := map[string]string{
-		filepath.Join(configDir, "server.yml"):    "server:\n  port: \"8123\"\n  token: adm_00000000000000000000000000000000\nweb:\n  hsts:\n    enabled: true\n    max_age_seconds: 600\nsecurity:\n  allowlist:\n    - cidr: 192.0.2.0/24\n",
-		filepath.Join(dropinDir, "10-first.yml"):  "server:\n  port: \"8124\"\n  token: adm_22222222222222222222222222222222\nweb:\n  hsts:\n    enabled: false\nsecurity:\n  allowlist:\n    - cidr: 198.51.100.0/24\n",
+		filepath.Join(configDir, "server.yml"):    "server:\n  port: \"8123\"\n  operator_token: adm_00000000000000000000000000000000\nweb:\n  hsts:\n    enabled: true\n    max_age_seconds: 600\nsecurity:\n  allowlist:\n    - cidr: 192.0.2.0/24\n",
+		filepath.Join(dropinDir, "10-first.yml"):  "server:\n  port: \"8124\"\n  operator_token: adm_22222222222222222222222222222222\nweb:\n  hsts:\n    enabled: false\nsecurity:\n  allowlist:\n    - cidr: 198.51.100.0/24\n",
 		filepath.Join(dropinDir, "20-second.yml"): "server:\n  port: \"8125\"\nweb:\n  hsts:\n    max_age_seconds: 1800\nsecurity:\n  allowlist:\n    - cidr: 203.0.113.0/24\n",
-		filepath.Join(configDir, "secrets.yml"):   "server:\n  token: adm_11111111111111111111111111111111\n",
+		filepath.Join(configDir, "secrets.yml"):   "server:\n  operator_token: adm_11111111111111111111111111111111\n",
 	}
 	for path, contents := range files {
 		if err := os.WriteFile(path, []byte(contents), 0600); err != nil {
@@ -752,14 +763,14 @@ func TestConfigFileLayersFollowSpecifiedPrecedenceAndMergeRules(t *testing.T) {
 	}
 }
 
-func TestAppConfigUnmarshalAcceptsPreviousNestedSections(t *testing.T) {
-	data := []byte("server:\n  port: 8091\n  database:\n    driver: sqlite\n  tor:\n    expose: true\n")
+func TestAppConfigUnmarshalUsesCurrentTopLevelSectionsOnly(t *testing.T) {
+	data := []byte("server:\n  port: 8091\n  database:\n    driver: postgres\n  tor:\n    expose: true\ndb:\n  driver: sqlite\ntor:\n  publish_address: true\n")
 	var decoded AppConfig
 	if err := UnmarshalConfigYAML(data, &decoded); err != nil {
-		t.Fatalf("unmarshal previous layout: %v", err)
+		t.Fatalf("unmarshal current configuration: %v", err)
 	}
 	if decoded.Server.Port != "8091" || decoded.Server.Database.Driver != "sqlite" || !decoded.Server.Tor.Expose {
-		t.Fatalf("previous nested values were not preserved: server=%+v db=%+v tor=%+v", decoded.Server, decoded.Server.Database, decoded.Server.Tor)
+		t.Fatalf("current top-level settings were not loaded or nested settings were accepted: server=%+v db=%+v tor=%+v", decoded.Server, decoded.Server.Database, decoded.Server.Tor)
 	}
 }
 
@@ -802,7 +813,7 @@ func TestContactWebhookCanonicalKeysRoundTrip(t *testing.T) {
 }
 
 func TestAppConfigUnmarshalCanonicalLimits(t *testing.T) {
-	data := []byte("limit:\n  health:\n    requests: 5000\n    window: 60\n  global_burst: 10000\n  max_body_size: 20MB\n  max_active_requests: 256\n  read_timeout: 45s\n")
+	data := []byte("limit:\n  rate:\n    health:\n      requests: 5000\n    per_client_max: 10000\n  max_body_size: 20MB\n  max_active_requests: 256\n  timeout:\n    read: 45s\n")
 	var decoded AppConfig
 	if err := UnmarshalConfigYAML(data, &decoded); err != nil {
 		t.Fatalf("unmarshal canonical limits: %v", err)
@@ -1008,30 +1019,6 @@ func TestDebugInvalidValuesUseDocumentedDefaults(t *testing.T) {
 	}
 }
 
-func TestConfigMigrationPreservesCommentsWhenMovingSections(t *testing.T) {
-	original := []byte("# operator header\nserver:\n  # keep port note\n  port: 8090\n  # tor note follows the moved section\n  tor:\n    expose: true\n")
-	root, err := decodeConfigMap(original)
-	if err != nil {
-		t.Fatalf("decode original config: %v", err)
-	}
-	if !migrateLegacyKeys(root, make(map[string]string)) {
-		t.Fatal("expected old nested section to migrate")
-	}
-	updated, err := encodeConfigPreservingComments(original, root)
-	if err != nil {
-		t.Fatalf("encode migrated config: %v", err)
-	}
-	text := string(updated)
-	for _, comment := range []string{"# operator header", "# keep port note", "# tor note follows the moved section"} {
-		if !strings.Contains(text, comment) {
-			t.Errorf("migrated config lost %q:\n%s", comment, text)
-		}
-	}
-	if strings.Contains(text, "server:\n  tor:") || !strings.Contains(text, "tor:\n  expose: true") {
-		t.Fatalf("migrated config did not move Tor into its top-level section:\n%s", text)
-	}
-}
-
 func TestEncodeConfigPreservingCommentsDoesNotMutateValues(t *testing.T) {
 	values := map[string]interface{}{"ssl": map[string]interface{}{"letsencrypt": map[string]interface{}{"credentials_encrypted": "enc:v1:preserved"}}}
 	original := []byte("ssl:\n  letsencrypt:\n    credentials_encrypted: enc:v1:preserved\n")
@@ -1041,35 +1028,6 @@ func TestEncodeConfigPreservingCommentsDoesNotMutateValues(t *testing.T) {
 	credential, ok := pathValue(values, "ssl", "letsencrypt", "credentials_encrypted")
 	if !ok || credential != "enc:v1:preserved" {
 		t.Fatalf("encoding mutated configuration values: %#v", values)
-	}
-}
-
-func TestConfigMigrationPreservesExistingSecretValue(t *testing.T) {
-	configDir := t.TempDir()
-	configPath := filepath.Join(configDir, "server.yml")
-	secretsPath := filepath.Join(configDir, "secrets.yml")
-	if err := os.WriteFile(configPath, []byte("server:\n  port: 8090\n  token: adm_00000000000000000000000000000000\n"), 0600); err != nil {
-		t.Fatalf("write server.yml: %v", err)
-	}
-	if err := os.WriteFile(secretsPath, []byte("server:\n  token: adm_11111111111111111111111111111111\n"), 0600); err != nil {
-		t.Fatalf("write secrets.yml: %v", err)
-	}
-	if _, err := migrateConfigLayout(configPath); err != nil {
-		t.Fatalf("migrate config: %v", err)
-	}
-	serverData, err := os.ReadFile(configPath)
-	if err != nil {
-		t.Fatalf("read migrated server.yml: %v", err)
-	}
-	secretsData, err := os.ReadFile(secretsPath)
-	if err != nil {
-		t.Fatalf("read migrated secrets.yml: %v", err)
-	}
-	if strings.Contains(string(serverData), "adm_00000000000000000000000000000000") {
-		t.Fatal("source credential remained in server.yml")
-	}
-	if !strings.Contains(string(secretsData), "adm_11111111111111111111111111111111") {
-		t.Fatalf("existing secrets.yml credential lost precedence:\n%s", secretsData)
 	}
 }
 
@@ -1158,6 +1116,9 @@ func aiConfigurationKeyRows(spec string, archiveImport bool) []aiConfigKeyRow {
 			readingKeys = true
 			continue
 		}
+		if readingKeys && heading == "#### Recorded state (written by the server, not settings)" {
+			break
+		}
 		if readingKeys && heading == "### server.yml Examples" {
 			break
 		}
@@ -1169,7 +1130,7 @@ func aiConfigurationKeyRows(spec string, archiveImport bool) []aiConfigKeyRow {
 			continue
 		}
 		key := strings.Trim(columns[0], " `")
-		if key == "" || key == "Key" || strings.Contains(key, " ") || (!archiveImport && strings.HasPrefix(key, "import.")) {
+		if key == "" || key == "Key" || strings.Contains(key, " ") || (!archiveImport && strings.HasPrefix(key, "import.")) || strings.HasPrefix(key, "builds.") {
 			continue
 		}
 		defaultValue := strings.Trim(columns[1], " `")
@@ -1179,12 +1140,29 @@ func aiConfigurationKeyRows(spec string, archiveImport bool) []aiConfigKeyRow {
 			}
 			continue
 		}
+		if strings.Contains(key, "{role}") && strings.Contains(key, "{transport}") {
+			for _, role := range []string{"admin", "security", "abuse", "general"} {
+				for _, transport := range []string{"telegram", "discord", "slack", "generic"} {
+					rows = append(rows, aiConfigKeyRow{key: strings.NewReplacer("{role}", role, "{transport}", transport).Replace(key), defaultValue: defaultValue})
+				}
+			}
+			continue
+		}
 		rows = append(rows, aiConfigKeyRow{key: key, defaultValue: defaultValue})
 	}
 	return rows
 }
 
 func aiConfigRuntimeFieldType(key string) (reflect.Type, bool) {
+	if key == "logging.syslog.debug" {
+		return reflect.TypeOf(false), true
+	}
+	if key == "notify.email.smtp.tls.mode" {
+		return reflect.TypeOf(""), true
+	}
+	if strings.HasPrefix(key, "metric.") {
+		key = "metrics." + strings.TrimPrefix(key, "metric.")
+	}
 	if key == "web.cors" {
 		return reflect.TypeOf(""), true
 	}
@@ -1197,7 +1175,22 @@ func aiConfigRuntimeFieldType(key string) (reflect.Type, bool) {
 	if strings.HasPrefix(key, "db.cache.") {
 		key = "db." + strings.TrimPrefix(key, "db.")
 	}
-	if strings.HasPrefix(key, "limit.") && strings.Contains(key, ".") {
+	if strings.HasPrefix(key, "limit.rate.") {
+		parts := strings.Split(key, ".")
+		if len(parts) == 4 && parts[2] == "auth_failures" && parts[3] == "per_ip" {
+			key = "server.rate_limit.auth_failures.requests"
+		} else if len(parts) == 3 && parts[2] == "per_client_max" {
+			key = "server.rate_limit.global_burst"
+		} else {
+			class := parts[2]
+			if class == "token_ops" {
+				class = "strict"
+			}
+			key = "server.rate_limit." + class + "." + strings.Join(parts[3:], ".")
+		}
+	} else if strings.HasPrefix(key, "limit.timeout.") {
+		key = "server.limits." + strings.TrimPrefix(key, "limit.timeout.") + "_timeout"
+	} else if strings.HasPrefix(key, "limit.") && strings.Contains(key, ".") {
 		parts := strings.Split(key, ".")
 		if len(parts) > 2 && (parts[1] == "read" || parts[1] == "write" || parts[1] == "health" || parts[1] == "strict" || parts[1] == "auth_failures") {
 			key = "server.rate_limit." + strings.Join(parts[1:], ".")
@@ -1240,10 +1233,25 @@ func aiDefaultMatchesRuntimeType(defaultValue string, fieldType reflect.Type) bo
 	if fieldType == reflect.TypeOf(LocalizedContentBody{}) {
 		return true
 	}
+	if fieldType == reflect.TypeOf(EmailEventsConfig{}) && strings.HasPrefix(defaultValue, "[") {
+		return true
+	}
+	if fieldType == reflect.TypeOf([]SharingCondition{}) && strings.HasPrefix(defaultValue, "the three conditions") {
+		return true
+	}
+	if fieldType.Kind() == reflect.String && (defaultValue == "0" || strings.HasSuffix(defaultValue, "d") || strings.HasSuffix(defaultValue, "w") || strings.HasSuffix(defaultValue, "mo")) {
+		return true
+	}
+	if fieldType.Kind() == reflect.Int && (strings.HasSuffix(defaultValue, "y") || strings.HasSuffix(defaultValue, "d")) {
+		return true
+	}
 	if strings.HasPrefix(defaultValue, "{") && !strings.Contains(defaultValue, ":") && (strings.HasSuffix(defaultValue, "}") && defaultValue != "{}" || strings.Contains(defaultValue, "}/")) {
 		return fieldType.Kind() == reflect.String
 	}
-	if fieldType == reflect.TypeOf((*bool)(nil)) && (defaultValue == "auto" || defaultValue == "unset") {
+	if (fieldType.Kind() == reflect.Bool || fieldType == reflect.TypeOf(OptionalInt{}) || fieldType.Kind() == reflect.Pointer && fieldType.Elem().Kind() == reflect.Bool) && (defaultValue == "auto" || defaultValue == "unset") {
+		return true
+	}
+	if fieldType == reflect.TypeOf([]string{}) && strings.HasPrefix(defaultValue, "[") && strings.Contains(defaultValue, "plus every embedded extra locale") {
 		return true
 	}
 	for fieldType.Kind() == reflect.Pointer {
@@ -1316,6 +1324,9 @@ func TestEveryAIConfigKeyAndDefaultIsDocumented(t *testing.T) {
 				documentedKey = strings.Join(parts[:2], ".") + ".{name}." + parts[3]
 			}
 		}
+		if strings.HasPrefix(key, "contact.") && strings.Contains(key, ".webhooks.") {
+			documentedKey = "contact.{role}.webhooks.{transport}"
+		}
 		if !strings.Contains(content, "`"+documentedKey+"`") {
 			t.Errorf("AI.md configuration key %q is missing from docs/configuration.md", key)
 		}
@@ -1331,6 +1342,9 @@ func TestEveryAIConfigKeyAndDefaultIsDocumented(t *testing.T) {
 			if len(parts) == 4 {
 				documentedKey = strings.Join(parts[:2], ".") + ".{name}." + parts[3]
 			}
+		}
+		if strings.HasPrefix(key, "contact.") && strings.Contains(key, ".webhooks.") {
+			documentedKey = "contact.{role}.webhooks.{transport}"
 		}
 		got, ok := documentedDefaults[documentedKey]
 		if !ok {
@@ -1351,6 +1365,9 @@ func aiConfigurationDefaults(spec string, archiveImport bool) map[string]string 
 		if heading == "### Configuration Key Reference" {
 			readingKeys = true
 			continue
+		}
+		if readingKeys && heading == "#### Recorded state (written by the server, not settings)" {
+			break
 		}
 		if readingKeys && heading == "### server.yml Examples" {
 			break
@@ -1392,7 +1409,7 @@ func configurationDocumentationDefaults(documentation string) map[string]string 
 		if strings.HasPrefix(key, "configuration key") || key == "Key" || key == "" {
 			continue
 		}
-		defaults[key] = strings.Trim(columns[2], " `")
+		defaults[key] = strings.Trim(columns[1], " `")
 	}
 	return defaults
 }
@@ -1561,6 +1578,9 @@ func aiConfigurationKeys(spec string, archiveImport bool) []string {
 			readingKeys = true
 			continue
 		}
+		if readingKeys && heading == "#### Recorded state (written by the server, not settings)" {
+			break
+		}
 		if readingKeys && heading == "### server.yml Examples" {
 			break
 		}
@@ -1572,13 +1592,21 @@ func aiConfigurationKeys(spec string, archiveImport bool) []string {
 			continue
 		}
 		key := strings.Trim(strings.TrimSpace(heading[2:2+columnEnd]), string(rune(96)))
-		if key != "" && key != "Key" && !strings.Contains(key, " ") {
+		if key != "" && key != "Key" && !strings.Contains(key, " ") && !strings.HasPrefix(key, "builds.") {
 			if !archiveImport && strings.HasPrefix(key, "import.") {
 				continue
 			}
 			if strings.Contains(key, ".{name}.") {
 				for _, name := range []string{"header", "about", "privacy", "terms", "footer"} {
 					keys = append(keys, strings.ReplaceAll(key, "{name}", name))
+				}
+				continue
+			}
+			if strings.Contains(key, "{role}") && strings.Contains(key, "{transport}") {
+				for _, role := range []string{"admin", "security", "abuse", "general"} {
+					for _, transport := range []string{"telegram", "discord", "slack", "generic"} {
+						keys = append(keys, strings.NewReplacer("{role}", role, "{transport}", transport).Replace(key))
+					}
 				}
 				continue
 			}

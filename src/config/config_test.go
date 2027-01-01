@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/apimgr/vidveil/src/common/i18n"
 	"github.com/apimgr/vidveil/src/paths"
@@ -146,11 +147,15 @@ func TestDefaultScheduleConfig(t *testing.T) {
 
 func TestDefaultContactConfig(t *testing.T) {
 	contact := defaultContactConfig("example.test")
-	if contact.Admin.Email != "admin@example.test" || contact.Security.Email != "security@example.test" {
+	if contact.Admin.Email != "webmaster@example.test" || contact.Security.Email != "security@example.test" {
 		t.Fatalf("contact defaults = %+v", contact)
 	}
-	if contact.Abuse.Email != "" || contact.General.Email != "" || len(contact.Admin.Webhooks) != 0 || len(contact.Security.Webhooks) != 0 {
+	if contact.Abuse.Email != "abuse@example.test" || contact.Postmaster.Email != "postmaster@example.test" || contact.General.Email != "" || len(contact.Admin.Webhooks) != 0 || len(contact.Security.Webhooks) != 0 {
 		t.Fatalf("optional contact defaults = %+v", contact)
+	}
+	withoutFQDN := defaultContactConfig("")
+	if withoutFQDN.Admin.Email != "" || withoutFQDN.Security.Email != "" || withoutFQDN.Abuse.Email != "" || withoutFQDN.Postmaster.Email != "" {
+		t.Fatalf("contact defaults without FQDN = %+v", withoutFQDN)
 	}
 }
 
@@ -213,7 +218,7 @@ func TestGenericWebhookRequiresHTTPS(t *testing.T) {
 
 func TestUnmarshalConfigYAMLUsesFlexibleBooleanValues(t *testing.T) {
 	cfg := DefaultAppConfig()
-	if err := UnmarshalConfigYAML([]byte("server:\n  daemonize: OUI\n  pidfile: maybe\n"), cfg); err != nil {
+	if err := UnmarshalConfigYAML([]byte("server:\n  daemonize: OUI\n  pid_file: maybe\n"), cfg); err != nil {
 		t.Fatalf("UnmarshalConfigYAML() error: %v", err)
 	}
 	if !cfg.Server.Daemonize {
@@ -463,7 +468,7 @@ func TestNormalizeUpdateChannel(t *testing.T) {
 
 func TestMCPAndLLMSConfigKeys(t *testing.T) {
 	cfg := DefaultAppConfig()
-	contents := []byte("server:\n  mcp:\n    enabled: false\n  pages:\n    help:\n      mcp: 'Project MCP help from config'\n  database:\n    driver: sqlite\n    url: /tmp/server.db\n    pool:\n      max_open: 12\n      max_idle: 4\nweb:\n  llms:\n    enabled: false\n    include_endpoints: false\n    include_schemas: true\n    custom_sections:\n      - title: More\n        content: Details\n")
+	contents := []byte("server:\n  mcp:\n    enabled: false\n  pages:\n    help:\n      mcp: 'Project MCP help from config'\ndb:\n  driver: sqlite\n  url: /tmp/server.db\n  pool:\n    max_open: 12\n    max_idle: 4\nweb:\n  llms:\n    enabled: false\n    include_endpoints: false\n    include_schemas: true\n    custom_sections:\n      - title: More\n        content: Details\n")
 	if err := yaml.Unmarshal(contents, cfg); err != nil {
 		t.Fatalf("unmarshal config: %v", err)
 	}
@@ -471,7 +476,7 @@ func TestMCPAndLLMSConfigKeys(t *testing.T) {
 		t.Fatalf("server.pages.help.mcp = %q", cfg.Server.Pages.Help.MCP)
 	}
 	if cfg.Server.Database.Driver != "sqlite" || cfg.Server.Database.URL != "/tmp/server.db" || cfg.Server.Database.Pool.MaxOpen != 12 || cfg.Server.Database.Pool.MaxIdle != 4 {
-		t.Fatalf("server.database = %+v", cfg.Server.Database)
+		t.Fatalf("db = %+v", cfg.Server.Database)
 	}
 	if cfg.Web.LLMS.IncludeEndpoints || !cfg.Web.LLMS.IncludeSchemas {
 		t.Fatalf("web.llms config = %+v", cfg.Web.LLMS)
@@ -488,6 +493,16 @@ func TestMCPAndLLMSConfigKeys(t *testing.T) {
 	}
 	if strings.Contains(string(encoded), "\n    sqlite:") || strings.Contains(string(encoded), "server_db:") {
 		t.Fatal("removed server.database.sqlite settings remain configurable")
+	}
+	if !strings.Contains(string(encoded), "\ndb:\n") || strings.Contains(string(encoded), "database:") {
+		t.Fatalf("database settings were not written under canonical db keys:\n%s", encoded)
+	}
+	legacy := DefaultAppConfig()
+	if err := yaml.Unmarshal([]byte("server:\n  database:\n    url: /tmp/legacy.db\n"), legacy); err != nil {
+		t.Fatalf("unmarshal legacy server.database key: %v", err)
+	}
+	if legacy.Server.Database.URL != DefaultAppConfig().Server.Database.URL {
+		t.Fatalf("legacy server.database key was loaded: %q", legacy.Server.Database.URL)
 	}
 }
 
@@ -765,50 +780,8 @@ func TestIsValidOperatorTokenUsesExactAdminFormat(t *testing.T) {
 func TestLoadAppConfigPreservesMalformedSecretsFile(t *testing.T) {
 	configDir, dataDir := t.TempDir(), t.TempDir()
 	configPath := filepath.Join(configDir, "server.yml")
-	legacyConfig := `server:
-  token: adm_0123456789ABCDEFGHIJKLMNOPQRSTUV
-  database:
-    driver: libsql
-    url: libsql://database.invalid?jwt=database-token
-    token: database-token
-  cache:
-    type: valkey
-    url: valkey://cache-user:cache-password@cache.invalid:6379/0?pwd=cache-query-password
-    username: cache-user
-    password: cache-password
-  pages:
-    contact:
-      captcha_secret_key: captcha-secret
-  notifications:
-    email:
-      smtp:
-        password: smtp-password
-  contact:
-    admin:
-      webhooks:
-        discord: https://discord.invalid/webhook-secret
-        discord_secret: webhook-secret
-  logs:
-    remote:
-      loki:
-        auth:
-          bearer_token: loki-token
-  backup:
-    encryption_password: backup-password
-  ssl:
-    letsencrypt:
-      dns_credentials:
-        cloudflare: dns-token
-  metrics:
-    auth:
-      tokens:
-        prometheus: metrics-token
-data:
-  cve:
-    api_key: cve-key
-`
-	if err := os.WriteFile(configPath, []byte(legacyConfig), 0600); err != nil {
-		t.Fatalf("write legacy config: %v", err)
+	if err := os.WriteFile(configPath, []byte("server:\n  spec_version: "+CurrentSpecVersion+"\n"), 0600); err != nil {
+		t.Fatalf("write server.yml: %v", err)
 	}
 	secretsPath := filepath.Join(configDir, "secrets.yml")
 	malformed := []byte("server: [broken\n")
@@ -822,21 +795,282 @@ data:
 	if !loaded.SecretsUnreadable || loaded.Server.Token != "" {
 		t.Fatalf("malformed secrets state = unreadable:%t token-present:%t", loaded.SecretsUnreadable, loaded.Server.Token != "")
 	}
-	if loaded.Server.Database.Token != "" || loaded.Server.Database.URL != "libsql://database.invalid" || loaded.Server.Cache.Username != "" || loaded.Server.Cache.Password != "" || loaded.Server.Cache.URL != "valkey://cache.invalid:6379/0" {
-		t.Fatal("malformed secrets left database or cache credentials available")
-	}
-	if loaded.Server.Pages.Contact.CaptchaSecretKey != "" || loaded.Server.Notifications.Email.SMTP.Password != "" || len(loaded.Server.Contact.Admin.Webhooks) != 0 {
-		t.Fatal("malformed secrets left contact or SMTP credentials available")
-	}
-	if loaded.Server.Logs.Remote.Loki.Auth.BearerToken != "" || loaded.Server.Backup.EncryptionPassword != "" || !loaded.Server.Backup.PasswordUnreadable || len(loaded.Server.SSL.LetsEncrypt.DNSCredentials) != 0 || loaded.Server.Metrics.Auth.Tokens.Prometheus != "" {
-		t.Fatal("malformed secrets left service credentials available")
-	}
 	got, err := os.ReadFile(secretsPath)
 	if err != nil {
 		t.Fatalf("read secrets after load: %v", err)
 	}
 	if !reflect.DeepEqual(got, malformed) {
 		t.Fatalf("LoadAppConfig changed malformed secrets file: got %q, want %q", got, malformed)
+	}
+}
+
+func TestSpecVersionRequiresResetAtConfiguredCutoff(t *testing.T) {
+	for _, test := range []struct {
+		version string
+		want    bool
+	}{
+		{version: "", want: true},
+		{version: "invalid", want: true},
+		{version: "202612310711", want: true},
+		{version: SpecResetCutoff, want: true},
+		{version: CurrentSpecVersion, want: true},
+		{version: AppResetCutoff, want: false},
+	} {
+		if got := SpecVersionRequiresReset(test.version); got != test.want {
+			t.Errorf("SpecVersionRequiresReset(%q) = %t, want %t", test.version, got, test.want)
+		}
+	}
+}
+
+func TestResetFloorEnablesResetWhenAppResetIsOff(t *testing.T) {
+	if specResetEnabled(false, "") {
+		t.Fatal("reset is enabled without app_reset or reset_floor")
+	}
+	if !specResetEnabled(false, "202612311211") {
+		t.Fatal("reset_floor did not enable the reset")
+	}
+	if specResetEnabled(false, "not-a-version") {
+		t.Fatal("invalid reset_floor enabled the reset")
+	}
+}
+
+func TestSpecVersionMatchesAITitleAndResetCutoff(t *testing.T) {
+	spec, err := os.ReadFile(filepath.Join("..", "..", "AI.md"))
+	if err != nil {
+		t.Fatalf("read AI.md: %v", err)
+	}
+	lines := strings.Split(string(spec), "\n")
+	if len(lines) == 0 || !strings.HasPrefix(lines[0], "# {PROJECT_NAME} GO API Specification - ") {
+		t.Fatalf("AI.md title line is missing the project version: %q", lines[0])
+	}
+	version := strings.TrimPrefix(lines[0], "# {PROJECT_NAME} GO API Specification - ")
+	version = version[strings.LastIndex(version, ".")+1:]
+	if CurrentSpecVersion != version {
+		t.Fatalf("CurrentSpecVersion = %q, want AI.md title version %q", CurrentSpecVersion, version)
+	}
+	var cutoff string
+	for _, line := range lines {
+		const prefix = "- The **reset cutoff** is `"
+		if strings.HasPrefix(line, prefix) {
+			cutoff = strings.SplitN(strings.TrimPrefix(line, prefix), "`", 2)[0]
+			break
+		}
+	}
+	if cutoff == "" || SpecResetCutoff != cutoff {
+		t.Fatalf("SpecResetCutoff = %q, want AI.md reset cutoff %q", SpecResetCutoff, cutoff)
+	}
+}
+
+func TestAppResetBuildSettingMatchesSpec(t *testing.T) {
+	spec, err := os.ReadFile(filepath.Join("..", "..", "SPEC.md"))
+	if err != nil {
+		t.Fatalf("read SPEC.md: %v", err)
+	}
+	section := false
+	appResetLines := 0
+	cutoffLines := 0
+	setByLines := 0
+	for _, line := range strings.Split(string(spec), "\n") {
+		if strings.HasPrefix(line, "## ") {
+			section = strings.TrimSpace(line) == "## App reset"
+			continue
+		}
+		if !section {
+			continue
+		}
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "app_reset:") {
+			appResetLines++
+			if strings.TrimSpace(strings.TrimPrefix(trimmed, "app_reset:")) != "true" {
+				t.Fatalf("SPEC.md app_reset = %q, want true", trimmed)
+			}
+		}
+		if strings.HasPrefix(trimmed, "reset_cutoff:") {
+			cutoffLines++
+			if strings.TrimSpace(strings.TrimPrefix(trimmed, "reset_cutoff:")) != AppResetCutoff {
+				t.Fatalf("SPEC.md reset_cutoff = %q, want %q", trimmed, AppResetCutoff)
+			}
+		}
+		if strings.HasPrefix(trimmed, "reset_floor:") {
+			t.Fatalf("SPEC.md unexpectedly configures reset_floor: %q", trimmed)
+		}
+		if strings.HasPrefix(trimmed, "set_by:") {
+			setByLines++
+			if strings.TrimSpace(strings.TrimPrefix(trimmed, "set_by:")) != "specification" {
+				t.Fatalf("SPEC.md set_by = %q, want specification", trimmed)
+			}
+		}
+	}
+	if !AppReset || cutoffLines != 1 || appResetLines != 1 || setByLines != 1 {
+		t.Fatalf("reset build settings mismatch: enabled=%t cutoff=%q app_reset_lines=%d cutoff_lines=%d set_by_lines=%d", AppReset, AppResetCutoff, appResetLines, cutoffLines, setByLines)
+	}
+}
+
+func TestSpecVersionToRecordUsesReachedCutoffAndFloor(t *testing.T) {
+	if got := SpecVersionToRecord(time.Date(2026, 12, 31, 20, 37, 0, 0, time.UTC)); got != CurrentSpecVersion {
+		t.Fatalf("record before reset cutoff = %q, want title version %q", got, CurrentSpecVersion)
+	}
+	if got := SpecVersionToRecord(time.Date(2026, 12, 31, 20, 38, 0, 0, time.UTC)); got != AppResetCutoff {
+		t.Fatalf("record at reset cutoff = %q, want cutoff %q", got, AppResetCutoff)
+	}
+}
+
+func TestResetInstallationDirectoriesPreservesRequiredStateAndRemovesLinks(t *testing.T) {
+	root := t.TempDir()
+	configDir := filepath.Join(root, "config")
+	dataDir := filepath.Join(root, "data")
+	cacheDir := filepath.Join(root, "cache")
+	backupDir := filepath.Join(dataDir, "backup")
+	logDir := filepath.Join(configDir, "logs")
+	sslDir := filepath.Join(configDir, "ssl")
+	torDir := filepath.Join(configDir, "tor")
+	i2pDir := filepath.Join(dataDir, "i2p")
+	auditDir := filepath.Join(logDir, "audit")
+	for _, path := range []string{configDir, backupDir, logDir, cacheDir, sslDir, torDir, i2pDir, auditDir} {
+		if err := os.MkdirAll(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, path := range []string{filepath.Join(configDir, "secrets.yml"), filepath.Join(dataDir, "favorite.db"), filepath.Join(backupDir, "saved.tar"), filepath.Join(logDir, "server.log"), filepath.Join(logDir, "audit.log"), filepath.Join(logDir, "audit.log.anchor"), filepath.Join(sslDir, "cert.pem"), filepath.Join(torDir, "torrc"), filepath.Join(i2pDir, "i2p.conf"), filepath.Join(auditDir, "2026.log")} {
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("preserve check"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(configDir, "server.yml"), []byte("server:\n  spec_version: 202612310902\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(root, "outside")
+	if err := os.Mkdir(outside, 0700); err != nil {
+		t.Fatal(err)
+	}
+	outsideFile := filepath.Join(outside, "keep")
+	if err := os.WriteFile(outsideFile, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(cacheDir, "external")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Skipf("symlink creation unavailable: %v", err)
+	}
+	paths := &AppPaths{Config: configDir, Data: dataDir, Cache: cacheDir, Backup: backupDir, Log: logDir}
+	if err := ResetInstallationDirectories(paths); err != nil {
+		t.Fatalf("ResetInstallationDirectories: %v", err)
+	}
+	for _, path := range []string{filepath.Join(dataDir, "favorite.db"), filepath.Join(logDir, "server.log"), filepath.Join(backupDir, "saved.tar"), link} {
+		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("reset path %q still exists or failed to inspect: %v", path, err)
+		}
+	}
+	for _, path := range []string{filepath.Join(configDir, "server.yml"), filepath.Join(configDir, "secrets.yml"), filepath.Join(logDir, "audit.log"), filepath.Join(logDir, "audit.log.anchor"), filepath.Join(sslDir, "cert.pem"), filepath.Join(torDir, "torrc"), filepath.Join(i2pDir, "i2p.conf"), filepath.Join(auditDir, "2026.log"), outsideFile} {
+		if _, err := os.Stat(path); err != nil {
+			t.Errorf("preserved path %q is unavailable: %v", path, err)
+		}
+	}
+	configData, err := os.ReadFile(filepath.Join(configDir, "server.yml"))
+	if err != nil || strings.Contains(string(configData), "spec_version") {
+		t.Fatalf("reset spec version remains in configuration: data=%q err=%v", configData, err)
+	}
+}
+
+func TestResetInstallationDirectoriesPreservesCurrentDatabaseFiles(t *testing.T) {
+	root := t.TempDir()
+	paths := &AppPaths{
+		Config: filepath.Join(root, "config"),
+		Data:   filepath.Join(root, "data"),
+		Cache:  filepath.Join(root, "cache"),
+		Log:    filepath.Join(root, "log"),
+		Backup: filepath.Join(root, "backup"),
+	}
+	if err := os.MkdirAll(paths.Config, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(paths.Config, "server.yml"), []byte("server:\n  spec_version: 0\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	databasePath := filepath.Join(paths.Data, "db", "server.db")
+	for path, content := range map[string][]byte{
+		databasePath:          []byte("database"),
+		databasePath + "-wal": []byte("wal"),
+		databasePath + "-shm": []byte("shm"),
+		filepath.Join(paths.Data, "assets", "old.json"): []byte("old data"),
+	} {
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, content, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	preserved := []string{databasePath, databasePath + "-wal", databasePath + "-shm", databasePath + "-journal"}
+	if err := ResetInstallationDirectoriesPreservingFiles(paths, preserved); err != nil {
+		t.Fatalf("ResetInstallationDirectoriesPreservingFiles: %v", err)
+	}
+	for _, path := range preserved[:3] {
+		if _, err := os.Stat(path); err != nil {
+			t.Errorf("current database file %s was removed: %v", path, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(paths.Data, "assets", "old.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("unpreserved data remains, stat error = %v", err)
+	}
+}
+
+func TestWriteResetConnectionConfigKeepsOnlyDatabaseSettings(t *testing.T) {
+	configDir := t.TempDir()
+	configPath := filepath.Join(configDir, "server.yml")
+	current := DefaultAppConfig()
+	current.Server.Database.Driver = "postgres"
+	current.Server.Database.Host = "db.example.test"
+	current.Server.Database.Password = "db-secret"
+	if err := WriteResetConnectionConfig(configPath, current); err != nil {
+		t.Fatalf("WriteResetConnectionConfig: %v", err)
+	}
+	serverData, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(serverData), "driver: postgres") || !strings.Contains(string(serverData), "spec_version: \"0\"") || strings.Contains(string(serverData), "branding:") || strings.Contains(string(serverData), "db-secret") {
+		t.Fatalf("reset server config contains unexpected settings: %s", serverData)
+	}
+	secretsData, err := os.ReadFile(filepath.Join(configDir, "secrets.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(secretsData), "db-secret") || strings.Contains(string(secretsData), "operator_token") {
+		t.Fatalf("reset secrets do not contain only database credentials: %s", secretsData)
+	}
+}
+
+func TestWriteResetConnectionConfigPreservesDatabaseEnvironmentReferences(t *testing.T) {
+	configDir := t.TempDir()
+	configPath := filepath.Join(configDir, "server.yml")
+	if err := os.WriteFile(configPath, []byte("db:\n  driver: postgres\n  host: ${VIDVEIL_TEST_DB_HOST}\n  password: ${VIDVEIL_TEST_DB_PASSWORD}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("VIDVEIL_TEST_DB_HOST", "db.example.test")
+	t.Setenv("VIDVEIL_TEST_DB_PASSWORD", "resolved-secret")
+	current := DefaultAppConfig()
+	current.Server.Database.Driver = "postgres"
+	current.Server.Database.Host = "db.example.test"
+	current.Server.Database.Password = "resolved-secret"
+	if err := WriteResetConnectionConfig(configPath, current); err != nil {
+		t.Fatalf("WriteResetConnectionConfig: %v", err)
+	}
+	serverData, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secretsData, err := os.ReadFile(filepath.Join(configDir, "secrets.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(serverData), "${VIDVEIL_TEST_DB_HOST}") || strings.Contains(string(serverData), "db.example.test") {
+		t.Fatalf("reset configuration did not retain the host reference: %s", serverData)
+	}
+	if !strings.Contains(string(secretsData), "${VIDVEIL_TEST_DB_PASSWORD}") || strings.Contains(string(secretsData), "resolved-secret") {
+		t.Fatalf("reset secrets did not retain the password reference: %s", secretsData)
 	}
 }
 
@@ -925,16 +1159,16 @@ func TestDNSCredentialFilePathStaysInServerConfig(t *testing.T) {
 	}
 	before, beforeErr := decodeConfigMap(serverData)
 	after, afterErr := decodeConfigMap(serverAfterUnchangedSave)
-	beforePath, beforeOK := pathValue(before, "ssl", "letsencrypt", "dns_credentials", "DNSUPDATE_TSIG_FILE")
-	afterPath, afterOK := pathValue(after, "ssl", "letsencrypt", "dns_credentials", "DNSUPDATE_TSIG_FILE")
+	beforePath, beforeOK := pathValue(before, "ssl", "letsencrypt", "dns", "credentials", "DNSUPDATE_TSIG_FILE")
+	afterPath, afterOK := pathValue(after, "ssl", "letsencrypt", "dns", "credentials", "DNSUPDATE_TSIG_FILE")
 	if beforeErr != nil || afterErr != nil || !beforeOK || !afterOK || beforePath != afterPath {
 		t.Fatalf("unchanged imported key-file path changed during config save")
 	}
 	if !reflect.DeepEqual(secretsAfterUnchangedSave, secretData) {
 		before, beforeErr := decodeConfigMap(secretData)
 		after, afterErr := decodeConfigMap(secretsAfterUnchangedSave)
-		beforeDNS, beforeOK := pathValue(before, "ssl", "letsencrypt", "dns_credentials")
-		afterDNS, afterOK := pathValue(after, "ssl", "letsencrypt", "dns_credentials")
+		beforeDNS, beforeOK := pathValue(before, "ssl", "letsencrypt", "dns", "credentials")
+		afterDNS, afterOK := pathValue(after, "ssl", "letsencrypt", "dns", "credentials")
 		if beforeErr != nil || afterErr != nil || !beforeOK || !afterOK || !reflect.DeepEqual(beforeDNS, afterDNS) {
 			t.Fatalf("unchanged imported DNS credentials were rewritten")
 		}
@@ -956,7 +1190,7 @@ func TestDNSCredentialFilePathStaysInServerConfig(t *testing.T) {
 func TestPeekServerStartupSettingsReadsOnlyDNSKeyFilePath(t *testing.T) {
 	configDir := t.TempDir()
 	configPath := filepath.Join(configDir, "server.yml")
-	contents := "ssl:\n  letsencrypt:\n    dns_credentials:\n      DNSUPDATE_TSIG_FILE: key.conf\n      DNSUPDATE_TSIG_SECRET: do-not-read-before-drop\n"
+	contents := "ssl:\n  letsencrypt:\n    dns:\n      credentials:\n        DNSUPDATE_TSIG_FILE: key.conf\n        DNSUPDATE_TSIG_SECRET: do-not-read-before-drop\n"
 	if err := os.WriteFile(configPath, []byte(contents), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -971,7 +1205,7 @@ func TestPeekServerStartupSettingsReadsOnlyDNSKeyFilePath(t *testing.T) {
 
 func TestPeekServerStartupSettingsDoesNotReadDNSKeyFileInUserMode(t *testing.T) {
 	configPath := filepath.Join(t.TempDir(), "server.yml")
-	contents := "ssl:\n  letsencrypt:\n    dns_credentials:\n      DNSUPDATE_TSIG_FILE: /root-only/dns.conf\n"
+	contents := "ssl:\n  letsencrypt:\n    dns:\n      credentials:\n        DNSUPDATE_TSIG_FILE: /root-only/dns.conf\n"
 	if err := os.WriteFile(configPath, []byte(contents), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -1094,7 +1328,7 @@ func TestPlaintextDNSCredentialsInSymlinkDropinAreNotWritten(t *testing.T) {
 	}
 	targetPath := filepath.Join(dropDir, "dns-target.yml")
 	dropPath := filepath.Join(dropDir, "dns.yml")
-	if err := os.WriteFile(targetPath, []byte("server:\n  ssl:\n    letsencrypt:\n      dns_provider: cloudflare\n      dns_credentials:\n        CF_DNS_API_TOKEN: plaintext-token\n"), 0600); err != nil {
+	if err := os.WriteFile(targetPath, []byte("ssl:\n  letsencrypt:\n    dns:\n      provider: cloudflare\n      credentials:\n        CF_DNS_API_TOKEN: plaintext-token\n"), 0600); err != nil {
 		t.Fatalf("write drop-in: %v", err)
 	}
 	if err := os.Symlink(targetPath, dropPath); err != nil {
@@ -1259,7 +1493,7 @@ func TestPeekServerStartupSettingsReadsOnlyEarlyDirectoryAndUpdateKeys(t *testin
 		LogDir: "/var/log/vidveil-custom", BackupDir: "/mnt/vidveil-backups",
 		UpdateBranch: "beta", Port: "8080",
 	}
-	data := []byte("data:\n  dir: " + want.DataDir + "\ncache:\n  dir: " + want.CacheDir + "\nlog:\n  dir: " + want.LogDir + "\nbackup:\n  dir: " + want.BackupDir + "\nupdate:\n  branch: " + want.UpdateBranch + "\nserver:\n  port: \"8080\"\n")
+	data := []byte("data:\n  dir: " + want.DataDir + "\ncache:\n  dir: " + want.CacheDir + "\nlogging:\n  dir: " + want.LogDir + "\nbackup:\n  dir: " + want.BackupDir + "\nupdate:\n  branch: " + want.UpdateBranch + "\nserver:\n  port: \"8080\"\n")
 	if err := os.WriteFile(configPath, data, 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -1267,7 +1501,7 @@ func TestPeekServerStartupSettingsReadsOnlyEarlyDirectoryAndUpdateKeys(t *testin
 	got := PeekServerStartupSettings(configPath)
 	for _, item := range []struct{ name, got, want string }{
 		{"data.dir", got.DataDir, want.DataDir}, {"cache.dir", got.CacheDir, want.CacheDir},
-		{"log.dir", got.LogDir, want.LogDir}, {"backup.dir", got.BackupDir, want.BackupDir},
+		{"logging.dir", got.LogDir, want.LogDir}, {"backup.dir", got.BackupDir, want.BackupDir},
 		{"update.branch", got.UpdateBranch, want.UpdateBranch}, {"server.port", got.Port, want.Port},
 	} {
 		if item.got != item.want {
@@ -1945,7 +2179,7 @@ func TestWatcherReloadKeepsRestartRequiredSettingsActive(t *testing.T) {
 	if !active.PendingRestart {
 		t.Fatal("PendingRestart = false, want true")
 	}
-	wantReasons := []string{"server.mode", "server.port", "server.address", "ssl.cert", "ssl.key", "ssl.min_version", "db", "server.daemonize", "server.pid", "log.audit.group", "log.audit.file"}
+	wantReasons := []string{"server.mode", "server.port", "server.address", "ssl.cert", "ssl.key", "ssl.min_version", "db", "server.daemonize", "server.pid", "logging.audit_log.group", "logging.audit_log.file"}
 	if !reflect.DeepEqual(active.RestartReasons, wantReasons) {
 		t.Errorf("RestartReasons = %v, want %v", active.RestartReasons, wantReasons)
 	}
@@ -1964,7 +2198,7 @@ func TestWatcherReloadKeepsRestartRequiredSettingsActive(t *testing.T) {
 func TestWatcherReloadRetainsRuntimeOverrides(t *testing.T) {
 	tmpDir := t.TempDir()
 	configPath := filepath.Join(tmpDir, "server.yml")
-	if err := os.WriteFile(configPath, []byte("server:\n  port: 0\n  baseurl: /file\n"), 0600); err != nil {
+	if err := os.WriteFile(configPath, []byte("server:\n  port: 0\n  base_path: /file\n"), 0600); err != nil {
 		t.Fatalf("write server.yml: %v", err)
 	}
 	active := DefaultAppConfig()

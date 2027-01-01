@@ -168,8 +168,8 @@ Configuration file location (created on first run):
 `server.yml` is the base configuration. Optional `server.d/*.yml` and
 `server.d/*.yaml` files override it in byte-wise filename order; credentials
 belong in `secrets.yml`. Any setting may live in `server.yml` or a drop-in.
-Older installations using `yaml.d/` are migrated at startup. See the
-[configuration guide](docs/configuration.md) for precedence and file handling.
+See the [configuration guide](docs/configuration.md) for precedence and file
+handling.
 
 ### Common Environment Variables
 

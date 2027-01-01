@@ -242,7 +242,7 @@ func TestOwnerTokenFavoritesAPI(t *testing.T) {
 	}
 	var csrf string
 	for _, cookie := range client.Jar.Cookies(baseURL) {
-		if cookie.Name == "csrf_token" {
+		if cookie.Name == "vidveil_csrf" {
 			csrf = cookie.Value
 		}
 	}
@@ -668,18 +668,21 @@ func TestSSRCSRFTokenIssuedOnForms(t *testing.T) {
 	}
 	var found bool
 	for _, cookie := range resp.Cookies() {
-		if cookie.Name == "csrf_token" {
+		if cookie.Name == "vidveil_csrf" {
 			found = true
 			if cookie.HttpOnly {
-				t.Error("csrf_token cookie must not be HttpOnly - JS has to read it")
+				t.Error("vidveil_csrf cookie must not be HttpOnly - scripts read it")
 			}
-			if cookie.SameSite != http.SameSiteStrictMode {
-				t.Error("csrf_token cookie must be SameSite=Strict")
+			if cookie.SameSite != http.SameSiteLaxMode {
+				t.Error("vidveil_csrf cookie must be SameSite=Lax")
+			}
+			if cookie.MaxAge != 30*24*60*60 {
+				t.Errorf("vidveil_csrf cookie MaxAge = %d, want 30 days", cookie.MaxAge)
 			}
 		}
 	}
 	if !found {
-		t.Error("no csrf_token cookie issued")
+		t.Error("no vidveil_csrf cookie issued")
 	}
 }
 

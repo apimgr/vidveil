@@ -55,8 +55,7 @@ variables:
     - cp "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-${GOOS}-${GOARCH}${SUFFIX}" binaries/
     - cp "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-cli-${GOOS}-${GOARCH}${SUFFIX}" binaries/
     - if [ "$GOOS" != freebsd ] && [ -d src/client/gui ]; then cp "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-cli-gui-${GOOS}-${GOARCH}${SUFFIX}" binaries/; fi
-    - if [ -n "$RUN_DIR" ] && [ -d "$RUN_DIR" ]; then rm -r -- "$RUN_DIR"; fi
-    - if [ -d "$PROJECT_TMP_DIR/go/release" ]; then rm -r -- "$PROJECT_TMP_DIR/go/release"; fi
+    - bash tests/cleanup-ci-run.sh
 
 build:linux-amd64:
   <<: *go-build
@@ -308,8 +307,7 @@ lint:
   after_script:
     - PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/$PROJECT_ORG/$INTERNAL_NAME"
     - RUN_DIR="$PROJECT_TMP_DIR/runs/${CI_PIPELINE_ID}-${CI_JOB_ID}"
-    - if [ -n "$RUN_DIR" ] && [ -d "$RUN_DIR" ]; then rm -r -- "$RUN_DIR"; fi
-    - if [ -d "$PROJECT_TMP_DIR/go/release" ]; then rm -r -- "$PROJECT_TMP_DIR/go/release"; fi
+    - bash tests/cleanup-ci-run.sh
 
 
 test:
@@ -340,8 +338,7 @@ test:
   after_script:
     - PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/$PROJECT_ORG/$INTERNAL_NAME"
     - RUN_DIR="$PROJECT_TMP_DIR/runs/${CI_PIPELINE_ID}-${CI_JOB_ID}"
-    - if [ -n "$RUN_DIR" ] && [ -d "$RUN_DIR" ]; then rm -r -- "$RUN_DIR"; fi
-    - if [ -d "$PROJECT_TMP_DIR/go/release" ]; then rm -r -- "$PROJECT_TMP_DIR/go/release"; fi
+    - bash tests/cleanup-ci-run.sh
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
     - if: $CI_COMMIT_BRANCH
@@ -418,8 +415,7 @@ vuln-scan:
   after_script:
     - PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/$PROJECT_ORG/$INTERNAL_NAME"
     - RUN_DIR="$PROJECT_TMP_DIR/runs/${CI_PIPELINE_ID}-${CI_JOB_ID}"
-    - if [ -n "$RUN_DIR" ] && [ -d "$RUN_DIR" ]; then rm -r -- "$RUN_DIR"; fi
-    - if [ -d "$PROJECT_TMP_DIR/go/release" ]; then rm -r -- "$PROJECT_TMP_DIR/go/release"; fi
+    - bash tests/cleanup-ci-run.sh
   rules:
     - exists:
         - go.sum
@@ -449,7 +445,7 @@ image-scan:
       PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/$PROJECT_ORG/$INTERNAL_NAME"
       mkdir -p "$PROJECT_TMP_DIR/runs"
       TEMP_DIR=$(mktemp -d "$PROJECT_TMP_DIR/runs/${INTERNAL_NAME}-${CI_PIPELINE_ID}-${CI_JOB_ID}-XXXXXX")
-      docker build -t local/scan-target:ci -f docker/Dockerfile .
+      docker build --pull --no-cache -t local/scan-target:ci -f docker/Dockerfile .
       docker save local/scan-target:ci -o "$TEMP_DIR/scan-target.tar"
       SCAN_CONTAINER=$(docker create docker.io/aquasec/trivy@sha256:152250a00485c128eacf57a3ecb4b0402440bf8d19dceeb2302dc5e95a26adab image --input /scan-target.tar --exit-code 1 --severity CRITICAL,HIGH)
       docker cp "$TEMP_DIR/scan-target.tar" "$SCAN_CONTAINER:/scan-target.tar"
@@ -497,8 +493,7 @@ build:beta:
     - RUN_DIR="$PROJECT_TMP_DIR/runs/${CI_PIPELINE_ID}-${CI_JOB_ID}"
     - mkdir -p binaries
     - cp "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-"* binaries/
-    - if [ -n "$RUN_DIR" ] && [ -d "$RUN_DIR" ]; then rm -r -- "$RUN_DIR"; fi
-    - if [ -d "$PROJECT_TMP_DIR/go/release" ]; then rm -r -- "$PROJECT_TMP_DIR/go/release"; fi
+    - bash tests/cleanup-ci-run.sh
   artifacts:
     paths:
       - binaries/${PROJECT_NAME}-*
@@ -547,8 +542,7 @@ build:devel:
     - RUN_DIR="$PROJECT_TMP_DIR/runs/${CI_PIPELINE_ID}-${CI_JOB_ID}"
     - mkdir -p binaries
     - cp "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-"* binaries/
-    - if [ -n "$RUN_DIR" ] && [ -d "$RUN_DIR" ]; then rm -r -- "$RUN_DIR"; fi
-    - if [ -d "$PROJECT_TMP_DIR/go/release" ]; then rm -r -- "$PROJECT_TMP_DIR/go/release"; fi
+    - bash tests/cleanup-ci-run.sh
   artifacts:
     paths:
       - binaries/${PROJECT_NAME}-*
@@ -579,8 +573,7 @@ sbom:release:
     - RUN_DIR="$PROJECT_TMP_DIR/runs/${CI_PIPELINE_ID}-${CI_JOB_ID}"
     - mkdir -p binaries
     - cp "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-${RELEASE_VERSION}-sbom.cdx.json" binaries/
-    - if [ -n "$RUN_DIR" ] && [ -d "$RUN_DIR" ]; then rm -r -- "$RUN_DIR"; fi
-    - if [ -d "$PROJECT_TMP_DIR/go/release" ]; then rm -r -- "$PROJECT_TMP_DIR/go/release"; fi
+    - bash tests/cleanup-ci-run.sh
   artifacts:
     paths:
       - binaries/${PROJECT_NAME}-${RELEASE_VERSION}-sbom.cdx.json
@@ -608,8 +601,7 @@ sbom:beta:
     - RUN_DIR="$PROJECT_TMP_DIR/runs/${CI_PIPELINE_ID}-${CI_JOB_ID}"
     - mkdir -p binaries
     - cp "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-${RELEASE_VERSION}-sbom.cdx.json" binaries/
-    - if [ -n "$RUN_DIR" ] && [ -d "$RUN_DIR" ]; then rm -r -- "$RUN_DIR"; fi
-    - if [ -d "$PROJECT_TMP_DIR/go/release" ]; then rm -r -- "$PROJECT_TMP_DIR/go/release"; fi
+    - bash tests/cleanup-ci-run.sh
   artifacts:
     paths:
       - binaries/${PROJECT_NAME}-${RELEASE_VERSION}-sbom.cdx.json
@@ -637,8 +629,7 @@ sbom:devel:
     - RUN_DIR="$PROJECT_TMP_DIR/runs/${CI_PIPELINE_ID}-${CI_JOB_ID}"
     - mkdir -p binaries
     - cp "$PROJECT_TMP_DIR/go/release/${PROJECT_NAME}-${RELEASE_VERSION}-sbom.cdx.json" binaries/
-    - if [ -n "$RUN_DIR" ] && [ -d "$RUN_DIR" ]; then rm -r -- "$RUN_DIR"; fi
-    - if [ -d "$PROJECT_TMP_DIR/go/release" ]; then rm -r -- "$PROJECT_TMP_DIR/go/release"; fi
+    - bash tests/cleanup-ci-run.sh
   artifacts:
     paths:
       - binaries/${PROJECT_NAME}-${RELEASE_VERSION}-sbom.cdx.json

@@ -110,8 +110,8 @@ func TestExplicitDefaultDatabaseURLStillOverridesRemoteDriver(t *testing.T) {
 func TestDatabaseTLSConflictDoesNotStopConfigurationLoad(t *testing.T) {
 	cfg := DefaultAppConfig()
 	cfg.Server.Database.Driver = "postgres"
-	cfg.Server.Database.SSLMode = "disable"
-	cfg.Server.Database.SSLCA = "ca.pem"
+	cfg.Server.Database.TLS.Mode = "disable"
+	cfg.Server.Database.TLS.CA = "ca.pem"
 	cfg.Runtime.ConfigDir = t.TempDir()
 	var resolveErr error
 	diagnostics, captureErr := captureConfigWarnings(t, func() {
@@ -126,7 +126,7 @@ func TestDatabaseTLSConflictDoesNotStopConfigurationLoad(t *testing.T) {
 	if cfg.Server.Database.Driver != "invalid" {
 		t.Fatalf("database driver = %q, want invalid for maintenance", cfg.Server.Database.Driver)
 	}
-	if strings.Count(diagnostics, "ERROR:") != 1 || !strings.Contains(diagnostics, "db.sslmode") || !strings.Contains(diagnostics, "db.ssl_ca") {
+	if strings.Count(diagnostics, "ERROR:") != 1 || !strings.Contains(diagnostics, "db.tls.mode") || !strings.Contains(diagnostics, "db.tls.ca") {
 		t.Fatalf("database TLS diagnostics = %q, want one error naming both keys", diagnostics)
 	}
 	if strings.Contains(diagnostics, "ca.pem") {
@@ -137,9 +137,9 @@ func TestDatabaseTLSConflictDoesNotStopConfigurationLoad(t *testing.T) {
 func TestDatabaseClientCertificateConflictDoesNotStopConfigurationLoad(t *testing.T) {
 	cfg := DefaultAppConfig()
 	cfg.Server.Database.Driver = "postgres"
-	cfg.Server.Database.SSLMode = "disable"
-	cfg.Server.Database.SSLCert = "client.pem"
-	cfg.Server.Database.SSLKey = "client.key"
+	cfg.Server.Database.TLS.Mode = "disable"
+	cfg.Server.Database.TLS.Cert = "client.pem"
+	cfg.Server.Database.TLS.Key = "client.key"
 	cfg.Runtime.ConfigDir = t.TempDir()
 	if err := resolveDatabaseSSLPaths(cfg); err != nil {
 		t.Fatalf("resolveDatabaseSSLPaths() error = %v, want nil", err)
@@ -152,7 +152,7 @@ func TestDatabaseClientCertificateConflictDoesNotStopConfigurationLoad(t *testin
 func TestIncompleteDatabaseTLSCertificateDoesNotStopConfigurationLoad(t *testing.T) {
 	cfg := DefaultAppConfig()
 	cfg.Server.Database.Driver = "postgres"
-	cfg.Server.Database.SSLCert = "client.pem"
+	cfg.Server.Database.TLS.Cert = "client.pem"
 	cfg.Runtime.ConfigDir = t.TempDir()
 	if err := resolveDatabaseSSLPaths(cfg); err != nil {
 		t.Fatalf("resolveDatabaseSSLPaths() error = %v, want nil", err)
@@ -166,9 +166,9 @@ func TestLibSQLTLSSettingsAreIgnoredWithoutWarning(t *testing.T) {
 	cfg := DefaultAppConfig()
 	cfg.Server.Database.Driver = "libsql"
 	cfg.Server.Database.URL = "libsql://db.example.invalid"
-	cfg.Server.Database.SSLCA = "missing-ca.pem"
-	cfg.Server.Database.SSLCert = "missing-client.pem"
-	cfg.Server.Database.SSLKey = "missing-client.key"
+	cfg.Server.Database.TLS.CA = "missing-ca.pem"
+	cfg.Server.Database.TLS.Cert = "missing-client.pem"
+	cfg.Server.Database.TLS.Key = "missing-client.key"
 	diagnostics, err := captureConfigWarnings(t, func() {
 		if resolveErr := resolveDatabaseSSLPaths(cfg); resolveErr != nil {
 			t.Errorf("resolveDatabaseSSLPaths() error: %v", resolveErr)
@@ -183,8 +183,8 @@ func TestLibSQLTLSSettingsAreIgnoredWithoutWarning(t *testing.T) {
 	if cfg.Server.Database.Driver != "libsql" {
 		t.Fatalf("database driver = %q, want libsql", cfg.Server.Database.Driver)
 	}
-	if cfg.Server.Database.SSLCA != "" || cfg.Server.Database.SSLCert != "" || cfg.Server.Database.SSLKey != "" {
-		t.Fatalf("libSQL TLS file settings remain active: CA %q, cert %q, key %q", cfg.Server.Database.SSLCA, cfg.Server.Database.SSLCert, cfg.Server.Database.SSLKey)
+	if cfg.Server.Database.TLS.CA != "" || cfg.Server.Database.TLS.Cert != "" || cfg.Server.Database.TLS.Key != "" {
+		t.Fatalf("libSQL TLS file settings remain active: CA %q, cert %q, key %q", cfg.Server.Database.TLS.CA, cfg.Server.Database.TLS.Cert, cfg.Server.Database.TLS.Key)
 	}
 }
 
@@ -192,7 +192,7 @@ func TestLibSQLTLSModeIsIgnoredForSecureURL(t *testing.T) {
 	cfg := DefaultAppConfig()
 	cfg.Server.Database.Driver = "libsql"
 	cfg.Server.Database.URL = "libsql://db.example.invalid"
-	cfg.Server.Database.SSLMode = "disable"
+	cfg.Server.Database.TLS.Mode = "disable"
 	cfg.Runtime.ConfigDir = t.TempDir()
 	if err := resolveDatabaseSSLPaths(cfg); err != nil {
 		t.Fatalf("resolveDatabaseSSLPaths() error: %v", err)
@@ -206,8 +206,8 @@ func TestLibSQLTLSFileSettingsAreIgnoredForPlainHTTPURL(t *testing.T) {
 	cfg := DefaultAppConfig()
 	cfg.Server.Database.Driver = "libsql"
 	cfg.Server.Database.URL = "http://127.0.0.1:8080"
-	cfg.Server.Database.SSLCert = "client.pem"
-	cfg.Server.Database.SSLKey = "client.key"
+	cfg.Server.Database.TLS.Cert = "client.pem"
+	cfg.Server.Database.TLS.Key = "client.key"
 	cfg.Runtime.ConfigDir = t.TempDir()
 	if err := resolveDatabaseSSLPaths(cfg); err != nil {
 		t.Fatalf("resolveDatabaseSSLPaths() error: %v", err)

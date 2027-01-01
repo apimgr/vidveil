@@ -8,11 +8,11 @@ import "testing"
 func TestComplianceStandardsStableOrder(t *testing.T) {
 	c := ComplianceConfig{}
 	got := c.Standards()
-	if len(got) != 11 {
-		t.Fatalf("Standards() returned %d entries, want 11", len(got))
+	if len(got) != 12 {
+		t.Fatalf("Standards() returned %d entries, want 12", len(got))
 	}
 	wantFirst := "gdpr"
-	wantLast := "pdpa"
+	wantLast := "pdpa_sg"
 	if got[0].Key != wantFirst {
 		t.Errorf("first standard key = %q, want %q", got[0].Key, wantFirst)
 	}
@@ -39,17 +39,17 @@ func TestComplianceEnabledStandards(t *testing.T) {
 	})
 
 	t.Run("subset enabled preserves order", func(t *testing.T) {
-		c := ComplianceConfig{GDPR: true, HIPAA: true, PDPA: true}
+		c := ComplianceConfig{GDPR: true, HIPAA: true, PDPASg: true}
 		got := c.EnabledStandards()
 		if len(got) != 3 {
 			t.Fatalf("EnabledStandards() = %v, want 3 entries", got)
 		}
-		// Order must follow Standards() order: gdpr, hipaa, pdpa.
+		// Order must follow Standards() order: gdpr, hipaa, pdpa_sg.
 		if got[0] != "GDPR (EU General Data Protection Regulation)" {
 			t.Errorf("first enabled = %q, want GDPR", got[0])
 		}
-		if got[2] != "PDPA (Singapore Personal Data Protection Act)" {
-			t.Errorf("last enabled = %q, want PDPA", got[2])
+		if got[2] != "PDPA Singapore (Personal Data Protection Act)" {
+			t.Errorf("last enabled = %q, want PDPA Singapore", got[2])
 		}
 		if !c.IsEnabled() {
 			t.Error("IsEnabled() = false, want true when standards enabled")

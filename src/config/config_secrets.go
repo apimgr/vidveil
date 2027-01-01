@@ -2,10 +2,7 @@
 package config
 
 import (
-	"context"
 	"crypto/rand"
-	"database/sql"
-	"encoding/base64"
 	"fmt"
 	"log"
 	"math/big"
@@ -13,9 +10,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"time"
-
-	"github.com/apimgr/vidveil/src/common/dbstore"
 )
 
 const bearerAlphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
@@ -39,13 +33,13 @@ func generatePrimaryConfigSecrets(cfg *AppConfig, generated map[string]string) e
 	if cfg.Server.Token == "" {
 		token, err := newBearerToken("adm_")
 		if err != nil {
-			return fmt.Errorf("generate server.token: %w", err)
+			return fmt.Errorf("generate server.operator_token: %w", err)
 		}
 		cfg.Server.Token = token
 		cfg.GeneratedServerToken = true
-		generated["server.token"] = token
+		generated["server.operator_token"] = token
 	} else if !IsValidOperatorToken(cfg.Server.Token) {
-		log.Printf("ERROR: configuration key server.token is invalid; operator authentication is disabled")
+		log.Printf("ERROR: configuration key server.operator_token is invalid; operator authentication is disabled")
 	}
 	if cfg.Server.Security.EncryptionKey == "" {
 		cfg.Server.Security.EncryptionKey = generateToken(32)
@@ -85,9 +79,9 @@ func generateMetricsSecrets(cfg *AppConfig, generated map[string]string) error {
 		name  string
 		value *string
 	}{
-		{"metrics.prometheus.token", &cfg.Server.Metrics.Auth.Tokens.Prometheus},
-		{"metrics.grafana.token", &cfg.Server.Metrics.Auth.Tokens.Grafana},
-		{"metrics.loki.token.pull", &cfg.Server.Metrics.Auth.Tokens.Loki},
+		{"metric.prometheus.token", &cfg.Server.Metrics.Auth.Tokens.Prometheus},
+		{"metric.grafana.token", &cfg.Server.Metrics.Auth.Tokens.Grafana},
+		{"metric.loki.status_token", &cfg.Server.Metrics.Auth.Tokens.Loki},
 	} {
 		if *token.value != "" {
 			continue
@@ -267,122 +261,4 @@ func defaultBearerToken() string {
 		panic(fmt.Sprintf("config: failed to generate default operator token: %v", err))
 	}
 	return token
-}
-
-func readLegacySecretsFromBackup(configPath string) map[string]string {
-	for _, path := range []string{configPath, configPath + ".bak"} {
-		data, err := os.ReadFile(path)
-		if err != nil {
-			continue
-		}
-		root, err := decodeConfigMap(data)
-		if err != nil {
-			continue
-		}
-		security, ok := pathValue(root, "server", "security")
-		if !ok {
-			continue
-		}
-		values, ok := security.(map[string]interface{})
-		if !ok {
-			continue
-		}
-		legacy := make(map[string]string)
-		for _, key := range []string{"installation_secret", "installation_secret_previous", "installation_secret_previous_expires", "encryption_key_previous", "encryption_key_previous_expires"} {
-			if value, exists := values[key]; exists && fmt.Sprint(value) != "" {
-				legacy[key] = fmt.Sprint(value)
-			}
-		}
-		if len(legacy) > 0 {
-			return legacy
-		}
-	}
-	return nil
-}
-
-type secretImportStore interface {
-	Write(context.Context, func(*sql.Tx) error) error
-}
-
-func ImportLegacyAppSecrets(db secretImportStore, configPath string, cfg *AppConfig) error {
-	if db == nil || cfg == nil || len(cfg.LegacyAppSecrets) == 0 {
-		return nil
-	}
-	if err := db.Write(context.Background(), func(tx *sql.Tx) error {
-		legacyKey, err := dbstore.ApplicationSecretsUseLegacyKey(context.Background(), tx)
-		if err != nil {
-			return fmt.Errorf("inspect application-secret columns: %w", err)
-		}
-		for legacyName, value := range cfg.LegacyAppSecrets {
-			name := legacyName
-			encodedValue := base64.StdEncoding.EncodeToString([]byte(value))
-			if strings.HasSuffix(name, "_previous_expires") {
-				name = strings.TrimSuffix(name, "_expires") + "_until"
-				encodedValue = value
-			}
-			var count int
-			if err := tx.QueryRow(`SELECT COUNT(*) FROM app_secrets WHERE name = ?`, name).Scan(&count); err != nil {
-				return fmt.Errorf("check legacy app secret %s: %w", name, err)
-			}
-			if count != 0 {
-				continue
-			}
-			if err := dbstore.InsertApplicationSecretRow(context.Background(), tx, legacyKey, name, encodedValue, time.Now().UTC().Format(time.RFC3339Nano), false); err != nil {
-				return fmt.Errorf("import legacy app secret %s: %w", name, err)
-			}
-		}
-		return nil
-	}); err != nil {
-		return fmt.Errorf("import legacy app secrets: %w", err)
-	}
-	if err := removeLegacySecretsFromFiles(configPath); err != nil {
-		log.Printf("config: imported legacy app secrets but could not remove old config values: %v", err)
-	}
-	return nil
-}
-
-func removeLegacySecretsFromFiles(configPath string) error {
-	paths := []string{configPath}
-	dropDir, err := configDropinDir(filepath.Dir(configPath))
-	if err != nil {
-		return err
-	}
-	entries, err := os.ReadDir(dropDir)
-	if err != nil && !os.IsNotExist(err) {
-		return err
-	}
-	for _, entry := range entries {
-		if entry.IsDir() || (!strings.HasSuffix(entry.Name(), ".yml") && !strings.HasSuffix(entry.Name(), ".yaml")) {
-			continue
-		}
-		paths = append(paths, filepath.Join(dropDir, entry.Name()))
-	}
-	legacyNames := []string{"installation_secret", "installation_secret_previous", "installation_secret_previous_expires", "encryption_key_previous", "encryption_key_previous_expires"}
-	for _, path := range paths {
-		data, readErr := os.ReadFile(path)
-		if readErr != nil {
-			return fmt.Errorf("read %s after secret import: %w", path, readErr)
-		}
-		root, decodeErr := decodeConfigMap(data)
-		if decodeErr != nil {
-			return fmt.Errorf("parse %s after secret import: %w", path, decodeErr)
-		}
-		changed := false
-		for _, key := range legacyNames {
-			if deletePathValue(root, "server", "security", key) {
-				changed = true
-			}
-		}
-		if !changed {
-			continue
-		}
-		encoded, encodeErr := marshalYAML(root)
-		if encodeErr != nil {
-			return encodeErr
-		}
-		if err := atomicConfigWrite(path, encoded); err != nil {
-			return fmt.Errorf("remove imported legacy keys from %s: %w", path, err)
-		}
-	}
-	return nil
 }

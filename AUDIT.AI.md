@@ -2,6 +2,12 @@
 
 Started: 2026-12-02
 
+## Verification Update: 2027-01-01 (GitHub CI follow-up)
+
+- [x] GitHub CI for `c6c41a7c3cfb` exposed a flaky `TestApplySchedulerConfig` assertion: a valid random schedule can coincide with its former default. The test now validates the AI.md 03:00–05:59 window and daily/weekly fields directly.
+- [x] After the correction, the wrapped full test and lint gates passed again; content negotiation passed 164/164 and shell completion passed 81/81.
+- [ ] The follow-up commit's provider CI, full AI.md PART-by-PART comparison, native GUI operation on a supported local desktop, and the PART 11 `cli.update_started` ambiguity remain open in `TODO.AI.md`.
+
 ## Verification Update: 2027-01-01 (post-refactor final pass)
 
 - [x] Refactored the current 27-function inventory over PART 1's approximately 50-line target. A fresh Go AST scan now reports zero production functions over 50 lines.

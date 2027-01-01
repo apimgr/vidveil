@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -734,8 +735,17 @@ func TestApplySchedulerConfig(t *testing.T) {
 		if id != "geoip_update" && id != "blocklist_update" && id != "cve_update" && id != "update_check" {
 			continue
 		}
-		if task.Schedule == "" || task.Schedule == map[string]string{"geoip_update": "0 3 * * 0", "blocklist_update": "0 4 * * *", "cve_update": "0 5 * * *", "update_check": "0 6 * * *"}[id] {
-			t.Fatalf("%s schedule was not randomized: %q", id, task.Schedule)
+		fields := strings.Fields(task.Schedule)
+		if len(fields) != 5 || fields[2] != "*" || fields[3] != "*" {
+			t.Fatalf("%s schedule has invalid randomized cron fields: %q", id, task.Schedule)
+		}
+		minute, minuteErr := strconv.Atoi(fields[0])
+		hour, hourErr := strconv.Atoi(fields[1])
+		if minuteErr != nil || hourErr != nil || minute < 0 || minute > 59 || hour < 3 || hour > 5 {
+			t.Fatalf("%s schedule is outside the randomized 03:00-05:59 window: %q", id, task.Schedule)
+		}
+		if id == "geoip_update" && fields[4] != "0" || id != "geoip_update" && fields[4] != "*" {
+			t.Fatalf("%s schedule has invalid weekday field: %q", id, task.Schedule)
 		}
 	}
 	if _, err := os.Stat(appConfig.Runtime.ConfigPath); err != nil {

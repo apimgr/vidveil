@@ -89,9 +89,17 @@ __test_error_accept() {
   local path="$4"
   local expected_status="$5"
   local body="${6:-}"
+  local mode="${7:-}"
+  local cookie="${8:-}"
   local response status content_type expected_type
   local -a curl_args=(-q -LSs -o /dev/null -w $'%{http_code}\t%{content_type}' -H "Accept: ${accept}" -X "${method}")
 
+  if [ "${mode}" = "browser" ]; then
+    curl_args+=(-H 'User-Agent: Mozilla/5.0')
+  fi
+  if [ -n "${cookie}" ]; then
+    curl_args+=(-b "${cookie}")
+  fi
   if [ -n "${body}" ]; then
     curl_args+=(-H 'Content-Type: application/json' --data-binary "${body}")
   fi
@@ -236,6 +244,8 @@ __test_error_accept "Favorites list requires an owner token" "application/json" 
 __test_error_accept "Favorites list requires an owner token" "text/plain" "GET" "/api/v1/favorites" "401"
 __test_error_accept "Favorites import requires an owner token" "application/json" "POST" "/api/v1/favorites/import" "401"
 __test_error_accept "Favorites import requires an owner token" "text/plain" "POST" "/api/v1/favorites/import" "401"
+__test_error_accept "Favorites export requires an owner token" "application/json" "GET" "/favorites/export" "403" "" "browser" "age_verified=1"
+__test_error_accept "Favorites export error honors text representation" "text/plain" "GET" "/favorites/export" "403" "" "browser" "age_verified=1"
 __test_body "/api/v1/server/healthz" "application/json" "/api/v1/server/healthz" '"status"\|"ok"'
 __test_accept "/api/v1/server/healthz" "text/plain" "/api/v1/server/healthz"
 __test_body "/api/v1/server/about" "application/json" "/api/v1/server/about" '"ok"'
@@ -307,6 +317,20 @@ for route in "${owner_routes[@]}"; do
   path="${route#*|}"
   __test_error_accept "Owner route ${method} ${path} requires a bearer token" "application/json" "${method}" "${path}" "401|429"
   __test_error_accept "Owner route ${method} ${path} requires a bearer token" "text/plain" "${method}" "${path}" "401|429"
+done
+
+# Browser-only token actions must keep the same negotiated error behavior as
+# the API routes when no owner cookie is present.
+browser_owner_routes=(
+  "/server/preferences/token/restore"
+  "/server/preferences/token/create"
+  "/server/preferences/token/reveal"
+  "/server/preferences/token/rotate"
+  "/server/preferences/token/revoke"
+)
+for path in "${browser_owner_routes[@]}"; do
+  __test_error_accept "Browser owner route POST ${path} requires an owner token" "text/html" "POST" "${path}" "403" "" "browser" "age_verified=1"
+  __test_error_accept "Browser owner route POST ${path} error honors text representation" "text/plain" "POST" "${path}" "403" "" "browser" "age_verified=1"
 done
 
 # Stable validation failures exercise public write routes without sending

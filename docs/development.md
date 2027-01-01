@@ -45,7 +45,7 @@ Configuration, database, cache, and log paths are described in the
 
 ```text
 src/app/       startup and application composition
-src/client/    companion CLI and optional GUI
+src/client/    companion CLI, TUI, and built-in GUI
 src/common/    shared API, i18n, theme, and terminal packages
 src/config/    configuration loading and validation
 src/server/    HTTP routes, services, templates, and static assets

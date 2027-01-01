@@ -97,10 +97,10 @@ func TestDefaultAppConfig(t *testing.T) {
 	}
 }
 
-func TestTrackingConfigurationUsesRootSection(t *testing.T) {
+func TestTrackingConfigurationUsesCanonicalRootSection(t *testing.T) {
 	var cfg AppConfig
-	if err := yaml.Unmarshal([]byte("tracking:\n  type: google\n  id: G-test\n"), &cfg); err != nil {
-		t.Fatalf("unmarshal root tracking config: %v", err)
+	if err := yaml.Unmarshal([]byte("analytics:\n  provider: google\n  id: G-test\n"), &cfg); err != nil {
+		t.Fatalf("unmarshal canonical analytics config: %v", err)
 	}
 	if cfg.Tracking.Type != "google" || cfg.Tracking.ID != "G-test" {
 		t.Fatalf("root tracking config = %+v, want google provider and G-test id", cfg.Tracking)
@@ -804,20 +804,50 @@ func TestLoadAppConfigPreservesMalformedSecretsFile(t *testing.T) {
 	}
 }
 
+func TestLoadAppConfigReadOnlyDoesNotCreateFirstRunState(t *testing.T) {
+	root := t.TempDir()
+	configDir := filepath.Join(root, "config")
+	dataDir := filepath.Join(root, "data")
+	t.Setenv("DATABASE_URL", "libsql://db.example.invalid")
+
+	loaded, configPath, err := LoadAppConfigReadOnly(configDir, dataDir)
+	if err != nil {
+		t.Fatalf("LoadAppConfigReadOnly: %v", err)
+	}
+	if loaded.Server.Database.Driver != "libsql" || loaded.Server.Database.URL != "libsql://db.example.invalid" {
+		t.Fatalf("read-only first-run database settings = %+v", loaded.Server.Database)
+	}
+	for _, path := range []string{configPath, configDir, dataDir} {
+		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("read-only config created %q: %v", path, err)
+		}
+	}
+	if loaded.Server.Security.EncryptionKey != "" || loaded.Server.SpecVersion != "" {
+		t.Fatalf("read-only first-run config generated state: encryption_key_set=%t spec_version=%q", loaded.Server.Security.EncryptionKey != "", loaded.Server.SpecVersion)
+	}
+}
+
 func TestSpecVersionRequiresResetAtConfiguredCutoff(t *testing.T) {
+	beforeCutoff := time.Date(2027, 1, 1, 8, 7, 0, 0, time.UTC)
+	atCutoff := time.Date(2027, 1, 1, 8, 8, 0, 0, time.UTC)
 	for _, test := range []struct {
+		name    string
 		version string
-		want    bool
+		before  bool
+		at      bool
 	}{
-		{version: "", want: true},
-		{version: "invalid", want: true},
-		{version: "202612310711", want: true},
-		{version: SpecResetCutoff, want: true},
-		{version: CurrentSpecVersion, want: true},
-		{version: AppResetCutoff, want: false},
+		{name: "missing", version: "", before: true, at: true},
+		{name: "invalid", version: "invalid", before: true, at: true},
+		{name: "old installation", version: "202612310711", before: true, at: true},
+		{name: "template cutoff", version: SpecResetCutoff, before: false, at: true},
+		{name: "current build", version: CurrentSpecVersion, before: false, at: true},
+		{name: "project cutoff", version: AppResetCutoff, before: false, at: false},
 	} {
-		if got := SpecVersionRequiresReset(test.version); got != test.want {
-			t.Errorf("SpecVersionRequiresReset(%q) = %t, want %t", test.version, got, test.want)
+		if got := specVersionRequiresResetAt(test.version, beforeCutoff); got != test.before {
+			t.Errorf("%s before reset cutoff = %t, want %t", test.name, got, test.before)
+		}
+		if got := specVersionRequiresResetAt(test.version, atCutoff); got != test.at {
+			t.Errorf("%s at reset cutoff = %t, want %t", test.name, got, test.at)
 		}
 	}
 }
@@ -907,10 +937,10 @@ func TestAppResetBuildSettingMatchesSpec(t *testing.T) {
 }
 
 func TestSpecVersionToRecordUsesReachedCutoffAndFloor(t *testing.T) {
-	if got := SpecVersionToRecord(time.Date(2026, 12, 31, 20, 37, 0, 0, time.UTC)); got != CurrentSpecVersion {
+	if got := SpecVersionToRecord(time.Date(2027, 1, 1, 8, 7, 0, 0, time.UTC)); got != CurrentSpecVersion {
 		t.Fatalf("record before reset cutoff = %q, want title version %q", got, CurrentSpecVersion)
 	}
-	if got := SpecVersionToRecord(time.Date(2026, 12, 31, 20, 38, 0, 0, time.UTC)); got != AppResetCutoff {
+	if got := SpecVersionToRecord(time.Date(2027, 1, 1, 8, 8, 0, 0, time.UTC)); got != AppResetCutoff {
 		t.Fatalf("record at reset cutoff = %q, want cutoff %q", got, AppResetCutoff)
 	}
 }
@@ -971,6 +1001,420 @@ func TestResetInstallationDirectoriesPreservesRequiredStateAndRemovesLinks(t *te
 	configData, err := os.ReadFile(filepath.Join(configDir, "server.yml"))
 	if err != nil || strings.Contains(string(configData), "spec_version") {
 		t.Fatalf("reset spec version remains in configuration: data=%q err=%v", configData, err)
+	}
+}
+
+func TestResetKeepsLinkedConfigRootAndPreservesUnrecognizedContents(t *testing.T) {
+	root := t.TempDir()
+	configLink := filepath.Join(root, "config")
+	configTarget := filepath.Join(root, "operator-config")
+	dataDir := filepath.Join(root, "data")
+	dropinDir := filepath.Join(configTarget, "server.d")
+	for _, dir := range []string{configTarget, dataDir, dropinDir} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(configTarget, "server.yml"), []byte("server:\n  spec_version: \"0\"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	activeDropin := filepath.Join(dropinDir, "20-reset.yml")
+	if err := os.WriteFile(activeDropin, []byte("server:\n  port: 8080\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	operatorFile := filepath.Join(configTarget, "operator-notes.txt")
+	if err := os.WriteFile(operatorFile, []byte("keep this file\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(configTarget, configLink); err != nil {
+		t.Skipf("directory symlink creation unavailable: %v", err)
+	}
+	paths := &AppPaths{Config: configLink, Data: dataDir}
+	if err := ResetInstallationDirectoriesWithVersion(paths, nil, CurrentSpecVersion); err != nil {
+		t.Fatalf("ResetInstallationDirectoriesWithVersion: %v", err)
+	}
+	if info, err := os.Lstat(configLink); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("symlinked config root was not kept: info=%v err=%v", info, err)
+	}
+	if _, err := os.Stat(activeDropin); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("active drop-in remains after linked root reset: %v", err)
+	}
+	if data, err := os.ReadFile(operatorFile); err != nil || string(data) != "keep this file\n" {
+		t.Fatalf("unrecognized linked-root content = %q, %v; want preserved", data, err)
+	}
+}
+
+func TestResetLinkedAppRootsRemoveKnownContentsAndPreserveUnknown(t *testing.T) {
+	for _, test := range []struct {
+		name          string
+		knownPath     string
+		knownData     string
+		lookalikePath string
+	}{
+		{name: "data", knownPath: "maintenance.flag", knownData: "maintenance"},
+		{name: "data-assets", knownPath: filepath.Join("assets", "logo.svg"), knownData: "asset"},
+		{name: "data-assets-png", knownPath: filepath.Join("assets", "logo.png"), knownData: "asset"},
+		{name: "data-assets-ico", knownPath: filepath.Join("assets", "favicon.ico"), knownData: "asset"},
+		{name: "data-assets-webp", knownPath: filepath.Join("assets", "logo.webp"), knownData: "asset"},
+		{name: "data-assets-jpg", knownPath: filepath.Join("assets", "logo.jpg"), knownData: "asset"},
+		{name: "cache", knownPath: filepath.Join("tmp", ".nvd-feed-reset.tmp"), knownData: "temporary"},
+		{name: "log", knownPath: "server.log", knownData: "log"},
+		{name: "log-rotation", knownPath: filepath.Join("old", "custom-server.log.20260101-120000"), knownData: "log", lookalikePath: filepath.Join("old", "custom-server.log.notes")},
+		{name: "backup", knownPath: "vidveil_backup_2027-01-01.tar.gz", knownData: "backup", lookalikePath: "vidveil_backup_operator-notes.tar.gz"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+			configDir := filepath.Join(root, "config")
+			linkedRoot := filepath.Join(root, test.name)
+			linkedTarget := filepath.Join(root, "operator-"+test.name)
+			for _, dir := range []string{configDir, linkedTarget} {
+				if err := os.MkdirAll(dir, 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.MkdirAll(filepath.Dir(filepath.Join(linkedTarget, test.knownPath)), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(configDir, "server.yml"), []byte("server:\n  spec_version: \"0\"\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			knownPath := filepath.Join(linkedTarget, test.knownPath)
+			if err := os.WriteFile(knownPath, []byte(test.knownData), 0600); err != nil {
+				t.Fatal(err)
+			}
+			operatorFile := filepath.Join(linkedTarget, "operator-notes.txt")
+			if err := os.WriteFile(operatorFile, []byte("keep this file\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			var lookalikePath string
+			if test.lookalikePath != "" {
+				lookalikePath = filepath.Join(linkedTarget, test.lookalikePath)
+				if err := os.WriteFile(lookalikePath, []byte("keep this file\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Symlink(linkedTarget, linkedRoot); err != nil {
+				t.Skipf("directory symlink creation unavailable: %v", err)
+			}
+			paths := &AppPaths{Config: configDir}
+			switch test.name {
+			case "data", "data-assets", "data-assets-png", "data-assets-ico", "data-assets-webp", "data-assets-jpg":
+				paths.Data = linkedRoot
+			case "cache":
+				paths.Cache = linkedRoot
+			case "log", "log-rotation":
+				paths.Log = linkedRoot
+			case "backup":
+				paths.Backup = linkedRoot
+			}
+			if err := ResetInstallationDirectoriesWithVersion(paths, nil, CurrentSpecVersion); err != nil {
+				t.Fatalf("ResetInstallationDirectoriesWithVersion: %v", err)
+			}
+			if info, err := os.Lstat(linkedRoot); err != nil || info.Mode()&os.ModeSymlink == 0 {
+				t.Fatalf("symlinked %s root was not kept: info=%v err=%v", test.name, info, err)
+			}
+			if _, err := os.Stat(knownPath); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("known %s content remains: %v", test.name, err)
+			}
+			if data, err := os.ReadFile(operatorFile); err != nil || string(data) != "keep this file\n" {
+				t.Errorf("unrecognized %s content = %q, %v; want preserved", test.name, data, err)
+			}
+			if lookalikePath != "" {
+				if data, err := os.ReadFile(lookalikePath); err != nil || string(data) != "keep this file\n" {
+					t.Errorf("lookalike %s content = %q, %v; want preserved", test.name, data, err)
+				}
+			}
+		})
+	}
+}
+
+func TestResetLinkedSecurityRootsPreserveUnknownContents(t *testing.T) {
+	for _, test := range []struct {
+		name        string
+		rootKind    string
+		knownPath   string
+		unknownPath string
+	}{
+		{name: "config-keyservers", rootKind: "config", knownPath: filepath.Join("security", "keyservers.state"), unknownPath: filepath.Join("security", "operator-notes.txt")},
+		{name: "config-private-key", rootKind: "config", knownPath: filepath.Join("security", "pgp.priv.asc.enc"), unknownPath: filepath.Join("security", "operator-notes.txt")},
+		{name: "config-staged-private-key", rootKind: "config", knownPath: filepath.Join("security", "pgp.priv.asc.enc.new"), unknownPath: filepath.Join("security", "operator-notes.txt")},
+		{name: "config-retired-private-key", rootKind: "config", knownPath: filepath.Join("security", "pgp.priv.old.asc.enc"), unknownPath: filepath.Join("security", "operator-notes.txt")},
+		{name: "config-public-key", rootKind: "config", knownPath: filepath.Join("security", "pgp.pub.asc"), unknownPath: filepath.Join("security", "operator-notes.txt")},
+		{name: "config-staged-public-key", rootKind: "config", knownPath: filepath.Join("security", "pgp.pub.asc.new"), unknownPath: filepath.Join("security", "operator-notes.txt")},
+		{name: "data-blocklist", rootKind: "data", knownPath: filepath.Join("security", "blocklists", "firehol_level1.txt"), unknownPath: filepath.Join("security", "operator-notes.txt")},
+		{name: "data-cve", rootKind: "data", knownPath: filepath.Join("security", "cve", "nvd.json"), unknownPath: filepath.Join("security", "operator-notes.txt")},
+		{name: "data-geoip-database", rootKind: "data", knownPath: filepath.Join("security", "geoip", "origin-asn.mmdb"), unknownPath: filepath.Join("security", "operator-notes.txt")},
+		{name: "data-geoip-marker", rootKind: "data", knownPath: filepath.Join("security", "geoip", "origin-asn.last_updated"), unknownPath: filepath.Join("security", "operator-notes.txt")},
+		{name: "data-trivy-database", rootKind: "data", knownPath: filepath.Join("security", "trivy", "trivy.db"), unknownPath: filepath.Join("security", "operator-notes.txt")},
+		{name: "data-trivy-metadata", rootKind: "data", knownPath: filepath.Join("security", "trivy", "metadata.json"), unknownPath: filepath.Join("security", "operator-notes.txt")},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+			configDir := filepath.Join(root, "config")
+			linkedPath := filepath.Join(root, test.name)
+			linkedTarget := filepath.Join(root, "operator-"+test.name)
+			for _, dir := range []string{configDir, linkedTarget, filepath.Join(linkedTarget, "security"), filepath.Dir(filepath.Join(linkedTarget, test.knownPath))} {
+				if err := os.MkdirAll(dir, 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			serverConfigDir := configDir
+			if test.rootKind == "config" {
+				serverConfigDir = linkedTarget
+			}
+			if err := os.WriteFile(filepath.Join(serverConfigDir, "server.yml"), []byte("server:\n  spec_version: \"0\"\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			knownPath := filepath.Join(linkedTarget, test.knownPath)
+			if err := os.WriteFile(knownPath, []byte("remove this\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			unknownPath := filepath.Join(linkedTarget, test.unknownPath)
+			if err := os.WriteFile(unknownPath, []byte("keep this\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(linkedTarget, linkedPath); err != nil {
+				t.Skipf("directory symlink creation unavailable: %v", err)
+			}
+			paths := &AppPaths{Config: configDir}
+			if test.rootKind == "config" {
+				paths.Config = linkedPath
+			} else {
+				paths.Data = linkedPath
+			}
+			if err := ResetInstallationDirectoriesWithVersion(paths, nil, CurrentSpecVersion); err != nil {
+				t.Fatalf("ResetInstallationDirectoriesWithVersion: %v", err)
+			}
+			if _, err := os.Stat(knownPath); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("known security content remains: %v", err)
+			}
+			if data, err := os.ReadFile(unknownPath); err != nil || string(data) != "keep this\n" {
+				t.Errorf("unknown security content = %q, %v; want preserved", data, err)
+			}
+		})
+	}
+}
+
+func TestResetKeepsSymlinkedDropinDirectoryAndDoesNotFollowNestedLinks(t *testing.T) {
+	root := t.TempDir()
+	configDir := filepath.Join(root, "config")
+	dataDir := filepath.Join(root, "data")
+	dropinTarget := filepath.Join(root, "operator-dropins")
+	nestedTarget := filepath.Join(root, "unrelated")
+	for _, dir := range []string{configDir, dataDir, dropinTarget, nestedTarget} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(configDir, "server.yml"), []byte("server:\n  spec_version: \"0\"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dropinTarget, "old.yml"), []byte("old: true\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	unrelatedFile := filepath.Join(dropinTarget, "operator-notes.txt")
+	if err := os.WriteFile(unrelatedFile, []byte("keep this file\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	nestedFile := filepath.Join(nestedTarget, "keep")
+	if err := os.WriteFile(nestedFile, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(configDir, "server.d")
+	if err := os.Symlink(dropinTarget, link); err != nil {
+		t.Skipf("symlink creation unavailable: %v", err)
+	}
+	if err := os.Symlink(nestedTarget, filepath.Join(dropinTarget, "linked")); err != nil {
+		t.Skipf("nested symlink creation unavailable: %v", err)
+	}
+	paths := &AppPaths{Config: configDir, Data: dataDir}
+	if err := ResetInstallationDirectoriesWithVersion(paths, nil, CurrentSpecVersion); err != nil {
+		t.Fatalf("ResetInstallationDirectoriesWithVersion: %v", err)
+	}
+	if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("symlinked server.d was not kept: info=%v err=%v", info, err)
+	}
+	entries, err := os.ReadDir(dropinTarget)
+	if err != nil || len(entries) != 1 || entries[0].Name() != "operator-notes.txt" {
+		t.Fatalf("linked drop-in target entries = %#v, err=%v; want only the unrelated operator file", entries, err)
+	}
+	if _, err := os.Stat(unrelatedFile); err != nil {
+		t.Fatalf("unrelated linked drop-in content was not preserved: %v", err)
+	}
+	if _, err := os.Stat(nestedFile); err != nil {
+		t.Fatalf("nested symlink target was followed during reset: %v", err)
+	}
+}
+
+func TestResetKeepsLinkedDatabaseNameAndRemovesTargetAndJournals(t *testing.T) {
+	root := t.TempDir()
+	configDir := filepath.Join(root, "config")
+	dataDir := filepath.Join(root, "data")
+	dbLink := filepath.Join(dataDir, "db")
+	dbDir := filepath.Join(root, "linked-db-dir")
+	targetDir := filepath.Join(root, "external-db")
+	for _, dir := range []string{configDir, dataDir, dbDir, targetDir} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(configDir, "server.yml"), []byte("server:\n  spec_version: \"0\"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	databasePath := filepath.Join(dbLink, "server.db")
+	targetPath := filepath.Join(targetDir, "server.db")
+	for _, path := range []string{targetPath, targetPath + "-wal", targetPath + "-shm", targetPath + "-journal"} {
+		if err := os.WriteFile(path, []byte("db"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(dbDir, dbLink); err != nil {
+		t.Skipf("directory symlink creation unavailable: %v", err)
+	}
+	if err := os.Symlink(targetPath, databasePath); err != nil {
+		t.Skipf("symlink creation unavailable: %v", err)
+	}
+	paths := &AppPaths{Config: configDir, Data: dataDir}
+	if err := ResetInstallationDirectoriesWithVersion(paths, nil, CurrentSpecVersion, databasePath); err != nil {
+		t.Fatalf("ResetInstallationDirectoriesWithVersion: %v", err)
+	}
+	if info, err := os.Lstat(databasePath); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("database link was not kept: info=%v err=%v", info, err)
+	}
+	if info, err := os.Lstat(dbLink); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("database directory link was not kept: info=%v err=%v", info, err)
+	}
+	for _, path := range []string{targetPath, targetPath + "-wal", targetPath + "-shm", targetPath + "-journal"} {
+		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("linked database target %q remains or failed to inspect: %v", path, err)
+		}
+	}
+}
+
+func TestResetInstallationDirectoriesKeepsSpecVersionWhenCleanupFails(t *testing.T) {
+	root := t.TempDir()
+	configDir := filepath.Join(root, "config")
+	paths := &AppPaths{
+		Config: configDir,
+		Data:   filepath.Join(root, "data"),
+		Cache:  filepath.Join(root, "cache"),
+		Log:    filepath.Join(root, "log"),
+		Backup: filepath.Join(root, "backup"),
+	}
+	if err := os.MkdirAll(configDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(configDir, "server.yml")
+	const recordedVersion = "202612311211"
+	if err := os.WriteFile(configPath, []byte("server:\n  spec_version: "+recordedVersion+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	blockingDirectory := filepath.Join(root, "database.db")
+	if err := os.Mkdir(blockingDirectory, 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	err := ResetInstallationDirectories(paths, blockingDirectory)
+	if err == nil {
+		t.Fatal("reset succeeded despite a directory occupying the database file path")
+	}
+	data, readErr := os.ReadFile(configPath)
+	if readErr != nil {
+		t.Fatalf("read configuration after interrupted cleanup: %v", readErr)
+	}
+	if !strings.Contains(string(data), "spec_version: "+recordedVersion) {
+		t.Fatalf("spec-version record was removed before cleanup completed: %s", data)
+	}
+}
+
+func TestResetInstallationDirectoriesRecordsVersionAfterCleanup(t *testing.T) {
+	root := t.TempDir()
+	paths := &AppPaths{
+		Config: filepath.Join(root, "config"),
+		Data:   filepath.Join(root, "data"),
+		Cache:  filepath.Join(root, "cache"),
+		Log:    filepath.Join(root, "log"),
+		Backup: filepath.Join(root, "backup"),
+	}
+	if err := os.MkdirAll(paths.Config, 0700); err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(paths.Config, "server.yml")
+	lockPath := filepath.Join(paths.Config, "instance.lock")
+	if err := os.WriteFile(configPath, []byte("server:\n  spec_version: 0\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(lockPath, []byte("held"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	transient := filepath.Join(paths.Data, "old.json")
+	if err := os.MkdirAll(paths.Data, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(transient, []byte("old data"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := ResetInstallationDirectoriesWithVersion(paths, nil, CurrentSpecVersion); err != nil {
+		t.Fatalf("ResetInstallationDirectoriesWithVersion: %v", err)
+	}
+	data, err := os.ReadFile(configPath)
+	if err != nil || !strings.Contains(string(data), `spec_version: "`+CurrentSpecVersion+`"`) {
+		t.Fatalf("final reset version = %q, err=%v", data, err)
+	}
+	if _, err := os.Stat(transient); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("old data survived completed reset: %v", err)
+	}
+	if lock, err := os.ReadFile(lockPath); err != nil || string(lock) != "held" {
+		t.Fatalf("instance lock changed during reset: content=%q err=%v", lock, err)
+	}
+}
+
+func TestResetInstallationDirectoriesRerunsAfterInterruptedWipe(t *testing.T) {
+	root := t.TempDir()
+	paths := &AppPaths{
+		Config: filepath.Join(root, "config"),
+		Data:   filepath.Join(root, "data"),
+		Cache:  filepath.Join(root, "cache"),
+		Log:    filepath.Join(root, "log"),
+		Backup: filepath.Join(root, "backup"),
+	}
+	if err := os.MkdirAll(paths.Config, 0700); err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(paths.Config, "server.yml")
+	if err := os.WriteFile(configPath, []byte("server:\n  spec_version: \"0\"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	oldData := filepath.Join(paths.Data, "old.json")
+	if err := os.MkdirAll(paths.Data, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(oldData, []byte("old data"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(paths.Backup, []byte("blocks cleanup"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := ResetInstallationDirectoriesWithVersion(paths, nil, CurrentSpecVersion); err == nil {
+		t.Fatal("reset succeeded with a file blocking the backup directory")
+	}
+	if _, err := os.Stat(oldData); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("data before the interruption remained: %v", err)
+	}
+	marker, err := os.ReadFile(configPath)
+	if err != nil || !strings.Contains(string(marker), `spec_version: "0"`) {
+		t.Fatalf("interrupted reset marker = %q, err=%v; want stale marker", marker, err)
+	}
+	if err := os.Remove(paths.Backup); err != nil {
+		t.Fatalf("remove test blocker: %v", err)
+	}
+	if err := ResetInstallationDirectoriesWithVersion(paths, nil, CurrentSpecVersion); err != nil {
+		t.Fatalf("rerun interrupted reset: %v", err)
+	}
+	finalConfig, err := os.ReadFile(configPath)
+	if err != nil || !strings.Contains(string(finalConfig), `spec_version: "`+CurrentSpecVersion+`"`) {
+		t.Fatalf("completed reset record = %q, err=%v", finalConfig, err)
 	}
 }
 

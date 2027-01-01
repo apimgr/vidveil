@@ -147,16 +147,6 @@ jobs:
           LDFLAGS="-s -w -X 'main.Version=${{ env.VERSION }}' -X 'main.CommitID=${{ env.COMMIT_ID }}' -X 'main.BuildEpoch=${{ env.BUILD_EPOCH }}' -X 'main.OfficialSite=$OFFICIAL_SITE'"
           go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "${{ env.PROJECT_TMP_DIR }}/go/release/${{ env.PROJECT_NAME }}-cli-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}" ./src/client
 
-      - name: Build GUI client
-        if: hashFiles('src/client/gui/**') != '' && matrix.goos != 'freebsd'
-        env:
-          GOOS: ${{ matrix.goos }}
-          GOARCH: ${{ matrix.goarch }}
-          CGO_ENABLED: 0
-        run: |
-          LDFLAGS="-s -w -X 'main.Version=${{ env.VERSION }}' -X 'main.CommitID=${{ env.COMMIT_ID }}' -X 'main.BuildEpoch=${{ env.BUILD_EPOCH }}' -X 'main.OfficialSite=$OFFICIAL_SITE'"
-          go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o "${{ env.PROJECT_TMP_DIR }}/go/release/${{ env.PROJECT_NAME }}-cli-gui-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}" ./src/client
-
       - name: Upload server artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
@@ -170,12 +160,6 @@ jobs:
           name: ${{ env.PROJECT_NAME }}-cli-${{ matrix.goos }}-${{ matrix.goarch }}
           path: ${{ env.PROJECT_TMP_DIR }}/go/release/${{ env.PROJECT_NAME }}-cli-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
 
-      - name: Upload GUI artifact
-        if: hashFiles('src/client/gui/**') != '' && matrix.goos != 'freebsd'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
-        with:
-          name: ${{ env.PROJECT_NAME }}-cli-gui-${{ matrix.goos }}-${{ matrix.goarch }}
-          path: ${{ env.PROJECT_TMP_DIR }}/go/release/${{ env.PROJECT_NAME }}-cli-gui-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
       - name: Remove build run directory
         if: always()
         run: bash tests/cleanup-ci-run.sh

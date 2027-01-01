@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT
 // AI.md PART 32: GUI responsive layout behavior.
-//go:build gui && !freebsd && !netbsd && !openbsd
-
 package gui
 
 import "testing"

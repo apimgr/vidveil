@@ -1,61 +1,22 @@
 // SPDX-License-Identifier: MIT
-// AI.md PART 32: GUI mode — compiled only when -tags gui is provided.
-// GUI uses github.com/gogpu/ui (+ github.com/gogpu/gogpu for windowing), a
-// pure-Go, zero-CGO GPU-accelerated widget toolkit (goffi dlopens the native
-// windowing libs at runtime, no link-time C dependency). One implementation
-// covers Linux (X11/Wayland), macOS, and Windows unmodified — there is no
-// per-OS launcher file and no runtime.GOOS dispatch. gogpu/gogpu's windowing
-// layer does not implement BSD yet, so this file is excluded there in favor
-// of gui_unsupported.go (build-tag gated), which falls back to TUI/CLI.
+// AI.md PART 32: Windows and macOS GUI backend.
 
-//go:build gui && !freebsd && !netbsd && !openbsd
+//go:build windows || darwin
 
 package gui
 
 import (
 	"log"
-	"time"
 
-	"github.com/apimgr/vidveil/src/client/api"
 	"github.com/gogpu/gg"
 	_ "github.com/gogpu/gg/gpu"
 	"github.com/gogpu/gg/integration/ggcanvas"
 	"github.com/gogpu/gogpu"
 	"github.com/gogpu/ui/app"
 	"github.com/gogpu/ui/render"
-	"github.com/gogpu/ui/theme/material3"
-	"github.com/gogpu/ui/widget"
 
 	"github.com/apimgr/vidveil/src/common/display"
-	"github.com/apimgr/vidveil/src/common/i18n"
-	"github.com/apimgr/vidveil/src/common/theme"
 )
-
-// GUIConfig holds the configuration passed to the GUI launcher.
-type GUIConfig struct {
-	ServerURL        string
-	Token            string
-	APIVersion       string
-	Timeout          int
-	Retry            int
-	RetryDelay       time.Duration
-	Version          string
-	BinaryName       string
-	Language         string
-	FirstRun         bool
-	CacheDirectory   string
-	CacheEnabled     bool
-	CacheTTL         time.Duration
-	CacheMaxBytes    int64
-	SaveLogin        func(serverURL, token string) error
-	SaveServer       func(serverURL, token string) error
-	SaveOwnerToken   func(token string) error
-	SaveSetup        func(serverURL, token string, save, setAsDefault bool) error
-	AutostartEnabled func() bool
-	SetAutostart     func(bool) error
-	CheckUpdate      func() (string, error)
-	ApplyUpdate      func() error
-}
 
 // IsGUIAvailable reports whether a native GUI can be launched in the current environment.
 // Remote sessions (SSH/Mosh) never have GUI even when DISPLAY is set.
@@ -99,34 +60,6 @@ func Launch(cfg *GUIConfig) error {
 		drawGUIFrame(dc, &canvas, gogpuApp, uiApp)
 	})
 	return gogpuApp.Run()
-}
-
-func configureGUISession(cfg *GUIConfig, uiApp *app.App, m3 *material3.Theme) *guiSession {
-	if cfg.Language == "" {
-		cfg.Language = i18n.DefaultLocale
-	}
-	session := &guiSession{
-		cfg:                    cfg,
-		app:                    uiApp,
-		theme:                  m3,
-		api:                    api.NewAPIClient(cfg.ServerURL, cfg.Token, cfg.Timeout, cfg.APIVersion),
-		layout:                 calculateGUILayout(800, 600, 96),
-		responsiveLayoutLoaded: true,
-	}
-	session.api.SetRetryPolicy(cfg.Retry, cfg.RetryDelay)
-	session.api.SetLanguage(cfg.Language)
-	if cfg.CacheEnabled {
-		session.api.SetResponseCache(cfg.CacheDirectory, cfg.CacheTTL, cfg.CacheMaxBytes)
-	}
-	session.api.SetOwnerTokenSaver(cfg.SaveOwnerToken)
-	if cfg.FirstRun {
-		session.screen = "setup"
-		session.values = make(map[string]string)
-		uiApp.SetRoot(session.buildCommandScreen())
-	} else {
-		uiApp.SetRoot(session.buildMainWindow())
-	}
-	return session
 }
 
 func drawGUIFrame(dc *gogpu.Context, canvas **ggcanvas.Canvas, gogpuApp *gogpu.App, uiApp *app.App) {
@@ -180,15 +113,4 @@ func resizeGUICanvas(canvas *ggcanvas.Canvas, width, height int) (int, int) {
 		log.Printf("resize: %v", err)
 	}
 	return width, height
-}
-
-// buildMaterial3Theme selects the toolkit's standard Material 3 seed using the
-// system light/dark preference; native GUI colors do not use the app palette.
-func buildMaterial3Theme() *material3.Theme {
-	const material3DefaultSeed uint32 = 0x6750A4
-	seed := widget.Hex(material3DefaultSeed)
-	if theme.DetectSystemDark() {
-		return material3.NewDark(seed)
-	}
-	return material3.New(seed)
 }

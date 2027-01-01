@@ -46,16 +46,16 @@ The CLI automatically selects the appropriate interface:
 
 | Condition | Mode |
 |-----------|------|
-| Local display + GUI-enabled build + no command | Native GUI |
+| Local display on a supported GUI platform + no command | Native GUI |
 | Interactive terminal + no command, when GUI is unavailable | TUI (interactive) |
 | No command, no usable GUI, and no interactive terminal | Headless usage error |
 | Command provided | CLI output; plain text when output is redirected |
 | First run without server configured in an interactive terminal | Setup wizard |
 
-The default client is a static build without the `gui` build tag; it opens the
-TUI when launched in an interactive terminal. The optional desktop client is
-built with `-tags gui` for Linux, macOS, or Windows and depends on the platform
-graphics loader. BSD uses the TUI/CLI build.
+The standard `vidveil-cli` binary includes the GUI on supported Linux, macOS,
+and Windows targets. The same binary selects GUI, TUI, or CLI mode from the
+runtime environment and configuration. FreeBSD has no native GUI and uses the
+TUI or CLI modes.
 
 ## Global Flags
 

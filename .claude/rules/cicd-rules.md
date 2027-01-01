@@ -2,7 +2,7 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 9ea151a9efc5e657db68885e5860faeadd3412b82b51b0c4fa3eac1e66b4b777 on 2026-12-31. -->
+<!-- Refreshed against AI.md SHA-256 db71cfd4d987674c4fc3906a69b1e480a539bb6cad75c3af2e23031a1de0b6de on 2027-01-01. -->
 
 ## CRITICAL - NEVER DO
 - Use Makefile targets in workflows or weaken a provider’s tests, coverage, security, build, or release gates.
@@ -24,7 +24,7 @@
 - Local actions/reusable workflows (`uses: ./...`) and pipeline-built `local/` images are not third-party dependencies and are excluded from external action/image pin checks.
 - Keep Renovate's version annotation inline after each SHA-pinned `uses:` reference; this is the sole exception to the no-inline-comment rule.
 - Release notes in GitHub, Gitea, and Forgejo workflows must include a Breaking changes section, listing matching commits or stating `None.`.
-- Build every server and CLI platform target for release, beta, and devel; build the optional GUI targets only on their supported Linux, macOS, and Windows platforms. Keep tags/metadata aligned with PART 27.
+- Build every server and client platform target for release, beta, and devel. The standard client artifact includes GUI support on Linux, macOS, and Windows; BSD uses the TUI/CLI fallback. Do not build or publish separate GUI artifacts or use a GUI build tag.
 - Stable releases use `MAJOR.MINOR.PATCH` tags with an optional leading `v` or `V`; beta tags use `YYYYMMDDHHMMSS-beta` or `MAJOR.MINOR.PATCH-beta`, also with an optional leading `v` or `V`.
 - Use the stable project temp root and the same per-project Go cache paths used locally; provider-native cache services may persist only those canonical paths.
 - Keep build/release outputs under the project temp language paths. Stage artifacts in the ephemeral workspace only when the provider uploader requires workspace-relative paths.
@@ -39,7 +39,7 @@
 - Restore ownership of host-mounted files written by containers before cleanup. Keep failed API snapshot candidates in their run directory; remove other exact disposable run directories. Scripts already inside a toolchain container run tools directly, while jobs that need Docker use host runners.
 - Beta tags use the current UTC timestamp form `YYYYMMDDHHMMSS-beta` or semantic-version form `MAJOR.MINOR.PATCH-beta`; apply the current AI.md version and release rules to every provider.
 - Gitea/Forgejo beta jobs expose both version and validated tag outputs; release notes and publishing use `needs.version.outputs.tag`.
-- GitLab beta and devel releases stage and link all eight server binaries, all eight standard CLI binaries, and all six GUI binaries.
+- GitLab beta and devel releases stage and link all eight server binaries and all eight standard client binaries.
 - Build-platform attestations and provenance follow PART 27's wording; local container builds use the local platform terminology.
 
 For complete details, see AI.md PART 27.

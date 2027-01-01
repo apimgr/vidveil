@@ -98,6 +98,17 @@ sudo /usr/local/bin/vidveil --service --install
 The service manager starts VidVeil after installation. Its configuration and
 data paths are created on first run; see the [installation guide](docs/installation.md#service-installation).
 
+### Configuration reset
+
+VidVeil does not migrate older configurations or database schemas. This
+project enables a startup reset for installations recorded before the current
+cutoff, `202701010808`. The reset removes application-owned configuration,
+data, cache, log and backup contents and the application's database tables.
+It preserves database connection settings, SSL files, Tor and I2P directories,
+and audit logs. Operators must configure the service again; deleted data and
+backups cannot be restored. See the [configuration guide](docs/configuration.md#reset-cutoff)
+for the full reset behavior.
+
 ---
 
 ## Client
@@ -141,10 +152,12 @@ vidveil-cli favorites list
 vidveil-cli favorites add --url https://example.test/video --title "Example video"
 ```
 
-Running `vidveil-cli` without a command opens the interactive TUI in a terminal.
-The optional GUI-enabled desktop client opens a native GUI when a local display
-is available; the default static client uses the TUI.
-On first launch, the GUI provides a native server setup and connection check.
+Running `vidveil-cli` without a command selects its interface from the local
+environment. On supported Linux, macOS, and Windows targets, the same client
+binary opens the native GUI when a local display is available; otherwise it
+uses the TUI in an interactive terminal. FreeBSD has no native GUI and uses
+the TUI or CLI modes. On first launch, the GUI provides a native server setup
+and connection check.
 The current GUI does not expose its widget tree through operating-system
 screen-reader APIs. Use the CLI commands for screen-reader access; the full-screen
 TUI is not a screen-reader interface.

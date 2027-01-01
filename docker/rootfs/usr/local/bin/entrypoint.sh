@@ -38,7 +38,6 @@ log "Starting ${APP_NAME}..."
 
 # Build flags from environment
 FLAGS=(--address "${LISTEN:-[::]}" --port "${PORT:-80}")
-[ "${DEBUG:-false}" = "true" ] && FLAGS+=(--debug)
 
 # Start binary (binary handles ALL setup: dirs, perms, user/group, Tor, etc.)
 exec "$APP_BIN" "${FLAGS[@]}" "$@"

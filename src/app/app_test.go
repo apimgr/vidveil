@@ -232,6 +232,28 @@ func TestRestrictResetPathsToOwnedDirectories(t *testing.T) {
 	}
 }
 
+func TestExternalDatabaseResetPathsAreReported(t *testing.T) {
+	configDir := t.TempDir()
+	dataDir := t.TempDir()
+	externalDir := t.TempDir()
+	appConfig := config.DefaultAppConfig()
+	appConfig.Server.Database.Driver = "sqlite"
+	appConfig.Server.Database.URL = filepath.Join(externalDir, "server.db")
+	appConfig.Server.Database.Cache.Path = filepath.Join(externalDir, "cache.db")
+
+	got, err := externalDatabaseResetPaths(appConfig, configDir, dataDir)
+	if err != nil {
+		t.Fatalf("externalDatabaseResetPaths: %v", err)
+	}
+	want := []string{
+		"database=" + filepath.Join(externalDir, "server.db"),
+		"database_cache=" + filepath.Join(externalDir, "cache.db"),
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("externalDatabaseResetPaths = %#v, want %#v", got, want)
+	}
+}
+
 func TestPrepareRecoveredDatabaseDoesNotRewriteExistingSpecVersion(t *testing.T) {
 	ctx := context.Background()
 	configDir := t.TempDir()
@@ -312,6 +334,283 @@ func TestResetRecoveredDatabaseIfStaleDropsOnlyOlderDatabase(t *testing.T) {
 	version, hasSchema, err := manager.SpecVersionState(context.Background())
 	if err != nil || hasSchema || version != "" {
 		t.Fatalf("post-reset database state = (%q, %t, %v), want empty", version, hasSchema, err)
+	}
+}
+
+func TestResetDatabaseClearsCacheBeforeDroppingSchema(t *testing.T) {
+	var steps []string
+	err := resetDatabaseAfterClearingCache(config.DefaultAppConfig(), func(*config.AppConfig) error {
+		steps = append(steps, "cache")
+		return errors.New("cache unavailable")
+	}, func() error {
+		steps = append(steps, "schema")
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("reset database after cache clear failure: %v", err)
+	}
+	if want := []string{"cache", "schema"}; !reflect.DeepEqual(steps, want) {
+		t.Fatalf("reset order = %v, want %v", steps, want)
+	}
+}
+
+func TestPreflightStartupResetKeepsSharedLifetimeLock(t *testing.T) {
+	root := t.TempDir()
+	configDir := filepath.Join(root, "config")
+	dataDir := filepath.Join(root, "data")
+	cacheDir := filepath.Join(root, "cache")
+	logDir := filepath.Join(root, "log")
+	backupDir := filepath.Join(root, "backup")
+	if err := os.MkdirAll(configDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(configDir, "server.yml")
+	if err := os.WriteFile(configPath, []byte("server:\n  spec_version: \"202612310711\"\n  mode: debug\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	options := startupRuntimeOptions{
+		configDir: configDir,
+		dataDir:   dataDir,
+		cacheDir:  cacheDir,
+		logDir:    logDir,
+		backupDir: backupDir,
+		runtimeConfig: config.RuntimeConfig{
+			ConfigDir: configDir,
+			DataDir:   dataDir,
+			CacheDir:  cacheDir,
+			LogDir:    logDir,
+			BackupDir: backupDir,
+		},
+	}
+	resolved := resolvedStartupConfiguration{options: options}
+	firstLock, err := acquireStartupInstanceLock(configDir)
+	if err != nil {
+		t.Fatalf("first shared lifetime lock: %v", err)
+	}
+	defer releaseStartupInstanceLock(firstLock)
+	if !firstLock.lifetime.RLocked() {
+		t.Fatal("startup instance did not retain a shared lifetime lock")
+	}
+	if secondLock, err := acquireStartupInstanceLock(configDir); err == nil || !strings.Contains(err.Error(), "already running") {
+		if secondLock != nil {
+			releaseStartupInstanceLock(secondLock)
+		}
+		t.Fatalf("second instance lock = (%v, %v), want already running", secondLock, err)
+	}
+	reset, err := preflightStartupReset(context.Background(), resolved, firstLock)
+	if err != nil || !reset {
+		t.Fatalf("reset under startup gate = (%t, %v), want (true, nil)", reset, err)
+	}
+	if !firstLock.lifetime.RLocked() {
+		t.Fatal("reset did not return to the shared lifetime lock")
+	}
+	data, err := os.ReadFile(configPath)
+	if err != nil || !strings.Contains(string(data), config.SpecVersionToRecord(time.Now())) || strings.Contains(string(data), "mode: debug") {
+		t.Fatalf("completed reset configuration = %q, err=%v", data, err)
+	}
+	if secondLock, err := acquireStartupInstanceLock(configDir); err == nil || !strings.Contains(err.Error(), "already running") {
+		if secondLock != nil {
+			releaseStartupInstanceLock(secondLock)
+		}
+		t.Fatalf("second instance lock after reset = (%v, %v), want already running", secondLock, err)
+	}
+	firstLock.releaseStartupGate()
+	secondLock, err := acquireStartupInstanceLock(configDir)
+	if err != nil {
+		t.Fatalf("startup gate after PID registration = %v, want success", err)
+	}
+	if err := upgradeStartupInstanceLock(secondLock); err == nil || !strings.Contains(err.Error(), "already running") {
+		t.Fatalf("stale reset upgraded while another lifetime lock was shared: %v", err)
+	}
+	releaseStartupInstanceLock(secondLock)
+	releaseStartupInstanceLock(firstLock)
+	secondLock, err = acquireStartupInstanceLock(configDir)
+	if err != nil {
+		t.Fatalf("shared lifetime lock after reset instance exits = %v, want success", err)
+	}
+	releaseStartupInstanceLock(secondLock)
+	if _, err := os.Stat(filepath.Join(configDir, "instance.lock")); err != nil {
+		t.Fatalf("reset removed instance lock: %v", err)
+	}
+}
+
+func TestAcquireStartupInstanceLockCreatesMissingMountParentAs0755(t *testing.T) {
+	root := t.TempDir()
+	configDir := filepath.Join(root, "config", "vidveil")
+	lock, err := acquireStartupInstanceLock(configDir)
+	if err != nil {
+		t.Fatalf("acquire startup instance lock: %v", err)
+	}
+	defer releaseStartupInstanceLock(lock)
+
+	parent := filepath.Dir(configDir)
+	info, err := os.Stat(parent)
+	if err != nil {
+		t.Fatalf("stat created mount parent: %v", err)
+	}
+	if got := info.Mode().Perm(); got != 0755 {
+		t.Errorf("created mount parent mode = %04o, want 0755", got)
+	}
+}
+
+func TestStartupSkippedPIDFileKeepsStartupGate(t *testing.T) {
+	root := t.TempDir()
+	configDir := filepath.Join(root, "config")
+	lock, err := acquireStartupInstanceLock(configDir)
+	if err != nil {
+		t.Fatalf("acquire startup instance lock: %v", err)
+	}
+	defer releaseStartupInstanceLock(lock)
+	pidPath := filepath.Join(root, "run", "vidveil.pid")
+	serverConfig := config.DefaultAppConfig()
+	runtimeConfig := config.RuntimeConfig{PIDFileSet: true}
+	startupPeek := config.ServerStartupPeek{PIDFile: true, PIDFileSet: true}
+	paths := &config.AppPaths{PIDFile: pidPath}
+	_, cleanupPIDFile := setupStartupPIDFile(serverConfig, runtimeConfig, startupPeek, paths, pathpkg.ProjectName, false, pidPath, lock)
+	defer cleanupPIDFile()
+	if lock.releaseGate == nil {
+		t.Fatal("startup gate was released when PID file registration was skipped")
+	}
+	secondLock, err := acquireStartupInstanceLock(configDir)
+	if err == nil || !strings.Contains(err.Error(), "already running") {
+		if secondLock != nil {
+			releaseStartupInstanceLock(secondLock)
+		}
+		t.Fatalf("second startup while PID registration is skipped = (%v, %v), want already running", secondLock, err)
+	}
+}
+
+func TestStartupGateSerializesSeparateProcesses(t *testing.T) {
+	root := t.TempDir()
+	lockPath := filepath.Join(root, "instance.lock")
+	readyPath := filepath.Join(root, "ready")
+	releasePath := filepath.Join(root, "release")
+	command := exec.Command(os.Args[0], "-test.run=^TestStartupGateChildProcess$")
+	command.Env = append(os.Environ(), "VIDVEIL_TEST_STARTUP_GATE_PATH="+lockPath, "VIDVEIL_TEST_STARTUP_GATE_READY="+readyPath, "VIDVEIL_TEST_STARTUP_GATE_RELEASE="+releasePath)
+	var output bytes.Buffer
+	command.Stdout = &output
+	command.Stderr = &output
+	if err := command.Start(); err != nil {
+		t.Fatalf("start startup-gate helper process: %v", err)
+	}
+	childFinished := false
+	defer func() {
+		if !childFinished {
+			_ = command.Process.Kill()
+			_ = command.Wait()
+		}
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, err := os.Stat(readyPath); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			err := command.Wait()
+			childFinished = true
+			t.Fatalf("startup-gate helper did not acquire its gate: %v; output: %s", err, output.String())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	file, err := os.OpenFile(lockPath, os.O_RDWR, 0600)
+	if err != nil {
+		t.Fatalf("open instance lock while helper holds startup gate: %v", err)
+	}
+	release, acquired, err := acquireStartupGate(file, lockPath)
+	if err != nil {
+		t.Fatalf("attempt startup gate while helper holds it: %v", err)
+	}
+	if acquired {
+		_ = release()
+		t.Fatal("second process acquired a startup gate already held by the helper")
+	}
+	if err := os.WriteFile(releasePath, []byte("release\n"), 0600); err != nil {
+		t.Fatalf("signal startup-gate helper to release: %v", err)
+	}
+	if err := command.Wait(); err != nil {
+		childFinished = true
+		t.Fatalf("startup-gate helper process: %v; output: %s", err, output.String())
+	}
+	childFinished = true
+	file, err = os.OpenFile(lockPath, os.O_RDWR, 0600)
+	if err != nil {
+		t.Fatalf("reopen instance lock after helper exits: %v", err)
+	}
+	release, acquired, err = acquireStartupGate(file, lockPath)
+	if err != nil || !acquired {
+		t.Fatalf("startup gate after helper exits = (%t, %v), want (true, nil)", acquired, err)
+	}
+	if err := release(); err != nil {
+		t.Fatalf("release startup gate after helper exits: %v", err)
+	}
+}
+
+func TestStartupGateChildProcess(t *testing.T) {
+	lockPath := os.Getenv("VIDVEIL_TEST_STARTUP_GATE_PATH")
+	if lockPath == "" {
+		return
+	}
+	readyPath := os.Getenv("VIDVEIL_TEST_STARTUP_GATE_READY")
+	file, err := os.OpenFile(lockPath, os.O_RDWR|os.O_CREATE, 0600)
+	if err != nil {
+		t.Fatalf("open instance lock in helper: %v", err)
+	}
+	release, acquired, err := acquireStartupGate(file, lockPath)
+	if err != nil || !acquired {
+		t.Fatalf("acquire helper startup gate = (%t, %v), want (true, nil)", acquired, err)
+	}
+	if err := os.WriteFile(readyPath, []byte("ready\n"), 0600); err != nil {
+		_ = release()
+		t.Fatalf("write startup-gate readiness marker: %v", err)
+	}
+	releasePath := os.Getenv("VIDVEIL_TEST_STARTUP_GATE_RELEASE")
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, err := os.Stat(releasePath); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			_ = release()
+			t.Fatal("startup-gate parent did not signal release")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := release(); err != nil {
+		t.Fatalf("release helper startup gate: %v", err)
+	}
+}
+
+func TestAssessStartupResetTreatsMissingNodeRecordWithExistingDatabaseAsStale(t *testing.T) {
+	root := t.TempDir()
+	configDir := filepath.Join(root, "config")
+	dataDir := filepath.Join(root, "data")
+	databasePath := config.SQLiteDatabasePath("", dataDir)
+	manager, err := database.NewSchemaManager(databasePath)
+	if err != nil {
+		t.Fatalf("open database: %v", err)
+	}
+	if err := manager.EnsureSchema(); err != nil {
+		_ = manager.Close()
+		t.Fatalf("create current schema: %v", err)
+	}
+	if err := manager.RecordSpecVersion(context.Background(), config.SpecVersionToRecord(time.Now())); err != nil {
+		_ = manager.Close()
+		t.Fatalf("record current database version: %v", err)
+	}
+	if err := manager.Close(); err != nil {
+		t.Fatalf("close database: %v", err)
+	}
+	options := startupRuntimeOptions{
+		configDir: configDir,
+		dataDir:   dataDir,
+		runtimeConfig: config.RuntimeConfig{
+			ConfigDir: configDir,
+			DataDir:   dataDir,
+		},
+	}
+	assessment, stale, err := assessStartupReset(context.Background(), options)
+	if err != nil || !stale || !assessment.configStale || assessment.databaseStale {
+		t.Fatalf("reset assessment = (config stale %t, database stale %t, stale %t, error %v), want node-only stale reset", assessment.configStale, assessment.databaseStale, stale, err)
 	}
 }
 

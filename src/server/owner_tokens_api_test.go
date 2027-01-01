@@ -679,11 +679,19 @@ func TestOwnerTokenWebRevokePrimaryConfirmsClearsCredentialsAndRedirects(t *test
 
 	request := httptest.NewRequest(http.MethodPost, "/server/preferences/token/revoke", strings.NewReader("confirm=wrong"))
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	request.Header.Set("Accept", "application/json")
 	request.AddCookie(&http.Cookie{Name: ownerTokenCookieName, Value: issued.Token})
 	response := httptest.NewRecorder()
 	s.ownerTokenWebRevokePrimary(response, request)
 	if response.Code != http.StatusBadRequest {
 		t.Fatalf("wrong web confirmation status = %d, want 400", response.Code)
+	}
+	var errorResponse handler.APIResponse
+	if err := json.Unmarshal(response.Body.Bytes(), &errorResponse); err != nil {
+		t.Fatalf("wrong web confirmation response is not negotiated JSON: %v", err)
+	}
+	if errorResponse.OK || errorResponse.Error != "BAD_REQUEST" {
+		t.Fatalf("wrong web confirmation response = %+v, want canonical BAD_REQUEST", errorResponse)
 	}
 	if _, err := manager.Authenticate(context.Background(), issued.Token); err != nil {
 		t.Fatalf("wrong web confirmation deleted primary token: %v", err)

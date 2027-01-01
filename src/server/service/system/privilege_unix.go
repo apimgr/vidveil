@@ -213,8 +213,14 @@ func prepareSystemUserDirectories(username, configDir, dataDir string) (string, 
 			configDir = filepath.Join("/etc", "apimgr", username)
 		}
 	}
+	if err := ensureServicePathParents(configDir); err != nil {
+		return "", "", fmt.Errorf("prepare config directory parent for service user: %w", err)
+	}
 	if err := os.MkdirAll(configDir, 0755); err != nil {
 		return "", "", fmt.Errorf("create config directory for service user: %w", err)
+	}
+	if err := ensureServicePathParents(dataDir); err != nil {
+		return "", "", fmt.Errorf("prepare data directory parent for service user: %w", err)
 	}
 	if err := os.MkdirAll(dataDir, 0755); err != nil {
 		return "", "", fmt.Errorf("create home directory for service user: %w", err)

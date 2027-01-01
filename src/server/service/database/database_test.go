@@ -1221,6 +1221,56 @@ func TestSchemaManagerSpecVersionAndReset(t *testing.T) {
 	}
 }
 
+func TestReadOnlySchemaManagerInspectsWithoutWriting(t *testing.T) {
+	missingPath := filepath.Join(t.TempDir(), "missing.db")
+	if _, err := NewReadOnlySchemaManagerWithConfig(DatabaseConfig{Driver: DriverSQLite, Path: missingPath}); err == nil {
+		t.Fatal("read-only manager opened a missing database")
+	}
+	if _, err := os.Lstat(missingPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("read-only manager created a missing database: %v", err)
+	}
+	path := filepath.Join(t.TempDir(), "server.db")
+	writable, err := NewSchemaManager(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writable.EnsureSchema(); err != nil {
+		t.Fatal(err)
+	}
+	const recordedVersion = "202612310711"
+	if err := writable.RecordSpecVersion(context.Background(), recordedVersion); err != nil {
+		t.Fatal(err)
+	}
+	if err := writable.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	readOnly, err := NewReadOnlySchemaManagerWithConfig(DatabaseConfig{Driver: DriverSQLite, Path: path})
+	if err != nil {
+		t.Fatalf("open read-only schema manager: %v", err)
+	}
+	version, hasSchema, err := readOnly.SpecVersionState(context.Background())
+	if err != nil || !hasSchema || version != recordedVersion {
+		t.Fatalf("read-only spec state = (%q, %t, %v), want (%q, true, nil)", version, hasSchema, err, recordedVersion)
+	}
+	if err := readOnly.ResetSchema(context.Background()); err == nil {
+		t.Fatal("read-only schema manager allowed a schema reset")
+	}
+	if err := readOnly.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	check, err := NewSchemaManagerWithConfig(DatabaseConfig{Driver: DriverSQLite, Path: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = check.Close() }()
+	version, hasSchema, err = check.SpecVersionState(context.Background())
+	if err != nil || !hasSchema || version != recordedVersion {
+		t.Fatalf("database changed through read-only manager = (%q, %t, %v), want unchanged", version, hasSchema, err)
+	}
+}
+
 func TestSchemaDropOrderKeepsServerStateLast(t *testing.T) {
 	got := schemaDropOrder([]string{"owners", "server_state", "favorites", "api_tokens"}, "server_state")
 	want := []string{"api_tokens", "favorites", "owners", "server_state"}

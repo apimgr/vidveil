@@ -14,8 +14,8 @@ ifeq ($(INTERNAL_NAME),)
 INTERNAL_NAME := $(PROJECT_NAME)
 endif
 
-# Local version precedence: explicit VERSION environment override > non-empty release.txt > short Git commit id > devel outside Git.
-VERSION ?= $(shell value="$$(tr -d '[:space:]' < release.txt 2>/dev/null)"; if [ -n "$$value" ]; then printf '%s' "$$value"; else git rev-parse --short=7 HEAD 2>/dev/null || printf devel; fi)
+# Local version precedence: explicit VERSION environment override > non-empty release.txt > short Git commit id > UTC build time outside Git.
+VERSION ?= $(shell value="$$(tr -d '[:space:]' < release.txt 2>/dev/null)"; if [ -n "$$value" ]; then printf '%s' "$$value"; else git rev-parse --short=7 HEAD 2>/dev/null || date -u +%Y%m%d%H%M; fi)
 
 # Build info — BUILD_EPOCH is the single captured time source (AI.md PART 25)
 # Unix build timestamp (seconds, UTC) — embedded via -ldflags; BuildDate is derived from it at process start
@@ -255,13 +255,14 @@ docker:
 		for url in https://check.torproject.org/ https://example.com/; do \
 			if timeout -k 5 10 docker exec "$$container" curl -q -LSsf --connect-timeout 3 --max-time 5 "$$url" -o /dev/null >/dev/null 2>&1; then outbound=true; break; fi; \
 		done; \
-		wait_seconds=600; \
+		wait_seconds=180; \
 		health_ready=false; \
 		health_json=""; \
 		while [ "$$wait_seconds" -gt 0 ]; do \
 			health_json=$$(timeout -k 5 15 docker exec "$$container" curl -q -LSs --max-time 10 -H 'Accept: application/json' http://localhost/api/v1/server/healthz 2>/dev/null || true); \
 			health_ready=$$(printf '%s\n' "$$health_json" | jq -e '.status == "healthy" and .features.tor.enabled == true and .features.tor.status == "healthy" and .checks.tor == "ok" and .features.i2p.enabled == true and .features.i2p.status == "healthy" and .checks.i2p == "ok" and all(.checks[]; . == "ok")' >/dev/null 2>&1 && echo true || echo false); \
 			if [ "$$health_ready" = true ]; then break; fi; \
+			if printf '%s\n' "$$health_json" | tests/health_contract.sh expected-dataset-degraded >/dev/null 2>&1; then break; fi; \
 			if [ "$$outbound" = false ]; then break; fi; \
 			sleep 5; wait_seconds=$$((wait_seconds - 5)); \
 		done; \

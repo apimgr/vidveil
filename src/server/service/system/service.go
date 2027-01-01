@@ -2837,6 +2837,13 @@ func ensureServiceDirectories(dirs []string, backupDir string, uid, gid int) err
 		if dir == "" {
 			continue
 		}
+		if err := ensureServicePathParents(dir); err != nil {
+			if isSamePath(dir, backupDir) {
+				fmt.Fprintf(os.Stderr, "WARN: unable to prepare backup directory parent for %q: %v\n", dir, err)
+				continue
+			}
+			return fmt.Errorf("prepare parent for service directory %q: %w", dir, err)
+		}
 		if err := os.MkdirAll(dir, 0755); err != nil {
 			if isSamePath(dir, backupDir) {
 				fmt.Fprintf(os.Stderr, "WARN: unable to create backup directory %q: %v\n", dir, err)
@@ -2849,6 +2856,10 @@ func ensureServiceDirectories(dirs []string, backupDir string, uid, gid int) err
 		}
 	}
 	return nil
+}
+
+func ensureServicePathParents(path string) error {
+	return appPath.EnsureParents(path, 0755)
 }
 
 func setServiceDirectoryOwnership(dir, backupDir string, uid, gid int) error {
@@ -2910,6 +2921,9 @@ func createStartupServiceDirectories(dirs []string) error {
 	for _, dir := range dirs {
 		if dir == "" {
 			continue
+		}
+		if err := ensureServicePathParents(dir); err != nil {
+			return fmt.Errorf("prepare parent for service directory %q: %w", dir, err)
 		}
 		if err := os.MkdirAll(dir, 0755); err != nil {
 			return fmt.Errorf("create service directory %q: %w", dir, err)

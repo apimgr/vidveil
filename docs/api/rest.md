@@ -494,10 +494,10 @@ When metrics are enabled, the server exposes `/server/metrics/{service}` and
 `/api/v1/server/metrics/{service}` for `prometheus`, `grafana`, and `loki`, along with
 the base `/server/metrics` Prometheus endpoint. `/metrics[/{service}]` and
 `/api/metrics[/{service}]` are aliases; the root alias is controlled by
-`metrics.root.enabled`. Each service requires its own bearer token by
+`metric.root_alias`. Each service requires its own bearer token by
 default. The `loki` endpoint returns only outbound sink delivery status; it
 does not expose logs, target URLs, tenant IDs, credentials, or raw errors. Only enable
-`metrics.allow_unauthenticated: true` on a firewalled deployment.
+`metric.allow_unauthenticated: true` on a firewalled deployment.
 
 ## Agent discovery
 

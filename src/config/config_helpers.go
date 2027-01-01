@@ -14,10 +14,10 @@ import (
 
 const serverConfigHeader = "# Base configuration. Files in server.d/ override it, credentials are in secrets.yml; see docs/configuration.md.\n"
 
-const CurrentSpecVersion = "202612311544"
+const CurrentSpecVersion = "202701010244"
 const SpecResetCutoff = "202612311211"
 const AppReset = true
-const AppResetCutoff = "202612312038"
+const AppResetCutoff = "202701010808"
 const AppResetFloor = ""
 
 func SpecResetEnabled() bool {
@@ -49,8 +49,12 @@ func SpecVersionToRecord(now time.Time) string {
 }
 
 func SpecVersionRequiresReset(value string) bool {
+	return specVersionRequiresResetAt(value, time.Now())
+}
+
+func specVersionRequiresResetAt(value string, now time.Time) bool {
 	recorded := strings.TrimSpace(value)
-	return !validSpecVersion(recorded) || recorded < SpecVersionRequiredAt(time.Now())
+	return !validSpecVersion(recorded) || recorded < SpecVersionRequiredAt(now)
 }
 
 func configDropinDir(configDir string) (string, error) {

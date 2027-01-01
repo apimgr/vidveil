@@ -27,6 +27,7 @@ import (
 	"os/user"
 	"path"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"sort"
 	"strconv"
@@ -68,6 +69,42 @@ type MaintenanceManager struct {
 	// are silently skipped. Set via SetLogger once a logger is available.
 	logger                *logging.AppLogger
 	updateFailureNotifier func(previousVersion, attemptedVersion, failureStage, reason string)
+	backupStateMu         sync.Mutex
+	backupWarningMu       sync.Mutex
+	backupWarningShown    bool
+	backupDirExplicit     bool
+}
+
+// SetBackupDirectoryExplicit records whether startup resolved backup.dir from
+// a flag, environment variable, or server.yml instead of a default.
+func (m *MaintenanceManager) SetBackupDirectoryExplicit(explicit bool) {
+	if m != nil {
+		m.backupDirExplicit = explicit
+	}
+}
+
+// CheckBackupEncryptionConfiguration emits the PART 21 startup warning without
+// retaining the configured password in the maintenance service.
+func (m *MaintenanceManager) CheckBackupEncryptionConfiguration(password string) {
+	if strings.TrimSpace(password) != "" {
+		return
+	}
+	m.backupWarningMu.Lock()
+	defer m.backupWarningMu.Unlock()
+	if m.backupWarningShown {
+		return
+	}
+	m.backupWarningShown = true
+	if m.logger != nil {
+		m.logger.Warn("backup encryption is not configured", map[string]interface{}{"setting": "backup.encryption.password", "file": "secrets.yml"})
+		return
+	}
+	log.Print("WARN: backup encryption is not configured; set backup.encryption.password in secrets.yml")
+}
+
+type backupDirectoryState struct {
+	PrimaryDir  string   `json:"primary_dir"`
+	WrittenDirs []string `json:"written_dirs"`
 }
 
 // SetUpdateFailureNotifier wires the operator notification used after a
@@ -358,11 +395,16 @@ func (m *MaintenanceManager) BackupIncremental(backupFile string) error {
 
 func (m *MaintenanceManager) BackupIncrementalWithPassword(backupFile, password string) error {
 	return m.withMaintenanceOperation(func() error {
+		m.syncFallbackBackupsBeforeWrite()
 		return m.backupIncremental(backupFile, password)
 	})
 }
 
 func (m *MaintenanceManager) backupIncremental(backupFile, password string) error {
+	targetDir, err := m.chooseBackupDirectory()
+	if err != nil {
+		return err
+	}
 	defaultFilename := backupFile == ""
 	if backupFile == "" {
 		// Fixed filename per PART 21: only the newest hourly incremental is kept.
@@ -370,7 +412,7 @@ func (m *MaintenanceManager) backupIncremental(backupFile, password string) erro
 		if password != "" {
 			ext += ".enc"
 		}
-		backupFile = filepath.Join(m.paths.Backup, "vidveil-hourly"+ext)
+		backupFile = filepath.Join(targetDir, "vidveil-hourly"+ext)
 	}
 	options := BackupOptions{
 		Filename:    backupFile,
@@ -380,7 +422,7 @@ func (m *MaintenanceManager) backupIncremental(backupFile, password string) erro
 		Type:        "incremental",
 		SnapshotAt:  time.Now().UTC(),
 	}
-	baseInfo, baseManifest, err := m.latestFullManifest(password)
+	baseInfo, baseManifest, err := m.latestFullManifestInDirectory(password, targetDir)
 	if err != nil {
 		return fmt.Errorf("hourly incremental requires a valid full backup: %w", err)
 	}
@@ -422,12 +464,8 @@ func (m *MaintenanceManager) snapshotDatabase() (*backupSnapshot, error) {
 	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("database path is not a regular file")
 	}
-	temporary, err := projectpath.NewProjectRunDir("backup")
+	temporary, err := m.newBackupTempDir("snapshot")
 	if err != nil {
-		return nil, err
-	}
-	if err := os.Chmod(temporary, 0700); err != nil {
-		_ = os.RemoveAll(temporary)
 		return nil, err
 	}
 	databasePath := filepath.Join(temporary, "server.db")
@@ -454,6 +492,38 @@ func (m *MaintenanceManager) snapshotDatabase() (*backupSnapshot, error) {
 	return &backupSnapshot{database: databasePath, temporary: temporary}, nil
 }
 
+func (m *MaintenanceManager) newBackupTempDir(purpose string) (string, error) {
+	if m.paths == nil || strings.TrimSpace(m.paths.Cache) == "" {
+		return "", fmt.Errorf("cache directory is unavailable for backup temporary files")
+	}
+	tempRoot := filepath.Join(m.paths.Cache, "tmp")
+	if err := os.MkdirAll(tempRoot, 0700); err != nil {
+		return "", fmt.Errorf("create backup temporary directory %q: %w", tempRoot, err)
+	}
+	info, err := os.Lstat(tempRoot)
+	if err != nil {
+		return "", fmt.Errorf("inspect backup temporary directory %q: %w", tempRoot, err)
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("backup temporary path %q is not a directory", tempRoot)
+	}
+	if err := os.Chmod(tempRoot, 0700); err != nil {
+		return "", fmt.Errorf("protect backup temporary directory %q: %w", tempRoot, err)
+	}
+	name := "vidveil-backup-"
+	if purpose != "" {
+		name += purpose + "-"
+	}
+	temporary, err := os.MkdirTemp(tempRoot, name)
+	if err != nil {
+		return "", fmt.Errorf("create backup temporary directory under %q: %w", tempRoot, err)
+	}
+	if err := os.Chmod(temporary, 0700); err != nil {
+		return "", errors.Join(fmt.Errorf("protect backup temporary directory %q: %w", temporary, err), os.RemoveAll(temporary))
+	}
+	return temporary, nil
+}
+
 func (m *MaintenanceManager) snapshotForBackup() (*backupSnapshot, error) {
 	if m.appDB != nil && m.appDB.Driver() != database.DriverSQLite {
 		return &backupSnapshot{}, nil
@@ -470,6 +540,7 @@ func (m *MaintenanceManager) snapshotForBackup() (*backupSnapshot, error) {
 // server.backup.retention configuration.
 func (m *MaintenanceManager) BackupDailyFull(opts BackupOptions) error {
 	return m.withMaintenanceOperation(func() error {
+		m.syncFallbackBackupsBeforeWrite()
 		return m.backupDailyFull(opts)
 	})
 }
@@ -494,19 +565,26 @@ func (m *MaintenanceManager) backupDailyFull(opts BackupOptions) (retErr error) 
 }
 
 func (m *MaintenanceManager) runDailyBackup(opts BackupOptions, snapshot time.Time, dbSnapshot *backupSnapshot) error {
+	targetDir, err := m.chooseBackupDirectory()
+	if err != nil {
+		return err
+	}
+	if err := sweepBackupDirectory(targetDir); err != nil {
+		return fmt.Errorf("sweep backup directory %q: %w", targetDir, err)
+	}
 	extension := dailyBackupExtension(opts.Password)
-	fullOpts := dailyFullOptions(opts, snapshot, m.paths.Backup, extension)
-	hasIncremental, err := m.createDailyIncremental(opts, snapshot, extension, dbSnapshot)
+	fullOpts := dailyFullOptions(opts, snapshot, targetDir, extension)
+	hasIncremental, err := m.createDailyIncremental(opts, snapshot, extension, targetDir, dbSnapshot)
 	if err != nil {
 		return err
 	}
 	if err := m.backupWithDatabaseSnapshot(fullOpts, false, dbSnapshot); err != nil {
 		return fmt.Errorf("daily full backup failed: %w", err)
 	}
-	if err := m.applyRetentionWithOptions(opts.MaxBackups, opts.KeepWeekly, opts.KeepMonthly, opts.KeepYearly, opts.MaxTotalSize); err != nil {
+	if err := m.applyRetentionInDirectory(targetDir, opts.MaxBackups, opts.KeepWeekly, opts.KeepMonthly, opts.KeepYearly, opts.MaxTotalSize); err != nil {
 		fmt.Printf("Warning: failed to apply retention policy after verified backup pair: %v\n", err)
 	}
-	m.reportDailyIncremental(opts, extension, hasIncremental)
+	m.reportDailyIncremental(opts, extension, targetDir, hasIncremental)
 	return nil
 }
 
@@ -539,10 +617,10 @@ func dailyFullOptions(opts BackupOptions, snapshot time.Time, backupDir, extensi
 	}
 }
 
-func (m *MaintenanceManager) createDailyIncremental(opts BackupOptions, snapshot time.Time, extension string, dbSnapshot *backupSnapshot) (bool, error) {
-	baseInfo, baseManifest, baseErr := m.latestFullManifest(opts.Password)
+func (m *MaintenanceManager) createDailyIncremental(opts BackupOptions, snapshot time.Time, extension, targetDir string, dbSnapshot *backupSnapshot) (bool, error) {
+	baseInfo, baseManifest, baseErr := m.latestFullManifestInDirectory(opts.Password, targetDir)
 	if baseErr == nil {
-		dailyOpts := dailyIncrementalOptions(opts, snapshot, extension, m.paths.Backup, baseInfo, baseManifest)
+		dailyOpts := dailyIncrementalOptions(opts, snapshot, extension, targetDir, baseInfo, baseManifest)
 		if err := m.backupWithDatabaseSnapshot(dailyOpts, false, dbSnapshot); err != nil {
 			return false, fmt.Errorf("daily incremental backup failed: %w", err)
 		}
@@ -585,8 +663,8 @@ func (m *MaintenanceManager) reportSkippedDailyIncremental(baseErr error, passwo
 	fmt.Printf("Warning: skipping daily incremental because the previous full is corrupt or unavailable: %v\n", errors.Join(baseErr, keyErr))
 }
 
-func (m *MaintenanceManager) reportDailyIncremental(opts BackupOptions, extension string, created bool) {
-	filename := filepath.Join(m.paths.Backup, fmt.Sprintf("vidveil-daily%s", extension))
+func (m *MaintenanceManager) reportDailyIncremental(opts BackupOptions, extension, backupDir string, created bool) {
+	filename := filepath.Join(backupDir, fmt.Sprintf("vidveil-daily%s", extension))
 	var size int64
 	if created {
 		if info, err := os.Stat(filename); err == nil {
@@ -667,11 +745,22 @@ func validBackupKeyID(value []byte) bool {
 	return true
 }
 
-func (m *MaintenanceManager) latestFullManifest(password string) (BackupInfo, *BackupManifest, error) {
+func (m *MaintenanceManager) latestFullManifestInDirectory(password, directory string) (BackupInfo, *BackupManifest, error) {
 	backups, err := m.ListBackups()
 	if err != nil {
 		return BackupInfo{}, nil, err
 	}
+	filtered := backups[:0]
+	for _, backup := range backups {
+		if sameBackupDirectory(filepath.Dir(backup.Path), directory) {
+			filtered = append(filtered, backup)
+		}
+	}
+	return m.latestFullManifestInBackups(filtered, password)
+}
+
+func (m *MaintenanceManager) latestFullManifestInBackups(backups []BackupInfo, password string) (BackupInfo, *BackupManifest, error) {
+	sort.Slice(backups, func(i, j int) bool { return backupInfoNewer(backups[i], backups[j]) })
 	for _, backup := range backups {
 		if !strings.HasPrefix(backup.Filename, "vidveil_backup_") {
 			continue
@@ -827,36 +916,56 @@ func backupHeaderBaseName(data []byte) (string, error) {
 }
 
 func (m *MaintenanceManager) combineIncrementalRestore(backupFile, password, tempDir string, incremental *restoreArchive) error {
+	base, err := m.readIncrementalBaseArchive(backupFile, password, tempDir, incremental)
+	if err != nil {
+		return err
+	}
+	combined, err := mergeIncrementalRestoreFiles(base.files, incremental)
+	if err != nil {
+		return err
+	}
+	if err := validateCombinedRestoreFiles(combined, m.limits); err != nil {
+		return err
+	}
+	incremental.files = combined
+	return nil
+}
+
+func (m *MaintenanceManager) readIncrementalBaseArchive(backupFile, password, tempDir string, incremental *restoreArchive) (*restoreArchive, error) {
 	baseName := incremental.manifest.BaseBackup
 	if baseName == "" || filepath.Base(baseName) != baseName || baseName == "." || baseName == ".." || strings.ContainsAny(baseName, `/\\`) {
-		return fmt.Errorf("ERR_BASE_CORRUPT: invalid base backup filename")
+		return nil, fmt.Errorf("ERR_BASE_CORRUPT: invalid base backup filename")
 	}
 	basePath := filepath.Join(filepath.Dir(backupFile), baseName)
 	baseData, err := readBackupArchiveLimited(basePath, m.limits.MaxArchiveBytes)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return fmt.Errorf("ERR_BASE_MISSING: cannot read base backup %q: %w", baseName, err)
+			return nil, fmt.Errorf("ERR_BASE_MISSING: cannot read base backup %q: %w", baseName, err)
 		}
-		return fmt.Errorf("ERR_BASE_CORRUPT: cannot read base backup %q: %w", baseName, err)
+		return nil, fmt.Errorf("ERR_BASE_CORRUPT: cannot read base backup %q: %w", baseName, err)
 	}
 	if strings.HasSuffix(baseName, ".enc") {
 		if password == "" {
-			return fmt.Errorf("ERR_BASE_CORRUPT: encrypted base requires the incremental password")
+			return nil, fmt.Errorf("ERR_BASE_CORRUPT: encrypted base requires the incremental password")
 		}
 		baseData, err = m.decryptBackup(baseData, password)
 		if err != nil {
-			return fmt.Errorf("ERR_BASE_CORRUPT: cannot decrypt base backup: %w", err)
+			return nil, fmt.Errorf("ERR_BASE_CORRUPT: cannot decrypt base backup: %w", err)
 		}
 	}
 	base, err := loadRestoreArchiveToTemp(baseData, tempDir, m.limits)
 	if err != nil {
-		return fmt.Errorf("ERR_BASE_CORRUPT: cannot read base archive: %w", err)
+		return nil, fmt.Errorf("ERR_BASE_CORRUPT: cannot read base archive: %w", err)
 	}
 	if base.manifest.Type != "full" || validateBackupManifest(base.manifest, base.records) != nil || base.manifest.SHA256 != incremental.manifest.BaseSHA256 {
-		return fmt.Errorf("ERR_BASE_CORRUPT: base manifest checksum does not match incremental")
+		return nil, fmt.Errorf("ERR_BASE_CORRUPT: base manifest checksum does not match incremental")
 	}
-	merged := make(map[string]restoreFileEntry, len(base.files)+len(incremental.files))
-	for _, file := range base.files {
+	return base, nil
+}
+
+func mergeIncrementalRestoreFiles(baseFiles []restoreFileEntry, incremental *restoreArchive) ([]restoreFileEntry, error) {
+	merged := make(map[string]restoreFileEntry, len(baseFiles)+len(incremental.files))
+	for _, file := range baseFiles {
 		merged[file.name] = file
 	}
 	for _, file := range incremental.files {
@@ -864,7 +973,7 @@ func (m *MaintenanceManager) combineIncrementalRestore(backupFile, password, tem
 	}
 	for _, deleted := range incremental.manifest.Deleted {
 		if err := validateArchiveEntryName(deleted); err != nil {
-			return fmt.Errorf("ERR_BASE_CORRUPT: invalid deleted path %q", deleted)
+			return nil, fmt.Errorf("ERR_BASE_CORRUPT: invalid deleted path %q", deleted)
 		}
 		delete(merged, deleted)
 	}
@@ -873,8 +982,42 @@ func (m *MaintenanceManager) combineIncrementalRestore(backupFile, password, tem
 		combined = append(combined, file)
 	}
 	sort.Slice(combined, func(i, j int) bool { return combined[i].name < combined[j].name })
-	incremental.files = combined
+	return combined, nil
+}
+
+func validateCombinedRestoreFiles(files []restoreFileEntry, limits RestoreLimits) error {
+	if len(files) > limits.MaxFiles {
+		return fmt.Errorf("restore archive exceeds max_files of %d after combining base and incremental", limits.MaxFiles)
+	}
+	var expanded uint64
+	for _, file := range files {
+		if len(file.name) > limits.MaxPathLength {
+			return fmt.Errorf("restore entry path exceeds max_path_length of %d bytes after combining base and incremental", limits.MaxPathLength)
+		}
+		size, err := combinedRestoreEntrySize(file)
+		if err != nil {
+			return err
+		}
+		if size > limits.MaxExpandedBytes-expanded {
+			return fmt.Errorf("restore archive exceeds max_expanded_size of %d bytes after combining base and incremental", limits.MaxExpandedBytes)
+		}
+		expanded += size
+	}
 	return nil
+}
+
+func combinedRestoreEntrySize(file restoreFileEntry) (uint64, error) {
+	if file.contentPath == "" {
+		return uint64(len(file.content)), nil
+	}
+	info, err := os.Stat(file.contentPath)
+	if err != nil {
+		return 0, fmt.Errorf("inspect combined restore entry %q: %w", file.name, err)
+	}
+	if info.Size() < 0 {
+		return 0, fmt.Errorf("combined restore entry %q has a negative size", file.name)
+	}
+	return uint64(info.Size()), nil
 }
 
 func readBackupArchiveLimited(path string, maxBytes uint64) (data []byte, retErr error) {
@@ -910,6 +1053,7 @@ func readBackupArchiveLimited(path string, maxBytes uint64) (data []byte, retErr
 // BackupWithOptions creates a backup with full options per AI.md PART 21
 func (m *MaintenanceManager) BackupWithOptions(opts BackupOptions) error {
 	return m.withMaintenanceOperation(func() error {
+		m.syncFallbackBackupsBeforeWrite()
 		return m.backupWithOptions(opts, true)
 	})
 }
@@ -935,18 +1079,335 @@ func (m *MaintenanceManager) backupWithOptions(opts BackupOptions, applyRetentio
 }
 
 func (m *MaintenanceManager) prepareBackupTarget(opts BackupOptions) (string, string, error) {
-	backupFile, err := backupTargetFilename(opts, m.paths.Backup)
+	backupDir, err := m.chooseBackupDirectory()
 	if err != nil {
 		return "", "", err
 	}
-	backupDir := filepath.Dir(backupFile)
-	if err := os.MkdirAll(backupDir, 0755); err != nil {
-		return "", "", fmt.Errorf("failed to create backup directory: %w", err)
+	if err := sweepBackupDirectory(backupDir); err != nil {
+		return "", "", fmt.Errorf("sweep backup directory %q: %w", backupDir, err)
 	}
-	if err := m.checkBackupTargetSpace(backupDir); err != nil {
+	if strings.TrimSpace(opts.Filename) != "" && sameBackupDirectory(filepath.Dir(opts.Filename), m.paths.Backup) {
+		opts.Filename = filepath.Join(backupDir, filepath.Base(opts.Filename))
+	}
+	backupFile, err := backupTargetFilename(opts, backupDir)
+	if err != nil {
 		return "", "", err
 	}
-	return backupFile, backupDir, nil
+	finalDir := filepath.Dir(backupFile)
+	if err := m.checkBackupTargetSpace(finalDir); err != nil {
+		return "", "", err
+	}
+	return backupFile, finalDir, nil
+}
+
+func (m *MaintenanceManager) backupStatePath() string {
+	return filepath.Join(m.paths.Data, "backup.state")
+}
+
+func (m *MaintenanceManager) fallbackBackupDir() string { return filepath.Join(m.paths.Data, "backup") }
+
+func (m *MaintenanceManager) readBackupDirectoryState() backupDirectoryState {
+	var state backupDirectoryState
+	data, err := os.ReadFile(m.backupStatePath())
+	if err == nil {
+		_ = json.Unmarshal(data, &state)
+	}
+	return state
+}
+
+func (m *MaintenanceManager) writeBackupDirectoryState(state backupDirectoryState) error {
+	if err := os.MkdirAll(m.paths.Data, 0750); err != nil {
+		return fmt.Errorf("create backup state directory %q: %w", m.paths.Data, err)
+	}
+	data, err := json.Marshal(state)
+	if err != nil {
+		return fmt.Errorf("encode backup directory state: %w", err)
+	}
+	temporary, err := os.CreateTemp(m.paths.Data, ".backup.state-*.tmp")
+	if err != nil {
+		return fmt.Errorf("stage backup directory state: %w", err)
+	}
+	tempPath := temporary.Name()
+	defer os.Remove(tempPath)
+	if err := temporary.Chmod(0600); err != nil {
+		_ = temporary.Close()
+		return err
+	}
+	if _, err := temporary.Write(append(data, '\n')); err != nil {
+		_ = temporary.Close()
+		return err
+	}
+	if err := temporary.Sync(); err != nil {
+		_ = temporary.Close()
+		return err
+	}
+	if err := temporary.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tempPath, m.backupStatePath()); err != nil {
+		return fmt.Errorf("replace backup directory state: %w", err)
+	}
+	return nil
+}
+
+func (m *MaintenanceManager) resolvedPrimaryBackupDir() string {
+	primary := filepath.Clean(m.paths.Backup)
+	if m.backupDirExplicit || os.Getenv("BACKUP_DIR") != "" {
+		return primary
+	}
+	state := m.readBackupDirectoryState()
+	defaultDir := projectpath.GetDefaultBackupDir(projectpath.IsPrivilegedMode())
+	if state.PrimaryDir != "" && (sameBackupDirectory(primary, defaultDir) || sameBackupDirectory(primary, m.fallbackBackupDir())) {
+		return filepath.Clean(state.PrimaryDir)
+	}
+	return primary
+}
+
+func (m *MaintenanceManager) backupDirAvailable(dir string, requireMarker bool) error {
+	result := make(chan error, 1)
+	go func() { result <- m.probeBackupDir(dir, requireMarker) }()
+	select {
+	case err := <-result:
+		return err
+	case <-time.After(30 * time.Second):
+		return fmt.Errorf("backup directory probe timed out after 30 seconds")
+	}
+}
+
+func (m *MaintenanceManager) probeBackupDir(dir string, requireMarker bool) error {
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return fmt.Errorf("create directory: %w", err)
+	}
+	if requireMarker {
+		marker := filepath.Join(dir, ".vidveil-backup")
+		if _, err := os.Stat(marker); err != nil {
+			return fmt.Errorf("required mount marker %q is unavailable: %w", marker, err)
+		}
+	}
+	probe, err := os.CreateTemp(dir, ".vidveil-backup-probe-*")
+	if err != nil {
+		return fmt.Errorf("write probe failed: %w", err)
+	}
+	probePath := probe.Name()
+	if err := probe.Close(); err != nil {
+		_ = os.Remove(probePath)
+		return fmt.Errorf("close write probe: %w", err)
+	}
+	if err := os.Remove(probePath); err != nil {
+		return fmt.Errorf("remove write probe: %w", err)
+	}
+	return nil
+}
+
+func (m *MaintenanceManager) chooseBackupDirectory() (string, error) {
+	primary, fallback := m.resolvedPrimaryBackupDir(), m.fallbackBackupDir()
+	runningUID := "unknown"
+	if current, err := user.Current(); err == nil {
+		runningUID = current.Uid
+	}
+	if sameBackupDirectory(primary, fallback) {
+		if err := m.backupDirAvailable(fallback, false); err != nil {
+			return "", fmt.Errorf("backup directory %q unavailable (running uid=%s): %w", fallback, runningUID, err)
+		}
+		return fallback, nil
+	}
+	state := m.readBackupDirectoryState()
+	primaryWasUsed := false
+	for _, used := range state.WrittenDirs {
+		if sameBackupDirectory(used, primary) {
+			primaryWasUsed = true
+			break
+		}
+	}
+	if primaryErr := m.backupDirAvailable(primary, primaryWasUsed); primaryErr == nil {
+		if !primaryWasUsed {
+			marker := filepath.Join(primary, ".vidveil-backup")
+			if _, err := os.Stat(marker); os.IsNotExist(err) {
+				if writeErr := os.WriteFile(marker, []byte("vidveil backup mount\n"), 0600); writeErr != nil {
+					fmt.Printf("Warning: create backup mount marker %s failed: %v\n", marker, writeErr)
+				}
+			}
+		}
+		if err := m.syncFallbackBackupsToPrimary(primary); err != nil {
+			fmt.Printf("Warning: backup fallback sync from %s to %s failed: %v\n", fallback, primary, err)
+		}
+		return primary, nil
+	} else if fallbackErr := m.backupDirAvailable(fallback, false); fallbackErr != nil {
+		return "", fmt.Errorf("neither backup directory is available: primary %q: %v; fallback %q: %v; running uid=%s", primary, primaryErr, fallback, fallbackErr, runningUID)
+	} else {
+		fmt.Printf("Warning: backup directory %s is unavailable; writing to fallback %s\n", primary, fallback)
+		return fallback, nil
+	}
+}
+
+// SyncFallbackBackups is called at startup and by each disk_check run.
+func (m *MaintenanceManager) SyncFallbackBackups() error {
+	return m.withMaintenanceOperation(func() error {
+		return m.syncFallbackBackups()
+	})
+}
+
+func (m *MaintenanceManager) syncFallbackBackups() error {
+	primary := m.resolvedPrimaryBackupDir()
+	if sameBackupDirectory(primary, m.fallbackBackupDir()) {
+		return nil
+	}
+	state := m.readBackupDirectoryState()
+	primaryWasUsed := false
+	for _, used := range state.WrittenDirs {
+		if sameBackupDirectory(used, primary) {
+			primaryWasUsed = true
+			break
+		}
+	}
+	if err := m.backupDirAvailable(primary, primaryWasUsed); err != nil {
+		return err
+	}
+	return m.syncFallbackBackupsToPrimary(primary)
+}
+
+func (m *MaintenanceManager) syncFallbackBackupsBeforeWrite() {
+	err := m.syncFallbackBackups()
+	if err == nil {
+		return
+	}
+	primary, fallback := m.resolvedPrimaryBackupDir(), m.fallbackBackupDir()
+	if m.logger != nil {
+		m.logger.Warn("backup fallback sync deferred", map[string]interface{}{"primary": primary, "fallback": fallback, "error": err.Error()})
+		return
+	}
+	log.Printf("WARN: backup fallback sync deferred; primary=%s fallback=%s error=%v", primary, fallback, err)
+}
+
+func (m *MaintenanceManager) syncFallbackBackupsToPrimary(primary string) error {
+	fallback := m.fallbackBackupDir()
+	entries, err := os.ReadDir(fallback)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read fallback backup directory %q: %w", fallback, err)
+	}
+	sort.SliceStable(entries, func(i, j int) bool {
+		left, right := isRollingIncremental(entries[i].Name()), isRollingIncremental(entries[j].Name())
+		if left != right {
+			return !left
+		}
+		return entries[i].Name() < entries[j].Name()
+	})
+	var failures []error
+	for _, entry := range entries {
+		if entry.IsDir() || !isManagedBackupArchive(entry.Name()) {
+			continue
+		}
+		source, destination := filepath.Join(fallback, entry.Name()), filepath.Join(primary, entry.Name())
+		sourceInfo, statErr := os.Stat(source)
+		if statErr != nil {
+			failures = append(failures, fmt.Errorf("inspect fallback backup %q: %w", source, statErr))
+			continue
+		}
+		if destinationInfo, destErr := os.Stat(destination); destErr == nil && !sourceInfo.ModTime().After(destinationInfo.ModTime()) {
+			if removeErr := os.Remove(source); removeErr != nil {
+				failures = append(failures, fmt.Errorf("remove synced fallback backup %q: %w", source, removeErr))
+			}
+			continue
+		}
+		if err := m.copyVerifiedBackup(source, destination); err != nil {
+			failures = append(failures, err)
+			continue
+		}
+		if err := os.Remove(source); err != nil {
+			failures = append(failures, fmt.Errorf("remove synced fallback backup %q: %w", source, err))
+		}
+	}
+	return errors.Join(failures...)
+}
+
+func (m *MaintenanceManager) copyVerifiedBackup(source, destination string) error {
+	input, err := os.Open(source)
+	if err != nil {
+		return fmt.Errorf("open fallback backup %q: %w", source, err)
+	}
+	defer input.Close()
+	info, err := input.Stat()
+	if err != nil {
+		return fmt.Errorf("inspect fallback backup %q: %w", source, err)
+	}
+	if existing, statErr := os.Stat(destination); statErr == nil && !info.ModTime().After(existing.ModTime()) {
+		return nil
+	}
+	temporary, err := os.CreateTemp(filepath.Dir(destination), ".vidveil-backup-sync-*.tmp")
+	if err != nil {
+		return fmt.Errorf("stage fallback backup %q: %w", source, err)
+	}
+	tempPath := temporary.Name()
+	defer os.Remove(tempPath)
+	if err := temporary.Chmod(0600); err != nil {
+		_ = temporary.Close()
+		return err
+	}
+	if err := copyBackupToTemporaryFile(temporary, input, source); err != nil {
+		return err
+	}
+	if err := os.Chtimes(tempPath, info.ModTime(), info.ModTime()); err != nil {
+		return err
+	}
+	if err := os.Rename(tempPath, destination); err != nil {
+		return fmt.Errorf("install synced backup %q: %w", destination, err)
+	}
+	return nil
+}
+
+func copyBackupToTemporaryFile(temporary *os.File, input *os.File, source string) error {
+	hashCopy := sha256.New()
+	if _, err := io.Copy(io.MultiWriter(temporary, hashCopy), input); err != nil {
+		_ = temporary.Close()
+		return fmt.Errorf("copy fallback backup %q: %w", source, err)
+	}
+	if err := temporary.Sync(); err != nil {
+		_ = temporary.Close()
+		return err
+	}
+	if err := temporary.Close(); err != nil {
+		return err
+	}
+	if err := verifyBackupSourceHash(input, hashCopy.Sum(nil), source); err != nil {
+		return err
+	}
+	return nil
+}
+
+func verifyBackupSourceHash(input *os.File, copiedHash []byte, source string) error {
+	hashSource := sha256.New()
+	if _, err := input.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	if _, err := io.Copy(hashSource, input); err != nil {
+		return err
+	}
+	if !bytes.Equal(copiedHash, hashSource.Sum(nil)) {
+		return fmt.Errorf("fallback backup checksum mismatch for %q", source)
+	}
+	return nil
+}
+
+func sweepBackupDirectory(backupDir string) error {
+	entries, err := os.ReadDir(backupDir)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var failures []error
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".vidveil-backup-") && strings.HasSuffix(entry.Name(), ".tmp") && entry.Type().IsRegular() {
+			if err := os.Remove(filepath.Join(backupDir, entry.Name())); err != nil {
+				failures = append(failures, fmt.Errorf("remove incomplete backup %q: %w", entry.Name(), err))
+			}
+		}
+	}
+	return errors.Join(failures...)
 }
 
 func backupTargetFilename(opts BackupOptions, backupDirectory string) (string, error) {
@@ -1001,6 +1462,9 @@ type backupArchiveBuilder struct {
 }
 
 func (m *MaintenanceManager) backupWithDatabaseSnapshot(opts BackupOptions, applyRetention bool, dbSnapshot *backupSnapshot) error {
+	if opts.Password == "" {
+		m.CheckBackupEncryptionConfiguration("")
+	}
 	if opts.Password != strings.TrimSpace(opts.Password) {
 		return ErrBackupPasswordWhitespace
 	}
@@ -1092,18 +1556,34 @@ func (b *backupArchiveBuilder) resolveReferencedTLSFiles() error {
 }
 
 func (b *backupArchiveBuilder) addConfigFiles(secretData []byte) error {
-	configExcludes := []string{b.manager.paths.SSL, b.manager.databaseCachePath}
-	for _, file := range b.syslogTLSFiles {
-		if strings.HasPrefix(file.archivePath, "config/") {
-			configExcludes = append(configExcludes, file.sourcePath)
+	configFiles := []struct {
+		relativePath string
+		required     bool
+	}{
+		{relativePath: "server.yml", required: true},
+		{relativePath: "secrets.yml"},
+		{relativePath: filepath.Join("security", "pgp.pub.asc")},
+		{relativePath: filepath.Join("security", "pgp.priv.asc.enc")},
+		{relativePath: filepath.Join("security", "keyservers.state")},
+	}
+	for _, file := range configFiles {
+		sourcePath := filepath.Join(b.manager.paths.Config, file.relativePath)
+		archivePath := filepath.ToSlash(filepath.Join("config", file.relativePath))
+		if err := b.addSelectedConfigFile(sourcePath, archivePath, file.required); err != nil {
+			return fmt.Errorf("failed to backup config file %s: %w", sourcePath, err)
 		}
 	}
-	files, current, err := b.manager.addDirToTar(b.tarWriter, b.manager.paths.Config, "config", b.contentHash, b.options.BaseFiles, configExcludes...)
-	if err != nil {
-		return fmt.Errorf("failed to backup config: %w", err)
+	configExcludes := []string{b.manager.paths.SSL, b.manager.databaseCachePath}
+	for _, file := range b.referencedTLSFiles {
+		configExcludes = append(configExcludes, file.sourcePath)
 	}
-	b.manifestFiles = append(b.manifestFiles, files...)
-	b.currentFiles = append(b.currentFiles, current...)
+	configDirs := []string{"server.d", "template"}
+	for _, name := range configDirs {
+		sourcePath := filepath.Join(b.manager.paths.Config, name)
+		if err := b.addSelectedConfigDirectory(sourcePath, filepath.ToSlash(filepath.Join("config", name)), configExcludes...); err != nil {
+			return fmt.Errorf("failed to backup config directory %s: %w", sourcePath, err)
+		}
+	}
 	b.contents = append(b.contents, "config/")
 	secretFile, secretRecord, err := addBytesToTar(b.tarWriter, "app_secrets.json", secretData, b.options.BaseFiles, b.contentHash)
 	if err != nil {
@@ -1117,6 +1597,64 @@ func (b *backupArchiveBuilder) addConfigFiles(secretData []byte) error {
 	return nil
 }
 
+func (b *backupArchiveBuilder) addSelectedConfigFile(sourcePath, archivePath string, required bool) error {
+	info, err := os.Lstat(sourcePath)
+	if errors.Is(err, os.ErrNotExist) && !required {
+		return nil
+	}
+	if err != nil {
+		if os.IsPermission(err) {
+			return selectedInputPermissionError(sourcePath, err)
+		}
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("selected config file is not a regular file (mode %s)", info.Mode().Perm())
+	}
+	entry, err := prepareBackupEntry(sourcePath, archivePath, "config", strings.TrimPrefix(archivePath, "config/"), info, b.options.BaseFiles)
+	if err != nil {
+		if os.IsPermission(err) {
+			return selectedInputPermissionError(sourcePath, err)
+		}
+		return err
+	}
+	archived, written, err := writeBackupEntry(b.tarWriter, sourcePath, info, entry, b.contentHash)
+	if err != nil {
+		if os.IsPermission(err) {
+			return selectedInputPermissionError(sourcePath, err)
+		}
+		return err
+	}
+	b.currentFiles = append(b.currentFiles, entry.file)
+	if written {
+		b.manifestFiles = append(b.manifestFiles, archived)
+	}
+	return nil
+}
+
+func (b *backupArchiveBuilder) addSelectedConfigDirectory(sourcePath, archivePath string, excluded ...string) error {
+	info, err := os.Lstat(sourcePath)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		if os.IsPermission(err) {
+			return selectedInputPermissionError(sourcePath, err)
+		}
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("selected config path is not a directory (mode %s)", info.Mode().Perm())
+	}
+	files, current, err := b.manager.addDirToTar(b.tarWriter, sourcePath, archivePath, b.contentHash, b.options.BaseFiles, excluded...)
+	if err != nil {
+		return err
+	}
+	b.manifestFiles = append(b.manifestFiles, files...)
+	b.currentFiles = append(b.currentFiles, current...)
+	return nil
+}
+
 func (b *backupArchiveBuilder) addDataFiles(snapshot *backupSnapshot) error {
 	if b.options.IncludeData {
 		databaseSource := filepath.Join(b.manager.paths.Data, "db", "server.db")
@@ -1127,6 +1665,24 @@ func (b *backupArchiveBuilder) addDataFiles(snapshot *backupSnapshot) error {
 		b.manifestFiles = append(b.manifestFiles, files...)
 		b.currentFiles = append(b.currentFiles, current...)
 		b.contents = append(b.contents, "data/")
+	} else {
+		assetsDir := filepath.Join(b.manager.paths.Data, "assets")
+		info, err := os.Lstat(assetsDir)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("inspect selected data assets directory %q: %w", assetsDir, err)
+		}
+		if err == nil {
+			if !info.IsDir() {
+				return fmt.Errorf("selected data assets path %q is not a directory", assetsDir)
+			}
+			files, current, err := b.manager.addDirToTar(b.tarWriter, assetsDir, "data/assets", b.contentHash, b.options.BaseFiles)
+			if err != nil {
+				return fmt.Errorf("failed to backup data assets: %w", err)
+			}
+			b.manifestFiles = append(b.manifestFiles, files...)
+			b.currentFiles = append(b.currentFiles, current...)
+			b.contents = append(b.contents, "data/assets/")
+		}
 	}
 	if snapshot == nil || snapshot.database == "" {
 		return nil
@@ -1294,14 +1850,34 @@ func (m *MaintenanceManager) recordBackupCreated(backupDir, backupFile string, f
 		"filename": filepath.Base(backupFile), "size": len(finalData),
 		"encrypted": opts.Password != "", "verified": true,
 	})
-	if !applyRetention || !sameBackupDirectory(backupDir, m.paths.Backup) {
+	m.backupStateMu.Lock()
+	state := m.readBackupDirectoryState()
+	primary := m.resolvedPrimaryBackupDir()
+	if state.PrimaryDir == "" {
+		state.PrimaryDir = primary
+	}
+	found := false
+	for _, used := range state.WrittenDirs {
+		if sameBackupDirectory(used, backupDir) {
+			found = true
+			break
+		}
+	}
+	if !found {
+		state.WrittenDirs = append(state.WrittenDirs, backupDir)
+	}
+	if err := m.writeBackupDirectoryState(state); err != nil {
+		fmt.Printf("Warning: failed to persist backup directory state: %v\n", err)
+	}
+	m.backupStateMu.Unlock()
+	if !applyRetention {
 		return
 	}
 	maxBackups := opts.MaxBackups
 	if maxBackups == 0 {
 		maxBackups = 1
 	}
-	if err := m.applyRetentionWithOptions(maxBackups, opts.KeepWeekly, opts.KeepMonthly, opts.KeepYearly, opts.MaxTotalSize); err != nil {
+	if err := m.applyRetentionInDirectory(backupDir, maxBackups, opts.KeepWeekly, opts.KeepMonthly, opts.KeepYearly, opts.MaxTotalSize); err != nil {
 		fmt.Printf("Warning: failed to apply retention policy after verified backup: %v\n", err)
 	}
 }
@@ -1350,15 +1926,20 @@ func (m *MaintenanceManager) CleanupDiskPressure(retention config.BackupRetentio
 			failures = append(failures, fmt.Errorf("clean expired temporary files: %w", err))
 		}
 
-		backupBytesBefore, _ := directoryRegularFileBytes(m.paths.Backup)
+		backupTargetDir, targetErr := m.chooseBackupDirectory()
+		if targetErr != nil {
+			failures = append(failures, fmt.Errorf("resolve backup directory during disk cleanup: %w", targetErr))
+			return errors.Join(failures...)
+		}
+		backupBytesBefore, _ := directoryRegularFileBytes(backupTargetDir)
 		maxBackups := retention.MaxBackups
 		if maxBackups < 1 {
 			maxBackups = 1
 		}
-		if err := m.applyRetentionWithOptions(maxBackups, retention.KeepWeekly, retention.KeepMonthly, retention.KeepYearly, retention.MaxTotalSize); err != nil {
+		if err := m.applyRetentionInDirectory(backupTargetDir, maxBackups, retention.KeepWeekly, retention.KeepMonthly, retention.KeepYearly, retention.MaxTotalSize); err != nil {
 			failures = append(failures, fmt.Errorf("apply backup retention during disk cleanup: %w", err))
 		} else {
-			backupBytesAfter, _ := directoryRegularFileBytes(m.paths.Backup)
+			backupBytesAfter, _ := directoryRegularFileBytes(backupTargetDir)
 			if backupBytesBefore > backupBytesAfter {
 				freed += backupBytesBefore - backupBytesAfter
 			}
@@ -1473,9 +2054,7 @@ func (m *MaintenanceManager) checkDiskSpace(backupDir string) error {
 
 	backups, err := m.ListBackups()
 	if err == nil && len(backups) > 0 {
-		sort.Slice(backups, func(i, j int) bool {
-			return backups[i].Modified.After(backups[j].Modified)
-		})
+		sort.Slice(backups, func(i, j int) bool { return backupInfoNewer(backups[i], backups[j]) })
 		mostRecentSize := uint64(backups[0].Size)
 		if mostRecentSize > 0 && free < 2*mostRecentSize {
 			return fmt.Errorf("free space (%s) is less than 2x most recent backup size (%s), aborting backup",
@@ -1607,9 +2186,9 @@ func (m *MaintenanceManager) verifyBackup(backupFile, expectedChecksum, password
 	if err != nil {
 		return err
 	}
-	tmpDir, err := projectpath.NewProjectRunDir("backup-verify")
+	tmpDir, err := m.newBackupTempDir("verify")
 	if err != nil {
-		return fmt.Errorf("failed to create temp dir: %w", err)
+		return fmt.Errorf("failed to create backup verification directory: %w", err)
 	}
 	defer func() {
 		if err := os.RemoveAll(tmpDir); err != nil {
@@ -1852,7 +2431,7 @@ func (m *MaintenanceManager) loadBackupTestArchive(backupFile, password string) 
 			return "", nil, fmt.Errorf("password_mismatch: decrypt backup: %w", err)
 		}
 	}
-	tempDir, err := projectpath.NewProjectRunDir("backup-test")
+	tempDir, err := m.newBackupTempDir("test")
 	if err != nil {
 		return "", nil, fmt.Errorf("create backup test temporary directory: %w", err)
 	}
@@ -1998,6 +2577,10 @@ func (m *MaintenanceManager) applyRetention(maxBackups int) error {
 // applyRetentionWithOptions removes old backups per AI.md PART 21 retention policy
 // Priority order: yearly > monthly > weekly > daily, followed by max_total_size pruning.
 func (m *MaintenanceManager) applyRetentionWithOptions(maxBackups, keepWeekly, keepMonthly, keepYearly int, maxTotalSize string) error {
+	return m.applyRetentionInDirectory("", maxBackups, keepWeekly, keepMonthly, keepYearly, maxTotalSize)
+}
+
+func (m *MaintenanceManager) applyRetentionInDirectory(directory string, maxBackups, keepWeekly, keepMonthly, keepYearly int, maxTotalSize string) error {
 	if maxBackups <= 0 {
 		maxBackups = 1
 	}
@@ -2005,10 +2588,17 @@ func (m *MaintenanceManager) applyRetentionWithOptions(maxBackups, keepWeekly, k
 	if err != nil {
 		return err
 	}
+	if directory != "" {
+		filtered := allBackups[:0]
+		for _, backup := range allBackups {
+			if sameBackupDirectory(filepath.Dir(backup.Path), directory) {
+				filtered = append(filtered, backup)
+			}
+		}
+		allBackups = filtered
+	}
 	backups := sortableFullBackups(allBackups)
-	sort.Slice(backups, func(i, j int) bool {
-		return backups[i].Modified.After(backups[j].Modified)
-	})
+	sort.Slice(backups, func(i, j int) bool { return backupInfoNewer(backups[i], backups[j]) })
 	keep := selectRetentionBackups(backups, maxBackups, keepWeekly, keepMonthly, keepYearly)
 	deleted := m.deleteUnretainedBackups(backups, keep, protectedBackupBases(allBackups))
 	if len(deleted) > 0 {
@@ -2016,7 +2606,7 @@ func (m *MaintenanceManager) applyRetentionWithOptions(maxBackups, keepWeekly, k
 			"deleted_files": deleted, "reason": "retention_policy", "remaining": len(keep),
 		})
 	}
-	if err := m.enforceMaxTotalSize(maxTotalSize, protectedBackupBases(allBackups)); err != nil {
+	if err := m.enforceMaxTotalSize(maxTotalSize, protectedBackupBases(allBackups), directory); err != nil {
 		fmt.Printf("Warning: failed to enforce max_total_size: %v\n", err)
 	}
 	return nil
@@ -2032,6 +2622,30 @@ func sortableFullBackups(backups []BackupInfo) []BackupInfo {
 	return fullBackups
 }
 
+func backupFilenameDate(filename string) (time.Time, bool) {
+	base := strings.TrimSuffix(strings.TrimSuffix(filename, ".enc"), ".tar.gz")
+	marker := projectpath.ProjectName + "_backup_"
+	index := strings.Index(base, marker)
+	if index < 0 {
+		return time.Time{}, false
+	}
+	value := base[index+len(marker):]
+	if len(value) < len("2006-01-02") {
+		return time.Time{}, false
+	}
+	date, err := time.Parse("2006-01-02", value[:len("2006-01-02")])
+	return date, err == nil
+}
+
+func backupInfoNewer(first, second BackupInfo) bool {
+	firstDate, firstOK := backupFilenameDate(first.Filename)
+	secondDate, secondOK := backupFilenameDate(second.Filename)
+	if firstOK && secondOK && !firstDate.Equal(secondDate) {
+		return firstDate.After(secondDate)
+	}
+	return first.Modified.After(second.Modified)
+}
+
 func selectRetentionBackups(backups []BackupInfo, maxBackups, keepWeekly, keepMonthly, keepYearly int) map[int]string {
 	keep := make(map[int]string)
 	markYearlyBackups(backups, keepYearly, keep)
@@ -2044,7 +2658,8 @@ func selectRetentionBackups(backups []BackupInfo, maxBackups, keepWeekly, keepMo
 func markYearlyBackups(backups []BackupInfo, limit int, keep map[int]string) {
 	count := 0
 	for index, backup := range backups {
-		if limit > 0 && count < limit && backup.Modified.Month() == time.January && backup.Modified.Day() == 1 {
+		date, ok := backupFilenameDate(backup.Filename)
+		if limit > 0 && count < limit && ok && date.Month() == time.January && date.Day() == 1 {
 			keep[index] = "yearly"
 			count++
 		}
@@ -2057,7 +2672,8 @@ func markMonthlyBackups(backups []BackupInfo, limit int, keep map[int]string) {
 		if _, retained := keep[index]; retained {
 			continue
 		}
-		if limit > 0 && count < limit && backup.Modified.Day() == 1 {
+		date, ok := backupFilenameDate(backup.Filename)
+		if limit > 0 && count < limit && ok && date.Day() == 1 {
 			keep[index] = "monthly"
 			count++
 		}
@@ -2070,7 +2686,8 @@ func markWeeklyBackups(backups []BackupInfo, limit int, keep map[int]string) {
 		if _, retained := keep[index]; retained {
 			continue
 		}
-		if limit > 0 && count < limit && backup.Modified.Weekday() == time.Sunday {
+		date, ok := backupFilenameDate(backup.Filename)
+		if limit > 0 && count < limit && ok && date.Weekday() == time.Sunday {
 			keep[index] = "weekly"
 			count++
 		}
@@ -2205,12 +2822,23 @@ func (m *MaintenanceManager) parseSizeString(s, path string) (bytesLimit uint64,
 }
 
 // enforceMaxTotalSize deletes oldest unprotected full/manual backups toward the configured target.
-func (m *MaintenanceManager) enforceMaxTotalSize(maxTotalSize string, protectedArgs ...map[string]bool) error {
+func (m *MaintenanceManager) enforceMaxTotalSize(maxTotalSize string, protectedArgs ...interface{}) error {
 	protected := map[string]bool{}
-	if len(protectedArgs) > 0 && protectedArgs[0] != nil {
-		protected = protectedArgs[0]
+	directory := ""
+	if len(protectedArgs) > 0 {
+		if value, ok := protectedArgs[0].(map[string]bool); ok && value != nil {
+			protected = value
+		}
 	}
-	limit, enabled, err := m.parseSizeString(maxTotalSize, m.paths.Backup)
+	if len(protectedArgs) > 1 {
+		if value, ok := protectedArgs[1].(string); ok {
+			directory = value
+		}
+	}
+	if directory == "" {
+		directory = m.resolvedPrimaryBackupDir()
+	}
+	limit, enabled, err := m.parseSizeString(maxTotalSize, directory)
 	if err != nil || !enabled || limit == 0 {
 		return err
 	}
@@ -2218,6 +2846,13 @@ func (m *MaintenanceManager) enforceMaxTotalSize(maxTotalSize string, protectedA
 	if err != nil {
 		return err
 	}
+	filtered := backups[:0]
+	for _, backup := range backups {
+		if sameBackupDirectory(filepath.Dir(backup.Path), directory) {
+			filtered = append(filtered, backup)
+		}
+	}
+	backups = filtered
 	if uint64(backupTotalSize(backups)) <= limit {
 		return nil
 	}
@@ -2239,7 +2874,7 @@ func backupTotalSize(backups []BackupInfo) int64 {
 }
 
 func (m *MaintenanceManager) deleteBackupsToSizeLimit(backups []BackupInfo, protected map[string]bool, limit uint64) []string {
-	sort.Slice(backups, func(i, j int) bool { return backups[i].Modified.Before(backups[j].Modified) })
+	sort.Slice(backups, func(i, j int) bool { return backupInfoNewer(backups[j], backups[i]) })
 	var total int64
 	for _, backup := range backups {
 		total += backup.Size
@@ -2312,7 +2947,7 @@ func (m *MaintenanceManager) restoreWithPassword(backupFile, password string) (r
 	if err != nil {
 		return err
 	}
-	tempDir, err := newRestoreTempDir()
+	tempDir, err := m.newBackupTempDir("restore")
 	if err != nil {
 		return err
 	}
@@ -2376,17 +3011,6 @@ func (m *MaintenanceManager) decryptRestoreBackup(data []byte, backupFile, passw
 		return nil, "", fmt.Errorf("decrypted backup archive exceeds configured maximum of %d bytes", m.limits.MaxArchiveBytes)
 	}
 	return data, headerBase, nil
-}
-
-func newRestoreTempDir() (string, error) {
-	tempDir, err := projectpath.NewProjectRunDir("restore-expanded")
-	if err != nil {
-		return "", fmt.Errorf("create restore temporary directory: %w", err)
-	}
-	if err := os.Chmod(tempDir, 0700); err != nil {
-		return "", errors.Join(fmt.Errorf("protect restore temporary directory: %w", err), os.RemoveAll(tempDir))
-	}
-	return tempDir, nil
 }
 
 func (m *MaintenanceManager) prepareRestoreArchive(backupFile, password string, data []byte, headerBase, tempDir string) (*restoreArchive, error) {
@@ -2872,8 +3496,7 @@ func (m *MaintenanceManager) fetchLatestReleaseContext(ctx context.Context) (*Gi
 func matchesBranch(r GitHubRelease, branch string) bool {
 	tag := normalizeReleaseTag(r.TagName)
 	if !r.Prerelease {
-		version := "v" + tag
-		return semver.IsValid(version) && semver.Prerelease(version) == ""
+		return isStableVersion(tag)
 	}
 	isBeta := isBetaVersion(tag)
 	isDevel := r.TagName == "devel"
@@ -2950,7 +3573,7 @@ func selectLatestBetaRelease(releases []GitHubRelease) *GitHubRelease {
 				stable = release
 			}
 		case isBetaVersion(normalizeReleaseTag(release.TagName)) && release.Prerelease:
-			if beta == nil || compareVersions(normalizeReleaseTag(release.TagName), normalizeReleaseTag(beta.TagName)) > 0 {
+			if beta == nil || compareBetaReleases(*release, *beta) > 0 {
 				beta = release
 			}
 		}
@@ -2959,6 +3582,21 @@ func selectLatestBetaRelease(releases []GitHubRelease) *GitHubRelease {
 		return beta
 	}
 	return stable
+}
+
+func compareBetaReleases(a, b GitHubRelease) int {
+	aTag, bTag := normalizeReleaseTag(a.TagName), normalizeReleaseTag(b.TagName)
+	aTimestamp, bTimestamp := isTimestampBetaVersion(aTag), isTimestampBetaVersion(bTag)
+	if aTimestamp && bTimestamp || !aTimestamp && !bTimestamp {
+		return compareVersions(aTag, bTag)
+	}
+	if a.PublishedAt.After(b.PublishedAt) {
+		return 1
+	}
+	if a.PublishedAt.Before(b.PublishedAt) {
+		return -1
+	}
+	return 0
 }
 
 func selectLatestDevelReleaseFromList(releases []GitHubRelease) *GitHubRelease {
@@ -3258,9 +3896,9 @@ func validStagedUpdateVersion(version string) bool {
 	if version == "" || strings.ContainsAny(version, `/\\`) || strings.ContainsRune(version, 0) {
 		return false
 	}
-	if version != "devel" && !isBetaVersion(version) {
-		stableVersion := "v" + normalizeReleaseTag(version)
-		if !semver.IsValid(stableVersion) || semver.Prerelease(stableVersion) != "" {
+	if version != "devel" {
+		normalized := normalizeReleaseTag(version)
+		if !isBetaVersion(normalized) && !isStableVersion(normalized) {
 			return false
 		}
 	}
@@ -3491,42 +4129,17 @@ func (m *MaintenanceManager) applyStagedCandidate(executable, candidatePath stri
 
 func (m *MaintenanceManager) applyElevatedUnixStagedCandidate(executable, candidatePath string, candidateData []byte, version string, expectedUID uint32, startup bool) error {
 	binaryPath, metadataPath := updateRollbackPathsForInstall(executable)
-	priorRollback, err := readUpdateRollbackSlot(binaryPath, metadataPath, expectedUID, true)
+	priorRollback, err := m.prepareElevatedUpdateRollback(executable, binaryPath, metadataPath, version, expectedUID)
 	if err != nil {
-		return fmt.Errorf("preserve previous update rollback snapshot: %w", err)
-	}
-	if priorRollback.exists {
-		return fmt.Errorf("a previous update snapshot exists without a pending update record; refusing replacement")
-	}
-	if err := clearStagedUpdateMarkers(m.paths.Data, version); err != nil {
 		return err
-	}
-	if err := saveUpdateRollbackSnapshot(executable, m.version); err != nil {
-		return fmt.Errorf("snapshot installed binary before update: %w", err)
 	}
 	manager := system.NewServiceManager(projectpath.ProjectName, executable, m.paths.Config, m.paths.Data)
 	supervised := !startup && manager.SystemServiceInstalled()
-	pending := pendingUpdateMetadata{PreviousVersion: m.version, AttemptedVersion: version, InstallPath: executable}
-	if supervised {
-		pending.Attempt = version
+	if err := m.writeElevatedUpdatePending(executable, version, expectedUID, supervised, priorRollback, binaryPath, metadataPath); err != nil {
+		return err
 	}
-	if err := writePendingUpdate(pendingUpdatePath(executable), pending); err != nil {
-		return errors.Join(err, restoreUpdateRollbackSlot(binaryPath, metadataPath, priorRollback))
-	}
-	if supervised {
-		if err := writeUpdateAttemptMarker(m.paths.Data, version, expectedUID); err != nil {
-			rollbackErr := restoreUpdateRollbackSlot(binaryPath, metadataPath, priorRollback)
-			rollbackErr = errors.Join(rollbackErr, removeUpdateFileIfExists(pendingUpdatePath(executable)))
-			return errors.Join(fmt.Errorf("write system-service update attempt marker: %w", err), rollbackErr)
-		}
-	}
-	if err := replaceRunningBinary(executable, candidatePath, candidateData); err != nil {
-		rollbackErr := restoreUpdateRollbackSlot(binaryPath, metadataPath, priorRollback)
-		rollbackErr = errors.Join(rollbackErr, removeUpdateFileIfExists(pendingUpdatePath(executable)))
-		if supervised {
-			rollbackErr = errors.Join(rollbackErr, removeUpdateFileIfExists(updateAttemptPath(m.paths.Data, version)))
-		}
-		return errors.Join(fmt.Errorf("replace executable with staged update: %w", err), rollbackErr)
+	if err := m.replaceElevatedUpdateBinary(executable, candidatePath, candidateData, version, expectedUID, supervised, priorRollback, binaryPath, metadataPath); err != nil {
+		return err
 	}
 	if err := removeStagedUpdateFiles(filepath.Join(m.paths.Data, "update")); err != nil {
 		return fmt.Errorf("remove applied staged update files: %w", err)
@@ -3541,6 +4154,53 @@ func (m *MaintenanceManager) applyElevatedUnixStagedCandidate(executable, candid
 		return fmt.Errorf("restart system service for update readiness: %w", err)
 	}
 	return m.supervisePerUserUpdate(manager, executable, version, expectedUID)
+}
+
+func (m *MaintenanceManager) prepareElevatedUpdateRollback(executable, binaryPath, metadataPath, version string, expectedUID uint32) (updateRollbackSlot, error) {
+	priorRollback, err := readUpdateRollbackSlot(binaryPath, metadataPath, expectedUID, true)
+	if err != nil {
+		return updateRollbackSlot{}, fmt.Errorf("preserve previous update rollback snapshot: %w", err)
+	}
+	if priorRollback.exists {
+		return updateRollbackSlot{}, fmt.Errorf("a previous update snapshot exists without a pending update record; refusing replacement")
+	}
+	if err := clearStagedUpdateMarkers(m.paths.Data, version); err != nil {
+		return updateRollbackSlot{}, err
+	}
+	if err := saveUpdateRollbackSnapshot(executable, m.version); err != nil {
+		return updateRollbackSlot{}, fmt.Errorf("snapshot installed binary before update: %w", err)
+	}
+	return priorRollback, nil
+}
+
+func (m *MaintenanceManager) writeElevatedUpdatePending(executable, version string, expectedUID uint32, supervised bool, priorRollback updateRollbackSlot, binaryPath, metadataPath string) error {
+	pending := pendingUpdateMetadata{PreviousVersion: m.version, AttemptedVersion: version, InstallPath: executable}
+	if supervised {
+		pending.Attempt = version
+	}
+	if err := writePendingUpdate(pendingUpdatePath(executable), pending); err != nil {
+		return errors.Join(err, restoreUpdateRollbackSlot(binaryPath, metadataPath, priorRollback))
+	}
+	if supervised {
+		if err := writeUpdateAttemptMarker(m.paths.Data, version, expectedUID); err != nil {
+			rollbackErr := restoreUpdateRollbackSlot(binaryPath, metadataPath, priorRollback)
+			rollbackErr = errors.Join(rollbackErr, removeUpdateFileIfExists(pendingUpdatePath(executable)))
+			return errors.Join(fmt.Errorf("write system-service update attempt marker: %w", err), rollbackErr)
+		}
+	}
+	return nil
+}
+
+func (m *MaintenanceManager) replaceElevatedUpdateBinary(executable, candidatePath string, candidateData []byte, version string, expectedUID uint32, supervised bool, priorRollback updateRollbackSlot, binaryPath, metadataPath string) error {
+	if err := replaceRunningBinary(executable, candidatePath, candidateData); err != nil {
+		rollbackErr := restoreUpdateRollbackSlot(binaryPath, metadataPath, priorRollback)
+		rollbackErr = errors.Join(rollbackErr, removeUpdateFileIfExists(pendingUpdatePath(executable)))
+		if supervised {
+			rollbackErr = errors.Join(rollbackErr, removeUpdateFileIfExists(updateAttemptPath(m.paths.Data, version)))
+		}
+		return errors.Join(fmt.Errorf("replace executable with staged update: %w", err), rollbackErr)
+	}
+	return nil
 }
 
 func clearStagedUpdateMarkers(dataDir, version string) error {
@@ -4042,6 +4702,9 @@ func (m *MaintenanceManager) addDirToTar(tw *tar.Writer, srcDir, prefix string, 
 	var currentFiles []BackupFile
 	err := filepath.Walk(srcDir, func(sourcePath string, info os.FileInfo, err error) error {
 		if err != nil {
+			if os.IsPermission(err) {
+				return selectedInputPermissionError(sourcePath, err)
+			}
 			return err
 		}
 		if isExcludedBackupPath(sourcePath, excluded) {
@@ -4056,6 +4719,9 @@ func (m *MaintenanceManager) addDirToTar(tw *tar.Writer, srcDir, prefix string, 
 		}
 		entry, err := prepareBackupEntry(sourcePath, filepath.ToSlash(filepath.Join(prefix, relPath)), prefix, relPath, info, base)
 		if err != nil {
+			if os.IsPermission(err) {
+				return selectedInputPermissionError(sourcePath, err)
+			}
 			return err
 		}
 		if info.Mode().IsRegular() {
@@ -4063,6 +4729,9 @@ func (m *MaintenanceManager) addDirToTar(tw *tar.Writer, srcDir, prefix string, 
 		}
 		archivedFile, written, err := writeBackupEntry(tw, sourcePath, info, entry, contentHash)
 		if err != nil {
+			if os.IsPermission(err) {
+				return selectedInputPermissionError(sourcePath, err)
+			}
 			return err
 		}
 		if written && info.Mode().IsRegular() {
@@ -4071,6 +4740,31 @@ func (m *MaintenanceManager) addDirToTar(tw *tar.Writer, srcDir, prefix string, 
 		return nil
 	})
 	return files, currentFiles, err
+}
+
+func selectedInputPermissionError(path string, cause error) error {
+	owner, mode := "unknown", "unknown"
+	if info, err := os.Lstat(path); err == nil {
+		mode = fmt.Sprintf("%#o", info.Mode().Perm())
+		stat := reflect.ValueOf(info.Sys())
+		if stat.IsValid() {
+			if stat.Kind() == reflect.Pointer && !stat.IsNil() {
+				stat = stat.Elem()
+			}
+			uid := stat.FieldByName("Uid")
+			if uid.IsValid() && uid.CanUint() {
+				owner = strconv.FormatUint(uid.Uint(), 10)
+				if account, lookupErr := user.LookupId(owner); lookupErr == nil {
+					owner = account.Username
+				}
+			}
+		}
+	}
+	runningUID := "unknown"
+	if current, err := user.Current(); err == nil {
+		runningUID = current.Uid
+	}
+	return fmt.Errorf("selected backup input %q is not readable (owner=%s mode=%s running_uid=%s): %w", path, owner, mode, runningUID, cause)
 }
 
 func isExcludedBackupPath(sourcePath string, excluded []string) bool {
@@ -4090,6 +4784,9 @@ func prepareBackupEntry(sourcePath, tarPath, prefix, relPath string, info os.Fil
 	if prefix == "config" && (strings.HasSuffix(strings.ToLower(relPath), ".yml") || strings.HasSuffix(strings.ToLower(relPath), ".yaml")) {
 		original, err := os.ReadFile(sourcePath)
 		if err != nil {
+			if os.IsPermission(err) {
+				return preparedBackupEntry{}, selectedInputPermissionError(sourcePath, err)
+			}
 			return preparedBackupEntry{}, err
 		}
 		entry.sanitizedConfig, err = sanitizeBackupConfigYAML(original)
@@ -4831,36 +5528,64 @@ type GitHubAsset struct {
 	BrowserDownloadURL string `json:"browser_download_url"`
 }
 
-// compareVersions compares valid stable SemVer or timestamp beta versions.
+// compareVersions compares versions only when both inputs use the same strict format.
 // Different formats and malformed versions are incomparable and return zero.
 func compareVersions(a, b string) int {
 	aBeta, bBeta := isBetaVersion(a), isBetaVersion(b)
 	if aBeta && bBeta {
-		aTime, _ := time.Parse("20060102150405-beta", a)
-		bTime, _ := time.Parse("20060102150405-beta", b)
-		if aTime.After(bTime) {
-			return 1
+		aTimestamp, bTimestamp := isTimestampBetaVersion(a), isTimestampBetaVersion(b)
+		if aTimestamp != bTimestamp {
+			return 0
 		}
-		if aTime.Before(bTime) {
-			return -1
+		if aTimestamp {
+			return compareTimestampBetaVersions(a, b)
 		}
-		return 0
+		return semver.Compare("v"+strings.TrimSuffix(a, "-beta"), "v"+strings.TrimSuffix(b, "-beta"))
 	}
 	if aBeta || bBeta {
 		return 0
 	}
-	if !semver.IsValid("v"+a) || !semver.IsValid("v"+b) {
+	if !isStableVersion(a) || !isStableVersion(b) {
 		return 0
 	}
 	return semver.Compare("v"+a, "v"+b)
 }
 
 func isBetaVersion(version string) bool {
-	if len(version) == len("20060102150405-beta") && strings.HasSuffix(version, "-beta") {
-		_, err := time.Parse("20060102150405-beta", version)
-		return err == nil
+	if isTimestampBetaVersion(version) {
+		return true
 	}
-	return semver.IsValid("v"+version) && semver.Prerelease("v"+version) == "-beta"
+	if !strings.HasSuffix(version, "-beta") || strings.Contains(version, "+") {
+		return false
+	}
+	base := strings.TrimSuffix(version, "-beta")
+	return isStableVersion(base)
+}
+
+func isTimestampBetaVersion(version string) bool {
+	if len(version) != len("20060102150405-beta") || !strings.HasSuffix(version, "-beta") {
+		return false
+	}
+	parsed, err := time.Parse("20060102150405-beta", version)
+	return err == nil && parsed.UTC().Format("20060102150405-beta") == version
+}
+
+func compareTimestampBetaVersions(a, b string) int {
+	if a > b {
+		return 1
+	}
+	if a < b {
+		return -1
+	}
+	return 0
+}
+
+func isStableVersion(version string) bool {
+	if strings.Contains(version, "+") {
+		return false
+	}
+	parsed := "v" + version
+	return semver.IsValid(parsed) && semver.Canonical(parsed) == parsed && semver.Prerelease(parsed) == "" && semver.Build(parsed) == ""
 }
 
 func isNewerRelease(latest, current string, publishedAt, currentPublishedAt time.Time, hasCurrentRelease bool, buildEpoch int64) bool {
@@ -4869,9 +5594,9 @@ func isNewerRelease(latest, current string, publishedAt, currentPublishedAt time
 	}
 	latestIsBeta := isBetaVersion(latest)
 	currentIsBeta := isBetaVersion(current)
-	latestIsStable := semver.IsValid("v"+latest) && semver.Prerelease("v"+latest) == ""
-	currentIsStable := semver.IsValid("v"+current) && semver.Prerelease("v"+current) == ""
-	if latestIsBeta && currentIsBeta || latestIsStable && currentIsStable {
+	latestIsStable := isStableVersion(normalizeReleaseTag(latest))
+	currentIsStable := isStableVersion(normalizeReleaseTag(current))
+	if latestIsBeta && currentIsBeta && isTimestampBetaVersion(latest) == isTimestampBetaVersion(current) || latestIsStable && currentIsStable {
 		return compareVersions(latest, current) > 0
 	}
 	baseline := int64(0)
@@ -4897,16 +5622,40 @@ type BackupInfo struct {
 
 // ListBackups lists all available backups in the backup directory
 func (m *MaintenanceManager) ListBackups() ([]BackupInfo, error) {
-	backupDir := m.paths.Backup
-	if err := os.MkdirAll(backupDir, 0755); err != nil {
-		return nil, fmt.Errorf("failed to create backup directory: %w", err)
+	primary, fallback := m.resolvedPrimaryBackupDir(), m.fallbackBackupDir()
+	directories := []string{primary}
+	if !sameBackupDirectory(primary, fallback) {
+		directories = append(directories, fallback)
 	}
-	files, err := os.ReadDir(backupDir)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read backup directory: %w", err)
+	byName := make(map[string]BackupInfo)
+	var directoryErrors []error
+	readableDirectories := 0
+	for _, backupDir := range directories {
+		files, err := os.ReadDir(backupDir)
+		if os.IsNotExist(err) {
+			readableDirectories++
+			continue
+		}
+		if err != nil {
+			directoryErrors = append(directoryErrors, fmt.Errorf("failed to read backup directory %q: %w", backupDir, err))
+			continue
+		}
+		readableDirectories++
+		for _, backup := range collectBackupInfo(backupDir, files) {
+			current, exists := byName[backup.Filename]
+			if !exists || backup.Modified.After(current.Modified) {
+				byName[backup.Filename] = backup
+			}
+		}
 	}
-	backups := collectBackupInfo(backupDir, files)
-	sort.Slice(backups, func(i, j int) bool { return backups[i].Modified.After(backups[j].Modified) })
+	if readableDirectories == 0 {
+		return nil, errors.Join(directoryErrors...)
+	}
+	backups := make([]BackupInfo, 0, len(byName))
+	for _, backup := range byName {
+		backups = append(backups, backup)
+	}
+	sort.Slice(backups, func(i, j int) bool { return backupInfoNewer(backups[i], backups[j]) })
 	return backups, nil
 }
 

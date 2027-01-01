@@ -81,6 +81,41 @@ func TestCIWorkflowsCancelOlderRunsForTheSameRef(t *testing.T) {
 	}
 }
 
+func TestDatabaseCompatibilityRunsQuarterlyOnScheduledProviders(t *testing.T) {
+	const quarterlyCron = "0 6 1 1,4,7,10 *"
+	for _, provider := range []string{"github", "gitea", "forgejo"} {
+		path := "../." + provider + "/workflows/ci.yml"
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read %s: %v", path, err)
+		}
+		workflow := string(data)
+		if !strings.Contains(workflow, "cron: '"+quarterlyCron+"'") {
+			t.Errorf("%s does not schedule database compatibility quarterly", path)
+		}
+		if !strings.Contains(workflow, "github.event.schedule == '"+quarterlyCron+"'") {
+			t.Errorf("%s database compatibility job is not restricted to its quarterly schedule", path)
+		}
+	}
+
+	gitlab, err := os.ReadFile("../.gitlab-ci.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gitlabText := string(gitlab)
+	if !strings.Contains(gitlabText, `SCHEDULE_TARGET == "database"`) || !strings.Contains(gitlabText, `SCHEDULE_TARGET=database`) {
+		t.Fatal("GitLab database compatibility job is not isolated to its quarterly schedule target")
+	}
+
+	jenkins, err := os.ReadFile("../Jenkinsfile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(jenkins), "0 5 1 1,4,7,10 *") || !strings.Contains(string(jenkins), "expression { isQuarterlyDatabaseBuild() }") {
+		t.Fatal("Jenkins database compatibility stage is not restricted to quarterly scheduling")
+	}
+}
+
 func TestJenkinsOptionalThirdPartyRegistryReceivesDockerTags(t *testing.T) {
 	data, err := os.ReadFile("../Jenkinsfile")
 	if err != nil {
@@ -270,7 +305,7 @@ func TestGitLabBetaBuildAndReleaseCoverAllSupportedArtifacts(t *testing.T) {
 
 	expected := gitLabPlatformArtifactNames(projectName)
 	for _, artifact := range expected {
-		if strings.Contains(artifact, "-cli-") && !strings.Contains(artifact, "-cli-gui-") {
+		if strings.Contains(artifact, "-cli-") {
 			platform := strings.TrimPrefix(artifact, projectName+"-cli-")
 			osArch := strings.TrimSuffix(platform, ".exe")
 			parts := strings.Split(osArch, "-")
@@ -310,15 +345,12 @@ func gitLabPlatformArtifactNames(projectName string) []string {
 		"linux-amd64", "linux-arm64", "darwin-amd64", "darwin-arm64",
 		"windows-amd64.exe", "windows-arm64.exe", "freebsd-amd64", "freebsd-arm64",
 	}
-	artifacts := make([]string, 0, len(platforms)*2+6)
+	artifacts := make([]string, 0, len(platforms)*2)
 	for _, platform := range platforms {
 		artifacts = append(artifacts, projectName+"-"+platform)
 	}
 	for _, platform := range platforms {
 		artifacts = append(artifacts, projectName+"-cli-"+platform)
-	}
-	for _, platform := range platforms[:6] {
-		artifacts = append(artifacts, projectName+"-cli-gui-"+platform)
 	}
 	return artifacts
 }

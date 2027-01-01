@@ -2,7 +2,7 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 9ea151a9efc5e657db68885e5860faeadd3412b82b51b0c4fa3eac1e66b4b777 on 2026-12-31. -->
+<!-- Refreshed against AI.md SHA-256 db71cfd4d987674c4fc3906a69b1e480a539bb6cad75c3af2e23031a1de0b6de on 2027-01-01. -->
 
 ## CRITICAL - NEVER DO
 - Return raw internal errors, secrets, tokens, paths, or unsafe diagnostics to callers or logs.
@@ -15,8 +15,9 @@
 
 ## CRITICAL - ALWAYS DO
 - Return the prescribed structured API errors; sanitize and classify errors before logging or responding.
-- Support the specified PostgreSQL, MySQL/MariaDB, and MSSQL drivers through the common store and schema-mapping layers; keep remote writes replayable and migrations idempotent.
-- Use bounded database pools, query timeouts, idempotent migrations, and transactions for coupled writes.
+- Support the specified SQLite, libSQL, PostgreSQL, MySQL/MariaDB, and MSSQL drivers through the common store and schema-mapping layers; keep remote writes replayable and schema setup idempotent.
+- Keep the ordered migration list empty while migrations are off. The runner and fixture test stay, but the empty runner does nothing and writes nothing; do not add legacy conversions, backfills, or compatibility rewrites. `spec_version` records the install's specification version, not the database schema version.
+- Use bounded database pools, query timeouts, idempotent schema setup, and transactions for coupled writes.
 - Enforce ownership on every private resource operation and apply the authentication/authorization rules from PART 11.
 - Protect secrets at rest, redact sensitive fields, audit security-sensitive operations, and apply required security/privacy headers.
 - Keep security-report `credit_name` plaintext because the disclosed thanks page publishes it; enforce the same 100 trimmed Unicode-character limit for real names and handles across forms, API validation, and storage.
@@ -36,6 +37,7 @@
 - Covered authentication outcomes share the 100 ms response floor; each success or failure performs one comparable write transaction, and latency parity is tested within each endpoint.
 - Database concurrency and transaction semantics are defined in PART 10; do not assume SQLite behavior.
 - Persist every `app_secrets` timestamp as RFC 3339 UTC with a `Z` suffix and read it with the shared rotation timestamp parser; never use SQL defaults or driver-specific time values.
+- Store full normalized client addresses in access logs and in audit entries only for target addresses or while `pci_dss` is enabled; ordinary request-origin IPs stay out of audit entries. Audit user agents only when `logging.audit_log.include_user_agent` is enabled.
 - Debug SQL logs every query with timing, reports write rows affected and QueryRow's result, and never count rows streamed by QueryContext.
 - Persistent non-secret owner-cookie migration deadlines belong in `server_state`; rate-limit identities are HMAC-SHA-256 values, never raw IPs or token prefixes.
 - Configuration reloads must rebuild changed remote log sinks while requests continue without waiting for remote delivery.

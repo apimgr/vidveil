@@ -1,5 +1,6 @@
 {
   "a11y.bang_suggestions": "اقتراحات Bang",
+  "a11y.breadcrumb": "مسار التنقل",
   "a11y.close_dialog": "إغلاق",
   "a11y.close_menu": "إغلاق القائمة",
   "a11y.expand_tier": "توسيع المستوى",
@@ -1109,6 +1110,7 @@
   "home.history_unavailable": "عمليات البحث الأخيرة غير متاحة بدون JavaScript؛ تُحفظ عمليات البحث في هذا المتصفح فقط.",
   "home.no_tracking": "لا يُحتفظ بسجل البحث",
   "home.tor_support": "دعم Tor",
+  "homepage.badge.label": "الحالة",
   "homepage.description": "ابحث عن مقاطع الفيديو عبر مصادر متعددة مع إعطاء الأولوية للخصوصية.",
   "homepage.title": "بحث الفيديو",
   "mcp.alias": "بديل",

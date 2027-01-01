@@ -50,6 +50,19 @@ func TestAppConfigMarshalsCanonicalSectionsAndRoundTrips(t *testing.T) {
 			t.Errorf("YAML contains legacy layout %q:\n%s", forbidden, text)
 		}
 	}
+	var document yaml.Node
+	if err := yaml.Unmarshal(data, &document); err != nil {
+		t.Fatalf("parse serialized configuration: %v", err)
+	}
+	warnings, err := captureConfigWarnings(t, func() {
+		discardUnknownConfigKeys(document.Content[0], "server.yml")
+	})
+	if err != nil {
+		t.Fatalf("capture serialized configuration schema warnings: %v", err)
+	}
+	if warnings != "" {
+		t.Errorf("serialized configuration used non-canonical keys:\n%s", strings.TrimSpace(warnings))
+	}
 
 	var decoded AppConfig
 	if err := UnmarshalConfigYAML(data, &decoded); err != nil {
@@ -140,7 +153,7 @@ func TestDirectoryKeysAreAcceptedAndResolveRuntimeConsumers(t *testing.T) {
 	for _, key := range []string{"CONFIG_DIR", "DATA_DIR", "CACHE_DIR", "LOG_DIR", "BACKUP_DIR"} {
 		t.Setenv(key, "")
 	}
-	content := "config:\n  dir: /informational/config\ndata:\n  dir: " + dataDir + "\ncache:\n  dir: " + cacheDir + "\nlog:\n  dir: " + logDir + "\nbackup:\n  dir: " + backupDir + "\n"
+	content := "config:\n  dir: /informational/config\ndata:\n  dir: " + dataDir + "\ncache:\n  dir: " + cacheDir + "\nlogging:\n  dir: " + logDir + "\nbackup:\n  dir: " + backupDir + "\n"
 	if err := os.MkdirAll(configDir, 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -449,7 +462,7 @@ func TestSecretsFileDuplicateKeysAreIgnoredAtThatLayer(t *testing.T) {
 	}
 }
 
-func TestUnknownConfigKeysWarnWithSourceAndAreIgnoredAcrossLayers(t *testing.T) {
+func TestUnknownConfigKeysAreSilentlyIgnoredAcrossLayers(t *testing.T) {
 	configDir := t.TempDir()
 	configPath := filepath.Join(configDir, "server.yml")
 	dropinPath := filepath.Join(configDir, "server.d", "20-extra.yml")
@@ -506,20 +519,8 @@ func TestUnknownConfigKeysWarnWithSourceAndAreIgnoredAcrossLayers(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, expected := range []string{
-		configPath + ":4: server.mystery_server:",
-		configPath + ":7: ssl.mystery_base:",
-		configPath + ":8: mystery_root:",
-		configPath + ":15: data.nvd.filter_by_cpe:",
-		dropinPath + ":3: ssl.mystery_dropin:",
-		secretsPath + ":4: ssl.mystery_secret:",
-	} {
-		if !strings.Contains(string(warnings), expected) {
-			t.Errorf("warning output %q does not contain %q", warnings, expected)
-		}
-	}
-	if got := strings.Count(string(warnings), "data.nvd.filter_by_cpe: unknown configuration key"); got != 1 {
-		t.Errorf("unsupported key warning count = %d, want 1: %q", got, warnings)
+	if len(warnings) != 0 {
+		t.Errorf("unknown config keys produced warnings: %q", warnings)
 	}
 }
 
@@ -558,16 +559,42 @@ func TestOverlayTuningKeysAreUnknownAndIgnored(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{
-		"tor.startup_timeout", "tor.circuit_timeout", "tor.max_streams_per_circuit",
-		"tor.close_circuit_on_stream_limit", "tor.num_intro_points", "tor.max_monthly_bandwidth",
-		"tor.allow_user_ip_forward", "tor.onion_address", "i2p.virtual_port", "i2p.inbound_length",
-		"i2p.outbound_length", "i2p.inbound_quantity", "i2p.outbound_quantity", "i2p.signature_type",
-		"i2p.bootstrap_timeout",
-	} {
-		if !strings.Contains(string(warnings), configPath+":") || !strings.Contains(string(warnings), key+": unknown configuration key") {
-			t.Errorf("warnings %q do not identify %s from %s as unknown", warnings, key, configPath)
-		}
+	if len(warnings) != 0 {
+		t.Errorf("unknown overlay keys produced warnings: %q", warnings)
+	}
+}
+
+func TestStartupRemovesUnknownConfigKeysWithBackupAndComments(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "server.yml")
+	original := []byte("# Keep this operator note.\nserver:\n  port: \"8123\"\n  mystery: value\nanalytics:\n  provider: simple\n  unknown: value\n")
+	if err := os.WriteFile(configPath, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := loadMergedConfigFilesForStartup(configPath, false); err != nil {
+		t.Fatalf("load startup configuration: %v", err)
+	}
+	backup, err := os.ReadFile(configPath + ".bak")
+	if err != nil {
+		t.Fatalf("read source backup: %v", err)
+	}
+	if string(backup) != string(original) {
+		t.Fatalf("backup bytes differ from original: got %q, want %q", backup, original)
+	}
+	info, err := os.Stat(configPath + ".bak")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0600 {
+		t.Fatalf("backup mode = %04o, want 0600", info.Mode().Perm())
+	}
+	cleaned, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(cleaned), "mystery") || strings.Contains(string(cleaned), "unknown:") ||
+		!strings.Contains(string(cleaned), "# Keep this operator note.") ||
+		!strings.Contains(string(cleaned), "analytics:\n  provider: simple") || strings.Contains(string(cleaned), "tracking:") {
+		t.Fatalf("cleaned config did not remove the unknown key and retain comments: %s", cleaned)
 	}
 }
 
@@ -656,10 +683,10 @@ func TestInvalidSecretTypeKeepsBaseValue(t *testing.T) {
 	configDir := t.TempDir()
 	configPath := filepath.Join(configDir, "server.yml")
 	secretsPath := filepath.Join(configDir, "secrets.yml")
-	if err := os.WriteFile(configPath, []byte("metrics:\n  prometheus:\n    token: base-token\n"), 0600); err != nil {
+	if err := os.WriteFile(configPath, []byte("metric:\n  prometheus:\n    token: base-token\n"), 0600); err != nil {
 		t.Fatalf("write base config: %v", err)
 	}
-	if err := os.WriteFile(secretsPath, []byte("metrics:\n  prometheus:\n    token:\n      - invalid-type\n"), 0600); err != nil {
+	if err := os.WriteFile(secretsPath, []byte("metric:\n  prometheus:\n    token:\n      - invalid-type\n"), 0600); err != nil {
 		t.Fatalf("write secrets config: %v", err)
 	}
 
@@ -734,9 +761,9 @@ func TestConfigFileLayersFollowSpecifiedPrecedenceAndMergeRules(t *testing.T) {
 		t.Fatalf("create drop-in directory: %v", err)
 	}
 	files := map[string]string{
-		filepath.Join(configDir, "server.yml"):    "server:\n  port: \"8123\"\n  operator_token: adm_00000000000000000000000000000000\nweb:\n  hsts:\n    enabled: true\n    max_age_seconds: 600\nsecurity:\n  allowlist:\n    - cidr: 192.0.2.0/24\n",
+		filepath.Join(configDir, "server.yml"):    "server:\n  port: \"8123\"\n  operator_token: adm_00000000000000000000000000000000\nweb:\n  hsts:\n    enabled: true\n    max_age: 600\nsecurity:\n  allowlist:\n    - cidr: 192.0.2.0/24\n",
 		filepath.Join(dropinDir, "10-first.yml"):  "server:\n  port: \"8124\"\n  operator_token: adm_22222222222222222222222222222222\nweb:\n  hsts:\n    enabled: false\nsecurity:\n  allowlist:\n    - cidr: 198.51.100.0/24\n",
-		filepath.Join(dropinDir, "20-second.yml"): "server:\n  port: \"8125\"\nweb:\n  hsts:\n    max_age_seconds: 1800\nsecurity:\n  allowlist:\n    - cidr: 203.0.113.0/24\n",
+		filepath.Join(dropinDir, "20-second.yml"): "server:\n  port: \"8125\"\nweb:\n  hsts:\n    max_age: 1800\nsecurity:\n  allowlist:\n    - cidr: 203.0.113.0/24\n",
 		filepath.Join(configDir, "secrets.yml"):   "server:\n  operator_token: adm_11111111111111111111111111111111\n",
 	}
 	for path, contents := range files {
@@ -1059,6 +1086,30 @@ func TestConfigSchemaRecognizesEveryAIServerKey(t *testing.T) {
 	}
 	if warnings != "" {
 		t.Fatalf("canonical AI.md keys were rejected by the config schema (%d keys checked):\n%s", len(keys), strings.TrimSpace(warnings))
+	}
+}
+
+func TestConfigSchemaRejectsRuntimeKeyAliases(t *testing.T) {
+	for _, input := range []string{
+		"log:\n  level: info\n",
+		"metrics:\n  enabled: true\n",
+		"output:\n  color: auto\n",
+		"web:\n  hsts:\n    max_age_seconds: 3600\n",
+		"web:\n  headers:\n    honor_sec_gpc: true\n",
+		"security:\n  blocklists:\n    extra_sources: []\n    reject_message: denied\n",
+		"token:\n  cookie_max_age: 1y\n  idle_purge_days: 30\n",
+		"seo:\n  canonical: https://example.test\n",
+		"notify:\n  disk_low:\n    threshold_percent: 20\n",
+		"notify:\n  email:\n    smtp:\n      username: operator\n    from:\n      email: operator@example.test\n",
+	} {
+		var document yaml.Node
+		if err := yaml.Unmarshal([]byte(input), &document); err != nil {
+			t.Fatalf("parse runtime alias fixture %q: %v", input, err)
+		}
+		removed := discardUnknownConfigKeys(document.Content[0], "server.yml")
+		if !removed {
+			t.Errorf("runtime alias was not removed: %q", input)
+		}
 	}
 }
 
@@ -1474,11 +1525,12 @@ func TestEveryAIConfigKeySurvivesRuntimeMapping(t *testing.T) {
 
 func TestCanonicalConfigKeysPopulateRuntimeSettings(t *testing.T) {
 	const input = `
-log:
-  custom: '%msg%'
+logging:
   rotate: daily
-  keep: 7
-metrics:
+  retention: 7
+  access_log:
+    pattern: '%msg%'
+metric:
   allow_unauthenticated: true
 ssl:
   letsencrypt:
@@ -1498,7 +1550,7 @@ scheduler:
 web:
   hsts:
     enabled: false
-    max_age_seconds: 3600
+    max_age: 3600
   headers:
     honor_dnt: true
     nel_enabled: false
@@ -1514,7 +1566,7 @@ branding:
 	if err := yaml.Unmarshal([]byte(input), &cfg); err != nil {
 		t.Fatalf("unmarshal canonical configuration: %v", err)
 	}
-	if cfg.Server.Logs.Defaults.Custom != "%msg%" || cfg.Server.Logs.Defaults.Rotate != "daily" || cfg.Server.Logs.Defaults.Keep != "7" {
+	if cfg.Server.Logs.Access.Custom != "%msg%" || cfg.Server.Logs.Defaults.Rotate != "daily" || cfg.Server.Logs.Defaults.Keep != "7" {
 		t.Errorf("canonical log defaults were not mapped: %+v", cfg.Server.Logs.Defaults)
 	}
 	if !cfg.Server.Metrics.Auth.AllowUnauthenticated {

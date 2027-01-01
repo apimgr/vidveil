@@ -1,5 +1,6 @@
 {
   "a11y.bang_suggestions": "Bang 建议",
+  "a11y.breadcrumb": "面包屑导航",
   "a11y.close_dialog": "关闭",
   "a11y.close_menu": "关闭菜单",
   "a11y.expand_tier": "展开层级",
@@ -1109,6 +1110,7 @@
   "home.history_unavailable": "未启用 JavaScript 时无法查看最近搜索；搜索记录仅保存在此浏览器中。",
   "home.no_tracking": "不保留搜索历史",
   "home.tor_support": "支持 Tor",
+  "homepage.badge.label": "状态",
   "homepage.description": "以保护隐私为先，在多个来源中搜索视频。",
   "homepage.title": "视频搜索",
   "mcp.alias": "别名",

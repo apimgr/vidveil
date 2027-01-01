@@ -2,7 +2,7 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 9ea151a9efc5e657db68885e5860faeadd3412b82b51b0c4fa3eac1e66b4b777 on 2026-12-31. -->
+<!-- Refreshed against AI.md SHA-256 db71cfd4d987674c4fc3906a69b1e480a539bb6cad75c3af2e23031a1de0b6de on 2027-01-01. -->
 
 ## CRITICAL - NEVER DO
 - Put YAML comments after a setting; place them above the setting.
@@ -19,13 +19,15 @@
 - `config.dir` locates `server.yml`, so it comes only from `--config`, `CONFIG_DIR`, or the platform default; any file value is informational and never used to locate itself.
 - `DEBUG` is a per-run flag with no config key; directory settings are restart-required because startup owns their resolution and preparation.
 - Import legacy database-backed secrets only after the database schema is ready: insert missing rows transactionally, then remove old file values so a crash can safely retry.
-- Support exactly one configured database driver: SQLite, libSQL, PostgreSQL, MySQL/MariaDB, or MSSQL; keep remote credentials in `secrets.yml` and normalize aliases before opening the driver.
+- Support exactly one configured database driver: SQLite, libSQL, PostgreSQL, MySQL/MariaDB, or MSSQL; keep remote credentials in `secrets.yml` and map documented accepted driver value spellings to their canonical stored and displayed names. These accepted values are not legacy configuration aliases.
+- Accept each driver's documented URL and native connection-string forms. MSSQL accepts ADO.NET keys `UID`, `PWD`, and `Data Source`, an optional `tcp:` prefix, and `yes`/`no` booleans in addition to the documented canonical forms.
 - Treat `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, and `DB_TOKEN` as first-run-only environment inputs where the selected driver uses them.
 - Treat SMTP environment variables as first-run-only inputs: they seed the full `notify.email.smtp_host`, `notify.email.smtp_port`, `notify.email.smtp_username`, `notify.email.smtp_password`, and `notify.email.smtp_tls` keys, while sender values use `notify.email.from_name` and `notify.email.from_email`; keep the password in `secrets.yml`.
 - Validate configuration and every input at the authoritative boundary.
 - Apply the specified production/development/debug state priority and security behavior.
 - Apply base URL prefixes consistently to routes and URL generation.
 - Use the ordered startup pre-read: after private-path checks, peek only the documented `server.yml` keys needed for paths, staged updates, listeners, and raw-protocol listeners. In system mode, the only separate pre-drop reads are `log.audit.group` and `log.audit.file` for audit-log permissions and `ssl.letsencrypt.dns_credentials.DNSUPDATE_TSIG_FILE` for RFC 2136 import; never read unrelated settings or write/copy the DNS source file.
+- Every server start holds the shared `{config_dir}/instance.lock` advisory lock from path resolution through exit; a stale reset must take it exclusive before changing state.
 - Follow the exact maintenance-mode recovery, health, and operator-guidance behavior.
 - Resolve `web.cors` exactly: unset or `*` allows every origin without credentials; empty disables CORS; any other value is an additive list of explicit origins and `fqdn`/`remote` keywords plus `DOMAIN` and learned origins. Credentials are allowed only for a matching explicit origin.
 - Treat `compliance.*` as the exact closed set of declared switches. A project-specific option belongs in IDEA.md Business Logic with its schema, default, validation, consumer, and reload behavior; an already implemented option remains supported.

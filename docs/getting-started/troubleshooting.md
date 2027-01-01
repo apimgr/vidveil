@@ -376,10 +376,8 @@ Or in config:
 ```yaml
 server:
   mode: debug
-log:
+logging:
   level: debug
-  debug:
-    enabled: true
 debug:
   pprof: true
   runtime_endpoints: true

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT
 // AI.md PART 32: GUI command-to-screen coverage.
-//go:build gui && !freebsd && !netbsd && !openbsd
-
 package gui
 
 import (

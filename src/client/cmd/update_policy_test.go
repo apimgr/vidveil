@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/apimgr/vidveil/src/client/api"
+	"github.com/apimgr/vidveil/src/common/display"
 )
 
 func TestCLIMinimumVersionError(t *testing.T) {
@@ -75,6 +76,27 @@ func TestShouldInstallCLIUpdateConsentPolicy(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			if got := shouldInstallCLIUpdate(true, test.auto, test.explicit, test.interactive); got != test.want {
 				t.Fatalf("shouldInstallCLIUpdate() = %t, want %t", got, test.want)
+			}
+		})
+	}
+}
+
+func TestCLIUpdateCheckInteractionDetection(t *testing.T) {
+	tests := []struct {
+		name        string
+		args        []string
+		displayEnv  display.DisplayEnv
+		interactive bool
+	}{
+		{name: "GUI-only no-command startup does not read terminal input", displayEnv: display.DisplayEnv{HasDisplay: true}},
+		{name: "terminal no-command startup", displayEnv: display.DisplayEnv{IsTerminal: true}, interactive: true},
+		{name: "GUI-only command stays noninteractive", args: []string{"search", "query"}, displayEnv: display.DisplayEnv{HasDisplay: true}},
+		{name: "headless no-command startup", interactive: false},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := cliUpdateCheckIsInteractive(test.args, test.displayEnv); got != test.interactive {
+				t.Fatalf("cliUpdateCheckIsInteractive() = %t, want %t", got, test.interactive)
 			}
 		})
 	}

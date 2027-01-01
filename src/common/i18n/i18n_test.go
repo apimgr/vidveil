@@ -6,11 +6,18 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -240,6 +247,126 @@ func TestTranslationKeys(t *testing.T) {
 				t.Errorf("Translation missing for key '%s'", key)
 			}
 		})
+	}
+}
+
+func TestReferencedTranslationKeysExistInEnglish(t *testing.T) {
+	_, testFile, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("cannot locate i18n test source")
+	}
+	root := filepath.Clean(filepath.Join(filepath.Dir(testFile), "../../.."))
+	srcRoot := filepath.Join(root, "src")
+
+	data, err := os.ReadFile(filepath.Join(filepath.Dir(testFile), "locales", "en.json"))
+	if err != nil {
+		t.Fatalf("read English locale: %v", err)
+	}
+	var english map[string]json.RawMessage
+	if err := json.Unmarshal(data, &english); err != nil {
+		t.Fatalf("parse English locale: %v", err)
+	}
+
+	keyPattern := regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]*(\.[A-Za-z][A-Za-z0-9_-]*)+$`)
+	jsCallPattern := regexp.MustCompile(`(\b(t|translate|Translate)\s*|\bi18n\.(t|translate|Translate)\s*)\(\s*["']([A-Za-z][A-Za-z0-9_.-]*)["']`)
+	templatePattern := regexp.MustCompile(`\{\{[- ]*t\s+"([A-Za-z][A-Za-z0-9_.-]*)"`)
+	references := make(map[string][]string)
+	add := func(key, source string) {
+		if keyPattern.MatchString(key) {
+			references[key] = append(references[key], source)
+		}
+	}
+	walkErr := filepath.WalkDir(srcRoot, func(path string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if entry.IsDir() {
+			switch entry.Name() {
+			case ".git", "vendor", "node_modules", "generated", "gen":
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if entry.Type()&os.ModeSymlink != 0 || strings.Contains(filepath.ToSlash(path), "/vendor/") || strings.Contains(filepath.ToSlash(path), "/generated/") {
+			return nil
+		}
+		ext := filepath.Ext(path)
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		switch ext {
+		case ".go":
+			if strings.HasSuffix(path, "_test.go") {
+				return nil
+			}
+			file, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
+			if err != nil {
+				return fmt.Errorf("parse %s: %w", rel, err)
+			}
+			ast.Inspect(file, func(node ast.Node) bool {
+				call, ok := node.(*ast.CallExpr)
+				if !ok || len(call.Args) < 2 {
+					return true
+				}
+				name := ""
+				switch fn := call.Fun.(type) {
+				case *ast.Ident:
+					name = fn.Name
+				case *ast.SelectorExpr:
+					name = fn.Sel.Name
+				}
+				switch name {
+				case "Translate", "TranslateFormat", "TranslatePlural", "TranslatePluralFormat":
+					if literal, ok := call.Args[1].(*ast.BasicLit); ok && literal.Kind == token.STRING {
+						if key, err := strconv.Unquote(literal.Value); err == nil {
+							add(key, rel)
+						}
+					}
+				}
+				return true
+			})
+		case ".rs":
+			content, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			for _, match := range jsCallPattern.FindAllSubmatch(content, -1) {
+				add(string(match[4]), rel)
+			}
+		case ".js":
+			content, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			for _, match := range jsCallPattern.FindAllSubmatch(content, -1) {
+				add(string(match[4]), rel)
+			}
+		case ".tmpl", ".html", ".gotmpl", ".gohtml":
+			content, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			for _, match := range templatePattern.FindAllSubmatch(content, -1) {
+				add(string(match[1]), rel)
+			}
+		}
+		return nil
+	})
+	if walkErr != nil {
+		t.Fatalf("scan translation references: %v", walkErr)
+	}
+
+	keys := make([]string, 0, len(references))
+	for key := range references {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		if _, exists := english[key]; !exists {
+			sort.Strings(references[key])
+			t.Errorf("translation key %q referenced by %s is missing from en.json", key, strings.Join(references[key], ", "))
+		}
 	}
 }
 

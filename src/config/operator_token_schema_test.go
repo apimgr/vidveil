@@ -32,14 +32,8 @@ func TestServerIdentityUsesCanonicalConfigKeys(t *testing.T) {
 	if err := yaml.Unmarshal([]byte("server:\n  token: legacy\n"), &document); err != nil {
 		t.Fatalf("parse legacy key fixture: %v", err)
 	}
-	warnings, err := captureConfigWarnings(t, func() {
-		discardUnknownConfigKeys(document.Content[0], "server.yml")
-	})
-	if err != nil {
-		t.Fatalf("capture schema warnings: %v", err)
-	}
-	if !strings.Contains(warnings, "server.token: unknown configuration key") {
-		t.Fatalf("legacy operator token key was not rejected: %q", warnings)
+	if !discardUnknownConfigKeys(document.Content[0], "server.yml") {
+		t.Fatal("legacy operator token key was not removed")
 	}
 	server := yamlMapValue(document.Content[0], "server")
 	if server != nil && len(server.Content) != 0 {

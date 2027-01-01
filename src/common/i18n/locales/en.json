@@ -1,5 +1,6 @@
 {
   "a11y.bang_suggestions": "Bang suggestions",
+  "a11y.breadcrumb": "Breadcrumb navigation",
   "a11y.close_dialog": "Close",
   "a11y.close_menu": "Close menu",
   "a11y.expand_tier": "Expand tier",
@@ -1109,6 +1110,7 @@
   "home.history_unavailable": "Recent searches are unavailable without JavaScript; searches are stored only in this browser.",
   "home.no_tracking": "Search history is not retained",
   "home.tor_support": "Tor support",
+  "homepage.badge.label": "Status",
   "homepage.description": "Search videos across sources with a privacy-first experience.",
   "homepage.title": "Video Search",
   "mcp.alias": "Alias",

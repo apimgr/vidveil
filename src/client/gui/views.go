@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT
 // AI.md PART 32: native GUI command screens.
-//go:build gui && !freebsd && !netbsd && !openbsd
-
 package gui
 
 import (

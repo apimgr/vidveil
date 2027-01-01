@@ -29,6 +29,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/gofrs/flock"
 	"golang.org/x/term"
 	"gopkg.in/yaml.v3"
 
@@ -1270,23 +1271,25 @@ func dropStartupPrivileges(testMode bool, appName string, paths *config.AppPaths
 }
 
 type schedulerStartupDeps struct {
-	appConfig       *config.AppConfig
-	paths           *config.AppPaths
-	logger          *logging.AppLogger
-	store           *database.AppDatabase
-	sched           *scheduler.Scheduler
-	sslSvc          *ssl.SSLManager
-	geoipSvc        *geoip.GeoIPService
-	blocklistSvc    *blocklist.BlocklistService
-	cveSvc          *cve.CVEService
-	ipBlockCleanup  scheduler.TaskFunc
-	healthRegistry  *health.Registry
-	torSvc          *tor.TorService
-	i2pSvc          *i2p.Service
-	serviceManager  *svcmgr.ServiceManager
-	cacheWarmServer **server.Server
-	httpListener    *net.Listener
-	httpsListener   *net.Listener
+	appConfig         *config.AppConfig
+	paths             *config.AppPaths
+	logger            *logging.AppLogger
+	store             *database.AppDatabase
+	backupDirExplicit bool
+	backupManager     *maintenance.MaintenanceManager
+	sched             *scheduler.Scheduler
+	sslSvc            *ssl.SSLManager
+	geoipSvc          *geoip.GeoIPService
+	blocklistSvc      *blocklist.BlocklistService
+	cveSvc            *cve.CVEService
+	ipBlockCleanup    scheduler.TaskFunc
+	healthRegistry    *health.Registry
+	torSvc            *tor.TorService
+	i2pSvc            *i2p.Service
+	serviceManager    *svcmgr.ServiceManager
+	cacheWarmServer   **server.Server
+	httpListener      *net.Listener
+	httpsListener     *net.Listener
 }
 
 func i2pHealthTask(service *i2p.Service, appConfig *config.AppConfig) scheduler.TaskFunc {
@@ -1431,8 +1434,11 @@ func backupDailyTask(deps schedulerStartupDeps) scheduler.TaskFunc {
 		if deps.appConfig.Server.Backup.PasswordUnreadable {
 			return errors.New("backup.password_unreadable")
 		}
-		manager := maintenance.NewMaintenanceManager(deps.paths.Config, deps.paths.Data, version.GetVersion())
-		configureBackupManager(manager, deps)
+		manager := deps.backupManager
+		if manager == nil {
+			manager = maintenance.NewMaintenanceManager(deps.paths.Config, deps.paths.Data, version.GetVersion())
+			configureBackupManager(manager, deps)
+		}
 		retention := deps.appConfig.Server.Backup.Retention
 		if err := manager.BackupDailyFull(maintenance.BackupOptions{
 			Password: deps.appConfig.Server.Backup.EncryptionPassword, IncludeData: true,
@@ -1451,8 +1457,11 @@ func backupHourlyTask(deps schedulerStartupDeps) scheduler.TaskFunc {
 		if deps.appConfig.Server.Backup.PasswordUnreadable {
 			return errors.New("backup.password_unreadable")
 		}
-		manager := maintenance.NewMaintenanceManager(deps.paths.Config, deps.paths.Data, version.GetVersion())
-		configureBackupManager(manager, deps)
+		manager := deps.backupManager
+		if manager == nil {
+			manager = maintenance.NewMaintenanceManager(deps.paths.Config, deps.paths.Data, version.GetVersion())
+			configureBackupManager(manager, deps)
+		}
 		if err := manager.BackupIncrementalWithPassword("", deps.appConfig.Server.Backup.EncryptionPassword); err != nil {
 			return err
 		}
@@ -1464,7 +1473,7 @@ func configureBackupManager(manager *maintenance.MaintenanceManager, deps schedu
 	configureMaintenanceDatabaseCache(manager, deps.appConfig, deps.paths.Data)
 	manager.SetDatabase(deps.store)
 	manager.SetDiskThreshold(deps.appConfig.Server.Maintenance.Cleanup.DiskThreshold)
-	manager.SetLogger(deps.logger)
+	manager.SetBackupDirectoryExplicit(deps.backupDirExplicit)
 	manager.SetLogger(deps.logger)
 }
 
@@ -2170,7 +2179,7 @@ func createStartupLogger(runtimeConfig config.RuntimeConfig) (*logging.AppLogger
 	return logger, nil
 }
 
-func setupStartupPIDFile(serverConfig *config.AppConfig, runtimeConfig config.RuntimeConfig, startupPeek config.ServerStartupPeek, paths *config.AppPaths, appName string, testMode bool, pidFile string) (string, func()) {
+func setupStartupPIDFile(serverConfig *config.AppConfig, runtimeConfig config.RuntimeConfig, startupPeek config.ServerStartupPeek, paths *config.AppPaths, appName string, testMode bool, pidFile string, instanceLock *startupInstanceLock) (string, func()) {
 	explicit := runtimeConfig.PIDFileSet || os.Getenv("PID_FILE") != ""
 	enabled := serverConfig.Server.PIDFile
 	if startupPeek.PIDFileSet {
@@ -2185,6 +2194,8 @@ func setupStartupPIDFile(serverConfig *config.AppConfig, runtimeConfig config.Ru
 	if err := signalpkg.WritePIDFile(pidFile, appName, startedElevated); err != nil {
 		fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" %v\n", err)
 		requestExit(1)
+	} else {
+		instanceLock.releaseStartupGate()
 	}
 	return pidFile, func() { _ = signalpkg.RemovePIDFile(pidFile) }
 }
@@ -2194,37 +2205,11 @@ func clearResetSearchCache(appConfig *config.AppConfig) (resultErr error) {
 		return nil
 	}
 	settings := appConfig.Server.Cache
-	configDir := appConfig.Runtime.ConfigDir
-	if configDir == "" {
-		configDir = config.GetAppPaths("", "").Config
-	}
-	sslDir := filepath.Join(configDir, "ssl")
-	resolveTLSFile := func(name string) (string, error) {
-		if name == "" {
-			return "", nil
-		}
-		return pathpkg.SafeFilePath(sslDir, name)
-	}
-	ca, err := resolveTLSFile(settings.TLSCA)
+	ca, certificate, key, err := resetCacheTLSPaths(appConfig.Runtime.ConfigDir, settings)
 	if err != nil {
 		return err
 	}
-	certificate, err := resolveTLSFile(settings.TLSCert)
-	if err != nil {
-		return err
-	}
-	key, err := resolveTLSFile(settings.TLSKey)
-	if err != nil {
-		return err
-	}
-	ttl, err := time.ParseDuration(settings.TTL)
-	if err != nil || ttl <= 0 {
-		ttl = time.Hour
-	}
-	timeout, err := time.ParseDuration(settings.Timeout)
-	if err != nil || timeout <= 0 {
-		timeout = 5 * time.Second
-	}
+	ttl, timeout := resetCacheDurations(settings)
 	backend, err := searchcache.NewSearchResultCache(searchcache.CacheConfig{
 		Type: searchcache.CacheType(settings.Type), TTL: ttl, Timeout: timeout, URL: settings.URL,
 		Addr: cacheBackendAddress(settings), Username: settings.Username, Password: settings.Password,
@@ -2247,11 +2232,56 @@ func clearResetSearchCache(appConfig *config.AppConfig) (resultErr error) {
 	return nil
 }
 
+func resetCacheTLSPaths(configDir string, settings config.CacheConfig) (string, string, string, error) {
+	if configDir == "" {
+		configDir = config.GetAppPaths("", "").Config
+	}
+	sslDir := filepath.Join(configDir, "ssl")
+	resolveTLSFile := func(name string) (string, error) {
+		if name == "" {
+			return "", nil
+		}
+		return pathpkg.SafeFilePath(sslDir, name)
+	}
+	ca, err := resolveTLSFile(settings.TLSCA)
+	if err != nil {
+		return "", "", "", err
+	}
+	certificate, err := resolveTLSFile(settings.TLSCert)
+	if err != nil {
+		return "", "", "", err
+	}
+	key, err := resolveTLSFile(settings.TLSKey)
+	if err != nil {
+		return "", "", "", err
+	}
+	return ca, certificate, key, nil
+}
+
+func resetCacheDurations(settings config.CacheConfig) (time.Duration, time.Duration) {
+	ttl, err := time.ParseDuration(settings.TTL)
+	if err != nil || ttl <= 0 {
+		ttl = time.Hour
+	}
+	timeout, err := time.ParseDuration(settings.Timeout)
+	if err != nil || timeout <= 0 {
+		timeout = 5 * time.Second
+	}
+	return ttl, timeout
+}
+
 func cacheBackendAddress(settings config.CacheConfig) string {
 	if settings.URL != "" || settings.Host == "" || strings.HasPrefix(strings.ToLower(settings.Host), "unix://") {
 		return ""
 	}
 	return net.JoinHostPort(settings.Host, strconv.Itoa(settings.Port))
+}
+
+func resetDatabaseAfterClearingCache(appConfig *config.AppConfig, clearCache func(*config.AppConfig) error, resetDatabase func() error) error {
+	if cacheErr := clearCache(appConfig); cacheErr != nil {
+		fmt.Fprintln(os.Stderr, "[WARN] Application cache was unavailable during reset; cached entries may remain")
+	}
+	return resetDatabase()
 }
 
 func loadConfiguredServer(configDir, dataDir string, runtimeConfig config.RuntimeConfig, address, port, baseURL, modeStr string, debug bool) (*config.AppConfig, string, string, error) {
@@ -2643,6 +2673,9 @@ type databaseHealthMonitorState struct {
 func startDatabaseHealthMonitor(testMode bool, ctx context.Context, appConfig *config.AppConfig, configPath, configDir, dataDir string, paths *config.AppPaths, store *database.AppDatabase, schemaMgr *database.SchemaManager, ipBlockSvc *ipblock.Service, appServer *server.Server, logger *logging.AppLogger, databaseReady bool) {
 	manager := maintenance.NewMaintenanceManager(configDir, dataDir, version.GetVersion())
 	manager.SetDatabase(store)
+	manager.SetLogger(logger)
+	manager.SetBackupDirectoryExplicit(strings.TrimSpace(appConfig.Server.Backup.Dir) != "" || strings.TrimSpace(os.Getenv("BACKUP_DIR")) != "")
+	configureMaintenanceDatabaseCache(manager, appConfig, dataDir)
 	if testMode {
 		return
 	}
@@ -2753,10 +2786,9 @@ func resetRecoveredDatabaseIfStale(ctx context.Context, manager *database.Schema
 		fmt.Fprintf(os.Stderr, "[WARN] Connected database spec version %s is older than required version %s; app_reset is not set\n", version, config.SpecVersionRequiredAt(time.Now()))
 		return false, nil
 	}
-	if cacheErr := clearResetSearchCache(appConfig); cacheErr != nil {
-		fmt.Fprintln(os.Stderr, "[WARN] Application cache was unavailable during reset; cached entries may remain")
-	}
-	if err := manager.ResetSchema(ctx); err != nil {
+	if err := resetDatabaseAfterClearingCache(appConfig, clearResetSearchCache, func() error {
+		return manager.ResetSchema(ctx)
+	}); err != nil {
 		return false, fmt.Errorf("reset stale connected database: %w", err)
 	}
 	fmt.Fprintf(os.Stderr, "[WARN] Reset stale connected database spec version %s; required version is %s\n", version, config.SpecVersionRequiredAt(time.Now()))
@@ -2817,6 +2849,9 @@ func cleanupMaintenanceDiskPressure(deps databaseHealthMonitorDeps) {
 	if usedPercent < deps.appConfig.Server.Maintenance.Cleanup.DiskThreshold {
 		return
 	}
+	if err := deps.manager.SyncFallbackBackups(); err != nil {
+		deps.logger.Warn("backup fallback disk-check sync failed", map[string]interface{}{"error": err.Error()})
+	}
 	freed, err := deps.manager.CleanupDiskPressure(deps.appConfig.Server.Backup.Retention, deps.paths.Log, deps.appConfig.Server.Maintenance.Cleanup.LogRetentionDays)
 	if err != nil {
 		deps.logger.Warn("maintenance disk cleanup failed", map[string]interface{}{"error": err.Error(), "used_percent": usedPercent})
@@ -2868,21 +2903,37 @@ type resolvedStartupConfiguration struct {
 	port    string
 }
 
-func resolveRunConfiguration(serverConfig *config.AppConfig) (resolvedStartupConfiguration, bool, error) {
+func resolveRunConfiguration(serverConfig *config.AppConfig) (resolvedStartupConfiguration, bool, *startupInstanceLock, error) {
 	if serverConfig == nil {
-		return resolvedStartupConfiguration{}, false, errors.New("app.Run requires parsed runtime configuration")
+		return resolvedStartupConfiguration{}, false, nil, errors.New("app.Run requires parsed runtime configuration")
 	}
 	options := resolveStartupRuntimeOptions(serverConfig)
 	initializeStartupOutput(serverConfig, options.color)
 	propagateStartupEnvironment(options)
 	if dispatchRuntimeCommand(options.sub, options.configDir, options.dataDir, options.serviceLang) {
-		return resolvedStartupConfiguration{}, true, nil
+		return resolvedStartupConfiguration{}, true, nil, nil
 	}
-	peekConfigDir := options.configDir
-	if peekConfigDir == "" {
-		peekConfigDir = pathpkg.GetDefaultConfigDir(pathpkg.IsPrivilegedMode())
+	paths := pathpkg.GetAppPaths(options.configDir, options.dataDir)
+	instanceLock, err := acquireStartupInstanceLock(paths.Config)
+	if err != nil {
+		return resolvedStartupConfiguration{}, false, nil, err
 	}
-	peek := config.PeekServerStartupSettings(filepath.Join(peekConfigDir, "server.yml"), startedElevated)
+	if !options.runtimeConfig.TestMode && runtime.GOOS != "windows" && !system.IsRunningInContainer() {
+		pidPath := options.pidFile
+		if pidPath == "" {
+			pidPath = paths.PIDFile
+		}
+		running, _, err := signalpkg.CheckPIDFile(pidPath, pathpkg.ProjectName)
+		if err != nil {
+			releaseStartupInstanceLock(instanceLock)
+			return resolvedStartupConfiguration{}, false, nil, fmt.Errorf("inspect existing server process: %w", err)
+		}
+		if running {
+			releaseStartupInstanceLock(instanceLock)
+			return resolvedStartupConfiguration{}, false, nil, errors.New("already running")
+		}
+	}
+	peek := config.PeekServerStartupSettings(filepath.Join(paths.Config, "server.yml"), startedElevated)
 	address := options.address
 	if address == "" {
 		address = peek.Address
@@ -2898,7 +2949,241 @@ func resolveRunConfiguration(serverConfig *config.AppConfig) (resolvedStartupCon
 		port = serverConfig.Server.Port
 	}
 	options.runtimeConfig.PeekDaemonize = peek.Daemonize
-	return resolvedStartupConfiguration{options: options, peek: peek, address: address, port: port}, false, nil
+	return resolvedStartupConfiguration{options: options, peek: peek, address: address, port: port}, false, instanceLock, nil
+}
+
+type startupInstanceLock struct {
+	lifetime    *flock.Flock
+	releaseGate func() error
+}
+
+func (lock *startupInstanceLock) releaseStartupGate() {
+	if lock == nil || lock.releaseGate == nil {
+		return
+	}
+	if err := lock.releaseGate(); err != nil {
+		fmt.Fprintf(os.Stderr, "[WARN] Unable to release server startup gate: %v\n", err)
+	}
+	lock.releaseGate = nil
+}
+
+func acquireStartupInstanceLock(configDir string) (*startupInstanceLock, error) {
+	if err := pathpkg.EnsureParents(configDir, 0755); err != nil {
+		return nil, fmt.Errorf("prepare parent for configuration directory lock: %w", err)
+	}
+	if err := os.MkdirAll(configDir, 0700); err != nil {
+		return nil, fmt.Errorf("create configuration directory for instance lock: %w", err)
+	}
+	lockPath := filepath.Join(configDir, "instance.lock")
+	lifetime := flock.New(lockPath, flock.SetPermissions(0600))
+	acquired, err := lifetime.TryRLock()
+	if err != nil {
+		return nil, fmt.Errorf("lock server instance: %w", err)
+	}
+	if !acquired {
+		return nil, errors.New("already running")
+	}
+	gateFile, err := os.OpenFile(lockPath, os.O_RDWR|os.O_CREATE, 0600)
+	if err != nil {
+		_ = lifetime.Unlock()
+		return nil, fmt.Errorf("open server startup gate: %w", err)
+	}
+	releaseGate, acquired, err := acquireStartupGate(gateFile, lockPath)
+	if err != nil {
+		_ = lifetime.Unlock()
+		return nil, fmt.Errorf("lock server startup gate: %w", err)
+	}
+	if !acquired {
+		_ = lifetime.Unlock()
+		return nil, errors.New("already running")
+	}
+	return &startupInstanceLock{lifetime: lifetime, releaseGate: releaseGate}, nil
+}
+
+func releaseStartupInstanceLock(lock *startupInstanceLock) {
+	if lock == nil || lock.lifetime == nil {
+		return
+	}
+	lock.releaseStartupGate()
+	if err := lock.lifetime.Unlock(); err != nil {
+		fmt.Fprintf(os.Stderr, "[WARN] Unable to release server instance lock: %v\n", err)
+	}
+}
+
+func upgradeStartupInstanceLock(lock *startupInstanceLock) error {
+	if lock == nil || lock.lifetime == nil {
+		return errors.New("instance lock is unavailable for reset")
+	}
+	acquired, err := lock.lifetime.TryLock()
+	if err != nil {
+		return fmt.Errorf("lock stale server instance for reset: %w", err)
+	}
+	if !acquired {
+		return errors.New("already running")
+	}
+	return nil
+}
+
+func downgradeStartupInstanceLock(lock *startupInstanceLock) error {
+	if lock == nil || lock.lifetime == nil {
+		return errors.New("instance lock is unavailable after reset")
+	}
+	if err := lock.lifetime.Unlock(); err != nil {
+		return fmt.Errorf("release exclusive instance lock after reset: %w", err)
+	}
+	if err := lock.lifetime.RLock(); err != nil {
+		return fmt.Errorf("reacquire shared instance lock after reset: %w", err)
+	}
+	return nil
+}
+
+type startupResetAssessment struct {
+	options       startupRuntimeOptions
+	appConfig     *config.AppConfig
+	configPath    string
+	configStale   bool
+	databaseStale bool
+	recorded      string
+}
+
+func preflightStartupReset(ctx context.Context, resolved resolvedStartupConfiguration, lock *startupInstanceLock) (bool, error) {
+	assessment, stale, err := assessStartupReset(ctx, resolved.options)
+	if err != nil || !stale {
+		return false, err
+	}
+	if !config.SpecResetEnabled() {
+		fmt.Fprintf(os.Stderr, "[WARN] Installation spec version %s is older than required version %s; app_reset is not set\n", assessment.recorded, config.SpecVersionRequiredAt(time.Now()))
+		return false, nil
+	}
+	if err := upgradeStartupInstanceLock(lock); err != nil {
+		return false, err
+	}
+	resetCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	if err := performStartupReset(resetCtx, assessment); err != nil {
+		return false, err
+	}
+	if err := downgradeStartupInstanceLock(lock); err != nil {
+		return false, err
+	}
+	fmt.Fprintf(os.Stderr, "[WARN] Reset installation recorded spec version %s; required version is %s\n", assessment.recorded, config.SpecVersionRequiredAt(time.Now()))
+	return true, nil
+}
+
+func assessStartupReset(ctx context.Context, options startupRuntimeOptions) (startupResetAssessment, bool, error) {
+	appConfig, configPath, err := config.LoadAppConfigReadOnly(options.configDir, options.dataDir, options.runtimeConfig)
+	if err != nil {
+		return startupResetAssessment{}, false, err
+	}
+	priorApplicationData, err := startupHasPriorApplicationData(appConfig, options.configDir, options.dataDir)
+	if err != nil {
+		return startupResetAssessment{}, false, err
+	}
+	databaseVersion, databaseHasSchema, unavailable, err := inspectStartupDatabaseVersion(ctx, appConfig, options)
+	if err != nil {
+		return startupResetAssessment{}, false, err
+	}
+	if unavailable {
+		return startupResetAssessment{}, false, nil
+	}
+	configVersion := strings.TrimSpace(appConfig.Server.SpecVersion)
+	assessment := startupResetAssessment{
+		options:       options,
+		appConfig:     appConfig,
+		configPath:    configPath,
+		configStale:   (configVersion != "" && config.SpecVersionRequiresReset(configVersion)) || (configVersion == "" && (priorApplicationData || databaseHasSchema)),
+		databaseStale: databaseHasSchema && config.SpecVersionRequiresReset(databaseVersion),
+		recorded:      configVersion,
+	}
+	if assessment.databaseStale && (assessment.recorded == "" || databaseVersion < assessment.recorded) {
+		assessment.recorded = databaseVersion
+	}
+	if assessment.recorded == "" {
+		assessment.recorded = "missing"
+	}
+	return assessment, assessment.configStale || assessment.databaseStale, nil
+}
+
+func inspectStartupDatabaseVersion(ctx context.Context, appConfig *config.AppConfig, options startupRuntimeOptions) (string, bool, bool, error) {
+	databaseConfig, err := configuredDatabaseConfig(appConfig, options.configDir, options.dataDir)
+	if err != nil {
+		return "", false, false, err
+	}
+	driver := database.Driver(strings.ToLower(strings.TrimSpace(appConfig.Server.Database.Driver)))
+	remote := driver == database.DriverLibSQL || driver == database.DriverPostgres || driver == database.DriverMySQL || driver == database.DriverMSSQL
+	var schemaMgr *database.SchemaManager
+	if remote || databaseConfig.Path == ":memory:" {
+		schemaMgr, err = database.NewReadOnlySchemaManagerWithConfig(databaseConfig)
+	} else if _, statErr := os.Stat(databaseConfig.Path); statErr == nil {
+		schemaMgr, err = database.NewReadOnlySchemaManagerWithConfig(databaseConfig)
+	} else if !errors.Is(statErr, os.ErrNotExist) {
+		return "", false, false, fmt.Errorf("inspect configured database before reset: %w", statErr)
+	}
+	if err != nil {
+		if remote {
+			fmt.Fprintf(os.Stderr, "[WARN] Remote database unavailable during reset check: %v; no data was deleted\n", err)
+			return "", false, true, nil
+		}
+		return "", false, false, fmt.Errorf("open configured database read-only for reset check: %w", err)
+	}
+	if schemaMgr == nil {
+		return "", false, false, nil
+	}
+	version, hasSchema, err := schemaMgr.SpecVersionState(ctx)
+	closeErr := schemaMgr.Close()
+	if err != nil || closeErr != nil {
+		if remote {
+			fmt.Fprintf(os.Stderr, "[WARN] Remote database unavailable during reset check: %v; no data was deleted\n", errors.Join(err, closeErr))
+			return "", false, true, nil
+		}
+		return "", false, false, errors.Join(err, closeErr)
+	}
+	return version, hasSchema, false, nil
+}
+
+func performStartupReset(ctx context.Context, assessment startupResetAssessment) error {
+	options := assessment.options
+	appConfig := assessment.appConfig
+	if assessment.databaseStale {
+		writable, err := openStartupSchemaManager(appConfig, options.configDir, options.dataDir)
+		if err != nil {
+			return fmt.Errorf("open stale database for reset: %w", err)
+		}
+		resetErr := resetDatabaseAfterClearingCache(appConfig, clearResetSearchCache, func() error {
+			return writable.ResetSchema(ctx)
+		})
+		closeErr := writable.Close()
+		if resetErr != nil || closeErr != nil {
+			return errors.Join(resetErr, closeErr)
+		}
+	}
+	if !assessment.configStale {
+		return nil
+	}
+	preservedDatabaseFiles, err := resetDatabaseFilesToPreserve(appConfig, options.configDir, options.dataDir, assessment.databaseStale)
+	if err != nil {
+		return err
+	}
+	resetPaths := &config.AppPaths{
+		Config: appConfig.Runtime.ConfigDir,
+		Data:   appConfig.Runtime.DataDir,
+		Cache:  appConfig.Runtime.CacheDir,
+		Log:    appConfig.Runtime.LogDir,
+		Backup: appConfig.Runtime.BackupDir,
+	}
+	externalDatabasePaths, err := externalDatabaseResetPaths(appConfig, options.configDir, options.dataDir)
+	if err != nil {
+		return err
+	}
+	resetLinkedFiles, err := resetLinkedDatabaseFiles(appConfig, options.configDir, options.dataDir, assessment.databaseStale)
+	if err != nil {
+		return err
+	}
+	resetPaths = restrictResetPathsToOwnedDirectories(resetPaths, externalDatabasePaths...)
+	if err := config.WriteResetConnectionConfig(assessment.configPath, appConfig); err != nil {
+		return err
+	}
+	return config.ResetInstallationDirectoriesWithVersion(resetPaths, preservedDatabaseFiles, config.SpecVersionToRecord(time.Now()), resetLinkedFiles...)
 }
 
 func bindServingListeners(appConfig *config.AppConfig, httpPort, httpsPort string, httpListener, httpsListener net.Listener, logger *logging.AppLogger) (net.Listener, net.Listener, string, bool, error) {
@@ -3048,105 +3333,26 @@ func prepareStartupDatabase(appConfig *config.AppConfig, configPath, configDir, 
 	if err != nil {
 		return nil, nil, false, err
 	}
-	recordFirstRun := false
+	recordFirstRun := appConfig.Runtime.ResetPerformed
 	schemaMgr, err := openStartupSchemaManager(appConfig, configDir, dataDir)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Failed to initialize database: %v\n", err)
 		return nil, nil, false, fmt.Errorf("failed to prepare database: %w", err)
 	}
 	store := schemaMgr.GetAppDatabase()
-	startupDBCtx, cancelStartupDB := context.WithTimeout(context.Background(), database.TimeoutSimpleSelect)
-	databaseReady := store.PingContext(startupDBCtx) == nil
-	cancelStartupDB()
+	databaseReady := pingStartupDatabase(store)
 	driver := database.Driver(strings.ToLower(strings.TrimSpace(appConfig.Server.Database.Driver)))
 	remoteDatabase := driver == database.DriverLibSQL || driver == database.DriverPostgres || driver == database.DriverMySQL || driver == database.DriverMSSQL
 	if !databaseReady && remoteDatabase {
-		if store.RemoteFallbackActive(context.Background()) {
-			fmt.Fprintln(os.Stderr, terminal.WarningIcon()+" Remote database is unavailable; starting degraded on the local SQLite mirror")
-		} else {
-			fmt.Fprintln(os.Stderr, terminal.WarningIcon()+" Remote database is unavailable and no complete local mirror exists; starting in maintenance mode")
-		}
+		warnRemoteDatabaseUnavailable(store)
 	}
 	if databaseReady {
 		startupInitCtx, cancelStartupInit := context.WithTimeout(context.Background(), 5*time.Minute)
 		if !store.RemoteFallbackActive(startupInitCtx) {
-			version, hasSchema, versionErr := schemaMgr.SpecVersionState(startupInitCtx)
-			if versionErr != nil {
-				logDatabaseSchemaInitializationFailure(nil, versionErr)
-				databaseReady = false
-			} else {
-				recordFirstRun = !priorApplicationData && !hasSchema
-				databaseStale := hasSchema && config.SpecVersionRequiresReset(version)
-				configRecorded := strings.TrimSpace(appConfig.Server.SpecVersion)
-				configStale := (configRecorded != "" && config.SpecVersionRequiresReset(configRecorded)) ||
-					(configRecorded == "" && (hasSchema || priorApplicationData))
-				if databaseStale || configStale {
-					recorded := configRecorded
-					if databaseStale && (recorded == "" || version < recorded) {
-						recorded = version
-					}
-					if !config.SpecResetEnabled() {
-						fmt.Fprintf(os.Stderr, "[WARN] Installation spec version %s is older than required version %s; app_reset is not set\n", recorded, config.SpecVersionRequiredAt(time.Now()))
-					} else {
-						recordFirstRun = true
-						if recorded == "" {
-							recorded = "missing"
-						}
-						fmt.Fprintf(os.Stderr, "[WARN] Resetting installation recorded spec version %s; required version is %s\n", recorded, config.SpecVersionRequiredAt(time.Now()))
-						var resetErr error
-						if databaseStale {
-							if cacheErr := clearResetSearchCache(appConfig); cacheErr != nil {
-								fmt.Fprintln(os.Stderr, "[WARN] Application cache was unavailable during reset; cached entries may remain")
-							}
-							resetErr = schemaMgr.ResetSchema(startupInitCtx)
-						}
-						if resetErr != nil {
-							logDatabaseSchemaInitializationFailure(nil, resetErr)
-							databaseReady = false
-						} else if configStale {
-							if closeErr := schemaMgr.Close(); closeErr != nil {
-								logDatabaseSchemaInitializationFailure(nil, closeErr)
-								databaseReady = false
-							} else {
-								preservedDatabaseFiles, preserveErr := resetDatabaseFilesToPreserve(appConfig, configDir, dataDir, databaseStale)
-								if preserveErr != nil {
-									logDatabaseSchemaInitializationFailure(nil, preserveErr)
-									cancelStartupInit()
-									return schemaMgr, store, false, nil
-								}
-								resetPaths := &config.AppPaths{
-									Config: appConfig.Runtime.ConfigDir,
-									Data:   appConfig.Runtime.DataDir,
-									Cache:  appConfig.Runtime.CacheDir,
-									Log:    appConfig.Runtime.LogDir,
-									Backup: appConfig.Runtime.BackupDir,
-								}
-								resetPaths = restrictResetPathsToOwnedDirectories(resetPaths)
-								if resetErr := config.WriteResetConnectionConfig(configPath, appConfig); resetErr != nil {
-									logDatabaseSchemaInitializationFailure(nil, resetErr)
-									databaseReady = false
-								} else if resetErr := config.ResetInstallationDirectoriesPreservingFiles(resetPaths, preservedDatabaseFiles); resetErr != nil {
-									logDatabaseSchemaInitializationFailure(nil, resetErr)
-									databaseReady = false
-								} else if resetConfig, resetPath, loadErr := config.LoadAppConfig(configDir, dataDir, appConfig.Runtime); loadErr != nil {
-									logDatabaseSchemaInitializationFailure(nil, loadErr)
-									databaseReady = false
-								} else {
-									*appConfig = *resetConfig
-									configPath = resetPath
-									schemaMgr, err = openStartupSchemaManager(appConfig, configDir, dataDir)
-									if err != nil {
-										logDatabaseSchemaInitializationFailure(nil, err)
-										databaseReady = false
-									} else {
-										store = schemaMgr.GetAppDatabase()
-									}
-								}
-							}
-						}
-					}
-				}
-			}
+			schemaMgr, store, databaseReady, recordFirstRun = prepareStartupDatabaseVersionState(
+				startupInitCtx, schemaMgr, store, appConfig, &configPath, configDir, dataDir,
+				priorApplicationData, recordFirstRun,
+			)
 		}
 		if !databaseReady {
 			cancelStartupInit()
@@ -3163,6 +3369,121 @@ func prepareStartupDatabase(appConfig *config.AppConfig, configPath, configDir, 
 		cancelStartupInit()
 	}
 	return schemaMgr, store, databaseReady, nil
+}
+
+func pingStartupDatabase(store *database.AppDatabase) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), database.TimeoutSimpleSelect)
+	defer cancel()
+	return store.PingContext(ctx) == nil
+}
+
+func warnRemoteDatabaseUnavailable(store *database.AppDatabase) {
+	if store.RemoteFallbackActive(context.Background()) {
+		fmt.Fprintln(os.Stderr, terminal.WarningIcon()+" Remote database is unavailable; starting degraded on the local SQLite mirror")
+		return
+	}
+	fmt.Fprintln(os.Stderr, terminal.WarningIcon()+" Remote database is unavailable and no complete local mirror exists; starting in maintenance mode")
+}
+
+func prepareStartupDatabaseVersionState(ctx context.Context, schemaMgr *database.SchemaManager, store *database.AppDatabase, appConfig *config.AppConfig, configPath *string, configDir, dataDir string, priorApplicationData, recordFirstRun bool) (*database.SchemaManager, *database.AppDatabase, bool, bool) {
+	version, hasSchema, err := schemaMgr.SpecVersionState(ctx)
+	if err != nil {
+		logDatabaseSchemaInitializationFailure(nil, err)
+		return schemaMgr, store, false, recordFirstRun
+	}
+	databaseStale := hasSchema && config.SpecVersionRequiresReset(version)
+	configRecorded := strings.TrimSpace(appConfig.Server.SpecVersion)
+	recordFirstRun = appConfig.Runtime.ResetPerformed || (!priorApplicationData && !hasSchema) || (!hasSchema && configRecorded != "" && !config.SpecVersionRequiresReset(configRecorded))
+	configStale := (configRecorded != "" && config.SpecVersionRequiresReset(configRecorded)) ||
+		(configRecorded == "" && (hasSchema || priorApplicationData))
+	if !databaseStale && !configStale {
+		return schemaMgr, store, true, recordFirstRun
+	}
+	recorded := configRecorded
+	if databaseStale && (recorded == "" || version < recorded) {
+		recorded = version
+	}
+	if !config.SpecResetEnabled() {
+		fmt.Fprintf(os.Stderr, "[WARN] Installation spec version %s is older than required version %s; app_reset is not set\n", recorded, config.SpecVersionRequiredAt(time.Now()))
+		return schemaMgr, store, true, recordFirstRun
+	}
+	recordFirstRun = true
+	if recorded == "" {
+		recorded = "missing"
+	}
+	fmt.Fprintf(os.Stderr, "[WARN] Resetting installation recorded spec version %s; required version is %s\n", recorded, config.SpecVersionRequiredAt(time.Now()))
+	return resetStaleStartupDatabase(ctx, schemaMgr, store, appConfig, configPath, configDir, dataDir, databaseStale, configStale, recordFirstRun)
+}
+
+func resetStaleStartupDatabase(ctx context.Context, schemaMgr *database.SchemaManager, store *database.AppDatabase, appConfig *config.AppConfig, configPath *string, configDir, dataDir string, databaseStale, configStale, recordFirstRun bool) (*database.SchemaManager, *database.AppDatabase, bool, bool) {
+	if databaseStale {
+		err := resetDatabaseAfterClearingCache(appConfig, clearResetSearchCache, func() error {
+			return schemaMgr.ResetSchema(ctx)
+		})
+		if err != nil {
+			logDatabaseSchemaInitializationFailure(nil, err)
+			return schemaMgr, store, false, recordFirstRun
+		}
+	}
+	if !configStale {
+		return schemaMgr, store, true, recordFirstRun
+	}
+	if err := schemaMgr.Close(); err != nil {
+		logDatabaseSchemaInitializationFailure(nil, err)
+		return schemaMgr, store, false, recordFirstRun
+	}
+	return resetStaleStartupConfiguration(schemaMgr, store, appConfig, configPath, configDir, dataDir, databaseStale, recordFirstRun)
+}
+
+func resetStaleStartupConfiguration(schemaMgr *database.SchemaManager, store *database.AppDatabase, appConfig *config.AppConfig, configPath *string, configDir, dataDir string, databaseStale, recordFirstRun bool) (*database.SchemaManager, *database.AppDatabase, bool, bool) {
+	preservedDatabaseFiles, err := resetDatabaseFilesToPreserve(appConfig, configDir, dataDir, databaseStale)
+	if err != nil {
+		logDatabaseSchemaInitializationFailure(nil, err)
+		return schemaMgr, store, false, recordFirstRun
+	}
+	resetPaths := &config.AppPaths{
+		Config: appConfig.Runtime.ConfigDir,
+		Data:   appConfig.Runtime.DataDir,
+		Cache:  appConfig.Runtime.CacheDir,
+		Log:    appConfig.Runtime.LogDir,
+		Backup: appConfig.Runtime.BackupDir,
+	}
+	externalDatabasePaths, externalErr := externalDatabaseResetPaths(appConfig, configDir, dataDir)
+	resetLinkedFiles, linkedErr := resetLinkedDatabaseFiles(appConfig, configDir, dataDir, databaseStale)
+	if externalErr != nil {
+		logDatabaseSchemaInitializationFailure(nil, externalErr)
+		return schemaMgr, store, false, recordFirstRun
+	}
+	if linkedErr != nil {
+		logDatabaseSchemaInitializationFailure(nil, linkedErr)
+		return schemaMgr, store, false, recordFirstRun
+	}
+	resetPaths = restrictResetPathsToOwnedDirectories(resetPaths, externalDatabasePaths...)
+	return applyStaleStartupConfigurationReset(schemaMgr, store, appConfig, configPath, configDir, dataDir, resetPaths, preservedDatabaseFiles, resetLinkedFiles, recordFirstRun)
+}
+
+func applyStaleStartupConfigurationReset(schemaMgr *database.SchemaManager, store *database.AppDatabase, appConfig *config.AppConfig, configPath *string, configDir, dataDir string, resetPaths *config.AppPaths, preservedDatabaseFiles, resetLinkedFiles []string, recordFirstRun bool) (*database.SchemaManager, *database.AppDatabase, bool, bool) {
+	if err := config.WriteResetConnectionConfig(*configPath, appConfig); err != nil {
+		logDatabaseSchemaInitializationFailure(nil, err)
+		return schemaMgr, store, false, recordFirstRun
+	}
+	if err := config.ResetInstallationDirectoriesPreservingFiles(resetPaths, preservedDatabaseFiles, resetLinkedFiles...); err != nil {
+		logDatabaseSchemaInitializationFailure(nil, err)
+		return schemaMgr, store, false, recordFirstRun
+	}
+	resetConfig, resetPath, err := config.LoadAppConfig(configDir, dataDir, appConfig.Runtime)
+	if err != nil {
+		logDatabaseSchemaInitializationFailure(nil, err)
+		return schemaMgr, store, false, recordFirstRun
+	}
+	*appConfig = *resetConfig
+	*configPath = resetPath
+	schemaMgr, err = openStartupSchemaManager(appConfig, configDir, dataDir)
+	if err != nil {
+		logDatabaseSchemaInitializationFailure(nil, err)
+		return schemaMgr, store, false, recordFirstRun
+	}
+	return schemaMgr, schemaMgr.GetAppDatabase(), true, recordFirstRun
 }
 
 func startupHasPriorApplicationData(appConfig *config.AppConfig, configDir, dataDir string) (bool, error) {
@@ -3183,7 +3504,7 @@ func startupHasPriorApplicationData(appConfig *config.AppConfig, configDir, data
 	return directoryHasStoredFiles(dataDir)
 }
 
-func restrictResetPathsToOwnedDirectories(paths *config.AppPaths) *config.AppPaths {
+func restrictResetPathsToOwnedDirectories(paths *config.AppPaths, additionalExternal ...string) *config.AppPaths {
 	if paths == nil {
 		return nil
 	}
@@ -3205,11 +3526,34 @@ func restrictResetPathsToOwnedDirectories(paths *config.AppPaths) *config.AppPat
 		external = append(external, check.name+"="+*check.path)
 		*check.path = ""
 	}
+	for _, entry := range additionalExternal {
+		if strings.TrimSpace(entry) != "" {
+			external = append(external, entry)
+		}
+	}
 	if len(external) > 0 {
 		sort.Strings(external)
 		fmt.Fprintf(os.Stderr, "[WARN] Reset leaves external configured paths untouched: %s\n", strings.Join(external, ", "))
 	}
 	return &filtered
+}
+
+func externalDatabaseResetPaths(appConfig *config.AppConfig, configDir, dataDir string) ([]string, error) {
+	databaseConfig, err := configuredDatabaseConfig(appConfig, configDir, dataDir)
+	if err != nil {
+		return nil, err
+	}
+	var external []string
+	for _, item := range []struct {
+		name string
+		path string
+	}{{name: "database", path: databaseConfig.Path}, {name: "database_cache", path: databaseConfig.Cache.Path}} {
+		if item.path == "" || item.path == ":memory:" || appOwnedResetDirectory(filepath.Dir(item.path)) {
+			continue
+		}
+		external = append(external, item.name+"="+item.path)
+	}
+	return external, nil
 }
 
 func appOwnedResetDirectory(path string) bool {
@@ -3283,6 +3627,36 @@ func resetDatabaseFilesToPreserve(appConfig *config.AppConfig, configDir, dataDi
 		preserved = append(preserved, path, path+"-wal", path+"-shm", path+"-journal")
 	}
 	return preserved, nil
+}
+
+func resetLinkedDatabaseFiles(appConfig *config.AppConfig, configDir, dataDir string, databaseStale bool) ([]string, error) {
+	if !databaseStale {
+		return nil, nil
+	}
+	databaseConfig, err := configuredDatabaseConfig(appConfig, configDir, dataDir)
+	if err != nil {
+		return nil, err
+	}
+	var linked []string
+	for _, path := range []string{databaseConfig.Path, databaseConfig.Cache.Path} {
+		if path == "" || path == ":memory:" {
+			continue
+		}
+		info, err := os.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("inspect reset database path %s: %w", path, err)
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			linked = append(linked, path)
+			if resolved, resolveErr := filepath.EvalSymlinks(path); resolveErr == nil && resolved != path {
+				linked = append(linked, resolved)
+			}
+		}
+	}
+	return linked, nil
 }
 
 func logDatabaseSchemaInitializationFailure(logger *logging.AppLogger, err error) {
@@ -3421,7 +3795,16 @@ func initializeStartupServices(appConfig *config.AppConfig, paths *config.AppPat
 	return services, nil
 }
 
-func registerStartupScheduler(appConfig *config.AppConfig, paths *config.AppPaths, appName string, logger *logging.AppLogger, store *database.AppDatabase, schemaMgr *database.SchemaManager, engineMgr *engine.EngineManager, sslSvc *ssl.SSLManager, geoipSvc *geoip.GeoIPService, blocklistSvc *blocklist.BlocklistService, cveSvc *cve.CVEService, ipBlockSvc *ipblock.Service, healthRegistry *health.Registry, torSvc *tor.TorService, i2pSvc *i2p.Service, cacheWarmServer **server.Server, httpListener, httpsListener *net.Listener) (*scheduler.Scheduler, error) {
+func registerStartupScheduler(appConfig *config.AppConfig, paths *config.AppPaths, appName string, logger *logging.AppLogger, store *database.AppDatabase, schemaMgr *database.SchemaManager, engineMgr *engine.EngineManager, sslSvc *ssl.SSLManager, geoipSvc *geoip.GeoIPService, blocklistSvc *blocklist.BlocklistService, cveSvc *cve.CVEService, ipBlockSvc *ipblock.Service, healthRegistry *health.Registry, torSvc *tor.TorService, i2pSvc *i2p.Service, cacheWarmServer **server.Server, httpListener, httpsListener *net.Listener, backupDirExplicit bool) (*scheduler.Scheduler, error) {
+	backupManager := maintenance.NewMaintenanceManager(paths.Config, paths.Data, version.GetVersion())
+	backupManager.SetBackupDirectoryExplicit(backupDirExplicit || strings.TrimSpace(appConfig.Server.Backup.Dir) != "")
+	configureMaintenanceDatabaseCache(backupManager, appConfig, paths.Data)
+	backupManager.SetDatabase(store)
+	backupManager.SetLogger(logger)
+	backupManager.CheckBackupEncryptionConfiguration(appConfig.Server.Backup.EncryptionPassword)
+	if err := backupManager.SyncFallbackBackups(); err != nil {
+		logger.Warn("backup fallback startup sync failed", map[string]interface{}{"error": err.Error()})
+	}
 	if err := sweepBackupDirectory(paths.Backup); err != nil {
 		logger.Warn("backup startup sweep failed", map[string]interface{}{"error": err.Error()})
 	}
@@ -3431,7 +3814,9 @@ func registerStartupScheduler(appConfig *config.AppConfig, paths *config.AppPath
 	serviceManager := svcmgr.NewServiceManager(appName, "", paths.Config, paths.Data)
 	taskDeps := schedulerStartupDeps{
 		appConfig: appConfig, paths: paths, logger: logger, store: store, sched: sched,
-		sslSvc: sslSvc, geoipSvc: geoipSvc, blocklistSvc: blocklistSvc, cveSvc: cveSvc,
+		backupDirExplicit: backupDirExplicit || strings.TrimSpace(appConfig.Server.Backup.Dir) != "",
+		backupManager:     backupManager,
+		sslSvc:            sslSvc, geoipSvc: geoipSvc, blocklistSvc: blocklistSvc, cveSvc: cveSvc,
 		ipBlockCleanup: func(ctx context.Context) error { return ipBlockSvc.CleanupExpired(ctx) },
 		healthRegistry: healthRegistry, torSvc: torSvc, i2pSvc: i2pSvc,
 		serviceManager: serviceManager, cacheWarmServer: cacheWarmServer,
@@ -3498,14 +3883,14 @@ func startConfiguredScheduler(sched *scheduler.Scheduler, cveSvc *cve.CVEService
 	healthRegistry.Refresh()
 }
 
-func initializeStartupLogging(serverConfig *config.AppConfig, runtimeConfig config.RuntimeConfig, startupPeek config.ServerStartupPeek, paths *config.AppPaths, appName string, testMode bool, pidFile string) (*logging.AppLogger, string, func(), func(), error) {
+func initializeStartupLogging(serverConfig *config.AppConfig, runtimeConfig config.RuntimeConfig, startupPeek config.ServerStartupPeek, paths *config.AppPaths, appName string, testMode bool, pidFile string, instanceLock *startupInstanceLock) (*logging.AppLogger, string, func(), func(), error) {
 	logger, err := createStartupLogger(runtimeConfig)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, terminal.StatusIcon(false)+" Logger initialization failed: %v\n", err)
 		return nil, pidFile, nil, nil, fmt.Errorf("initialize required startup logging: %w", err)
 	}
 	logger.Info("Server starting, version "+version.GetVersion(), nil)
-	pidFile, cleanupPIDFile := setupStartupPIDFile(serverConfig, runtimeConfig, startupPeek, paths, appName, testMode, pidFile)
+	pidFile, cleanupPIDFile := setupStartupPIDFile(serverConfig, runtimeConfig, startupPeek, paths, appName, testMode, pidFile, instanceLock)
 	return logger, pidFile, func() { logger.Close() }, cleanupPIDFile, nil
 }
 
@@ -3637,20 +4022,27 @@ func loadStartupServer(configDir, dataDir string, runtimeConfig config.RuntimeCo
 
 func run(ctx context.Context) error {
 	signalpkg.ResetShutdown()
-	resolved, commandHandled, err := resolveRunConfiguration(loadedServerConfig)
+	resolved, commandHandled, instanceLock, err := resolveRunConfiguration(loadedServerConfig)
 	if err != nil {
 		return err
 	}
 	if commandHandled {
 		return nil
 	}
-	state := &startupExecution{resolved: resolved, startTime: time.Now()}
+	resetPerformed, err := preflightStartupReset(ctx, resolved, instanceLock)
+	if err != nil {
+		releaseStartupInstanceLock(instanceLock)
+		return err
+	}
+	resolved.options.runtimeConfig.ResetPerformed = resetPerformed
+	state := &startupExecution{resolved: resolved, instanceLock: instanceLock, startTime: time.Now(), cleanups: []func(){func() { releaseStartupInstanceLock(instanceLock) }}}
 	defer state.close()
 	return state.execute(ctx)
 }
 
 type startupExecution struct {
 	resolved           resolvedStartupConfiguration
+	instanceLock       *startupInstanceLock
 	startTime          time.Time
 	cleanups           []func()
 	options            startupRuntimeOptions
@@ -3858,7 +4250,7 @@ func (s *startupExecution) prepareEnvironment() error {
 
 func (s *startupExecution) initializeLogging() error {
 	logger, _, closeLogger, cleanupPIDFile, err := initializeStartupLogging(s.serverConfig, s.options.runtimeConfig, s.resolved.peek,
-		s.paths, s.appName, s.options.runtimeConfig.TestMode, s.options.pidFile)
+		s.paths, s.appName, s.options.runtimeConfig.TestMode, s.options.pidFile, s.instanceLock)
 	if err != nil {
 		return err
 	}
@@ -3906,7 +4298,8 @@ func (s *startupExecution) buildServer(ctx context.Context) error {
 	s.sched, err = registerStartupScheduler(s.appConfig, s.paths, s.appName, s.logger, s.store, s.schemaMgr,
 		s.services.engineMgr, s.services.sslSvc, s.services.geoipSvc, s.services.blocklistSvc, s.services.cveSvc,
 		s.services.ipBlockSvc, s.services.healthRegistry, s.services.torSvc, s.services.i2pSvc,
-		&cacheWarmServer, &s.httpListener, &s.httpsListener)
+		&cacheWarmServer, &s.httpListener, &s.httpsListener,
+		s.options.runtimeConfig.BackupDir != "")
 	if err != nil {
 		return err
 	}
@@ -7092,27 +7485,8 @@ func prepareRecoveredDatabase(ctx context.Context, manager *database.SchemaManag
 	if err != nil {
 		return nil, nil, err
 	}
-	if recordFirstRun {
-		recordedVersion := config.SpecVersionToRecord(time.Now())
-		if versionAfterMigrations > recordedVersion {
-			recordedVersion = versionAfterMigrations
-		}
-		if versionAfterMigrations == "" {
-			if err := manager.RecordSpecVersion(ctx, recordedVersion); err != nil {
-				return nil, nil, err
-			}
-		}
-		if appConfig.Server.SpecVersion != recordedVersion {
-			appConfig.Server.SpecVersion = recordedVersion
-			if err := config.SaveAppConfig(appConfig, configPath); err != nil {
-				return nil, nil, fmt.Errorf("record spec version in server.yml: %w", err)
-			}
-		}
-	} else if versionAfterMigrations != "" && versionAfterMigrations != installedVersion {
-		appConfig.Server.SpecVersion = versionAfterMigrations
-		if err := config.SaveAppConfig(appConfig, configPath); err != nil {
-			return nil, nil, fmt.Errorf("record migrated spec version in server.yml: %w", err)
-		}
+	if err := recordRecoveredDatabaseVersion(ctx, manager, appConfig, configPath, installedVersion, versionAfterMigrations, recordFirstRun); err != nil {
+		return nil, nil, err
 	}
 	secrets := secret.NewManager(store)
 	if err := secrets.EnsureSecrets(ctx); err != nil {
@@ -7123,6 +7497,32 @@ func prepareRecoveredDatabase(ctx context.Context, manager *database.SchemaManag
 		return nil, nil, err
 	}
 	return store, paths, nil
+}
+
+func recordRecoveredDatabaseVersion(ctx context.Context, manager *database.SchemaManager, appConfig *config.AppConfig, configPath, installedVersion, versionAfterMigrations string, recordFirstRun bool) error {
+	if recordFirstRun {
+		recordedVersion := config.SpecVersionToRecord(time.Now())
+		if versionAfterMigrations > recordedVersion {
+			recordedVersion = versionAfterMigrations
+		}
+		if versionAfterMigrations == "" {
+			if err := manager.RecordSpecVersion(ctx, recordedVersion); err != nil {
+				return err
+			}
+		}
+		if appConfig.Server.SpecVersion != recordedVersion {
+			appConfig.Server.SpecVersion = recordedVersion
+			if err := config.SaveAppConfig(appConfig, configPath); err != nil {
+				return fmt.Errorf("record spec version in server.yml: %w", err)
+			}
+		}
+	} else if versionAfterMigrations != "" && versionAfterMigrations != installedVersion {
+		appConfig.Server.SpecVersion = versionAfterMigrations
+		if err := config.SaveAppConfig(appConfig, configPath); err != nil {
+			return fmt.Errorf("record migrated spec version in server.yml: %w", err)
+		}
+	}
+	return nil
 }
 
 func recoverDatabaseEncryptionKey(keyCtx context.Context, store *database.AppDatabase, paths *config.AppPaths, appConfig *config.AppConfig, configPath string) error {

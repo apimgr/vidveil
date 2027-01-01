@@ -21,7 +21,6 @@ import (
 	"time"
 
 	"github.com/apimgr/vidveil/src/common/httputil"
-	"github.com/apimgr/vidveil/src/common/i18n"
 	"github.com/apimgr/vidveil/src/server/handler"
 	"github.com/apimgr/vidveil/src/server/service/apitoken"
 	svcmetrics "github.com/apimgr/vidveil/src/server/service/metric"
@@ -52,38 +51,38 @@ func (s *Server) ownerTokenPrincipal(w http.ResponseWriter, r *http.Request, act
 	token, bearer := bearerToken(strings.TrimSpace(header))
 	if !bearer {
 		svcmetrics.RecordAuthAttempt(r, "owner_token", "failure")
-		if sensitive && !s.allowStrictTokenAction(w, strictIdentity) {
+		if sensitive && !s.allowStrictTokenAction(w, r, strictIdentity) {
 			return apitoken.Principal{}, false
 		}
 		handler.SetBearerChallenge(w, "")
-		handler.SendLocalizedError(w, r, "UNAUTHORIZED", "error.unauthorized")
+		s.sendNegotiatedLocalizedError(w, r, "UNAUTHORIZED", "error.unauthorized")
 		return apitoken.Principal{}, false
 	}
 	if s.tokenManager == nil {
 		svcmetrics.RecordAuthAttempt(r, "owner_token", "failure")
-		if sensitive && !s.allowStrictTokenAction(w, strictIdentity) {
+		if sensitive && !s.allowStrictTokenAction(w, r, strictIdentity) {
 			return apitoken.Principal{}, false
 		}
-		handler.SendLocalizedError(w, r, "SERVER_ERROR", "error.server")
+		s.sendNegotiatedLocalizedError(w, r, "SERVER_ERROR", "error.server")
 		return apitoken.Principal{}, false
 	}
 	principal, err := s.authenticateOwnerToken(r, token)
 	if err != nil {
 		svcmetrics.RecordAuthAttempt(r, "owner_token", "failure")
-		if sensitive && !s.allowStrictTokenAction(w, strictIdentity) {
+		if sensitive && !s.allowStrictTokenAction(w, r, strictIdentity) {
 			return apitoken.Principal{}, false
 		}
 		handler.SetBearerChallenge(w, "invalid_token")
-		handler.SendLocalizedError(w, r, "UNAUTHORIZED", "error.unauthorized")
+		s.sendNegotiatedLocalizedError(w, r, "UNAUTHORIZED", "error.unauthorized")
 		return apitoken.Principal{}, false
 	}
 	svcmetrics.RecordAuthAttempt(r, "owner_token", "success")
-	if sensitive && !s.allowStrictTokenAction(w, "owner:"+principal.OwnerID) {
+	if sensitive && !s.allowStrictTokenAction(w, r, "owner:"+principal.OwnerID) {
 		return apitoken.Principal{}, false
 	}
 	if principal.Kind != "primary" {
 		handler.SetBearerChallenge(w, "insufficient_scope")
-		handler.SendLocalizedError(w, r, "FORBIDDEN", "error.forbidden")
+		s.sendNegotiatedLocalizedError(w, r, "FORBIDDEN", "error.forbidden")
 		return apitoken.Principal{}, false
 	}
 	return principal, true
@@ -96,7 +95,7 @@ func (s *Server) authenticateOwnerToken(r *http.Request, token string) (apitoken
 	return s.tokenManager.Authenticate(r.Context(), token)
 }
 
-func (s *Server) allowStrictTokenAction(w http.ResponseWriter, identity string) bool {
+func (s *Server) allowStrictTokenAction(w http.ResponseWriter, r *http.Request, identity string) bool {
 	if s.tokenActionLimiter == nil || s.tokenActionLimiter.Allow(identity) {
 		return true
 	}
@@ -104,19 +103,16 @@ func (s *Server) allowStrictTokenAction(w http.ResponseWriter, identity string) 
 	if s.windowLimiter != nil {
 		retryAfter = s.windowLimiter.StrictRetryAfter(identity)
 	}
-	writeStrictRateLimitResponse(w, retryAfter)
+	s.writeStrictRateLimitResponse(w, r, retryAfter)
 	return false
 }
 
-func writeStrictRateLimitResponse(w http.ResponseWriter, retryAfter int) {
+func (s *Server) writeStrictRateLimitResponse(w http.ResponseWriter, r *http.Request, retryAfter int) {
 	if retryAfter < 1 {
 		retryAfter = 1
 	}
 	w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(http.StatusTooManyRequests)
-	_, _ = w.Write([]byte("{\"ok\":false,\"error\":\"RATE_LIMITED\",\"message\":\"Too many requests\"}\n"))
+	s.sendNegotiatedLocalizedError(w, r, "RATE_LIMITED", "error.rate_limited")
 }
 
 const ownerTokenCookieName = apitoken.OwnerCookieName
@@ -156,24 +152,24 @@ func (s *Server) ownerTokenWebPrincipal(w http.ResponseWriter, r *http.Request, 
 	cookie, err := r.Cookie(apitoken.OwnerCookieName)
 	if err != nil || s.tokenManager == nil {
 		svcmetrics.RecordAuthAttempt(r, "owner_token", "failure")
-		if sensitive && !s.allowStrictTokenAction(w, requestClientRateLimitIdentity(r)) {
+		if sensitive && !s.allowStrictTokenAction(w, r, requestClientRateLimitIdentity(r)) {
 			return apitoken.Principal{}, false
 		}
-		http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.forbidden"), http.StatusForbidden)
+		s.sendNegotiatedLocalizedError(w, r, "FORBIDDEN", "error.forbidden")
 		return apitoken.Principal{}, false
 	}
 	principal, err := s.tokenManager.Authenticate(r.Context(), cookie.Value)
 	if err != nil || principal.Kind != "primary" {
 		svcmetrics.RecordAuthAttempt(r, "owner_token", "failure")
-		if sensitive && !s.allowStrictTokenAction(w, requestClientRateLimitIdentity(r)) {
+		if sensitive && !s.allowStrictTokenAction(w, r, requestClientRateLimitIdentity(r)) {
 			return apitoken.Principal{}, false
 		}
 		http.SetCookie(w, &http.Cookie{Name: apitoken.OwnerCookieName, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: !urlvar.IsI2PRequest(r), SameSite: http.SameSiteStrictMode})
-		http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.forbidden"), http.StatusForbidden)
+		s.sendNegotiatedLocalizedError(w, r, "FORBIDDEN", "error.forbidden")
 		return apitoken.Principal{}, false
 	}
 	svcmetrics.RecordAuthAttempt(r, "owner_token", "success")
-	if sensitive && !s.allowStrictTokenAction(w, "owner:"+principal.OwnerID) {
+	if sensitive && !s.allowStrictTokenAction(w, r, "owner:"+principal.OwnerID) {
 		return apitoken.Principal{}, false
 	}
 	return principal, true
@@ -193,17 +189,17 @@ func (s *Server) redirectOwnerTokenReveal(w http.ResponseWriter, r *http.Request
 
 func (s *Server) redirectOwnerTokenRevealTo(w http.ResponseWriter, r *http.Request, id string, primary bool, notice, targetPath string) {
 	if s.secretsMgr == nil || s.schemaMgr == nil || s.schemaMgr.GetAppDatabase() == nil {
-		http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.server"), http.StatusServiceUnavailable)
+		s.sendNegotiatedLocalizedError(w, r, "MAINTENANCE", "error.server")
 		return
 	}
 	key, err := s.secretsMgr.Get(r.Context(), secret.CookieSigningKey)
 	if err != nil {
-		http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.server"), http.StatusServiceUnavailable)
+		s.sendNegotiatedLocalizedError(w, r, "MAINTENANCE", "error.server")
 		return
 	}
 	var nonce [24]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
-		http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.server"), http.StatusInternalServerError)
+		s.sendNegotiatedLocalizedError(w, r, "SERVER_ERROR", "error.server")
 		return
 	}
 	card := id
@@ -211,7 +207,7 @@ func (s *Server) redirectOwnerTokenRevealTo(w http.ResponseWriter, r *http.Reque
 		card = "primary"
 	}
 	if targetPath != "/server/preferences/tokens" && targetPath != "/favorites" {
-		http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.server"), http.StatusInternalServerError)
+		s.sendNegotiatedLocalizedError(w, r, "SERVER_ERROR", "error.server")
 		return
 	}
 	nonceText := hex.EncodeToString(nonce[:])
@@ -333,12 +329,12 @@ func (s *Server) ownerTokenWebRotatePrimary(w http.ResponseWriter, r *http.Reque
 		if handler.IsRequestBodyTooLarge(err) {
 			handler.SendRequestBodyTooLarge(w, r)
 		} else {
-			http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.invalid_input"), http.StatusBadRequest)
+			s.sendNegotiatedLocalizedError(w, r, "BAD_REQUEST", "error.invalid_input")
 		}
 		return
 	}
 	if httputil.FormTextValue(r, "confirm") != "rotate" {
-		http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.invalid_input"), http.StatusBadRequest)
+		s.sendNegotiatedLocalizedError(w, r, "BAD_REQUEST", "error.invalid_input")
 		return
 	}
 	issued, err := s.tokenManager.Rotate(r.Context(), principal, principal.TokenID)
@@ -360,13 +356,13 @@ func (s *Server) ownerTokenWebRevokePrimary(w http.ResponseWriter, r *http.Reque
 		if handler.IsRequestBodyTooLarge(err) {
 			handler.SendRequestBodyTooLarge(w, r)
 		} else {
-			http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.invalid_input"), http.StatusBadRequest)
+			s.sendNegotiatedLocalizedError(w, r, "BAD_REQUEST", "error.invalid_input")
 		}
 		return
 	}
 	counts, err := s.tokenManager.RevokePrimary(r.Context(), principal, httputil.FormTextValue(r, "confirm"))
 	if errors.Is(err, apitoken.ErrInvalidConfirmation) {
-		http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.invalid_input"), http.StatusBadRequest)
+		s.sendNegotiatedLocalizedError(w, r, "BAD_REQUEST", "error.invalid_input")
 		return
 	}
 	if err != nil {
@@ -393,13 +389,13 @@ func (s *Server) ownerTokenWebCreateLinked(w http.ResponseWriter, r *http.Reques
 		if handler.IsRequestBodyTooLarge(err) {
 			handler.SendRequestBodyTooLarge(w, r)
 		} else {
-			http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.invalid_input"), http.StatusBadRequest)
+			s.sendNegotiatedLocalizedError(w, r, "BAD_REQUEST", "error.invalid_input")
 		}
 		return
 	}
 	expires, err := ownerTokenExpiryFromForm(r)
 	if err != nil {
-		http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.invalid_input"), http.StatusBadRequest)
+		s.sendNegotiatedLocalizedError(w, r, "BAD_REQUEST", "error.invalid_input")
 		return
 	}
 	scope := httputil.FormTextValue(r, "scope")
@@ -477,13 +473,13 @@ func (s *Server) ownerTokenWebUpdateLinked(w http.ResponseWriter, r *http.Reques
 		if handler.IsRequestBodyTooLarge(err) {
 			handler.SendRequestBodyTooLarge(w, r)
 		} else {
-			http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.invalid_input"), http.StatusBadRequest)
+			s.sendNegotiatedLocalizedError(w, r, "BAD_REQUEST", "error.invalid_input")
 		}
 		return
 	}
 	expires, err := ownerTokenExpiryFromForm(r)
 	if err != nil {
-		http.Error(w, i18n.Translate(i18n.DetectLocale(r), "error.invalid_input"), http.StatusBadRequest)
+		s.sendNegotiatedLocalizedError(w, r, "BAD_REQUEST", "error.invalid_input")
 		return
 	}
 	if err := s.tokenManager.UpdateLinked(r.Context(), principal, id, httputil.FormTextValue(r, "name"), expires); err != nil {
@@ -519,10 +515,10 @@ func (s *Server) ownerTokenWebRevokeLinked(w http.ResponseWriter, r *http.Reques
 func (s *Server) ownerTokenRestore(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if s.tokenManager == nil {
-		handler.SendLocalizedError(w, r, "SERVER_ERROR", "error.server")
+		s.sendNegotiatedLocalizedError(w, r, "SERVER_ERROR", "error.server")
 		return
 	}
-	if !s.allowStrictTokenAction(w, requestClientRateLimitIdentity(r)) {
+	if !s.allowStrictTokenAction(w, r, requestClientRateLimitIdentity(r)) {
 		return
 	}
 	targetToken, currentToken, ok := s.ownerTokenRestoreForm(w, r)
@@ -552,7 +548,7 @@ func (s *Server) ownerTokenRestoreForm(w http.ResponseWriter, r *http.Request) (
 		if handler.IsRequestBodyTooLarge(err) {
 			handler.SendRequestBodyTooLarge(w, r)
 		} else {
-			handler.SendLocalizedError(w, r, "BAD_REQUEST", "error.invalid_input")
+			s.sendNegotiatedLocalizedError(w, r, "BAD_REQUEST", "error.invalid_input")
 		}
 		return "", "", false
 	}
@@ -589,7 +585,7 @@ func (s *Server) ownerTokenRestoreSucceeded(w http.ResponseWriter, r *http.Reque
 	if handler.SendDatabaseWriteError(w, r, err) {
 		return false
 	}
-	handler.SendLocalizedError(w, r, "FORBIDDEN", "error.forbidden")
+	s.sendNegotiatedLocalizedError(w, r, "FORBIDDEN", "error.forbidden")
 	return false
 }
 
@@ -617,11 +613,11 @@ func (s *Server) finishOwnerTokenRestore(w http.ResponseWriter, r *http.Request,
 // ownerTokenWebIssuePrimary creates the visitor's first anonymous identity.
 func (s *Server) ownerTokenWebIssuePrimary(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	if !s.allowStrictTokenAction(w, requestClientRateLimitIdentity(r)) {
+	if !s.allowStrictTokenAction(w, r, requestClientRateLimitIdentity(r)) {
 		return
 	}
 	if s.tokenManager == nil {
-		handler.SendLocalizedError(w, r, "SERVER_ERROR", "error.server")
+		s.sendNegotiatedLocalizedError(w, r, "SERVER_ERROR", "error.server")
 		return
 	}
 	if cookie, err := r.Cookie(ownerTokenCookieName); err == nil {
@@ -632,7 +628,7 @@ func (s *Server) ownerTokenWebIssuePrimary(w http.ResponseWriter, r *http.Reques
 		}
 		svcmetrics.RecordAuthAttempt(r, "owner_token", status)
 		if s.matchesOperatorToken(cookie.Value) || ownerErr == nil {
-			handler.SendLocalizedError(w, r, "CONFLICT", "error.generic")
+			s.sendNegotiatedLocalizedError(w, r, "CONFLICT", "error.generic")
 			return
 		}
 	}
@@ -641,7 +637,7 @@ func (s *Server) ownerTokenWebIssuePrimary(w http.ResponseWriter, r *http.Reques
 		if handler.SendDatabaseWriteError(w, r, err) {
 			return
 		}
-		handler.SendLocalizedError(w, r, "SERVER_ERROR", "error.server")
+		s.sendNegotiatedLocalizedError(w, r, "SERVER_ERROR", "error.server")
 		return
 	}
 	s.setOwnerTokenCookie(w, r, issued.Token)
@@ -660,12 +656,12 @@ func (s *Server) ownerTokensAPIList(w http.ResponseWriter, r *http.Request) {
 	}
 	primary, err := s.tokenManager.PrimaryMetadata(r.Context(), principal)
 	if err != nil {
-		handler.SendLocalizedError(w, r, "SERVER_ERROR", "error.server")
+		s.sendNegotiatedLocalizedError(w, r, "SERVER_ERROR", "error.server")
 		return
 	}
 	linked, err := s.tokenManager.ListLinked(r.Context(), principal)
 	if err != nil {
-		handler.SendLocalizedError(w, r, "SERVER_ERROR", "error.server")
+		s.sendNegotiatedLocalizedError(w, r, "SERVER_ERROR", "error.server")
 		return
 	}
 	items := make([]map[string]any, 0, len(linked))
@@ -731,27 +727,27 @@ func (s *Server) linkedTokenJSON(ctx context.Context, primary apitoken.Principal
 // caller does not already hold a valid operator or owner credential.
 func (s *Server) ownerTokensAPIIssuePrimary(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	if !s.allowStrictTokenAction(w, requestClientRateLimitIdentity(r)) {
+	if !s.allowStrictTokenAction(w, r, requestClientRateLimitIdentity(r)) {
 		return
 	}
 
 	if raw, ok := bearerToken(strings.TrimSpace(r.Header.Get("Authorization"))); ok {
 		if s.matchesOperatorToken(raw) {
 			svcmetrics.RecordAuthAttempt(r, "operator_token", "success")
-			handler.SendLocalizedError(w, r, "CONFLICT", "error.generic")
+			s.sendNegotiatedLocalizedError(w, r, "CONFLICT", "error.generic")
 			return
 		}
 		if s.tokenManager != nil {
 			if _, err := s.tokenManager.ValidateOnly(r.Context(), raw); err == nil {
 				svcmetrics.RecordAuthAttempt(r, "owner_token", "success")
-				handler.SendLocalizedError(w, r, "CONFLICT", "error.generic")
+				s.sendNegotiatedLocalizedError(w, r, "CONFLICT", "error.generic")
 				return
 			}
 			svcmetrics.RecordAuthAttempt(r, "owner_token", "failure")
 		}
 	}
 	if s.tokenManager == nil {
-		handler.SendLocalizedError(w, r, "SERVER_ERROR", "error.server")
+		s.sendNegotiatedLocalizedError(w, r, "SERVER_ERROR", "error.server")
 		return
 	}
 	issued, err := s.tokenManager.IssuePrimary(r.Context())
@@ -759,7 +755,7 @@ func (s *Server) ownerTokensAPIIssuePrimary(w http.ResponseWriter, r *http.Reque
 		if handler.SendDatabaseWriteError(w, r, err) {
 			return
 		}
-		handler.SendLocalizedError(w, r, "SERVER_ERROR", "error.server")
+		s.sendNegotiatedLocalizedError(w, r, "SERVER_ERROR", "error.server")
 		return
 	}
 	if s.logger != nil {
@@ -778,7 +774,7 @@ func (s *Server) ownerTokensAPICreate(w http.ResponseWriter, r *http.Request) {
 	}
 	input, expires, err := decodeOwnerTokenCreate(r)
 	if err != nil {
-		handler.SendLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
+		s.sendNegotiatedLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
 		return
 	}
 	issued, err := s.tokenManager.CreateLinkedWithScope(r.Context(), principal, input.Name, input.Scope, expires, s.appConfig.Server.Tokens.MaxLinked)
@@ -877,15 +873,15 @@ func (s *Server) ownerTokensAPIRevokePrimary(w http.ResponseWriter, r *http.Requ
 	decoder := json.NewDecoder(io.LimitReader(r.Body, 8<<10))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&input); err != nil {
-		handler.SendLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
+		s.sendNegotiatedLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
 		return
 	}
 	if err := decoder.Decode(&struct{}{}); err != io.EOF {
-		handler.SendLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
+		s.sendNegotiatedLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
 		return
 	}
 	if err := httputil.NormalizeTextFields(&input); err != nil {
-		handler.SendLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
+		s.sendNegotiatedLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
 		return
 	}
 	counts, err := s.tokenManager.RevokePrimary(r.Context(), principal, input.Confirm)
@@ -950,7 +946,7 @@ func (s *Server) ownerTokensAPIUpdateLinked(w http.ResponseWriter, r *http.Reque
 	}
 	input, err := decodeOwnerTokenUpdate(r)
 	if err != nil {
-		handler.SendLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
+		s.sendNegotiatedLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
 		return
 	}
 	current, err := s.linkedTokenJSON(r.Context(), principal, id)
@@ -960,7 +956,7 @@ func (s *Server) ownerTokensAPIUpdateLinked(w http.ResponseWriter, r *http.Reque
 	}
 	name, expires, err := resolveOwnerTokenUpdate(input, current)
 	if err != nil {
-		handler.SendLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
+		s.sendNegotiatedLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
 		return
 	}
 	if err := s.tokenManager.UpdateLinked(r.Context(), principal, id, name, expires); err != nil {
@@ -1059,7 +1055,7 @@ func (s *Server) ownerTokenRequestID(w http.ResponseWriter, r *http.Request, act
 	id := httputil.PathTextValue(chi.URLParam(r, "token_id"))
 	parsed, err := uuid.Parse(id)
 	if err != nil || parsed.Version() != 7 {
-		handler.SendLocalizedError(w, r, "NOT_FOUND", "error.not_found")
+		s.sendNegotiatedLocalizedError(w, r, "NOT_FOUND", "error.not_found")
 		return apitoken.Principal{}, "", false
 	}
 	return principal, parsed.String(), true
@@ -1071,15 +1067,15 @@ func (s *Server) ownerTokenOperationError(w http.ResponseWriter, r *http.Request
 	}
 	switch {
 	case errors.Is(err, apitoken.ErrManagementForbidden):
-		handler.SendLocalizedError(w, r, "FORBIDDEN", "error.forbidden")
+		s.sendNegotiatedLocalizedError(w, r, "FORBIDDEN", "error.forbidden")
 	case errors.Is(err, apitoken.ErrInvalidToken):
-		handler.SendLocalizedError(w, r, "NOT_FOUND", "error.not_found")
+		s.sendNegotiatedLocalizedError(w, r, "NOT_FOUND", "error.not_found")
 	case errors.Is(err, apitoken.ErrLinkedTokenLimit), errors.Is(err, apitoken.ErrDuplicateTokenName):
-		handler.SendLocalizedError(w, r, "CONFLICT", "error.generic")
+		s.sendNegotiatedLocalizedError(w, r, "CONFLICT", "error.generic")
 	case errors.Is(err, apitoken.ErrInvalidConfirmation):
-		handler.SendLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
+		s.sendNegotiatedLocalizedError(w, r, "VALIDATION_FAILED", "error.invalid_input")
 	default:
-		handler.SendLocalizedError(w, r, "SERVER_ERROR", "error.server")
+		s.sendNegotiatedLocalizedError(w, r, "SERVER_ERROR", "error.server")
 	}
 }
 

@@ -20,7 +20,7 @@ description: "Binary Rules (PART 7, 8, 32)"
 - Embed application assets and follow PART 7’s display, theme, terminal, and banner package requirements.
 - Follow server startup order, graceful shutdown, PID handling, directory validation, output-stream, and exit-code contracts.
 - Support NO_COLOR and the specified CLI display/mode selection (`production`, `development`, or `debug`) and resize behavior.
-- Detect remote sessions from `SSH_CLIENT`, `SSH_TTY`, or `SSH_CONNECTION`; optional GUI binaries remain separate tagged artifacts for Linux, macOS, and Windows.
+- Detect remote sessions from `SSH_CLIENT`, `SSH_TTY`, or `SSH_CONNECTION`; compile the GUI into the standard client artifact on supported Linux, macOS, and Windows targets, with no GUI build tag or separate GUI artifact.
 - User-selected `--config` and `logging.file` paths may be external; never escalate, change their ownership/mode, or create external parent directories. External config paths must already exist and are read-only.
 - The companion CLI always accepts `--server` for the server URL; an embedded official site supplies only the default.
 - Send CLI errors to stderr, preserving stdout for normal output and machine-readable responses.

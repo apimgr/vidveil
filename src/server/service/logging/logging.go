@@ -64,9 +64,11 @@ const (
 // RotatingFile implements io.Writer with automatic rotation
 // AI.md PART 11: Built-in rotation support (no external logrotate needed)
 type RotatingFile struct {
-	mu   sync.Mutex
-	path string
-	file *os.File
+	mu         sync.Mutex
+	path       string
+	archiveDir string
+	auditLog   bool
+	file       *os.File
 	// Max size in bytes before rotation
 	maxSize int64
 	// Time-based rotation interval
@@ -88,6 +90,7 @@ type RotatingFile struct {
 
 // RotationConfig holds rotation settings per PART 11
 type RotationConfig struct {
+	ArchiveDir string
 	// e.g., "50MB", "100KB"
 	MaxSize     string
 	DisableSize bool
@@ -106,8 +109,23 @@ type RotationConfig struct {
 
 // NewRotatingFile creates a new rotating file writer
 func NewRotatingFile(path string, cfg RotationConfig) (*RotatingFile, error) {
+	rf := newRotatingFileState(path, cfg)
+	if err := prepareRotatingFileDirectories(rf); err != nil {
+		return nil, err
+	}
+	if err := openRotatingFile(rf); err != nil {
+		return nil, err
+	}
+	if rf.keepCount > 0 || rf.keepDuration > 0 || rf.keepForever {
+		go rf.cleanupOldFiles()
+	}
+	return rf, nil
+}
+
+func newRotatingFileState(path string, cfg RotationConfig) *RotatingFile {
 	rf := &RotatingFile{
 		path:         path,
+		archiveDir:   cfg.ArchiveDir,
 		compress:     cfg.Compress,
 		keepCount:    cfg.Keep,
 		keepDuration: cfg.KeepFor,
@@ -128,19 +146,28 @@ func NewRotatingFile(path string, cfg RotationConfig) (*RotatingFile, error) {
 		rf.maxSize = 50 * 1024 * 1024
 	}
 
-	// Parse interval
 	rf.interval = parseInterval(cfg.Interval)
+	return rf
+}
 
-	// Ensure directory exists
-	dir := filepath.Dir(path)
+func prepareRotatingFileDirectories(rf *RotatingFile) error {
+	dir := filepath.Dir(rf.path)
 	if err := os.MkdirAll(dir, 0755); err != nil {
-		return nil, err
+		return err
 	}
+	if rf.archiveDir == "" {
+		rf.archiveDir = dir
+	}
+	if err := os.MkdirAll(rf.archiveDir, 0755); err != nil {
+		return err
+	}
+	return nil
+}
 
-	// Open file
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, rf.fileMode)
+func openRotatingFile(rf *RotatingFile) error {
+	f, err := os.OpenFile(rf.path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, rf.fileMode)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	rf.file = f
 
@@ -148,11 +175,7 @@ func NewRotatingFile(path string, cfg RotationConfig) (*RotatingFile, error) {
 	if info, err := f.Stat(); err == nil {
 		rf.currentSize = info.Size()
 	}
-	if rf.keepCount > 0 || rf.keepDuration > 0 || rf.keepForever {
-		go rf.cleanupOldFiles()
-	}
-
-	return rf, nil
+	return nil
 }
 
 // parseSize parses size string like "50MB", "100KB" to bytes
@@ -275,10 +298,10 @@ func (rf *RotatingFile) rotate() error {
 
 func (rf *RotatingFile) rotatedFilePath() string {
 	timestamp := time.Now().UTC().Format("20060102-150405")
-	if filepath.Base(rf.path) == "audit.log" {
+	if rf.auditLog || filepath.Base(rf.path) == "audit.log" {
 		timestamp = time.Now().UTC().Format("2006-01-02")
 	}
-	rotatedPath := rf.path + "." + timestamp
+	rotatedPath := filepath.Join(rf.archiveDir, filepath.Base(rf.path)+"."+timestamp)
 	if _, err := os.Stat(rotatedPath); err == nil {
 		rotatedPath += "-" + time.Now().UTC().Format("150405")
 	}
@@ -371,48 +394,52 @@ func (rf *RotatingFile) cleanupOldFiles() {
 	if rf.keepForever {
 		return
 	}
-	dir := filepath.Dir(rf.path)
-	base := filepath.Base(rf.path)
-	pattern := base + ".*"
-
-	matches, err := filepath.Glob(filepath.Join(dir, pattern))
+	dir := rf.archiveDir
+	if dir == "" {
+		dir = filepath.Dir(rf.path)
+	}
+	files, err := listRotatedFiles(dir, filepath.Base(rf.path)+".*")
 	if err != nil {
 		return
 	}
-
-	// Sort by modification time (oldest first)
-	type fileInfo struct {
-		path    string
-		modTime time.Time
-	}
-	var files []fileInfo
-	for _, match := range matches {
-		if info, err := os.Stat(match); err == nil {
-			files = append(files, fileInfo{path: match, modTime: info.ModTime()})
-		}
-	}
-
-	// Sort by modification time
-	for i := 0; i < len(files)-1; i++ {
-		for j := i + 1; j < len(files); j++ {
-			if files[i].modTime.After(files[j].modTime) {
-				files[i], files[j] = files[j], files[i]
-			}
-		}
-	}
-
 	if rf.keepDuration > 0 {
-		cutoff := time.Now().Add(-rf.keepDuration)
-		for _, file := range files {
-			if file.modTime.Before(cutoff) {
-				_ = os.Remove(file.path)
-			}
-		}
+		removeExpiredRotatedFiles(files, time.Now().Add(-rf.keepDuration))
 		return
 	}
-	// Remove files beyond keepCount
-	if len(files) > rf.keepCount {
-		for i := 0; i < len(files)-rf.keepCount; i++ {
+	removeExcessRotatedFiles(files, rf.keepCount)
+}
+
+type rotatedLogFile struct {
+	path    string
+	modTime time.Time
+}
+
+func listRotatedFiles(dir, pattern string) ([]rotatedLogFile, error) {
+	matches, err := filepath.Glob(filepath.Join(dir, pattern))
+	if err != nil {
+		return nil, err
+	}
+	files := make([]rotatedLogFile, 0, len(matches))
+	for _, match := range matches {
+		if info, err := os.Stat(match); err == nil {
+			files = append(files, rotatedLogFile{path: match, modTime: info.ModTime()})
+		}
+	}
+	sort.SliceStable(files, func(i, j int) bool { return files[i].modTime.Before(files[j].modTime) })
+	return files, nil
+}
+
+func removeExpiredRotatedFiles(files []rotatedLogFile, cutoff time.Time) {
+	for _, file := range files {
+		if file.modTime.Before(cutoff) {
+			_ = os.Remove(file.path)
+		}
+	}
+}
+
+func removeExcessRotatedFiles(files []rotatedLogFile, keepCount int) {
+	if len(files) > keepCount {
+		for i := 0; i < len(files)-keepCount; i++ {
 			_ = os.Remove(files[i].path)
 		}
 	}
@@ -988,13 +1015,27 @@ func defaultLogFormat(format, fallback string) string {
 // addFileOutput adds a rotating file output per PART 11.
 // format controls how log() writes to this output ("text", "logfmt", "json").
 func (l *AppLogger) addFileOutput(name, path, rotate, format, keep string, compress bool) error {
-	// Parse rotation config from string like "weekly,50MB" or "daily" or "100MB"
+	rotCfg := fileOutputRotationConfig(name, rotate, keep, compress)
+	path = resolveFileOutputPath(path)
+	rf, err := NewRotatingFile(path, rotCfg)
+	if err != nil {
+		return err
+	}
+	if err := l.configureFileOutputArchive(name, path, rf); err != nil {
+		_ = rf.Close()
+		return err
+	}
+	l.outputs[name] = rf
+	if format != "" {
+		l.outputFormats[name] = format
+	}
+	return nil
+}
+
+func fileOutputRotationConfig(name, rotate, keep string, compress bool) RotationConfig {
 	rotCfg := parseRotationString(rotate)
 	rotCfg.Compress = compress
 	rotCfg.Keep, rotCfg.KeepFor, rotCfg.KeepForever = parseKeepRetention(keep)
-
-	// Audit entries are private by default. System-mode group access is
-	// prepared before privilege drop by the startup permission phase.
 	if name == "audit" {
 		rotCfg.FileMode = 0600
 		rotCfg.DisableSize = !rotationHasMaxSize(rotate)
@@ -1002,16 +1043,30 @@ func (l *AppLogger) addFileOutput(name, path, rotate, format, keep string, compr
 			rotCfg.MaxSize = ""
 		}
 	}
+	return rotCfg
+}
 
-	if !filepath.IsAbs(path) {
-		appPaths := config.GetAppPaths("", "")
-		path = filepath.Join(appPaths.Log, path)
+func resolveFileOutputPath(path string) string {
+	if filepath.IsAbs(path) {
+		return path
 	}
+	appPaths := config.GetAppPaths("", "")
+	return filepath.Join(appPaths.Log, path)
+}
 
-	// Create rotating file
-	rf, err := NewRotatingFile(path, rotCfg)
-	if err != nil {
-		return err
+func (l *AppLogger) configureFileOutputArchive(name, path string, rf *RotatingFile) error {
+	logDir := l.appConfig.Runtime.LogDir
+	if logDir == "" {
+		logDir = config.GetAppPaths("", "").Log
+	}
+	archiveName := "old"
+	if name == "audit" {
+		archiveName = "audit"
+		rf.auditLog = true
+	}
+	rf.archiveDir = filepath.Join(logDir, archiveName)
+	if err := os.MkdirAll(rf.archiveDir, 0755); err != nil {
+		return fmt.Errorf("create %s log archive directory: %w", name, err)
 	}
 
 	// OpenFile's mode only applies on create; explicitly tighten an
@@ -1026,10 +1081,6 @@ func (l *AppLogger) addFileOutput(name, path, rotate, format, keep string, compr
 		rf.beforeRotate = l.prepareAuditRotation
 	}
 
-	l.outputs[name] = rf
-	if format != "" {
-		l.outputFormats[name] = format
-	}
 	return nil
 }
 

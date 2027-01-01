@@ -26,7 +26,7 @@ CHECK_IMAGE_SUFFIX="$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
 CHECK_PACKAGE_CONTAINER="vidveil-${CHECK_IMAGE_SUFFIX}"
 CHECK_HEALTH_CONTAINER="vidveil-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
 CHECK_RUN_ID="${VIDVEIL_RUN_ID:-${CHECK_IMAGE_SUFFIX}}"
-CHECK_WAIT_SECONDS="${OVERLAY_WAIT:-600}"
+CHECK_WAIT_SECONDS="${OVERLAY_WAIT:-180}"
 CHECK_DEADLINE="$(($(date +%s) + ${CHECK_TIMEOUT:-720} + 60))"
 
 # shellcheck disable=SC2329

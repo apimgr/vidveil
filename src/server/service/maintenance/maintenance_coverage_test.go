@@ -6,14 +6,12 @@
 package maintenance
 
 import (
-	"archive/tar"
 	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -29,7 +27,11 @@ func newManagerWithDirs(t *testing.T) (*MaintenanceManager, string, string) {
 	t.Helper()
 	configDir := t.TempDir()
 	dataDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(configDir, "server.yml"), []byte("server: {}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	m := NewMaintenanceManager(configDir, dataDir, "1.0.0")
+	m.paths.Cache = filepath.Join(dataDir, "cache")
 	attachTestApplicationSecrets(t, m)
 	setMaintenanceTestDiskSpace(m)
 	return m, configDir, dataDir
@@ -636,8 +638,12 @@ func TestRestoreIncrementalCombinesBaseChangesAndDeletions(t *testing.T) {
 	backupDir := t.TempDir()
 	t.Setenv("BACKUP_DIR", backupDir)
 	m, configDir, _ := newManagerWithDirs(t)
-	changedPath := filepath.Join(configDir, "changed.yml")
-	deletedPath := filepath.Join(configDir, "deleted.yml")
+	dropInDir := filepath.Join(configDir, "server.d")
+	if err := os.MkdirAll(dropInDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	changedPath := filepath.Join(dropInDir, "changed.yml")
+	deletedPath := filepath.Join(dropInDir, "deleted.yml")
 	if err := os.WriteFile(changedPath, []byte("base"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -1114,31 +1120,19 @@ func TestBackupArchiveMasksConfigSecrets(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(configDir, "secrets.yml"), secretData, 0600); err != nil {
 		t.Fatal(err)
 	}
-	var archive bytes.Buffer
-	tarWriter := tar.NewWriter(&archive)
-	if _, _, err := m.addDirToTar(tarWriter, configDir, "config", nil, nil); err != nil {
-		t.Fatal(err)
+	archiveData, err := m.buildBackupArchive(BackupOptions{}, nil, []byte("{}"))
+	if err != nil {
+		t.Fatalf("build backup archive: %v", err)
 	}
-	if err := tarWriter.Close(); err != nil {
-		t.Fatal(err)
+	archive, err := loadRestoreArchive(archiveData)
+	if err != nil {
+		t.Fatalf("load backup archive: %v", err)
 	}
-	tarReader := tar.NewReader(&archive)
-	for {
-		header, err := tarReader.Next()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		if header.Name != "config/secrets.yml" {
+	for _, file := range archive.files {
+		if file.name != "config/secrets.yml" {
 			continue
 		}
-		data, err := io.ReadAll(tarReader)
-		if err != nil {
-			t.Fatal(err)
-		}
-		text := string(data)
+		text := string(file.content)
 		if strings.Contains(text, "adm_private-token") || strings.Contains(text, "private-ciphertext") {
 			t.Fatalf("backup secrets leaked a credential: %s", text)
 		}
@@ -1148,4 +1142,26 @@ func TestBackupArchiveMasksConfigSecrets(t *testing.T) {
 		return
 	}
 	t.Fatal("backup archive omitted config/secrets.yml")
+}
+
+func TestBackupArchiveIgnoresUnlistedMalformedConfigFile(t *testing.T) {
+	m, configDir, _ := newManagerWithDirs(t)
+	name := ".service-account-created.yml"
+	path := filepath.Join(configDir, name)
+	if err := os.WriteFile(path, []byte("invalid: [yaml\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	archiveData, err := m.buildBackupArchive(BackupOptions{}, nil, []byte("{}"))
+	if err != nil {
+		t.Fatalf("unlisted malformed config file failed backup: %v", err)
+	}
+	archive, err := loadRestoreArchive(archiveData)
+	if err != nil {
+		t.Fatalf("load backup archive: %v", err)
+	}
+	for _, file := range archive.files {
+		if file.name == filepath.ToSlash(filepath.Join("config", name)) {
+			t.Fatalf("backup included unlisted config file %q", file.name)
+		}
+	}
 }

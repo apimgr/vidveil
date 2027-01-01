@@ -111,6 +111,23 @@ func TestNewServer_RouterIsNonNil(t *testing.T) {
 	}
 }
 
+func TestPathSecurityRunsImmediatelyAfterURLNormalization(t *testing.T) {
+	s := newTestServer(t)
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/%2e%2e/secret/", nil)
+	response := httptest.NewRecorder()
+	s.router.ServeHTTP(response, request)
+
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("path traversal response = %d, want %d", response.Code, http.StatusBadRequest)
+	}
+	if response.Header().Get("X-Request-ID") == "" {
+		t.Fatal("path security response is missing the request ID")
+	}
+	if response.Header().Get("Server-Timing") != "" {
+		t.Fatal("path security ran after server timing instead of immediately after URL normalization")
+	}
+}
+
 func TestNewServer_SearchHandlerSet(t *testing.T) {
 	s := newTestServer(t)
 	if s.searchHandler == nil {

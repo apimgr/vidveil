@@ -122,13 +122,109 @@ func newMaintMgrWithTempDirs(t *testing.T) (*MaintenanceManager, string) {
 			t.Fatal(err)
 		}
 	}
+	if err := os.WriteFile(filepath.Join(cfgDir, "server.yml"), []byte("server: {}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
 
 	m := NewMaintenanceManager(cfgDir, dataDir, "1.0.0")
+	m.paths.Cache = filepath.Join(tmp, "cache")
+	if err := os.MkdirAll(m.paths.Cache, 0700); err != nil {
+		t.Fatal(err)
+	}
 	attachTestApplicationSecrets(t, m)
 	setMaintenanceTestDiskSpace(m)
 	m.paths.Backup = backupDir
 	m.paths.SSL = sslDir
 	return m, tmp
+}
+
+func TestChooseBackupDirectoryFallsBackWhenPrimaryCannotBeWritten(t *testing.T) {
+	m, tmp := newMaintMgrWithTempDirs(t)
+	primary := filepath.Join(tmp, "primary-file")
+	if err := os.WriteFile(primary, []byte("not a directory"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	m.paths.Backup = primary
+	got, err := m.chooseBackupDirectory()
+	if err != nil {
+		t.Fatalf("chooseBackupDirectory() error = %v", err)
+	}
+	if got != filepath.Join(m.paths.Data, "backup") {
+		t.Fatalf("chooseBackupDirectory() = %q, want fallback %q", got, filepath.Join(m.paths.Data, "backup"))
+	}
+}
+
+func TestListBackupsIncludesFallbackAndPrimary(t *testing.T) {
+	m, tmp := newMaintMgrWithTempDirs(t)
+	m.paths.Backup = filepath.Join(tmp, "primary")
+	if err := os.MkdirAll(m.paths.Backup, 0755); err != nil {
+		t.Fatal(err)
+	}
+	fallback := m.fallbackBackupDir()
+	if err := os.MkdirAll(fallback, 0755); err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range []string{
+		filepath.Join(m.paths.Backup, "vidveil_backup_2026-12-30.tar.gz"),
+		filepath.Join(fallback, "vidveil_backup_2026-12-31.tar.gz"),
+	} {
+		if err := os.WriteFile(file, []byte("archive"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	backups, err := m.ListBackups()
+	if err != nil {
+		t.Fatalf("ListBackups() error = %v", err)
+	}
+	if len(backups) != 2 {
+		t.Fatalf("ListBackups() returned %d backups, want 2", len(backups))
+	}
+}
+
+func TestSyncFallbackBackupsVerifiesAndMovesArchive(t *testing.T) {
+	m, tmp := newMaintMgrWithTempDirs(t)
+	m.paths.Backup = filepath.Join(tmp, "primary")
+	if err := os.MkdirAll(m.paths.Backup, 0755); err != nil {
+		t.Fatal(err)
+	}
+	sourceDir := m.fallbackBackupDir()
+	if err := os.MkdirAll(sourceDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	name := "vidveil_backup_2026-12-31.tar.gz"
+	source := filepath.Join(sourceDir, name)
+	destination := filepath.Join(m.paths.Backup, name)
+	if err := os.WriteFile(source, []byte("verified backup"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.syncFallbackBackupsToPrimary(m.paths.Backup); err != nil {
+		t.Fatalf("syncFallbackBackupsToPrimary() error = %v", err)
+	}
+	if _, err := os.Stat(source); !os.IsNotExist(err) {
+		t.Fatalf("fallback source remains after sync, stat error = %v", err)
+	}
+	if data, err := os.ReadFile(destination); err != nil || string(data) != "verified backup" {
+		t.Fatalf("synced destination = %q, error = %v", data, err)
+	}
+}
+
+func TestBackupRetentionUsesFilenameDate(t *testing.T) {
+	backups := []BackupInfo{
+		{Filename: "vidveil_backup_2026-01-01.tar.gz", Modified: time.Date(2020, time.March, 1, 0, 0, 0, 0, time.UTC)},
+		{Filename: "vidveil_backup_2025-12-31.tar.gz", Modified: time.Date(2030, time.March, 1, 0, 0, 0, 0, time.UTC)},
+	}
+	sort.Slice(backups, func(i, j int) bool {
+		left, _ := backupFilenameDate(backups[i].Filename)
+		right, _ := backupFilenameDate(backups[j].Filename)
+		return left.After(right)
+	})
+	if backups[0].Filename != "vidveil_backup_2026-01-01.tar.gz" {
+		t.Fatalf("newest backup by filename date = %q", backups[0].Filename)
+	}
+	keep := selectRetentionBackups(backups, 1, 0, 0, 1)
+	if keep[0] != "yearly" || keep[1] != "daily" {
+		t.Fatalf("retention categories = %#v, want newest yearly and older daily", keep)
+	}
 }
 
 // ── BackupWithOptions — encrypted path ───────────────────────────────────────
@@ -279,11 +375,11 @@ func TestBackupRestoresConfiguredSyslogTLSFilesWithoutIncludeSSL(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(m.paths.Config, "server.d"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	serverConfig := "server:\n  port: 8080\n  cache:\n    tls_ca: collector/cache-ca.pem\n    tls_cert: collector/cache-cert.pem\n    tls_key: collector/cache-key.pem\n"
+	serverConfig := "server:\n  port: 8080\ndb:\n  cache:\n    tls:\n      ca: collector/cache-ca.pem\n      cert: collector/cache-cert.pem\n      key: collector/cache-key.pem\n"
 	if err := os.WriteFile(filepath.Join(m.paths.Config, "server.yml"), []byte(serverConfig), 0600); err != nil {
 		t.Fatal(err)
 	}
-	logs := "server:\n  logs:\n    remote:\n      syslog:\n        tls:\n          ca_file: collector/ca.pem\n          client_cert_file: collector/client.pem\n          client_key_file: collector/client.key\n"
+	logs := "logging:\n  syslog:\n    tls:\n      ca: collector/ca.pem\n      cert: collector/client.pem\n      key: collector/client.key\n"
 	if err := os.WriteFile(filepath.Join(m.paths.Config, "server.d", "logs.yml"), []byte(logs), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -457,7 +553,7 @@ func TestConfiguredSyslogTLSRejectsPathsOutsideConfigRoot(t *testing.T) {
 	if err := os.WriteFile(outside, []byte("outside"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	logs := fmt.Sprintf("server:\n  logs:\n    remote:\n      syslog:\n        tls:\n          ca_file: %q\n", outside)
+	logs := fmt.Sprintf("logging:\n  syslog:\n    tls:\n      ca: %q\n", outside)
 	if err := os.WriteFile(filepath.Join(m.paths.Config, "server.d", "logs.yml"), []byte(logs), 0600); err != nil {
 		t.Fatal(err)
 	}

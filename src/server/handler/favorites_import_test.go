@@ -56,6 +56,22 @@ func TestFavoritesExportFixtureImportsAndRendersMedia(t *testing.T) {
 	if missingThumbnails != 1 || missingPreviews != 43 {
 		t.Fatalf("fixture missing media counts = (%d thumbnails, %d previews), want (1, 43)", missingThumbnails, missingPreviews)
 	}
+	reportedVideoURL := "https://www.youporn.com/watch/14979543/girlfriendsfilms-busty-teen-seduced-shy-best-friend/"
+	var reportedVideoThumbnail string
+	for index := range entries {
+		if entries[index].URL == reportedVideoURL {
+			reportedVideoThumbnail = entries[index].Thumbnail
+			entries[index].Thumbnail = ""
+			break
+		}
+	}
+	if reportedVideoThumbnail == "" {
+		t.Fatal("reported YouPorn favorite is missing its fixture thumbnail")
+	}
+	fixture, err = json.Marshal(entries)
+	if err != nil {
+		t.Fatalf("encode fixture with missing reported thumbnail: %v", err)
+	}
 
 	schema, err := database.NewSchemaManager(":memory:")
 	if err != nil {
@@ -76,7 +92,14 @@ func TestFavoritesExportFixtureImportsAndRendersMedia(t *testing.T) {
 	h := newAPITestHandler()
 	h.SetDatabase(schema.GetAppDatabase())
 	h.SetOwnerTokenManager(manager)
-	h.favoriteMetadataFetcher = func(context.Context, string) (importFavoriteEntry, bool) { return importFavoriteEntry{}, false }
+	var reportedMetadataFetches atomic.Int32
+	h.favoriteMetadataFetcher = func(_ context.Context, pageURL string) (importFavoriteEntry, bool) {
+		if pageURL != reportedVideoURL {
+			return importFavoriteEntry{}, false
+		}
+		reportedMetadataFetches.Add(1)
+		return importFavoriteEntry{URL: pageURL, Thumbnail: reportedVideoThumbnail}, true
+	}
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/favorites/import", strings.NewReader(string(fixture)))
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Accept", "application/json")
@@ -151,17 +174,38 @@ func TestFavoritesExportFixtureImportsAndRendersMedia(t *testing.T) {
 	if len(savedFavorites) != len(entries) {
 		t.Fatalf("saved favorite count = %d, want %d", len(savedFavorites), len(entries))
 	}
+	exportRequest := httptest.NewRequest(http.MethodGet, "/favorites/export", nil)
+	exportRequest.Header.Set("Accept", "application/json")
+	exportRequest.AddCookie(&http.Cookie{Name: apitoken.OwnerCookieName, Value: owner.Token})
+	exportResponse := httptest.NewRecorder()
+	h.FavoritesExport(exportResponse, exportRequest)
+	if exportResponse.Code != http.StatusOK || !strings.Contains(exportResponse.Header().Get("Content-Disposition"), "favorites.json") {
+		t.Fatalf("fixture export status=%d disposition=%q", exportResponse.Code, exportResponse.Header().Get("Content-Disposition"))
+	}
+	var exportedEntries []importFavoriteEntry
+	if err := json.Unmarshal(exportResponse.Body.Bytes(), &exportedEntries); err != nil {
+		t.Fatalf("decode fixture export: %v", err)
+	}
+	if len(exportedEntries) != len(entries) {
+		t.Fatalf("exported fixture entry count = %d, want %d", len(exportedEntries), len(entries))
+	}
 	savedByURL := make(map[string]Favorite, len(savedFavorites))
 	for _, favorite := range savedFavorites {
 		savedByURL[favorite.URL] = favorite
 	}
 	for _, entry := range entries {
 		favorite, ok := savedByURL[entry.URL]
-		if !ok || favorite.Thumbnail != entry.Thumbnail || favorite.PreviewURL != entry.PreviewURL {
+		wantThumbnail := entry.Thumbnail
+		if entry.URL == reportedVideoURL {
+			wantThumbnail = reportedVideoThumbnail
+		}
+		if !ok || favorite.Thumbnail != wantThumbnail || favorite.PreviewURL != entry.PreviewURL {
 			t.Errorf("favorite media for %q was not preserved by import", entry.URL)
 		}
 	}
-	reportedVideoURL := "https://www.youporn.com/watch/14979543/girlfriendsfilms-busty-teen-seduced-shy-best-friend/"
+	if reportedMetadataFetches.Load() == 0 {
+		t.Fatal("reported YouPorn metadata was not fetched to fill its missing thumbnail")
+	}
 	reportedVideo, ok := savedByURL[reportedVideoURL]
 	if !ok || reportedVideo.Thumbnail == "" {
 		t.Fatal("reported YouPorn favorite or its saved thumbnail is missing from the fixture")

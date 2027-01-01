@@ -66,7 +66,6 @@ RUN chmod 755 /usr/local/bin/*
 
 ENV MODE=development \
     TZ=America/New_York \
-    VIDVEIL_SERVER_I2P_BOOTSTRAP_TIMEOUT=10m \
     DATABASE_DIR=/data/db/sqlite
 
 EXPOSE 80

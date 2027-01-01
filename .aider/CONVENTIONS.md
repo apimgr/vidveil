@@ -139,7 +139,7 @@ For complete details, see AI.md PART 9, 10, 11, 31.
 - Embed application assets and follow PART 7’s display, theme, terminal, and banner package requirements.
 - Follow server startup order, graceful shutdown, PID handling, directory validation, output-stream, and exit-code contracts.
 - Support NO_COLOR and the specified CLI display/mode selection (`production`, `development`, or `debug`) and resize behavior.
-- Detect remote sessions from `SSH_CLIENT`, `SSH_TTY`, or `SSH_CONNECTION`; optional GUI binaries remain separate tagged artifacts for Linux, macOS, and Windows.
+- Detect remote sessions from `SSH_CLIENT`, `SSH_TTY`, or `SSH_CONNECTION`; compile the GUI into the standard client artifact on supported Linux, macOS, and Windows targets, with no GUI build tag or separate GUI artifact.
 - User-selected `--config` and `logging.file` paths may be external; never escalate, change their ownership/mode, or create external parent directories. External config paths must already exist and are read-only.
 - The companion CLI always accepts `--server` for the server URL; an embedded official site supplies only the default.
 - Send CLI errors to stderr, preserving stdout for normal output and machine-readable responses.
@@ -191,7 +191,7 @@ For complete details, see AI.md PART 7, 8, 32.
 - Local actions/reusable workflows (`uses: ./...`) and pipeline-built `local/` images are not third-party dependencies and are excluded from external action/image pin checks.
 - Keep Renovate's version annotation inline after each SHA-pinned `uses:` reference; this is the sole exception to the no-inline-comment rule.
 - Release notes in GitHub, Gitea, and Forgejo workflows must include a Breaking changes section, listing matching commits or stating `None.`.
-- Build every server and CLI platform target for release, beta, and devel; build the optional GUI targets only on their supported Linux, macOS, and Windows platforms. Keep tags/metadata aligned with PART 27.
+- Build every server and client platform target for release, beta, and devel. The standard client artifact includes GUI support on Linux, macOS, and Windows; BSD uses the TUI/CLI fallback. Do not build or publish separate GUI artifacts or use a GUI build tag.
 - Stable releases use `MAJOR.MINOR.PATCH` tags with an optional leading `v` or `V`; beta tags use `YYYYMMDDHHMMSS-beta` or `MAJOR.MINOR.PATCH-beta`, also with an optional leading `v` or `V`.
 - Use the stable project temp root and the same per-project Go cache paths used locally; provider-native cache services may persist only those canonical paths.
 - Keep build/release outputs under the project temp language paths. Stage artifacts in the ephemeral workspace only when the provider uploader requires workspace-relative paths.
@@ -206,7 +206,7 @@ For complete details, see AI.md PART 7, 8, 32.
 - Remove the exact disposable run directory at job completion; do not leave caches or generated outputs in the checkout.
 - Beta tags use the current UTC timestamp form `YYYYMMDDHHMMSS-beta` or semantic-version form `MAJOR.MINOR.PATCH-beta`; apply the current AI.md version and release rules to every provider.
 - Gitea/Forgejo beta jobs expose both version and validated tag outputs; release notes and publishing use `needs.version.outputs.tag`.
-- GitLab beta and devel releases stage and link all eight server binaries, all eight standard CLI binaries, and all six GUI binaries.
+- GitLab beta and devel releases stage and link all eight server binaries and all eight standard client binaries.
 - Build-platform attestations and provenance follow PART 27's wording; local container builds use the local platform terminology.
 
 For complete details, see AI.md PART 27.

@@ -1226,6 +1226,7 @@ func (s *Server) setupMiddleware() {
 func (s *Server) setupRequestNormalizationMiddleware() {
 	// URL normalization follows request identity and request logging per AI.md PART 16.
 	s.router.Use(URLNormalizeMiddleware)
+	s.router.Use(paths.PathSecurityMiddleware)
 	s.router.Use(s.serverTimingMiddleware)
 	// Strip HEAD response bodies and response cookies while preserving GET metadata.
 	s.router.Use(headResponseMiddleware)
@@ -1241,7 +1242,6 @@ func (s *Server) setupRequestNormalizationMiddleware() {
 			next.ServeHTTP(w, r)
 		})
 	})
-	s.router.Use(paths.PathSecurityMiddleware)
 	s.router.Use(s.securityHeadersMiddleware)
 	s.router.Use(requestStatsMiddleware(s.metrics))
 
@@ -3545,6 +3545,10 @@ func URLNormalizeMiddleware(next http.Handler) http.Handler {
 		path := slashRuns.ReplaceAllString(r.URL.Path, "/")
 		r.URL.Path = path
 		r.URL.RawPath = ""
+		if strings.Contains(path, "..") {
+			next.ServeHTTP(w, r)
+			return
+		}
 
 		// Root path "/" stays as-is
 		if path == "/" {

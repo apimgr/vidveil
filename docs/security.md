@@ -45,9 +45,9 @@ guidance. There is no separate `/api/{api_version}/status` endpoint.
 
 Metrics routes are **internal only** and require a per-service bearer token
 by default. An operator can disable token checks with
-`metrics.allow_unauthenticated: true`; this is intended only for a
+`metric.allow_unauthenticated: true`; this is intended only for a
 firewalled deployment. The root `/metrics` alias is controlled by
-`metrics.root.enabled`. Detailed performance telemetry never appears on
+`metric.root_alias`. Detailed performance telemetry never appears on
 the public health endpoints.
 
 ## Reporting a Vulnerability

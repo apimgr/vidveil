@@ -103,6 +103,35 @@ func NewSchemaManagerWithConfig(cfg DatabaseConfig) (*SchemaManager, error) {
 	return &SchemaManager{db: appDB.db, readDB: readDB, appDB: appDB, dbPath: cfg.Path, driver: appDB.Driver()}, nil
 }
 
+// NewReadOnlySchemaManagerWithConfig opens only handles used to inspect the
+// existing schema and version without creating local database or mirror files.
+func NewReadOnlySchemaManagerWithConfig(cfg DatabaseConfig) (*SchemaManager, error) {
+	driver := normalizeDriver(cfg.Driver)
+	if driver == DriverSQLite && cfg.Path != ":memory:" {
+		appDB, err := OpenReadOnlySQLite(cfg.Path)
+		if err != nil {
+			return nil, err
+		}
+		return &SchemaManager{db: appDB.db, readDB: appDB.db, appDB: appDB, dbPath: cfg.Path, driver: driver}, nil
+	}
+	db, readDB, err := openDatabaseHandles(cfg, driver)
+	if err != nil {
+		return nil, err
+	}
+	configureDatabasePools(db, readDB, driver, cfg.Pool)
+	ctx, cancel := context.WithCancel(context.Background())
+	appDB := &AppDatabase{
+		connectMu: &sync.Mutex{},
+		db:        db,
+		readDB:    readDB,
+		driver:    driver,
+		config:    cfg,
+		ctx:       ctx,
+		cancel:    cancel,
+	}
+	return &SchemaManager{db: db, readDB: readDB, appDB: appDB, dbPath: cfg.Path, driver: driver}, nil
+}
+
 // EnsureSchema creates all required tables if they don't exist
 // Per AI.md PART 10: Idempotent, safe to run multiple times
 func (sm *SchemaManager) EnsureSchema() error {
@@ -123,7 +152,7 @@ func (sm *SchemaManager) EnsureSchema() error {
 }
 
 func (sm *SchemaManager) SpecVersionState(ctx context.Context) (string, bool, error) {
-	if sm == nil || sm.appDB == nil {
+	if sm == nil || sm.db == nil {
 		return "", false, fmt.Errorf("database manager is unavailable")
 	}
 	table := mapDatabaseName("server_state", sm.driver)

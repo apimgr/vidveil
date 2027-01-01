@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT
 // AI.md PART 32: GUI Responsive Layout.
-//go:build gui && !freebsd && !netbsd && !openbsd
-
 package gui
 
 // Layout describes the GUI arrangement for the current display dimensions.

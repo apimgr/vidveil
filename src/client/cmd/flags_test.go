@@ -1754,7 +1754,7 @@ func TestLoadCLIConfigFromFileIgnoresLegacyTUIShowHintsKey(t *testing.T) {
 	debugModeEnabled = false
 	debugFlagProvided = false
 
-	configYAML := "server:\n  url: https://configured.example.com\n  timeout: 30s\ntui:\n  enabled: true\n  theme: dark\n  show_hints: true\n"
+	configYAML := "# Keep this client setting note.\napp:\n  spec_version: \"202701010808\"\nserver:\n  url: https://configured.example.com\n  timeout: 30s\ntui:\n  enabled: true\n  theme: dark\n  show_hints: true\n"
 	if err := os.MkdirAll(filepath.Dir(cliConfigFilePath), 0700); err != nil {
 		t.Fatalf("creating config dir: %v", err)
 	}
@@ -1771,6 +1771,27 @@ func TestLoadCLIConfigFromFileIgnoresLegacyTUIShowHintsKey(t *testing.T) {
 	}
 	if !cliConfig.TUI.Unicode {
 		t.Fatal("expected legacy tui.show_hints config to leave default tui.unicode enabled")
+	}
+	backup, err := os.ReadFile(cliConfigFilePath + ".bak")
+	if err != nil {
+		t.Fatalf("read original client config backup: %v", err)
+	}
+	if string(backup) != configYAML {
+		t.Fatalf("client config backup = %q, want original bytes %q", backup, configYAML)
+	}
+	backupInfo, err := os.Stat(cliConfigFilePath + ".bak")
+	if err != nil {
+		t.Fatalf("stat original client config backup: %v", err)
+	}
+	if backupInfo.Mode().Perm() != 0600 {
+		t.Fatalf("client config backup mode = %04o, want 0600", backupInfo.Mode().Perm())
+	}
+	cleaned, err := os.ReadFile(cliConfigFilePath)
+	if err != nil {
+		t.Fatalf("read cleaned client config: %v", err)
+	}
+	if strings.Contains(string(cleaned), "show_hints") || !strings.Contains(string(cleaned), "# Keep this client setting note.") {
+		t.Fatalf("client cleanup did not remove the unknown key and retain comments: %s", cleaned)
 	}
 }
 

@@ -63,6 +63,10 @@ func (h *GraphQLHandler) HandleGraphQLRequest(w http.ResponseWriter, r *http.Req
 	}
 
 	language := i18n.DetectLocale(r)
+	h.executeGraphQLRequest(w, r, req, language)
+}
+
+func (h *GraphQLHandler) executeGraphQLRequest(w http.ResponseWriter, r *http.Request, req GraphQLRequest, language string) {
 	ctx := context.WithValue(r.Context(), requestContextKey{}, r)
 	result := h.schemaForLocale(language).Exec(ctx, req.Query, req.OperationName, req.Variables)
 	for _, graphErr := range result.Errors {

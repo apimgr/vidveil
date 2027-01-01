@@ -162,7 +162,7 @@ locally and do not require the visitor's browser to contact a third-party CDN.
 - `GET /metrics` — Prometheus exposition when the root alias is enabled.
   Metrics are internal-only and require a per-service bearer token by default.
   Operators can disable authentication only for a firewalled deployment with
-  `metrics.allow_unauthenticated: true`.
+  `metric.allow_unauthenticated: true`.
 
 ### Well-Known
 

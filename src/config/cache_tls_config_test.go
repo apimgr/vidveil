@@ -8,12 +8,8 @@ import (
 )
 
 func TestCacheTLSFileSettingsDecode(t *testing.T) {
-	var cfg struct {
-		Server struct {
-			Cache CacheConfig `yaml:"cache"`
-		} `yaml:"server"`
-	}
-	if err := yaml.Unmarshal([]byte("server:\n  cache:\n    tls_ca: ca.pem\n    tls_cert: client.pem\n    tls_key: client.key\n"), &cfg); err != nil {
+	var cfg ServerConfig
+	if err := yaml.Unmarshal([]byte("db:\n  cache:\n    tls:\n      ca: ca.pem\n      cert: client.pem\n      key: client.key\n"), &cfg); err != nil {
 		t.Fatalf("decode cache TLS settings: %v", err)
 	}
 	if cfg.Server.Cache.TLSCA != "ca.pem" || cfg.Server.Cache.TLSCert != "client.pem" || cfg.Server.Cache.TLSKey != "client.key" {

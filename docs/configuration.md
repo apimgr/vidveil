@@ -129,7 +129,7 @@ use the existing Bearer authentication rules. The discovery document includes
 endpoint metadata from OpenAPI and omits metrics and operator-only actions.
 
 ```yaml
-output:
+terminal:
   # Optional; applies only on a TTY when NO_COLOR is unset.
   color: false
   # Optional; applies only on a capable TTY when NO_COLOR is unset.
@@ -149,7 +149,7 @@ page:
     antispam:
       honeypot: true
       min_fill_seconds: 3
-      max_age_seconds: 43200
+      max_age: 43200
       per_ip: 5
       per_email: 3
       global: 60
@@ -168,8 +168,8 @@ page:
       VidVeil searches across 27 registered video engines by default and streams results as they respond. Use searchVideos for a phrase, optionally with a bang such as !ph to target Pornhub; use listEngines to inspect engine availability, listBangs to discover shortcuts, and autocompleteBangs to find matching shortcuts or suggestions. For example: search for ocean sunsets with !ph, then compare the returned titles and source engines. Favorites are private owner resources; use a linked token for automation and never share a primary or operator token.
 token:
   max_linked: 25
-  cookie_max_age: 1y
-  idle_purge_days: 0
+  cookie_expiry: 1y
+  idle_retention: 0
 web:
   llms:
     include_endpoints: true
@@ -189,7 +189,7 @@ requests across all report types. Their defaults are 60 per minute and 10 per
 10 seconds; every request with a recognized route and supported report media
 type counts against both limits.
 `token` controls the active linked-token limit, sliding owner-cookie
-lifetime, and optional idle-owner purge. When `idle_purge_days` is greater
+lifetime, and optional idle-owner purge. When `idle_retention` is greater
 than zero, the built-in daily scheduler removes tokens for owners with no
 favorites and no token use during that period. Owners with favorites are
 retained. The default value `0` disables purging.
@@ -377,7 +377,8 @@ branding:
   logo: /etc/apimgr/vidveil/logo.png
   favicon: https://assets.example.org/favicon.png
 seo:
-  og_image: https://assets.example.org/social-card.jpg
+  opengraph:
+    image: https://assets.example.org/social-card.jpg
   sitemap:
     max_urls: 50000
     include_images: false
@@ -455,7 +456,7 @@ i2p:
   sam_address: ""
 ```
 
-Optional analytics is disabled when `tracking.type` is empty or `none`.
+Optional analytics is disabled when `analytics.provider` is empty or `none`.
 Supported types are `google`, `matomo`, `piwik`, `owa`, `fathom`, `plausible`,
 `umami`, `simple`, and `cloudflare`; provider-specific `id` and `url` formats
 are validated at startup. Tracking runs only after visitor consent. Providers
@@ -551,7 +552,7 @@ language detection when no explicit language is configured.
 There are no configuration migrations. With `app_reset: true` in this
 project's `SPEC.md`, an installation with a missing or old recorded template
 version is reset at startup. The database is reset before files are wiped. The operator configures the application again. The current
-reset cutoff is `202612312038`. The reset preserves database connection
+reset cutoff is `202701010808`. The reset preserves database connection
 settings, `{config_dir}/ssl/`, `tor/` and `i2p/` directories under config and
 data, and the audit log. It deletes other contents in app-owned config, data,
 database, cache, log and backup directories, including backups. It does not

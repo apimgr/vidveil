@@ -10,6 +10,19 @@ def isScheduledBuildAtUtcHour(int hour) {
     return buildHour % 24L == hour
 }
 
+def isQuarterlyDatabaseBuild() {
+    def timerCauses = currentBuild.getBuildCauses('hudson.triggers.TimerTrigger$TimerTriggerCause')
+    if (timerCauses.isEmpty()) {
+        return false
+    }
+
+    Date scheduledAt = new Date(currentBuild.timeInMillis)
+    Calendar scheduledUtc = Calendar.getInstance(TimeZone.getTimeZone('UTC'))
+    scheduledUtc.setTime(scheduledAt)
+    int month = scheduledUtc.get(Calendar.MONTH) + 1
+    return scheduledUtc.get(Calendar.DAY_OF_MONTH) == 1 && month in [1, 4, 7, 10] && scheduledUtc.get(Calendar.HOUR_OF_DAY) == 5
+}
+
 pipeline {
     agent none
 
@@ -18,8 +31,8 @@ pipeline {
     }
 
     triggers {
-        // Devel build at 3am, image rebuild at 4am, and database checks at 5am UTC.
-        cron('TZ=UTC\n0 3 * * *\n0 4 * * *\n0 5 * * *')
+        // Devel build at 3am, image rebuild at 4am, and quarterly database checks at 5am UTC.
+        cron('TZ=UTC\n0 3 * * *\n0 4 * * *\n0 5 1 1,4,7,10 *')
     }
 
     environment {
@@ -548,51 +561,6 @@ pipeline {
             }
         }
 
-        // Build optional GUI artifacts separately from the default static CLI.
-        stage('Build GUI client') {
-            when {
-                allOf {
-                    expression { fileExists('src/client/gui') }
-                    expression { !isScheduledBuildAtUtcHour(4) }
-                }
-            }
-            agent { label 'amd64' }
-            steps {
-                script {
-                    def targets = [
-                        [os: 'linux', arch: 'amd64', ext: ''],
-                        [os: 'linux', arch: 'arm64', ext: ''],
-                        [os: 'darwin', arch: 'amd64', ext: ''],
-                        [os: 'darwin', arch: 'arm64', ext: ''],
-                        [os: 'windows', arch: 'amd64', ext: '.exe'],
-                        [os: 'windows', arch: 'arm64', ext: '.exe']
-                    ]
-                    targets.each { target ->
-                        def binary = "${PROJECT_NAME}-cli-gui-${target.os}-${target.arch}${target.ext}"
-                        sh """
-                            docker run --rm --no-healthcheck \
-                                --user "$(id -u):$(id -g)" \
-                                --name "${PROJECT_NAME}-gui-${target.os}-${target.arch}-\$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
-                                -v ${WORKSPACE}:/app \
-                                -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
-                                -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
-                                -v ${GO_BUILD}:/usr/local/share/go/cache \
-                                -w /app \
-                                -e GOMODCACHE=/usr/local/share/go/pkg/mod \
-                                -e GOCACHE=/usr/local/share/go/cache \
-                                -e CGO_ENABLED=0 \
-                                -e GOOS=${target.os} \
-                                -e GOARCH=${target.arch} \
-                                casjaysdev/go:latest \
-                                go build -buildvcs=false -trimpath -tags gui -ldflags "${LDFLAGS}" -o ${BINDIR}/${binary} ./src/client
-                        """
-                        sh "mkdir -p binaries && cp \"${BINDIR}/${binary}\" binaries/${binary}"
-                        stash name: "artifact-${binary}", includes: "binaries/${binary}"
-                    }
-                }
-            }
-        }
-
         stage('Lint') {
             agent { label 'amd64' }
             steps {
@@ -636,7 +604,7 @@ pipeline {
 
         stage('Database compatibility') {
             when {
-                expression { isScheduledBuildAtUtcHour(5) }
+                expression { isQuarterlyDatabaseBuild() }
             }
             agent { label 'amd64' }
             steps {
@@ -669,14 +637,15 @@ pipeline {
                             } else {
                                 scanArgs = 'git file://. --since-commit HEAD~1 --results=verified,unknown'
                             }
-                            sh """
+                            env.TRUFFLEHOG_SCAN_ARGS = scanArgs
+                            sh '''
                             docker run --rm --no-healthcheck \
                                 --name "${PROJECT_NAME}-trufflehog-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
-                                -v '${env.WORKSPACE}:/repo' \
+                                -v "${WORKSPACE}:/repo" \
                                 -w /repo \
                                 docker.io/trufflesecurity/trufflehog@sha256:59b244249d1a1aef4baa24fe73d3c931616264482580d806d77f6c74d26b3e42 \
-                                ${scanArgs} --exclude-paths=.github/trufflehog-exclude.txt --fail
-                            """
+                                $TRUFFLEHOG_SCAN_ARGS --exclude-paths=.github/trufflehog-exclude.txt --fail
+                            '''
                         }
                     }
                 }
@@ -684,18 +653,18 @@ pipeline {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            bad=$(grep -RnE '^[[:space:]]*(-[[:space:]]*)?uses:|^[[:space:]]*-[[:space:]]*\{[^}]*uses:' .github/ .gitea/ .forgejo/ 2>/dev/null | grep -vE 'uses:[[:space:]]*\./|uses:[[:space:]]*[^[:space:]]+@[0-9a-f]{40}([[:space:],}]|$)' || true)
+                            bad=$(grep -RnE '^[[:space:]]*(-[[:space:]]*)?uses:|^[[:space:]]*-[[:space:]]*\\{[^}]*uses:' .github/ .gitea/ .forgejo/ 2>/dev/null | grep -vE 'uses:[[:space:]]*\\./|uses:[[:space:]]*[^[:space:]]+@[0-9a-f]{40}([[:space:],}]|$)' || true)
                             if [ -n "$bad" ]; then echo "unpinned actions found:"; echo "$bad"; exit 1; fi
                             bad=$(awk '
                                 function check(s, r) {
-                                    if (match(s, /([A-Za-z0-9.-]+\.[A-Za-z0-9.-]+\/[A-Za-z0-9._:@/-]+|casjaysdev\/[A-Za-z0-9._:@/-]+)/)) {
+                                    if (match(s, /([A-Za-z0-9.-]+\\.[A-Za-z0-9.-]+\\/[A-Za-z0-9._:@/-]+|casjaysdev\\/[A-Za-z0-9._:@/-]+)/)) {
                                         r = substr(s, RSTART, RLENGTH)
                                         if (r != "casjaysdev/go:latest" && r !~ /@sha256:[0-9a-f]+$/ && r !~ "^local/") print FNR ": " r
                                     }
                                 }
                                 /docker run/ { command = $0; active = 1; if ($0 !~ /\\[[:space:]]*$/) { check(command); active = 0 }; next }
                                 active { command = command " " $0; if ($0 !~ /\\[[:space:]]*$/) { check(command); active = 0 } }
-                                /docker\.image\(/ || /agent.*docker/ || /image[[:space:]]+[\042\047]/ { check($0) }
+                                /docker\\.image\\(/ || /agent.*docker/ || /image[[:space:]]+[\042\047]/ { check($0) }
                             ' Jenkinsfile)
                             if [ -n "$bad" ]; then echo "unpinned Jenkins images found:"; echo "$bad"; exit 1; fi
                         '''
@@ -764,16 +733,6 @@ pipeline {
                 expression { env.BUILD_TYPE == 'release' }
             }
             steps {
-                script {
-                    if (fileExists('src/client/gui')) {
-                        unstash 'artifact-vidveil-cli-gui-linux-amd64'
-                        unstash 'artifact-vidveil-cli-gui-linux-arm64'
-                        unstash 'artifact-vidveil-cli-gui-darwin-amd64'
-                        unstash 'artifact-vidveil-cli-gui-darwin-arm64'
-                        unstash 'artifact-vidveil-cli-gui-windows-amd64.exe'
-                        unstash 'artifact-vidveil-cli-gui-windows-arm64.exe'
-                    }
-                }
                 unstash 'artifact-vidveil-linux-amd64'
                 unstash 'artifact-vidveil-linux-arm64'
                 unstash 'artifact-vidveil-darwin-amd64'
@@ -831,16 +790,6 @@ pipeline {
                 expression { env.BUILD_TYPE == 'beta' }
             }
             steps {
-                script {
-                    if (fileExists('src/client/gui')) {
-                        unstash 'artifact-vidveil-cli-gui-linux-amd64'
-                        unstash 'artifact-vidveil-cli-gui-linux-arm64'
-                        unstash 'artifact-vidveil-cli-gui-darwin-amd64'
-                        unstash 'artifact-vidveil-cli-gui-darwin-arm64'
-                        unstash 'artifact-vidveil-cli-gui-windows-amd64.exe'
-                        unstash 'artifact-vidveil-cli-gui-windows-arm64.exe'
-                    }
-                }
                 unstash 'artifact-vidveil-linux-amd64'
                 unstash 'artifact-vidveil-linux-arm64'
                 unstash 'artifact-vidveil-darwin-amd64'
@@ -902,16 +851,6 @@ pipeline {
                 }
             }
             steps {
-                script {
-                    if (fileExists('src/client/gui')) {
-                        unstash 'artifact-vidveil-cli-gui-linux-amd64'
-                        unstash 'artifact-vidveil-cli-gui-linux-arm64'
-                        unstash 'artifact-vidveil-cli-gui-darwin-amd64'
-                        unstash 'artifact-vidveil-cli-gui-darwin-arm64'
-                        unstash 'artifact-vidveil-cli-gui-windows-amd64.exe'
-                        unstash 'artifact-vidveil-cli-gui-windows-arm64.exe'
-                    }
-                }
                 unstash 'artifact-vidveil-linux-amd64'
                 unstash 'artifact-vidveil-linux-arm64'
                 unstash 'artifact-vidveil-darwin-amd64'
@@ -1049,7 +988,7 @@ pipeline {
                                 export DOCKER_CONFIG
                                 trap 'docker logout "\${DOCKER_REGISTRY:-docker.io}" >/dev/null 2>&1 || true; rm -r -- "\$DOCKER_CONFIG"' EXIT
                                 printf '%s' "\$DOCKER_TOKEN" | docker login "\${DOCKER_REGISTRY:-docker.io}" -u "\$DOCKER_USERNAME" --password-stdin
-                                DEST="$(printf '%s' "\${DOCKER_REGISTRY:-docker.io}/\${DOCKER_ORG:-\$DOCKER_USERNAME}/${INTERNAL_NAME}" | tr '[:upper:]' '[:lower:]')"
+                                DEST="\$(printf '%s' "\${DOCKER_REGISTRY:-docker.io}/\${DOCKER_ORG:-\$DOCKER_USERNAME}/${INTERNAL_NAME}" | tr '[:upper:]' '[:lower:]')"
                                 for ref in ${tags}; do
                                     [ "\$ref" = -t ] && continue
                                     docker buildx imagetools create -t "\$DEST:\${ref##*:}" "\$ref"
@@ -1132,7 +1071,7 @@ pipeline {
                                 export DOCKER_CONFIG
                                 trap 'docker logout "\${DOCKER_REGISTRY:-docker.io}" >/dev/null 2>&1 || true; rm -r -- "\$DOCKER_CONFIG"' EXIT
                                 printf '%s' "\$DOCKER_TOKEN" | docker login "\${DOCKER_REGISTRY:-docker.io}" -u "\$DOCKER_USERNAME" --password-stdin
-                                DEST="$(printf '%s' "\${DOCKER_REGISTRY:-docker.io}/\${DOCKER_ORG:-\$DOCKER_USERNAME}/${INTERNAL_NAME}" | tr '[:upper:]' '[:lower:]')"
+                                DEST="\$(printf '%s' "\${DOCKER_REGISTRY:-docker.io}/\${DOCKER_ORG:-\$DOCKER_USERNAME}/${INTERNAL_NAME}" | tr '[:upper:]' '[:lower:]')"
                                 docker buildx imagetools create -t "\$DEST:devel" "${REGISTRY}:devel"
                             """
                         }

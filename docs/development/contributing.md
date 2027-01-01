@@ -27,8 +27,9 @@ GitLab schedules are configured in Project → Build → Pipeline schedules. The
 daily **Devel Build** schedule targets `main` at 03:00 UTC and sets
 `SCHEDULE_TARGET=binary`; the daily **Devel Image Build** schedule targets
 `main` at 04:00 UTC and sets `SCHEDULE_TARGET=image`.
-These values keep the rolling binary release separate from the scheduled
-container image build.
+The quarterly **Database Compatibility** schedule targets `main` at 06:00 UTC
+on January 1, April 1, July 1, and October 1, and sets
+`SCHEDULE_TARGET=database`. These values keep each scheduled job separate.
 
 ## Code Style
 

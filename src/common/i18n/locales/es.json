@@ -1,5 +1,6 @@
 {
   "a11y.bang_suggestions": "Sugerencias de bangs",
+  "a11y.breadcrumb": "Navegación de ruta",
   "a11y.close_dialog": "Cerrar",
   "a11y.close_menu": "Cerrar menú",
   "a11y.expand_tier": "Expandir nivel",
@@ -1109,6 +1110,7 @@
   "home.history_unavailable": "Las búsquedas recientes no están disponibles sin JavaScript; las búsquedas solo se guardan en este navegador.",
   "home.no_tracking": "El historial de búsquedas no se conserva",
   "home.tor_support": "Compatible con Tor",
+  "homepage.badge.label": "Estado",
   "homepage.description": "Busca videos en distintas fuentes con una experiencia que prioriza la privacidad.",
   "homepage.title": "Búsqueda de videos",
   "mcp.alias": "Alias",

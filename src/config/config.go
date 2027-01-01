@@ -97,37 +97,38 @@ type OutputConfig struct {
 type AppConfig = ServerConfig
 
 type RuntimeConfig struct {
-	ConfigPath    string
-	ConfigDir     string
-	DataDir       string
-	CacheDir      string
-	LogDir        string
-	BackupDir     string
-	PIDFile       string
-	Address       string
-	AddressSource string
-	Port          string
-	PortSource    string
-	BaseURL       string
-	Mode          string
-	ModeSource    string
-	Color         string
-	Language      string
-	Debug         bool
-	DebugSet      bool
-	OutputColor   string
-	OutputEmoji   string
-	Daemon        bool
-	DaemonSet     bool
-	PIDFileSet    bool
-	PeekDaemonize bool
-	Arguments     []string
-	Command       []string
-	Help          bool
-	Version       bool
-	Listener      net.Listener
-	Ready         chan struct{}
-	TestMode      bool
+	ConfigPath     string
+	ConfigDir      string
+	DataDir        string
+	CacheDir       string
+	LogDir         string
+	BackupDir      string
+	PIDFile        string
+	Address        string
+	AddressSource  string
+	Port           string
+	PortSource     string
+	BaseURL        string
+	Mode           string
+	ModeSource     string
+	Color          string
+	Language       string
+	Debug          bool
+	DebugSet       bool
+	OutputColor    string
+	OutputEmoji    string
+	Daemon         bool
+	DaemonSet      bool
+	PIDFileSet     bool
+	PeekDaemonize  bool
+	Arguments      []string
+	Command        []string
+	Help           bool
+	Version        bool
+	Listener       net.Listener
+	Ready          chan struct{}
+	TestMode       bool
+	ResetPerformed bool
 }
 
 // CLIConfig holds server-side companion CLI download settings per AI.md PART 32.
@@ -2785,7 +2786,7 @@ func LoadAppConfig(configDir, dataDir string, runtimeOverrides ...RuntimeConfig)
 	secretsUnreadable := secretsFileUnreadable(secretsPath)
 
 	// Load existing config
-	data, dropins, overrides, err := loadConfigDocument(configPath, secretsUnreadable, runtime)
+	data, dropins, overrides, err := loadConfigDocument(configPath, secretsUnreadable, runtime, true)
 	if err != nil {
 		return nil, "", fmt.Errorf("failed to load config: %w", err)
 	}
@@ -2807,21 +2808,144 @@ func LoadAppConfig(configDir, dataDir string, runtimeOverrides ...RuntimeConfig)
 	return cfg, configPath, nil
 }
 
+// LoadAppConfigReadOnly resolves the current connection settings without
+// creating configuration files, directories, secrets, or persisted defaults.
+func LoadAppConfigReadOnly(configDir, dataDir string, runtimeOverrides ...RuntimeConfig) (*AppConfig, string, error) {
+	runtime := firstRuntimeOverride(runtimeOverrides)
+	paths := GetAppPaths(configDir, dataDir)
+	configPath := filepath.Join(paths.Config, "server.yml")
+	secretsPath := filepath.Join(paths.Config, "secrets.yml")
+	secretsUnreadable := secretsFileUnreadable(secretsPath)
+	data, dropins, err := loadReadOnlyConfigData(configPath, secretsPath, paths.Config, secretsUnreadable, runtime)
+	if err != nil {
+		return nil, "", err
+	}
+	cfg := decodeAppConfigDocument(data, configPath, dropins, secretsUnreadable)
+	cfg.SecretsUnreadable = secretsUnreadable
+	if err := decryptLoadedConfigCredentials(cfg, secretsUnreadable); err != nil {
+		return nil, "", fmt.Errorf("decrypt read-only configuration: %w", err)
+	}
+	applyRuntimeConfigForValidation(cfg, runtime)
+	applyRuntimeConfigSources(cfg, runtime)
+	validateConfig(cfg)
+	paths, err = resolveConfiguredAppPaths(configDir, dataDir, runtime, cfg)
+	if err != nil {
+		return nil, "", fmt.Errorf("resolve read-only configuration paths: %w", err)
+	}
+	runtime.ConfigDir, runtime.DataDir = paths.Config, paths.Data
+	runtime.CacheDir, runtime.LogDir, runtime.BackupDir = paths.Cache, paths.Log, paths.Backup
+	cfg.Runtime = runtime
+	if err := resolveLoadedDatabasePaths(cfg, paths.Data); err != nil {
+		return nil, "", err
+	}
+	if err := resolveDatabaseSSLPaths(cfg); err != nil {
+		return nil, "", fmt.Errorf("resolve read-only database TLS settings: %w", err)
+	}
+	return cfg, configPath, nil
+}
+
+func loadReadOnlyConfigData(configPath, secretsPath, configDir string, secretsUnreadable bool, runtime RuntimeConfig) ([]byte, []string, error) {
+	_, statErr := os.Lstat(configPath)
+	if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
+		return nil, nil, fmt.Errorf("inspect startup configuration: %w", statErr)
+	}
+	if errors.Is(statErr, os.ErrNotExist) {
+		return loadReadOnlyDefaultConfig(configPath, secretsPath, configDir, secretsUnreadable, runtime)
+	}
+	data, dropins, _, err := loadConfigDocument(configPath, secretsUnreadable, runtime, false)
+	if err != nil {
+		return nil, nil, fmt.Errorf("load read-only configuration: %w", err)
+	}
+	return data, dropins, nil
+}
+
+func loadReadOnlyDefaultConfig(configPath, secretsPath, configDir string, secretsUnreadable bool, runtime RuntimeConfig) ([]byte, []string, error) {
+	defaults := DefaultAppConfig()
+	clearGeneratedSecretDefaults(defaults)
+	defaults.Server.Token = ""
+	defaults.Server.Security.EncryptionKey = ""
+	defaults.Server.Security.EncryptionKeyVersion = 0
+	defaults.Server.SSL.CertDir = filepath.Join(configDir, "ssl", "certs")
+	seedFirstRunEnvironment(defaults)
+	data, err := marshalYAML(defaults)
+	if err != nil {
+		return nil, nil, fmt.Errorf("encode in-memory default configuration: %w", err)
+	}
+	var document yaml.Node
+	if err := yaml.Unmarshal(data, &document); err != nil {
+		return nil, nil, fmt.Errorf("decode in-memory default configuration: %w", err)
+	}
+	dropins, _, _, err := loadConfigDropinLayers(configPath, &document, runtime)
+	if err != nil {
+		return nil, nil, fmt.Errorf("load read-only configuration drop-ins: %w", err)
+	}
+	if !secretsUnreadable {
+		if err := mergeSecretsFile(&document, secretsPath, runtime); err != nil {
+			return nil, nil, fmt.Errorf("load read-only configuration secrets: %w", err)
+		}
+	}
+	expandConfigEnvironmentReferences(document.Content[0])
+	data, err = marshalYAML(&document)
+	if err != nil {
+		return nil, nil, fmt.Errorf("encode read-only default configuration: %w", err)
+	}
+	return data, dropins, nil
+}
+
 func ResetInstallationDirectories(paths *AppPaths, extraFiles ...string) error {
-	return resetInstallationDirectories(paths, nil, extraFiles...)
+	return resetInstallationDirectories(paths, nil, "", extraFiles, nil)
 }
 
-func ResetInstallationDirectoriesPreservingFiles(paths *AppPaths, preservedFiles []string) error {
-	return resetInstallationDirectories(paths, preservedFiles)
+func ResetInstallationDirectoriesPreservingFiles(paths *AppPaths, preservedFiles []string, resetLinkedFiles ...string) error {
+	return resetInstallationDirectories(paths, preservedFiles, "", nil, resetLinkedFiles)
 }
 
-func resetInstallationDirectories(paths *AppPaths, preservedFiles []string, extraFiles ...string) error {
+func ResetInstallationDirectoriesWithVersion(paths *AppPaths, preservedFiles []string, version string, resetLinkedFiles ...string) error {
+	if !validSpecVersion(version) {
+		return fmt.Errorf("reset spec version %q is invalid", version)
+	}
+	return resetInstallationDirectories(paths, preservedFiles, version, nil, resetLinkedFiles)
+}
+
+func resetInstallationDirectories(paths *AppPaths, preservedFiles []string, finalVersion string, extraFiles, resetLinkedFiles []string) error {
 	if paths == nil {
 		return fmt.Errorf("installation paths are required")
 	}
+	preserve, resetLinkedFiles := resetPreservationPaths(paths, preservedFiles, resetLinkedFiles)
+	linkedDirectories := resetLinkedAppDirectories(paths)
+	var preservedLinkedContents []string
+	for _, root := range resetInstallationRoots(paths) {
+		if root.path == "" {
+			continue
+		}
+		if err := clearResetRootDirectory(root.path, root.kind, preserve, linkedDirectories, resetLinkedFiles, &preservedLinkedContents); err != nil {
+			return err
+		}
+	}
+	if len(preservedLinkedContents) > 0 {
+		sort.Strings(preservedLinkedContents)
+		fmt.Fprintf(os.Stderr, "[WARN] Reset preserved unrecognized contents in linked app paths: %s\n", strings.Join(preservedLinkedContents, ", "))
+	}
+	for _, path := range extraFiles {
+		if path == "" {
+			continue
+		}
+		if err := removeResetFile(path); err != nil {
+			return err
+		}
+	}
+	configPath := filepath.Join(paths.Config, "server.yml")
+	if finalVersion == "" {
+		return removeResetSpecVersion(configPath)
+	}
+	return writeResetSpecVersion(configPath, finalVersion)
+}
+
+func resetPreservationPaths(paths *AppPaths, preservedFiles, resetLinkedFiles []string) ([]string, []string) {
 	preserve := []string{
 		filepath.Join(paths.Config, "server.yml"),
 		filepath.Join(paths.Config, "secrets.yml"),
+		filepath.Join(paths.Config, "instance.lock"),
 		filepath.Join(paths.Config, "ssl"),
 		filepath.Join(paths.Config, "tor"),
 		filepath.Join(paths.Config, "i2p"),
@@ -2837,26 +2961,49 @@ func resetInstallationDirectories(paths *AppPaths, preservedFiles []string, extr
 			preserve[index] = resolved
 		}
 	}
-	roots := []string{paths.Config, paths.Data, paths.Cache, paths.Log, paths.Backup}
-	for _, root := range roots {
-		if root == "" {
-			continue
-		}
-		if err := clearResetDirectory(root, preserve); err != nil {
-			return err
+	for _, path := range resetLinkedFiles {
+		if resolved, err := filepath.EvalSymlinks(path); err == nil && resolved != path {
+			resetLinkedFiles = append(resetLinkedFiles, resolved)
 		}
 	}
-	for _, path := range extraFiles {
-		if path == "" {
-			continue
-		}
-		if err := removeResetFile(path); err != nil {
-			return err
-		}
+	return preserve, resetLinkedFiles
+}
+
+func resetInstallationRoots(paths *AppPaths) []struct {
+	path string
+	kind string
+} {
+	return []struct {
+		path string
+		kind string
+	}{
+		{path: paths.Config, kind: "config"},
+		{path: paths.Data, kind: "data"},
+		{path: paths.Cache, kind: "cache"},
+		{path: paths.Log, kind: "log"},
+		{path: paths.Backup, kind: "backup"},
 	}
-	configPath := filepath.Join(paths.Config, "server.yml")
-	if err := removeResetSpecVersion(configPath); err != nil {
+}
+
+func writeResetSpecVersion(configPath, version string) error {
+	node, err := readConfigNode(configPath)
+	if err != nil {
+		return fmt.Errorf("read reset configuration: %w", err)
+	}
+	writePath, err := configWritePath(configPath, configPath)
+	if err != nil {
 		return err
+	}
+	value := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: version}
+	if err := setYAMLPath(node, []string{"server", "spec_version"}, value); err != nil {
+		return fmt.Errorf("set final reset spec version: %w", err)
+	}
+	data, err := marshalYAML(node)
+	if err != nil {
+		return fmt.Errorf("encode reset configuration: %w", err)
+	}
+	if err := atomicConfigWrite(writePath, append([]byte(serverConfigHeader+"\n"), data...)); err != nil {
+		return fmt.Errorf("record final reset spec version: %w", err)
 	}
 	return nil
 }
@@ -2903,7 +3050,275 @@ func removeResetFile(path string) error {
 	return nil
 }
 
-func clearResetDirectory(path string, preserve []string) error {
+func clearResetRootDirectory(path, kind string, preserve, linkedDirectories, linkedFiles []string, preservedLinkedContents *[]string) error {
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) || err == nil && info.Mode()&os.ModeSymlink == 0 {
+		return clearResetDirectory(path, preserve, linkedDirectories, linkedFiles, preservedLinkedContents)
+	}
+	if err != nil {
+		return fmt.Errorf("inspect reset directory %s: %w", path, err)
+	}
+	target, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return fmt.Errorf("resolve reset directory symlink %s: %w", path, err)
+	}
+	targetInfo, err := os.Stat(target)
+	if err != nil {
+		return fmt.Errorf("inspect reset directory target %s: %w", target, err)
+	}
+	if !targetInfo.IsDir() {
+		return fmt.Errorf("reset path %s points to a non-directory", path)
+	}
+	return clearLinkedAppRoot(path, target, kind, preserve, linkedDirectories, linkedFiles, preservedLinkedContents)
+}
+
+func clearLinkedAppRoot(link, target, kind string, preserve, linkedDirectories, linkedFiles []string, preservedLinkedContents *[]string) error {
+	entries, err := os.ReadDir(target)
+	if err != nil {
+		return fmt.Errorf("read linked reset root %s: %w", target, err)
+	}
+	for _, entry := range entries {
+		if err := clearLinkedRootEntry(link, target, kind, entry, preserve, linkedDirectories, linkedFiles, preservedLinkedContents); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func clearLinkedRootEntry(link, target, kind string, entry os.DirEntry, preserve, linkedDirectories, linkedFiles []string, preservedLinkedContents *[]string) error {
+	child := filepath.Join(target, entry.Name())
+	childLink := filepath.Join(link, entry.Name())
+	if resetPathPreserved(childLink, preserve) || resetPathPreserved(child, preserve) {
+		return nil
+	}
+	if kind == "backup" && entry.IsDir() {
+		*preservedLinkedContents = append(*preservedLinkedContents, childLink)
+		return nil
+	}
+	if resetPathListed(childLink, linkedFiles) || resetPathListed(child, linkedFiles) {
+		return removeResetFileAndJournals(child)
+	}
+	if entry.Type()&os.ModeSymlink != 0 {
+		return clearLinkedRootSymlink(childLink, child, kind, entry.Name(), preserve, linkedDirectories, linkedFiles, preservedLinkedContents)
+	}
+	if !linkedRootChildIsOwned(kind, entry.Name()) {
+		*preservedLinkedContents = append(*preservedLinkedContents, childLink)
+		return nil
+	}
+	_, err := clearLinkedRootOwnedChild(childLink, child, kind, entry.Name(), false, entry.IsDir(), preserve, linkedDirectories, linkedFiles, preservedLinkedContents)
+	return err
+}
+
+func clearLinkedRootSymlink(link, child, kind, name string, preserve, linkedDirectories, linkedFiles []string, preservedLinkedContents *[]string) error {
+	if kind == "backup" {
+		if err := os.Remove(child); err != nil {
+			return fmt.Errorf("remove linked backup symlink %s: %w", child, err)
+		}
+		return nil
+	}
+	resolved, resolveErr := filepath.EvalSymlinks(child)
+	if resolveErr == nil && resetPathListed(resolved, linkedFiles) {
+		return removeResetFileAndJournals(resolved)
+	}
+	if resolveErr != nil || !linkedRootChildIsOwned(kind, name) {
+		if err := os.Remove(child); err != nil {
+			return fmt.Errorf("remove nested reset symlink %s: %w", child, err)
+		}
+		return nil
+	}
+	handled, err := clearLinkedRootOwnedChild(link, resolved, kind, name, true, false, preserve, linkedDirectories, linkedFiles, preservedLinkedContents)
+	if err != nil || handled {
+		return err
+	}
+	if err := os.Remove(child); err != nil {
+		return fmt.Errorf("remove nested reset symlink %s: %w", child, err)
+	}
+	return nil
+}
+
+func clearLinkedRootOwnedChild(link, child, kind, name string, symlink, directory bool, preserve, linkedDirectories, linkedFiles []string, preservedLinkedContents *[]string) (bool, error) {
+	if kind == "config" && name == "security" {
+		return true, clearLinkedConfigSecurity(link, child, preservedLinkedContents)
+	}
+	if kind == "data" && name == "security" {
+		return true, clearLinkedDataSecurity(link, child, preserve, linkedFiles, preservedLinkedContents)
+	}
+	if (kind == "config" && name == "server.d") || (kind == "cache" && name == "tmp") || (kind == "log" && name == "old") {
+		return true, clearLinkedAppDirectory(link, child, preserve, linkedFiles, preservedLinkedContents)
+	}
+	if kind == "data" && name == "db" {
+		return true, clearLinkedDatabaseContainer(child, link, preserve, linkedFiles, preservedLinkedContents)
+	}
+	if symlink {
+		info, err := os.Stat(child)
+		if err != nil || !info.IsDir() {
+			return false, nil
+		}
+		return true, clearLinkedAppDirectory(link, child, preserve, linkedFiles, preservedLinkedContents)
+	}
+	if directory {
+		return true, clearResetDirectory(child, preserve, linkedDirectories, linkedFiles, preservedLinkedContents)
+	}
+	if err := os.Remove(child); err != nil {
+		return true, fmt.Errorf("remove linked reset file %s: %w", child, err)
+	}
+	return true, nil
+}
+
+func linkedRootChildIsOwned(kind, name string) bool {
+	switch kind {
+	case "config":
+		return name == "server.d" || name == "security" || name == "secrets.yml.new"
+	case "data":
+		switch name {
+		case "assets", "backup", "backup.state", "branding", "cli", "db", "maintenance.flag", "maintenance.status.json", "origin-asn.mmdb", "security", "thumbnails", "update", "user-country.mmdb", "dbip-city-ipv4.mmdb", "dbip-city-ipv6.mmdb", "mirror", "sync":
+			return true
+		default:
+			return false
+		}
+	case "cache":
+		return name == "tmp"
+	case "log":
+		return name == "old" || isKnownLogFile(name) || isRotatedLogFile(name)
+	case "backup":
+		return isKnownBackupFile(name)
+	default:
+		return false
+	}
+}
+
+func clearLinkedConfigSecurity(link, target string, preservedLinkedContents *[]string) error {
+	entries, err := os.ReadDir(target)
+	if err != nil {
+		return fmt.Errorf("read linked configuration security directory %s: %w", target, err)
+	}
+	knownFiles := map[string]struct{}{
+		"keyservers.state":     {},
+		"pgp.priv.asc.enc":     {},
+		"pgp.priv.asc.enc.new": {},
+		"pgp.priv.old.asc.enc": {},
+		"pgp.pub.asc":          {},
+		"pgp.pub.asc.new":      {},
+	}
+	for _, entry := range entries {
+		path := filepath.Join(target, entry.Name())
+		if _, known := knownFiles[entry.Name()]; known && !entry.IsDir() {
+			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return fmt.Errorf("remove linked configuration security file %s: %w", path, err)
+			}
+			continue
+		}
+		*preservedLinkedContents = append(*preservedLinkedContents, filepath.Join(link, entry.Name()))
+	}
+	return nil
+}
+
+func clearLinkedDataSecurity(link, target string, preserve, linkedFiles []string, preservedLinkedContents *[]string) error {
+	entries, err := os.ReadDir(target)
+	if err != nil {
+		return fmt.Errorf("read linked data security directory %s: %w", target, err)
+	}
+	knownDirectories := map[string]struct{}{
+		"blocklists": {},
+		"cve":        {},
+		"geoip":      {},
+		"trivy":      {},
+	}
+	for _, entry := range entries {
+		path := filepath.Join(target, entry.Name())
+		linkPath := filepath.Join(link, entry.Name())
+		if _, known := knownDirectories[entry.Name()]; !known {
+			*preservedLinkedContents = append(*preservedLinkedContents, linkPath)
+			continue
+		}
+		if entry.Type()&os.ModeSymlink != 0 {
+			resolved, resolveErr := filepath.EvalSymlinks(path)
+			if resolveErr != nil {
+				if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+					return fmt.Errorf("remove linked data security path %s: %w", path, err)
+				}
+				continue
+			}
+			if info, statErr := os.Stat(resolved); statErr != nil || !info.IsDir() {
+				if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+					return fmt.Errorf("remove linked data security path %s: %w", path, err)
+				}
+				continue
+			}
+			if err := clearLinkedAppDirectory(linkPath, resolved, preserve, linkedFiles, preservedLinkedContents); err != nil {
+				return err
+			}
+			continue
+		}
+		if !entry.IsDir() {
+			*preservedLinkedContents = append(*preservedLinkedContents, linkPath)
+			continue
+		}
+		if err := clearResetDirectory(path, preserve, nil, linkedFiles, preservedLinkedContents); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func isKnownLogFile(name string) bool {
+	switch name {
+	case "access.log", "debug.log", "server.log", "error.log", "security.log", "auth.log", "vidveil.log", "tor.log", "i2pd.log":
+		return true
+	default:
+		return strings.HasSuffix(name, ".log")
+	}
+}
+
+func isRotatedLogFile(name string) bool {
+	separator := strings.LastIndex(name, ".log.")
+	if separator <= 0 {
+		return false
+	}
+	suffix := strings.TrimSuffix(name[separator+len(".log."):], ".gz")
+	for _, layout := range []string{"20060102-150405", "20060102-150405-150405", "2006-01-02", "2006-01-02-150405"} {
+		if _, err := time.Parse(layout, suffix); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+func isKnownBackupFile(name string) bool {
+	switch name {
+	case ".vidveil-backup", "vidveil-daily.tar.gz", "vidveil-daily.tar.gz.enc", "vidveil-hourly.tar.gz", "vidveil-hourly.tar.gz.enc":
+		return true
+	}
+	if strings.HasPrefix(name, ".vidveil-backup-") && strings.HasSuffix(name, ".tmp") || strings.HasPrefix(name, ".vidveil-backup-write-probe-") {
+		return true
+	}
+	if !strings.HasPrefix(name, "vidveil_backup_") {
+		return false
+	}
+	for _, extension := range []string{".tar.gz.enc", ".tar.gz"} {
+		stamp := strings.TrimSuffix(name, extension)
+		if stamp == name {
+			continue
+		}
+		stamp = strings.TrimPrefix(stamp, "vidveil_backup_")
+		if _, err := time.Parse("2006-01-02", stamp); err == nil {
+			return true
+		}
+		if index := strings.LastIndex(stamp, "_"); index > 0 {
+			if suffix := stamp[index+1:]; len(suffix) != 6 {
+				if _, err := strconv.Atoi(suffix); err == nil {
+					stamp = stamp[:index]
+				}
+			}
+		}
+		if _, err := time.Parse("2006-01-02_150405", stamp); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+func clearResetDirectory(path string, preserve, linkedDirectories, linkedFiles []string, preservedLinkedContents *[]string) error {
 	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -2936,27 +3351,202 @@ func clearResetDirectory(path string, preserve []string) error {
 		return fmt.Errorf("read reset directory %s: %w", path, err)
 	}
 	for _, entry := range entries {
+		if err := clearResetDirectoryEntry(path, entry, preserve, linkedDirectories, linkedFiles, preservedLinkedContents); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func clearResetDirectoryEntry(path string, entry os.DirEntry, preserve, linkedDirectories, linkedFiles []string, preservedLinkedContents *[]string) error {
+	child := filepath.Join(path, entry.Name())
+	if entry.Type()&os.ModeSymlink != 0 {
+		resolved, resolveErr := filepath.EvalSymlinks(child)
+		if resolveErr != nil && resetPathListed(child, linkedDirectories) || resolveErr == nil && resetPathPreserved(resolved, preserve) {
+			return nil
+		}
+		if resolveErr == nil && resetPathListed(child, linkedDirectories) {
+			return clearLinkedAppDirectory(child, resolved, preserve, linkedFiles, preservedLinkedContents)
+		}
+		if resolveErr == nil && (resetPathListed(child, linkedFiles) || resetPathListed(resolved, linkedFiles)) {
+			return removeResetFileAndJournals(resolved)
+		}
+		if err := os.Remove(child); err != nil {
+			return fmt.Errorf("remove reset symlink %s: %w", child, err)
+		}
+		return nil
+	}
+	if resetPathPreserved(child, preserve) {
+		return nil
+	}
+	if (resetPathContainsPreserved(child, preserve) || resetPathContainsListed(child, linkedDirectories) || resetPathContainsListed(child, linkedFiles)) && entry.IsDir() {
+		return clearResetDirectory(child, preserve, linkedDirectories, linkedFiles, preservedLinkedContents)
+	}
+	if err := os.RemoveAll(child); err != nil {
+		return fmt.Errorf("remove reset path %s: %w", child, err)
+	}
+	return nil
+}
+
+func clearLinkedAppDirectory(link, target string, preserve, linkedFiles []string, preservedLinkedContents *[]string) error {
+	entries, err := os.ReadDir(target)
+	if err != nil {
+		return fmt.Errorf("read linked reset directory %s: %w", target, err)
+	}
+	for _, entry := range entries {
+		if err := clearLinkedAppDirectoryEntry(link, target, entry, preserve, linkedFiles, preservedLinkedContents); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func clearLinkedAppDirectoryEntry(link, target string, entry os.DirEntry, preserve, linkedFiles []string, preservedLinkedContents *[]string) error {
+	path := filepath.Join(target, entry.Name())
+	linkPath := filepath.Join(link, entry.Name())
+	removed, err := removeLinkedGeneratedResetFile(link, path, entry)
+	if err != nil || removed {
+		return err
+	}
+	if entry.Type()&os.ModeSymlink != 0 {
+		resolved, resolveErr := filepath.EvalSymlinks(path)
+		if resolveErr == nil && (resetPathListed(linkPath, linkedFiles) || resetPathListed(resolved, linkedFiles)) {
+			return removeResetFileAndJournals(resolved)
+		}
+		if err := os.Remove(path); err != nil {
+			return fmt.Errorf("remove nested reset symlink %s: %w", path, err)
+		}
+		return nil
+	}
+	if resetPathPreserved(linkPath, preserve) || resetPathPreserved(path, preserve) {
+		return nil
+	}
+	if resetPathListed(linkPath, linkedFiles) || resetPathListed(path, linkedFiles) {
+		if entry.IsDir() {
+			return clearResetDirectory(path, preserve, nil, linkedFiles, preservedLinkedContents)
+		}
+		return removeResetFileAndJournals(path)
+	}
+	if resetPathContainsListed(linkPath, linkedFiles) || resetPathContainsListed(path, linkedFiles) {
+		return clearLinkedDatabaseContainer(path, linkPath, preserve, linkedFiles, preservedLinkedContents)
+	}
+	*preservedLinkedContents = append(*preservedLinkedContents, linkPath)
+	return nil
+}
+
+func removeLinkedGeneratedResetFile(link, path string, entry os.DirEntry) (bool, error) {
+	name := entry.Name()
+	base := filepath.Base(link)
+	message := ""
+	if base == "server.d" && (isConfigDropinName(name) || strings.HasSuffix(name, ".bak") || strings.HasSuffix(name, "~") || strings.HasSuffix(name, ".orig")) && !entry.IsDir() {
+		message = "remove linked configuration drop-in"
+	} else if base == "tmp" && strings.HasPrefix(name, ".nvd-feed-") && strings.HasSuffix(name, ".tmp") && !entry.IsDir() {
+		message = "remove linked cache temporary file"
+	} else if base == "old" && isRotatedLogFile(name) && !entry.IsDir() {
+		message = "remove linked rotated log"
+	}
+	if message == "" {
+		return false, nil
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return true, fmt.Errorf("%s %s: %w", message, path, err)
+	}
+	return true, nil
+}
+
+func clearLinkedDatabaseContainer(path, linkPath string, preserve, linkedFiles []string, preservedLinkedContents *[]string) error {
+	entries, err := os.ReadDir(path)
+	if err != nil {
+		return fmt.Errorf("read linked database directory %s: %w", path, err)
+	}
+	for _, entry := range entries {
 		child := filepath.Join(path, entry.Name())
-		if entry.Type()&os.ModeSymlink != 0 {
-			if resolved, err := filepath.EvalSymlinks(child); err == nil && resetPathPreserved(resolved, preserve) {
-				continue
-			}
-			if err := os.Remove(child); err != nil {
-				return fmt.Errorf("remove reset symlink %s: %w", child, err)
-			}
-			continue
-		}
-		if resetPathPreserved(child, preserve) {
-			continue
-		}
-		if resetPathContainsPreserved(child, preserve) && entry.IsDir() {
-			if err := clearResetDirectory(child, preserve); err != nil {
+		childLink := filepath.Join(linkPath, entry.Name())
+		if resetPathListed(childLink, linkedFiles) || resetPathListed(child, linkedFiles) {
+			if entry.IsDir() {
+				if err := clearLinkedDatabaseContainer(child, childLink, preserve, linkedFiles, preservedLinkedContents); err != nil {
+					return err
+				}
+			} else if err := removeResetFileAndJournals(child); err != nil {
 				return err
 			}
 			continue
 		}
-		if err := os.RemoveAll(child); err != nil {
-			return fmt.Errorf("remove reset path %s: %w", child, err)
+		if resetPathContainsListed(childLink, linkedFiles) || resetPathContainsListed(child, linkedFiles) {
+			if err := clearLinkedDatabaseContainer(child, childLink, preserve, linkedFiles, preservedLinkedContents); err != nil {
+				return err
+			}
+			continue
+		}
+		if resetPathPreserved(childLink, preserve) || resetPathPreserved(child, preserve) {
+			continue
+		}
+		if entry.Type()&os.ModeSymlink != 0 {
+			if err := os.Remove(child); err != nil {
+				return fmt.Errorf("remove nested database reset symlink %s: %w", child, err)
+			}
+			continue
+		}
+		*preservedLinkedContents = append(*preservedLinkedContents, childLink)
+	}
+	return nil
+}
+
+func resetLinkedAppDirectories(paths *AppPaths) []string {
+	if paths == nil {
+		return nil
+	}
+	candidates := []string{
+		filepath.Join(paths.Config, "server.d"),
+		filepath.Join(paths.Config, "assets"),
+		filepath.Join(paths.Config, "security"),
+		filepath.Join(paths.Data, "assets"),
+		filepath.Join(paths.Data, "db"),
+		filepath.Join(paths.Data, "security"),
+	}
+	var linked []string
+	for _, candidate := range candidates {
+		info, err := os.Lstat(candidate)
+		if err != nil || info.Mode()&os.ModeSymlink == 0 {
+			continue
+		}
+		target, err := filepath.EvalSymlinks(candidate)
+		if err != nil {
+			linked = append(linked, candidate)
+			continue
+		}
+		if targetInfo, err := os.Stat(target); err == nil && targetInfo.IsDir() {
+			linked = append(linked, candidate)
+		}
+	}
+	return linked
+}
+
+func resetPathListed(path string, listed []string) bool {
+	cleanPath := filepath.Clean(path)
+	for _, item := range listed {
+		if cleanPath == filepath.Clean(item) {
+			return true
+		}
+	}
+	return false
+}
+
+func resetPathContainsListed(path string, listed []string) bool {
+	cleanPath := filepath.Clean(path)
+	for _, item := range listed {
+		cleanItem := filepath.Clean(item)
+		if strings.HasPrefix(cleanItem, cleanPath+string(os.PathSeparator)) {
+			return true
+		}
+	}
+	return false
+}
+
+func removeResetFileAndJournals(path string) error {
+	for _, candidate := range []string{path, path + "-wal", path + "-shm", path + "-journal"} {
+		if err := removeResetFile(candidate); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -3114,8 +3704,12 @@ func secretsFileUnreadable(secretsPath string) bool {
 	}
 }
 
-func loadConfigDocument(configPath string, secretsUnreadable bool, runtime RuntimeConfig) ([]byte, []string, []string, error) {
-	data, dropins, overrides, err := loadMergedConfigFiles(configPath, !secretsUnreadable, runtime)
+func loadConfigDocument(configPath string, secretsUnreadable bool, runtime RuntimeConfig, cleanupUnknown bool) ([]byte, []string, []string, error) {
+	load := loadMergedConfigFiles
+	if cleanupUnknown {
+		load = loadMergedConfigFilesForStartup
+	}
+	data, dropins, overrides, err := load(configPath, !secretsUnreadable, runtime)
 	if err == nil {
 		return data, dropins, overrides, nil
 	}
@@ -3656,23 +4250,27 @@ func PeekServerStartupConfig(configPath string) (address, port string, daemonize
 }
 
 func loadMergedConfigFiles(configPath string, includeSecrets bool, runtimeOverrides ...RuntimeConfig) ([]byte, []string, []string, error) {
-	return loadMergedConfigFilesWithPolicy(configPath, includeSecrets, false, runtimeOverrides...)
+	return loadMergedConfigFilesWithPolicy(configPath, includeSecrets, false, false, runtimeOverrides...)
+}
+
+func loadMergedConfigFilesForStartup(configPath string, includeSecrets bool, runtimeOverrides ...RuntimeConfig) ([]byte, []string, []string, error) {
+	return loadMergedConfigFilesWithPolicy(configPath, includeSecrets, false, true, runtimeOverrides...)
 }
 
 func loadMergedConfigFilesForReload(configPath string, includeSecrets bool, runtimeOverrides ...RuntimeConfig) ([]byte, []string, []string, error) {
-	return loadMergedConfigFilesWithPolicy(configPath, includeSecrets, true, runtimeOverrides...)
+	return loadMergedConfigFilesWithPolicy(configPath, includeSecrets, true, true, runtimeOverrides...)
 }
 
-func loadMergedConfigFilesWithPolicy(configPath string, includeSecrets, rejectInvalidDropins bool, runtimeOverrides ...RuntimeConfig) ([]byte, []string, []string, error) {
+func loadMergedConfigFilesWithPolicy(configPath string, includeSecrets, rejectInvalidDropins, cleanupUnknown bool, runtimeOverrides ...RuntimeConfig) ([]byte, []string, []string, error) {
 	var runtime RuntimeConfig
 	if len(runtimeOverrides) > 0 {
 		runtime = runtimeOverrides[0]
 	}
-	merged, err := loadBaseConfigLayer(configPath, runtime)
+	merged, err := loadBaseConfigLayer(configPath, runtime, cleanupUnknown)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	dropins, overrides, dropinsExist, err := loadConfigDropinLayers(configPath, merged, runtime, rejectInvalidDropins)
+	dropins, overrides, dropinsExist, err := loadConfigDropinLayers(configPath, merged, runtime, rejectInvalidDropins, cleanupUnknown)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -3687,6 +4285,21 @@ func loadMergedConfigFilesWithPolicy(configPath string, includeSecrets, rejectIn
 	expandConfigEnvironmentReferences(merged.Content[0])
 	encoded, err := marshalYAML(merged)
 	return encoded, dropins, overrides, err
+}
+
+func persistUnknownKeyCleanup(path, configPath string, original []byte, node *yaml.Node) {
+	writePath, err := configWritePath(path, configPath)
+	if err != nil {
+		return
+	}
+	encoded, err := marshalYAML(node)
+	if err != nil {
+		return
+	}
+	if err := atomicConfigWrite(writePath+".bak", original); err != nil {
+		return
+	}
+	_ = atomicConfigWrite(writePath, encoded)
 }
 
 func expandConfigEnvironmentReferences(node *yaml.Node) {
@@ -3743,7 +4356,7 @@ func expandConfigEnvironmentString(value string) string {
 	return expanded.String()
 }
 
-func loadBaseConfigLayer(configPath string, runtime RuntimeConfig) (*yaml.Node, error) {
+func loadBaseConfigLayer(configPath string, runtime RuntimeConfig, cleanupUnknown ...bool) (*yaml.Node, error) {
 	baseInfo, err := os.Stat(configPath)
 	if err != nil {
 		return nil, fmt.Errorf("inspect %s: %w", configPath, err)
@@ -3770,7 +4383,10 @@ func loadBaseConfigLayer(configPath string, runtime RuntimeConfig) (*yaml.Node, 
 		return nil, fmt.Errorf("%s: empty YAML document", configPath)
 	}
 	removeDuplicateConfigKeys(merged.Content[0], configPath, "")
-	discardUnknownConfigKeys(merged.Content[0], configPath)
+	unknownKeysRemoved := discardUnknownConfigKeys(merged.Content[0], configPath)
+	if unknownKeysRemoved && len(cleanupUnknown) > 0 && cleanupUnknown[0] {
+		persistUnknownKeyCleanup(configPath, configPath, baseData, &merged)
+	}
 	removeRuntimeShadowedConfigValues(merged.Content[0], runtime)
 	if err := validateYAMLNode(merged.Content[0], configPath, ""); err != nil {
 		return nil, err
@@ -3783,7 +4399,7 @@ func loadBaseConfigLayer(configPath string, runtime RuntimeConfig) (*yaml.Node, 
 	return &merged, nil
 }
 
-func loadConfigDropinLayers(configPath string, merged *yaml.Node, runtime RuntimeConfig, rejectInvalid ...bool) ([]string, []string, bool, error) {
+func loadConfigDropinLayers(configPath string, merged *yaml.Node, runtime RuntimeConfig, policies ...bool) ([]string, []string, bool, error) {
 	dropDir, err := configDropinDir(filepath.Dir(configPath))
 	if err != nil {
 		return nil, nil, false, fmt.Errorf("resolve configuration drop-ins: %w", err)
@@ -3808,13 +4424,14 @@ func loadConfigDropinLayers(configPath string, merged *yaml.Node, runtime Runtim
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
 	var loaded []string
 	overriddenBy := make(map[string]string)
-	rejectMalformed := len(rejectInvalid) > 0 && rejectInvalid[0]
+	rejectMalformed := len(policies) > 0 && policies[0]
+	cleanupUnknown := len(policies) > 1 && policies[1]
 	for _, entry := range entries {
 		if !isConfigDropinName(entry.Name()) {
 			continue
 		}
 		file := filepath.Join(dropDir, entry.Name())
-		accepted, err := mergeConfigDropinFile(file, merged, loaded, overriddenBy, runtime, rejectMalformed)
+		accepted, err := mergeConfigDropinFile(file, merged, loaded, overriddenBy, runtime, rejectMalformed, cleanupUnknown)
 		if err != nil {
 			return nil, nil, false, err
 		}
@@ -3836,13 +4453,14 @@ func isConfigDropinName(name string) bool {
 		!strings.HasSuffix(name, ".bak") && !strings.HasSuffix(name, "~") && !strings.HasSuffix(name, ".orig")
 }
 
-func mergeConfigDropinFile(file string, merged *yaml.Node, loaded []string, overriddenBy map[string]string, runtime RuntimeConfig, rejectInvalid ...bool) (bool, error) {
-	rejectMalformed := len(rejectInvalid) > 0 && rejectInvalid[0]
+func mergeConfigDropinFile(file string, merged *yaml.Node, loaded []string, overriddenBy map[string]string, runtime RuntimeConfig, policies ...bool) (bool, error) {
+	rejectMalformed := len(policies) > 0 && policies[0]
+	cleanupUnknown := len(policies) > 1 && policies[1]
 	eligible, err := secureConfigDropinFile(file)
 	if err != nil || !eligible {
 		return false, err
 	}
-	overlay, accepted, err := readConfigDropinLayer(file, runtime, rejectMalformed)
+	overlay, accepted, err := readConfigDropinLayer(file, runtime, rejectMalformed, cleanupUnknown, filepath.Join(filepath.Dir(filepath.Dir(file)), "server.yml"))
 	if err != nil || !accepted {
 		return false, err
 	}
@@ -3999,8 +4617,7 @@ func enforceConfigDropinPermissions(configDir string) error {
 	return nil
 }
 
-func readConfigDropinLayer(file string, runtime RuntimeConfig, rejectInvalid ...bool) (*yaml.Node, bool, error) {
-	rejectMalformed := len(rejectInvalid) > 0 && rejectInvalid[0]
+func readConfigDropinLayer(file string, runtime RuntimeConfig, rejectMalformed, cleanupUnknown bool, configPath string) (*yaml.Node, bool, error) {
 	data, err := os.ReadFile(file)
 	if err != nil {
 		if !rejectMalformed && errors.Is(err, os.ErrPermission) {
@@ -4024,7 +4641,7 @@ func readConfigDropinLayer(file string, runtime RuntimeConfig, rejectInvalid ...
 		log.Printf("config: skipping empty drop-in %s", file)
 		return nil, false, nil
 	}
-	if err := normalizeConfigDropin(&overlay, file, runtime); err != nil {
+	if err := normalizeConfigDropin(&overlay, file, runtime, cleanupUnknown, configPath, data); err != nil {
 		if rejectMalformed {
 			return nil, false, err
 		}
@@ -4033,9 +4650,12 @@ func readConfigDropinLayer(file string, runtime RuntimeConfig, rejectInvalid ...
 	return &overlay, true, nil
 }
 
-func normalizeConfigDropin(overlay *yaml.Node, file string, runtime RuntimeConfig) error {
+func normalizeConfigDropin(overlay *yaml.Node, file string, runtime RuntimeConfig, cleanupUnknown bool, configPath string, raw []byte) error {
 	removeDuplicateConfigKeys(overlay.Content[0], file, "")
-	discardUnknownConfigKeys(overlay.Content[0], file)
+	unknownKeysRemoved := discardUnknownConfigKeys(overlay.Content[0], file)
+	if unknownKeysRemoved && cleanupUnknown {
+		persistUnknownKeyCleanup(file, configPath, raw, overlay)
+	}
 	removeRuntimeShadowedConfigValues(overlay.Content[0], runtime)
 	if err := validateYAMLNode(overlay.Content[0], file, ""); err != nil {
 		log.Printf("config: skipping invalid drop-in %s: %v", file, err)
@@ -4776,11 +5396,11 @@ func validatePrivacyAndWebConfig(cfg *AppConfig, defaults *AppConfig) {
 func validateWebHeaderConfig(cfg *AppConfig, defaults WebConfig) {
 	hsts := &cfg.Web.HSTS
 	if hsts.MaxAgeSeconds < 0 {
-		warnConfigValue(cfg, "web.hsts.max_age_seconds", "invalid value, using default %d", defaults.HSTS.MaxAgeSeconds)
+		warnConfigValue(cfg, "web.hsts.max_age", "invalid value, using default %d", defaults.HSTS.MaxAgeSeconds)
 		hsts.MaxAgeSeconds = defaults.HSTS.MaxAgeSeconds
 	}
 	if hsts.Enabled && hsts.MaxAgeSeconds == 0 {
-		warnConfigValue(cfg, "web.hsts.max_age_seconds", "zero disables HSTS")
+		warnConfigValue(cfg, "web.hsts.max_age", "zero disables HSTS")
 	}
 	headers := &cfg.Web.Headers
 	for _, item := range []struct {
@@ -5960,7 +6580,7 @@ func validateBlocklistsConfig(cfg *BlocklistsConfig, defaults BlocklistsConfig, 
 			(source.Type == "ip" || (source.Format != "cidr" && source.Format != "hosts")) &&
 			parseErr == nil && parsed.Scheme == "https" && parsed.Host != "" && parsed.User == nil
 		if !ok {
-			warnConfigValueWithSources(sources, "security.blocklists.extra_sources", "invalid source %q; source ignored", source.ID)
+			warnConfigValueWithSources(sources, "security.blocklists.sources", "invalid source %q; source ignored", source.ID)
 			continue
 		}
 		seen[source.ID] = struct{}{}

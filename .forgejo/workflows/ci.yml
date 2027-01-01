@@ -14,8 +14,9 @@ on:
       - 'docs/**'
       - '.claude/**'
   schedule:
-    # Weekly security and database compatibility run (Monday 06:00 UTC).
+    # Weekly security run and quarterly database compatibility run.
     - cron: '0 6 * * 1'
+    - cron: '0 6 1 1,4,7,10 *'
   workflow_dispatch:
 
 permissions:
@@ -173,7 +174,7 @@ jobs:
         run: bash tests/cleanup-ci-run.sh
 
   database-compatibility:
-    if: github.event_name == 'schedule'
+    if: github.event_name == 'schedule' && github.event.schedule == '0 6 1 1,4,7,10 *'
     runs-on: ubuntu-26.04
     timeout-minutes: 45
     steps:

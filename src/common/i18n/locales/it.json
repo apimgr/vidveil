@@ -1,5 +1,6 @@
 {
   "a11y.bang_suggestions": "Suggerimenti esplosivi",
+  "a11y.breadcrumb": "Navigazione breadcrumb",
   "a11y.close_dialog": "Vicino",
   "a11y.close_menu": "Chiudi menù",
   "a11y.expand_tier": "Espandi livello",
@@ -1109,6 +1110,7 @@
   "home.history_unavailable": "Le ricerche recenti non sono disponibili senza JavaScript; le ricerche vengono salvate solo in questo browser.",
   "home.no_tracking": "La cronologia delle ricerche non viene conservata",
   "home.tor_support": "Supporto Tor",
+  "homepage.badge.label": "Stato",
   "homepage.description": "Cerca video su più fonti con un'esperienza che mette la privacy al primo posto.",
   "homepage.title": "Ricerca video",
   "mcp.alias": "Alias",

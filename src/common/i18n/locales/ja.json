@@ -1,5 +1,6 @@
 {
   "a11y.bang_suggestions": "Bangの候補",
+  "a11y.breadcrumb": "パンくずリスト",
   "a11y.close_dialog": "閉じる",
   "a11y.close_menu": "メニューを閉じる",
   "a11y.expand_tier": "階層を展開",
@@ -1109,6 +1110,7 @@
   "home.history_unavailable": "JavaScript がない場合、最近の検索は利用できません。検索内容はこのブラウザーにのみ保存されます。",
   "home.no_tracking": "検索履歴を保持しません",
   "home.tor_support": "Tor対応",
+  "homepage.badge.label": "ステータス",
   "homepage.description": "プライバシーを重視した環境で、複数のサイトから動画を検索できます。",
   "homepage.title": "動画検索",
   "mcp.alias": "エイリアス",

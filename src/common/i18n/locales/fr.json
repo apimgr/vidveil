@@ -1,5 +1,6 @@
 {
   "a11y.bang_suggestions": "Suggestions de bangs",
+  "a11y.breadcrumb": "Navigation par fil d’Ariane",
   "a11y.close_dialog": "Fermer",
   "a11y.close_menu": "Fermer le menu",
   "a11y.expand_tier": "Développer le niveau",
@@ -1109,6 +1110,7 @@
   "home.history_unavailable": "Les recherches récentes ne sont pas disponibles sans JavaScript ; les recherches sont stockées uniquement dans ce navigateur.",
   "home.no_tracking": "L’historique des recherches n’est pas conservé",
   "home.tor_support": "Prise en charge de Tor",
+  "homepage.badge.label": "Statut",
   "homepage.description": "Recherchez des vidéos sur plusieurs sources dans le respect de votre vie privée.",
   "homepage.title": "Recherche vidéo",
   "mcp.alias": "Alias",

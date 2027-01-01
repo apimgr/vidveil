@@ -2,7 +2,7 @@
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
-<!-- Refreshed against AI.md SHA-256 9ea151a9efc5e657db68885e5860faeadd3412b82b51b0c4fa3eac1e66b4b777 on 2026-12-31. -->
+<!-- Refreshed against AI.md SHA-256 db71cfd4d987674c4fc3906a69b1e480a539bb6cad75c3af2e23031a1de0b6de on 2027-01-01. -->
 
 ## CRITICAL - NEVER DO
 - Enable CGO or ship a dynamically linked application binary.
@@ -15,7 +15,7 @@
 - Embed application assets and follow PART 7’s display, theme, terminal, and banner package requirements.
 - Follow server startup order, graceful shutdown, PID handling, directory validation, output-stream, and exit-code contracts.
 - Support NO_COLOR and the specified CLI display/mode selection (`production`, `development`, or `debug`) and resize behavior.
-- Detect remote sessions from `SSH_CLIENT`, `SSH_TTY`, or `SSH_CONNECTION`; optional GUI binaries remain separate tagged artifacts for Linux, macOS, and Windows.
+- Detect remote sessions from `SSH_CLIENT`, `SSH_TTY`, or `SSH_CONNECTION`; compile the GUI into the standard client artifact on supported Linux, macOS, and Windows targets, with no GUI build tag or separate GUI artifact.
 - User-selected `--config` and `logging.file` paths may be external; never escalate, change their ownership/mode, or create external parent directories. External config paths must already exist and are read-only.
 - The companion CLI always accepts `--server` for the server URL; an embedded official site supplies only the default.
 - Send CLI errors to stderr, preserving stdout for normal output and machine-readable responses.

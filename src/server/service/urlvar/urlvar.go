@@ -582,36 +582,53 @@ func (r *URLResolver) requestHostAllowed(host string) bool {
 // IsAcceptedCustomDomain checks a public request host against the server's
 // current addresses and caches successful and failed lookups per AI.md PART 8.
 func (r *URLResolver) IsAcceptedCustomDomain(rawHost string) bool {
-	host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(rawHost), "."))
-	if parsed, _, err := net.SplitHostPort(host); err == nil {
-		host = parsed
-	}
-	if host == "" || strings.HasSuffix(host, ".onion") || strings.HasSuffix(host, ".i2p") || strings.HasSuffix(host, ".exit") ||
-		!config.IsValidHost(host, false, paths.ProjectName) {
+	host := normalizeCustomDomainHost(rawHost)
+	if !isValidCustomDomainHost(host) {
 		return false
 	}
-	now := time.Now()
-	r.mu.RLock()
-	appConfig := r.appCfg
-	entry, cached := r.customDomains[host]
-	r.mu.RUnlock()
+	appConfig, entry, cached := r.customDomainStatus(host)
 	if appConfig == nil || !appConfig.Web.CustomDomains.Enabled {
 		return false
 	}
 	maxDomains := appConfig.Web.CustomDomains.Max
-	if cached && entry.max == maxDomains && now.Before(entry.expiresAt) {
+	if cached && entry.max == maxDomains && time.Now().Before(entry.expiresAt) {
 		return entry.accepted
 	}
+	return r.storeCustomDomainLookup(host, maxDomains, r.lookupCustomDomain(host))
+}
 
+func normalizeCustomDomainHost(rawHost string) string {
+	host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(rawHost), "."))
+	if parsed, _, err := net.SplitHostPort(host); err == nil {
+		return parsed
+	}
+	return host
+}
+
+func isValidCustomDomainHost(host string) bool {
+	return host != "" && !strings.HasSuffix(host, ".onion") && !strings.HasSuffix(host, ".i2p") &&
+		!strings.HasSuffix(host, ".exit") && config.IsValidHost(host, false, paths.ProjectName)
+}
+
+func (r *URLResolver) customDomainStatus(host string) (*config.AppConfig, customDomainCacheEntry, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	entry, cached := r.customDomains[host]
+	return r.appCfg, entry, cached
+}
+
+func (r *URLResolver) lookupCustomDomain(host string) bool {
 	lookupCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
 	addresses, err := customDomainLookup(lookupCtx, host)
-	cancel()
-	accepted := err == nil && addressesResolveToServer(addresses)
+	return err == nil && addressesResolveToServer(addresses)
+}
 
-	now = time.Now()
+func (r *URLResolver) storeCustomDomainLookup(host string, maxDomains int, accepted bool) bool {
+	now := time.Now()
 	r.mu.Lock()
+	defer r.mu.Unlock()
 	if current, found := r.customDomains[host]; found && current.max == maxDomains && now.Before(current.expiresAt) {
-		r.mu.Unlock()
 		return current.accepted
 	}
 	if accepted {
@@ -637,7 +654,6 @@ func (r *URLResolver) IsAcceptedCustomDomain(rawHost string) bool {
 		cacheTTL = time.Hour
 	}
 	r.customDomains[host] = customDomainCacheEntry{accepted: accepted, max: maxDomains, expiresAt: now.Add(cacheTTL)}
-	r.mu.Unlock()
 	return accepted
 }
 

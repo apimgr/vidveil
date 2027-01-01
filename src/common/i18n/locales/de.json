@@ -1,5 +1,6 @@
 {
   "a11y.bang_suggestions": "Bang-Vorschläge",
+  "a11y.breadcrumb": "Brotkrümelnavigation",
   "a11y.close_dialog": "Schließen",
   "a11y.close_menu": "Menü schließen",
   "a11y.expand_tier": "Ebene erweitern",
@@ -1109,6 +1110,7 @@
   "home.history_unavailable": "Letzte Suchanfragen sind ohne JavaScript nicht verfügbar; Suchanfragen werden nur in diesem Browser gespeichert.",
   "home.no_tracking": "Der Suchverlauf wird nicht gespeichert",
   "home.tor_support": "Tor-Unterstützung",
+  "homepage.badge.label": "Status",
   "homepage.description": "Durchsuche mehrere Quellen nach Videos – mit Datenschutz an erster Stelle.",
   "homepage.title": "Videosuche",
   "mcp.alias": "Alias",

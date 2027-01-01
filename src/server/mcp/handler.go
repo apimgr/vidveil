@@ -323,40 +323,17 @@ func isOwnOrigin(cfg *config.AppConfig, r *http.Request, origin *url.URL) bool {
 	if cfg == nil || r == nil || origin == nil {
 		return false
 	}
-	trusted := make(map[string]struct{})
-	for _, domain := range urlvar.GetAllDomains() {
-		if name, _, err := net.SplitHostPort(domain); err == nil {
-			domain = name
-		}
-		trusted[strings.TrimSuffix(strings.ToLower(strings.Trim(domain, "[]")), ".")] = struct{}{}
-	}
-	if cfg.Server.Tor.Expose && cfg.Server.Tor.OnionAddress != "" {
-		trusted[strings.TrimSuffix(strings.ToLower(cfg.Server.Tor.OnionAddress), ".")] = struct{}{}
-	}
-	if cfg.Server.I2P.Enabled && cfg.Server.I2P.Expose && cfg.Server.I2P.Address != "" {
-		trusted[strings.TrimSuffix(strings.ToLower(cfg.Server.I2P.Address), ".")] = struct{}{}
-	}
+	trusted := trustedOriginHosts(cfg)
 	resolver := urlvar.GlobalResolver()
-	if resolver.IsTrustedProxy(r) {
-		for _, learned := range urlvar.GetLearnedOrigins() {
-			if resolved, err := url.Parse(learned); err == nil && sameOrigin(origin, resolved) {
-				return true
-			}
-		}
+	if learnedOriginMatches(resolver, r, origin) {
+		return true
 	}
 	host := strings.TrimSuffix(strings.ToLower(origin.Hostname()), ".")
 	if host == "" || !originPortMatches(cfg, origin) {
 		return false
 	}
-	if resolver.IsTrustedProxy(r) {
-		requestHost := resolver.RequestHost(r)
-		if forwardedHost, _, err := net.SplitHostPort(requestHost); err == nil {
-			requestHost = forwardedHost
-		}
-		requestHost = strings.TrimSuffix(strings.ToLower(strings.Trim(requestHost, "[]")), ".")
-		if requestHost == host {
-			return true
-		}
+	if forwardedOriginMatches(resolver, r, host) {
+		return true
 	}
 	wildcard := strings.TrimPrefix(strings.ToLower(urlvar.ConfiguredWildcardDomain()), "*.")
 	if wildcard != "" && strings.HasSuffix(host, "."+wildcard) {
@@ -372,6 +349,47 @@ func isOwnOrigin(cfg *config.AppConfig, r *http.Request, origin *url.URL) bool {
 	}
 	_, ok := trusted[host]
 	return ok
+}
+
+func trustedOriginHosts(cfg *config.AppConfig) map[string]struct{} {
+	trusted := make(map[string]struct{})
+	for _, domain := range urlvar.GetAllDomains() {
+		if name, _, err := net.SplitHostPort(domain); err == nil {
+			domain = name
+		}
+		trusted[strings.TrimSuffix(strings.ToLower(strings.Trim(domain, "[]")), ".")] = struct{}{}
+	}
+	if cfg.Server.Tor.Expose && cfg.Server.Tor.OnionAddress != "" {
+		trusted[strings.TrimSuffix(strings.ToLower(cfg.Server.Tor.OnionAddress), ".")] = struct{}{}
+	}
+	if cfg.Server.I2P.Enabled && cfg.Server.I2P.Expose && cfg.Server.I2P.Address != "" {
+		trusted[strings.TrimSuffix(strings.ToLower(cfg.Server.I2P.Address), ".")] = struct{}{}
+	}
+	return trusted
+}
+
+func learnedOriginMatches(resolver *urlvar.URLResolver, r *http.Request, origin *url.URL) bool {
+	if !resolver.IsTrustedProxy(r) {
+		return false
+	}
+	for _, learned := range urlvar.GetLearnedOrigins() {
+		if resolved, err := url.Parse(learned); err == nil && sameOrigin(origin, resolved) {
+			return true
+		}
+	}
+	return false
+}
+
+func forwardedOriginMatches(resolver *urlvar.URLResolver, r *http.Request, host string) bool {
+	if !resolver.IsTrustedProxy(r) {
+		return false
+	}
+	requestHost := resolver.RequestHost(r)
+	if forwardedHost, _, err := net.SplitHostPort(requestHost); err == nil {
+		requestHost = forwardedHost
+	}
+	requestHost = strings.TrimSuffix(strings.ToLower(strings.Trim(requestHost, "[]")), ".")
+	return requestHost == host
 }
 
 func IsOwnOrigin(cfg *config.AppConfig, r *http.Request, origin *url.URL) bool {

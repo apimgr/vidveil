@@ -22,6 +22,8 @@ func TestMatchesBranch(t *testing.T) {
 		{"stable release matches devel branch", "v1.2.3", false, "devel", true},
 		{"beta prerelease matches beta branch", "20261130123000-beta", true, "beta", true},
 		{"uppercase V semver beta matches beta branch", "V1.2.3-beta", true, "beta", true},
+		{"beta build metadata is rejected", "1.2.3-beta+build.1", true, "beta", false},
+		{"stable build metadata is rejected", "1.2.3+build.1", false, "stable", false},
 		{"beta prerelease matches devel branch", "20261130123000-beta", true, "devel", true},
 		{"beta prerelease excluded from stable branch", "20261130123000-beta", true, "stable", false},
 		{"malformed beta timestamp excluded", "202611301230-beta", true, "beta", false},
@@ -63,7 +65,9 @@ func TestCompareVersions(t *testing.T) {
 		want int
 	}{
 		{name: "stable semver", a: "1.10.0", b: "1.9.9", want: 1},
-		{name: "semver prerelease", a: "1.0.0-rc.2", b: "1.0.0-rc.1", want: 1},
+		{name: "semver beta", a: "1.0.1-beta", b: "1.0.0-beta", want: 1},
+		{name: "semver build metadata is invalid", a: "1.0.1+build.1", b: "1.0.0", want: 0},
+		{name: "mixed beta formats are incomparable", a: "20261130123000-beta", b: "1.2.3-beta", want: 0},
 		{name: "beta timestamp", a: "20261130123000-beta", b: "20261130122959-beta", want: 1},
 		{name: "cross format incomparable", a: "20261130123000-beta", b: "1.2.3", want: 0},
 		{name: "malformed beta incomparable", a: "202611301230-beta", b: "20261130122959-beta", want: 0},
@@ -90,6 +94,8 @@ func TestIsNewerRelease(t *testing.T) {
 		want       bool
 	}{
 		{name: "newer beta timestamp", latest: "20261130123000-beta", current: "20261130122959-beta", want: true},
+		{name: "newer semver beta", latest: "1.2.4-beta", current: "1.2.3-beta", want: true},
+		{name: "mixed beta formats use publication time", latest: "1.2.4-beta", current: "20261130122959-beta", currentAt: currentPublished, hasCurrent: true, want: true},
 		{name: "cross format compares exact current release publication", latest: "20261130123000-beta", current: "1.2.3", currentAt: currentPublished, hasCurrent: true, buildEpoch: published.Unix() + 1, want: true},
 		{name: "cross format rejects candidate older than current publication", latest: "20261130123000-beta", current: "1.2.3", currentAt: published, hasCurrent: true, buildEpoch: published.Unix() - 1, want: false},
 		{name: "cross format falls back to build epoch when current release is missing", latest: "20261130123000-beta", current: "1.2.3", buildEpoch: published.Unix() - 1, want: true},
@@ -133,5 +139,11 @@ func TestSelectLatestReleaseUsesSpecificationOrdering(t *testing.T) {
 	stableTie.PublishedAt = betaLatest.PublishedAt
 	if got := selectLatestRelease("beta", []GitHubRelease{betaLatest, stableTie}); got == nil || got.TagName != stableTie.TagName {
 		t.Errorf("beta publication-time tie = %+v, want stable release %s", got, stableTie.TagName)
+	}
+
+	semverBeta := GitHubRelease{TagName: "v1.2.3-beta", Prerelease: true, PublishedAt: betaOld.PublishedAt}
+	newerTimestamp := GitHubRelease{TagName: "20261130123000-beta", Prerelease: true, PublishedAt: betaLatest.PublishedAt}
+	if got := selectLatestRelease("beta", []GitHubRelease{semverBeta, newerTimestamp}); got == nil || got.TagName != newerTimestamp.TagName {
+		t.Errorf("mixed beta formats = %+v, want newest publication %s", got, newerTimestamp.TagName)
 	}
 }

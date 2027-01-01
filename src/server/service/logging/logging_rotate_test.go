@@ -57,6 +57,51 @@ func TestNewRotatingFile_DefaultFileMode(t *testing.T) {
 	}
 }
 
+func TestConfiguredLogsRotateIntoDedicatedLogDirectories(t *testing.T) {
+	logDir := t.TempDir()
+	liveDir := t.TempDir()
+	livePath := filepath.Join(liveDir, "custom-server.log")
+	logger := &AppLogger{
+		appConfig:     &config.AppConfig{Runtime: config.RuntimeConfig{LogDir: logDir}},
+		outputs:       make(map[string]io.Writer),
+		outputFormats: make(map[string]string),
+	}
+	if err := logger.addFileOutput("server", livePath, "weekly,1MB", "text", "1", false); err != nil {
+		t.Fatalf("add server log output: %v", err)
+	}
+	defer logger.Close()
+
+	rotating, ok := logger.outputs["server"].(*RotatingFile)
+	if !ok {
+		t.Fatal("server output is not a rotating file")
+	}
+	wantArchiveDir := filepath.Join(logDir, "old")
+	if rotating.archiveDir != wantArchiveDir {
+		t.Fatalf("server archive directory = %q, want %q", rotating.archiveDir, wantArchiveDir)
+	}
+	if err := rotating.rotate(); err != nil {
+		t.Fatalf("rotate server log: %v", err)
+	}
+	archives, err := filepath.Glob(filepath.Join(wantArchiveDir, "custom-server.log.*"))
+	if err != nil || len(archives) != 1 {
+		t.Fatalf("server archive paths = %#v, %v; want one archive under %q", archives, err, wantArchiveDir)
+	}
+
+	auditLogger := &AppLogger{
+		appConfig:     &config.AppConfig{Runtime: config.RuntimeConfig{LogDir: logDir}},
+		outputs:       make(map[string]io.Writer),
+		outputFormats: make(map[string]string),
+	}
+	if err := auditLogger.addFileOutput("audit", filepath.Join(liveDir, "custom-audit.log"), "daily", "json", "1", false); err != nil {
+		t.Fatalf("add audit log output: %v", err)
+	}
+	defer auditLogger.Close()
+	audit, ok := auditLogger.outputs["audit"].(*RotatingFile)
+	if !ok || audit.archiveDir != filepath.Join(logDir, "audit") || !audit.auditLog {
+		t.Fatalf("audit archive configuration = %#v, want %q with audit naming", audit, filepath.Join(logDir, "audit"))
+	}
+}
+
 func TestNewAppLogger_AuditLogUsesPrivateDefaultMode(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "audit.log")

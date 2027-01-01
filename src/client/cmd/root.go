@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strconv"
 	"strings"
@@ -473,10 +474,14 @@ func prepareCLIInvocation(args *[]string) (display.DisplayEnv, error) {
 	if err := persistCLIFlagTokenIfConfirmed(); err != nil {
 		return display.DisplayEnv{}, err
 	}
-	if err := checkCLIUpdateBeforeRequests(startupDisplayEnv.IsTerminal); err != nil {
+	if err := checkCLIUpdateBeforeRequests(cliUpdateCheckIsInteractive(*args, startupDisplayEnv)); err != nil {
 		return display.DisplayEnv{}, err
 	}
 	return startupDisplayEnv, nil
+}
+
+func cliUpdateCheckIsInteractive(args []string, displayEnv display.DisplayEnv) bool {
+	return len(args) == 0 && displayEnv.IsTerminal
 }
 
 func runCLIWithoutCommand(startupDisplayEnv display.DisplayEnv) error {
@@ -561,7 +566,7 @@ func runCLITUI(displayEnv display.DisplayEnv) error {
 			return err
 		}
 		initAPIClient()
-		if err := checkCLIUpdateBeforeRequests(displayEnv.IsTerminal); err != nil {
+		if err := checkCLIUpdateBeforeRequests(displayEnv.IsTerminal || displayEnv.HasDisplay); err != nil {
 			return err
 		}
 	}
@@ -1096,11 +1101,14 @@ func LoadCLIConfigFromFile() error {
 	if err := loadOrCreateCLIConfig(cliConfigFilePath); err != nil {
 		return err
 	}
-	if err := ensureClientSpecVersionFile(cliConfigFilePath); err != nil {
-		return err
-	}
 	if err := EnsureCLIConfigFilePermissions(cliConfigFilePath); err != nil {
 		return NewExitError(ExitConfig, err)
+	}
+	if err := removeUnknownCLIConfigKeys(cliConfigFilePath); err != nil {
+		return NewExitError(ExitConfig, err)
+	}
+	if err := ensureClientSpecVersionFile(cliConfigFilePath); err != nil {
+		return err
 	}
 	if err := validateCLIConfigDisplayMode(); err != nil {
 		return err
@@ -1120,6 +1128,127 @@ func LoadCLIConfigFromFile() error {
 		return err
 	}
 	return applyCLIOutputModes()
+}
+
+func removeUnknownCLIConfigKeys(configFilePath string) error {
+	original, err := os.ReadFile(configFilePath)
+	if err != nil {
+		return err
+	}
+	var document yaml.Node
+	if err := yaml.Unmarshal(original, &document); err != nil || len(document.Content) == 0 {
+		return nil
+	}
+	if !removeUnknownCLIYAMLKeys(document.Content[0], reflect.TypeOf(CLIConfig{})) {
+		return nil
+	}
+	encoded, err := yaml.Marshal(&document)
+	if err != nil {
+		return nil
+	}
+	writePath := configFilePath
+	if info, err := os.Lstat(configFilePath); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		writePath, err = filepath.EvalSymlinks(configFilePath)
+		if err != nil {
+			return nil
+		}
+	}
+	if err := writeCLIConfigBytes(writePath+".bak", original); err != nil {
+		return nil
+	}
+	_ = writeCLIConfigBytes(writePath, encoded)
+	return nil
+}
+
+func removeUnknownCLIYAMLKeys(node *yaml.Node, valueType reflect.Type) bool {
+	for valueType.Kind() == reflect.Pointer {
+		valueType = valueType.Elem()
+	}
+	if node == nil {
+		return false
+	}
+	if valueType.Kind() == reflect.Map {
+		changed := false
+		for index := 1; index < len(node.Content); index += 2 {
+			changed = removeUnknownCLIYAMLKeys(node.Content[index], valueType.Elem()) || changed
+		}
+		return changed
+	}
+	if node.Kind == yaml.SequenceNode {
+		changed := false
+		if valueType.Kind() == reflect.Slice || valueType.Kind() == reflect.Array {
+			for _, child := range node.Content {
+				changed = removeUnknownCLIYAMLKeys(child, valueType.Elem()) || changed
+			}
+		}
+		return changed
+	}
+	if node.Kind != yaml.MappingNode || valueType.Kind() != reflect.Struct {
+		return false
+	}
+	changed := false
+	for index := 0; index+1 < len(node.Content); {
+		keyNode, child := node.Content[index], node.Content[index+1]
+		fieldType, known := cliYAMLFieldType(valueType, keyNode.Value)
+		if !known {
+			node.Content = append(node.Content[:index], node.Content[index+2:]...)
+			changed = true
+			continue
+		}
+		changed = removeUnknownCLIYAMLKeys(child, fieldType) || changed
+		index += 2
+	}
+	return changed
+}
+
+func cliYAMLFieldType(valueType reflect.Type, key string) (reflect.Type, bool) {
+	if valueType == reflect.TypeOf(CLIServerConfig{}) {
+		for fieldName, fieldType := range map[string]reflect.Type{
+			"url": reflect.TypeOf(""), "api_version": reflect.TypeOf(""),
+			"timeout": reflect.TypeOf(0), "retry": reflect.TypeOf(0), "retry_delay": reflect.TypeOf(0),
+		} {
+			if key == fieldName {
+				return fieldType, true
+			}
+		}
+		return nil, false
+	}
+	for index := 0; index < valueType.NumField(); index++ {
+		field := valueType.Field(index)
+		name := strings.Split(field.Tag.Get("yaml"), ",")[0]
+		if name == "" {
+			name = strings.ToLower(field.Name)
+		}
+		if name == key {
+			return field.Type, true
+		}
+	}
+	return nil, false
+}
+
+func writeCLIConfigBytes(path string, data []byte) error {
+	temporary, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	temporaryPath := temporary.Name()
+	defer func() { _ = os.Remove(temporaryPath) }()
+	if err := temporary.Chmod(0600); err != nil {
+		_ = temporary.Close()
+		return err
+	}
+	if _, err := temporary.Write(data); err != nil {
+		_ = temporary.Close()
+		return err
+	}
+	if err := temporary.Sync(); err != nil {
+		_ = temporary.Close()
+		return err
+	}
+	if err := temporary.Close(); err != nil {
+		return err
+	}
+	return os.Rename(temporaryPath, path)
 }
 
 func defaultCLIConfig() *CLIConfig {
